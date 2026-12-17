@@ -3173,6 +3173,9 @@ allowed-callers = ["pkg.model.*"]
 
 const MAY_BE_TARGET_MODEL: &str = r#"from collections import OrderedDict
 from functools import cached_property
+from io import TextIOBase
+
+from click import Group
 
 
 class Transaction(OrderedDict):
@@ -3191,9 +3194,23 @@ class Session:
     @cached_property
     def tx(self):
         return Draft()
+
+
+@TextIOBase.register
+class Output:
+    def commit(self) -> None:
+        pass
+
+
+class Commands(Group):
+    def commit(self) -> None:
+        pass
 "#;
 
-const MAY_BE_TARGET_USE: &str = r#"from typing import SupportsInt
+const MAY_BE_TARGET_USE: &str = r#"from io import TextIOBase
+from typing import SupportsInt
+
+from click import Command
 
 from pkg.model import Session, Transaction
 
@@ -3215,12 +3232,28 @@ def through_protocol(batches: list[SupportsInt]) -> None:
 def overwritten(s: Session) -> None:
     s.tx = Transaction()
     s.tx.commit()
+
+
+def through_streams(items: list[TextIOBase]) -> None:
+    def finish(stream):
+        stream.commit()
+
+    finish(items[0])
+
+
+def through_commands(items: list[Command]) -> None:
+    def finish(group):
+        group.commit()
+
+    finish(items[0])
 "#;
 
 /// Kept under `"unique"`: an object a caller types with a class outside the project that a
 /// target's class may be an instance of, deriving from it through another class outside the
-/// project (`dict` for `Transaction(OrderedDict)`) or implementing a protocol (`SupportsInt`),
-/// and the value of a `cached_property`, which an assignment to the instance replaces.
+/// project (`dict` for `Transaction(OrderedDict)`, `click.Command` for `click.Group`, which no
+/// bundled stub holds), implementing a protocol (`SupportsInt`) or registered with an ABC
+/// (`io.TextIOBase`, whose metaclass its base names), and the value of a `cached_property`,
+/// which an assignment to the instance replaces.
 #[test]
 fn unique_keeps_an_object_a_targets_class_may_be() {
     let p = Project::new("unique_may_be_target");
@@ -3234,7 +3267,7 @@ select = ["MUT204", "MUT207"]
 
 [[tool.heki.call-owners]]
 name = "transactions"
-targets = ["pkg.model.Transaction.commit"]
+targets = ["pkg.model.Transaction.commit", "pkg.model.Output.commit", "pkg.model.Commands.commit"]
 allowed-callers = ["pkg.model.*"]
 "#,
     )
@@ -3245,15 +3278,23 @@ allowed-callers = ["pkg.model.*"]
     assert_eq!(
         found(&diagnostics(&p, &[])),
         vec![
-            d(u, 8, "MUT207", "through_dicts.<locals>.finish", "commit"),
+            d(u, 11, "MUT207", "through_dicts.<locals>.finish", "commit"),
             d(
                 u,
-                15,
+                18,
                 "MUT207",
                 "through_protocol.<locals>.finish",
                 "commit"
             ),
-            d(u, 22, "MUT207", "overwritten", "commit"),
+            d(u, 25, "MUT207", "overwritten", "commit"),
+            d(u, 30, "MUT207", "through_streams.<locals>.finish", "commit"),
+            d(
+                u,
+                37,
+                "MUT207",
+                "through_commands.<locals>.finish",
+                "commit"
+            ),
         ]
     );
 }

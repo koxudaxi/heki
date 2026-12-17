@@ -755,7 +755,7 @@ fn unknown_above(
     let mut allowed_on_paths: Vec<&FuncKey> = Vec::new();
     // Whether a project class an argument of each class outside the project may be an instance
     // of ([`heki_effect::ProjectDecls::outside_instances`]) ends a path (`None`: an object of
-    // any class may be one), once per class however many callers pass one.
+    // too many classes or any class may be one), once per class however many callers pass one.
     let mut outside: FxHashMap<&str, Option<bool>> = FxHashMap::default();
     while let Some((callee, obj)) = queue.pop_front() {
         let Some(callers) = cx

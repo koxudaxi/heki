@@ -5352,6 +5352,8 @@ pub struct ProjectDecls {
     /// The answers of [`Self::attr_read`] so far, by class and name; cleared with the indexes
     /// they read ([`Self::forget_class_reads`]).
     attr_reads: KeptAnswers<(String, String, Asker), AttrRead>,
+    /// [`Self::outside_instances`], by class.
+    outside_instances: KeptAnswers<String, Option<Arc<[String]>>>,
 }
 
 /// Why an attribute (or `TypedDict` key) of a project class is read-only (`MUT108`, `MUT120`).
@@ -5859,6 +5861,7 @@ impl ProjectDecls {
             effect_methods_replaced: Default::default(),
             object_attr_reads: Default::default(),
             attr_reads: Default::default(),
+            outside_instances: Default::default(),
         }
     }
 
@@ -6124,6 +6127,7 @@ impl ProjectDecls {
         self.first_definitions.clear();
         self.path_lookups.clear();
         self.attr_reads.clear();
+        self.outside_instances.clear();
     }
 
     fn build_indexes(&mut self) {
@@ -8859,24 +8863,7 @@ impl ProjectDecls {
                     || d.rebound_attrs.contains("__instancecheck__")
             })
         };
-        let stubs = kb.stubs();
-        let ordinary =
-            |b: &str| b.starts_with("builtins.") || (b != "abc.ABC" && PLAIN_BASES.contains(&b));
-        let abc_made = |b: &str| abc_made(stubs, b);
-        // The stubs list a class's bases up to `object`, with no protocol base, and a builtin's
-        // bases as the classes it is registered with.
-        let outside = |c: &str| {
-            let along = stubs.class_mro(c).unwrap_or_default();
-            let along = along
-                .into_iter()
-                .take_while(|b| !b.starts_with("builtins."));
-            !ordinary(c)
-                && (!stubs.holds_class(c)
-                    || [c, stubs.canonical(c)]
-                        .into_iter()
-                        .chain(along)
-                        .any(abc_made))
-        };
+        let outside = |c: &str| outside_open(kb.stubs(), c);
         self.is_project_class(&class)
             && self.mro(&class).iter().any(|c| {
                 self.read(|k| k.note(KeyKind::ClassFact, c));
@@ -10351,29 +10338,41 @@ impl ProjectDecls {
             .map(String::as_str)
     }
 
-    /// The project classes an object of `class`, a class outside the project, may be an
-    /// instance of in any code (R2), as far as the stubs `kb` bundles tell the classes outside
-    /// the project: those deriving from it, also through a base outside the project whose stubs
-    /// list it along their MRO (`class Tx(OrderedDict)` for `dict`), sorted. `None` where an
-    /// object of a class that does not derive from it may be one: `Any`, `object`, and a class
-    /// `abc.ABCMeta` makes ([`abc_made`]: a protocol such as `SupportsInt` or `Iterable`, an
-    /// ABC).
-    pub fn outside_instances(&self, class: &str, kb: &EffectiveEcosystemKb) -> Option<Vec<String>> {
-        let stubs = kb.stubs();
-        if of_any_class(class) || abc_made(stubs, class) {
-            return None;
-        }
-        let names = [class, stubs.canonical(class)];
-        let along = |b: &&str| {
-            names.contains(b)
-                || (stubs.class_mro(b)).is_some_and(|mro| names.iter().any(|n| mro.contains(n)))
+    /// The project classes an object of `class`, a class outside the project (or a catalog
+    /// class, for the library class it is a state of: [`EffectiveEcosystemKb::api_class`]), may
+    /// be an instance of in any code (R2), as far as the stubs `kb` bundles tell the classes
+    /// outside the project: those deriving from it, through a base outside the project whose stubs list
+    /// it along their MRO (`class Tx(OrderedDict)` for `dict`), or through one the stubs do not
+    /// hold, which may derive from it; sorted. `None` where an object of a class that does not
+    /// derive from it may be one (`Any`, `object`, and [`outside_open`]: a class the stubs do not
+    /// hold, a protocol such as `SupportsInt` or `Iterable`, an ABC), and where
+    /// [`DISPATCH_CLASS_LIMIT`] classes or more may be, which a caller judges no more than one by
+    /// one. Kept per class for the life of the indexes, as [`Self::attr_read`] is.
+    pub fn outside_instances(
+        &self,
+        class: &str,
+        kb: &EffectiveEcosystemKb,
+    ) -> Option<Arc<[String]>> {
+        let compute = || {
+            let stubs = kb.stubs();
+            let class = kb.api_class(class).unwrap_or(class);
+            if of_any_class(class) || outside_open(stubs, class) {
+                return None;
+            }
+            let names = [class, stubs.canonical(class)];
+            let along = |b: &&str| {
+                names.contains(b)
+                    || (stubs.class_mro(b)).is_some_and(|mro| names.iter().any(|n| mro.contains(n)))
+                    || !(stubs.holds_class(b) || PROTOCOL_BASES.contains(b) || !unread_base(b))
+            };
+            let mut out: Vec<String> = (self.outside_bases().filter(along))
+                .flat_map(|b| self.subclasses_of(b, Asker::Tests))
+                .collect();
+            out.sort_unstable();
+            out.dedup();
+            (out.len() < DISPATCH_CLASS_LIMIT).then(|| out.into())
         };
-        let mut out: Vec<String> = (self.outside_bases().filter(along))
-            .flat_map(|b| self.subclasses_of(b, Asker::Tests))
-            .collect();
-        out.sort_unstable();
-        out.dedup();
-        Some(out)
+        self.kept(&self.outside_instances, class.to_owned(), compute)
     }
 
     /// Every project class that (transitively) inherits from `class` whose instances the code
@@ -15963,19 +15962,34 @@ fn literal_constants(
         .collect()
 }
 
-/// Whether `abc.ABCMeta` makes `b`, a class outside the project: a protocol or an ABC, which a
-/// class may pass the `isinstance` test of, or be taken for, without deriving from it (through a
-/// registration, a `__subclasshook__`, the members a protocol lists). It is of a module
-/// [`ABC_MODULES`] names (no builtin or plain base but `abc.ABC`), or the stubs name
-/// `abc.ABCMeta` or a metaclass deriving from it as its metaclass: the metaclass its definition
-/// names, or the one of a protocol.
-fn abc_made(stubs: &heki_kb::StubTable, b: &str) -> bool {
-    let ordinary = b.starts_with("builtins.") || (b != "abc.ABC" && PLAIN_BASES.contains(&b));
+/// Whether an `isinstance` test of `c`, a class outside the project, may pass for an object of a
+/// class that does not derive from it, as far as the stubs `stubs` (those heki bundles) tell: it
+/// is no builtin or plain base but `abc.ABC`, and the stubs do not hold it, or it or a class the
+/// stubs list along its MRO is of a module [`ABC_MODULES`] names or names `abc.ABCMeta` or a
+/// metaclass deriving from it in its stub definition (a protocol too, an ABC classes register
+/// with or pass the `__subclasshook__` of). The stubs list a class's bases up to `object`, with
+/// no protocol base, and a builtin's bases as the classes it is registered with; a class's
+/// metaclass row names the metaclass its definition names, or the one of a protocol.
+fn outside_open(stubs: &heki_kb::StubTable, c: &str) -> bool {
+    let ordinary =
+        |b: &str| b.starts_with("builtins.") || (b != "abc.ABC" && PLAIN_BASES.contains(&b));
     let abc_meta = |m: &str| {
         m == "abc.ABCMeta" || (stubs.class_mro(m)).is_some_and(|mro| mro.contains(&"abc.ABCMeta"))
     };
-    let module = b.rsplit_once('.').map_or("", |(m, _)| m);
-    (!ordinary && ABC_MODULES.contains(&module)) || stubs.metaclass(b).is_some_and(abc_meta)
+    let abc_made = |b: &str| {
+        let module = b.rsplit_once('.').map_or("", |(m, _)| m);
+        (!ordinary(b) && ABC_MODULES.contains(&module)) || stubs.metaclass(b).is_some_and(abc_meta)
+    };
+    let along = stubs.class_mro(c).unwrap_or_default();
+    let along = along
+        .into_iter()
+        .take_while(|b| !b.starts_with("builtins."));
+    !ordinary(c)
+        && (!stubs.holds_class(c)
+            || [c, stubs.canonical(c)]
+                .into_iter()
+                .chain(along)
+                .any(abc_made))
 }
 
 /// Whether `base`, a class outside the project, declares the member `name` for its instances:
