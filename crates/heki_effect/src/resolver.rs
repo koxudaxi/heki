@@ -15499,11 +15499,22 @@ fn class_slots(f: &IrFunction) -> Vec<String> {
     let key = |e: &DictEntry| match e {
         DictEntry::KeyValue { key, .. } | DictEntry::Unpack { dict: key } => name(key),
     };
-    let values = (f.blocks.iter().flat_map(|b| &b.insts)).filter_map(|inst| match &inst.kind {
-        InstKind::Copy { dst, src } if f.var_name(*dst) == Some("__slots__") => {
-            shape.inst(shape.copy_root(*src)).map(|i| &i.kind)
+    // The bindings of the name: a load names the variable it defines after the name it reads.
+    let binds = |inst: &&Inst| {
+        inst.kind.dst().and_then(|d| f.var_name(d)) == Some("__slots__")
+            && !matches!(
+                inst.kind,
+                InstKind::LoadName { .. }
+                    | InstKind::LoadGlobal { .. }
+                    | InstKind::LoadDeref { .. }
+                    | InstKind::LoadCell { .. }
+            )
+    };
+    let values = (f.blocks.iter().flat_map(|b| &b.insts).filter(binds)).filter_map(|inst| {
+        match &inst.kind {
+            InstKind::Copy { src, .. } => shape.inst(shape.copy_root(*src)).map(|i| &i.kind),
+            kind => Some(kind),
         }
-        _ => None,
     });
     let mut slots = Vec::new();
     for value in values {
