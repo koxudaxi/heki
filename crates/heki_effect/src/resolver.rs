@@ -10569,19 +10569,22 @@ impl ProjectDecls {
     }
 
     /// Whether calling the class `class` may return an existing instance, or one of another
-    /// class, instead of a new one of it: a project class along its MRO binds `__new__`, in its
-    /// body or after it ([`Self::lookup_rebound`]; [`Self::bound_after_body`], also a class
-    /// decorator's or an `__init_subclass__`'s store on the class it is handed), or it is an
-    /// enumeration (`Color("red")` returns a member). For a call in the code `asker` names.
+    /// class, instead of a new one of it: a project class along one of the MROs another `class`
+    /// statement may give it ([`Self::mros_on_paths`]) binds `__new__`, in its body or after it
+    /// ([`Self::lookup_rebound`]; [`Self::bound_after_body`], also a class decorator's or an
+    /// `__init_subclass__`'s store on the class it is handed), or it is an enumeration
+    /// (`Color("red")` returns a member). For a call in the code `asker` names.
     pub fn may_reuse_instances(&self, class: &str, asker: Asker) -> bool {
-        let mro = self.mro(class);
-        mro.iter().any(|c| {
-            self.read(|k| k.note(KeyKind::ClassFact, c));
-            ENUMS.contains(&c.as_str())
-                || self.own_method(c, "__new__").is_some()
-                || (self.class(c)).is_some_and(|decl| decl.members.contains("__new__"))
-        }) || self.bound_after_body(&mro, "__new__", asker)
-            || self.lookup_rebound(&mro, "__new__", asker)
+        let mros = self.mros_on_paths(class, Chase::Reexports);
+        mros.all().iter().any(|mro| {
+            mro.iter().any(|c| {
+                self.read(|k| k.note(KeyKind::ClassFact, c));
+                ENUMS.contains(&c.as_str())
+                    || self.own_method(c, "__new__").is_some()
+                    || (self.class(c)).is_some_and(|decl| decl.members.contains("__new__"))
+            }) || self.bound_after_body(mro, "__new__", asker)
+                || self.lookup_rebound(mro, "__new__", asker)
+        })
     }
 
     /// The type of the value of a member of the project enumeration `class` (`value`,

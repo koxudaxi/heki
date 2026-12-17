@@ -2291,10 +2291,12 @@ async def alias_found_past_a_plain_base():
 
 /// A function or another named object stored under a name through a receiver of no class (a
 /// class decorator's parameter, a helper's) may be bound on any class or instance: the lookup
-/// of that name runs it or the method. So may a parameter of the helper, which its default or a
-/// caller may make a function. Another name, and a value of no named object (a constant, a
-/// parameter of a class that is none), leave the method the one that runs.
+/// of that name runs it or the method. So may a `Callable`, and a parameter of the helper, also
+/// joined with a fallback, which its default or a caller may make a function. Another name, and
+/// a value of no named object (a constant, a parameter of a class that is none), leave the
+/// method the one that runs.
 const UNTYPED_STORES: &str = r#"import time
+from collections.abc import Callable
 
 
 def quiet(self):
@@ -2328,6 +2330,14 @@ def install_count(obj, count: int):
     obj.tick = count
 
 
+def install_typed(obj, callback: Callable[[], None]):
+    obj.load = callback
+
+
+def install_fallback(obj, callback=None):
+    obj.sync = callback or quiet
+
+
 class Remote:
     def get(self):
         time.sleep(1)
@@ -2348,6 +2358,12 @@ class Remote:
         time.sleep(1)
 
     def tick(self):
+        time.sleep(1)
+
+    def load(self):
+        time.sleep(1)
+
+    def sync(self):
         time.sleep(1)
 
 
@@ -2397,6 +2413,15 @@ async def stored_from_an_argument(remote: Remote):
 
 async def stored_a_parameter_of_no_named_object(remote: Remote):
     remote.tick()  # EFF101
+
+
+async def stored_a_callable(remote: Remote):
+    remote.load()  # EFF101 [heuristic]
+
+
+async def stored_a_parameter_or_a_fallback(remote: Remote):
+    install_fallback(remote)
+    remote.sync()  # EFF101 [heuristic]
 
 
 def write_record(self):
@@ -2594,9 +2619,11 @@ async def abstract_metaclass_calling_the_next_call():
 "#;
 
 /// `type.__call__` runs `__init__` only on an instance of the class that `__new__` returns: a
-/// project `__new__`, also one a base defines, may return an object of another class. A class
-/// taking `__new__` from `object` or a library base runs its `__init__`.
-const NEW_METHODS: &str = r#"import time
+/// project `__new__`, also one a base defines on one of its `class` statements, may return an
+/// object of another class. A class taking `__new__` from `object` or a library base runs its
+/// `__init__`.
+const NEW_METHODS: &str = r#"import sys
+import time
 
 
 class LocalClient:
@@ -2617,6 +2644,27 @@ class Remote(Client):
     pass
 
 
+class LocalFactory:
+    def __new__(cls):
+        return LocalClient()
+
+
+if sys.platform == "win32":
+
+    class Base:
+        pass
+
+else:
+
+    class Base(LocalFactory):
+        pass
+
+
+class Pooled(Base):
+    def __init__(self):
+        time.sleep(1)
+
+
 class Session:
     def __init__(self):
         time.sleep(1)
@@ -2633,6 +2681,10 @@ async def another_class():
 
 async def new_of_a_base():
     return Remote()  # EFF101 [heuristic]
+
+
+async def new_on_another_statement():
+    return Pooled()  # EFF101 [heuristic]
 
 
 async def object_new():

@@ -4320,12 +4320,11 @@ impl<'c, 'f> Classifier<'c, 'f> {
     fn named(&self, out: &mut Sink<'_>, obj: VarId, attr: &str, value: VarId, guarded: Guard) {
         let global = self.global_value(attr, value, self.unfixed.dynamic);
         let copy = self.copies_own(obj, attr, value);
-        let shape = &self.s.shape;
         let stored = StoredValue {
             ty: if copy { None } else { self.types.stored(value) },
             may_be_none: self.may_be_none(value),
             copy,
-            handed: matches!(shape.def(shape.copy_root(value)), Def::Param),
+            handed: self.may_be_handed(value),
         };
         self.store_through(out, obj, attr, stored, global, guarded);
     }
@@ -4369,6 +4368,29 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// the budget it may be.
     fn may_be_none(&self, value: VarId) -> bool {
         let shape = &self.s.shape;
+        self.reached_by(value, |v| {
+            matches!(
+                shape.inst(v).map(|i| &i.kind),
+                Some(InstKind::Const {
+                    literal: heki_ir::ConstLiteral::None,
+                    ..
+                })
+            )
+        })
+    }
+
+    /// Whether `value` may be a parameter of the function, what a caller passes or its default:
+    /// one reaches it through copies and branches (`callback or quiet`). Past the budget it may
+    /// be.
+    fn may_be_handed(&self, value: VarId) -> bool {
+        let shape = &self.s.shape;
+        self.reached_by(value, |v| matches!(shape.def(v), Def::Param))
+    }
+
+    /// Whether a value `source` picks reaches `value` through copies and branches. Past the
+    /// budget one may.
+    fn reached_by(&self, value: VarId, source: impl Fn(VarId) -> bool) -> bool {
+        let shape = &self.s.shape;
         let f = self.s.f;
         let next = |v: VarId, out: &mut Vec<VarId>| match shape.def(v) {
             Def::Phi(b, i) => {
@@ -4382,12 +4404,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
             }
             Def::Param | Def::None => {}
         };
-        let visit = |v: VarId| match shape.inst(v).map(|i| &i.kind) {
-            Some(InstKind::Const {
-                literal: heki_ir::ConstLiteral::None,
-                ..
-            }) => Visit::Stop(()),
-            _ => Visit::Expand,
+        let visit = |v: VarId| match source(v) {
+            true => Visit::Stop(()),
+            false => Visit::Expand,
         };
         reach(&self.budget, [value], next, visit) != Answer::Known(None)
     }
@@ -4842,22 +4861,24 @@ struct StoredValue<'t> {
     /// The value is the attribute's own on another instance ([`Classifier::copies_own`]),
     /// and `ty` is `None`.
     copy: bool,
-    /// The value is a parameter of the storing function, through copies: what its callers
-    /// pass or its default.
+    /// The value may be a parameter of the storing function ([`Classifier::may_be_handed`]).
     handed: bool,
 }
 
 impl StoredValue<'_> {
     /// Whether a call of the attribute may run the value: an object heki names, a function or
-    /// a class among them, or a partial or getter object, or a parameter of a type heki does
-    /// not know, which a caller or the default may make any function
+    /// a class among them, a partial or getter object, or a `Callable`; or a parameter of a type
+    /// heki does not know or of any class, which a caller or the default may make any function
     /// (`def install(obj, callback=quiet): obj.save = callback`).
     fn may_be_callable(&self) -> bool {
         self.ty.is_some_and(|t| match t {
-            Some(t) => matches!(
-                t.through_open(),
-                Ty::Ref(_) | Ty::Class(_) | Ty::OneOf(_) | Ty::Partial(..) | Ty::Getter(_)
-            ),
+            Some(t) => {
+                matches!(
+                    t.through_open(),
+                    Ty::Ref(_) | Ty::Class(_) | Ty::OneOf(_) | Ty::Partial(..) | Ty::Getter(_)
+                ) || (t.members().iter())
+                    .any(|o| is_any_callable(&o.class) || (self.handed && of_any_class(&o.class)))
+            }
             None => self.handed,
         })
     }
