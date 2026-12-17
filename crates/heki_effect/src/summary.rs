@@ -15565,7 +15565,8 @@ struct CallParts<'a> {
 enum RunsOn<'m> {
     /// An instance of this class, the one whose MRO alone holds the method's class.
     Member(&'m UnionMember),
-    /// An instance of the method's own class: a subclass's override no member's MRO holds.
+    /// An instance of this class: the class of a subclass's override no member's MRO holds, or
+    /// the member, where another of its subclasses binds the override too.
     Override(String),
     /// An instance of any of several of the classes, which inherit the method.
     Several,
