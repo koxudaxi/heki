@@ -1423,6 +1423,12 @@ pub struct ClassDecl {
     /// slots its `__slots__` lists, and the attributes its methods set or annotate on `self`
     /// (structural typing, `Protocol`).
     pub members: BTreeSet<String>,
+    /// The class-body names of the module's other `class` statements of the qualname that run
+    /// ([`Self::other_bases`]), which [`Self::members`] leaves to the last one: the class is the
+    /// one the statement the module ran made, so a name any of them binds may be a member of it
+    /// ([`ProjectDecls::declared_names`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub other_members: BTreeSet<String>,
     /// The class-body names bound to a `property` (`@property`, `@x.setter`, `@x.deleter`,
     /// `x = property(...)`): storing or deleting the attribute on an instance runs the
     /// property's setter or deleter, or raises without one, instead of changing the instance's
@@ -8277,13 +8283,14 @@ impl ProjectDecls {
         self.class(class).is_some_and(|c| c.adds_unnamed_attrs)
     }
 
-    /// The names the project class `class` declares itself: its members (class-body names and
-    /// the attributes its methods set or annotate on `self`), the attributes its module stores
-    /// on instances through other receivers, and those stored on the class object outside the
-    /// class body. Empty for a name that is no project class.
+    /// The names the project class `class` declares itself: its members (class-body names,
+    /// slots, and the attributes its methods set or annotate on `self`), those its other `class`
+    /// statements bind ([`ClassDecl::other_members`]), the attributes its module stores on
+    /// instances through other receivers, and those stored on the class object outside the class
+    /// body. Empty for a name that is no project class.
     pub fn declared_names(&self, class: &str) -> Vec<&str> {
         let names = self.class(class).into_iter().flat_map(|c| {
-            (c.members.iter().map(String::as_str))
+            (c.members.iter().chain(&c.other_members).map(String::as_str))
                 .chain(c.attr_types.keys().map(String::as_str))
                 .chain(c.attr_stores.iter().map(|(name, _)| &**name))
                 .chain(c.rebound_attrs.iter().map(String::as_str))
@@ -14115,10 +14122,12 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         if replaces {
             c.other_bases.clear();
             c.other_custom_metaclass = false;
+            c.other_members.clear();
         }
         if again && !replaces {
             c.other_bases.push(std::mem::replace(&mut c.bases, bases));
             c.other_custom_metaclass |= c.custom_metaclass;
+            c.other_members.extend(std::mem::take(&mut c.members));
         } else {
             c.bases = bases;
         }
