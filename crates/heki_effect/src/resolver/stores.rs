@@ -1282,22 +1282,31 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
             }
             ty
         };
-        // What `v` names when it is the value of a name that holds it alone: a module-level name
+        // What `v` names when every name on its way holds its value alone: a module-level name
         // code outside the body's statements may bind (`rebindable`) holds one of the objects
         // they bind, also at the end of a chain of copies (`from models import Stub as
-        // Backend`, a `global Backend` store in a function).
+        // Backend`, a `global Backend` store in a function) and as the module an attribute is
+        // read on (`backend.Client`, a `global backend` import in a function).
         let named_alone = |v: VarId| {
-            let root = shape.copy_root(v);
-            let name = match shape.inst(root).map(|i| &i.kind) {
-                Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => {
-                    Some(name.as_str())
+            let mut at = v;
+            loop {
+                let root = shape.copy_root(at);
+                let kind = shape.inst(root).map(|i| &i.kind);
+                let name = match kind {
+                    Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => {
+                        Some(name.as_str())
+                    }
+                    _ if f.is_module_body => f.var_name(root),
+                    _ => None,
+                };
+                if read_as(at) != root || name.is_some_and(rebindable) {
+                    return None;
                 }
-                _ if f.is_module_body => f.var_name(root),
-                _ => None,
-            };
-            (read_as(v) == root && !name.is_some_and(rebindable))
-                .then(|| named(v))
-                .flatten()
+                match kind {
+                    Some(InstKind::AttrLoad { obj, .. }) => at = *obj,
+                    _ => return named(v),
+                }
+            }
         };
         // A function storing through its parameters read otherwise than as the callee of a call
         // (handed to `map` or `partial`, aliased into a class body, returned by a factory) may be

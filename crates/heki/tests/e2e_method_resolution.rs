@@ -3387,7 +3387,8 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
         &["EFF101"],
     );
     let heuristic = "EFF101 [heuristic]";
-    // What the rows below import: nothing, a class, or the names of a star import.
+    // What the rows below import: nothing, a class, the names of a star import, or two modules
+    // holding a class of the same name.
     let alone: &[(&str, &str)] = &[];
     let imported = &[(
         "pkg/models.py",
@@ -3397,6 +3398,13 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
         "pkg/settings.py",
         "import requests\n\n\nclass Backend(requests.Session):\n    pass\n",
     )][..];
+    let both = &[
+        imported[0],
+        (
+            "pkg/remote.py",
+            "import requests\n\n\nclass Imported(requests.Session):\n    pass\n",
+        ),
+    ][..];
     let rebound = [
         (
             "switched",
@@ -3481,6 +3489,20 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
             heuristic,
             heuristic,
             imported,
+        ),
+        (
+            "module_attribute",
+            "import pkg.models as backend\n\ninstall(backend.Imported)",
+            "EFF101",
+            "EFF101",
+            imported,
+        ),
+        (
+            "module_switched",
+            "import pkg.models as backend\n\n\ndef configure():\n    global backend\n    import pkg.remote as backend\n\n\nconfigure()\ninstall(backend.Imported)",
+            heuristic,
+            heuristic,
+            both,
         ),
     ];
     for (name, rebinding, other, third, modules) in rebound {
