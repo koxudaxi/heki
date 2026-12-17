@@ -120,18 +120,13 @@ pub struct PytestDecls {
     /// ([`aliased_parametrize`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub calls: BTreeMap<String, BTreeSet<String>>,
-    /// The fixture names the `usefixtures` marks in the module's `pytestmark` name: every test
-    /// of the module requests them.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub used: BTreeSet<String>,
-    /// The fixture names the `usefixtures` marks of one function or class name, by its
-    /// qualname: those of its decorators, and for a class those of its `pytestmark`. A mark
-    /// bound to another name is not followed.
+    /// The fixture names the `usefixtures` marks pytest applies to the tests of a function or
+    /// class name, by its qualname ([`mark_place`]), `""` for the module's.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub uses: BTreeMap<String, BTreeSet<String>>,
-    /// The names the parametrize marks of the decorators of a function or class give values
-    /// themselves (not `indirect`), by its qualname: pytest passes the tests the values and
-    /// calls no fixture of those names for them.
+    /// The names the parametrize marks pytest applies to the tests of a function or class give
+    /// values themselves (not `indirect`), placed as [`Self::uses`]: pytest passes the tests
+    /// the values, and calls no fixture of those names for them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub direct: BTreeMap<String, BTreeSet<String>>,
 }
@@ -223,7 +218,6 @@ impl PytestDecls {
             && out.parametrized.is_empty()
             && out.marked.is_empty()
             && out.calls.is_empty()
-            && out.used.is_empty()
             && out.uses.is_empty()
             && !out.generates_tests
             && out.plugins.is_none();
@@ -247,24 +241,20 @@ impl PytestDecls {
         self.parametrizes(name) || (self.marked.keys()).any(|q| self.marks(q, name))
     }
 
-    /// Record the names of a parametrize mark at `span` of `body` ([`place_mark`]), and those
-    /// it gives values itself when a decorator holds it ([`Self::direct`]).
+    /// Record the names of a parametrize mark of `body` ([`place_mark`]), and those it gives
+    /// values itself where pytest applies it ([`Self::direct`]): `at` is the function or class
+    /// whose decorator holds it, and whether `pytestmark` holds it.
     fn add_mark(
         &mut self,
         body: &IrFunction,
-        decorated: &[(Span, &str)],
-        mark: (Span, Vec<String>),
-        indirect: Option<&[String]>,
+        at: (Option<&str>, bool),
+        (names, direct): (Vec<String>, Vec<String>),
     ) {
-        let (span, names) = mark;
-        if let Some(holder) = mark_holder(decorated, span) {
-            let direct = names
-                .iter()
-                .filter(|n| indirect.is_some_and(|i| !i.contains(n)));
-            (self.direct.entry(holder.to_owned()).or_default()).extend(direct.cloned());
+        if let Some(place) = mark_place(body, at) {
+            (self.direct.entry(place).or_default()).extend(direct);
         }
         let places = (&mut self.marked, &mut self.parametrized);
-        place_mark(places, body, decorated, span, names);
+        place_mark(places, body, at.0, names);
     }
 
     /// The fixture `name` the module (`owner` `None`) or the class `owner` defines.
@@ -310,6 +300,16 @@ impl PytestDecls {
         let parametrize = |text: &str| text.rsplit('.').next() == Some("parametrize");
         let mut read_names = ReadNames::new(body);
         let pytestmark = OnceCell::new();
+        // The function or class whose decorator holds the mark the call at `span` makes, and
+        // whether `pytestmark` holds it.
+        let held = |span: Span, dst: Option<VarId>| {
+            let holder = mark_holder(decorated, span);
+            let marks = || pytestmark.get_or_init(|| pytestmark_marks(body, &defs));
+            (
+                holder,
+                holder.is_none() && dst.is_some_and(|d| marks().contains(&d)),
+            )
+        };
         for i in body.blocks.iter().flat_map(|b| &b.insts) {
             let (read, args, kwargs) = match &i.kind {
                 InstKind::MethodCall {
@@ -318,26 +318,14 @@ impl PytestDecls {
                     kwargs,
                     ..
                 } if method == "parametrize" => {
-                    let names = argnames(&defs, args, kwargs);
-                    let indirect = indirect_names(&defs, args, kwargs, &names);
-                    self.add_mark(body, decorated, (i.span, names), indirect.as_deref());
+                    let at = held(i.span, i.kind.dst());
+                    self.add_mark(body, at, parametrized_names(&defs, args, kwargs));
                     continue;
                 }
-                InstKind::MethodCall {
-                    dst, method, args, ..
-                } if method == "usefixtures" => {
+                InstKind::MethodCall { method, args, .. } if method == "usefixtures" => {
                     let names = (args.iter()).filter_map(|&a| string_literal_var(&defs, a));
-                    let pytestmark = pytestmark.get_or_init(|| pytestmark_marks(body, &defs));
-                    let holder = match mark_holder(decorated, i.span) {
-                        Some(holder) => Some(holder),
-                        None if !pytestmark.contains(dst) => continue,
-                        None => body.is_class_body.then_some(body.qualname.as_str()),
-                    };
-                    match holder {
-                        Some(holder) => {
-                            (self.uses.entry(holder.to_owned()).or_default()).extend(names)
-                        }
-                        None => self.used.extend(names),
+                    if let Some(place) = mark_place(body, held(i.span, i.kind.dst())) {
+                        (self.uses.entry(place).or_default()).extend(names);
                     }
                     continue;
                 }
@@ -365,9 +353,8 @@ impl PytestDecls {
                         || (decls.resolve_dotted(callee, false)).is_some_and(|s| parametrize(&s))
                         || callee_var.is_some_and(|v| read_names.reads_parametrize(v));
                     if named_parametrize {
-                        let names = argnames(&defs, args, kwargs);
-                        let indirect = indirect_names(&defs, args, kwargs, &names);
-                        self.add_mark(body, decorated, (i.span, names), indirect.as_deref());
+                        let at = held(i.span, i.kind.dst());
+                        self.add_mark(body, at, parametrized_names(&defs, args, kwargs));
                         continue;
                     }
                     // The name the callee reads, through the body's own names for it (`local =
@@ -379,9 +366,8 @@ impl PytestDecls {
             };
             let resolved = decls.resolve_dotted(&read, false);
             if resolved.as_deref().is_some_and(parametrize) {
-                let names = argnames(&defs, args, kwargs);
-                let indirect = indirect_names(&defs, args, kwargs, &names);
-                self.add_mark(body, decorated, (i.span, names), indirect.as_deref());
+                let at = held(i.span, i.kind.dst());
+                self.add_mark(body, at, parametrized_names(&defs, args, kwargs));
             } else if let Some(object) = resolved
                 && imported(&read, decls)
                 && !pytest_object(&object)
@@ -394,7 +380,7 @@ impl PytestDecls {
     }
 }
 
-/// Record the names of a mark at `span` of `body`: in `by_holder` for the function or class
+/// Record the names of a mark of `body`: in `by_holder` for the function or class `holder`
 /// whose decorator holds it, else in `outside` (it may apply to any test of the module), and in
 /// `by_holder` for the class of a class body too.
 fn place_mark(
@@ -403,11 +389,10 @@ fn place_mark(
         &mut BTreeSet<String>,
     ),
     body: &IrFunction,
-    decorated: &[(Span, &str)],
-    span: Span,
+    holder: Option<&str>,
     names: Vec<String>,
 ) {
-    if let Some(qualname) = mark_holder(decorated, span) {
+    if let Some(qualname) = holder {
         (by_holder.entry(qualname.to_owned()).or_default()).extend(names);
         return;
     }
@@ -423,6 +408,18 @@ fn mark_holder<'d>(decorated: &[(Span, &'d str)], span: Span) -> Option<&'d str>
     (decorated.iter())
         .find(|(at, _)| at.start <= span.start && span.end <= at.end)
         .map(|(_, qualname)| *qualname)
+}
+
+/// Where pytest applies a mark of `body` held `at` ([`PytestDecls::read_body`]): to the tests of
+/// the function or class whose decorator holds it, or for a mark in `pytestmark`, of the class
+/// of a class body or of the module (`""`). A mark bound to another name is not followed.
+fn mark_place(body: &IrFunction, at: (Option<&str>, bool)) -> Option<String> {
+    match at {
+        (Some(holder), _) => Some(holder.to_owned()),
+        (None, false) => None,
+        (None, true) if body.is_class_body => Some(body.qualname.clone()),
+        (None, true) => Some(String::new()),
+    }
 }
 
 /// The marks `body` binds to `pytestmark`: the value it stores under the name, or each item of
@@ -446,6 +443,23 @@ fn pytestmark_marks(body: &IrFunction, defs: &FxHashMap<VarId, &InstKind>) -> Fx
         _ => vec![value],
     });
     items.collect()
+}
+
+/// The names a parametrize call gives values ([`argnames`]), and those of them it gives values
+/// itself: all but those it hands to their fixtures by `indirect`, none when heki cannot read
+/// `indirect`.
+fn parametrized_names(
+    defs: &FxHashMap<VarId, &InstKind>,
+    args: &[VarId],
+    kwargs: &[(Option<String>, VarId)],
+) -> (Vec<String>, Vec<String>) {
+    let names = argnames(defs, args, kwargs);
+    let indirect = indirect_names(defs, args, kwargs, &names).unwrap_or_else(|| names.clone());
+    let direct: Vec<String> = (names.iter())
+        .filter(|n| !indirect.contains(n))
+        .cloned()
+        .collect();
+    (names, direct)
 }
 
 /// The names of `names` a parametrize call gives its fixtures (`indirect=True`, or a list or
@@ -1002,14 +1016,13 @@ impl<'p> FixtureCallers<'p> {
             }
         }
         let mut out: FxHashMap<FuncKey, Vec<FixtureCaller>> = FxHashMap::default();
-        for ((requester, name), (by, fixtures)) in requests {
-            let Some(function) = function_of(&requester) else {
-                continue;
-            };
+        let spans = (requests.into_iter())
+            .filter_map(|(key, found)| Some((function_of(&key.0)?.undecorated, key, found)));
+        for (span, (requester, name), (by, fixtures)) in spans {
             for fixture in &fixtures {
                 out.entry(fixture.clone()).or_default().push(FixtureCaller {
                     requester: requester.clone(),
-                    span: function.undecorated,
+                    span,
                     name: name.clone(),
                     by,
                     candidates: fixtures.len(),
@@ -1391,9 +1404,10 @@ impl TypeCtx<'_> {
                     .entry(class)
                     .or_insert_with(|| self.class_marks(class))
             });
-            let own_direct = pytest.and_then(|d| d.direct.get(&f.qualname)).into_iter();
+            let direct = |place: &str| pytest.and_then(|d| d.direct.get(place)).into_iter();
             let class_direct = marks.map(|m| &m.direct).into_iter();
-            let mut asked: FxHashSet<&str> = (own_direct.chain(class_direct))
+            let mut asked: FxHashSet<&str> = (direct(&f.qualname).chain(class_direct))
+                .chain(direct(""))
                 .flatten()
                 .map(String::as_str)
                 .collect();
@@ -1458,7 +1472,7 @@ impl TypeCtx<'_> {
     /// `conftest.py` files above it, and of the plugins `pytest_plugins` names.
     fn module_requests(&self) -> Vec<(String, RequestedBy)> {
         let module = self.module_name();
-        let used = (self.module.pytest.iter()).flat_map(|d| d.used.iter().cloned());
+        let used = (self.module.pytest.iter()).flat_map(|d| d.uses.get("").into_iter().flatten());
         let declaring =
             (self.project.pytest_modules(PLUGINS).iter()).filter_map(|m| self.project.module(m));
         let plugins = plugin_modules(declaring).unwrap_or_default();
@@ -1469,30 +1483,38 @@ impl TypeCtx<'_> {
         );
         let autouse = (places.filter_map(|m| self.project.module(&m)))
             .flat_map(|decls| self.autouse_at(decls));
-        (used.map(|name| (name, RequestedBy::Usefixtures)))
+        (used.map(|name| (name.clone(), RequestedBy::Usefixtures)))
             .chain(autouse.map(|name| (name, RequestedBy::Autouse)))
             .collect()
     }
 
     /// The marks of the project classes whose marks and fixtures apply to the tests of the class
-    /// `class` of the module ([`Self::node_classes`]).
+    /// `class` of the module ([`Self::node_classes`]), and the autouse fixtures of each of
+    /// pytest's class nodes: the fixtures its class's attributes hold by MRO, so that a class
+    /// defining a fixture of the name an autouse fixture of a base has turns it off.
     fn class_marks(&self, class: &str) -> ClassMarks {
-        let classes = self.node_classes(self.module_name(), class, 0);
-        let places = (classes.iter()).filter_map(|c| {
-            let (module, decls) = self.project_module_of(c)?;
-            let owner = c[module.len()..].strip_prefix('.').unwrap_or(c);
-            Some((owner, decls.pytest.as_deref()?))
-        });
         let mut out = ClassMarks::default();
         let mut autouse = Vec::new();
-        for (owner, pytest) in places {
-            let marked = pytest.uses.get(owner).into_iter().flatten();
-            (out.requests).extend(marked.map(|name| (name.clone(), RequestedBy::Usefixtures)));
-            out.direct
-                .extend(pytest.direct.get(owner).into_iter().flatten().cloned());
-            let defined = pytest.fixtures.values().flat_map(BTreeMap::values);
-            let own = defined.filter(|f| f.autouse && f.owner.as_deref() == Some(owner));
-            autouse.extend(own.map(|f| (f.name.clone(), RequestedBy::Autouse)));
+        for node in enclosing_classes(self.module_name(), class) {
+            let mut held = FxHashSet::default();
+            let classes = (self.project.mro_of(&node).into_iter())
+                .filter(|c| self.project.is_project_class(c));
+            let places = classes.filter_map(|c| {
+                let (module, decls) = self.project_module_of(&c)?;
+                let owner = c[module.len()..].strip_prefix('.').unwrap_or(&c).to_owned();
+                Some((owner, decls.pytest.as_deref()?))
+            });
+            for (owner, pytest) in places {
+                let marked = pytest.uses.get(&owner).into_iter().flatten();
+                (out.requests).extend(marked.map(|name| (name.clone(), RequestedBy::Usefixtures)));
+                out.direct
+                    .extend(pytest.direct.get(&owner).into_iter().flatten().cloned());
+                let defined = pytest.fixtures.values().flat_map(BTreeMap::values);
+                let own = defined.filter(|f| f.owner.as_deref() == Some(&owner));
+                let visible = own.filter(|f| held.insert(f.name.clone()));
+                let on = visible.filter(|f| f.autouse);
+                autouse.extend(on.map(|f| (f.name.clone(), RequestedBy::Autouse)));
+            }
         }
         out.requests.extend(autouse);
         out

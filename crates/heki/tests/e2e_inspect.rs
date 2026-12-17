@@ -1961,6 +1961,19 @@ def test_indirect(value):
     pass
 
 
+@pytest.mark.parametrize(("value", "plugged"), [(3, 4)], indirect=["value"])
+def test_listed(value, plugged):
+    pass
+
+
+FIXTURES = ["value"]
+
+
+@pytest.mark.parametrize("value", [3], indirect=FIXTURES)
+def test_named_list(value):
+    pass
+
+
 def helper(value):
     return value
 "#,
@@ -2018,6 +2031,39 @@ def test_plain():
         "import pytest\n\npytestmark = [pytest.mark.usefixtures(\"marked\")]\n\n\ndef test_in_module():\n    pass\n",
     ),
     (
+        "tests/test_module_param.py",
+        "import pytest\n\npytestmark = [pytest.mark.usefixtures(\"marked\"), pytest.mark.parametrize(\"value\", [5])]\n\n\ndef test_param_module(value):\n    pass\n",
+    ),
+    (
+        "tests/test_off.py",
+        r#"import pytest
+
+from sel.core import changed
+
+
+class Base:
+    @pytest.fixture(autouse=True)
+    def reset(self):
+        changed()
+
+
+class TestOn(Base):
+    def test_on(self):
+        pass
+
+
+class TestOff(Base):
+    pytestmark = pytest.mark.parametrize("value", [5])
+
+    @pytest.fixture
+    def reset(self):
+        pass
+
+    def test_off(self, value):
+        pass
+"#,
+    ),
+    (
         "tests/test_class.py",
         r#"import pytest
 
@@ -2050,6 +2096,11 @@ def value():
 @pytest.fixture(autouse=True)
 def reset():
     other()
+
+
+@pytest.fixture
+def wrapped(wrapped):
+    return wrapped
 "#,
     ),
     (
@@ -2089,9 +2140,10 @@ fn callers_include_the_tests_and_fixtures_pytest_calls_a_fixture_for() {
     }
     // As `pytest --fixtures-per-test` binds them: `test_near` gets the `value` of its own
     // directory's `conftest.py`, and so does `wrapped` for `test_sub_wrapped`; `test_missing`
-    // requests a name no fixture has, `test_direct` gets its value from its parametrize mark,
-    // `helper` is no test, the mark bound to `requires_marked` applies to no test, and the
-    // autouse fixtures of `tests/sub` run for the tests below it only.
+    // requests a name no fixture has, `test_direct`, `test_off` and `test_param_module` get
+    // `value` from a parametrize mark, `helper` is no test, the mark bound to `requires_marked`
+    // applies to no test, `TestOff` turns the autouse `reset` of its base off, and the autouse
+    // fixtures of `tests/sub` run for the tests below it only.
     let changed = report_with(&p, &["sel.core.changed", "--callers", "--depth", "3"]);
     let marked = "tests.conftest.marked";
     let value = "tests.conftest.value";
@@ -2104,13 +2156,18 @@ fn callers_include_the_tests_and_fixtures_pytest_calls_a_fixture_for() {
             format!("2 tests.test_mark.TestMarked.test_in_class <- {marked}: marked usefixtures"),
             format!("2 tests.test_mark.test_marked <- {marked}: marked usefixtures"),
             format!("2 tests.test_module_mark.test_in_module <- {marked}: marked usefixtures"),
+            format!("2 tests.test_module_param.test_param_module <- {marked}: marked usefixtures"),
             format!("2 tests.conftest.wrapped <- {value}: value parameter (of 2)"),
             format!("2 tests.test_param.test_async <- {value}: value parameter"),
             format!("2 tests.test_param.test_indirect <- {value}: value parameter"),
+            format!("2 tests.test_param.test_listed <- {value}: value parameter"),
+            format!("2 tests.test_param.test_named_list <- {value}: value parameter"),
             format!("2 tests.test_param.test_uses <- {value}: value parameter"),
             "2 tests.test_param.test_plugged <- tests.plugin.plugged: plugged parameter".into(),
             "2 tests.test_class.TestGroup.test_local <- tests.test_class.TestGroup.local: local parameter".into(),
-            "3 tests.sub.test_near.test_sub_wrapped <- tests.conftest.wrapped: wrapped parameter".into(),
+            "2 tests.test_off.TestOn.test_on <- tests.test_off.Base.reset: reset autouse".into(),
+            // A fixture requesting the name it defines gets the one its place overrides.
+            "3 tests.sub.conftest.wrapped <- tests.conftest.wrapped: wrapped parameter".into(),
             "3 tests.test_param.test_wrapped <- tests.conftest.wrapped: wrapped parameter".into(),
         ]
     );
@@ -2142,10 +2199,12 @@ fn callers_include_the_tests_and_fixtures_pytest_calls_a_fixture_for() {
     assert_eq!(
         callers_text("tests.conftest.value"),
         [
-            "callers  4",
+            "callers  6",
             "  wrapped  tests/conftest.py:17  (fixture value, 1 of 2 candidates)",
             "  test_param.test_async  tests/test_param.py:16  (fixture value)",
             "  test_param.test_indirect  tests/test_param.py:30  (fixture value)",
+            "  test_param.test_listed  tests/test_param.py:35  (fixture value)",
+            "  test_param.test_named_list  tests/test_param.py:43  (fixture value)",
             "  test_param.test_uses  tests/test_param.py:4  (fixture value)",
         ]
     );
@@ -2162,11 +2221,13 @@ fn callers_include_the_tests_and_fixtures_pytest_calls_a_fixture_for() {
     assert_eq!(
         usefixtures[..3],
         [
-            "callers  6",
+            "callers  7",
             "  test_near.test_deep  tests/sub/test_near.py:5  (fixture marked)",
             "  TestBody.test_body  tests/test_mark.py:22  (usefixtures marked)",
         ]
     );
+    let off = callers_text("tests.test_off.TestOff.reset");
+    assert_eq!(off[0], "callers    none in the checked files");
     // Settings that change which functions pytest collects leave the tests unknown.
     let settings =
         "[project]\nname = \"t\"\n\n[tool.pytest.ini_options]\npython_functions = [\"check_*\"]\n";
