@@ -68,6 +68,8 @@ struct Whole {
     #[serde(skip)]
     finding: Option<String>,
     #[serde(skip)]
+    claim_sinks: Vec<String>,
+    #[serde(skip)]
     takes_report_of: Vec<Diagnostic>,
 }
 

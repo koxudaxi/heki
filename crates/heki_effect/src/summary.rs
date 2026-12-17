@@ -1482,6 +1482,17 @@ pub(crate) struct BindingTests {
     at_stores: OnceCell<FxHashMap<(usize, BlockId), Vec<InputGuard>>>,
 }
 
+/// What the tests a call's block establishes make of one target of a call running one of several
+/// ([`Extractor::held_alternatives`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetHeld {
+    Runs,
+    /// The call leaves it out ([`CallSite::left_out`]).
+    LeftOut,
+    /// It does not run at the call.
+    RuledOut,
+}
+
 /// The stores of one attribute name ([`BindingTests::stores`]): through `self` in a method, by
 /// the method's class, and through another receiver.
 #[derive(Default)]
@@ -8903,44 +8914,84 @@ impl<'a> Extractor<'a> {
     }
 
     /// The targets of a method call on `recv` running one of several, each with the classes
-    /// whose method it is (`TypeCtx::alternative_method_callees`), and whether the call leaves
-    /// it out where the tests `facts` hold: a library method of classes the receiver holds only
-    /// under tests these do not establish ([`Self::binding_guards`]), while another target
-    /// stays. A target left out keeps its site, so a claim of what every target does still
-    /// counts it, and adds no effect the call may have ([`Self::left_out`]).
+    /// whose method it is (`TypeCtx::alternative_method_callees`), as the tests `facts` the
+    /// call's block establishes decide them, each with whether the call leaves it out
+    /// ([`CallSite::left_out`]). A test of the receiver itself (`isinstance(self.client,
+    /// Session)`) runs the targets of the classes it admits and rules out the others, and a
+    /// test the stores of a target's classes passed ([`Self::binding_guards`]) runs it where
+    /// the block establishes the test and rules it out where the block makes it fail: a target
+    /// ruled out is none of the call's, and nothing stands for it. A library target whose
+    /// stores' tests the block neither establishes nor rules out is left out while another
+    /// target runs. Tests that would rule out every target decide none.
     fn held_alternatives(
         &self,
         alternatives: Vec<(Callee, Vec<String>)>,
         recv: VarId,
         facts: &[InputGuard],
     ) -> Vec<(Callee, bool)> {
-        let held = |classes: &[String]| {
-            (self.binding_guards(recv, classes).iter()).all(|t| facts.contains(t))
+        let slot = self.receiver_slot(recv);
+        let of_receiver = |g: &&InputGuard| {
+            (slot.as_ref()).is_some_and(|(param, attr, _)| {
+                g.subject.param == *param && g.subject.attr.as_ref() == Some(attr)
+            })
         };
-        let out: Vec<(Callee, bool)> = (alternatives.into_iter())
+        // What a test of the receiver establishes of an instance of `class`: whether it runs.
+        let tested = |class: &String| {
+            facts
+                .iter()
+                .filter(of_receiver)
+                .find_map(|g| match &g.test {
+                    GuardTest::IsInstance(test) => {
+                        let derives = |k: &String| self.cx.project.derives_from(class, k);
+                        Some(test.classes.iter().any(derives) == g.holds)
+                    }
+                    _ => None,
+                })
+        };
+        let fails = |t: &InputGuard| {
+            (facts.iter()).any(|g| g.subject == t.subject && g.test == t.test && g.holds != t.holds)
+        };
+        let held = |callee: &Callee, classes: &[String]| {
+            let tests: Vec<Option<bool>> = classes.iter().map(tested).collect();
+            let bound = self.binding_guards(recv, classes);
+            let refused = !tests.is_empty() && tests.iter().all(|t| *t == Some(false));
+            if tests.contains(&Some(true)) {
+                TargetHeld::Runs
+            } else if refused || bound.iter().any(fails) {
+                TargetHeld::RuledOut
+            } else if bound.iter().all(|t| facts.contains(t))
+                || !matches!(callee, Callee::External(_))
+            {
+                TargetHeld::Runs
+            } else {
+                TargetHeld::LeftOut
+            }
+        };
+        let decided: Vec<(Callee, TargetHeld)> = (alternatives.into_iter())
             .map(|(c, classes)| {
-                let left_out = matches!(c, Callee::External(_)) && !held(&classes);
-                (c, left_out)
+                let h = held(&c, &classes);
+                (c, h)
             })
             .collect();
-        let stays = out
+        let resolved = |(c, _): &&(Callee, TargetHeld)| *c != Callee::Unresolved;
+        let every_out = decided
             .iter()
-            .any(|(c, left_out)| !left_out && *c != Callee::Unresolved);
-        out.into_iter()
-            .map(|(c, left_out)| (c, left_out && stays))
+            .filter(resolved)
+            .all(|(_, h)| *h == TargetHeld::RuledOut);
+        let some_run = decided
+            .iter()
+            .filter(resolved)
+            .any(|(_, h)| *h == TargetHeld::Runs);
+        (decided.into_iter())
+            .filter(|(_, h)| every_out || *h != TargetHeld::RuledOut)
+            .map(|(c, h)| (c, h == TargetHeld::LeftOut && some_run))
             .collect()
     }
 
-    /// The tests of the function's inputs under which the attribute of a parameter's object that
-    /// `recv` reads (`self._file`) holds an instance of one of `classes`: the tests of another
-    /// attribute of the same object, one only its constructor binds, that every store that may
-    /// bind such an instance there has passed, so they hold wherever it is read. With
-    /// `self._file = Path(p).open("rb")` stored only under `isinstance(self._input, PathLike)`,
-    /// and `_input` bound in `__init__` alone, a method of the file runs only where that test
-    /// holds.
-    fn binding_guards(&self, recv: VarId, classes: &[String]) -> Vec<InputGuard> {
-        // An item a target takes from a tuple display (`file, self._file = self._file, None`)
-        // is the display's item.
+    /// The parameter and the attribute of it that `recv` reads (`self._file`), with the class of
+    /// the parameter's object, when it is one: also through an item a target takes from a tuple
+    /// display (`file, self._file = self._file, None`), which is the display's item.
+    fn receiver_slot(&self, recv: VarId) -> Option<(u8, String, String)> {
         let shape = self.shape;
         let item = |inst: &Inst| {
             if let InstKind::SubscriptLoad {
@@ -8971,7 +9022,7 @@ impl<'a> Extractor<'a> {
             .inst(shape.copy_root(recv))
             .and_then(item)
             .unwrap_or(recv);
-        let read = match self.param_slot_alias.get(&recv) {
+        match self.param_slot_alias.get(&recv) {
             Some((param, Slot::Attr(attr))) => (self.f.params.get(usize::from(*param)))
                 .filter(|p| !p.is_vararg && !p.is_kwarg)
                 .and_then(|p| self.val(p.var))
@@ -8980,14 +9031,24 @@ impl<'a> Extractor<'a> {
                         .first()
                         .filter(|_| matches!(v, Val::Inst(..)))
                 })
-                .map(|holder| (*param, attr, holder.clone())),
+                .map(|holder| (*param, attr.clone(), holder.clone())),
             _ => None,
-        };
-        let Some((param, attr, holder)) = read else {
+        }
+    }
+
+    /// The tests of the function's inputs under which the attribute of a parameter's object that
+    /// `recv` reads (`self._file`) holds an instance of one of `classes`: the tests of another
+    /// attribute of the same object, one only its constructor binds, that every store that may
+    /// bind such an instance there has passed, so they hold wherever it is read. With
+    /// `self._file = Path(p).open("rb")` stored only under `isinstance(self._input, PathLike)`,
+    /// and `_input` bound in `__init__` alone, a method of the file runs only where that test
+    /// holds.
+    fn binding_guards(&self, recv: VarId, classes: &[String]) -> Vec<InputGuard> {
+        let Some((param, attr, holder)) = self.receiver_slot(recv) else {
             return Vec::new();
         };
         let each: Vec<Rc<[InputGuard]>> = (classes.iter())
-            .map(|c| self.bound_tests(&holder, attr, c))
+            .map(|c| self.bound_tests(&holder, &attr, c))
             .collect();
         let common = each.first().into_iter().flat_map(|first| first.iter());
         (common.filter(|g| each.iter().all(|tests| tests.contains(g))))

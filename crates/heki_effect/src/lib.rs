@@ -3863,11 +3863,10 @@ pub struct CallSite {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub one_of: Option<OneOfTarget>,
     /// For a library target of such a call: the call leaves it out where it is made, as the
-    /// receiver holds an instance of its classes only under tests the call does not establish.
-    /// The site counts as a target where a claim needs what every target does, and has no
-    /// effect the call may have (`ProjectIndex::site_effects`).
+    /// receiver holds an instance of its classes only under tests the call's block neither
+    /// establishes nor rules out. Read through [`Self::left_out`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub left_out: bool,
+    pub(crate) left_out: bool,
 }
 
 /// Which target of a call running one of several a call site is the call of
@@ -4032,6 +4031,13 @@ pub enum Items {
 }
 
 impl CallSite {
+    /// Whether the call leaves this library target out where it is made ([`CallSite::one_of`]):
+    /// no report rests on it alone and it adds no effect the call may have, yet a claim of what
+    /// every target of the call does counts it, and so does the set of calls a claim names.
+    pub fn left_out(&self) -> bool {
+        self.left_out
+    }
+
     /// The call a site stands for, shared by the call's own site and every site of the object
     /// it returns: the call's span and target. Other calls of the same callees with the same
     /// arguments have the target too, but not the span.

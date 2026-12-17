@@ -5092,6 +5092,7 @@ class Field:
 /// where the call's block does not establish the test the session's method is left out, yet a
 /// claim that every target waits still counts it, so a call whose other target waits too is
 /// exact, and one whose other target does not wait is not reported where the test is not made.
+/// Where the block makes the test fail, the session's method does not run at all.
 const BOUND_CLIENTS: &str = r#"import requests
 
 
@@ -5116,6 +5117,11 @@ class Worker:
 
     async def run(self, url):
         return self.client.get(url)  # EFF101
+
+    async def run_anonymous(self, url):
+        if self.token is None:
+            return self.client.get(url)  # EFF101
+        return None
 
 
 class Idle:
