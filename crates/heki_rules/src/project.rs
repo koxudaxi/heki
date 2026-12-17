@@ -1483,6 +1483,7 @@ impl FileError {
             fails_run_by_config: false,
             baseline_never: false,
             finding: None,
+            claim_sinks: Vec::new(),
             takes_report_of: Vec::new(),
         })
     }
@@ -2725,6 +2726,7 @@ impl SuppressionReport {
             fails_run_by_config: false,
             baseline_never: false,
             finding: None,
+            claim_sinks: Vec::new(),
             takes_report_of: Vec::new(),
         }
     }
