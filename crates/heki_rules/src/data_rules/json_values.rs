@@ -152,39 +152,41 @@ impl<'a> Rule<'a> {
             && let [child] = callees.as_slice()
             && self.children.contains(child)
             && !seen.iter().any(|s| std::ptr::eq(*s, source))
+            && let Some(named) = self.handed_to(facts, *span, child)
         {
             seen.push(source);
-            let handing = |f: &&'a DataFlow| {
-                (f.ends.iter()).any(|e| {
-                    matches!(e, DataEnd::Arg { site, callee, .. } if site == span && callee == child)
-                })
-            };
-            let returning =
-                |f: &&'a DataFlow| f.ends.iter().any(|e| matches!(e, DataEnd::Return(_)));
-            let named = |flows: &'a [DataFlow], pick: &dyn Fn(&&'a DataFlow) -> bool| {
-                (flows.iter())
-                    .filter(|f| !matches!(f.source, DataSource::Param(_)) && pick(f))
-                    .min_by_key(|f| !self.admits(&f.source))
-            };
-            if let Some(f) = named(&facts.flows, &handing) {
-                source = &f.source;
-            } else if let Some(child) = self.facts(child)
-                && let Some(f) = named(&child.flows, &returning)
-            {
-                (facts, source) = (child, &f.source);
-            } else {
-                break;
-            }
+            (facts, source) = named;
         }
         source
     }
 
-    /// Whether the rule takes `source` as a data value of its own.
-    fn admits(&self, source: &DataSource) -> bool {
-        match self.live {
-            Live::Loaded => source.is_loaded(),
-            _ => source.is_own(),
-        }
+    /// The value a function (`facts`) hands the comprehension `child` it calls at `span`, or
+    /// else the one the comprehension's own code returns, with the facts holding its flow: a
+    /// value of a source the rule takes first, never a parameter's.
+    fn handed_to(
+        &self,
+        facts: &'a DataValueFacts,
+        span: Span,
+        child: &FuncKey,
+    ) -> Option<(&'a DataValueFacts, &'a DataSource)> {
+        let admits = |f: &DataFlow| match self.live {
+            Live::Loaded => f.source.is_loaded(),
+            _ => f.source.is_own(),
+        };
+        let handing = (facts.flows.iter()).filter(|f| {
+            (f.ends.iter()).any(|e| {
+                matches!(e, DataEnd::Arg { site, callee, .. } if *site == span && callee == child)
+            })
+        });
+        let own = self.facts(child).into_iter().flat_map(|c| {
+            (c.flows.iter())
+                .filter(|f| f.ends.iter().any(|e| matches!(e, DataEnd::Return(_))))
+                .map(move |f| (c, f))
+        });
+        (handing.map(|f| (facts, f)).chain(own))
+            .filter(|(_, f)| !matches!(f.source, DataSource::Param(_)))
+            .min_by_key(|(_, f)| !admits(f))
+            .map(|(facts, f)| (facts, &f.source))
     }
 }
 

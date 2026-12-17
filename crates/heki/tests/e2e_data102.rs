@@ -960,6 +960,14 @@ def names_only(names: list[str]):
 
 def compared_with_text(names: list[str]):
     return [n for n in names if n == 1]
+
+
+def parsed_lines(lines: list[str]):
+    return set([json.loads(line) for line in lines])  # DATA102
+
+
+def first_flag(text):
+    return not [v for v in json.loads(text)][0]  # DATA103
 "#;
 
 fn comprehensions_project(name: &str, requires: &str) -> Project {
@@ -994,7 +1002,11 @@ fn a_site_in_a_comprehension_or_generator_expression_is_reported_in_place_in_eve
     let p = comprehensions_project("data102_comprehensions_message", ">=3.11");
     let (_, stdout, stderr) = p.check(&["--output-format", "json"]);
     let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{stderr}"));
-    for (line, qualname) in [(11, "setcomp"), (35, "built_then_hashed")] {
+    for (line, qualname) in [
+        (11, "setcomp"),
+        (35, "built_then_hashed"),
+        (71, "parsed_lines"),
+    ] {
         let d = (diags.iter())
             .find(|d| d["line"] == line)
             .unwrap_or_else(|| panic!("{stdout}"));
