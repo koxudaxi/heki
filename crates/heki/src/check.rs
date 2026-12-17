@@ -13,10 +13,9 @@ use anyhow::{Result, bail};
 use heki_ast::LineIndex;
 use heki_diagnostics::{
     BaselineKey, BaselineUpgrade, BaselineVersion, Cell, Certainty, CountUnit, Diagnostic,
-    EntryContract, Groups,
-    KeyCounts, NoticeKind, RatchetBaseline, RatchetComparison, Regression, Release, RunNotice,
-    StaleEntry, Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts, baseline_counts,
-    fix_python_source, github_escape, path_bytes, path_text, render, unified_diff,
+    EntryContract, Groups, KeyCounts, NoticeKind, RatchetBaseline, RatchetComparison, Regression,
+    Release, RunNotice, StaleEntry, Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts,
+    baseline_counts, fix_python_source, github_escape, path_bytes, path_text, render, unified_diff,
 };
 use heki_effect::ProjectIndex;
 use heki_env::problem::INVALID_SYNTAX;
@@ -1707,8 +1706,8 @@ impl RunBaseline {
         let path = (!args.no_baseline)
             .then(|| baseline_path(&args.analysis, env))
             .flatten();
-        if let Some(name) = (args.record_contract.iter())
-            .find(|name| !heki_rules::names_contract(&env.cfg, name))
+        if let Some(name) =
+            (args.record_contract.iter()).find(|name| !heki_rules::names_contract(&env.cfg, name))
         {
             return Err(Problem::new(format!(
                 "`--record-contract {name}` names no contract of the configuration"
@@ -1899,7 +1898,8 @@ fn named_contract_keys(
     if args.record_contract.is_empty() {
         return BTreeSet::new();
     }
-    let names = |c: &EntryContract| matches!(c, EntryContract::Name(n) if args.record_contract.contains(n));
+    let names =
+        |c: &EntryContract| matches!(c, EntryContract::Name(n) if args.record_contract.contains(n));
     let named = |d: &Diagnostic| {
         let contracts = contracts_of(d);
         !contracts.is_empty() && contracts.iter().all(names)
@@ -1911,7 +1911,9 @@ fn named_contract_keys(
             *of_named.entry(key).or_insert(true) &= named;
         }
     }
-    (of_named.into_iter()).filter_map(|(key, named)| named.then_some(key)).collect()
+    (of_named.into_iter())
+        .filter_map(|(key, named)| named.then_some(key))
+        .collect()
 }
 
 /// A contract with `baseline = "never"` lists every allowed site itself: a baseline entry that
@@ -2151,7 +2153,10 @@ fn report(
                 None => RatchetBaseline::from_counts(counts, contracts),
             };
             baseline.save(bp)?;
-            let noun = recorded.as_ref().map_or(CountUnit::Sites, |b| b.version.unit()).noun();
+            let noun = recorded
+                .as_ref()
+                .map_or(CountUnit::Sites, |b| b.version.unit())
+                .noun();
             for m in &moves {
                 let (to, sites) = (&m.key, m.sites.count);
                 log!(

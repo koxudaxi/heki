@@ -513,7 +513,10 @@ fn the_stop_hook_hands_a_failing_or_broken_run_back_once() {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
     let page = repo_file(PAGE);
-    let after = page.split_once("### A Stop hook for Claude Code").unwrap().1;
+    let after = page
+        .split_once("### A Stop hook for Claude Code")
+        .unwrap()
+        .1;
     let script = after.split_once("```sh\n").unwrap().1;
     let script = script.split_once("```").unwrap().0;
     let p = Project::new("stop_hook");
@@ -539,7 +542,12 @@ fn the_stop_hook_hands_a_failing_or_broken_run_back_once() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
         let out = child.wait_with_output().unwrap();
         (
             out.status.code().unwrap(),
@@ -553,7 +561,10 @@ fn the_stop_hook_hands_a_failing_or_broken_run_back_once() {
     std::os::unix::fs::symlink(heki_exe(), bin.join("heki")).unwrap();
     assert_eq!(hook(stop), (0, String::new()));
     // A report that fails the run (exit code 1).
-    p.write("a.py", "import time\n\n\nasync def handler():\n    time.sleep(1)\n");
+    p.write(
+        "a.py",
+        "import time\n\n\nasync def handler():\n    time.sleep(1)\n",
+    );
     let (code, stderr) = hook(stop);
     assert_eq!(code, 2, "{stderr}");
     assert!(stderr.contains("a.py:5:5: EFF101"), "{stderr}");

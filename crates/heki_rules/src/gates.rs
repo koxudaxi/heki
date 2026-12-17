@@ -63,8 +63,11 @@ fn name_of<'c>(config: &'c HekiConfig, kind: &str, index: usize) -> Option<&'c s
 /// Whether a contract of `config`, of any kind, has the name `name`: the one it writes, or the
 /// one heki derives for it.
 pub fn names_contract(config: &HekiConfig, name: &str) -> bool {
-    (HekiConfig::CONTRACT_KEYS.iter())
-        .any(|kind| (0..).map_while(|i| name_of(config, kind, i)).any(|n| n == name))
+    (HekiConfig::CONTRACT_KEYS.iter()).any(|kind| {
+        (0..)
+            .map_while(|i| name_of(config, kind, i))
+            .any(|n| n == name)
+    })
 }
 
 /// The contracts of `config` a report is of, as a baseline entry names them: by `name`

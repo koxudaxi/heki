@@ -198,9 +198,14 @@ fn shop(name: &str, more: &str) -> Project {
 /// The baseline entries of `p` as `path qualname target group`, sorted.
 fn grouped(p: &Project) -> Vec<String> {
     let base: toml::Value = toml::from_str(&p.read("base.toml")).unwrap();
-    let field = |e: &toml::Value, name: &str| e.get(name).map_or("-", |v| v.as_str().unwrap()).to_owned();
+    let field =
+        |e: &toml::Value, name: &str| e.get(name).map_or("-", |v| v.as_str().unwrap()).to_owned();
     let mut out: Vec<String> = (base["entries"].as_array().into_iter().flatten())
-        .map(|e| ["path", "qualname", "target", "group"].map(|f| field(e, f)).join(" "))
+        .map(|e| {
+            ["path", "qualname", "target", "group"]
+                .map(|f| field(e, f))
+                .join(" ")
+        })
         .collect();
     out.sort();
     out
@@ -209,7 +214,10 @@ fn grouped(p: &Project) -> Vec<String> {
 #[test]
 fn accepted_moves_give_a_renamed_function_or_moved_file_its_entry_and_group() {
     let p = shop("baseline_moves", "");
-    p.write("shop/views.py", &VIEWS.replace("legacy_cancel", "cancel_old"));
+    p.write(
+        "shop/views.py",
+        &VIEWS.replace("legacy_cancel", "cancel_old"),
+    );
     let before = p.read("base.toml");
     // A plain update refuses the site in its new function, and its help offers no deletion.
     let (code, _, stderr) = p.check(&["--update-baseline"]);
@@ -238,12 +246,17 @@ fn accepted_moves_give_a_renamed_function_or_moved_file_its_entry_and_group() {
         grouped(&p),
         ["shop/views.py cancel_old shop.models.Order.status legacy"]
     );
-    assert!(p.read("base.toml").contains("reason = \"cancelled before the store\""));
+    assert!(
+        p.read("base.toml")
+            .contains("reason = \"cancelled before the store\"")
+    );
 
     // A module moved to another package moves the same way.
     std::fs::remove_file(p.dir.join("shop/views.py")).unwrap();
-    p.write("shop/legacy/__init__.py", "")
-        .write("shop/legacy/views.py", &VIEWS.replace("legacy_cancel", "cancel_old"));
+    p.write("shop/legacy/__init__.py", "").write(
+        "shop/legacy/views.py",
+        &VIEWS.replace("legacy_cancel", "cancel_old"),
+    );
     let (code, _, stderr) = p.check(&["--update-baseline", "--accept-moves"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
@@ -264,12 +277,14 @@ fn accepted_moves_give_a_renamed_function_or_moved_file_its_entry_and_group() {
     let two = "from shop.models import Order\n\n\ndef cancel_old(order: Order, other: Order) -> None:\n    order.status = \"cancelled\"\n    other.status = \"cancelled\"\n";
     p.write("shop/legacy/views.py", two).write(
         "base.toml",
-        &p.read("base.toml").replace("heuristic = 1", "count = 2, heuristic = 2"),
+        &p.read("base.toml")
+            .replace("heuristic = 1", "count = 2, heuristic = 2"),
     );
     assert_eq!(p.check(&[]).0, 0);
     let helper = "from shop.models import Order\n\n\ndef cancel(order: Order) -> None:\n    order.status = \"cancelled\"\n";
     let one = "from shop.models import Order\nfrom shop.helpers import cancel\n\n\ndef cancel_old(order: Order, other: Order) -> None:\n    order.status = \"cancelled\"\n    cancel(other)\n";
-    p.write("shop/helpers.py", helper).write("shop/legacy/views.py", one);
+    p.write("shop/helpers.py", helper)
+        .write("shop/legacy/views.py", one);
     let (code, _, stderr) = p.check(&["--update-baseline", "--accept-moves"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
@@ -301,8 +316,12 @@ fn a_new_finding_without_a_move_still_refuses_the_update() {
     let before = p.read("base.toml");
     let views = "from shop.models import Order\n\n\ndef cancel_old(order: Order) -> None:\n    order.status = \"cancelled\"\n\n\ndef reopen(order: Order) -> None:\n    order.status = \"new\"\n\n\ndef discount(order: Order) -> None:\n    order.total = 0\n";
     p.write("shop/views.py", views);
-    let (code, stdout, stderr) =
-        p.check(&["--update-baseline", "--accept-moves", "--output-format", "concise"]);
+    let (code, stdout, stderr) = p.check(&[
+        "--update-baseline",
+        "--accept-moves",
+        "--output-format",
+        "concise",
+    ]);
     assert_eq!(code, 1, "{stderr}");
     assert!(
         stderr.contains("not updated: 2 entry(ies) grew"),
@@ -326,11 +345,16 @@ fn a_new_finding_without_a_move_still_refuses_the_update() {
     std::fs::remove_file(p.dir.join("shop/views.py")).unwrap();
     p.write("legacy/__init__.py", "")
         .write("legacy/views.py", VIEWS)
-        .write("base.toml", &before.replace("shop/views.py", "legacy/views.py"));
+        .write(
+            "base.toml",
+            &before.replace("shop/views.py", "legacy/views.py"),
+        );
     assert_eq!(p.check(&[]).0, 0);
     let before = p.read("base.toml");
-    p.write("shop/web/__init__.py", "")
-        .write("shop/web/admin.py", &VIEWS.replace("legacy_cancel", "reopen"));
+    p.write("shop/web/__init__.py", "").write(
+        "shop/web/admin.py",
+        &VIEWS.replace("legacy_cancel", "reopen"),
+    );
     let (code, _, stderr) = p.check(&["shop", "--update-baseline", "--accept-moves"]);
     assert_eq!(code, 1, "{stderr}");
     assert!(
@@ -352,7 +376,10 @@ fn a_recorded_contract_adds_only_its_own_findings() {
     assert_eq!(p.check(&[]).0, 0);
     let total = "\n[[tool.heki.write-owners]]\nname = \"order-total\"\n\
                  targets = [\"shop.models.Order.total\"]\nallowed-writers = [\"shop.store.*\"]\n";
-    p.write("pyproject.toml", &format!("{}{total}", p.read("pyproject.toml")));
+    p.write(
+        "pyproject.toml",
+        &format!("{}{total}", p.read("pyproject.toml")),
+    );
     let (code, _, stderr) = p.check(&["--update-baseline", "--record-contract", "order-totals"]);
     assert_eq!(code, 2, "{stderr}");
     assert!(
@@ -367,7 +394,10 @@ fn a_recorded_contract_adds_only_its_own_findings() {
     let before = p.read("base.toml");
     let (code, _, stderr) = p.check(&["--update-baseline", "--record-contract", "order-total"]);
     assert_eq!(code, 1, "{stderr}");
-    assert!(stderr.contains("not updated: 1 entry(ies) grew"), "{stderr}");
+    assert!(
+        stderr.contains("not updated: 1 entry(ies) grew"),
+        "{stderr}"
+    );
     assert!(
         stderr.contains("note: baseline entry shop/admin.py::reopen MUT201"),
         "{stderr}"
@@ -385,6 +415,9 @@ fn a_recorded_contract_adds_only_its_own_findings() {
             "shop/views.py legacy_discount shop.models.Order.total -",
         ]
     );
-    assert!(p.read("base.toml").contains("reason = \"cancelled before the store\""));
+    assert!(
+        p.read("base.toml")
+            .contains("reason = \"cancelled before the store\"")
+    );
     assert_eq!(p.check(&[]).0, 0);
 }

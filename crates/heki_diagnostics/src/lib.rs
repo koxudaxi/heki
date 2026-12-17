@@ -3023,8 +3023,8 @@ impl RatchetBaseline {
             while let Some((entry, left)) = entries.front_mut().filter(|_| count > 0) {
                 let sites = count.min(left.count);
                 // Heuristic allowances go first where the report needs no more exact sites.
-                let exact_sites = (exact.min(sites).max(sites.saturating_sub(left.heuristic)))
-                    .min(left.exact());
+                let exact_sites =
+                    (exact.min(sites).max(sites.saturating_sub(left.heuristic))).min(left.exact());
                 let moved = Tally {
                     count: sites,
                     heuristic: sites - exact_sites,
