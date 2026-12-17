@@ -5246,9 +5246,9 @@ pub struct ProjectDecls {
     /// The answers of [`Self::overriding_definitions`] so far, by class, name, and asker; cleared
     /// with the indexes.
     overriding: KeptAnswers<(String, String, Asker), Overriding>,
-    /// The answers of [`Self::alias_binders`] so far, by class, name, and asker, cleared with the
-    /// indexes.
-    alias_binders: KeptAnswers<(String, String, Asker), AliasBinders>,
+    /// The answers of [`Self::alias_family`] so far, by class, name, classes ruled out, and
+    /// asker, cleared with the indexes.
+    alias_families: KeptAnswers<(String, String, Excluded, Asker), AliasFamily>,
     /// The answers of [`Self::first_subclasses_of_both`] so far, by class, tested class, and
     /// asker; cleared with the indexes.
     first_of_both: KeptAnswers<(String, String, Asker), FirstOfBoth>,
@@ -5655,9 +5655,10 @@ impl ReadLog for ProjectDecls {
 /// ([`ProjectDecls::overriding_definitions`]).
 type Overriding = Arc<[(String, FuncKey)]>;
 
-/// How many classes an instance of a class may be, and those of them finding a name bound by a
-/// class body to named objects ([`ProjectDecls::alias_binders`]).
-type AliasBinders = (usize, Arc<[String]>);
+/// The classes an instance of a class may be when one of them finds a name bound by a class body
+/// to named objects ([`ProjectDecls::alias_family`]): `None` when none does, `Some(None)` past
+/// [`DISPATCH_CLASS_LIMIT`] of them.
+type AliasFamily = Option<Option<Arc<[String]>>>;
 
 /// The parts of MROs past a class ([`ProjectDecls::super_tails`]), each `None` for an MRO without
 /// it; `None` past [`SUPER_TAIL_LIMIT`] of them.
@@ -5790,7 +5791,7 @@ impl ProjectDecls {
             binds: Default::default(),
             constructed_values: Default::default(),
             overriding: Default::default(),
-            alias_binders: Default::default(),
+            alias_families: Default::default(),
             first_of_both: Default::default(),
             first_definitions: Default::default(),
             path_lookups: Default::default(),
@@ -6034,7 +6035,7 @@ impl ProjectDecls {
         self.binds.clear();
         self.constructed_values.clear();
         self.overriding.clear();
-        self.alias_binders.clear();
+        self.alias_families.clear();
         self.first_of_both.clear();
         self.private_families.clear();
         self.super_runs.clear();
@@ -12137,20 +12138,33 @@ impl ProjectDecls {
         self.alias_names.contains(attr)
     }
 
-    /// How many classes an instance of the project class `class` may be (it and the project
-    /// subclasses whose instances the code `asker` names may hold, [`Self::subclasses_of`]), and
-    /// those of them that find `attr` bound by a class body to named objects
-    /// ([`Self::class_aliases`]). Every call of a name some class body binds asks, and the class
-    /// may have thousands of subclasses: the answer is kept for the life of the indexes, as
-    /// [`Self::overriding_definitions`]'s, whatever classes each call site rules out.
-    pub(crate) fn alias_binders(&self, class: &str, attr: &str, asker: Asker) -> AliasBinders {
+    /// The classes an instance of the project class `class` that is none of `excluded` may be
+    /// (it and the project subclasses whose instances the code `asker` names may hold,
+    /// [`Self::subclasses_of`]), when one of them finds `attr` bound by a class body to named
+    /// objects ([`Self::class_aliases`]): `None` when none does, `Some(None)` past
+    /// [`DISPATCH_CLASS_LIMIT`] of them. Every call of a name some class body binds asks, and the
+    /// class may have thousands of subclasses: the answer is kept for the life of the indexes,
+    /// as [`Self::overriding_definitions`]'s, so the calls with the same classes ruled out list
+    /// them once.
+    pub(crate) fn alias_family(
+        &self,
+        class: &str,
+        attr: &str,
+        excluded: &Excluded,
+        asker: Asker,
+    ) -> AliasFamily {
         let class = self.canonical(class);
-        let key = (class.clone(), attr.to_owned(), asker);
-        self.kept(&self.alias_binders, key, || {
+        let key = (class.clone(), attr.to_owned(), excluded.clone(), asker);
+        self.kept(&self.alias_families, key, || {
             let subclasses = self.subclasses_of(&class, asker);
-            let family = std::iter::once(&class).chain(&subclasses);
-            let binders = family.filter(|c| self.class_aliases(c, attr, asker).is_some());
-            (subclasses.len() + 1, binders.cloned().collect())
+            let kept = subclasses
+                .into_iter()
+                .filter(|c| !self.rules_out(excluded, c));
+            let family: Vec<String> = std::iter::once(class).chain(kept).collect();
+            if !(family.iter()).any(|c| self.class_aliases(c, attr, asker).is_some()) {
+                return None;
+            }
+            Some((family.len() <= DISPATCH_CLASS_LIMIT).then(|| family.into()))
         })
     }
 
@@ -21160,9 +21174,9 @@ impl<'a> TypeCtx<'a> {
     /// The classes whose bodies may bind `method` for a call on `recv`, none past
     /// [`DISPATCH_CLASS_LIMIT`] of them, and whether the call is on an instance: a class object is
     /// exactly its class, an instance or `cls` also a project subclass. `None` when no class body
-    /// binds the name to a name for such a call ([`ProjectDecls::alias_binders`]), or `recv` is
-    /// no class or instance of one.
-    fn alias_classes(&self, recv: Recv<'_>, method: &str) -> Option<(Option<Vec<String>>, bool)> {
+    /// binds the name to a name for such a call ([`ProjectDecls::alias_family`]), or `recv` is no
+    /// class or instance of one.
+    fn alias_classes(&self, recv: Recv<'_>, method: &str) -> Option<(Option<Arc<[String]>>, bool)> {
         let (class, on_instance, family, excluded) = match recv {
             Recv::Ref(class) if self.project.is_project_class(class) => {
                 (class, false, false, Excluded::NONE)
@@ -21177,30 +21191,11 @@ impl<'a> TypeCtx<'a> {
         if !self.project.binds_alias(method) {
             return None;
         }
-        let class = self.project.canonical(class);
-        if !family {
-            return Some((Some(vec![class]), on_instance));
-        }
-        let (size, binders) = self.project.alias_binders(&class, method, self.asker());
-        let kept = |c: &String| *c == class || !self.project.rules_out(excluded, c);
-        if !binders.iter().any(kept) {
-            return None;
-        }
-        if size > DISPATCH_CLASS_LIMIT && excluded.is_empty() {
-            return Some((None, on_instance));
-        }
-        let subclasses = self.project.subclasses_of(&class, self.asker());
-        let classes: Vec<String> = std::iter::once(class)
-            .chain(
-                subclasses
-                    .into_iter()
-                    .filter(|c| !self.project.rules_out(excluded, c)),
-            )
-            .collect();
-        Some((
-            (classes.len() <= DISPATCH_CLASS_LIMIT).then_some(classes),
-            on_instance,
-        ))
+        let classes = match family {
+            true => (self.project).alias_family(class, method, excluded, self.asker())?,
+            false => Some(Arc::from([self.project.canonical(class)])),
+        };
+        Some((classes, on_instance))
     }
 
     /// The callable a call through the `functools.partial` object `partial` of a class

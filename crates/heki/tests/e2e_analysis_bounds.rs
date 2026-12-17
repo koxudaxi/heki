@@ -15369,7 +15369,8 @@ fn calls_on_a_class_deep_in_a_chain_of_bases_look_up_its_definitions_once() {
 }
 
 /// A class binding `flush` to a `classmethod` and `fetch` to a method of another class of its
-/// module, `n` subclasses of it, and `n` call sites of both names on its instances.
+/// module, `n` subclasses of it, and `n` call sites of both names on its instances, each past a
+/// test ruling out the first subclass.
 fn class_body_member_sites(n: usize) -> Project {
     let p = Project::new(&format!("bounds_class_body_member_sites_{n}"));
     let mut lines = vec![
@@ -15398,6 +15399,8 @@ fn class_body_member_sites(n: usize) -> Project {
             String::new(),
             String::new(),
             format!("def site{k}(c: Client):"),
+            "    if isinstance(c, C0):".to_owned(),
+            "        return".to_owned(),
             "    c.flush()".to_owned(),
             "    c.fetch()".to_owned(),
         ]);
@@ -15413,8 +15416,8 @@ fn class_body_member_sites(n: usize) -> Project {
 }
 
 /// Which classes of a family find a name a class body binds to named objects is decided once
-/// per class and name: `n` call sites on instances of a class with `n` subclasses list them
-/// once, past the dispatch limit as below it.
+/// per class, name and classes ruled out: `n` call sites on instances of a class with `n`
+/// subclasses list them once, past the dispatch limit as below it.
 #[test]
 fn calls_of_a_name_a_class_body_binds_list_the_subclasses_once() {
     let found = check_linear(400, class_body_member_sites);
