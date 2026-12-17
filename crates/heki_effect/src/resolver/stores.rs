@@ -1325,14 +1325,19 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
             }
             let stored = (0..64u8).filter(|k| decl.stores_on_params & (1u64 << k) != 0);
             for k in stored {
-                // A default, or what an unpacking binds, is no class by its name.
+                // A default, or what an unpacking binds, is no class by its name. Nor is a name
+                // the project may bind to another object as well (`global` in a function, a
+                // store from another module, a path of the module body): it is one of them.
                 let value = match arguments.bound(decl, k) {
                     super::binding::Bound::Position(p) => passed.get(p),
                     super::binding::Bound::Keyword(i) => passed.get(args.len() + i),
                     _ => None,
                 };
                 match value.and_then(|v| named(*v)) {
-                    Some(Ty::Ref(class)) if project.is_project_class(&class) => {
+                    Some(Ty::Ref(class))
+                        if project.is_project_class(&class)
+                            && project.holds_class_alone(&class, cx.asker()) =>
+                    {
                         let class = project.canonical(&class);
                         out.classes.insert((callee.clone(), k, class));
                     }

@@ -2933,6 +2933,74 @@ async def decorated():
     Remote().decorated()  # EFF101
 "#;
 
+/// A class decorator's parameter handed a class by a name the module binds again: a function's
+/// `global` statement on every path or on some (`{rebinding}`), or the module body. The name is
+/// one of the classes it may hold, so the store may be on any class. The control binds the name
+/// once and keeps the other class's call exact.
+const UNTYPED_STORES_REBOUND: &str = r#"import requests
+
+
+class Named(requests.Session):
+    pass
+
+
+class Other(requests.Session):
+    pass
+
+
+class Third(requests.Session):
+    pass
+
+
+def install(cls):
+    cls.request = lambda self, method, url, **kw: requests.Response()
+
+
+{rebinding}
+
+
+async def other(url):
+    return Other().get(url)  # {other}
+
+
+async def third(url):
+    return Third().get(url)  # {third}
+"#;
+
+/// [`UNTYPED_STORES_REBOUND`] across modules: the class a module imports is rebound by a
+/// function of its own module.
+const UNTYPED_STORES_REBOUND_MODELS: &str = r#"import requests
+
+
+class Named(requests.Session):
+    pass
+
+
+class Other(requests.Session):
+    pass
+
+
+def switch():
+    global Named
+    Named = Other
+"#;
+const UNTYPED_STORES_REBOUND_APP: &str = r#"import requests
+
+from pkg.models import Named, Other, switch
+
+
+def install(cls):
+    cls.request = lambda self, method, url, **kw: requests.Response()
+
+
+switch()
+install(Named)
+
+
+async def other(url):
+    return Other().get(url)  # EFF101 [heuristic]
+"#;
+
 /// A metaclass's `__call__` may hand back an instance without running `__init__` (a singleton's
 /// cache), also one another `class` statement of a base names, one bound in the metaclass body
 /// to another function, one bound after it, and one a metaclass defined in two statements may
@@ -3312,6 +3380,51 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
             ("pkg/handed.py", UNTYPED_STORES_HANDED_MODULE),
             ("pkg/captured.py", UNTYPED_STORES_CAPTURED_MODULE),
             ("pkg/app.py", UNTYPED_STORES_HOOKED),
+        ],
+        &["EFF101"],
+    );
+    let heuristic = "EFF101 [heuristic]";
+    let rebound = [
+        (
+            "switched",
+            "def switch():\n    global Named\n    Named = Other\n\n\nswitch()\ninstall(Named)",
+            heuristic,
+            heuristic,
+        ),
+        (
+            "switched_on_some_paths",
+            "def pick(flag):\n    global Named\n    if flag:\n        Named = Other\n\n\npick(True)\ninstall(Named)",
+            heuristic,
+            heuristic,
+        ),
+        (
+            "bound_by_the_module",
+            "Named = Other\ninstall(Named)",
+            heuristic,
+            "EFF101",
+        ),
+        (
+            "bound_once",
+            "def local():\n    Named = Other\n    return Named\n\n\nlocal()\ninstall(Named)",
+            "EFF101",
+            "EFF101",
+        ),
+    ];
+    for (name, rebinding, other, third) in rebound {
+        let text = (UNTYPED_STORES_REBOUND.replace("{rebinding}", rebinding))
+            .replace("{other}", other)
+            .replace("{third}", third);
+        check_marks(
+            &format!("lookup_untyped_stores_rebound_{name}"),
+            &[("pkg/app.py", text.as_str())],
+            &["EFF101"],
+        );
+    }
+    check_marks(
+        "lookup_untyped_stores_rebound_elsewhere",
+        &[
+            ("pkg/models.py", UNTYPED_STORES_REBOUND_MODELS),
+            ("pkg/app.py", UNTYPED_STORES_REBOUND_APP),
         ],
         &["EFF101"],
     );
