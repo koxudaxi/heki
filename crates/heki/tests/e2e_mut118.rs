@@ -511,9 +511,11 @@ def copies(b: Branches, u: Unpacked, e: Explicit, g: Generated):
 }
 
 /// A `**` mapping the module binds to dict displays passes the keys of them alone: without
-/// `init` in any branch the fields stay stored on each instance and the deep copy is reported.
-/// A branch holding `init`, a mapping a call builds, one a function changes, and one a statement
-/// of the module changes keep the reading of a mapping that may pass `init=False`.
+/// `init` in any branch the fields stay stored on each instance and the deep copy is reported,
+/// also through a branch naming another such mapping (`LAYERED`). A branch holding `init`, a
+/// mapping a call builds (also as a branch of another, `FROM_BUILT`), one a function changes,
+/// and one a statement of the module changes keep the reading of a mapping that may pass
+/// `init=False`.
 #[test]
 fn mapping_of_dict_displays_passes_its_keys() {
     let p = Project::new("mut118_mapping_keys");
@@ -534,6 +536,8 @@ LATER["init"] = False
 ALIASED = {"slots": True}
 DEFAULTS = ALIASED
 UNPACKED = {**SINGLE}
+LAYERED = SINGLE if sys.version_info >= (3, 10) else {"slots": True}
+FROM_BUILT = BUILT if sys.version_info >= (3, 10) else {}
 
 
 def turn_off():
@@ -584,6 +588,16 @@ class Unpacked:
     mark: object = KEEP
 
 
+@dataclass(**LAYERED)
+class Layered:
+    mark: object = KEEP
+
+
+@dataclass(**FROM_BUILT)
+class FromBuilt:
+    mark: object = KEEP
+
+
 def tests(
     a: Conditional,
     b: Single,
@@ -593,6 +607,8 @@ def tests(
     f: Later,
     g: Aliased,
     h: Unpacked,
+    i: Layered,
+    j: FromBuilt,
 ) -> bool:
     return (
         a.mark is KEEP
@@ -603,6 +619,8 @@ def tests(
         or f.mark is KEEP
         or g.mark is KEEP
         or h.mark is KEEP
+        or i.mark is KEEP
+        or j.mark is KEEP
     )
 
 
@@ -615,6 +633,8 @@ def copies(
     f: Later,
     g: Aliased,
     h: Unpacked,
+    i: Layered,
+    j: FromBuilt,
 ):
     return (
         copy.deepcopy(a),
@@ -625,6 +645,8 @@ def copies(
         copy.deepcopy(f),
         copy.deepcopy(g),
         copy.deepcopy(h),
+        copy.deepcopy(i),
+        copy.deepcopy(j),
     )
 "#,
     );
@@ -632,8 +654,9 @@ def copies(
     assert_eq!(
         reported(&diags),
         vec![
-            ("options.py".to_owned(), 99),
-            ("options.py".to_owned(), 100)
+            ("options.py".to_owned(), 117),
+            ("options.py".to_owned(), 118),
+            ("options.py".to_owned(), 125)
         ],
         "{diags:#?}"
     );

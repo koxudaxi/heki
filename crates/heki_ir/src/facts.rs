@@ -43,6 +43,7 @@ use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hash;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The most items a container display, or a loop's fixed trip count, may have to count as
@@ -4302,9 +4303,9 @@ fn module_constants(
     // the module may change.
     let mut tables: Vec<(String, VarId, bool)> = Vec::new();
     let bound_always = std::cell::OnceCell::new();
-    let dict_budget = std::cell::OnceCell::new();
+    let mut dict_displays = DictDisplays::new(&ix);
     // Names bound to dict displays by one conditional expression or more, with the displays.
-    let mut keyed: Vec<(String, VarId, Vec<VarId>, Vec<String>)> = Vec::new();
+    let mut keyed: Vec<(String, VarId, Rc<DisplayKeys>)> = Vec::new();
     for bb in &module.blocks {
         if ix.shape.loop_depth(bb.id) > 0 {
             continue;
@@ -4358,16 +4359,11 @@ fn module_constants(
             {
                 tables.push((name.clone(), *value, grows));
             }
-            if let Some((displays, keys)) = dict_displays(
-                &ix,
-                dict_budget.get_or_init(|| {
-                    Budget::of_function("heki_ir::facts::FnIndex::grown_vars", ix.f)
-                }),
-                *value,
-            ) && (bound_always.get_or_init(|| LastBindings::of(&ix.shape)))
-                .always_runs(&ix.shape, bb.id)
+            if let Some(found) = dict_displays.of(*value)
+                && (bound_always.get_or_init(|| LastBindings::of(&ix.shape)))
+                    .always_runs(&ix.shape, bb.id)
             {
-                keyed.push((name.clone(), *value, displays, keys));
+                keyed.push((name.clone(), *value, found));
             }
         }
     }
@@ -4477,63 +4473,111 @@ pub fn grown_by_functions(
     changed
 }
 
-/// The dict displays `value` is one of (a display, or a conditional expression of them), and the
-/// sorted string keys any holds ([`ModuleConstants::dict_keys`]); `None` for any other value, a
-/// display with a key that is no string literal, or one with a `**` entry.
-fn dict_displays(
-    ix: &FnIndex<'_>,
-    budget: &Budget,
-    value: VarId,
-) -> Option<(Vec<VarId>, Vec<String>)> {
-    let mut displays = Vec::new();
-    let mut keys: BTreeSet<String> = BTreeSet::new();
-    let next = |v: VarId, out: &mut Vec<VarId>| ix.alias_sources_of(ix.shape.copy_root(v), out);
-    let visit = |v: VarId| {
-        let v = ix.shape.copy_root(v);
-        match (ix.shape.def(v), ix.shape.inst(v).map(|i| &i.kind)) {
-            (Def::Phi(..), _) => Visit::Expand,
-            (_, Some(InstKind::DictLiteral { entries, .. })) => {
-                let literal: Option<Vec<&str>> = (entries.iter())
-                    .map(|entry| match entry {
-                        DictEntry::KeyValue { key, .. } => ix.shape.str_const(*key),
-                        DictEntry::Unpack { .. } => None,
-                    })
-                    .collect();
-                match literal {
-                    Some(own) => {
-                        displays.push(v);
-                        keys.extend(own.into_iter().map(str::to_owned));
+/// The dict displays a stored value is one of, and the string keys any of them holds
+/// ([`ModuleConstants::dict_keys`]), each list sorted, each item once.
+struct DisplayKeys {
+    displays: Vec<VarId>,
+    keys: Vec<String>,
+}
+
+/// [`DisplayKeys`] of the values the module body stores, under one budget for the module.
+struct DictDisplays<'i, 'a> {
+    ix: &'i FnIndex<'a>,
+    budget: OnceCell<Budget>,
+    /// The answer of each value a walk started from (a copy root), `None` for one that is not
+    /// dict displays alone. A later walk takes it instead of walking that value again, so that
+    /// stores of a chain of conditional expressions (`p1 = p0 if flag else q`, `p2 = p1 if flag
+    /// else q`, ...) take a step or two each, not one per link before them.
+    answers: FxHashMap<VarId, Option<Rc<DisplayKeys>>>,
+}
+
+impl<'i, 'a> DictDisplays<'i, 'a> {
+    fn new(ix: &'i FnIndex<'a>) -> Self {
+        Self {
+            ix,
+            budget: OnceCell::new(),
+            answers: FxHashMap::default(),
+        }
+    }
+
+    /// The dict displays `value` is one of (a display, or a conditional expression of them);
+    /// `None` for any other value, a display with a key that is no string literal, or one with a
+    /// `**` entry.
+    fn of(&mut self, value: VarId) -> Option<Rc<DisplayKeys>> {
+        let ix = self.ix;
+        let start = ix.shape.copy_root(value);
+        if let Some(answer) = self.answers.get(&start) {
+            return answer.clone();
+        }
+        let budget = (self.budget)
+            .get_or_init(|| Budget::of_function("heki_ir::facts::FnIndex::grown_vars", ix.f));
+        let answers = &self.answers;
+        let mut displays = Vec::new();
+        let mut keys: BTreeSet<String> = BTreeSet::new();
+        let next = |v: VarId, out: &mut Vec<VarId>| ix.alias_sources_of(ix.shape.copy_root(v), out);
+        let visit = |v: VarId| {
+            let v = ix.shape.copy_root(v);
+            if let Some(answer) = answers.get(&v) {
+                return match answer {
+                    Some(found) => {
+                        displays.extend(&found.displays);
+                        keys.extend(found.keys.iter().cloned());
                         Visit::Prune
                     }
                     None => Visit::Stop(()),
-                }
+                };
             }
-            _ => Visit::Stop(()),
-        }
-    };
-    let walked = reach(budget, [ix.shape.copy_root(value)], next, visit);
-    if !matches!(walked, Answer::Known(None)) {
-        return None;
+            match (ix.shape.def(v), ix.shape.inst(v).map(|i| &i.kind)) {
+                (Def::Phi(..), _) => Visit::Expand,
+                (_, Some(InstKind::DictLiteral { entries, .. })) => {
+                    let literal: Option<Vec<&str>> = (entries.iter())
+                        .map(|entry| match entry {
+                            DictEntry::KeyValue { key, .. } => ix.shape.str_const(*key),
+                            DictEntry::Unpack { .. } => None,
+                        })
+                        .collect();
+                    match literal {
+                        Some(own) => {
+                            displays.push(v);
+                            keys.extend(own.into_iter().map(str::to_owned));
+                            Visit::Prune
+                        }
+                        None => Visit::Stop(()),
+                    }
+                }
+                _ => Visit::Stop(()),
+            }
+        };
+        let walked = reach(budget, [start], next, visit);
+        let answer = matches!(walked, Answer::Known(None)).then(|| {
+            displays.sort_unstable();
+            displays.dedup();
+            Rc::new(DisplayKeys {
+                displays,
+                keys: keys.into_iter().collect(),
+            })
+        });
+        self.answers.insert(start, answer.clone());
+        answer
     }
-    Some((displays, keys.into_iter().collect()))
 }
 
 /// [`ModuleConstants::dict_keys`] of the names `keyed` binds (each with its stored value, its
-/// displays and their keys, [`dict_displays`]) that no code changes: neither the module body, nor
+/// displays and their keys, [`DictDisplays`]) that no code changes: neither the module body, nor
 /// a function through a load of the name, nor through another name bound to the same value.
 fn fixed_dict_keys(
     ix: &FnIndex<'_>,
     functions: &[IrFunction],
     module_fn: FunctionId,
     constants: &ModuleConstants,
-    keyed: Vec<(String, VarId, Vec<VarId>, Vec<String>)>,
+    keyed: Vec<(String, VarId, Rc<DisplayKeys>)>,
 ) -> BTreeMap<String, Vec<String>> {
     if keyed.is_empty() {
         return BTreeMap::new();
     }
     let names: FxHashSet<&str> = keyed.iter().map(|(n, ..)| n.as_str()).collect();
     let targets: FxHashSet<VarId> = (keyed.iter())
-        .flat_map(|(_, value, displays, _)| displays.iter().chain([value]).copied())
+        .flat_map(|(_, value, found)| found.displays.iter().chain([value]).copied())
         .collect();
     let in_body = ix.changed_of(&names, &targets);
     let in_functions =
@@ -4542,17 +4586,16 @@ fn fixed_dict_keys(
     // (`defaults = OPTIONS`) shares.
     let changed_displays: FxHashSet<VarId> = (keyed.iter())
         .filter(|(name, ..)| in_functions.contains(name.as_str()))
-        .flat_map(|(_, _, displays, _)| displays.iter().copied())
+        .flat_map(|(_, _, found)| found.displays.iter().copied())
         .collect();
     (keyed.into_iter())
-        .filter(|(name, value, displays, _)| {
+        .filter(|(name, value, found)| {
             !in_functions.contains(name.as_str())
                 && !in_body.contains(value)
-                && !displays
-                    .iter()
+                && !(found.displays.iter())
                     .any(|d| in_body.contains(d) || changed_displays.contains(d))
         })
-        .map(|(name, _, _, keys)| (name, keys))
+        .map(|(name, _, found)| (name, found.keys.clone()))
         .collect()
 }
 
