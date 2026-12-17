@@ -1,0 +1,393 @@
+//! `DATA105` (`quoted-git-pathnames`) end to end: a line of git's output listing pathnames
+//! without `-z` used as a file's name, run inline (`subprocess.run(...).stdout`,
+//! `subprocess.check_output`) and through the project's wrappers (`*args`, a list parameter, a
+//! returned `CompletedProcess`), followed through `decode`, `strip`, `split`, `splitlines`,
+//! slices, items, iteration, `+`, a helper returning its argument, comprehensions in both forms,
+//! and a helper using its parameter as a path. The uses are a path made of it, `os.path`, `open`,
+//! a set, a dict key, `in`, `startswith`. And the shapes left silent: `-z`, `core.quotepath`
+//! turned off, commands listing no pathnames, output tested for being empty, counted, printed,
+//! or only read for its exit status, the fields of `status --porcelain` matched as whole lines,
+//! a command line heki cannot read, and a value through a call heki cannot resolve. Every line
+//! marked `# DATA105` in the sources is reported, and no other.
+
+mod common;
+
+use common::Project;
+use serde_json::Value;
+
+const WRAPPERS: &str = r#"import subprocess
+from pathlib import Path
+
+
+def _git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(root), *args], capture_output=True, text=True, check=True
+    ).stdout
+
+
+def _git_list(root: Path, args: list[str]) -> str:
+    return subprocess.check_output(["git", "-C", str(root), *args], text=True)
+
+
+def _run(root: Path, *args: str) -> "subprocess.CompletedProcess[str]":
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
+
+
+def _git_unquoted(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "core.quotePath=false", *args], cwd=root, capture_output=True, text=True
+    ).stdout
+
+
+def _clean(text: str) -> str:
+    return text.strip()
+
+
+def _read(root: Path, name: str) -> str:
+    return (root / name).read_text()
+"#;
+
+const REPORTED: &str = r#"import os
+import subprocess
+from pathlib import Path
+
+from pkg.wrappers import _clean, _git, _git_list, _read, _run
+
+
+def changed_tests(root: Path, base: str) -> list[str]:
+    names = _git(root, "diff", "--name-only", base).splitlines()
+    return [name for name in names if (root / name).is_file()]  # DATA105
+
+
+def tracked_files(root: Path) -> list[Path]:
+    out = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True, text=True).stdout
+    files = []
+    for line in out.splitlines():
+        files.append(Path(line))  # DATA105
+    return files
+
+
+def first_lines(root: str) -> list[str]:
+    out = subprocess.check_output(["git", "grep", "-l", "TODO"], cwd=root)
+    heads = []
+    for name in out.decode().splitlines():
+        with open(os.path.join(root, name)) as fh:  # DATA105
+            heads.append(fh.readline())
+    return heads
+
+
+def tracked(root: Path) -> set[str]:
+    return set(_git(root, "ls-files").split("\n"))  # DATA105
+
+
+def staged(root: Path) -> dict[str, int]:
+    sizes = {}
+    for name in _git_list(root, ["diff", "--cached", "--name-only"]).split():
+        sizes[name] = len(name)  # DATA105
+    return sizes
+
+
+def changed_docs(root: Path) -> list[str]:
+    proc = _run(root, "diff", "--name-only", "HEAD")
+    return [n for n in proc.stdout.splitlines() if n.startswith("docs/")]  # DATA105
+
+
+def sources_with(root: Path, word: str) -> list[str]:
+    names = _git(root, "grep", "-l", word).splitlines()
+    return [_read(root, name) for name in names]  # DATA105
+
+
+def untracked(root: str) -> list[str]:
+    out = subprocess.check_output(["git", "status", "-u", "--porcelain"], cwd=root).decode()
+    found = []
+    for line in out.splitlines():
+        if line.startswith("??"):
+            found.append(os.path.join(root, line[3:]))  # DATA105
+    return found
+
+
+def python_files(root: Path) -> list[Path]:
+    out = _git(root, "ls-files") + _git(root, "ls-files", "--others", "--exclude-standard")
+    return [Path(f) for f in out.split() if f.endswith(".py")]  # DATA105
+
+
+def renamed(root: Path) -> list[str]:
+    lines = _clean(_git(root, "diff", "--name-status", "HEAD")).splitlines()
+    return [os.path.basename(line.split("\t")[-1]) for line in lines]  # DATA105
+
+
+def is_tracked(root: Path, name: str) -> bool:
+    listed = _git(root, "ls-files").splitlines()
+    return name in listed  # DATA105
+"#;
+
+const SILENT: &str = r#"import subprocess
+from pathlib import Path
+
+from pkg.wrappers import _git, _git_unquoted
+from somewhere import normalize
+
+GIT_FLAGS = ["--no-pager"]
+
+
+def changed_tests_z(root: Path, base: str) -> list[str]:
+    names = _git(root, "diff", "--name-only", "-z", base).split("\0")
+    return [name for name in names if name and (root / name).is_file()]
+
+
+def tracked_unquoted(root: Path) -> list[Path]:
+    return [Path(line) for line in _git_unquoted(root, "ls-files").splitlines()]
+
+
+def top(root: Path) -> Path:
+    return Path(_git(root, "rev-parse", "--show-toplevel").strip())
+
+
+def subjects(root: Path) -> set[str]:
+    return set(_git(root, "log", "--format=%s").splitlines())
+
+
+def commits_and_names(root: Path) -> set[str]:
+    return set(_git(root, "log", "--name-only", "--format=%H").splitlines())
+
+
+def any_change(root: Path) -> bool:
+    return bool(_git(root, "status", "--porcelain"))
+
+
+def count(root: Path) -> int:
+    return len(_git(root, "ls-files").splitlines())
+
+
+def show(root: Path) -> None:
+    print(_git(root, "diff", "--name-only"))
+
+
+def clean(root: Path) -> bool:
+    return subprocess.run(["git", "diff", "--quiet"], cwd=root).returncode == 0
+
+
+def untracked_lines(root: Path) -> list[str]:
+    out = _git(root, "status", "--porcelain")
+    return [line for line in out.splitlines() if line.startswith("??")]
+
+
+def flagged(root: Path) -> list[Path]:
+    out = subprocess.run(["git", *GIT_FLAGS, "ls-files"], cwd=root, capture_output=True, text=True).stdout
+    return [Path(line) for line in out.splitlines()]
+
+
+def shell(root: Path) -> list[Path]:
+    out = subprocess.run("git ls-files", shell=True, cwd=root, capture_output=True, text=True).stdout
+    return [Path(line) for line in out.splitlines()]
+
+
+def normalized(root: Path) -> list[Path]:
+    return [Path(normalize(line)) for line in _git(root, "ls-files").splitlines()]
+"#;
+
+const SOURCES: &[(&str, &str)] = &[
+    ("pkg/wrappers.py", WRAPPERS),
+    ("pkg/reported.py", REPORTED),
+    ("pkg/silent.py", SILENT),
+];
+
+fn project(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write("pkg/__init__.py", "");
+    for (rel, text) in SOURCES {
+        p.write(rel, text);
+    }
+    p
+}
+
+/// The tier of every report until the rule's certification (docs/precision.md): the rule is
+/// select-only and heuristic, and every report it makes has all its premises established.
+const TIER: &str = "heuristic";
+
+/// The diagnostics of a run selecting `DATA105` besides the default rules.
+fn diagnostics(p: &Project, args: &[&str]) -> Vec<Value> {
+    let mut all = vec!["--output-format", "json", "--extend-select", "DATA105"];
+    all.extend_from_slice(args);
+    let (code, stdout, stderr) = p.check(&all);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    serde_json::from_str(&stdout).unwrap()
+}
+
+fn data105(diags: &[Value]) -> Vec<&Value> {
+    diags
+        .iter()
+        .filter(|d| d["rule_code"] == "DATA105")
+        .collect()
+}
+
+/// `(path, line)` of every `DATA105` diagnostic.
+fn found(diags: &[Value]) -> Vec<(String, u64)> {
+    let mut out: Vec<(String, u64)> = data105(diags)
+        .iter()
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap().to_owned(),
+                d["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// `(path, line)` of every line marked `# DATA105` in the sources.
+fn marked() -> Vec<(String, u64)> {
+    let mut out: Vec<(String, u64)> = SOURCES
+        .iter()
+        .flat_map(|(rel, text)| {
+            text.lines()
+                .zip(1u64..)
+                .filter(|(line, _)| line.ends_with("# DATA105"))
+                .map(|(_, n)| ((*rel).to_owned(), n))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn message_at<'d>(diags: &'d [Value], path: &str, line: u64) -> &'d str {
+    data105(diags)
+        .into_iter()
+        .find(|d| d["path"] == path && d["line"] == line)
+        .unwrap_or_else(|| panic!("no DATA105 at {path}:{line}"))["message"]
+        .as_str()
+        .unwrap()
+}
+
+#[test]
+fn the_lines_of_a_quoted_listing_used_as_names_are_reported() {
+    let p = project("data105_shapes");
+    let diags = diagnostics(&p, &[]);
+    assert_eq!(found(&diags), marked());
+    assert!(
+        data105(&diags)
+            .iter()
+            .all(|d| d["severity"] == "warning" && d["certainty"] == TIER)
+    );
+}
+
+/// Before Python 3.12 a comprehension runs in a function of its own: the line reaches the use
+/// through the call of that function, at the same line.
+#[test]
+fn a_comprehension_in_its_own_function_is_followed_the_same() {
+    let p = project("data105_py311");
+    let diags = diagnostics(&p, &["--target-version", "py311"]);
+    assert_eq!(found(&diags), marked());
+    assert!(
+        message_at(&diags, "pkg/reported.py", 48).contains("is used as a pathname in this comprehension"),
+        "{diags:?}"
+    );
+}
+
+#[test]
+fn a_report_names_the_command_where_it_runs_and_the_use() {
+    let p = project("data105_messages");
+    let diags = diagnostics(&p, &["--target-version", "py312"]);
+    assert_eq!(
+        message_at(&diags, "pkg/reported.py", 17),
+        "a line of `git ls-files` output (run at line 14) is used as a path here: without `-z`, \
+         git writes a name holding a byte above 0x7f, `\"`, `\\` or a control character in \
+         quotes, its bytes as octal escapes (`\"tests/caf\\303\\251.py\"`), so the line does not \
+         name the file"
+    );
+    assert!(
+        message_at(&diags, "pkg/reported.py", 10).starts_with(
+            "a line of `git diff --name-only` output (run by `_git`, called at line 9) is used as \
+             a path here:"
+        )
+    );
+    assert!(
+        message_at(&diags, "pkg/reported.py", 31).starts_with(
+            "a line of `git ls-files` output (run by `_git`, called at line 31) is kept here as a \
+             set member or a dict key:"
+        )
+    );
+    assert!(
+        message_at(&diags, "pkg/reported.py", 43).contains(
+            "`git diff --name-only` output (run by `_run`, called at line 42) is matched here as a \
+             pathname:"
+        )
+    );
+    assert!(
+        message_at(&diags, "pkg/reported.py", 48)
+            .contains("is passed to `_read`, which uses it as a pathname:")
+    );
+    assert!(
+        message_at(&diags, "pkg/reported.py", 72).contains(
+            "`git ls-files` output (run by `_git`, called at line 71) is looked up here among \
+             pathnames:"
+        )
+    );
+    let report = data105(&diags)
+        .into_iter()
+        .find(|d| d["line"] == 17)
+        .unwrap();
+    assert_eq!(
+        report["help"].as_str(),
+        Some("add `-z` to the git command and split its output on `\"\\0\"`")
+    );
+}
+
+#[test]
+fn a_suppression_comment_silences_a_report() {
+    let p = Project::new("data105_noqa");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/main.py",
+        "import subprocess\nfrom pathlib import Path\n\n\ndef tracked(root):\n    out = subprocess.check_output([\"git\", \"ls-files\"], cwd=root, text=True)\n    return [Path(line) for line in out.splitlines()]  # heki: ignore[DATA105]\n",
+    );
+    assert_eq!(found(&diagnostics(&p, &[])), vec![]);
+}
+
+#[test]
+fn the_rule_runs_only_when_selected() {
+    let p = project("data105_off");
+    let (_, stdout, _) = p.check(&["--output-format", "json"]);
+    let default: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(found(&default), vec![]);
+    assert_eq!(found(&diagnostics(&p, &["--ignore", "DATA105"])), vec![]);
+    let named = diagnostics(&p, &["--select", "quoted-git-pathnames"]);
+    assert_eq!(found(&named), marked());
+}
+
+#[test]
+fn heki_rule_explains_it() {
+    let p = Project::new("data105_rule");
+    let (code, stdout, _) = p.heki(&["rule", "DATA105"]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("quoted-git-pathnames"));
+    assert!(stdout.contains("Quoted listing"));
+    assert!(!stdout.contains("experimental"), "{stdout}");
+}
+
+/// The premise-stripping counterexamples run on CPython (`tests/difftest/`): the base shapes
+/// are reported, and no counterexample is.
+#[test]
+fn counterexamples_of_each_premise_are_not_reported() {
+    let p = Project::new("data105_counterexamples");
+    let source = std::fs::read_to_string(
+        common::repo_root().join("tests/difftest/quoted_git_pathnames_counterexamples.py"),
+    )
+    .unwrap();
+    p.write("cases.py", &source);
+    let diags = diagnostics(&p, &[]);
+    let reported: Vec<(&str, &str)> = data105(&diags)
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        vec![("found_files", TIER), ("is_tracked", TIER)],
+        "{diags:#?}"
+    );
+}

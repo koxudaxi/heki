@@ -895,6 +895,20 @@ pub const CORE_RULES: &[RuleMeta] = &[
         doc: include_str!("../rule-docs/DATA104.md"),
     },
     RuleMeta {
+        code: "DATA105",
+        slug: "quoted-git-pathnames",
+        family: RuleFamily::Data,
+        certainty: Certainty::Heuristic,
+        activation: Activation::OptIn,
+        consequence: Consequence::MinorBug,
+        size_dependent_fix: false,
+        unsafe_fix: false,
+        auto_fix_default: false,
+        resolved_code: None,
+        summary: "A line of git's output listing pathnames without `-z` (`git diff --name-only`, `git ls-files`, `git status --porcelain`), also through project wrappers, used as the name of a file: a path made of it, `open`, a set member, a dict key, `in`, `startswith`: git quotes a name holding a byte above 0x7f, `\"`, `\\` or a control character.",
+        doc: include_str!("../rule-docs/DATA105.md"),
+    },
+    RuleMeta {
         code: "IMP101",
         slug: "import-cycle",
         family: RuleFamily::Imp,
@@ -2298,6 +2312,7 @@ pub fn check_project(
         eff_rules::eff125(&cx, u, &mut d);
         data_rules::data101(&cx, u, &mut d);
         data_rules::data102_103(&cx, u, &mut d);
+        data_rules::data105(&cx, u, &mut d);
         opt_rules::opt(&cx, u, &opt_opts, &mut d);
         opt_rules::opt112(&cx, u, &mut d);
         opt_rules::opt113(&cx, u, &mut d);

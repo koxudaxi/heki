@@ -2,7 +2,7 @@
 
 # Rules
 
-heki has 64 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](../precision.md) says how a rule is certified and what each one measured. Each rule's page says what a report states.
+heki has 65 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](../precision.md) says how a rule is certified and what each one measured. Each rule's page says what a report states.
 
 - The default rules are exact. They run by default, and for a prefix such as `EFF` or `ALL`. A report of a default rule that did not establish every premise (an `OPT` report whose rewrite is not proven) is shown with `lint.heuristic = true` (`--heuristic`) or when `select` / `extend-select` names the rule's code or name.
 - The opt-in rules marked 🔌 run only when `select` / `extend-select` names their exact code or name, and then show every report. A prefix or `ALL` never selects them.
@@ -82,6 +82,7 @@ Values of data formats and data libraries: quadratic re-allocation of DataFrames
 | DATA102 | [merged-json-kinds](merged-json-kinds.md) | A JSON value (from a declared `data-value` source, or of a declared union of `bool` and a number) hashed or compared where a `true` merges with a `1`: a set member, a dict key, a `functools` cache argument, `==`, `!=`, or `in`. | ≈ 🔌 |
 | DATA103 | [json-falsy-as-absent](json-falsy-as-absent.md) | A truthiness test (`if v`, `not v`, `v or d`, `bool(v)`) of a JSON value from a declared `data-value` source that is not declared a container: a JSON `false`, `0`, or `""` reads as absent. | ≈ 🔌 |
 | DATA104 | [invalid-regex-pattern](invalid-regex-pattern.md) | A regular expression literal its engine refuses: the `pattern` of a pydantic model's field (`Field`, `StringConstraints`, `constr`) that the Rust `regex` engine the model's configuration chooses cannot compile, so building the model raises `SchemaError`. | ≈ 🔌 |
+| DATA105 | [quoted-git-pathnames](quoted-git-pathnames.md) | A line of git's output listing pathnames without `-z` (`git diff --name-only`, `git ls-files`, `git status --porcelain`), also through project wrappers, used as the name of a file: a path made of it, `open`, a set member, a dict key, `in`, `startswith`: git quotes a name holding a byte above 0x7f, `"`, `\` or a control character. | ≈ 🔌 |
 
 ## Complexity Rewrites (OPT)
 

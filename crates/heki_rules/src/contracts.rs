@@ -916,6 +916,7 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         locks: selection.is_enabled("EFF109"),
         set_order: selection.is_enabled("EFF112"),
         data_values: selection.is_enabled("DATA102") || selection.is_enabled("DATA103"),
+        listed_paths: selection.is_enabled("DATA105"),
         exclusive: selection.is_enabled("EFF110"),
         // `EFF114` reads which project functions never return normally
         // (`MustExec::never_returns`), and `EFF109`'s exact tier and `EFF125` which calls are

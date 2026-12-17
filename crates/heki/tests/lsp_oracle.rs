@@ -30,7 +30,7 @@ const CONFIG: &str = r#"[project]
 name = "t"
 
 [tool.heki.lint]
-extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "EFF121", "EFF124", "EFF125", "DATA104", "MUT115", "MUT118", "MUT119", "MUT120", "MUT121", "OPT112", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130", "DATA102", "DATA103"]
+extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "EFF121", "EFF124", "EFF125", "DATA104", "MUT115", "MUT118", "MUT119", "MUT120", "MUT121", "OPT112", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130", "DATA102", "DATA103", "DATA105"]
 
 [tool.heki.lint.exceptions]
 entries = ["pkg.escaping_cli:main"]
@@ -14001,6 +14001,41 @@ const DV_ITEMS_USE: &str = "import json\n\nfrom pkg.dv_items import check\n\n\nd
 const DV_SCHEMA: &str = "from typing import Any\n\n\nclass Schema:\n    def __init__(self, raw: dict[str, Any]) -> None:\n        self.default: Any = raw.get(\"default\")\n";
 const DV_RENDER: &str = "from pkg.dv_schema import Schema\n\n\ndef render(schema: Schema) -> str:\n    return \"x\" if schema.default else \"\"\n";
 
+const GL_RUN: &str = "import subprocess\n\n\ndef git(root, *args):\n    return subprocess.run([\"git\", \"-C\", str(root), *args], capture_output=True, text=True).stdout\n";
+const GL_RUN_UNQUOTED: &str = "import subprocess\n\n\ndef git(root, *args):\n    return subprocess.run([\"git\", \"-c\", \"core.quotepath=off\", \"-C\", str(root), *args], capture_output=True, text=True).stdout\n";
+const GL_READ: &str = "def read(root, name):\n    return (root / name).read_text()\n";
+const GL_READ_NAME: &str = "def read(root, name):\n    return name.upper()\n";
+const GL_USE: &str = "from pathlib import Path\n\nfrom pkg.gl_read import read\nfrom pkg.gl_run import git\n\n\ndef tracked(root: Path):\n    return [Path(line) for line in git(root, \"ls-files\").splitlines()]\n\n\ndef changed(root: Path):\n    return [read(root, line) for line in git(root, \"diff\", \"--name-only\").splitlines()]\n";
+
+/// `DATA105`: the command line of a wrapper in another module, and whether a function of
+/// another module uses the line it is handed as a path, come from those modules.
+fn steps_git_listings() -> Vec<Step> {
+    vec![
+        Step::new(
+            "the lines of a wrapper's git listing are made paths and handed to a reader",
+            vec![
+                Action::Create("pkg/gl_run.py", GL_RUN.to_owned()),
+                Action::Create("pkg/gl_read.py", GL_READ.to_owned()),
+                Action::Create("pkg/gl_use.py", GL_USE.to_owned()),
+            ],
+        )
+        .reported("pkg/gl_use.py", &[(8, "DATA105"), (12, "DATA105")]),
+        Step::new(
+            "the wrapper turns core.quotepath off",
+            vec![save("pkg/gl_run.py", GL_RUN_UNQUOTED)],
+        )
+        .reported("pkg/gl_use.py", &[]),
+        Step::new(
+            "the wrapper quotes again and the reader only reads the name",
+            vec![
+                save("pkg/gl_run.py", GL_RUN),
+                save("pkg/gl_read.py", GL_READ_NAME),
+            ],
+        )
+        .reported("pkg/gl_use.py", &[(8, "DATA105")]),
+    ]
+}
+
 /// `DATA102` / `DATA103`: whether a project function returns a JSON value comes from its own
 /// module (wrapping the loaded items in the declared `data-key` function ends the flow), and
 /// whether a declared attribute is a container comes from the annotation in the class's module.
@@ -18222,6 +18257,7 @@ sessions!(editing, Session::start, {
     eff118: steps_eff118,
     eff119: steps_eff119,
     data_values: steps_data_values,
+    git_listings: steps_git_listings,
     data104: steps_data104,
     eff121: steps_eff121,
     eff124: steps_eff124,

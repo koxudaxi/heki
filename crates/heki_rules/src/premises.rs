@@ -1122,6 +1122,25 @@ pub const FALSY_SCALAR: Premise = Premise {
     decided_in: &["heki_effect::data_values::LocalFlow::declared_container"],
 };
 
+pub const QUOTED_LISTING: Premise = Premise {
+    name: "Quoted listing",
+    states: "the program is `git`, the subcommand and the flag listing pathnames are literal on every caller on the way, no word asks for `-z`, `--null`, `-q`, or `-c core.quotepath=off`, and every other word heki does not know stands for one operand",
+    decided_in: &[
+        "heki_kb::Starts::stdout",
+        "heki_effect::data_values::listed::listing",
+        "heki_effect::data_values::listed::resolve",
+    ],
+};
+
+pub const USED_AS_A_NAME: Premise = Premise {
+    name: "Used as a name",
+    states: "a line of the listing, or a piece of one, reaches a use of a pathname through steps heki follows: a path made of it, a catalog call's path, and, for a listing whose lines are whole pathnames, a set member, a dict key, `in` against a container, `startswith`, `endswith`, or `fnmatch`",
+    decided_in: &[
+        "heki_effect::data_values::listed::local_facts",
+        "heki_effect::data_values::listed::PathUse::takes",
+    ],
+};
+
 pub const PATTERN_ARGUMENT: Premise = Premise {
     name: "Pattern argument",
     states: "a string literal is the `pattern` argument of a call in an annotated statement of a class body, and the call is of a library callable the catalog lists as taking a regular expression (`[[pattern_parameters]]`: `pydantic.Field`, `pydantic.StringConstraints`, `pydantic.constr`), named through an import of the module the class body does not rebind",
@@ -1563,6 +1582,8 @@ pub const ALL: &[&Premise] = &[
     &BOTH_KINDS,
     &NOT_KEPT_APART,
     &FALSY_SCALAR,
+    &QUOTED_LISTING,
+    &USED_AS_A_NAME,
     &PATTERN_ARGUMENT,
     &DEFAULT_ENGINE,
     &ENGINE_REFUSES,
@@ -1850,6 +1871,7 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
         "DATA102" => &[&JSON_VALUE, &BOTH_KINDS, &NOT_KEPT_APART],
         "DATA103" => &[&JSON_VALUE, &FALSY_SCALAR],
         "DATA104" => &[&PATTERN_ARGUMENT, &DEFAULT_ENGINE, &ENGINE_REFUSES],
+        "DATA105" => &[&QUOTED_LISTING, &USED_AS_A_NAME],
         "EFF103" => &[
             &ORIGIN,
             &EVERY_ITERATION,
