@@ -41,7 +41,7 @@ use heki_ir::walk::{Budget, Closure, Def, FnShape, KeySet, Use, Visit, reach};
 use heki_ir::{
     BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, InstKind, UnaryOpKind,
 };
-use heki_ir::{IrFunction, Terminator, VarId};
+use heki_ir::{FunctionId, IrFunction, Terminator, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
@@ -815,6 +815,21 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                             ));
                         }
                     }
+                    // A generator expression gives back what it yields, as a call of its scope
+                    // gives back what the scope returns.
+                    InstKind::MakeGenExpr {
+                        dst,
+                        func_id: Some(child),
+                        ..
+                    } if self.handed_its_iterable(self.input.cx.ir().function(*child)) => {
+                        let callees = vec![self.child_key(*child)];
+                        let span = inst.span;
+                        out.push((
+                            DataSource::Result { span, callees },
+                            *dst,
+                            ValueKind::SOURCE,
+                        ));
+                    }
                     InstKind::AttrLoad { dst, obj, attr } => {
                         let symbol =
                             (self.class_of(*obj)).and_then(|c| self.attribute_row(&c, attr));
@@ -996,6 +1011,15 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             && !(self.input.cx).defined_more_than_once(crate::resolver::func_qualname(f))
     }
 
+    /// The key of the child scope `child` of the module.
+    fn child_key(&self, child: FunctionId) -> FuncKey {
+        let child = self.input.cx.ir().function(child);
+        FuncKey {
+            module: self.input.cx.module_name().to_owned(),
+            qualname: crate::resolver::func_qualname(child).to_owned(),
+        }
+    }
+
     /// Whether the function is a child scope sharing its summary with another of its qualname:
     /// what it returns is not followed out of it.
     fn shares_its_summary(&self) -> bool {
@@ -1013,13 +1037,9 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 && iterable == v
                 && self.handed_its_iterable(self.input.cx.ir().function(child)) =>
             {
-                let child = self.input.cx.ir().function(child);
                 out.push(Step::End(DataEnd::Arg {
                     site: self.calls.get(&at).map_or(span, |c| c.span),
-                    callee: FuncKey {
-                        module: self.input.cx.module_name().to_owned(),
-                        qualname: crate::resolver::func_qualname(child).to_owned(),
-                    },
+                    callee: self.child_key(child),
                     param: 0,
                     holder: kind.holder,
                     opened: kind.opened,
