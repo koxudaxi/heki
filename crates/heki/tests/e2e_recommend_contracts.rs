@@ -1745,23 +1745,32 @@ fn a_rule_of_unresolved_accesses_the_configuration_ignores_stays_off() {
 
 /// A high ownership candidate takes `unresolved = "unique"`, the default, so its entry leaves the
 /// key out, unless a defaults table of its kind in the configuration sets another value: then
-/// the entry writes `"unique"` out, as the trial judged it.
+/// the entry writes `"unique"` out, as the trial judged it. So it is with `fail`: an entry
+/// writes `fail = true` only over a defaults table that sets `fail = false`, and fails the run.
 #[test]
 fn a_high_candidate_writes_the_default_unresolved_only_over_a_defaults_table() {
     let p = owners("recommend_contract_unique_defaults");
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nignore = [\"EFF201\"]\n\n\
-         [tool.heki.write-owners-defaults]\nunresolved = \"ignore\"\n",
+         [tool.heki.write-owners-defaults]\nunresolved = \"ignore\"\nfail = false\n",
     );
     let report = recommend_json(&p, &[]);
     let entry = |kind: &str, target: &str| candidate(&report, kind, target)["entry"].clone();
     let kind = entry("write-owners", "app.models.Order.kind");
-    assert_eq!(kind["unresolved"], json!("unique"), "{report:#}");
+    assert_eq!(
+        (&kind["unresolved"], &kind["fail"]),
+        (&json!("unique"), &json!(true)),
+        "{report:#}"
+    );
     let level = entry("read-owners", "app.models.Order._level");
-    assert_eq!(level.get("unresolved"), None, "{report:#}");
+    assert_eq!(
+        (level.get("unresolved"), level.get("fail")),
+        (None, None),
+        "{report:#}"
+    );
     let (_, out, _) = p.heki(&["recommend"]);
-    assert!(out.contains("unresolved = \"unique\"\n"), "{out}");
+    assert!(out.contains("unresolved = \"unique\"\nfail = true\n"), "{out}");
 }
 
 #[test]
