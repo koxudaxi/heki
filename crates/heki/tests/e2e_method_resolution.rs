@@ -421,6 +421,153 @@ fn a_name_a_class_body_binds_hides_the_methods_of_its_bases() {
     );
 }
 
+/// Classes whose `classmethod`s, `staticmethod`s and methods come from their bases.
+const INHERITED_WAITS: &str = r#"import sys
+import time
+
+
+def build():
+    return None
+
+
+class Base:
+    @classmethod
+    def drain(cls):
+        time.sleep(1)
+
+    @staticmethod
+    def sync():
+        time.sleep(1)
+
+    @staticmethod
+    def load(owner, primary, fallback=build):
+        return primary() or fallback()
+
+    def fetch(self):
+        time.sleep(1)
+
+
+class Waits(Base):
+    pass
+
+
+class Quieter(Base):
+    @classmethod
+    def drain(cls):
+        pass
+
+
+class Leaf(Quieter):
+    pass
+
+
+class Cached(dict, Base):
+    pass
+
+
+class Direct:
+    @classmethod
+    def drain(cls):
+        time.sleep(1)
+
+
+class Quiet:
+    @classmethod
+    def drain(cls):
+        pass
+
+
+if sys.platform == "win32":
+    class Branched(Quiet):
+        pass
+else:
+    class Branched(Base):
+        pass
+"#;
+
+/// Class bodies, in another module, binding names to attributes the classes they read inherit.
+const INHERITED_READERS: &str = r#"import time
+
+from pkg.waits import Branched, Cached, Direct, Leaf, Waits
+
+
+def wait():
+    time.sleep(1)
+
+
+class Reader:
+    drain = Waits.drain
+    sync = Waits.sync
+    load = Waits.load
+    fetch = Waits.fetch
+
+
+class LeafReader:
+    drain = Leaf.drain
+
+
+class CachedReader:
+    drain = Cached.drain
+
+
+class DirectReader:
+    drain = Direct.drain
+
+
+class BranchedReader:
+    drain = Branched.drain
+
+
+async def a_class_method_an_imported_class_inherits():
+    Reader().drain()  # EFF101
+
+
+async def a_static_method_an_imported_class_inherits():
+    Reader.sync()  # EFF101
+
+
+async def a_method_an_imported_class_inherits():
+    Reader().fetch()  # EFF101
+
+
+async def an_inherited_static_method_read_on_an_instance():
+    Reader().load(lambda: 1, wait)
+
+
+async def the_first_class_along_the_mro_defining_it():
+    LeafReader.drain()
+
+
+async def a_library_base_may_define_it_first():
+    CachedReader().drain()
+
+
+async def a_class_method_the_imported_class_defines():
+    DirectReader().drain()  # EFF101
+
+
+async def a_class_method_another_class_statement_may_not_inherit():
+    BranchedReader().drain()
+"#;
+
+/// A class body binding a name to an attribute of a class of another module that the class
+/// inherits (`drain = Waits.drain`, `Waits` deriving from `Base`) holds what reading it on that
+/// class finds along its MRO, as for a class the class defines it on: a `classmethod` bound to
+/// that class, a `staticmethod` (which an instance reads as a method binding it), a method. A
+/// library base before the defining class may define the name first, and another `class`
+/// statement of the class may give it another MRO: no exact claim.
+#[test]
+fn a_class_body_binding_an_inherited_attribute_holds_what_the_lookup_finds() {
+    check_marks(
+        "class_body_binding_inherited",
+        &[
+            ("pkg/waits.py", INHERITED_WAITS),
+            ("pkg/readers.py", INHERITED_READERS),
+        ],
+        &["EFF101"],
+    );
+}
+
 const QUIET: &str = r#"class Quiet:
     def flush(self):
         return None

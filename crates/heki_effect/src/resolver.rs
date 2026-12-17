@@ -10796,6 +10796,46 @@ impl ProjectDecls {
         (!keys.iter().any(|k| self.binds_instances(k))).then_some(keys)
     }
 
+    /// The objects a class body binding a name to `name` holds, each with `is_static` (whether
+    /// `staticmethod` wraps the name): the object the name names, or, for an attribute a project
+    /// class inherits (`pkg.backend.Backend.flush` of `class Backend(Base)`, `Base` defining
+    /// `flush`), the methods reading it on that class finds along its MRO
+    /// ([`Self::member_methods`]), as for an attribute of a class of the module
+    /// ([`Self::member_objects`]). Where that lookup has no answer, the name, which calls
+    /// nothing heki names.
+    fn objects_named<'d>(
+        &self,
+        name: &'d str,
+        is_static: bool,
+        asker: Asker,
+    ) -> Vec<(Cow<'d, str>, bool)> {
+        match self.inherited_methods(name, asker) {
+            Some(keys) => (keys.into_iter())
+                .map(|k| (k.fqn().into(), is_static))
+                .collect(),
+            None => vec![(name.into(), is_static)],
+        }
+    }
+
+    /// The methods reading the attribute the name `name` names on its project class finds along
+    /// the class's MRO ([`Self::member_methods`]), when that class's body binds no such name
+    /// and its methods store none on `self` ([`ClassDecl::members`]): it inherits the
+    /// attribute. Every MRO another `class` statement may give the class finds them alike
+    /// ([`Self::finds_on_every_path`]). For a read in the code `asker` names.
+    fn inherited_methods(&self, name: &str, asker: Asker) -> Option<Vec<FuncKey>> {
+        let (class, attr) = name.rsplit_once('.')?;
+        let class = self.object_named(class, asker);
+        self.read(|k| k.note(KeyKind::ClassFact, &class));
+        if self.class(&class)?.members.contains(attr)
+            || !self.finds_on_every_path((&class, &class), (attr, LookupOn::Class), None, asker)
+        {
+            return None;
+        }
+        let (mut keys, last) = self.member_methods(&class, attr)?;
+        keys.push(last);
+        Some(keys)
+    }
+
     /// What the body of the project class `class` binds `name` to. A name it binds on every
     /// path to another method of its own (`flush = close`, [`NamedAttr::body_method`]) holds that
     /// method, and one it binds to an attribute of a class of the module is that class's member
@@ -12236,9 +12276,9 @@ impl ProjectDecls {
             }
             let named = decl.named_attrs.get(attr)?;
             let names: Vec<(Cow<'_, str>, bool)> = match &named.body {
-                Some(body) => vec![(body.as_str().into(), named.body_static)],
+                Some(body) => self.objects_named(body, named.body_static, asker),
                 None => (named.body_paths.iter())
-                    .map(|(name, is_static)| (name.as_str().into(), *is_static))
+                    .flat_map(|(name, is_static)| self.objects_named(name, *is_static, asker))
                     .chain(
                         (self.member_objects(c, attr).into_iter().flatten()).map(|k| {
                             // Read from its class, as one read from a class of another module.

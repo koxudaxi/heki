@@ -12268,7 +12268,8 @@ object heki does not name (`flush = build()`, a lambda, an import, a binding on 
 leaves the definition after it one candidate of the call, with no exact claim. A name bound to a
 method of a class of the module (`flush = close`, `fetch = Client.fetch`) runs that method. A
 `classmethod` or a `staticmethod` read from another class (`make = Factory.make`) is the object
-that read gives, as for a class of another module: a method bound to `Factory`, which a call
+that read gives, as for a class of another module, also where `Factory` inherits it from a base
+(the first class along its MRO defining it): a method bound to `Factory`, which a call
 through the class or an instance runs, or a plain function, which a call through the class runs.
 An instance binds such a function to its first parameter, and heki leaves that call unresolved.
 A binding under `if TYPE_CHECKING:` binds nothing.
