@@ -838,9 +838,8 @@ impl NarrowedVals {
     /// class, which may rest on inference. Any other value has a class only where the code
     /// establishes it ([`Inferred::established`]), and none where a true `isinstance` test, or a
     /// class pattern, of a class another class may pass narrows it on a path reaching block `bb`
-    /// ([`Narrowed`]), or where it is one such a value flows into ([`Inferred::open_values`]),
-    /// or the tests decide only classes wider than the one it holds before them
-    /// (`case A() | B()`). The value left is one candidate only, as it is before the test.
+    /// ([`Narrowed`]), or where it is one such a value flows into ([`Inferred::open_values`]).
+    /// The value left is one candidate only, as it is before the test.
     pub fn certain_val_at<'v>(
         &'v self,
         bb: BlockId,
@@ -853,21 +852,11 @@ impl NarrowedVals {
         if decided && (own.is_none() || established) {
             return self.get(bb, var).unwrap_or(own);
         }
-        match self.get(bb, var) {
-            _ if !established => None,
-            Some(_) if (self.opened.get(bb.0 as usize)).is_some_and(|m| m.get(value).is_some()) => {
-                None
-            }
-            _ if self.open_values.contains(&var) => None,
-            // What the value holds before the tests rests on the open value it was read from.
-            Some(Some(narrowed))
-                if (self.open_values.contains(&var) || self.open_values.contains(&value))
-                    && own.is_some_and(|own| own != narrowed && own.within(narrowed)) =>
-            {
-                None
-            }
-            _ => self.val_at(bb, var, own),
-        }
+        let open = (self.opened.get(bb.0 as usize)).is_some_and(|m| m.get(value).is_some())
+            || self.open_values.contains(&var);
+        (established && !open)
+            .then(|| self.val_at(bb, var, own))
+            .flatten()
     }
 
     /// Whether the checks guarding block `bb` narrow the name `var` binds for a type checker too,
