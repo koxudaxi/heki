@@ -330,6 +330,15 @@ impl<'a> UnitCheck<'a> {
         })
     }
 
+    /// Whether another module may add items to the module's global `name` or bind it again
+    /// (`from pkg.cache import CACHE`, then `CACHE["rows"] = rows`): its items may then hold
+    /// objects that module holds too ([`heki_effect::ProjectDecls::grown_elsewhere`]).
+    fn filled_elsewhere(&self, name: &str) -> bool {
+        let input = &self.unit.input;
+        let fqn = format!("{}.{name}", input.module_name);
+        (self.cx.decls).grown_elsewhere(&fqn, Asker::of(input.test_module))
+    }
+
     fn run(mut self, out: &mut Vec<Diagnostic>) {
         let functions = &self.unit.input.ir.functions;
         for i in enclosing_first(functions) {
@@ -1426,7 +1435,10 @@ impl<'a, 'u> FnCheck<'a, 'u> {
     ///   `G | other`, `other.update(G)`) other than the new dict of `G` itself,
     /// - adds items it does not store one by one (`G.update(m)`, `G |= m`), calls another
     ///   method of the dict whose result or change is not one of a builtin's item reads,
-    ///   removals, and tests (`G.values()`), or hands the dict to a project function.
+    ///   removals, and tests (`G.values()`), or hands the dict to a project function,
+    /// - returns the dict the global holds (`def cache(): return G`, not the old dict that `old =
+    ///   G`, then `G = {}` leaves): its callers, here or in another module, may fill it
+    ///   (`cache()["k"] = v`).
     ///
     /// Storing the dict itself somewhere adds no holder of its items: a removal from it removes
     /// the item there too. A key heki cannot read may be any key.
@@ -1577,6 +1589,32 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                 }
             }
         }
+        // A load of the global that a rebind of it may follow is a dict the global no longer
+        // holds once the rebind runs (`old = G`, then `G = old.copy()` and `return old`).
+        let dominators = self.shape.dominators();
+        let rebinds: Vec<((BlockId, usize), &str)> = live_insts()
+            .filter_map(|(at, i)| match &i.kind {
+                InstKind::StoreGlobal { name, .. } => Some((at, name.as_str())),
+                _ => None,
+            })
+            .collect();
+        let replaced = |v: VarId, g: &str| {
+            let root = self.shape.copy_root(v);
+            !rebound.contains_key(&root)
+                && rebinds.iter().any(|((b, j), name)| {
+                    *name == g
+                        && matches!(self.shape.def(root), Def::Inst(at, i)
+                            if if at == *b { (i as usize) < *j } else { dominators.dominates(at, *b) })
+                })
+        };
+        for block in self.f.blocks.iter().filter(|b| self.live.block(b.id)) {
+            if let Terminator::Return(Some(v)) = block.terminator
+                && let Some(g) = dict_of(v)
+                && !replaced(v, g)
+            {
+                out.share(g, None);
+            }
+        }
     }
 
     /// The value `v` holds the object of, back through copies, casts, and in-place operators
@@ -1641,9 +1679,12 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         })
         .copied()
         .collect::<Vec<_>>();
-        // What the other functions of the module do with the global, asked only for a removal
-        // that frees the result here.
-        if found.is_empty() || self.u.shared_items().holds(&slot.global, &slot.key) {
+        // What the other functions of the module and other modules do with the global, asked
+        // only for a removal that frees the result here.
+        if found.is_empty()
+            || self.u.shared_items().holds(&slot.global, &slot.key)
+            || self.u.filled_elsewhere(&slot.global)
+        {
             return Vec::new();
         }
         found
