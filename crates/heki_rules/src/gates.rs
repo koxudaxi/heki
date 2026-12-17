@@ -316,8 +316,11 @@ pub(crate) fn take_twin_reports(diags: &mut Vec<Diagnostic>) {
 /// ([`take_twin_reports`]).
 fn stands_for(contract: &Diagnostic, other: &Diagnostic) -> bool {
     let twins = (TWINS.iter()).find(|(c, d, _)| *c == contract.rule_code && *d == other.rule_code);
+    // An exact claim that the call runs one of several calls establishes the contract's only
+    // where the contract forbids each of them.
+    let covered = (other.claim_sinks.iter()).all(|c| contract.claim_sinks.contains(c));
     let carried = |&(_, _, establishes): &(&str, &str, bool)| {
-        establishes || other.certainty == Certainty::Heuristic
+        establishes && covered || other.certainty == Certainty::Heuristic
     };
     let names = |finding: &String| match &contract.finding {
         Some(own) => own == finding,

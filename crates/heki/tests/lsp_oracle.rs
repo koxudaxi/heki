@@ -18885,6 +18885,38 @@ fn lsp_diagnostics_equal_a_full_check_as_another_file_binds_a_method_again() {
     run_steps(s, &steps);
 }
 
+const BOUND_SRC: &str = "import asyncio\nfrom os import PathLike\nfrom pathlib import Path\nfrom typing import IO, cast\n\n\nclass Source:\n    def __init__(self, src: object) -> None:\n        self._input = src\n        self._file = cast(\"IO[bytes]\", src) if hasattr(src, \"read\") else None\n\n    def open(self):\n        if isinstance(self._input, PathLike):\n            self._file = Path(self._input).open(\"rb\")\n\n    def rewind(self):\n        if self._file is not None:\n            self._file.seek(0)\n\n    async def arewind(self):\n        if isinstance(self._input, PathLike):\n            await asyncio.to_thread(self.rewind)\n        else:\n            self.rewind()\n";
+const BOUND_SUB: &str = "from pathlib import Path\n\nfrom pkg.bound_src import Source\n\n\nclass Reopened(Source):\n    def reopen(self, name: str):\n        self._file = Path(name).open(\"rb\")\n";
+const BOUND_SUB_PLAIN: &str =
+    "from pkg.bound_src import Source\n\n\nclass Reopened(Source):\n    pass\n";
+
+/// A file stored only under `isinstance(self._input, PathLike)` is not read on the branch a
+/// caller takes where that test failed, until a subclass in another file stores one under no
+/// test, and again once that store goes.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_as_another_file_stores_an_attribute_under_no_test() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/bound_src.py", BOUND_SRC.to_owned()),
+    ];
+    let s = Session::start_with("lsp_oracle_bound_attr", OPEN_RESULTS_CONFIG, files, false);
+    let reported: &[(&str, &str)] = &[("pkg/bound_src.py", "EFF105 [heuristic]")];
+    let steps = [
+        Step::new("initial index", Vec::new()).absent(reported),
+        Step::new(
+            "a subclass in another file stores a file under no test",
+            vec![Action::Create("pkg/bound_sub.py", BOUND_SUB.to_owned())],
+        )
+        .present(reported),
+        Step::new(
+            "the subclass drops the store",
+            vec![save("pkg/bound_sub.py", BOUND_SUB_PLAIN)],
+        )
+        .absent(reported),
+    ];
+    run_steps(s, &steps);
+}
+
 const SW_BASE: &str = "class Skill:\n    def __init__(self, name: str) -> None:\n        self.__class__ = type(name, (type(self),), {})\n";
 const SW_BASE_FIXED: &str = "class Skill:\n    def __init__(self, name: str) -> None:\n        self.__class__ = type(name, (Skill,), {})\n";
 const SW_SUB: &str = "import time\n\nfrom pkg.sw_base import Skill\n\n\nclass Sleeper(Skill):\n    def helper(self) -> None:\n        time.sleep(1)\n\n    async def run(self) -> None:\n        self.helper()\n";
