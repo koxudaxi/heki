@@ -14782,6 +14782,12 @@ fn steps_eff125() -> Vec<Step> {
         "    if os.name == \"nt\":\n        raise OSError(target)\n    _swap(staged, target)\n\n\ndef _swap(staged: Path, target: Path) -> None:\n    os.replace(staged, target)\n",
     );
     let everywhere = PATH_PLATFORM.replace("sys.platform != \"win32\"", "True");
+    let with_tuple = format!("{PATH_PLATFORM}\n\nPOSIX = (\"linux\", \"darwin\")\n");
+    let tuple_with_windows = with_tuple.replace("\"darwin\")", "\"darwin\", \"win32\")");
+    let clean_by_tuple = PATH_CLEAN
+        .replace("import posix", "import POSIX")
+        .replace("import os\n", "import os\nimport sys\n")
+        .replace("if posix():", "if sys.platform in POSIX:");
     vec![
         Step::new(
             "a function calls a helper of another module that replaces the path it holds open",
@@ -14829,6 +14835,19 @@ fn steps_eff125() -> Vec<Step> {
             vec![save("pkg/path_platform.py", PATH_PLATFORM)],
         )
         .absent(&[("pkg/path_clean.py", "EFF125")]),
+        Step::new(
+            "the function tests the platform against a tuple of the other module",
+            vec![
+                save("pkg/path_platform.py", &with_tuple),
+                save("pkg/path_clean.py", &clean_by_tuple),
+            ],
+        )
+        .absent(&[("pkg/path_clean.py", "EFF125")]),
+        Step::new(
+            "the tuple names Windows too",
+            vec![save("pkg/path_platform.py", &tuple_with_windows)],
+        )
+        .present(&[("pkg/path_clean.py", "EFF125")]),
     ]
 }
 

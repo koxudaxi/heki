@@ -864,7 +864,7 @@ pub(super) fn record_return_facts(
         }
     }
     for (qualname, definitions) in &platform {
-        let mut truths = definitions.iter().map(|f| facts.returned_on_windows(f));
+        let mut truths = definitions.iter().map(|f| facts.windows_truth(f));
         let first = truths.next().flatten();
         if let Some(truth) = first.filter(|t| truths.all(|other| other == Some(*t))) {
             decided.entry(qualname).or_default().windows = Some(truth);
@@ -1317,7 +1317,7 @@ struct ReturnFacts<'c, 'f> {
 impl<'f> ReturnFacts<'_, 'f> {
     /// What the definition `f` returns on Windows ([`ReturnFact::windows`]); `None` for a
     /// definition that is no sync function returning what its body returns.
-    fn returned_on_windows(&self, f: &IrFunction) -> Option<bool> {
+    fn windows_truth(&self, f: &IrFunction) -> Option<bool> {
         let decls = self.cx.module;
         let defined = matches!(f.kind, FunctionKind::Sync)
             && !is_generator_function(f, decls)

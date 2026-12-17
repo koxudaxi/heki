@@ -740,14 +740,17 @@ impl<'f> PathCx<'_, '_, 'f> {
         }
     }
 
-    /// The truth on Windows of what the call `kind` returns, when every project function it
-    /// runs returns a test of the platform as it is defined ([`Self::returned_on_windows`]) and
-    /// they agree.
+    /// The truth on Windows of what the call `kind` returns, when its targets are every
+    /// implementation it can run ([`TypeCtx::inst_targets_complete`]: no store, `global`,
+    /// import or class body binds the name again), each a project function returning a test of
+    /// the platform as it is defined ([`Self::returned_on_windows`]), and they agree.
     fn called_on_windows(&self, kind: &InstKind) -> Option<bool> {
         let (keys, _) = resolve_inst(self.tcx, self.types, kind).into_project()?;
+        let complete = (self.tcx)
+            .inst_targets_complete(kind, (self.shape, self.types), |v| self.types.get(&v));
         let mut truths = keys.iter().map(|key| {
             let decl = self.tcx.project.function_decl(key)?;
-            let defined = decl.called_as_defined && !decl.is_async;
+            let defined = complete && decl.called_as_defined && !decl.is_async;
             decl.returns
                 .as_ref()
                 .and_then(|r| r.windows)

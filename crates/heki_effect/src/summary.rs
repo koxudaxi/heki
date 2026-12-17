@@ -1834,7 +1834,7 @@ struct Extractor<'a> {
     takes_on_every_return: FxHashSet<(BlockId, usize)>,
     /// The tests of state on every path to each block (`EFF109`).
     state_tests: OnceCell<locks::BlockTests>,
-    /// The blocks a run on Windows may reach (`EFF125`, [`Self::windows_blocks`]).
+    /// The blocks a run on Windows may reach (`EFF125`, [`Self::windows_reached`]).
     windows: OnceCell<FxHashSet<BlockId>>,
     guards: LocalGuards,
     summary: EffectSummary,
@@ -5486,7 +5486,7 @@ impl<'a> Extractor<'a> {
         let changes = fs_paths::own_changes(
             &self.path_cx(),
             &self.live,
-            self.windows_blocks(),
+            self.windows_reached(),
             self.path,
             every,
         );
@@ -5507,10 +5507,10 @@ impl<'a> Extractor<'a> {
 
     /// The blocks a run on Windows may reach ([`fs_paths::PathCx::windows_blocks`]): past the
     /// function's budget none, so that no change and no call counts as one Windows runs.
-    fn windows_blocks(&self) -> &FxHashSet<BlockId> {
+    fn windows_reached(&self) -> &FxHashSet<BlockId> {
         self.windows.get_or_init(|| {
             let budget =
-                Budget::of_function("heki_effect::summary::Extractor::windows_blocks", self.f);
+                Budget::of_function("heki_effect::summary::Extractor::windows_reached", self.f);
             self.path_cx()
                 .windows_blocks(&budget)
                 .open_means(FxHashSet::default())
@@ -14394,7 +14394,7 @@ impl<'a> Extractor<'a> {
             one_of: None,
             left_out: false,
             cleanup: self.in_cleanup(bb, span),
-            off_windows: self.opt_in.path_changes && !self.windows_blocks().contains(&bb),
+            off_windows: self.opt_in.path_changes && !self.windows_reached().contains(&bb),
         }
     }
 
