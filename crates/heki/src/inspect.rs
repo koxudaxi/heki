@@ -266,6 +266,13 @@ struct WalkPlace {
     at: String,
 }
 
+/// One filter `heki inspect --walk` lists: the place it tests, the test as the home writes it,
+/// and the line of the home making it.
+struct WalkFilter {
+    place: WalkPlace,
+    test: String,
+}
+
 /// What `heki inspect --walk` prints.
 struct WalkListing {
     contract: String,
@@ -274,6 +281,8 @@ struct WalkListing {
     open: bool,
     /// The places the contract compares, each with the line of the home that reaches it.
     places: Vec<WalkPlace>,
+    /// The filters it compares.
+    filters: Vec<WalkFilter>,
     mirrors: Vec<WalkMirror>,
 }
 
@@ -283,6 +292,8 @@ struct WalkMirror {
     open: bool,
     /// The places it does not read, each with the line of the home that reaches it.
     missing: Vec<WalkPlace>,
+    /// The filters it does not apply.
+    unfiltered: Vec<WalkFilter>,
 }
 
 /// `--walk NAME`: the places a `walk-mirrors` contract compares and those each mirror misses,
@@ -331,17 +342,39 @@ fn run_walk(args: &InspectArgs, name: &str) -> Result<ExitCode> {
             at: at.unwrap_or_default(),
         }
     };
+    // A test as the source writes it, on one line.
+    let test_text = |site: &heki_effect::walks::WalkSite| {
+        let source = files.of(&site.func).map(|f| f.source.as_str());
+        let text = source.and_then(|s| s.get(site.span.start as usize..site.span.end as usize));
+        text.unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+
     let listing = WalkListing {
         contract: name.to_owned(),
         home: compared.home.iter().map(FuncKey::fqn).collect(),
         open: compared.open,
         places: (compared.places.iter()).map(|(p, s)| place(p, s)).collect(),
+        filters: (compared.filters.iter())
+            .map(|((p, _), s)| WalkFilter {
+                test: test_text(s),
+                place: place(p, s),
+            })
+            .collect(),
         mirrors: (compared.mirrors.iter())
             .map(|m| WalkMirror {
                 function: m.func.fqn(),
                 open: m.open,
                 missing: (m.missing.iter())
                     .map(|missing| place(&missing.place, &missing.home_at))
+                    .collect(),
+                unfiltered: (m.unfiltered.iter())
+                    .map(|u| WalkFilter {
+                        test: test_text(&u.home_at),
+                        place: place(&u.tested, &u.home_at),
+                    })
                     .collect(),
             })
             .collect(),
@@ -373,19 +406,47 @@ fn walk_text(listing: &WalkListing) -> String {
     for p in &listing.places {
         _ = writeln!(out, "  {:width$}  {}", p.place, p.at);
     }
+    if !listing.filters.is_empty() {
+        _ = writeln!(out, "{} filter(s) compared:", listing.filters.len());
+        filter_lines(&mut out, &listing.filters);
+    }
     for m in &listing.mirrors {
         let state = if m.open {
             "reads code heki does not follow to the end: nothing is reported".to_owned()
-        } else {
+        } else if m.unfiltered.is_empty() {
             format!("{} place(s) not read", m.missing.len())
+        } else {
+            format!(
+                "{} place(s) not read, {} filter(s) not applied",
+                m.missing.len(),
+                m.unfiltered.len()
+            )
         };
         _ = writeln!(out, "mirror `{}`: {state}", m.function);
         let width = (m.missing.iter()).map(|p| p.place.len()).max().unwrap_or(0);
         for p in &m.missing {
             _ = writeln!(out, "  {:width$}  {}", p.place, p.at);
         }
+        filter_lines(&mut out, &m.unfiltered);
     }
     out
+}
+
+/// The lines of `filters`, their places and tests aligned.
+fn filter_lines(out: &mut String, filters: &[WalkFilter]) {
+    use std::fmt::Write as _;
+    let width = (filters.iter())
+        .map(|f| f.place.place.len())
+        .max()
+        .unwrap_or(0);
+    let tests = (filters.iter()).map(|f| f.test.len()).max().unwrap_or(0);
+    for f in filters {
+        _ = writeln!(
+            out,
+            "  {:width$}  {:tests$}  {}",
+            f.place.place, f.test, f.place.at
+        );
+    }
 }
 
 /// `--imports`: the import facts of the modules the symbol names, the module of a file that does

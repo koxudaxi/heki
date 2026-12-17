@@ -493,12 +493,23 @@ fn the_docs_example_prints_what_the_page_shows() {
     }
     p.write("pkg/__init__.py", "");
     assert_eq!(console.len(), 2);
-    for shown in console {
-        let (command, expected) = shown.split_once('\n').unwrap();
-        let args: Vec<&str> = command.trim_start_matches("$ heki ").split(' ').collect();
-        let (_, stdout, stderr) = p.heki(&args);
-        assert_eq!(stdout, expected, "{command}: {stderr}");
-    }
+    let runs = |console: Vec<&str>| {
+        for shown in console {
+            let (command, expected) = shown.split_once('\n').unwrap();
+            let args: Vec<&str> = command.trim_start_matches("$ heki ").split(' ').collect();
+            let (_, stdout, stderr) = p.heki(&args);
+            assert_eq!(stdout, expected, "{command}: {stderr}");
+        }
+    };
+    runs(console);
+    // The section on filters changes the mirror of the example.
+    let filters = &page[page.find("### Filters").unwrap()..page.find("### References").unwrap()];
+    let blocks: Vec<&str> = filters.split("```").skip(1).step_by(2).collect();
+    let [mirror, shown] = blocks.as_slice() else {
+        panic!("{blocks:?}")
+    };
+    p.write("pkg/stats.py", mirror.strip_prefix("python\n").unwrap());
+    runs(vec![shown.strip_prefix("console\n").unwrap()]);
 }
 
 #[test]
@@ -1019,4 +1030,369 @@ mirror `pkg.m.everything`: 0 place(s) not read
 "
     );
     assert_eq!(targets(&p), Vec::<String>::new());
+}
+
+const FILTER_SPEC: &str = r#""""Facts of the document format, and walk steps the walkers share."""
+
+from collections.abc import Iterator
+
+OPERATION_METHODS = frozenset({"get", "put", "post", "delete", "patch", "query"})
+IGNORED_HEADERS = frozenset({"accept", "content-type", "authorization"})
+
+
+def path_items(doc: dict) -> Iterator[tuple[str, dict]]:
+    for path, item in doc.get("paths", {}).items():
+        if not path.startswith("x-"):
+            yield path, item
+
+
+def is_operation(method: str) -> bool:
+    if method not in OPERATION_METHODS:
+        return False
+    return True
+
+
+def kept_parameters(operation: dict) -> Iterator[dict]:
+    for parameter in operation.get("parameters", []):
+        if not (parameter.get("in") == "header" and parameter.get("name", "").lower() in IGNORED_HEADERS):
+            yield parameter
+
+
+def is_extension(key: str) -> bool:
+    return key.startswith("x-")
+
+
+def has_prefix(key: str, prefix: str) -> bool:
+    return key.startswith(prefix)
+
+"#;
+
+const FILTER_HOME: &str = r#""""The home walk: a model for each parameter and response schema."""
+
+from pkg.spec import IGNORED_HEADERS, OPERATION_METHODS, has_prefix
+
+
+def write_model(schema: dict) -> None:
+    print(schema)
+
+
+def generate(doc: dict) -> None:
+    for path, item in doc.get("paths", {}).items():
+        if path.startswith("x-"):
+            continue
+        if not path.startswith("/"):
+            raise ValueError(path)
+        for method, operation in item.items():
+            if method not in OPERATION_METHODS:
+                continue
+            for parameter in operation.get("parameters", []):
+                if not isinstance(parameter, dict) or parameter.get("in") == "cookie":
+                    continue
+                if parameter.get("in") == "header" and parameter.get("name", "").lower() in IGNORED_HEADERS:
+                    continue
+                write_model(parameter["schema"])
+            for response in operation.get("responses", {}).values():
+                write_model(response["schema"])
+    for name, schema in doc.get("components", {}).get("schemas", {}).items():
+        if has_prefix(name, "_"):
+            continue
+        write_model(schema)
+"#;
+
+const FILTER_MIRRORS: &str = r#""""Counts of what generate() writes."""
+
+from pkg import spec
+from pkg.spec import has_prefix, is_extension, is_operation, kept_parameters, path_items
+
+_METHODS = ("get", "put", "post", "delete", "patch")
+
+
+def count_models(doc: dict) -> int:
+    count = 0
+    for item in doc.get("paths", {}).values():
+        for method, operation in item.items():
+            if method in _METHODS:
+                count += count_operation(operation)
+    for name, schema in doc.get("components", {}).get("schemas", {}).items():
+        if not has_prefix(name, "__"):
+            count += "type" in schema
+    return count
+
+
+def count_operation(operation: dict) -> int:
+    count = 0
+    for parameter in operation.get("parameters", []):
+        count += "schema" in parameter
+    for response in operation.get("responses", {}).values():
+        count += "schema" in response
+    return count
+
+
+def count_shared(doc: dict) -> int:
+    count = 0
+    for _path, item in path_items(doc):
+        for method, operation in item.items():
+            if not is_operation(method):
+                continue
+            count += sum(1 for parameter in kept_parameters(operation) if "schema" in parameter)
+            count += sum(1 for response in operation.get("responses", {}).values() if "schema" in response)
+    count += len([s for n, s in doc.get("components", {}).get("schemas", {}).items() if not has_prefix(n, "_")])
+    return count
+
+
+def count_by_module(doc: dict) -> int:
+    count = 0
+    for _path, item in spec.path_items(doc):
+        for method, operation in item.items():
+            if method in spec.OPERATION_METHODS:
+                count += sum(1 for p in spec.kept_parameters(operation) if "schema" in p)
+                count += sum(1 for r in operation.get("responses", {}).values() if "schema" in r)
+    schemas = doc.get("components", {}).get("schemas", {})
+    return count + len([s for n, s in schemas.items() if not spec.has_prefix(n, "_")])
+
+
+def count_more(doc: dict) -> int:
+    count = 0
+    for path, item in doc.get("paths", {}).items():
+        if is_extension(path):
+            continue
+        for method, operation in item.items():
+            if method not in {"get", "put", "post", "delete", "patch", "query", "trace"}:
+                continue
+            for parameter in kept_parameters(operation):
+                count += "schema" in parameter
+            count += len([r for r in operation.get("responses", {}).values() if "schema" in r])
+    schemas = doc.get("components", {}).get("schemas", {})
+    count += len([schema for name, schema in schemas.items() if not has_prefix(name, prefix="_")])
+    return count
+"#;
+
+fn filter_project(name: &str, mirrors: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            r#"[project]
+name = "t"
+
+[[tool.heki.walk-mirrors]]
+name = "model-count"
+home = "pkg.generate.generate"
+mirrors = {mirrors}
+ends-at = ["pkg.generate.write_model"]
+"#
+        ),
+    );
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/spec.py", FILTER_SPEC);
+    p.write("pkg/generate.py", FILTER_HOME);
+    p.write("pkg/report.py", FILTER_MIRRORS);
+    p
+}
+
+#[test]
+fn a_mirror_without_the_homes_filters_is_reported_where_it_reads_the_keys() {
+    let p = filter_project("walk_filters", r#"["pkg.report.count_models"]"#);
+    let found = reports(&p);
+    let shown: Vec<(u64, &str, &str)> = (found.iter())
+        .map(|(_, line, target, message)| (*line, target.as_str(), message.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (
+                11,
+                r#"model-count:paths/*:path.startswith("x-")"#,
+                r#"`count_models` iterates `paths` without the filter `generate` applies there: `path.startswith("x-")` (pkg/generate.py:12) (contract `model-count`)"#
+            ),
+            (
+                13,
+                "model-count:paths/*/*:method not in OPERATION_METHODS",
+                "`count_models` tests `paths/*/*` with `method in _METHODS`, `generate` with `method not in OPERATION_METHODS` (pkg/generate.py:17): `query` is missing (contract `model-count`)"
+            ),
+            (
+                15,
+                r#"model-count:components/schemas/*:has_prefix(name, "_")"#,
+                r#"`count_models` iterates `components/schemas` without the filter `generate` applies there: `has_prefix(name, "_")` (pkg/generate.py:28) (contract `model-count`)"#
+            ),
+            (
+                23,
+                r#"model-count:paths/*/*/parameters/*/in:parameter.get("in") == "header""#,
+                r#"`count_models` iterates `paths/*/*/parameters` without the filter `generate` applies there: `parameter.get("in") == "header"` (pkg/generate.py:22) (contract `model-count`)"#
+            ),
+            (
+                23,
+                r#"model-count:paths/*/*/parameters/*/name:parameter.get("name", "").lower() in IGNORED_HEADERS"#,
+                r#"`count_models` iterates `paths/*/*/parameters` without the filter `generate` applies there: `parameter.get("name", "").lower() in IGNORED_HEADERS` (pkg/generate.py:22) (contract `model-count`)"#
+            ),
+        ],
+        "{found:#?}"
+    );
+    assert!(found.iter().all(|(path, ..)| path == "pkg/report.py"));
+}
+
+#[test]
+fn shared_steps_predicates_and_more_members_apply_the_homes_filters() {
+    // Through the shared generators, predicates returning the home's test or skipping on it, a
+    // display of more members, a comprehension's condition, a constant passed by keyword. The
+    // home's raise-only test and its type guard are no filters.
+    let p = filter_project(
+        "walk_filters_shared",
+        r#"["pkg.report.count_shared", "pkg.report.count_by_module", "pkg.report.count_more"]"#,
+    );
+    assert_eq!(reports(&p), []);
+    let (code, stdout, stderr) = p.heki(&["inspect", "--walk", "model-count"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(
+        stdout,
+        r#"walk-mirrors `model-count`: home `pkg.generate.generate`
+3 place(s) compared:
+  components/schemas/*           pkg/generate.py:30
+  paths/*/*/parameters/*/schema  pkg/generate.py:24
+  paths/*/*/responses/*/schema   pkg/generate.py:26
+5 filter(s) compared:
+  components/schemas/*         has_prefix(name, "_")                                 pkg/generate.py:28
+  paths/*                      path.startswith("x-")                                 pkg/generate.py:12
+  paths/*/*                    method not in OPERATION_METHODS                       pkg/generate.py:17
+  paths/*/*/parameters/*/in    parameter.get("in") == "header"                       pkg/generate.py:22
+  paths/*/*/parameters/*/name  parameter.get("name", "").lower() in IGNORED_HEADERS  pkg/generate.py:22
+mirror `pkg.report.count_shared`: 0 place(s) not read
+mirror `pkg.report.count_by_module`: 0 place(s) not read
+mirror `pkg.report.count_more`: 0 place(s) not read
+"#
+    );
+}
+
+#[test]
+fn no_filter_is_compared_where_the_mirror_misses_the_place_or_does_not_iterate() {
+    // `count_paths` misses each operation's `parameters` (no filter of a parameter is compared
+    // there) and reads `paths/*` only through a key it names, never iterating it.
+    let p = filter_project("walk_filters_missing", r#"["pkg.counts.count_paths"]"#);
+    p.write(
+        "pkg/counts.py",
+        r#"def count_paths(doc: dict) -> int:
+    count = 0
+    for item in doc.get("paths", {}).values():
+        for operation in item.values():
+            count += len(operation.get("responses", {}))
+    return count + len(doc["paths"]["/pets"]) + len(doc.get("components", {}).get("schemas", {}))
+"#,
+    );
+    assert_eq!(
+        targets(&p),
+        [
+            "model-count:components/schemas/*:has_prefix(name, \"_\")",
+            "model-count:paths/*/*/parameters",
+            "model-count:paths/*/*/responses/*/schema",
+            "model-count:paths/*/*:method not in OPERATION_METHODS",
+            "model-count:paths/*:path.startswith(\"x-\")",
+        ]
+    );
+}
+
+#[test]
+fn membership_captures_and_tested_keys_read_their_places() {
+    let p = Project::new("walk_keys");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.walk-mirrors]]
+name = "pets"
+home = "pkg.m.pets"
+mirrors = ["pkg.m.contains", "pkg.m.contains_through_helper"]
+ends-at = ["pkg.m.write"]
+
+[[tool.heki.walk-mirrors]]
+name = "names"
+home = "pkg.m.names"
+mirrors = ["pkg.m.captured"]
+ends-at = ["pkg.m.write"]
+
+[[tool.heki.walk-mirrors]]
+name = "sections"
+home = "pkg.m.sections"
+mirrors = ["pkg.m.dispatch", "pkg.m.dispatch_on_case"]
+ends-at = ["pkg.m.write"]
+"#,
+    );
+    p.write("pkg/__init__.py", "");
+    p.write(
+        "pkg/m.py",
+        r#"def write(value: object) -> None:
+    print(value)
+
+
+def pets(doc: dict) -> None:
+    write(doc["paths"]["/pets"])
+
+
+def names(doc: dict) -> None:
+    for name in doc["names"]:
+        write(doc["schemas"][name])
+
+
+def sections(doc: dict) -> None:
+    for key, value in doc["sections"].items():
+        if key == "info":
+            write(value["title"])
+        elif key != "servers":
+            continue
+        else:
+            write(value["url"])
+
+
+def has(container: dict, key: str) -> bool:
+    return key in container
+
+
+def contains(doc: dict) -> bool:
+    return "/pets" in doc["paths"]
+
+
+def contains_through_helper(doc: dict) -> bool:
+    return has(doc["paths"], key="/pets")
+
+
+def captured(doc: dict) -> list:
+    return list(doc["schemas"][name] for name in doc["names"])
+
+
+def dispatch(doc: dict) -> list:
+    out = []
+    for key, value in doc["sections"].items():
+        if key == "info":
+            out.append(value["title"])
+        if key == "server":
+            out.append(value["url"])
+    return out
+
+
+def dispatch_on_case(doc: dict) -> list:
+    out = []
+    for key, value in doc["sections"].items():
+        match key:
+            case "info":
+                out.append(value["title"])
+            case "servers":
+                out.append(value["url"])
+    return out
+"#,
+    );
+    let (code, stdout, stderr) = p.heki(&["inspect", "--walk", "sections"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(
+        stdout,
+        "\
+walk-mirrors `sections`: home `pkg.m.sections`
+2 place(s) compared:
+  sections/info/title   pkg/m.py:17
+  sections/servers/url  pkg/m.py:21
+mirror `pkg.m.dispatch`: 1 place(s) not read
+  sections/servers/url  pkg/m.py:21
+mirror `pkg.m.dispatch_on_case`: 0 place(s) not read
+"
+    );
+    assert_eq!(targets(&p), ["sections:sections/servers/url"]);
 }

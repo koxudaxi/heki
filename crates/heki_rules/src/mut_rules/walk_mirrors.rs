@@ -7,14 +7,22 @@
 //! a place when it reads it or one standing for it (`*` for any key), or calls itself again at a
 //! place above it. Each place a mirror misses is reported once, at the first of its keys the
 //! mirror does not read, where the mirror reads the place above it.
+//!
+//! The home's filters on the way to its places are compared too: the tests deciding which keys
+//! or items of a `*` step the walk goes on with. A mirror reading the keys or items there makes
+//! the same test, at the same place below them, or is reported where it reads them. A test of
+//! membership the mirror makes with fewer members is reported with the members it lacks. No
+//! filter is compared at or below a place the mirror misses.
 
 use super::{FunctionMatcher, Overrides};
 use crate::{CheckContext, RuleConfigError};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
-use heki_effect::walks::{Step, WalkSite, WalkStart, Walked, Walks, argument_fact, place_text};
+use heki_effect::walks::{FilterTest, Step, WalkSite, WalkStart, Walked, Walks};
+use heki_effect::walks::{argument_fact, place_text};
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
 use heki_env::{HekiConfig, WalkEntry, WalkMirrorRule};
+use heki_kb::{ArgFact, LiteralValue};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What comparing a contract's mirrors with its home finds.
@@ -24,6 +32,9 @@ pub struct WalkComparison {
     /// The places the contract compares, each with where the home reaches it. None when the
     /// home's walk is open.
     pub places: BTreeMap<Vec<Step>, WalkSite>,
+    /// The filters the contract compares (the place each tests, and its test), each with where
+    /// the home makes it.
+    pub filters: BTreeMap<(Vec<Step>, FilterTest), WalkSite>,
     pub mirrors: Vec<MirrorComparison>,
     /// The home's walk is not known (a function past what heki follows): nothing is compared.
     pub open: bool,
@@ -35,6 +46,8 @@ pub struct MirrorComparison {
     /// Each place the mirror misses: the first of its keys it does not read. None when the
     /// mirror's walk is open.
     pub missing: Vec<MissingPlace>,
+    /// Each filter of the home the mirror does not apply.
+    pub unfiltered: Vec<MissingFilter>,
     /// Where the mirror reads nothing heki knows (a function past what heki follows): nothing
     /// is reported for it.
     pub open: bool,
@@ -48,6 +61,28 @@ pub struct MissingPlace {
     pub home_at: WalkSite,
     /// Where the mirror reads the place above it, when it does.
     pub mirror_at: Option<WalkSite>,
+}
+
+/// A filter of the home that a mirror does not apply where it reads the keys or items the filter
+/// decides on.
+pub struct MissingFilter {
+    /// The place the filter tests.
+    pub tested: Vec<Step>,
+    pub test: FilterTest,
+    /// Where the home makes the test.
+    pub home_at: WalkSite,
+    /// Where the mirror reads the keys or items the filter decides on.
+    pub mirror_at: Option<WalkSite>,
+    /// The mirror tests the place for membership in a set without some of the members the
+    /// home's test has: its test, and the members it lacks.
+    pub fewer: Option<(WalkSite, Vec<LiteralValue>)>,
+}
+
+/// The place of the keys or items a test of `tested` decides on: `tested` up to its last `*`,
+/// and the steps below it.
+fn anchor_of(tested: &[Step]) -> Option<(&[Step], &[Step])> {
+    let last = tested.iter().rposition(|s| *s == Step::Any)?;
+    Some(tested.split_at(last + 1))
 }
 
 /// The project functions a walk entry names.
@@ -159,6 +194,9 @@ struct ReachedNode<'w> {
     site: Option<&'w WalkSite>,
     /// A recursive call of the mirror goes on at the place ending here.
     deep: bool,
+    /// The tests the mirror makes of the keys or items ending here, or of a place below them
+    /// (the steps below, the test, and where it makes it).
+    tests: Vec<(&'w [Step], &'w FilterTest, &'w WalkSite)>,
 }
 
 impl<'w> Reached<'w> {
@@ -179,7 +217,22 @@ impl<'w> Reached<'w> {
             let n = tree.insert(place);
             tree.nodes[n].deep = true;
         }
+        for ((tested, test), site) in &mirror.filters {
+            if let Some((anchor, below)) = anchor_of(tested) {
+                let n = tree.insert(anchor);
+                tree.nodes[n].tests.push((below, test, site));
+            }
+        }
         tree
+    }
+
+    /// The nodes standing for `place`, key by key.
+    fn along(&self, place: &[Step]) -> Vec<usize> {
+        let mut nodes = vec![0];
+        for step in place {
+            nodes = self.below(&nodes, step);
+        }
+        nodes
     }
 
     fn insert(&mut self, place: &'w [Step]) -> usize {
@@ -221,7 +274,43 @@ fn walk_units(index: &ProjectIndex) -> usize {
     let facts = (index.files.values())
         .flat_map(|f| f.functions.values())
         .filter_map(|s| s.walks.as_deref());
-    facts.map(|w| 1 + w.reads.len() + w.calls.len()).sum()
+    facts
+        .map(|w| 1 + w.reads.len() + w.calls.len() + w.filters.len())
+        .sum()
+}
+
+/// The members of the set a test of membership names: its literals, or those of the module's
+/// constant it names. `None` for another test, and for a constant whose members heki does not
+/// know.
+fn members_of(index: &ProjectIndex, test: &FilterTest) -> Option<Vec<LiteralValue>> {
+    match test {
+        FilterTest::OneOf(items) => Some(items.clone()),
+        FilterTest::InConstant(fqn) => {
+            let (module, name) = fqn.rsplit_once('.')?;
+            let body = FuncKey {
+                module: module.to_owned(),
+                qualname: "<module>".to_owned(),
+            };
+            let facts = index.summary(&body)?.walks.as_deref()?;
+            let at = (facts.constants)
+                .binary_search_by(|(n, _)| n.as_str().cmp(name))
+                .ok()?;
+            Some(facts.constants[at].1.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Whether the constants a mirror hands a predicate may be those the home hands it: each
+/// parameter both name holds a literal both share, or a value neither knows the literal of.
+fn constants_match(home: &[(u8, ArgFact)], mirror: &[(u8, ArgFact)]) -> bool {
+    home.iter().all(|(p, h)| {
+        let m = mirror.iter().find(|(q, _)| q == p).map(|(_, m)| m);
+        match (h.literal.as_ref(), m.and_then(|m| m.literal.as_ref())) {
+            (Some(h), Some(m)) => h == m,
+            _ => true,
+        }
+    })
 }
 
 /// Compare the mirrors of `rule` with its home.
@@ -282,6 +371,19 @@ pub fn compare(
     if home_walked.open {
         places.clear();
     }
+    // The filters on the way to a place: of the keys or items of a place above one or at one.
+    let on_the_way: BTreeSet<&[Step]> = (places.keys())
+        .flat_map(|p| (1..=p.len()).map(move |i| &p[..i]))
+        .collect();
+    let filters: BTreeMap<(Vec<Step>, FilterTest), WalkSite> = (home_walked.filters.iter())
+        .filter(|((tested, _), _)| {
+            anchor_of(tested).is_some_and(|(anchor, _)| on_the_way.contains(anchor))
+                && !tested.contains(&reference)
+                && !ignored(tested, &rule.ignore)
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let members = |test: &FilterTest| members_of(index, test);
     let mut mirrors = Vec::new();
     for entry in &rule.mirrors {
         for func in functions_named(index, entry)? {
@@ -300,13 +402,17 @@ pub fn compare(
             let handed: Vec<Vec<Step>> = (1..=at.len())
                 .map(|i| at[..i].iter().map(|k| step_of(k)).collect())
                 .collect();
-            let missing = if walked.open {
-                Vec::new()
+            let tree = Reached::new(&walked, &handed);
+            let (missing, unfiltered) = if walked.open {
+                (Vec::new(), Vec::new())
             } else {
-                missing_places(&places, &home_walked, (&walked, &handed))
+                let missing = missing_places(&places, &home_walked, &tree);
+                let unfiltered = missing_filters(&filters, &missing, &tree, &members);
+                (missing, unfiltered)
             };
             mirrors.push(MirrorComparison {
                 missing,
+                unfiltered,
                 open: walked.open,
                 func,
                 name,
@@ -316,9 +422,97 @@ pub fn compare(
     Ok(WalkComparison {
         home,
         places,
+        filters,
         mirrors,
         open: home_walked.open,
     })
+}
+
+/// The filters of `filters` the mirror does not apply where it reads the keys or items they
+/// decide on, none at or below a place it misses.
+fn missing_filters(
+    filters: &BTreeMap<(Vec<Step>, FilterTest), WalkSite>,
+    missing: &[MissingPlace],
+    tree: &Reached<'_>,
+    members: &dyn Fn(&FilterTest) -> Option<Vec<LiteralValue>>,
+) -> Vec<MissingFilter> {
+    let missed: BTreeSet<&[Step]> = missing.iter().map(|m| m.place.as_slice()).collect();
+    let mut out = Vec::new();
+    for ((tested, test), home_at) in filters {
+        let Some((anchor, below)) = anchor_of(tested) else {
+            continue;
+        };
+        if (1..=anchor.len()).any(|i| missed.contains(&anchor[..i])) {
+            continue;
+        }
+        let nodes = tree.along(anchor);
+        if !nodes.iter().any(|&n| tree.nodes[n].read) {
+            continue;
+        }
+        let mirror_at = nodes.iter().filter_map(|&n| tree.nodes[n].site).min();
+        let tests: Vec<(&FilterTest, &WalkSite)> = (nodes.iter())
+            .flat_map(|&n| &tree.nodes[n].tests)
+            .filter(|(at, ..)| *at == below)
+            .map(|(_, t, site)| (*t, *site))
+            .collect();
+        if tests.iter().any(|(t, _)| same_test(test, t, members)) {
+            continue;
+        }
+        // The mirror's test of membership lacking the fewest of the home's members.
+        let fewer = members(test).and_then(|home| {
+            (tests.iter())
+                .filter_map(|(t, site)| {
+                    let mirror = members(t)?;
+                    let lacking: Vec<LiteralValue> = (home.iter())
+                        .filter(|m| !mirror.contains(m))
+                        .cloned()
+                        .collect();
+                    Some(((*site).clone(), lacking))
+                })
+                .min_by_key(|(site, lacking)| (lacking.len(), site.clone()))
+        });
+        out.push(MissingFilter {
+            tested: tested.clone(),
+            test: test.clone(),
+            home_at: home_at.clone(),
+            mirror_at: mirror_at.cloned(),
+            fewer,
+        });
+    }
+    out
+}
+
+/// Whether the mirror's test `mirror` makes the home's test `home`: the same literals at least
+/// (a prefix, a suffix, a member), a predicate called with the same constants, or the same
+/// constant set. A set whose members heki does not know makes any other test of membership.
+fn same_test(
+    home: &FilterTest,
+    mirror: &FilterTest,
+    members: &dyn Fn(&FilterTest) -> Option<Vec<LiteralValue>>,
+) -> bool {
+    match (home, mirror) {
+        (FilterTest::Prefix(h), FilterTest::Prefix(m))
+        | (FilterTest::Suffix(h), FilterTest::Suffix(m)) => h.iter().all(|t| m.contains(t)),
+        (
+            FilterTest::Call {
+                callee: h,
+                constants: hc,
+            },
+            FilterTest::Call {
+                callee: m,
+                constants: mc,
+            },
+        ) => h == m && constants_match(hc, mc),
+        (FilterTest::InConstant(h), FilterTest::InConstant(m)) if h == m => true,
+        (
+            FilterTest::OneOf(_) | FilterTest::InConstant(_),
+            FilterTest::OneOf(_) | FilterTest::InConstant(_),
+        ) => match (members(home), members(mirror)) {
+            (Some(h), Some(m)) => h.iter().all(|t| m.contains(t)),
+            _ => true,
+        },
+        _ => false,
+    }
 }
 
 /// The places of `places` the mirror's walk misses, each at the first of its keys the mirror
@@ -326,9 +520,8 @@ pub fn compare(
 fn missing_places(
     places: &BTreeMap<Vec<Step>, WalkSite>,
     home: &Walked,
-    (mirror, handed): (&Walked, &[Vec<Step>]),
+    tree: &Reached<'_>,
 ) -> Vec<MissingPlace> {
-    let tree = Reached::new(mirror, handed);
     let mut ordered: Vec<(&Vec<Step>, &WalkSite)> = places.iter().collect();
     ordered.sort_by(|a, b| (a.0.len(), a.0).cmp(&(b.0.len(), b.0)));
     let mut out: Vec<MissingPlace> = Vec::new();
@@ -387,6 +580,9 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
         for mirror in &compared.mirrors {
             for missing in &mirror.missing {
                 _ = report(cx, (c, rule), &compared.home, mirror, missing, out);
+            }
+            for unfiltered in &mirror.unfiltered {
+                _ = report_filter(cx, (c, rule), &compared.home, mirror, unfiltered, out);
             }
         }
     }
@@ -452,6 +648,106 @@ fn report(
     d.contracts = vec![u32::try_from(c).unwrap_or(u32::MAX)];
     d.related.push(related);
     Some(())
+}
+
+/// Report `unfiltered` at the mirror's test of fewer members, else at its read of the keys or
+/// items the filter decides on.
+fn report_filter(
+    cx: &CheckContext<'_>,
+    (c, rule): (usize, &WalkMirrorRule),
+    homes: &[FuncKey],
+    mirror: &MirrorComparison,
+    unfiltered: &MissingFilter,
+    out: &mut Vec<Diagnostic>,
+) -> Option<()> {
+    let home = homes.first()?;
+    let at = (unfiltered.fewer.as_ref().map(|(site, _)| site))
+        .or(unfiltered.mirror_at.as_ref())
+        .cloned()
+        .or_else(|| {
+            Some(WalkSite {
+                func: mirror.func.clone(),
+                span: mirror.name?,
+            })
+        })?;
+    let path = cx.index.file_of(&at.func)?;
+    let home_path = cx.index.file_of(&unfiltered.home_at.func)?;
+    let home_test = cx.excerpt(home_path, unfiltered.home_at.span);
+    let tested = place_text(&unfiltered.tested);
+    let message = match &unfiltered.fewer {
+        Some((site, lacking)) => {
+            let lacking: Vec<String> = lacking
+                .iter()
+                .map(|m| format!("`{}`", literal_text(m)))
+                .collect();
+            let verb = if lacking.len() == 1 { "is" } else { "are" };
+            heki_ast::text![
+                format!("`{}` tests `{tested}` with `", shown(&mirror.func)),
+                cx.excerpt(path, site.span),
+                format!("`, `{}` with `", shown(home)),
+                home_test.clone(),
+                format!("` ({}:", cx.rel_path(home_path)),
+                cx.line(home_path, unfiltered.home_at.span),
+                format!(
+                    "): {} {verb} missing (contract {})",
+                    lacking.join(", "),
+                    heki_env::contract_label(&rule.name)
+                ),
+            ]
+        }
+        None => {
+            let (anchor, _) = anchor_of(&unfiltered.tested)?;
+            let parent = &anchor[..anchor.len() - 1];
+            let of = if parent.is_empty() {
+                "the document".to_owned()
+            } else {
+                format!("`{}`", place_text(parent))
+            };
+            heki_ast::text![
+                format!(
+                    "`{}` iterates {of} without the filter `{}` applies there: `",
+                    shown(&mirror.func),
+                    shown(home)
+                ),
+                home_test.clone(),
+                format!("` ({}:", cx.rel_path(home_path)),
+                cx.line(home_path, unfiltered.home_at.span),
+                format!(") (contract {})", heki_env::contract_label(&rule.name)),
+            ]
+        }
+    };
+    let mut target = heki_ast::text::KeyText::from(format!("{}:{tested}:", rule.name));
+    target.append(home_test);
+    let related = cx.related_at(
+        home_path,
+        unfiltered.home_at.span,
+        format!("`{}` tests `{tested}` here", shown(home)),
+    );
+    let d = cx.emit_in(
+        out,
+        "MUT209",
+        path,
+        at.span,
+        &at.func.qualname,
+        target,
+        message,
+        rule.message.clone(),
+        &[],
+    )?;
+    d.contracts = vec![u32::try_from(c).unwrap_or(u32::MAX)];
+    d.related.push(related);
+    Some(())
+}
+
+/// A literal as a report shows it: a string as its text.
+fn literal_text(literal: &LiteralValue) -> String {
+    match literal {
+        LiteralValue::Str(s) => s.clone(),
+        LiteralValue::Int(n) => n.to_string(),
+        LiteralValue::Float(f) => f.to_string(),
+        LiteralValue::Bool(true) => "True".to_owned(),
+        LiteralValue::Bool(false) => "False".to_owned(),
+    }
 }
 
 /// [`compare`] of the contract `name` of `config`, for `heki inspect --walk`.

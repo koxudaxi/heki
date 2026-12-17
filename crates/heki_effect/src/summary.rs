@@ -2404,6 +2404,27 @@ impl<'a> Extractor<'a> {
             module: self.key.module.clone(),
             qualname: func_qualname(self.cx.ir().function(id)).to_owned(),
         };
+        let global = |name: &str| self.cx.module.global_read(name);
+        let fixed_global = |name: &str| self.cx.ir().constants.tables.contains(name);
+        // The parameter of `of`, the function making the generator expression `f`, that the
+        // cell `name` of `f` holds.
+        let param_of = |f: &IrFunction, of: FunctionId, name: &str| {
+            let (owner, p) = self.cx.captured_param(f, name)?;
+            (f.passed_from.is_some() && owner.id == of).then_some(p)
+        };
+        let captured = |name: &str| param_of(self.f, self.f.enclosing?, name);
+        let captures_of = |id: FunctionId| {
+            let g = self.cx.ir().function(id);
+            let mut params: Vec<u8> = (g.blocks.iter().flat_map(|b| &b.insts))
+                .filter_map(|i| match &i.kind {
+                    InstKind::LoadDeref { name, .. } => param_of(g, self.f.id, name),
+                    _ => None,
+                })
+                .collect();
+            params.sort_unstable();
+            params.dedup();
+            params
+        };
         walks::local_facts(&walks::LocalInput {
             f: self.f,
             shape: self.shape,
@@ -2411,6 +2432,10 @@ impl<'a> Extractor<'a> {
             external: &external,
             guards_at: &guards_at,
             child: &child,
+            global: &global,
+            fixed_global: &fixed_global,
+            captured: &captured,
+            captures_of: &captures_of,
         })
     }
 
