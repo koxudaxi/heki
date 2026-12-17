@@ -1217,7 +1217,7 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
                 && cur != root
                 && let Some(InstKind::Copy { src, .. }) = shape.inst(cur).map(|i| &i.kind)
             {
-                if f.var_name(cur).is_some_and(|name| rebindable(name)) {
+                if f.var_name(cur).is_some_and(rebindable) {
                     return cur;
                 }
                 cur = *src;
