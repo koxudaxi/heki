@@ -4033,7 +4033,7 @@ own:
 | [`import-boundaries`](https://heki.koxudaxi.dev/contracts/imports/#import-boundaries) | which modules a module may import (experimental) | `IMP201` |
 | [`readonly-returns`](https://heki.koxudaxi.dev/contracts/ownership/#readonly-returns) | results every caller shares | `MUT202` |
 | [`invalidation`](https://heki.koxudaxi.dev/contracts/ownership/#invalidation) | writes that must be announced | `MUT208` |
-| [`walk-mirrors`](https://heki.koxudaxi.dev/contracts/walk-mirrors/#walk-mirrors) | functions that must read the places of a document another function reads | `MUT209` |
+| [`walk-mirrors`](https://heki.koxudaxi.dev/contracts/walk-mirrors/#walk-mirrors) | functions that must read the places of a document another function reads, with the same filters on the way | `MUT209` |
 
 A rule runs as soon as the configuration has a table of its kind, an experimental one too. The page
 of each kind ([Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/), [Effect boundaries](https://heki.koxudaxi.dev/contracts/effects/), [Import
@@ -6356,23 +6356,32 @@ and the keys they share.
 A `walk-mirrors` table names a function that walks a loaded document (the dicts and lists
 `json.load`, `yaml.safe_load` or `tomllib.load` return), the **home** walk, and the functions that
 must reach the same places of that document, its **mirrors**. `heki check` reports each place the
-home reaches that a mirror does not reach, checked by
+home reaches that a mirror does not reach, and each [filter](https://heki.koxudaxi.dev/contracts/walk-mirrors/#filters) the home applies on the way
+that the mirror does not apply there, checked by
 [`MUT209`](https://heki.koxudaxi.dev/rules/walk-mirror-misses-place/).
 
 Use it when two walks of one document live apart, for example a generator and a report that
-counts what the generator writes, and a new place in the home must reach the mirror too.
+counts what the generator writes, and a new place or a new filter in the home must reach the
+mirror too.
 
 ### Example
 
 ```python
 # pkg/generate.py: the home walk, one model for each schema it writes
+METHODS = frozenset({"get", "put", "post", "delete", "patch", "query"})
+
+
 def write_model(schema):
     print(schema)
 
 
 def generate(doc):
-    for item in doc.get("paths", {}).values():
-        for operation in item.values():
+    for path, item in doc.get("paths", {}).items():
+        if path.startswith("x-"):
+            continue
+        for method, operation in item.items():
+            if method not in METHODS:
+                continue
             for response in operation.get("responses", {}).values():
                 for media in response.get("content", {}).values():
                     write_model(media["schema"])
@@ -6382,12 +6391,16 @@ def generate(doc):
 
 ```python
 # pkg/stats.py: must yield every schema generate() writes a model for
+from pkg.generate import METHODS
+
+
 def schemas(doc):
     for item in doc.get("paths", {}).values():
-        for operation in item.values():
-            for response in operation.get("responses", {}).values():
-                for media in response.get("content", {}).values():
-                    yield media["schema"]
+        for method, operation in item.items():
+            if method in METHODS:
+                for response in operation.get("responses", {}).values():
+                    for media in response.get("content", {}).values():
+                        yield media["schema"]
 ```
 
 ```toml
@@ -6400,16 +6413,18 @@ message = "Read every schema generate() writes a model for."
 ```
 
 Plain reading: `schemas` must read every place of the document that `generate` hands to
-`write_model`.
+`write_model`, and must skip the same keys on the way.
 
 ```console
 $ heki check --output-format concise
-pkg/stats.py:5:29: MUT209 [error, heuristic] `schemas` does not read `headers` of `paths/*/*/responses/*`, which `generate` reads (pkg/generate.py:12) (contract `model-schemas`)
+pkg/stats.py:6:17: MUT209 [error, heuristic] `schemas` iterates `paths` without the filter `generate` applies there: `path.startswith("x-")` (pkg/generate.py:11) (contract `model-schemas`)
+pkg/stats.py:9:33: MUT209 [error, heuristic] `schemas` does not read `headers` of `paths/*/*/responses/*`, which `generate` reads (pkg/generate.py:19) (contract `model-schemas`)
 ```
 
 A place is written as the keys from the document's root, `*` standing for any key of a map or
 any item of a list: `paths/*/*/responses/*` is a response of any status of any method of any
-path. The report is at the line where the mirror reads the place above the key it misses.
+path. A place report is at the line where the mirror reads the place above the key it misses, a
+filter report where the mirror reads the keys or items the filter decides on.
 
 ### Keys
 
@@ -6418,7 +6433,7 @@ path. The report is at the line where the mirror reads the place above the key i
 | `name` | the home | The contract's name in reports. |
 | `home` | required | The home walk: a function, or a [walk table](https://heki.koxudaxi.dev/contracts/walk-mirrors/#walk-tables). |
 | `mirrors` | required | The functions (or walk tables) that must each reach what the home reaches. |
-| `ends-at` | `[]` | Functions where the home's walk ends, as function patterns or [function tables](https://heki.koxudaxi.dev/contracts/advanced/#function-tables). heki does not follow into them. Only the places the home hands to them, directly or through the functions between, are compared, with the references on the way. Without `ends-at`, every place the home reads is compared. See [Choosing `ends-at`](https://heki.koxudaxi.dev/contracts/walk-mirrors/#choosing-ends-at). |
+| `ends-at` | `[]` | Functions where the home's walk ends, as function patterns or [function tables](https://heki.koxudaxi.dev/contracts/advanced/#function-tables). heki does not follow into them. Only the places the home hands to them, directly or through the functions between, are compared, with the filters and references on the way. Without `ends-at`, every place the home reads is compared. See [Choosing `ends-at`](https://heki.koxudaxi.dev/contracts/walk-mirrors/#choosing-ends-at). |
 | `ignore` | `[]` | Places a mirror leaves out on purpose, each a list of keys (`["paths", "*", "*", "servers"]`). A place ignores everything below it. |
 | `message` | none | The help of every report. |
 | `fail` | `true` | As for every contract. |
@@ -6437,17 +6452,22 @@ receives the operation holding it.
 ### Listing the places (`heki inspect --walk`)
 
 `heki inspect --walk NAME` lists the places a table compares, each with the home's line that
-reaches it, and the places each mirror does not read. Check that they are the places your rule is
-about before you rely on the table. On the example:
+reaches it, the filters it compares, each with the place it tests, and what each mirror does not
+read or apply. Check that they are the places your rule is about before you rely on the table. On
+the example:
 
 ```console
 $ heki inspect --walk model-schemas
 walk-mirrors `model-schemas`: home `pkg.generate.generate`
 2 place(s) compared:
-  paths/*/*/responses/*/content/*/schema  pkg/generate.py:11
-  paths/*/*/responses/*/headers/*/schema  pkg/generate.py:13
-mirror `pkg.stats.schemas`: 1 place(s) not read
-  paths/*/*/responses/*/headers  pkg/generate.py:12
+  paths/*/*/responses/*/content/*/schema  pkg/generate.py:18
+  paths/*/*/responses/*/headers/*/schema  pkg/generate.py:20
+2 filter(s) compared:
+  paths/*    path.startswith("x-")  pkg/generate.py:11
+  paths/*/*  method not in METHODS  pkg/generate.py:14
+mirror `pkg.stats.schemas`: 1 place(s) not read, 1 filter(s) not applied
+  paths/*/*/responses/*/headers  pkg/generate.py:19
+  paths/*  path.startswith("x-")  pkg/generate.py:11
 ```
 
 ### What counts as reaching a place
@@ -6458,6 +6478,53 @@ reads with the values it hands it, in any module, a generator it iterates among 
 
 A mirror that iterates a map (`*`) reaches every key of it. A mirror walk that calls itself at a
 place (a recursive walk) reaches everything below that place.
+
+Where a walk tests a key equal to a string (`if key == "components":`, `case "components":`), the
+code that runs only then reads the place of that key, not of any key.
+
+### Filters
+
+A filter is a test that decides which keys or items of a `*` step the walk goes on with: a
+condition whose branch skips the item (`continue`, `return`) or leads to the reads, a condition
+of a comprehension, or a project function called on the key or the item
+(`if is_extension(key): continue`). heki compares the filters the home applies on the way to the
+places it compares, where the mirror iterates the same keys or items:
+
+- Two tests are the same when they make the same literal test (`key.startswith("x-")`,
+  `item.get("in") == "header"`), or call the same function with the same constant arguments.
+- A function that only returns a test of what it is handed (`return key.startswith("x-")`) is
+  compared by that test.
+- A test of membership (`key in METHODS`, `key in ("get", "put")`) is compared by its members: a
+  constant of another name with the same members, or with more, is the same filter. One with
+  fewer members is reported with the members it lacks, at the mirror's test:
+
+```python
+# pkg/stats.py: a copy of the methods without "query"
+HTTP_METHODS = ("get", "put", "post", "delete", "patch")
+
+
+def schemas(doc):
+    for path, item in doc.get("paths", {}).items():
+        if path.startswith("x-"):
+            continue
+        for method, operation in item.items():
+            if method in HTTP_METHODS:
+                for response in operation.get("responses", {}).values():
+                    for media in response.get("content", {}).values():
+                        yield media["schema"]
+                    for header in response.get("headers", {}).values():
+                        yield header["schema"]
+```
+
+```console
+$ heki check --output-format concise
+pkg/stats.py:10:16: MUT209 [error, heuristic] `schemas` tests `paths/*/*` with `method in HTTP_METHODS`, `generate` with `method not in METHODS` (pkg/generate.py:14): `query` is missing (contract `model-schemas`)
+```
+
+These are no filters: a test whose branch only raises (validation), and a condition that tests a
+value's type (`not key.startswith("x-") or isinstance(value, dict)`), which only lets through
+values of the shape the walk reads. No filter is compared at or below a place the mirror does not
+read.
 
 ### References
 
@@ -6490,6 +6557,9 @@ mirrors = [{ function = "pkg.report.measure", arguments = { kind = "openapi", sc
   a nested function).
 - Which key a constant of the module or a table holds (`node[PATHS]`, `node[MEMBERS[role]]`): such
   a walk reaches every key there.
+- A test of membership in a set handed in (`if key in kinds:`), which is no filter, and the
+  members of a constant of the module that is not a display of literals: a test of membership in
+  it is the same filter as any other.
 - Which branch runs for a given document: conditions on anything but the constants of `arguments`
   are taken both ways.
 - What a walk does at a place (convert it, count it, copy it): only whether it reads it.
@@ -9930,7 +10000,7 @@ Shared state written behind its owner's back: stale caches, write-ownership cont
 | MUT206 | [unresolved-guarded-read](https://heki.koxudaxi.dev/rules/unresolved-guarded-read/) | Strict mode of a `read-owners` contract (`unresolved = "report"` or `"unique"`): reading an attribute named like a target on an object of unknown class. | ≈ 📜 |
 | MUT207 | [unresolved-guarded-call](https://heki.koxudaxi.dev/rules/unresolved-guarded-call/) | Strict mode of a `call-owners` contract (`unresolved = "report"` or `"unique"`): calling a method named like a target on an object of unknown class. | ≈ 📜 |
 | MUT208 | [write-without-invalidation](https://heki.koxudaxi.dev/rules/write-without-invalidation/) | Writing a declared `invalidation` target (directly, via alias, or via helper) without reaching one of its invalidators on every path to the function's return. | ≈ 📜 |
-| MUT209 | [walk-mirror-misses-place](https://heki.koxudaxi.dev/rules/walk-mirror-misses-place/) | A mirror of a `walk-mirrors` contract does not read a place of the document that the contract's home walk reaches. | ≈ 📜 |
+| MUT209 | [walk-mirror-misses-place](https://heki.koxudaxi.dev/rules/walk-mirror-misses-place/) | A mirror of a `walk-mirrors` contract does not read a place of the document that the contract's home walk reaches, or does not apply a filter the home applies on the way. | ≈ 📜 |
 
 ## Execution Effects (EFF)
 
