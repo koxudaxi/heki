@@ -13992,8 +13992,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     let mut type_params: FxHashMap<&str, &[String]> = FxHashMap::default();
     // The qualnames a class statement run before this one made a class of.
     let mut stated: FxHashSet<&str> = FxHashSet::default();
-    // The class bodies by their scopes, for the classes that bind `__slots__`.
-    let class_bodies: std::cell::OnceCell<FxHashMap<heki_semantic::ScopeId, &IrFunction>> =
+    // The class bodies by their classes, for the classes that bind `__slots__`.
+    let class_bodies: std::cell::OnceCell<FxHashMap<heki_semantic::ClassId, &IrFunction>> =
         std::cell::OnceCell::new();
     // Resolve bases, class keywords, and annotations now that local names are known.
     for class in &semantic.classes {
@@ -14151,10 +14151,10 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             let bodies = class_bodies.get_or_init(|| {
                 (input.ir.functions.iter())
                     .filter(|f| f.is_class_body)
-                    .filter_map(|f| Some((f.scope_id?, f)))
+                    .filter_map(|f| Some((f.owner_class?, f)))
                     .collect()
             });
-            let body = bodies.get(&class.scope).copied();
+            let body = bodies.get(&class.id).copied();
             c.extra_members
                 .extend(body.into_iter().flat_map(class_slots));
         }
