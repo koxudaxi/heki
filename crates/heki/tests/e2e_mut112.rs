@@ -3966,9 +3966,10 @@ def drop():
     READ.pop("rows", None)
 "#;
 
-/// A function handing the cache dict back to its callers (`cache()`), which fill it here or in
-/// another module: every item may hold an object a caller holds. A function returning only the
-/// size of another cache leaves that cache's removals free.
+/// A function handing the cache dict back to its callers (`cache()`, also after binding the global
+/// to a new dict), which fill it here or in another module: every item may hold an object a
+/// caller holds. A function returning only the size of another cache, or the dict a global held
+/// before the function bound it to a new one, leaves that cache's removals free.
 const FILLED_THROUGH_AN_ACCESSOR: &str = r#"_cache = {}
 _lent = {}
 _kept = {}
@@ -4026,6 +4027,56 @@ def update_kept(fresh):
     items = kept_rows(fresh)
     _kept.pop("rows", None)
     items.append(1)
+
+
+_fresh = {}
+
+
+def fresh_cache(clear):
+    global _fresh
+    if clear:
+        _fresh = {}
+    return _fresh
+
+
+def fill_fresh(rows):
+    fresh_cache(False)["rows"] = rows
+
+
+def fresh_rows(fresh):
+    if fresh:
+        return []
+    return _fresh.get("rows", [])
+
+
+def update_fresh(fresh):
+    items = fresh_rows(fresh)
+    _fresh.pop("rows", None)
+    items.append(1)
+
+
+_swapped = {}
+
+
+def swap():
+    global _swapped
+    old = _swapped
+    _swapped = {}
+    return old
+
+
+def swapped_rows(fresh):
+    if fresh:
+        return []
+    if "rows" not in _swapped:
+        _swapped["rows"] = []
+    return _swapped["rows"]
+
+
+def update_swapped(fresh):
+    items = swapped_rows(fresh)
+    _swapped.pop("rows", None)
+    items.append(1)
 "#;
 
 #[test]
@@ -4042,6 +4093,7 @@ fn mut112_keeps_a_cached_object_another_module_or_an_accessors_caller_may_fill()
         vec![
             d(a, 23, "update", "items"),
             d(a, 39, "update_lent", "items"),
+            d(a, 83, "update_fresh", "items"),
             d(c, 15, "update", "items"),
             d(c, 27, "update_merged", "items"),
         ],
