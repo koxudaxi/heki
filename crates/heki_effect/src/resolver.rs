@@ -10641,13 +10641,45 @@ impl ProjectDecls {
     /// class decorator's or an `__init_subclass__`'s store on the class it is handed), or it is
     /// an enumeration (`Color("red")` returns a member).
     fn reuses_instances_along(&self, mro: &[String], asker: Asker) -> bool {
+        mro.iter().any(|c| ENUMS.contains(&c.as_str())) || self.binds_new_along(mro, asker)
+    }
+
+    /// Whether a project class along the MRO `mro` binds `__new__`, in its body or after it
+    /// ([`Self::lookup_rebound`]; [`Self::bound_after_body`], also a class decorator's or an
+    /// `__init_subclass__`'s store on the class it is handed): heki does not follow what it
+    /// returns, an object of another class or an instance an earlier call made.
+    fn binds_new_along(&self, mro: &[String], asker: Asker) -> bool {
         mro.iter().any(|c| {
             self.read(|k| k.note(KeyKind::ClassFact, c));
-            ENUMS.contains(&c.as_str())
-                || self.own_method(c, "__new__").is_some()
+            self.own_method(c, "__new__").is_some()
                 || (self.class(c)).is_some_and(|decl| decl.members.contains("__new__"))
         }) || self.bound_after_body(mro, "__new__", asker)
             || self.lookup_rebound(mro, "__new__", asker)
+    }
+
+    /// Whether a decorator of a project class along the MRO `mro` is a project function that
+    /// may return another object than the class it is handed (no [`FunctionDecl::returns_param`]
+    /// of its first parameter, as a decorator factory's call or one returning a subclass): the
+    /// class's name holds what the function returns.
+    fn decorated_away_along(&self, mro: &[String]) -> bool {
+        (mro.iter().filter_map(|c| self.class(c))).any(|decl| {
+            decl.decorators.iter().any(|d| {
+                matches!(self.symbol(&self.canonical(&d.head)), Symbol::Function(_, f)
+                    if !f.is_method && f.returns_param != Some((0, None)))
+            })
+        })
+    }
+
+    /// Whether calling the project class `class` may give an object heki does not type as a new
+    /// instance of it, on some MRO it may have at run time: a project class along it binds
+    /// `__new__` ([`Self::binds_new_along`]), unless it is an enumeration, whose call gives one
+    /// of its members, or its name or a base's holds what a project decorator returns
+    /// ([`Self::decorated_away_along`]). For a call in the code `asker` names.
+    pub(crate) fn construction_unknown(&self, class: &str, asker: Asker) -> bool {
+        (self.mros_on_paths(class, Chase::Reexports).all().iter()).any(|mro| {
+            (!mro.iter().any(|c| ENUMS.contains(&c.as_str())) && self.binds_new_along(mro, asker))
+                || self.decorated_away_along(mro)
+        })
     }
 
     /// The type of the value of a member of the project enumeration `class` (`value`,
@@ -13082,7 +13114,8 @@ impl ProjectDecls {
     /// calls it ([`Self::metaclass_runs_init`]), and the call makes a new instance of it on each
     /// of those MROs ([`Self::reuses_instances_along`]): `type.__call__` runs `__init__` only on
     /// an instance of the class that `__new__` returns, which a project `__new__` may make of
-    /// another class. For a call in the code `asker` names.
+    /// another class. No class along them is decorated away ([`Self::decorated_away_along`]):
+    /// its name holds another object. For a call in the code `asker` names.
     pub(crate) fn init_targets_complete(&self, class: &str, callee: &Callee, asker: Asker) -> bool {
         let keys = match callee {
             Callee::Project(keys, _) => &keys[..],
@@ -13092,8 +13125,9 @@ impl ProjectDecls {
             let lookup = self.first_lookup(class, "__init__", false, Chase::Bases);
             self.method_alike_on_paths(class, ("__init__", LookupOn::Class), None, asker)
                 && self.metaclass_runs_init(class, asker)
-                && !(self.mros_on_paths(class, Chase::Reexports).all().iter())
-                    .any(|mro| self.reuses_instances_along(mro, asker))
+                && !(self.mros_on_paths(class, Chase::Reexports).all().iter()).any(|mro| {
+                    self.reuses_instances_along(mro, asker) || self.decorated_away_along(mro)
+                })
                 && lookup.declared.is_none()
                 && lookup.candidates().all(|k| keys.contains(k))
                 && match lookup.own {
@@ -19932,6 +19966,10 @@ impl<'a> TypeCtx<'a> {
         arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
     ) -> Option<Ty> {
         match symbol {
+            // What heki does not type as a new instance of the class gives one candidate.
+            Symbol::Class(_) if self.project.construction_unknown(fqn, self.asker()) => {
+                return Some(Ty::inst(fqn).opened());
+            }
             Symbol::Class(_) => return Some(Ty::inst(fqn)),
             Symbol::Function(_, decl) => {
                 let mut arg = arg;
