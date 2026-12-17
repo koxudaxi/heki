@@ -912,6 +912,39 @@ allowed-readers = ["pkg.parser.index.*"]
   [`per-file-ignores`](../configuration.md#rule-selection-toolhekilint) turns a rule off for files across every
   contract.
 
+### Tests and walls
+
+Test code is project code: a wall reports a test that writes, reads, or calls a target outside
+the allowed functions, as it reports any other function. Choose one of two:
+
+- Exempt the tests with `<tests>` in the allowed list. It names the code of the test modules:
+  `test_*.py` and `*_test.py` files, `conftest.py` files, files under a `test/` or `tests/`
+  directory, an app's `tests.py`, and the files the project's pytest settings name, wherever
+  they are in the project.
+- Leave them inside the wall, so a test must go through the owners' functions too.
+
+```toml
+[[tool.heki.write-owners]]
+name = "schedule-writes"
+targets = ["clinic.domain.models.Appointment.status"]
+allowed-writers = ["clinic.domain.schedule.Schedule", "<tests>"]
+```
+
+```python
+# tests/test_schedule.py, clinic/domain/test_rules.py, conftest.py: allowed
+def test_cancel(appointment: Appointment) -> None:
+    appointment.status = "cancelled"
+
+# clinic/api/handlers.py: MUT201
+def cancel(appointment: Appointment) -> None:
+    appointment.status = "cancelled"
+```
+
+A module pattern such as `"tests.*"` names a top-level `tests` package only, not
+`clinic/tests/`, a `test_*.py` beside the code, or a `conftest.py` at the root. `<tests>` is an
+entry of any list of functions, `forbidden-*` and the `exclude` of a
+[function table](advanced.md#function-tables) included.
+
 ## `readonly-returns`
 
 ```toml
