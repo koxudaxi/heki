@@ -3427,7 +3427,12 @@ async def tp_other(url):
         let source = format!("import httpx\nimport requests\n\n\n{body}");
         let line = source.lines().count() as u64;
         assert_eq!(
-            check(&format!("cat_client_replaced_{i}"), "app.py", &source, "EFF101"),
+            check(
+                &format!("cat_client_replaced_{i}"),
+                "app.py",
+                &source,
+                "EFF101"
+            ),
             vec![d(line, "EFF101 [heuristic]", "load", target)],
             "{shape}"
         );

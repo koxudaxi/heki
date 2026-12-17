@@ -13398,7 +13398,9 @@ impl ProjectDecls {
         let on_instances = |c: &String| {
             (self.class(c)).is_some_and(|d| {
                 self.decorated_away(d)
-                    || names.iter().any(|n| self.bound_on_instances(c, d, n, asker))
+                    || names
+                        .iter()
+                        .any(|n| self.bound_on_instances(c, d, n, asker))
             })
         };
         own.clone().any(binds)

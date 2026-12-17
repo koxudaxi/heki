@@ -2644,9 +2644,13 @@ impl EffectiveEcosystemKb {
                 .filter(|c| c.return_type.is_some() && has_states(&e.symbol))
                 .map(|c| (e.symbol.as_str(), c));
             for (class, case) in kept.chain(picked) {
-                let tested = (case.instance_of.iter()).chain(case.also.iter().flat_map(|a| &a.instance_of));
+                let tested =
+                    (case.instance_of.iter()).chain(case.also.iter().flat_map(|a| &a.instance_of));
                 for arg in tested {
-                    kept_states.entry(arg.clone()).or_default().insert(class.to_owned());
+                    kept_states
+                        .entry(arg.clone())
+                        .or_default()
+                        .insert(class.to_owned());
                 }
             }
         }
@@ -3054,7 +3058,8 @@ impl EffectiveEcosystemKb {
     /// (`requests.Session`, `requests.Session.get`).
     pub fn rows_of<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
         let method = move |s: &str| {
-            (s.strip_prefix(class).and_then(|m| m.strip_prefix('.'))).is_some_and(|m| !m.contains('.'))
+            (s.strip_prefix(class).and_then(|m| m.strip_prefix('.')))
+                .is_some_and(|m| !m.contains('.'))
         };
         let from = (std::ops::Bound::Included(class), std::ops::Bound::Unbounded);
         (self.entries.range::<str, _>(from))
