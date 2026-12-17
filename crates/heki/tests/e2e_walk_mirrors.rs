@@ -11,7 +11,13 @@
 //!   `arguments` value are not reported.
 //! - Without `ends-at`, every place the home reads is compared.
 //! - A call handed a `$ref` value is not followed.
-//! - Configuration errors: no home, no mirrors, a parameter the function does not have.
+//! - Configuration errors: no home, no mirrors, a parameter the function does not have, a home
+//!   that is neither a name nor a table.
+//! - Constants of each kind (a boolean, an integer, a list) decide the branches they test.
+//! - An open walk (a variable holding more places than heki follows) compares nothing, and
+//!   `heki inspect --walk` says so, as it does for a home naming no function.
+//! - A mirror reading a container but not its items, or nothing at all.
+//! - Every way of reading a place heki follows, listed by `heki inspect --walk`.
 
 mod common;
 
@@ -381,6 +387,15 @@ fn configuration_errors_name_the_contract() {
             "[[tool.heki.walk-mirrors]]\nname = \"w\"\nhome = { function = \"pkg.m.f\", document = \"raw\" }\nmirrors = [\"pkg.m.f\"]\n",
             "walk-mirrors `w`: `pkg.m.f` has no parameter `raw`",
         ),
+        // Without a name, the contract is named by its home's function.
+        (
+            "[[tool.heki.walk-mirrors]]\nhome = \"pkg.m.f\"\n",
+            "walk-mirrors `pkg.m.f` sets no `mirrors`",
+        ),
+        (
+            "[[tool.heki.walk-mirrors]]\nname = \"w\"\nhome = 3\nmirrors = [\"pkg.m.f\"]\n",
+            "expected a function's dotted name, or a walk table",
+        ),
     ];
     for (i, (config, error)) in cases.iter().enumerate() {
         let p = Project::new(&format!("walk_config_{i}"));
@@ -645,4 +660,261 @@ def blind(doc: dict) -> int:
             ),
         ]
     );
+}
+
+/// Each way a walk reads a place, from a function heki follows: subscripts with constant,
+/// iterated and unknown keys, slices and indexes, membership tests, the methods of dicts and
+/// strings, builtins and library calls taking or giving items, tuples, lists, generators,
+/// project calls and their results, a branch a default argument rules out, and the depth heki
+/// follows a place to.
+const CONSTRUCTS: &str = r##"import copy
+import itertools
+from typing import cast
+
+KEY = "named"
+
+
+def a_first(doc: dict) -> object:
+    return doc["shared"]
+
+
+def log(doc: dict) -> None:
+    print("walked")
+
+
+def make(doc: dict) -> dict:
+    return {}
+
+
+def pairs(doc: dict):
+    yield doc["yielded"]
+    yield from doc["yielded_from"]
+
+
+def describe(kind: str, version: int = 3) -> str:
+    return kind
+
+
+def take(items: list, pair: tuple, kind: str) -> object:
+    return items[0]["listed"], pair[1]["paired"]
+
+
+def walk(doc: dict, kind: str = "openapi", callback=None, *args, **kw) -> list:
+    if not doc:
+        return []
+    out = [doc["shared"], a_first(doc)]
+    if kind == "swagger":
+        node = doc["definitions"]
+    else:
+        node = doc["components"]
+    out.append(node["schemas"])
+    key = "picked" if kind else "other"
+    out.append(doc[key])
+    out.append(doc[KEY]["by_constant"])
+    index = 0 if kind else 1
+    out.append(doc[index])
+    for name in doc["paths"]:
+        out.append(doc["paths"][name]["summary"])
+    out.append(doc["defs"][doc["ref"]["$ref"]])
+    out.append(doc["items"][1:])
+    pair = (doc["left"], doc["right"])
+    out.append(pair[-1]["last"])
+    out.append(pair[0]["first"])
+    out.append(doc["list"][0]["head"])
+    if "servers" in doc:
+        out.append({"url": doc["servers"]})
+    out.append([1, 2])
+    for v in [doc["l1"], doc["l2"]]:
+        out.append(v["in_list"])
+    for v in (doc["t1"], doc["t2"]):
+        out.append(v["in_tuple"])
+    merged = doc["base"] | doc["extra"]
+    out.append(merged["merged"])
+    out.append(doc.get("got", doc["fallback"]))
+    out.append(doc.pop("popped"))
+    out.append(doc.setdefault("set", {}))
+    for k, v in doc["props"].items():
+        out.append(v["prop_type"])
+    for v in doc["vals"].values():
+        out.append(v["val_type"])
+    out.append(list(doc["keys"].keys()))
+    out.append(doc["title"].lower())
+    out.append(doc["tags"].count("x"))
+    out.append("x".upper())
+    out.append(len(doc["sized"]))
+    out.append(max(doc["versions"])["number"])
+    out.append(sorted(doc["sorted"]))
+    out.append(dict(doc["info"])["contact"])
+    out.append(cast(dict, doc["cast"])["license"])
+    out.append(copy.deepcopy(doc["copied"])["deep"])
+    for i, e in enumerate(doc["enumerated"]):
+        out.append(e["enum_item"])
+    for a, b in zip(doc["za"], doc["zb"]):
+        out.append(a["za_item"])
+    out.append(next(iter(doc["first_of"]))["next_item"])
+    for c in itertools.chain(doc["c1"], doc["c2"]):
+        out.append(c["chained"])
+    out.append(sum(1 for x in doc["counted"] if x["flag"]))
+    if callback:
+        callback(doc["called_back"])
+    log(doc["logged"])
+    out.append(make(doc)["made"])
+    for y in pairs(doc):
+        out.append(y["from_generator"])
+    describe(kind)
+    out.append(take([doc["to_list"]], (doc["p0"], doc["p1"]), "openapi"))
+    deep = doc["d1"]["d2"]["d3"]["d4"]["d5"]["d6"]["d7"]["d8"]["d9"]["d10"]["d11"]["d12"]["d13"]
+    out.append(deep["d14"]["d15"]["d16"]["d17"])
+    out.append(below(deep["d14"]["d15"]))
+    return out
+
+
+def below(node: dict) -> object:
+    return node["e16"]["e17"]
+
+
+def everything(node: object) -> None:
+    if isinstance(node, dict):
+        for value in node.values():
+            everything(value)
+"##;
+
+#[test]
+fn every_way_of_reading_a_place_is_listed() {
+    let p = Project::new("walk_constructs");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.walk-mirrors]]
+name = "constructs"
+home = "pkg.m.walk"
+mirrors = ["pkg.m.everything"]
+"#,
+    );
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/m.py", CONSTRUCTS);
+    let (code, stdout, stderr) = p.heki(&["inspect", "--walk", "constructs"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(
+        stdout,
+        "\
+walk-mirrors `constructs`: home `pkg.m.walk`
+111 place(s) compared:
+  base                                                    pkg/m.py:62
+  base/merged                                             pkg/m.py:63
+  c1                                                      pkg/m.py:86
+  c1/*                                                    pkg/m.py:86
+  c1/*/chained                                            pkg/m.py:87
+  c2                                                      pkg/m.py:86
+  c2/*                                                    pkg/m.py:86
+  c2/*/chained                                            pkg/m.py:87
+  cast                                                    pkg/m.py:79
+  cast/license                                            pkg/m.py:79
+  components                                              pkg/m.py:40
+  components/schemas                                      pkg/m.py:41
+  copied                                                  pkg/m.py:80
+  copied/deep                                             pkg/m.py:80
+  counted                                                 pkg/m.py:88
+  counted/*                                               pkg/m.py:88
+  counted/*/flag                                          pkg/m.py:88
+  d1                                                      pkg/m.py:97
+  d1/d2                                                   pkg/m.py:97
+  d1/d2/d3                                                pkg/m.py:97
+  d1/d2/d3/d4                                             pkg/m.py:97
+  d1/d2/d3/d4/d5                                          pkg/m.py:97
+  d1/d2/d3/d4/d5/d6                                       pkg/m.py:97
+  d1/d2/d3/d4/d5/d6/d7                                    pkg/m.py:97
+  d1/d2/d3/d4/d5/d6/d7/d8                                 pkg/m.py:97
+  d1/d2/d3/d4/d5/d6/d7/d8/d9                              pkg/m.py:97
+  d1/d2/d3/d4/d5/d6/d7/d8/d9/d10                          pkg/m.py:97
+  d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11                      pkg/m.py:97
+  d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12                  pkg/m.py:97
+  d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13              pkg/m.py:97
+  d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/d14          pkg/m.py:98
+  d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/d14/d15      pkg/m.py:98
+  d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/d14/d15/d16  pkg/m.py:98
+  d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/d14/d15/e16  pkg/m.py:104
+  definitions/schemas                                     pkg/m.py:41
+  defs                                                    pkg/m.py:49
+  enumerated                                              pkg/m.py:81
+  enumerated/*                                            pkg/m.py:81
+  enumerated/*/enum_item                                  pkg/m.py:82
+  extra                                                   pkg/m.py:62
+  extra/merged                                            pkg/m.py:63
+  fallback                                                pkg/m.py:64
+  first_of                                                pkg/m.py:85
+  first_of/*                                              pkg/m.py:85
+  first_of/*/next_item                                    pkg/m.py:85
+  got                                                     pkg/m.py:64
+  info                                                    pkg/m.py:78
+  info/contact                                            pkg/m.py:78
+  items                                                   pkg/m.py:50
+  keys                                                    pkg/m.py:71
+  keys/*                                                  pkg/m.py:71
+  l1                                                      pkg/m.py:58
+  l1/in_list                                              pkg/m.py:59
+  l2                                                      pkg/m.py:58
+  l2/in_list                                              pkg/m.py:59
+  left                                                    pkg/m.py:51
+  left/first                                              pkg/m.py:53
+  list                                                    pkg/m.py:54
+  list/*                                                  pkg/m.py:54
+  list/*/head                                             pkg/m.py:54
+  logged                                                  pkg/m.py:91
+  other                                                   pkg/m.py:43
+  p0                                                      pkg/m.py:30
+  p0/paired                                               pkg/m.py:30
+  p1                                                      pkg/m.py:30
+  p1/paired                                               pkg/m.py:30
+  paths                                                   pkg/m.py:47
+  paths/*                                                 pkg/m.py:47
+  paths/*/summary                                         pkg/m.py:48
+  picked                                                  pkg/m.py:43
+  popped                                                  pkg/m.py:65
+  props                                                   pkg/m.py:67
+  props/*                                                 pkg/m.py:67
+  props/*/prop_type                                       pkg/m.py:68
+  ref                                                     pkg/m.py:49
+  ref/$ref                                                pkg/m.py:49
+  right                                                   pkg/m.py:51
+  right/last                                              pkg/m.py:52
+  servers                                                 pkg/m.py:55
+  set                                                     pkg/m.py:66
+  shared                                                  pkg/m.py:9
+  sized                                                   pkg/m.py:75
+  sized/*                                                 pkg/m.py:75
+  sorted                                                  pkg/m.py:77
+  sorted/*                                                pkg/m.py:77
+  t1                                                      pkg/m.py:60
+  t1/in_tuple                                             pkg/m.py:61
+  t2                                                      pkg/m.py:60
+  t2/in_tuple                                             pkg/m.py:61
+  tags                                                    pkg/m.py:73
+  title                                                   pkg/m.py:72
+  to_list                                                 pkg/m.py:30
+  to_list/listed                                          pkg/m.py:30
+  vals                                                    pkg/m.py:69
+  vals/*                                                  pkg/m.py:69
+  vals/*/val_type                                         pkg/m.py:70
+  versions                                                pkg/m.py:76
+  versions/*                                              pkg/m.py:76
+  versions/*/number                                       pkg/m.py:76
+  yielded                                                 pkg/m.py:21
+  yielded/from_generator                                  pkg/m.py:94
+  yielded_from                                            pkg/m.py:22
+  yielded_from/*                                          pkg/m.py:22
+  yielded_from/*/from_generator                           pkg/m.py:94
+  za                                                      pkg/m.py:83
+  za/*                                                    pkg/m.py:83
+  za/*/za_item                                            pkg/m.py:84
+  zb                                                      pkg/m.py:83
+  zb/*                                                    pkg/m.py:83
+  *                                                       pkg/m.py:44
+  */by_constant                                           pkg/m.py:44
+mirror `pkg.m.everything`: 0 place(s) not read
+"
+    );
+    assert_eq!(targets(&p), Vec::<String>::new());
 }

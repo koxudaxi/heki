@@ -92,15 +92,7 @@ const SAME_METHODS: &[&str] = &[
 ];
 
 /// The methods of a dict or a list a walk reads a place with ([`SAME_METHODS`] besides).
-const PLACE_METHODS: &[&str] = &[
-    "get",
-    "pop",
-    "setdefault",
-    "items",
-    "values",
-    "keys",
-    "copy",
-];
+const PLACE_METHODS: &[&str] = &["get", "pop", "setdefault", "items", "values", "keys"];
 
 /// One step of a place: a key, or any key or item.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -279,7 +271,9 @@ pub(crate) struct LocalInput<'f, 'c> {
     pub child: &'c dyn Fn(FunctionId) -> FuncKey,
 }
 
-/// The walk facts of a function; `None` when it reads no place, hands none on, and returns none.
+/// The walk facts of a function; `None` when it takes no parameter and reads no place, hands
+/// none on, and returns none. A function with a parameter keeps them even when they are empty:
+/// a mirror reading nothing is reported at its name.
 pub(crate) fn local_facts(input: &LocalInput<'_, '_>) -> Option<Box<WalkFacts>> {
     let mut local = Local {
         input,
@@ -345,7 +339,10 @@ pub(crate) fn local_facts(input: &LocalInput<'_, '_>) -> Option<Box<WalkFacts>> 
     facts.returns = if facts.generator { yields } else { returns };
     facts.returns.retain(Sym::carries_place);
     facts.open |= !normalized(&mut facts.returns);
-    let empty = facts.reads.is_empty() && facts.calls.is_empty() && facts.returns.is_empty();
+    let empty = f.params.is_empty()
+        && facts.reads.is_empty()
+        && facts.calls.is_empty()
+        && facts.returns.is_empty();
     if facts.guards.len() == 1 {
         facts.guards.clear();
     }
@@ -440,27 +437,18 @@ impl Local<'_, '_, '_> {
         out
     }
 
-    /// The keys a key value names: its string constants, or any key for a value taken from
-    /// the document (a key the walk iterated), unless it is a `$ref` place. `None` for a key
-    /// heki does not know, which names no place.
+    /// The keys a key value names ([`key_step`]), any key for a value heki does not know (a
+    /// module's constant, a table's member). `None` for a `$ref` place: the place a reference
+    /// names is not the document's.
     fn key_steps(&self, key: VarId) -> Option<Vec<Step>> {
-        let values = self.held(key);
-        let mut keys = Vec::new();
-        for v in values {
-            match v {
-                Sym::Const(fact) => match &fact.literal {
-                    Some(LiteralValue::Str(s)) => keys.push(Step::Key(s.clone())),
-                    _ => return None,
-                },
-                Sym::Place(_, path) if path.contains(&Step::Key("$ref".to_owned())) => {
-                    return None;
-                }
-                _ => keys.push(Step::Any),
-            }
+        let reference = Step::Key("$ref".to_owned());
+        let held = self.held(key);
+        if (held.iter()).any(|v| matches!(v, Sym::Place(_, path) if path.contains(&reference))) {
+            return None;
         }
+        let mut keys: Vec<Step> = held.iter().map(key_step).collect();
         if keys.is_empty() {
-            let s = self.input.shape.str_const(key)?;
-            keys.push(Step::Key(s.to_owned()));
+            keys.push(Step::Any);
         }
         keys.sort();
         keys.dedup();
@@ -599,24 +587,28 @@ impl Local<'_, '_, '_> {
                 // A place is a dict or a list: its methods are theirs, whatever project methods
                 // of the same name the call may also reach.
                 let on_place = match kind {
-                    InstKind::MethodCall { recv, method, .. } => {
-                        PLACE_METHODS.contains(&method.as_str())
-                            && self.held(*recv).iter().any(|v| matches!(v, Sym::Place(..)))
+                    InstKind::MethodCall { recv, method, .. }
+                        if PLACE_METHODS.contains(&method.as_str())
+                            || SAME_METHODS.contains(&method.as_str()) =>
+                    {
+                        let places: Vec<Sym> = (self.held(*recv).iter())
+                            .filter(|v| matches!(v, Sym::Place(..)))
+                            .cloned()
+                            .collect();
+                        (!places.is_empty()).then_some((places, method.as_str()))
                     }
-                    _ => false,
+                    _ => None,
                 };
-                if !on_place && let Some(c) = self.calls_at.get(&(bb, i)).copied() {
-                    self.walk_project_call(bb, *dst, c);
-                    return;
-                }
-                let out = match kind {
-                    InstKind::MethodCall { recv, method, .. } => {
-                        let recv = self.held(*recv).to_vec();
-                        self.place_method(bb, &recv, method, args, span)
-                    }
-                    _ => match (self.input.external)((bb, i)) {
-                        Some(symbol) => self.builtin_values(bb, symbol, args, span),
-                        None => Vec::new(),
+                let out = match on_place {
+                    Some((places, method)) => self.place_method(bb, &places, method, args, span),
+                    None => match self.calls_at.get(&(bb, i)).copied() {
+                        Some(c) => {
+                            self.walk_project_call(bb, *dst, c);
+                            return;
+                        }
+                        None => (self.input.external)((bb, i))
+                            .map(|symbol| self.builtin_values(bb, symbol, args, span))
+                            .unwrap_or_default(),
                     },
                 };
                 self.hold(*dst, out);
@@ -646,29 +638,21 @@ impl Local<'_, '_, '_> {
         out
     }
 
+    /// A method of [`PLACE_METHODS`] or [`SAME_METHODS`] called on `places`.
     fn place_method(
         &mut self,
         bb: BlockId,
-        recv: &[Sym],
+        places: &[Sym],
         method: &str,
         args: &[VarId],
         span: Span,
     ) -> Vec<Sym> {
-        let places: Vec<Sym> = (recv.iter())
-            .filter(|v| matches!(v, Sym::Place(..)))
-            .cloned()
-            .collect();
-        if places.is_empty() {
-            return Vec::new();
-        }
         match method {
             "get" | "pop" | "setdefault" => {
-                let Some(&key) = args.first() else {
-                    return Vec::new();
-                };
+                let keys = args.first().and_then(|&key| self.key_steps(key));
                 let mut out = Vec::new();
-                for k in self.key_steps(key).unwrap_or_default() {
-                    out.extend(self.stepped(bb, &places, &k, span));
+                for k in keys.unwrap_or_default() {
+                    out.extend(self.stepped(bb, places, &k, span));
                 }
                 if let Some(&default) = args.get(1) {
                     let held = self.held(default).iter().filter(|v| v.carries_place());
@@ -677,18 +661,17 @@ impl Local<'_, '_, '_> {
                 out
             }
             "items" => {
-                let items = self.stepped(bb, &places, &Step::Any, span);
+                let items = self.stepped(bb, places, &Step::Any, span);
                 items
                     .into_iter()
                     .map(|item| Sym::Iter(vec![Sym::Tup(vec![vec![item.clone()], vec![item]])]))
                     .collect()
             }
             "values" | "keys" => {
-                let items = self.stepped(bb, &places, &Step::Any, span);
+                let items = self.stepped(bb, places, &Step::Any, span);
                 vec![Sym::Iter(items)]
             }
-            m if SAME_METHODS.contains(&m) => places,
-            _ => Vec::new(),
+            _ => places.to_vec(),
         }
     }
 
@@ -780,6 +763,18 @@ impl Local<'_, '_, '_> {
             guards,
         });
         at
+    }
+}
+
+/// The key a value names: a string constant, else any key (a key the walk iterated, a number).
+fn key_step(v: &Sym) -> Step {
+    let literal = match v {
+        Sym::Const(fact) => fact.literal.as_ref(),
+        _ => None,
+    };
+    match literal {
+        Some(LiteralValue::Str(s)) => Step::Key(s.clone()),
+        _ => Step::Any,
     }
 }
 
@@ -957,22 +952,16 @@ pub struct Walked {
     pub open: bool,
 }
 
+/// [`keep_site`] of each entry of `from`: whether `into` changed.
 fn keep_first<V: Clone + Ord>(
     into: &mut BTreeMap<Vec<Step>, V>,
     from: &BTreeMap<Vec<Step>, V>,
 ) -> bool {
-    let mut grew = false;
+    let mut changed = false;
     for (place, site) in from {
-        match into.get_mut(place) {
-            Some(kept) if *kept <= *site => {}
-            Some(kept) => *kept = site.clone(),
-            None => {
-                into.insert(place.clone(), site.clone());
-                grew = true;
-            }
-        }
+        changed |= keep_site(into, place, site.clone());
     }
-    grew
+    changed
 }
 
 impl Join for Walked {
@@ -1137,11 +1126,9 @@ impl<'i> Walks<'i> {
     /// Whether the walk from some node of `func` reaches a function it ends at: a recursive
     /// call of it walks on.
     pub fn walks_to_an_end(&self, func: &FuncKey) -> bool {
-        let Some(&id) = self.func_ids.borrow().get(func) else {
-            return false;
-        };
+        let id = self.func_ids.borrow().get(func).copied();
         let nodes: Vec<u32> = (self.nodes.borrow().iter().enumerate())
-            .filter(|(_, n)| n.func == id)
+            .filter(|(_, n)| Some(n.func) == id)
             .filter_map(|(i, _)| u32::try_from(i).ok())
             .collect();
         nodes.into_iter().any(|n| {
@@ -1249,12 +1236,17 @@ impl<'i> Walks<'i> {
     }
 }
 
-fn keep_site<V: Ord>(into: &mut BTreeMap<Vec<Step>, V>, place: &[Step], at: V) {
+/// Keep `at` for `place` unless an earlier site is kept: whether `into` changed.
+fn keep_site<V: Ord>(into: &mut BTreeMap<Vec<Step>, V>, place: &[Step], at: V) -> bool {
     match into.get_mut(place) {
-        Some(kept) if *kept <= at => {}
-        Some(kept) => *kept = at,
+        Some(kept) if *kept <= at => false,
+        Some(kept) => {
+            *kept = at;
+            true
+        }
         None => {
             into.insert(place.to_vec(), at);
+            true
         }
     }
 }
@@ -1281,7 +1273,7 @@ pub fn argument_fact(value: &WalkArgument) -> Option<ArgFact> {
         WalkArgument::Int(n) => literal_fact(&ConstLiteral::Int(*n)),
         WalkArgument::Str(s) => literal_fact(&ConstLiteral::Str(s.clone())),
         WalkArgument::Set(items) => Some(ArgFact {
-            class: Some("frozenset".to_owned()),
+            class: Some("builtins.set".to_owned()),
             exact: true,
             truthy: Some(!items.is_empty()),
             ..ArgFact::default()

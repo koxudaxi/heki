@@ -140,8 +140,8 @@ mirrors = [{ function = "pkg.report.measure", arguments = { kind = "openapi", sc
 - A model validated from a place (`Operation.model_validate(raw).responses`), a list or a set
   filled with places, and a function handed in as a value (a bound method, `functools.partial`,
   a nested function).
-- Which keys a table lists, when a walk looks its members up in a table (`MEMBERS[role]`): such a
-  walk reaches every key there.
+- Which key a constant of the module or a table holds (`node[PATHS]`, `node[MEMBERS[role]]`): such
+  a walk reaches every key there.
 - Which branch runs for a given document: conditions on anything but the constants of `arguments`
   are taken both ways.
 - What a walk does at a place (convert it, count it, copy it): only whether it reads it.

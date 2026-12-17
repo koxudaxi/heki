@@ -2116,9 +2116,9 @@ pub struct EffectSummary {
     /// as most functions, and while no rule reads them: [`OptInFacts::data_values`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_values: Option<Box<data_values::DataValueFacts>>,
-    /// What the function reads of the documents its parameters hold (`MUT209`; `None` when it
-    /// reads none, hands none on and returns none, and while no `walk-mirrors` contract is
-    /// declared: [`Contracts::walks`]).
+    /// What the function reads of the documents its parameters hold (`MUT209`; `None` while no
+    /// `walk-mirrors` contract is declared, [`Contracts::walks`], and for a function without
+    /// parameters that reads none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub walks: Option<Box<walks::WalkFacts>>,
     /// What the contracts whose function tables select methods with their overrides say of the
