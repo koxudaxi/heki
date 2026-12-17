@@ -2935,9 +2935,11 @@ async def decorated():
 
 /// A class decorator's parameter handed a class by a name the module binds again (`{rebinding}`):
 /// a function's `global` statement on every path or on some, also of a name the module body binds
-/// to another class first, or the module body. The name is one of the objects it may hold, so
-/// after `global` the store may be on any class. The control binds the name once (a function's
-/// local of the same name binds nothing of the module) and keeps the other class's call exact.
+/// to another class first and of a copy of that name, or the module body. After `global` the
+/// name is one of the objects it may hold, so the store may be on any class. Bound by the module
+/// body alone, the name holds the class it was bound to where the call reads it. The control binds
+/// the name once (a function's local of the same name binds nothing of the module) and keeps the
+/// other class's call exact.
 const UNTYPED_STORES_REBOUND: &str = r#"import requests
 
 
@@ -3402,6 +3404,18 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
             "alias_switched",
             "Backend = Third\n\n\ndef configure():\n    global Backend\n    Backend = Other\n\n\nconfigure()\ninstall(Backend)",
             heuristic,
+            heuristic,
+        ),
+        (
+            "alias_of_a_switched_alias",
+            "Backend = Third\n\n\ndef configure():\n    global Backend\n    Backend = Other\n\n\nconfigure()\nActive = Backend\ninstall(Active)",
+            heuristic,
+            heuristic,
+        ),
+        (
+            "bound_again_by_the_module",
+            "Backend = Third\ninstall(Backend)\nBackend = Other",
+            "EFF101",
             heuristic,
         ),
         (

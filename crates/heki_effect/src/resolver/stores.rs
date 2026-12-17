@@ -1164,6 +1164,25 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
             .is_some_and(|d| !d.is_method && d.stores_on_params != 0)
             .then_some(fqn)
     };
+    // The module's names code outside the module body's statements may bind: a store or a
+    // deletion after `global` in a function or a class body, `globals()` or `exec`, another
+    // module, or a star import after the binding ([`super::ProjectDecls::holds_definition`]).
+    let stored_in_scopes: FxHashSet<&str> = (input.ir.functions.iter())
+        .filter(|f| !f.is_module_body)
+        .flat_map(|f| f.blocks.iter().flat_map(|b| &b.insts))
+        .filter_map(|i| match &i.kind {
+            InstKind::StoreGlobal { name, .. }
+            | InstKind::Delete {
+                name, global: true, ..
+            } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let rebindable = |name: &str| {
+        input.ir.constants.dynamic
+            || stored_in_scopes.contains(name)
+            || !project.holds_definition(&format!("{}.{name}", cx.module_name()), cx.asker())
+    };
     for f in &input.ir.functions {
         let plain = !f.is_module_body && !f.is_class_body && f.owner_class_qualname.is_none();
         let shape = FnShape::new(f);
@@ -1187,18 +1206,23 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
         // Each attribute load is named once: a chain of loads (`a2 = a1.attr`) is walked down to
         // the first load named before.
         let paths = RefCell::new(FxHashMap::<VarId, Option<Ty>>::default());
-        // In the module body a name bound to the value of another (`Backend = Stub`) is read as
-        // the module-level name: a function's `global` statement or another module may bind it
-        // again, so it holds one of its objects, not only the value its binding copies.
-        let read_as = |v: VarId| match shape.inst(v).map(|i| &i.kind) {
-            Some(InstKind::Copy { src, .. })
-                if f.is_module_body
-                    && f.var_name(v).is_some()
-                    && f.var_name(v) != f.var_name(*src) =>
+        // In the module body a name bound to the value of another (`Backend = Stub`) holds that
+        // value where the code reads it, unless code outside the body's statements may bind it
+        // (`rebindable`): then it is read as the module-level name, which holds one of its
+        // objects.
+        let read_as = |v: VarId| {
+            let root = shape.copy_root(v);
+            let mut cur = v;
+            while f.is_module_body
+                && cur != root
+                && let Some(InstKind::Copy { src, .. }) = shape.inst(cur).map(|i| &i.kind)
             {
-                v
+                if f.var_name(cur).is_some_and(|name| rebindable(name)) {
+                    return cur;
+                }
+                cur = *src;
             }
-            _ => shape.copy_root(v),
+            root
         };
         let named = |v: VarId| {
             let mut root = read_as(v);
