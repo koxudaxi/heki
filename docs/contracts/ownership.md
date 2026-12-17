@@ -773,8 +773,7 @@ writes, reads, or calls of its last name on objects of unknown class (`MUT205`, 
 glob (`Context._*`) matches there only the names a class the target names, or a project subclass
 of one, has from project code: the names the class or a project base declares (in its body or
 its `__slots__`, set on its instances by its methods or its module, or stored on the class
-object), and the names the code writes on objects typed with one of them. A class defined in
-several `class` statements (under `if` and again under `else`) has the names of each. A name written on an object of unknown class gives
+object), and the names the code writes on objects typed with one of them. A name written on an object of unknown class gives
 no class a member, as that object may be a mock, a fake, or another library's object: with
 `targets = ["Live._*"]`, `obj._zzz = 1` in one function leaves an untyped read of `obj._zzz`
 elsewhere unreported while `Live` never has `_zzz`. A name only a base outside the project gives the class

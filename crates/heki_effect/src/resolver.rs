@@ -1421,8 +1421,7 @@ pub struct ClassDecl {
     pub plain_init: Option<Box<PlainInit>>,
     /// The names the class defines: class-body names (methods, annotations, assignments), the
     /// slots its `__slots__` lists, and the attributes its methods set or annotate on `self`
-    /// (structural typing, `Protocol`). Of a class defined in several `class` statements
-    /// ([`Self::other_bases`]), the names of each statement.
+    /// (structural typing, `Protocol`).
     pub members: BTreeSet<String>,
     /// The class-body names bound to a `property` (`@property`, `@x.setter`, `@x.deleter`,
     /// `x = property(...)`): storing or deleting the attribute on an instance runs the
@@ -14117,15 +14116,11 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             c.other_bases.clear();
             c.other_custom_metaclass = false;
         }
-        // The class is the one the statement the module ran made: it has the names of one of
-        // the statements' bodies, any of them.
         if again && !replaces {
             c.other_bases.push(std::mem::replace(&mut c.bases, bases));
             c.other_custom_metaclass |= c.custom_metaclass;
-            c.members.extend(members);
         } else {
             c.bases = bases;
-            c.members = members;
         }
         c.metaclass = metaclass;
         c.custom_metaclass = custom_metaclass;
@@ -14138,6 +14133,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         c.model_frozen = model_frozen;
         c.closed_keyword = closed_keyword;
         c.opens_typed_dict_keys = opens_typed_dict_keys;
+        c.members = members;
     }
     // Class-body annotations without a value, and what methods set or annotate on `self`.
     let mut param_attrs: FxHashMap<&str, BTreeMap<Box<str>, Option<u8>>> = FxHashMap::default();
