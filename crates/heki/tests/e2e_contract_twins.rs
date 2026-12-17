@@ -345,11 +345,9 @@ class Worker:
 "#;
 
 /// A boundary report stands for the exact `EFF101` report of a call running one of two sessions
-/// only where the boundary forbids both: with neither tested, both forbidden, it is exact
-/// (`offline`), and with the `curl_cffi` session allowed it stays heuristic beside the exact
-/// `EFF101` (`partial`). An `isinstance` test of the client runs only the session it admits: the
-/// allowed `curl_cffi` one gives no boundary report (`narrowed`), the forbidden `requests` one an
-/// exact one (`plain`).
+/// only where the boundary forbids both: with both forbidden it is exact (`offline`), and with
+/// the `curl_cffi` session allowed it stays heuristic beside the exact `EFF101`, also where an
+/// `isinstance` test of the client comes before the call (`partial`, `narrowed`, `plain`).
 #[test]
 fn a_boundary_report_stands_for_a_call_of_one_of_two_sessions_only_where_it_forbids_both() {
     let p = Project::new("twins_one_of_sessions");
@@ -398,12 +396,12 @@ fn a_boundary_report_stands_for_a_call_of_one_of_two_sessions_only_where_it_forb
             r(15, "EFF201", "heuristic", "error")
         ]
     );
-    assert_eq!(
-        found(&p, "app/narrowed.py", &[]),
-        vec![r(17, "EFF101", "exact", "error")]
-    );
-    assert_eq!(
-        found(&p, "app/plain.py", &[]),
-        vec![r(17, "EFF201", "exact", "error")]
-    );
+    let beside = |line: u64| {
+        vec![
+            r(line, "EFF101", "exact", "error"),
+            r(line, "EFF201", "heuristic", "error"),
+        ]
+    };
+    assert_eq!(found(&p, "app/narrowed.py", &[]), beside(17));
+    assert_eq!(found(&p, "app/plain.py", &[]), beside(17));
 }

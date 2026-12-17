@@ -8916,48 +8916,22 @@ impl<'a> Extractor<'a> {
     /// The targets of a method call on `recv` running one of several, each with the classes
     /// whose method it is (`TypeCtx::alternative_method_callees`), as the tests `facts` the
     /// call's block establishes decide them, each with whether the call leaves it out
-    /// ([`CallSite::left_out`]). A test of the receiver itself (`isinstance(self.client,
-    /// Session)`) runs the targets of the classes it admits and rules out the others, and a
-    /// test the stores of a target's classes passed ([`Self::binding_guards`]) runs it where
-    /// the block establishes the test and rules it out where the block makes it fail: a target
-    /// ruled out is none of the call's, and nothing stands for it. A library target whose
-    /// stores' tests the block neither establishes nor rules out is left out while another
-    /// target runs. Tests that would rule out every target decide none.
+    /// ([`CallSite::left_out`]). A target whose stores passed a test ([`Self::binding_guards`])
+    /// runs where the block establishes the test and is none of the call's where the block makes
+    /// it fail. A library target whose stores' tests the block neither establishes nor rules out
+    /// is left out while another target runs. Tests that would rule out every target decide none.
     fn held_alternatives(
         &self,
         alternatives: Vec<(Callee, Vec<String>)>,
         recv: VarId,
         facts: &[InputGuard],
     ) -> Vec<(Callee, bool)> {
-        let slot = self.receiver_slot(recv);
-        let of_receiver = |g: &&InputGuard| {
-            (slot.as_ref()).is_some_and(|(param, attr, _)| {
-                g.subject.param == *param && g.subject.attr.as_ref() == Some(attr)
-            })
-        };
-        // What a test of the receiver establishes of an instance of `class`: whether it runs.
-        let tested = |class: &String| {
-            facts
-                .iter()
-                .filter(of_receiver)
-                .find_map(|g| match &g.test {
-                    GuardTest::IsInstance(test) => {
-                        let derives = |k: &String| self.cx.project.derives_from(class, k);
-                        Some(test.classes.iter().any(derives) == g.holds)
-                    }
-                    _ => None,
-                })
-        };
         let fails = |t: &InputGuard| {
             (facts.iter()).any(|g| g.subject == t.subject && g.test == t.test && g.holds != t.holds)
         };
         let held = |callee: &Callee, classes: &[String]| {
-            let tests: Vec<Option<bool>> = classes.iter().map(tested).collect();
             let bound = self.binding_guards(recv, classes);
-            let refused = !tests.is_empty() && tests.iter().all(|t| *t == Some(false));
-            if tests.contains(&Some(true)) {
-                TargetHeld::Runs
-            } else if refused || bound.iter().any(fails) {
+            if bound.iter().any(fails) {
                 TargetHeld::RuledOut
             } else if bound.iter().all(|t| facts.contains(t))
                 || !matches!(callee, Callee::External(_))
