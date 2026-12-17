@@ -1210,19 +1210,31 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
         // value where the code reads it, unless code outside the body's statements may bind it
         // (`rebindable`): then it is read as the module-level name, which holds one of its
         // objects.
+        // Each copy is read once: a chain of copies (`b = a`, `c = b`) is walked down to the
+        // first copy read before.
+        let reads = RefCell::new(FxHashMap::<VarId, VarId>::default());
         let read_as = |v: VarId| {
             let root = shape.copy_root(v);
+            let mut chain = Vec::new();
             let mut cur = v;
+            let mut read = root;
             while f.is_module_body
                 && cur != root
                 && let Some(InstKind::Copy { src, .. }) = shape.inst(cur).map(|i| &i.kind)
             {
+                if let Some(&known) = reads.borrow().get(&cur) {
+                    read = known;
+                    break;
+                }
+                chain.push(cur);
                 if f.var_name(cur).is_some_and(rebindable) {
-                    return cur;
+                    read = cur;
+                    break;
                 }
                 cur = *src;
             }
-            root
+            reads.borrow_mut().extend(chain.into_iter().map(|c| (c, read)));
+            read
         };
         let named = |v: VarId| {
             let mut root = read_as(v);
