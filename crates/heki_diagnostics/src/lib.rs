@@ -517,6 +517,13 @@ pub struct Diagnostic {
     /// finding by what it reaches ([`Self::reached`]) or targets. Written by no output format.
     #[serde(skip)]
     pub finding: Option<String>,
+    /// Where the reported call runs one of several targets: the calls an exact claim of a
+    /// blocking call names (`EFF101`, `EFF105`: the call each target ends in), and the calls of
+    /// those targets an effect boundary forbids (`EFF201`). A contract report stands for an exact
+    /// default report only when it forbids each call that claim names
+    /// ([`Self::takes_report_of`]). Empty for the other reports. Written by no output format.
+    #[serde(skip)]
+    pub claim_sinks: Vec<String>,
     /// The reports of a default rule this contract report takes the place of: those of its site
     /// whose finding it reaches ([`Self::finding`]). The report has the stronger tier of theirs
     /// and its own, fails the run and is as severe where one of them does, and where a comment
@@ -3307,6 +3314,7 @@ mod tests {
             fails_run_by_config: false,
             baseline_never: false,
             finding: None,
+            claim_sinks: Vec::new(),
             takes_report_of: Vec::new(),
         }
     }

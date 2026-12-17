@@ -622,6 +622,61 @@ impl ProjectDecls {
             matches!(t, Ty::Inst(_)).then_some(t)
         })
     }
+
+    /// The classes of the family of the project class `class` ([`Self::instance_family`]) that
+    /// the module `module` defines, when no code but theirs binds `attr` on an instance of
+    /// `class`, as far as the stores that type the attribute tell ([`Self::member_type`]): no
+    /// class of the family defined elsewhere stores it, binds it in its body or stores names heki
+    /// cannot read, no other module stores it through a receiver of a class of the family or,
+    /// by name, of no class heki knows, and no property has the name. With `value`, no class of
+    /// the family declares a type for it that an instance of the class `value` may have (a
+    /// dataclass field a constructor fills). What the code of `module` itself stores is the
+    /// caller's to read.
+    pub(crate) fn attr_bound_in_module(
+        &self,
+        class: &str,
+        attr: &str,
+        module: &str,
+        value: Option<&str>,
+    ) -> Option<Vec<String>> {
+        self.read(|k| k.note(KeyKind::PropertyName, attr));
+        let open = self.property_names.contains(attr) || self.attr_stored_untyped_by_name(attr);
+        let names = |list: &[Box<str>]| list.binary_search_by(|a| (**a).cmp(attr)).is_ok();
+        let declares = |t: &Ty, value: &str| {
+            let classes = t.val().map(|v| v.instance_classes().to_vec());
+            self.may_be_instance(classes.filter(|c| !c.is_empty()).as_deref(), value)
+        };
+        let mut own = Vec::new();
+        for c in self.instance_family(&self.canonical(class)) {
+            let decl = self.class(&c)?;
+            let declared = decl.attr_types.get(attr);
+            let here = (self.split_module(&c)).is_some_and(|(m, _)| m.module_name == module);
+            let stored_elsewhere = !here
+                && (decl.stored(attr).is_some()
+                    || names(&decl.unowned_attrs)
+                    || names(&decl.annotated_stores));
+            if open
+                || stored_elsewhere
+                || self.stores_any_attr(&c, decl)
+                || self.attr_stored_elsewhere(&c, attr)
+                || self.class_binding(&c, attr) != super::ClassBinding::None
+                || value.is_some_and(|v| declared.is_some_and(|t| declares(t, v)))
+            {
+                return None;
+            }
+            if here {
+                own.push(c);
+            }
+        }
+        Some(own)
+    }
+
+    /// Whether a value of the classes `classes` (`None`: classes heki does not know) may be an
+    /// instance a call dispatches on as `class` ([`TypeCtx::alternative_method_callees`]): one
+    /// of that class, or of a protocol, whose implementations a call dispatches on.
+    pub(crate) fn may_be_instance(&self, classes: Option<&[String]>, class: &str) -> bool {
+        classes.is_none_or(|cs| cs.iter().any(|c| c == class || self.is_protocol(c)))
+    }
 }
 
 /// The items a call of the project functions `keys` gives: those every one returns
