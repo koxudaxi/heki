@@ -6583,6 +6583,25 @@ mod tests {
                 .concat(),
                 entry(&[BlockingNet]),
             ),
+            // The names `HTTPAdapter.send` looks up on the adapter while a session sends through
+            // it: a store of one replaces what the session's requests run.
+            (
+                s(&["requests.adapters.HTTPAdapter"]),
+                EcosystemEntry {
+                    delegates_to: s(&[
+                        "add_headers",
+                        "build_connection_pool_key_attributes",
+                        "build_response",
+                        "cert_verify",
+                        "get_connection_with_tls_context",
+                        "proxy_headers",
+                        "proxy_manager_for",
+                        "request_url",
+                        "send",
+                    ]),
+                    ..entry(&[])
+                },
+            ),
             // Mounting an adapter gives the session's requests of its prefix to it. The library's
             // own `HTTPAdapter` keeps what they wait on.
             (
