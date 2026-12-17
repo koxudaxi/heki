@@ -4791,8 +4791,9 @@ fn correlated_isinstance_guards() {
 /// test, wherever the caller calls it from, as 0.31.0 read such a call: also behind a flag
 /// stored beside the file (`elif self._owned:`) and on the file a tuple assignment takes out
 /// (`file, self._file = self._file, None`). The same holds for a project class's method beside
-/// a buffer's. Where another method binds `_input` again, where
-/// another store opens a file under no test (also on another instance), where the constructor
+/// a buffer's. Where the store tests only the truth of `_input`, which a change in place may
+/// alter, where another method binds `_input` again, where another store opens a file under no
+/// test (also on another instance), where the constructor
 /// binds the tested attribute twice or a copy's namespace (also through a local holding it)
 /// takes another value of it, and where a dataclass field declares the file's class, the call
 /// may run the opened file's method wherever it is made.
@@ -4879,6 +4880,24 @@ class Retargeted:
 
     async def arewind(self):
         if not isinstance(self._input, PathLike):
+            self.rewind()  # EFF105
+
+
+class Truthy:
+    def __init__(self, src: object) -> None:
+        self._input = src
+        self._file = cast("IO[bytes]", src) if hasattr(src, "read") else None
+
+    def open(self):
+        if self._input:
+            self._file = Path(str(self._input)).open("rb")
+
+    def rewind(self):
+        if self._file is not None:
+            self._file.seek(0)
+
+    async def arewind(self):
+        if not self._input:
             self.rewind()  # EFF105
 
 
