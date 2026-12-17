@@ -16340,6 +16340,20 @@ fn keeps_body_result(f: &IrFunction, decls: &ModuleDecls) -> bool {
     })
 }
 
+/// Reading `f` on an instance gives what its body returns: a property's getter
+/// (`decorators::Decorator::getter`, a `cached_property` the first value) that is no coroutine
+/// function, whose other decorators keep the body's result ([`keeps_body_result`]).
+fn reads_body_result(f: &IrFunction, decls: &ModuleDecls) -> bool {
+    let getter = |d: &String| decorators::is(d, decls, |k| k.getter);
+    matches!(f.kind, FunctionKind::Sync)
+        && f.decorators.iter().any(getter)
+        && f.decorators.iter().all(|d| {
+            getter(d)
+                || decorators::is(d, decls, |k| k.keeps_call)
+                || decorators::is_functools_cache(d, decls)
+        })
+}
+
 /// [`ModuleDecls::type_checking_only`]: the names whose every module-level store is one of the
 /// module's `if TYPE_CHECKING:` imports, each of which stores the name once.
 fn type_checking_only(

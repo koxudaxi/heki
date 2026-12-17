@@ -12,6 +12,7 @@
 use super::{
     Asker, Callee, ClassBinding, FunctionDecl, KeyKind, LookupOn, ModuleDecls, ProjectDecls, Ty,
     TypeCtx, Val, complete_decls, is_generator_function, is_summarized_function, keeps_body_result,
+    reads_body_result,
 };
 use crate::infer::{Called, HandedArgs, Inferred, MAX_HANDED_CALLS};
 use crate::partial::Partial;
@@ -1069,12 +1070,13 @@ fn returns_open(inferred: &Inferred, f: &IrFunction) -> bool {
         .any(|b| matches!(b.terminator, Terminator::Return(Some(v)) if inferred.open_in(b.id, v)))
 }
 
-/// The value of every `return` of `f`, when calling it runs its body and gives what it returns
-/// and each `return` gives a value.
+/// The value of every `return` of `f`, when calling it runs its body and gives what it returns,
+/// or reading it on an instance does (a property's getter: [`super::reads_body_result`]), and
+/// each `return` gives a value.
 fn returned_values(decls: &ModuleDecls, f: &IrFunction) -> Option<Vec<VarId>> {
     if !matches!(f.kind, FunctionKind::Sync | FunctionKind::Async)
         || is_generator_function(f, decls)
-        || !keeps_body_result(f, decls)
+        || !(keeps_body_result(f, decls) || reads_body_result(f, decls))
     {
         return None;
     }
