@@ -34,7 +34,7 @@ use heki_effect::{
     BoundCallee, CallHop, CallSite, Callee, EffectSummary, FuncKey, GuardTest, InputGuard,
     SiteRole, TypeCtx, Val, container_mutator, param_change_at, self_aliases,
 };
-use heki_ir::walk::{Budget, Def, FnShape, ReadLog as _};
+use heki_ir::walk::{Budget, Def, FnShape, ReadLog as _, Use, Visit as Step, reach};
 use heki_ir::{
     BlockId, CompareOpKind, ConstLiteral, DominatorTree, FunctionId, Inst, InstKind, IrFunction,
     PhiNode, Terminator, UnaryOpKind, VarId,
@@ -390,8 +390,8 @@ const REMOVING_METHODS: &[&str] = &[
     "__delitem__",
 ];
 
-/// Per item of a global (the global and the key), where a function removes it, and per copy
-/// root, where it stores the value somewhere ([`FnCheck::slot_removals`]).
+/// Per item of a global (the global and the key), where a function removes it, and per stored
+/// value, where it stores the value somewhere ([`FnCheck::slot_removals`]).
 #[derive(Default)]
 struct Removals<'a> {
     removals: FxHashMap<(&'a str, &'a str), Vec<(BlockId, usize)>>,
@@ -1270,7 +1270,7 @@ impl<'a, 'u> FnCheck<'a, 'u> {
     /// global and the key, with where each runs: `G.pop("k")` whose result nothing reads, or
     /// `del G["k"]`, of a global the function does not rebind, that is no instance of a project
     /// class and whose removal no project method makes (a `dict` subclass's own `pop`). And where
-    /// the function stores each value somewhere, by its copy root.
+    /// the function stores each value somewhere.
     fn slot_removals(&self) -> Removals<'a> {
         let rebound: FxHashSet<&str> = (self.live_insts())
             .filter_map(|i| match &i.kind {
@@ -1288,8 +1288,7 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         for block in self.f.blocks.iter().filter(|b| self.live.block(b.id)) {
             for (j, inst) in block.insts.iter().enumerate() {
                 for (v, _) in ownership::stores(&inst.kind) {
-                    let at = out.stores.entry(self.shape.copy_root(v)).or_default();
-                    at.push((block.id, j));
+                    out.stores.entry(v).or_default().push((block.id, j));
                 }
                 let removed = match &inst.kind {
                     InstKind::SubscriptDelete {
@@ -1329,12 +1328,15 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         out
     }
 
-    /// Where the function removes, after the project call defining `root` (through copies) and
-    /// before every store of the result, the item of a global of this module that every callee of
-    /// the call keeps the state it returns in ([`ownership::LocalOrigins::held_in`]), among the
-    /// `removals` ([`Self::slot_removals`]). A change of the result that every path reaches
-    /// through one of them changes an object nothing else holds where it is borrowed; on the
-    /// other paths the result is a new object.
+    /// Where the function removes, after the project call defining `root` (through copies), the
+    /// item of a global of this module that every callee of the call keeps the state it returns
+    /// in ([`ownership::LocalOrigins::held_in`]), among the `removals`
+    /// ([`Self::slot_removals`]): before every store of a value that may hold the result
+    /// ([`Self::may_be`]; a store on another path or in an earlier turn of a loop leaves the
+    /// object in the cache and there, and the next call returns it again), and with no project
+    /// call between the call and the removal ([`Self::calls_between`]). A change of the result
+    /// that every path reaches through one of them changes an object nothing else holds where
+    /// it is borrowed; on the other paths the result is a new object.
     fn releases(&self, root: VarId, removals: &Removals<'a>) -> Vec<(BlockId, usize)> {
         let (Some(o), Def::Inst(b, i)) = (self.own.get(&root), self.shape.def(root)) else {
             return Vec::new();
@@ -1354,17 +1356,80 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             return Vec::new();
         };
         let call_at = (b, i as usize);
-        let stores = removals.stores.get(&root).map_or(&[][..], Vec::as_slice);
+        let may_be = self.may_be(root);
+        let stores: Vec<&(BlockId, usize)> = (may_be.iter())
+            .filter_map(|v| removals.stores.get(v))
+            .flatten()
+            .collect();
         (removals
             .removals
             .get(&(slot.global.as_str(), slot.key.as_str()))
             .into_iter())
         .flatten()
         .filter(|at| {
-            self.runs_before(call_at, **at) && stores.iter().all(|s| self.runs_before(**at, *s))
+            self.runs_before(call_at, **at)
+                && stores.iter().all(|s| self.runs_before(**at, **s))
+                && !self.calls_between(call_at, **at)
         })
         .copied()
         .collect()
+    }
+
+    /// The values that may hold the object `root` holds: `root` and the copies and phis it flows
+    /// into (`kept = items if archive else None`).
+    fn may_be(&self, root: VarId) -> FxHashSet<VarId> {
+        let mut out = FxHashSet::default();
+        let budget = Budget::of_function("conditional_ownership::FnCheck::may_be", self.f);
+        let next = |v: VarId, next: &mut Vec<VarId>| {
+            next.extend(self.shape.readers(v).iter().filter_map(|u| match *u {
+                Use::Phi(b, i) => Some(self.f.block(b).phis[i as usize].dst),
+                Use::Inst(b, i) => match self.f.block(b).insts[i as usize].kind {
+                    InstKind::Copy { dst, .. } => Some(dst),
+                    _ => None,
+                },
+                Use::Terminator(_) => None,
+            }));
+        };
+        // One step per value: the walk ends within the budget of the function.
+        let _ = reach(&budget, [root], next, |v| {
+            out.insert(v);
+            Step::<()>::Expand
+        });
+        out
+    }
+
+    /// Whether a call of a project function may run after the call at `call` and before the
+    /// removal at `removal`, on a path that does not make the call again: it may rebind the
+    /// global the removal reads and keep the old object (`reload()`), or keep the result
+    /// elsewhere, so that the removal leaves the result held. The call runs before the removal
+    /// on every path, so such a path stays in the blocks the call's block dominates: a walk
+    /// back from the removal that stops at the call's block. A walk too long for the budget
+    /// answers yes.
+    fn calls_between(&self, call: (BlockId, usize), removal: (BlockId, usize)) -> bool {
+        let project_call = |inst: &Inst| {
+            CallInst::of(&inst.kind).is_some()
+                && (self.sites_at(inst.span).iter()).any(|s| !s.project_callees().is_empty())
+        };
+        let budget = Budget::of_function("conditional_ownership::FnCheck::calls_between", self.f);
+        let preds = |b: BlockId, out: &mut Vec<BlockId>| {
+            let live = (self.shape.preds(b).iter()).filter(|p| self.live.edge(**p, b));
+            out.extend(live.filter(|_| b != call.0));
+        };
+        let walked = reach(&budget, [removal.0], preds, |b| {
+            let insts = &self.f.block(b).insts;
+            let from = if b == call.0 { call.1 + 1 } else { 0 };
+            let to = if b == removal.0 {
+                removal.1
+            } else {
+                insts.len()
+            };
+            if insts[from..to].iter().any(project_call) {
+                Step::Stop(())
+            } else {
+                Step::Expand
+            }
+        });
+        walked.open_means(Some(())).is_some()
     }
 
     fn report(&self, out: &mut Vec<Diagnostic>) {
