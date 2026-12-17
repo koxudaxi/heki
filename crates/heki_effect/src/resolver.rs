@@ -18979,6 +18979,9 @@ pub struct TypeCtx<'a> {
     /// lambda and position ([`crate::lambdas::lambda_param_types`]), and whether heki guessed
     /// the classes rather than read them from an annotation.
     pub(crate) lambda_params: FxHashMap<(heki_ir::FunctionId, usize), (Ty, bool)>,
+    /// What the module's stores into the attributes of its classes' instances tell of the
+    /// values a read finds there, built on first use (`summary::BindingTests`).
+    pub(crate) binding_tests: crate::summary::BindingTests,
     /// The types this context keeps for, or shares with, the contexts of the same pass that
     /// infer alike ([`Self::keeping_types`]).
     kept: Option<(&'a crate::infer::KeptTypes, crate::infer::Keeping)>,
@@ -19114,6 +19117,7 @@ impl<'a> TypeCtx<'a> {
             fixture_bindings: RefCell::default(),
             fixture_plugins: RefCell::default(),
             loaded_plugins: OnceCell::default(),
+            binding_tests: crate::summary::BindingTests::default(),
             lambda_params: FxHashMap::default(),
             kept: None,
         }
@@ -19610,25 +19614,30 @@ impl<'a> TypeCtx<'a> {
     /// or class: a protocol's implementations, a project subclass's override of a library
     /// class's method, a class heki finds no such method on, or a library class with catalog
     /// states leave them open.
+    ///
+    /// Each target comes with the classes whose method it is (none for a named object and for
+    /// the target standing for those heki does not resolve).
     pub(crate) fn alternative_method_callees(
         &self,
         recv: &Val,
         method: &str,
-    ) -> Option<Vec<Callee>> {
+    ) -> Option<Vec<(Callee, Vec<String>)>> {
         let has = |owner: &&String| !self.project.lacks_member(owner, method, self.kb);
+        let mut owners: Vec<String> = Vec::new();
         let (callees, complete): (Vec<Callee>, bool) = match recv {
             Val::OneOf(fqns) => {
-                let owners: Vec<&String> = fqns.iter().filter(has).collect();
-                let callees: Vec<Callee> = (owners.iter())
+                let objects: Vec<&String> = fqns.iter().filter(has).collect();
+                let callees: Vec<Callee> = (objects.iter())
                     .map(|f| self.method_call_targets(Some(Recv::Ref(f)), method))
                     .collect();
-                let complete = (owners.iter().zip(&callees))
+                let complete = (objects.iter().zip(&callees))
                     .all(|(f, callee)| self.targets_complete_on(Recv::Ref(f), method, callee));
                 (callees, complete)
             }
             _ => {
                 let classes = self.dispatch_classes(Some(recv))?;
-                let callees: Vec<Callee> = (classes.iter().filter(has))
+                owners = classes.iter().filter(has).cloned().collect();
+                let callees: Vec<Callee> = (owners.iter())
                     .map(|c| self.method_call_targets(Some(Recv::Inst(c, Excluded::NONE)), method))
                     .collect();
                 // An instance of a library class whose catalog tells states apart (a client's
@@ -19644,7 +19653,18 @@ impl<'a> TypeCtx<'a> {
                 (callees, complete)
             }
         };
-        alternatives(callees.into_iter(), complete)
+        let targets = alternatives(callees.iter().cloned(), complete)?;
+        let classes_of = |target: &Callee| {
+            (owners.iter().zip(&callees))
+                .filter(|(_, c)| *c == target)
+                .map(|(class, _)| class.clone())
+                .collect()
+        };
+        let with_classes = |target: Callee| {
+            let classes = classes_of(&target);
+            (target, classes)
+        };
+        Some(targets.into_iter().map(with_classes).collect())
     }
 
     /// The classes a call or a property read on `value` dispatches on, class by class: the
