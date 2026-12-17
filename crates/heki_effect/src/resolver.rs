@@ -12438,7 +12438,8 @@ impl ProjectDecls {
 
     /// Whether `each` holds for the project class `class` and every project subclass of it the
     /// code `asker` names, but those `excluded` rules out ([`Self::rules_out`]): the classes an
-    /// instance of `class` may be under R2. Never past [`DISPATCH_CLASS_LIMIT`] classes.
+    /// instance of `class` may be under R2. Never past [`DISPATCH_CLASS_LIMIT`] classes. The walk
+    /// is the one [`Self::instance_targets_complete`] makes, under its owner and bounds shape.
     fn every_instance_class(
         &self,
         class: &str,
@@ -12447,7 +12448,8 @@ impl ProjectDecls {
         mut each: impl FnMut(&str) -> bool,
     ) -> bool {
         let class = self.canonical(class);
-        let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::every_instance_class");
+        let budget =
+            Budget::unmetered("heki_effect::resolver::ProjectDecls::instance_targets_complete");
         let mut visited = 0;
         // Past the limit's worth of a class's subclasses the walk stops whatever the others are:
         // a class with many subclasses costs a call no more than the limit.
