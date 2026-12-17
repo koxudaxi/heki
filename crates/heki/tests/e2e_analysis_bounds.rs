@@ -2980,10 +2980,12 @@ fn the_values_and_blocks_between_a_cached_call_and_its_removal_are_walked_once()
 }
 
 /// A module whose cache item a caller removes after the call, beside `n` functions each reading
-/// the cache under one key into a value that `n` branches may replace, and `n` new lists stored
-/// under keys of their own: what each function does with the cache is walked once per function,
-/// and the reads, returned and stored nowhere, and the new lists leave the removal freeing the
-/// object. A caller changing the result without the removal is reported.
+/// the cache under one key into a value that `n` branches may replace, `n` new lists stored
+/// under keys of their own, and one list stored under `n` other keys: what each function does
+/// with the cache is walked once per function, each stored object once however many stores
+/// hold it, and the reads, returned and stored nowhere, the new lists, and the list held under
+/// other keys leave the removal freeing the object. A caller changing the result without the
+/// removal is reported.
 #[test]
 fn what_the_functions_of_a_module_do_with_a_cache_is_walked_once() {
     let found = check_linear(200, |n| {
@@ -3011,8 +3013,10 @@ fn what_the_functions_of_a_module_do_with_a_cache_is_walked_once() {
             String::new(),
             String::new(),
             "def fill():".to_owned(),
+            "    shared = []".to_owned(),
         ]);
         lines.extend((0..n).map(|i| format!("    _cache[\"a{i}\"] = []")));
+        lines.extend((0..n).map(|i| format!("    _cache[\"s{i}\"] = shared")));
         for i in 0..n {
             lines.extend([
                 String::new(),

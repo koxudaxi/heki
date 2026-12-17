@@ -1452,11 +1452,16 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             }
         };
         let stores = self.value_stores();
+        // Per object the function makes and stores in a global's dict, how many stores it takes:
+        // found once per object, however many stores hold it (one list under thousands of keys).
+        let counts: RefCell<FxHashMap<VarId, usize>> = RefCell::default();
         let stored = |v: VarId| -> usize {
-            (self.may_be(v).iter())
-                .filter_map(|w| stores.get(w))
-                .map(Vec::len)
-                .sum()
+            *(counts.borrow_mut().entry(v)).or_insert_with(|| {
+                (self.may_be(v).iter())
+                    .filter_map(|w| stores.get(w))
+                    .map(Vec::len)
+                    .sum()
+            })
         };
         // The values whose object the function may store somewhere: the stored values and, back
         // through phis, copies, casts, and in-place operators, the values they may be
@@ -1618,16 +1623,13 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         let Some(Some(slot)) = slots.reduce(|a, b| a.filter(|_| a == b)) else {
             return Vec::new();
         };
-        if self.u.shared_items().holds(&slot.global, &slot.key) {
-            return Vec::new();
-        }
         let call_at = (b, i as usize);
         let may_be = self.may_be(root);
         let stores: Vec<&(BlockId, usize)> = (may_be.iter())
             .filter_map(|v| removals.stores.get(v))
             .flatten()
             .collect();
-        (removals
+        let found = (removals
             .removals
             .get(&(slot.global.as_str(), slot.key.as_str()))
             .into_iter())
@@ -1638,7 +1640,13 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                 && !self.calls_between(call_at, **at)
         })
         .copied()
-        .collect()
+        .collect::<Vec<_>>();
+        // What the other functions of the module do with the global, asked only for a removal
+        // that frees the result here.
+        if found.is_empty() || self.u.shared_items().holds(&slot.global, &slot.key) {
+            return Vec::new();
+        }
+        found
     }
 
     /// The values that may hold the object `root` holds: `root` and the copies, phis, casts, and
