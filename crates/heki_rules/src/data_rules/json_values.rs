@@ -13,7 +13,9 @@ use crate::premises::{self, UNRESOLVED_CALL};
 use crate::{CheckContext, ModuleUnit};
 use heki_ast::Span;
 use heki_diagnostics::{Diagnostic, OpenRecord};
-use heki_effect::data_values::{DataSource, Live, Resolved, SiteKind, resolve};
+use heki_effect::data_values::{
+    DataEnd, DataFlow, DataSource, DataValueFacts, Live, SiteKind, resolve,
+};
 use heki_effect::{EffectSummary, FuncKey};
 use rustc_hash::FxHashSet;
 
@@ -57,88 +59,132 @@ pub(crate) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
             (falsy, "DATA103", Live::Loaded),
         ] {
             if on {
+                let rule = Rule {
+                    summary_of: &summary_of,
+                    children: &children,
+                    live,
+                };
                 let mut found = Vec::new();
-                let r = resolve(&summary_of, facts, live);
-                found_in(&summary_of, &children, &r, live, None, &mut found);
+                rule.found_in(facts, live, None, &mut found);
                 report_each(cx, unit, &key, code, found.into_iter(), out);
             }
         }
     }
 }
 
-/// What a resolution of a function's flows gives one rule (`live`: `Live::Own` for `DATA102`,
-/// which takes the sites but truthiness, `Live::Loaded` for `DATA103`, which takes those): its
-/// sites, and the project calls handing a value to a parameter that reaches one. A child scope
-/// of the function (`children`: a generator expression, a comprehension before 3.12) receives
-/// the iterable the function hands it as its parameter 0 and runs where it is written, so its
-/// sites are found in place, each with the source of what was handed (`handed`), as they are
-/// for a comprehension Python 3.12 runs in the function's own frame. A site its own values
-/// reach is the child's to report.
-fn found_in<'a>(
+/// One rule's reading of the facts: `Live::Own` for `DATA102`, which takes the sites but
+/// truthiness, `Live::Loaded` for `DATA103`, which takes those. `children` are the module's
+/// child scopes receiving the iterable their creator hands them as their parameter 0 (a
+/// generator expression, a comprehension before 3.12): Python runs their code where it is
+/// written, so their sites are found in place, as they are for a comprehension Python 3.12 runs
+/// in the creator's frame.
+struct Rule<'a> {
     summary_of: &'a dyn Fn(&FuncKey) -> Option<&'a EffectSummary>,
-    children: &FxHashSet<FuncKey>,
-    r: &Resolved<'a>,
+    children: &'a FxHashSet<FuncKey>,
     live: Live,
-    handed: Option<(&'a DataSource, bool)>,
-    out: &mut Vec<Found<'a>>,
-) {
-    let truth = live == Live::Loaded;
-    let from = |source: &'a DataSource, opened: bool| match handed {
-        Some((handed, open)) => (handed, open || opened),
-        None => (source, opened),
-    };
-    for (source, _, site) in r
-        .sites
-        .iter()
-        .filter(|(_, _, s)| (s.kind == SiteKind::Truth) == truth)
-    {
-        let (source, opened) = from(source, site.opened);
-        out.push(Found {
-            span: site.span,
-            how: How::Site(site.kind),
-            source,
-            opened,
-        });
+}
+
+impl<'a> Rule<'a> {
+    fn facts(&self, k: &FuncKey) -> Option<&'a DataValueFacts> {
+        (self.summary_of)(k).and_then(|s| s.data_values.as_deref())
     }
-    for a in r
-        .args
-        .iter()
-        .filter(|a| if truth { a.truth } else { a.hashed })
-    {
-        let (source, opened) = from(a.source, a.opened);
-        let child = (children.contains(a.callee))
-            .then(|| summary_of(a.callee).and_then(|s| s.data_values.as_deref()))
-            .flatten();
-        let Some(facts) = child else {
+
+    /// What the flows of `facts` give the rule once the sources `live` admits hold data values:
+    /// its sites, and the project calls handing a value to a parameter that reaches one. In a
+    /// child scope, each takes the source of the value its creator handed it (`handed`); a site
+    /// the child's own values reach is the child's to report.
+    fn found_in(
+        &self,
+        facts: &'a DataValueFacts,
+        live: Live,
+        handed: Option<(&'a DataSource, bool)>,
+        out: &mut Vec<Found<'a>>,
+    ) {
+        let r = resolve(self.summary_of, facts, live);
+        let truth = self.live == Live::Loaded;
+        let from = |source: &'a DataSource, opened: bool| match handed {
+            Some((handed, open)) => (handed, open || opened),
+            None => (self.named(facts, source), opened),
+        };
+        for (source, _, site) in
+            (r.sites.iter()).filter(|(_, _, s)| (s.kind == SiteKind::Truth) == truth)
+        {
+            let (source, opened) = from(source, site.opened);
             out.push(Found {
-                span: a.site,
-                how: How::Passed(a.callee),
+                span: site.span,
+                how: How::Site(site.kind),
                 source,
                 opened,
             });
-            continue;
-        };
-        let mut own = Vec::new();
-        found_in(
-            summary_of,
-            children,
-            &resolve(summary_of, facts, live),
-            live,
-            None,
-            &mut own,
-        );
-        let own: FxHashSet<Span> = own.iter().map(|f| f.span).collect();
-        let mut handed = Vec::new();
-        let r = resolve(summary_of, facts, Live::Param(0));
-        found_in(
-            summary_of,
-            children,
-            &r,
-            live,
-            Some((source, opened)),
-            &mut handed,
-        );
-        out.extend(handed.into_iter().filter(|f| !own.contains(&f.span)));
+        }
+        for a in (r.args.iter()).filter(|a| if truth { a.truth } else { a.hashed }) {
+            let (source, opened) = from(a.source, a.opened);
+            let child = (self.children.contains(a.callee))
+                .then(|| self.facts(a.callee))
+                .flatten();
+            let Some(child) = child else {
+                out.push(Found {
+                    span: a.site,
+                    how: How::Passed(a.callee),
+                    source,
+                    opened,
+                });
+                continue;
+            };
+            let mut own = Vec::new();
+            self.found_in(child, self.live, None, &mut own);
+            let own: FxHashSet<Span> = own.iter().map(|f| f.span).collect();
+            let mut found = Vec::new();
+            self.found_in(child, Live::Param(0), Some((source, opened)), &mut found);
+            out.extend(found.into_iter().filter(|f| !own.contains(&f.span)));
+        }
+    }
+
+    /// The source a report names for a value of `source`, a source of `facts`: for what a
+    /// comprehension returns that runs in a scope of its own (before 3.12), the value handed to
+    /// it to iterate, or else the one its own code returns, as the comprehension Python 3.12 runs
+    /// in place names it.
+    fn named(&self, facts: &'a DataValueFacts, source: &'a DataSource) -> &'a DataSource {
+        let (mut facts, mut source) = (facts, source);
+        // A loop may hand a comprehension what it returned before: each source is taken once.
+        let mut seen: Vec<&DataSource> = Vec::new();
+        while let DataSource::Result { span, callees } = source
+            && let [child] = callees.as_slice()
+            && self.children.contains(child)
+            && !seen.iter().any(|s| std::ptr::eq(*s, source))
+        {
+            seen.push(source);
+            let handing = |f: &&'a DataFlow| {
+                (f.ends.iter()).any(|e| {
+                    matches!(e, DataEnd::Arg { site, callee, .. } if site == span && callee == child)
+                })
+            };
+            let returning =
+                |f: &&'a DataFlow| f.ends.iter().any(|e| matches!(e, DataEnd::Return(_)));
+            let named = |flows: &'a [DataFlow], pick: &dyn Fn(&&'a DataFlow) -> bool| {
+                (flows.iter())
+                    .filter(|f| !matches!(f.source, DataSource::Param(_)) && pick(f))
+                    .min_by_key(|f| !self.admits(&f.source))
+            };
+            if let Some(f) = named(&facts.flows, &handing) {
+                source = &f.source;
+            } else if let Some(child) = self.facts(child)
+                && let Some(f) = named(&child.flows, &returning)
+            {
+                (facts, source) = (child, &f.source);
+            } else {
+                break;
+            }
+        }
+        source
+    }
+
+    /// Whether the rule takes `source` as a data value of its own.
+    fn admits(&self, source: &DataSource) -> bool {
+        match self.live {
+            Live::Loaded => source.is_loaded(),
+            _ => source.is_own(),
+        }
     }
 }
 

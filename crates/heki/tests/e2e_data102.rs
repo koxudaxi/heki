@@ -885,3 +885,214 @@ fn a_parameter_reaching_a_site_of_an_own_item_adds_nothing_for_callers() {
         ))
     );
 }
+
+/// A comprehension and a generator expression run their code on the value the function iterates,
+/// whatever the target: before 3.12 a comprehension is a scope of its own that the function hands
+/// the iterable, as a generator expression is in every version. Their sites are reported in place
+/// (also in a comprehension nested in another, and over a declared attribute), what one builds of
+/// the value is a sequence of JSON values to its readers, and a parameter iterated by one reaches
+/// the site for the callers. A display holding the value's type and a value declared `str` are no
+/// site there either.
+const COMPREHENSIONS: &str = r#"import json
+from typing import Any
+
+
+class Doc:
+    def __init__(self, raw: dict[str, Any]) -> None:
+        self.enum: list[Any] = raw.get("enum", [])
+
+
+def setcomp(text):
+    return {v for v in json.loads(text)}  # DATA102
+
+
+def dictcomp(text):
+    return {v: 1 for v in json.loads(text)}  # DATA102
+
+
+def listcomp_eq(text):
+    return [v == 1 for v in json.loads(text)]  # DATA102
+
+
+def filtered(text, wanted):
+    return [v for v in json.loads(text) if v == wanted]  # DATA102
+
+
+def nested_clauses(text):
+    return {w for row in json.loads(text) for w in row}  # DATA102
+
+
+def inner_comprehension(text):
+    return [{w for w in row} for row in json.loads(text)]  # DATA102
+
+
+def built_then_hashed(text):
+    return set([v for v in json.loads(text)])  # DATA102
+
+
+def from_attribute(doc: Doc):
+    return {v for v in doc.enum}  # DATA102
+
+
+def any_equal(text):
+    return any(v == 1 for v in json.loads(text))  # DATA102
+
+
+def truthy(text):
+    return [not v for v in json.loads(text)]  # DATA103
+
+
+def through_param(values):
+    return {v for v in values}
+
+
+def caller(text):
+    return through_param(json.loads(text))  # DATA102
+
+
+def kept_apart(text):
+    return {(type(v).__name__, v) for v in json.loads(text)}
+
+
+def names_only(names: list[str]):
+    return {n for n in names}
+
+
+def compared_with_text(names: list[str]):
+    return [n for n in names if n == 1]
+"#;
+
+fn comprehensions_project(name: &str, requires: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\nrequires-python = \"{requires}\"\n\n[tool.heki.lint]\nselect = [\"DATA102\", \"DATA103\"]\n\n[[tool.heki.ecosystem]]\nsymbol = \"pkg.comp.Doc.enum\"\ndata-value = \"json\"\n"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/comp.py", COMPREHENSIONS);
+    p
+}
+
+#[test]
+fn a_site_in_a_comprehension_or_generator_expression_is_reported_in_place_in_every_version() {
+    let want = sorted(marked(
+        "pkg/comp.py",
+        COMPREHENSIONS,
+        &["DATA102", "DATA103"],
+    ));
+    for (name, requires) in [
+        ("data102_comprehensions_311", ">=3.11"),
+        ("data102_comprehensions_312", ">=3.12"),
+    ] {
+        let p = comprehensions_project(name, requires);
+        assert_eq!(found(&p, &[]), want, "{requires}");
+    }
+    // A report names the function the comprehension is written in and the value's source, also
+    // for what a comprehension builds of it, as the comprehension run in place does.
+    let p = comprehensions_project("data102_comprehensions_message", ">=3.11");
+    let (_, stdout, stderr) = p.check(&["--output-format", "json"]);
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{stderr}"));
+    for (line, qualname) in [(11, "setcomp"), (35, "built_then_hashed")] {
+        let d = (diags.iter())
+            .find(|d| d["line"] == line)
+            .unwrap_or_else(|| panic!("{stdout}"));
+        assert_eq!(d["qualname"], qualname, "{d}");
+        assert_eq!(d["target"], "json.loads", "{d}");
+        assert!(
+            (d["message"].as_str().unwrap())
+                .starts_with("a JSON value from `json.loads` is hashed here"),
+            "{d}"
+        );
+    }
+}
+
+/// A row on a field holds on an instance the model's other validating class methods build
+/// (`model_validate_json`, pydantic 1's `parse_raw`), and on a subclass's instance, unless the
+/// subclass declares the field again or stores the attribute itself. A field no row names is no
+/// source.
+const DECLARED_SUBCLASSES: &str = r#"import json
+from typing import Any
+
+from pydantic import BaseModel
+
+
+class Schema(BaseModel):
+    enum: list[Any] = []
+    title: str = ""
+
+
+class Sub(Schema):
+    pass
+
+
+class Narrowed(Schema):
+    enum: list[str] = []
+
+
+def via_json(a: str, b: str) -> bool:
+    return Schema.model_validate_json(a).enum == Schema.model_validate_json(b).enum  # DATA102
+
+
+def via_parse_raw(a: str, b: str) -> bool:
+    return Schema.parse_raw(a).enum == Schema.parse_raw(b).enum  # DATA102
+
+
+def via_validate(a: str, b: str) -> bool:
+    return Schema.model_validate(json.loads(a)).enum == Schema.model_validate(json.loads(b)).enum  # DATA102
+
+
+def via_sub(a: str, b: str) -> bool:
+    return Sub.model_validate_json(a).enum == Sub.model_validate_json(b).enum  # DATA102
+
+
+def via_narrowed(a: str, b: str) -> bool:
+    return Narrowed.model_validate_json(a).enum == Narrowed.model_validate_json(b).enum
+
+
+def titles(a: str, b: str) -> bool:
+    return Schema.model_validate_json(a).title == Schema.model_validate_json(b).title
+
+
+class Doc:
+    def __init__(self, raw: dict[str, Any]) -> None:
+        self.enum = raw.get("enum", [])
+
+
+class SubDoc(Doc):
+    pass
+
+
+class OwnDoc(Doc):
+    def __init__(self, raw: dict[str, Any]) -> None:
+        super().__init__(raw)
+        self.enum = ["a"]
+
+
+def sub_members(doc: SubDoc) -> set[Any]:
+    return set(doc.enum)  # DATA102
+
+
+def own_members(doc: OwnDoc) -> set[Any]:
+    return set(doc.enum)
+"#;
+
+#[test]
+fn a_declared_field_holds_on_validated_instances_and_subclasses() {
+    let p = Project::new("data102_declared_subclasses");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"DATA102\", \"DATA103\"]\n\n[[tool.heki.ecosystem]]\nsymbol = \"pkg.m.Schema.enum\"\ndata-value = \"json\"\n\n[[tool.heki.ecosystem]]\nsymbol = \"pkg.m.Doc.enum\"\ndata-value = \"json\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/m.py", DECLARED_SUBCLASSES);
+    assert_eq!(
+        found(&p, &[]),
+        sorted(marked(
+            "pkg/m.py",
+            DECLARED_SUBCLASSES,
+            &["DATA102", "DATA103"]
+        ))
+    );
+}
