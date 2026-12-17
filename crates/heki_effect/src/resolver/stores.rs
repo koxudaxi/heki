@@ -4401,8 +4401,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
         let (project, kb) = (self.cx.project, self.cx.kb);
         let classes: Vec<&str> = match self.types.ty(obj) {
             Some(Ty::Ref(c) | Ty::Class(c)) => vec![c.as_str()],
-            Some(t) => t.members().iter().map(|o| o.class.as_str()).collect(),
-            None => Vec::new(),
+            t => (t.map_or(&[][..], Ty::members).iter())
+                .map(|o| o.class.as_str())
+                .collect(),
         };
         let names: Option<Vec<&str>> = match name {
             AttrName::Named(n) => Some(vec![n.as_ref()]),

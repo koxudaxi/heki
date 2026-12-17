@@ -5933,6 +5933,56 @@ fn steps_library_state_unfollowed() -> Vec<Step> {
     ]
 }
 
+/// What other modules do to replace what a library client runs (`FunctionDecl::returns_param`
+/// of a class decorator, `StoresElsewhere::state_set_on` of a store into a library instance): a
+/// decorator that returns a subclass overriding `request` leaves the decorated class's claim
+/// open, a helper storing `send` on a session it is handed leaves every session's open, and
+/// both claims hold again once the decorator returns its class and the helper stores data.
+fn steps_library_state_replaced() -> Vec<Step> {
+    const KEEPS: &str = "def offline(cls):\n    return cls\n";
+    const AWAY: &str = "import requests\n\n\ndef offline(cls):\n    class Offline(cls):\n        def request(self, method, url, **kwargs):\n            return requests.Response()\n\n    return Offline\n";
+    const CLASSES: &str = "import requests\n\nfrom pkg.replst_deco import offline\n\n\n@offline\nclass Local(requests.Session):\n    pass\n";
+    const USE: &str = "import requests\n\nfrom pkg.replst_classes import Local\n\n\nasync def fetch(url):\n    return requests.Session().get(url)\n\n\nasync def local(url):\n    return Local().get(url)\n";
+    const DATA: &str = "import requests\n\n\ndef configure(session: requests.Session):\n    session.verify = False\n";
+    let sends = DATA.replace("session.verify = False", "session.send = print");
+    vec![
+        Step::new(
+            "the decorator returns its class and the helper stores data",
+            vec![
+                Action::Create("pkg/replst_deco.py", KEEPS.to_owned()),
+                Action::Create("pkg/replst_classes.py", CLASSES.to_owned()),
+                Action::Create("pkg/replst_use.py", USE.to_owned()),
+                Action::Create("pkg/replst_configure.py", DATA.to_owned()),
+            ],
+        )
+        .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
+        Step::new(
+            "the decorator returns a subclass overriding `request`",
+            vec![save("pkg/replst_deco.py", AWAY)],
+        )
+        .reported(
+            "pkg/replst_use.py",
+            &[(7, "EFF101"), (11, "EFF101 [heuristic]")],
+        ),
+        Step::new(
+            "the helper stores `send` on the session",
+            vec![save("pkg/replst_configure.py", &sends)],
+        )
+        .reported(
+            "pkg/replst_use.py",
+            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
+        ),
+        Step::new(
+            "the decorator returns its class and the helper stores data again",
+            vec![
+                save("pkg/replst_deco.py", KEEPS),
+                save("pkg/replst_configure.py", DATA),
+            ],
+        )
+        .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
+    ]
+}
+
 fn steps_library_subclass_state() -> Vec<Step> {
     const SUBS: &str = "import httpx\nimport requests\n\n\nclass Offline(httpx.Client):\n    def describe(self):\n        return \"offline\"\n\n\nclass Lenient(requests.Session):\n    def describe(self):\n        return \"lenient\"\n";
     const USE: &str = "import time\n\nimport requests\n\nfrom pkg.libsub_classes import Offline\n\n\ndef read(client: Offline, url):\n    return client.get(url)\n\n\ndef wait(session: requests.Session, disabled):\n    with session:\n        if disabled:\n            raise ValueError()\n        time.sleep(1)\n\n\nasync def fetch(url):\n    read(Offline(), url)\n\n\nasync def pause(disabled):\n    wait(requests.Session(), disabled)\n";
@@ -18492,6 +18542,7 @@ sessions!(editing, Session::start, {
     library_state_set: steps_library_state_set,
     library_state_handed: steps_library_state_handed,
     library_state_unfollowed: steps_library_state_unfollowed,
+    library_state_replaced: steps_library_state_replaced,
     getter_constants: steps_getter_constants,
     getter_receivers: steps_getter_receivers,
     subscript_memos: steps_subscript_memos,
