@@ -493,7 +493,7 @@ relative-imports = [\"pkg.near\"]
             vec![at(
                 "pyproject.toml",
                 7,
-                32,
+                29,
                 "`forbid-imports` entry `pkg.st*`"
             )],
             vec![at(
@@ -512,7 +512,7 @@ relative-imports = [\"pkg.near\"]
             vec![at(
                 "contracts/rules.toml",
                 4,
-                32,
+                29,
                 "`forbid-imports` entry `pkg.st*`"
             )],
             vec![at(

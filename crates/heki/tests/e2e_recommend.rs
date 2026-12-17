@@ -358,10 +358,8 @@ fn the_candidates_note_and_the_tables_are_the_same_at_any_fail_on() {
         Some(1),
         "{report:#}"
     );
-    assert_eq!(
-        report["config"]["effect-boundaries"][0]["fail"],
-        json!(true)
-    );
+    // `fail` is left at its default, `true`.
+    assert_eq!(report["config"]["effect-boundaries"][0].get("fail"), None);
     let notes = report["notes"].as_array().unwrap();
     assert!(
         notes.contains(&json!(common::recommend_candidates_note())),

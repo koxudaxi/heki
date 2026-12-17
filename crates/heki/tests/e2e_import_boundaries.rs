@@ -410,7 +410,7 @@ forbid-imports = ["pkg.parse", "pkg.lex"]
     let (code, _, stderr) = p.check(&[]);
     assert_eq!(code, 2, "{stderr}");
     assert!(
-        stderr.starts_with("error: pyproject.toml:9:22: import-boundaries.forbid-imports entry `pkg.parse` names both the module `pkg.parse` and the name `parse` the package `pkg` binds\n"),
+        stderr.starts_with("error: pyproject.toml:9:19: import-boundaries.forbid-imports entry `pkg.parse` names both the module `pkg.parse` and the name `parse` the package `pkg` binds\n"),
         "{stderr}"
     );
     // An importer names modules only, so it reads one way. A pair is read by its imported side:
