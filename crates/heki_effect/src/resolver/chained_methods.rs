@@ -1,8 +1,9 @@
 //! The methods of a class body that call the next definition of their name along the MRO on
 //! every path to a return ([`super::ClassDecl::chains_to_next`]), for the names the ecosystem
 //! catalog lists as methods through which a library call has its effect
-//! (`heki_kb::EcosystemEntry::effect_methods`: a model's `save`, which `QuerySet.create` runs).
-//! Such an override still runs the library's method each time it returns. Also the methods that
+//! (`heki_kb::EcosystemEntry::effect_methods`: a model's `save`, which `QuerySet.create` runs),
+//! and for a metaclass's `__call__`, which then runs `type.__call__` and so the `__init__` of the
+//! class it makes. Such an override still runs the next method each time it returns. Also the methods that
 //! may call the next definition of their name on some path ([`super::ClassDecl::may_chain_to_next`]),
 //! for every name: along the MRO of an instance, that is the definition after their class.
 
@@ -33,13 +34,14 @@ pub(super) fn chained_methods(
         return;
     }
     let names = &kb.effect_method_names;
+    let chained = |name: &str| name == "__call__" || names.contains(name);
     let functions = &input.ir.functions;
     // How many times each class body binds each of the names (a second `def`, an assignment).
     let mut bindings: FxHashMap<(&str, &str), usize> = FxHashMap::default();
     for body in functions.iter().filter(|f| f.is_class_body) {
         for inst in body.blocks.iter().flat_map(|b| &b.insts) {
             if let Some(name) = inst.kind.dst().and_then(|d| body.var_name(d))
-                && names.contains(name)
+                && chained(name)
             {
                 *bindings.entry((body.qualname.as_str(), name)).or_default() += 1;
             }
@@ -62,7 +64,7 @@ pub(super) fn chained_methods(
         if calls.is_empty() {
             continue;
         }
-        let chains = names.contains(&f.name)
+        let chains = chained(&f.name)
             && bindings.get(&(owner.as_str(), f.name.as_str())) == Some(&1)
             && f.kind == FunctionKind::Sync
             && is_summarized_function(f)

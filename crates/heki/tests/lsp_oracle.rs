@@ -3924,6 +3924,12 @@ fn steps_held_functions() -> Vec<Step> {
         ("pkg/held_field.py", "EFF101 [heuristic]"),
         ("pkg/held_partial.py", "EFF101"),
     ];
+    // Past the store of `rest` under `run` through a parameter of no class, any class may hold it.
+    const ALL_REBOUND: &[(&str, &str)] = &[
+        ("pkg/held_factory.py", "EFF101"),
+        ("pkg/held_field.py", "EFF101 [heuristic]"),
+        ("pkg/held_partial.py", "EFF101 [heuristic]"),
+    ];
     vec![
         Step::new(
             "the factory returns a function that does not wait",
@@ -4221,7 +4227,7 @@ fn steps_held_functions() -> Vec<Step> {
             vec![save("pkg/held_defs.py", HELD_DEFS_POSITIONED_TABLE)],
         )
         .absent(TABLE)
-        .present(ALL),
+        .present(ALL_REBOUND),
         Step::new(
             "the partial object in the table holds nothing again",
             vec![save("pkg/held_defs.py", HELD_DEFS)],
@@ -4232,7 +4238,7 @@ fn steps_held_functions() -> Vec<Step> {
             vec![save("pkg/held_defs.py", HELD_DEFS_NO_WAIT_TABLE)],
         )
         .absent(TABLE)
-        .present(ALL),
+        .present(ALL_REBOUND),
         Step::new(
             "the partial object in the table holds nothing again, so the default waits",
             vec![save("pkg/held_defs.py", HELD_DEFS)],
@@ -5252,6 +5258,8 @@ const CB_USE: &str =
     "from pkg.cb_store import Memory\n\n\nasync def handle():\n    Memory().flush()\n";
 const CB_WRAP: &str = "from pkg.cb_base import Backend\n\n\nclass Wrapper(Backend):\n    async def load(self):\n        return super().flush()\n";
 const CB_DIAMOND: &str = "from pkg.cb_base import Backend\nfrom pkg.cb_wrap import Wrapper\n\n\nclass Quiet(Backend):\n    def flush(self):\n        pass\n\n\nclass Store(Wrapper, Quiet):\n    pass\n";
+const CB_INSTALL: &str =
+    "def quiet(self):\n    return None\n\n\ndef install(obj):\n    obj.flush = quiet\n";
 
 /// A name the body of a subclass in another module binds hides the base's method of the name
 /// (`ProjectDecls::own_binding`): an alias of a method of the body runs that method, another
@@ -5260,7 +5268,9 @@ const CB_DIAMOND: &str = "from pkg.cb_base import Backend\nfrom pkg.cb_wrap impo
 /// checkers leaves the base's method a candidate without an exact claim. A subclass in another
 /// module whose MRO puts a class with its own method between a class and its base makes
 /// `super()` in the class run that method on its instances
-/// (`ProjectDecls::super_targets_complete`).
+/// (`ProjectDecls::super_targets_complete`). A function another module stores under the name
+/// through a receiver of no class may be bound on any instance
+/// (`ProjectDecls::callable_stored_untyped`): the call keeps the method as a candidate only.
 fn steps_class_body_bindings() -> Vec<Step> {
     vec![
         Step::new(
@@ -5326,6 +5336,20 @@ fn steps_class_body_bindings() -> Vec<Step> {
         )
         .present(&[("pkg/cb_wrap.py", "EFF101")])
         .absent(&[("pkg/cb_wrap.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "another module stores a function under the name through a receiver of no class",
+            vec![Action::Create("pkg/cb_install.py", CB_INSTALL.to_owned())],
+        )
+        .present(&[
+            ("pkg/cb_use.py", "EFF101 [heuristic]"),
+            ("pkg/cb_wrap.py", "EFF101 [heuristic]"),
+        ])
+        .absent(&[("pkg/cb_use.py", "EFF101"), ("pkg/cb_wrap.py", "EFF101")]),
+        Step::new(
+            "the module storing it is deleted",
+            vec![Action::Delete("pkg/cb_install.py")],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101"), ("pkg/cb_wrap.py", "EFF101")]),
     ]
 }
 

@@ -2179,6 +2179,572 @@ fn a_class_with_more_mros_than_heki_lists_stands_for_the_rest_by_an_unknown_base
     check_marks("mro_branches_many", &[("pkg/many.py", &text)], &["EFF101"]);
 }
 
+/// A base outside the project before a project class may define the name the lookup asks for:
+/// `dict.get` runs on a `Store(dict, Base)`, and so it does through `super()`. A builtin type
+/// whose stubs lack the name (also a standard-library class), a private name of a builtin, and a
+/// project base first leave the project method the one that runs. A base heki reads no members of
+/// may define any name, a property's name too, and a standard-library class a private name.
+/// `Generic` defines none, also for a name the body binds to another class's method.
+const LIBRARY_BASES: &str = r#"import threading
+import time
+from typing import Generic, TypeVar
+
+from vendor import VendorClient
+
+T = TypeVar("T")
+
+
+class Base:
+    def get(self, key):
+        time.sleep(1)
+
+    def load(self):
+        time.sleep(1)
+
+    def _sync(self):
+        time.sleep(1)
+
+
+class Store(dict, Base):
+    pass
+
+
+class Kept(Base, dict):
+    pass
+
+
+class Worker(VendorClient, Base):
+    pass
+
+
+class Threaded(threading.Thread, Base):
+    pass
+
+
+class Lease(threading.Condition, Base):
+    pass
+
+
+class Slow:
+    def __call__(self, key):
+        time.sleep(1)
+
+
+class Getters:
+    @property
+    def get(self) -> Slow:
+        return Slow()
+
+
+class Mapping(dict, Getters):
+    pass
+
+
+class Repo(Generic[T], Base):
+    pass
+
+
+class Facade:
+    load = Repo.load
+
+
+class Wrapper(dict, Base):
+    async def through_super(self):
+        return super().get("k")  # EFF101 [heuristic]
+
+
+async def library_method_first():
+    Store().get("k")  # EFF101 [heuristic]
+
+
+async def builtin_without_the_name():
+    Store().load()  # EFF101
+
+
+async def private_name():
+    Store()._sync()  # EFF101
+
+
+async def project_base_first():
+    Kept().get("k")  # EFF101
+
+
+async def unread_library_base():
+    Worker().load()  # EFF101 [heuristic]
+
+
+async def standard_library_base_without_the_name():
+    Threaded().load()  # EFF101
+
+
+async def private_name_of_a_standard_library_base():
+    Lease()._sync()  # EFF101 [heuristic]
+
+
+async def property_past_a_builtin():
+    Mapping().get("k")  # EFF101 [heuristic]
+
+
+async def alias_found_past_a_plain_base():
+    Facade().load()  # EFF101
+"#;
+
+/// A function or another named object stored under a name through a receiver of no class (a
+/// class decorator's parameter, a helper's) may be bound on any class or instance: the lookup
+/// of that name runs it or the method. Another name, and a value of no named object, leave the
+/// method the one that runs.
+const UNTYPED_STORES: &str = r#"import time
+
+
+def quiet(self):
+    return 0
+
+
+def add_get(cls):
+    cls.get = quiet
+    return cls
+
+
+def add_put(cls):
+    cls.put = quiet
+    return cls
+
+
+def install(obj):
+    obj.save = quiet
+    obj.close = 0
+
+
+class Remote:
+    def get(self):
+        time.sleep(1)
+
+    def read(self):
+        time.sleep(1)
+
+    def save(self):
+        time.sleep(1)
+
+    def close(self):
+        time.sleep(1)
+
+
+@add_get
+class Offline(Remote):
+    pass
+
+
+@add_put
+class Cached(Remote):
+    pass
+
+
+async def decorated():
+    Offline().get()  # EFF101 [heuristic]
+
+
+async def through_the_class(obj):
+    Offline.get(obj)  # EFF101 [heuristic]
+
+
+async def another_name():
+    Offline().read()  # EFF101
+
+
+async def another_class():
+    Cached().get()  # EFF101 [heuristic]
+
+
+async def stored_by_a_helper(remote: Remote):
+    remote.save()  # EFF101 [heuristic]
+
+
+async def stored_no_named_object(remote: Remote):
+    remote.close()  # EFF101
+
+
+def write_record(self):
+    time.sleep(1)
+
+
+class Record:
+    save = write_record
+
+
+async def alias_of_a_stored_name():
+    Record().save()  # EFF101 [heuristic]
+"#;
+
+/// A metaclass's `__call__` may hand back an instance without running `__init__` (a singleton's
+/// cache), also one another `class` statement of a base names, one bound in the metaclass body
+/// to another function, one bound after it, and one a metaclass defined in two statements may
+/// take. A metaclass taking `__call__` from `type`, or calling `super().__call__(...)` on every
+/// path, runs it.
+const METACLASSES: &str = r#"import sys
+import time
+from abc import ABCMeta
+
+
+def counted_call(cls):
+    return None
+
+
+class Singleton(type):
+    _instances = {}
+
+    def __call__(cls):
+        if cls not in cls._instances:
+            cls._instances[cls] = super().__call__()
+        return cls._instances[cls]
+
+
+class Registry(type):
+    classes = []
+
+    def __init__(cls, name, bases, ns):
+        super().__init__(name, bases, ns)
+        Registry.classes.append(cls)
+
+
+class Counted(type):
+    pass
+
+
+Counted.__call__ = counted_call
+
+
+class Aliased(type):
+    __call__ = counted_call
+
+
+class Logging(type):
+    def __call__(cls, *args, **kwargs):
+        print(cls.__name__)
+        return super().__call__(*args, **kwargs)
+
+
+class Plugins(ABCMeta):
+    def __call__(cls, *args, **kwargs):
+        instance = super().__call__(*args, **kwargs)
+        return instance
+
+
+class Caching(type):
+    def __call__(cls):
+        return object.__new__(cls)
+
+
+if sys.platform == "linux":
+
+    class Switched(Caching):
+        pass
+
+else:
+
+    class Switched(type):
+        pass
+
+
+if sys.platform == "win32":
+
+    class Backend(metaclass=Singleton):
+        pass
+
+else:
+
+    class Backend:
+        pass
+
+
+if sys.platform == "win32":
+
+    class Plain:
+        pass
+
+else:
+
+    class Plain:
+        pass
+
+
+class Client(Backend):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Shared(metaclass=Singleton):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Listed(metaclass=Registry):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Bound(metaclass=Counted):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Assigned(metaclass=Aliased):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Simple(Plain):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Failure(Exception):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Logged(metaclass=Logging):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Plugin(metaclass=Plugins):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Built(metaclass=Switched):
+    def __init__(self):
+        time.sleep(1)
+
+
+async def other_statement():
+    Client()  # EFF101 [heuristic]
+
+
+async def singleton():
+    Shared()  # EFF101 [heuristic]
+
+
+async def registry():
+    Listed()  # EFF101
+
+
+async def bound_after_the_body():
+    Bound()  # EFF101 [heuristic]
+
+
+async def bound_in_the_body():
+    Assigned()  # EFF101 [heuristic]
+
+
+async def statements_without_a_metaclass():
+    Simple()  # EFF101
+
+
+async def library_base():
+    Failure()  # EFF101
+
+
+async def calls_the_next_call():
+    Logged()  # EFF101
+
+
+async def metaclass_of_two_statements():
+    Built()  # EFF101 [heuristic]
+
+
+async def abstract_metaclass_calling_the_next_call():
+    Plugin()  # EFF101
+"#;
+
+/// `super()` in a class one of whose `class` statements derives from `Local` passes `Local`,
+/// whose module binds `value` and `fetch` past its body: the getters of `Remote` do not run on
+/// that statement's instances. A name bound on another class leaves them the ones that run.
+const REBOUND_PAST_BODY: &str = r#"import sys
+import time
+
+
+class Slow:
+    def __call__(self):
+        time.sleep(1)
+
+
+class Remote:
+    @property
+    def value(self):
+        time.sleep(1)
+        return 1
+
+    @property
+    def fetch(self) -> Slow:
+        return Slow()
+
+    @property
+    def total(self):
+        time.sleep(1)
+        return 1
+
+
+class Local(Remote):
+    pass
+
+
+Local.value = 1
+Local.fetch = staticmethod(lambda: 1)
+Local.other = 1
+
+if sys.platform != "win32":
+
+    class Client(Local):
+        async def read(self):
+            return super().value  # EFF101 [heuristic]
+
+        async def load(self):
+            return super().fetch()  # EFF101 [heuristic]
+
+        async def count(self):
+            return super().total  # EFF101
+
+else:
+
+    class Client(Remote):
+        pass
+"#;
+
+/// [`REBOUND_PAST_BODY`] with the names bound past the body in another module.
+const REBOUND_ELSEWHERE: &[(&str, &str)] = &[
+    (
+        "pkg/app.py",
+        r#"import sys
+import time
+
+
+class Slow:
+    def __call__(self):
+        time.sleep(1)
+
+
+class Remote:
+    @property
+    def value(self):
+        time.sleep(1)
+        return 1
+
+    @property
+    def fetch(self) -> Slow:
+        return Slow()
+
+    @property
+    def total(self):
+        time.sleep(1)
+        return 1
+
+
+class Local(Remote):
+    pass
+
+
+if sys.platform != "win32":
+
+    class Client(Local):
+        async def read(self):
+            return super().value  # EFF101 [heuristic]
+
+        async def load(self):
+            return super().fetch()  # EFF101 [heuristic]
+
+        async def count(self):
+            return super().total  # EFF101
+
+        async def own(self):
+            return self.value  # EFF101 [heuristic]
+
+        async def call_own(self):
+            return self.fetch()  # EFF101 [heuristic]
+
+else:
+
+    class Client(Remote):
+        pass
+"#,
+    ),
+    (
+        "pkg/patch.py",
+        r#"from pkg.app import Local
+
+Local.value = 1
+Local.fetch = staticmethod(lambda: 1)
+"#,
+    ),
+];
+
+/// `super()` in `Wrapper` runs `Offline.fetch` on a `Store` the `win32` statement makes, which
+/// puts `Offline` after `Wrapper`; the other statement's `Store` runs `Remote.fetch`.
+const SUPER_ON_OTHER_STATEMENTS: &str = r#"import sys
+import time
+
+
+class Remote:
+    def request(self):
+        time.sleep(1)
+
+    fetch = request
+
+
+class Wrapper(Remote):
+    async def run(self):
+        return super().fetch()  # EFF101 [heuristic]
+
+    async def ask(self):
+        return super().request()  # EFF101
+
+
+class Offline(Remote):
+    def fetch(self):
+        return 0
+
+
+if sys.platform == "win32":
+
+    class Store(Wrapper, Offline):
+        pass
+
+else:
+
+    class Store(Wrapper):
+        pass
+"#;
+
+#[test]
+fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
+    check_marks(
+        "lookup_library_bases",
+        &[("pkg/bases.py", LIBRARY_BASES)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_untyped_stores",
+        &[("pkg/stores.py", UNTYPED_STORES)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_metaclasses",
+        &[("pkg/meta.py", METACLASSES)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_rebound_past_body",
+        &[("pkg/app.py", REBOUND_PAST_BODY)],
+        &["EFF101"],
+    );
+    check_marks("lookup_rebound_elsewhere", REBOUND_ELSEWHERE, &["EFF101"]);
+    check_marks(
+        "lookup_super_other_statements",
+        &[("pkg/store.py", SUPER_ON_OTHER_STATEMENTS)],
+        &["EFF101"],
+    );
+}
+
 /// A named class constructs itself and finds its own methods; `cls` in a class method may be
 /// any subclass.
 const NAMED: &str = r#"import time
@@ -6564,7 +7130,8 @@ fn a_class_statement_in_a_function_names_its_bases_there() {
 
 /// Bases heki names no class for are classes of their own: in `Leaf(Left, Right)`, with an
 /// unknown base before `Root` in `Left` and after it in `Right`, the C3 linearization puts
-/// `Right` before `Root`, so `Right.parse` overrides `Root.parse` as in Python.
+/// `Right` before `Root`, so `Right.parse` overrides `Root.parse` as in Python. The unknown base
+/// before them may define the name too, so `Down.parse` is a candidate only.
 const UNKNOWN_BASES_APART: &str = r#"import time
 
 
@@ -6617,7 +7184,7 @@ class Bottom(Up, Down):
 
 
 async def through_bottom(x: Bottom):
-    x.parse()  # EFF101
+    x.parse()  # EFF101 [heuristic]
 "#;
 
 #[test]
