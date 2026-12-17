@@ -127,12 +127,16 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.write_text"
+# Raises: as `open` for writing (https://docs.python.org/3/library/pathlib.html#pathlib.Path.write_text); any other OSError (a full or read-only disk).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.IsADirectoryError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
 writes_in_order = { arg = 0, param = "data" }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.write_bytes"
+# Raises: as `open` for writing (https://docs.python.org/3/library/pathlib.html#pathlib.Path.write_bytes); any other OSError (a full or read-only disk).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.IsADirectoryError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
 writes_in_order = { arg = 0, param = "data" }
 opaque_to_layer3 = true
@@ -891,6 +895,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "shutil.rmtree"
+# Raises: https://docs.python.org/3/library/shutil.html#shutil.rmtree (an OSError, its subclass by errno).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
 opaque_to_layer3 = true
 
@@ -1155,11 +1161,15 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.replace"
+# Raises: https://docs.python.org/3/library/os.html#os.replace (an OSError, its subclass by errno).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.rename"
+# Raises: https://docs.python.org/3/library/os.html#os.rename (an OSError, its subclass by errno).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
 opaque_to_layer3 = true
 
@@ -1170,16 +1180,22 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.remove"
+# Raises: https://docs.python.org/3/library/os.html#os.remove (an OSError, its subclass by errno).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.unlink"
+# Raises: https://docs.python.org/3/library/os.html#os.unlink (an OSError, its subclass by errno).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.rmdir"
+# Raises: https://docs.python.org/3/library/os.html#os.rmdir (an OSError, its subclass by errno).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
 opaque_to_layer3 = true
 
@@ -1352,21 +1368,29 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.unlink"
+# Raises: https://docs.python.org/3/library/pathlib.html#pathlib.Path.unlink (an OSError, its subclass by errno).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.rmdir"
+# Raises: https://docs.python.org/3/library/pathlib.html#pathlib.Path.rmdir (an OSError, its subclass by errno).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.rename"
+# Raises: https://docs.python.org/3/library/pathlib.html#pathlib.Path.rename (an OSError, its subclass by errno).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.replace"
+# Raises: https://docs.python.org/3/library/pathlib.html#pathlib.Path.replace (an OSError, its subclass by errno).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
 opaque_to_layer3 = true
 
@@ -1545,6 +1569,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "shutil.move"
+# Raises: https://docs.python.org/3/library/shutil.html#shutil.move (an OSError, its subclass by errno).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
 opaque_to_layer3 = true
 

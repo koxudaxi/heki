@@ -339,8 +339,8 @@ pub fn render_text(r: &InspectReport, styles: &Stylesheet) -> String {
         if e.awaited {
             notes.push("awaited".to_owned());
         }
-        if e.role != "call" {
-            notes.push(e.role.to_owned());
+        if e.roles != ["call"] {
+            notes.push(e.roles.join(", "));
         }
         if e.candidates > 1 {
             notes.push(format!("1 of {} candidates", e.candidates));

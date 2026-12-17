@@ -1744,7 +1744,7 @@ fn callers_of(r: &Value) -> Vec<(String, u64, String)> {
             (
                 c["fqn"].as_str().unwrap().to_owned(),
                 c["depth"].as_u64().unwrap(),
-                c["role"].as_str().unwrap().to_owned(),
+                strings(&c["roles"]).join(", "),
             )
         })
         .collect()
@@ -1759,6 +1759,7 @@ fn callers_say_how_and_where_they_call() {
     let batch = entries.iter().find(|c| c["fqn"] == "m.batch").unwrap();
     assert_eq!(batch["in_loop"], true);
     assert_eq!(batch["role"], "call");
+    assert_eq!(batch["roles"], serde_json::json!(["call"]));
     let mid = entries.iter().find(|c| c["fqn"] == "m.mid").unwrap();
     assert_eq!(
         (&mid["in_loop"], &mid["role"]),
@@ -1794,7 +1795,7 @@ fn callers_say_how_and_where_they_call() {
         "{rows:?}"
     );
     assert!(
-        rows.contains(&("m.hands".to_owned(), 1, "through".to_owned())),
+        rows.contains(&("m.hands".to_owned(), 1, "call, through".to_owned())),
         "{rows:?}"
     );
     assert_eq!(
@@ -5664,3 +5665,89 @@ def copy_then_fails(xs: list[int], flag: bool) -> None:
     if flag:
         raise KeyError()
 "#;
+
+#[test]
+fn a_caller_unpacking_the_result_is_one_row_naming_both_uses() {
+    let p = Project::new("inspect_callers_unpack");
+    p.write(
+        "m.py",
+        "import subprocess\n\n\ndef _start(module):\n    process = subprocess.Popen([module])\n    lines = []\n    return process, lines\n\n\ndef watch():\n    process, lines = _start(\"pkg\")\n    return process, lines\n",
+    );
+    let r = report(&p, "_start");
+    assert_eq!(r["callers"]["count"], 1);
+    assert_eq!(
+        strings(&r["callers"]["entries"][0]["roles"]),
+        ["call", "iterate"]
+    );
+}
+
+/// The write, move and delete calls of files and paths raise what the read calls raise, and an
+/// `OSError` for the rest of the failures of the disk.
+#[test]
+fn the_write_calls_of_files_and_paths_raise_like_the_reads() {
+    let p = Project::new("inspect_raises_writes");
+    p.write(
+        "m.py",
+        "import os\nimport shutil\nfrom pathlib import Path\n\n\ndef publish(target: Path, text: str) -> None:\n    staged = target.with_name(f\".{target.name}.staged\")\n    staged.write_text(text, encoding=\"utf-8\")\n    os.replace(staged, target)\n\n\ndef clear(target: Path, other: str) -> None:\n    target.unlink()\n    target.rename(other)\n    os.remove(other)\n    shutil.rmtree(other)\n\n\ndef moved(source: str, other: str) -> None:\n    shutil.move(source, other)\n",
+    );
+    let publish = report(&p, "publish");
+    assert_eq!(
+        class_names(&publish),
+        [
+            "builtins.FileNotFoundError",
+            "builtins.IsADirectoryError",
+            "builtins.OSError",
+            "builtins.PermissionError"
+        ]
+    );
+    let ways = &raised(&publish)[0].1;
+    assert_eq!(
+        ways.iter().map(|w| (w.1, w.2.as_str())).collect::<Vec<_>>(),
+        [(8, "pathlib.Path.write_text"), (9, "os.replace")]
+    );
+    let clear = report(&p, "clear");
+    assert_eq!(
+        class_names(&clear),
+        [
+            "builtins.FileNotFoundError",
+            "builtins.OSError",
+            "builtins.PermissionError"
+        ]
+    );
+    assert_eq!(
+        raised(&clear)[0]
+            .1
+            .iter()
+            .map(|w| w.2.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "pathlib.Path.unlink",
+            "pathlib.Path.rename",
+            "os.remove",
+            "shutil.rmtree"
+        ]
+    );
+    assert_eq!(
+        class_names(&report(&p, "moved")),
+        [
+            "builtins.FileNotFoundError",
+            "builtins.OSError",
+            "builtins.PermissionError"
+        ]
+    );
+}
+
+#[test]
+fn two_calls_on_one_line_stay_two_rows() {
+    let p = Project::new("inspect_callers_one_line");
+    p.write(
+        "m.py",
+        "def parse(value):\n    return int(value)\n\n\ndef ports(values, default):\n    return [parse(v) for v in values] or [parse(default)]\n",
+    );
+    let r = report(&p, "parse");
+    assert_eq!(r["callers"]["count"], 2);
+    let loops: Vec<bool> = (r["callers"]["entries"].as_array().unwrap().iter())
+        .map(|c| c["in_loop"].as_bool().unwrap())
+        .collect();
+    assert_eq!(loops, [true, false]);
+}
