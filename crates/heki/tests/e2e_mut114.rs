@@ -4595,6 +4595,1087 @@ fn mut114_reads_the_metaclass_the_stubs_name_for_a_standard_library_base() {
     );
 }
 
+const OPEN_VALUE_LOST_MODELS: &str = r#"from abc import ABC
+from functools import cache
+
+
+class Store:
+    def __init__(self, source=None):
+        self.source = source
+
+    @cache
+    def rows(self, key: str) -> list[str]:
+        return []
+
+
+class Live:
+    def rows(self, key):
+        return []
+
+
+class Catalog(ABC):
+    name: str
+    store: Store
+
+
+@Catalog.register
+class Plugin:
+    name = "plugin"
+    store = Live()
+"#;
+
+const OPEN_VALUE_LOST_HELPERS: &str = r#"import models
+from models import Catalog, Store
+
+
+def keep(x):
+    return x
+
+
+def choose(source: Catalog, fallback: Store) -> Store:
+    return source.store or fallback
+
+
+def second(source: Catalog, fallback: Store) -> Store:
+    return fallback
+
+
+def build(source) -> Store:
+    return Store(source)
+
+
+def apply(make, value):
+    return make(value)
+
+
+def add(stores, source):
+    if isinstance(source, Catalog):
+        stores.append(source.store)
+
+
+def add_given(stores, store):
+    stores.append(store)
+
+
+def add_fallback(stores, source, fallback):
+    if isinstance(source, Catalog):
+        fallback = source.store
+    stores.append(fallback)
+
+
+def populate(stores):
+    stores.append(Store())
+
+
+def add_qualified(stores, source):
+    if isinstance(source, models.Catalog):
+        stores.append(source.store)
+
+
+def add_checked(stores, store):
+    if isinstance(store, Store):
+        stores.append(store)
+
+
+class Registry:
+    def replace(self, stores, *, main=None):
+        stores["main"] = main
+
+
+class Sink:
+    @staticmethod
+    def put(found, store):
+        pass
+
+
+class LocalSink(Sink):
+    @classmethod
+    def put(cls, found, store):
+        found.insert(0, store)
+"#;
+
+const OPEN_VALUE_LOST: &str = r#"from helpers import (
+    Registry,
+    Sink,
+    add,
+    add_checked,
+    add_fallback,
+    add_given,
+    add_qualified,
+    build,
+    choose,
+    keep,
+    populate,
+    second,
+)
+from models import Catalog, Store
+
+
+def returned(source):
+    if isinstance(source, Catalog):
+        keep(source.store).rows("a").append("v")
+
+
+def part(source):
+    if isinstance(source, Catalog):
+        choose(source, Store()).rows("a").append("v")
+
+
+def helper(source, local: Store):
+    stores = [local]
+    add(stores, source)
+    stores[-1].rows("a").append("v")
+
+
+def alias(source, local: Store):
+    if isinstance(source, Catalog):
+        stores = [local]
+        push = stores.append
+        push(source.store)
+        stores[-1].rows("a").append("v")
+
+
+def item(source, registry: Registry, local: Store):
+    if isinstance(source, Catalog):
+        stores = {"main": local}
+        registry.replace(stores, main=source.store)
+        stores["main"].rows("a").append("v")
+
+
+def through_class(source, sink: type[Sink], local: Store):
+    if isinstance(source, Catalog):
+        found = [local]
+        sink.put(found, source.store)
+        found[0].rows("a").append("v")
+
+
+def merged(source, local: Store):
+    stores = [local]
+    add_fallback(stores, source, fallback=Store())
+    stores[-1].rows("a").append("v")
+
+
+def qualified(source, local: Store):
+    stores = [local]
+    add_qualified(stores, source)
+    stores[-1].rows("a").append("v")
+
+
+def returned_plain(source, local: Store):
+    if isinstance(source, Catalog):
+        keep(local).rows(source.name).append("v")
+
+
+def part_plain(source, local: Store):
+    if isinstance(source, Catalog):
+        second(source, local).rows("a").append("v")
+
+
+def built(source):
+    if isinstance(source, Catalog):
+        build(source).rows("a").append("v")
+
+
+def constructed(source):
+    if isinstance(source, Catalog):
+        Store(source.store).rows("a").append("v")
+
+
+def helper_plain(source, local: Store, other: Store):
+    stores = [local]
+    add_given(stores, other)
+    stores[-1].rows(source.name).append("v")
+
+
+def alias_plain(source, local: Store, other: Store):
+    if isinstance(source, Catalog):
+        stores = [local]
+        push = stores.append
+        push(other)
+        stores[-1].rows(source.name).append("v")
+
+
+def item_plain(source, registry: Registry, local: Store, other: Store):
+    if isinstance(source, Catalog):
+        stores = {"main": local}
+        registry.replace(stores, main=other)
+        stores["main"].rows(source.name).append("v")
+
+
+def populated(local: Store):
+    stores = [local]
+    populate(stores)
+    stores[-1].rows("a").append("v")
+
+
+def checked(local: Store, other: Store):
+    stores = [local]
+    add_checked(stores, other)
+    stores[-1].rows("a").append("v")
+"#;
+
+/// A receiver read from a list or a dict, or from what a helper returns, has the class that code
+/// put into the container or the return, which heki may not follow in full: a helper of another
+/// module may hand back the value a true `isinstance` test of an ABC let through, append it, or
+/// store it by item. So the change of what its cached method returns is heuristic, whether such
+/// a value went in or not. An instance the function constructs by calling its class by name
+/// keeps the claim exact.
+#[test]
+fn mut114_a_receiver_read_from_a_container_or_a_helper_is_heuristic() {
+    let p = Project::new("mut114_open_value_lost");
+    p.write("models.py", OPEN_VALUE_LOST_MODELS);
+    p.write("helpers.py", OPEN_VALUE_LOST_HELPERS);
+    p.write("lost.py", OPEN_VALUE_LOST);
+    let expected: &[(&str, u64, &str)] = &[
+        ("returned", 20, "heuristic"),
+        ("part", 25, "heuristic"),
+        ("helper", 31, "heuristic"),
+        ("alias", 39, "heuristic"),
+        ("item", 46, "heuristic"),
+        ("through_class", 53, "heuristic"),
+        ("merged", 59, "heuristic"),
+        ("qualified", 65, "heuristic"),
+        ("returned_plain", 70, "heuristic"),
+        ("part_plain", 75, "heuristic"),
+        ("built", 80, "heuristic"),
+        ("constructed", 85, "exact"),
+        ("helper_plain", 91, "heuristic"),
+        ("alias_plain", 99, "heuristic"),
+        ("item_plain", 106, "heuristic"),
+        ("populated", 112, "heuristic"),
+        ("checked", 118, "heuristic"),
+    ];
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let mut reports: Vec<(&str, u64, &str)> = diags
+        .iter()
+        .map(|d| {
+            assert_eq!(d["path"], "lost.py", "{diags:#?}");
+            (
+                d["qualname"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    reports.sort_unstable_by_key(|r| r.1);
+    assert_eq!(reports, expected, "{diags:#?}");
+}
+
+const PLUGIN_HELPERS: &str = r#"from abc import ABC
+from functools import cache
+
+
+class Store:
+    @cache
+    def rows(self, key: str) -> list:
+        return []
+
+
+class Live:
+    def rows(self, key):
+        return []
+
+
+class Catalog(ABC):
+    store: Store
+
+
+@Catalog.register
+class Plugin:
+    store = Live()
+
+
+def keep(x):
+    return x
+
+
+def choose(src: Catalog, s: Store) -> Store:
+    return src.store or s
+
+
+def add(stores, src):
+    if isinstance(src, Catalog):
+        stores.append(src.store)
+
+
+def returned(src):
+    if isinstance(src, Catalog):
+        keep(src.store).rows("a").append(1)
+
+
+def part(src):
+    if isinstance(src, Catalog):
+        choose(src, Store()).rows("a").append(2)
+
+
+def helper(src):
+    stores = [Store()]
+    add(stores, src)
+    stores[-1].rows("a").append(3)
+
+
+def alias(src):
+    if isinstance(src, Catalog):
+        stores = [Store()]
+        push = stores.append
+        push(src.store)
+        stores[-1].rows("a").append(4)
+
+
+class Registry:
+    def replace(self, stores, *, main=None):
+        stores["main"] = main
+
+
+def item(src, registry: Registry):
+    if isinstance(src, Catalog):
+        stores = {"main": Store()}
+        registry.replace(stores, main=src.store)
+        stores["main"].rows("a").append(5)
+"#;
+
+const PLUGIN_OVERRIDES: &str = r#"from abc import ABC
+from functools import cache
+
+class Store:
+    def __init__(self, source=None):
+        self.source = source
+
+    @cache
+    def rows(self, key):
+        return []
+
+class Live:
+    def rows(self, key):
+        return []
+
+class Catalog(ABC):
+    store: Store
+
+@Catalog.register
+class Plugin:
+    store = Live()
+
+def register(emit, store):
+    emit(store)
+
+def callback(source):
+    if isinstance(source, Catalog):
+        items = []
+        push = items.append
+        push(Store())
+        register(push, source.store)
+        items[-1].rows(1).append(2)
+
+def add(items, source, fallback):
+    if isinstance(source, Catalog):
+        fallback = source.store
+    items.append(fallback)
+
+def merged(source):
+    items = [Store()]
+    add(items, source, fallback=Store())
+    items[-1].rows(1).append(2)
+
+def insert(cls, items, store):
+    items.insert(0, store)
+
+class Sink:
+    @staticmethod
+    def put(items, store):
+        pass
+
+class Local(Sink):
+    put = classmethod(insert)
+
+def override(source, sink: type[Sink]):
+    if isinstance(source, Catalog):
+        items = [Store()]
+        sink.put(items, source.store)
+        items[0].rows(1).append(2)
+
+class Remote(Sink):
+    pass
+
+def prepend(items, store):
+    items.insert(0, store)
+
+Remote.put = staticmethod(prepend)
+
+def first(other):
+    items = [Store()]
+    push = items.append
+    push(other)
+    items[0].rows(1).append(2)
+
+def populate(items):
+    items.append(Store())
+
+def fresh():
+    items = [Store()]
+    populate(items)
+    items[-1].rows(1).append(2)
+
+def build(source):
+    return Store(source)
+
+def wrap(source) -> Store:
+    return build(source)
+
+def factory(source):
+    if isinstance(source, Catalog):
+        wrap(source.store).rows(1).append(2)
+
+def before():
+    items = [Store()]
+    items[0].rows(1).append(2)
+    populate(items)
+    return items
+"#;
+
+const PLUGIN_FORWARDS: &str = r#"from abc import ABC
+from functools import cache
+
+class Store:
+    def __init__(self, src=None):
+        self.src = src
+
+    @cache
+    def rows(self, key):
+        return []
+
+class Live:
+    def rows(self, key):
+        return []
+
+class Catalog(ABC):
+    store: Store
+
+@Catalog.register
+class Plugin:
+    store = Live()
+
+def add(xs, src):
+    if isinstance(src, Catalog):
+        xs.append(src.store)
+
+def collect(xs, src):
+    add(xs, src)
+
+def forwarded(src):
+    xs = [Store()]
+    collect(xs, src)
+    xs[-1].rows(1).append(2)
+
+def stage(xs, src):
+    batch = []
+    match src:
+        case Catalog():
+            batch.append(src.store)
+    xs.extend(batch)
+
+def staged(src):
+    xs = [Store()]
+    stage(xs, src)
+    xs[-1].rows(1).append(2)
+
+def replace(xs, src):
+    xs[0] = src.store
+
+def replaced(src):
+    if isinstance(src, Catalog):
+        xs = [Store()]
+        replace(xs, src)
+        xs[0].rows(1).append(2)
+
+def emit(push, src):
+    if isinstance(src, Catalog):
+        push(src.store)
+
+def callback(src):
+    xs = [Store()]
+    emit(xs.append, src)
+    xs[-1].rows(1).append(2)
+
+class Sink:
+    @staticmethod
+    def add(xs, src): pass
+
+def insert(cls, xs, src):
+    if isinstance(src, Catalog):
+        xs.append(src.store)
+
+class Local(Sink):
+    add = classmethod(insert)
+
+class Other(Sink): pass
+Other.add = staticmethod(add)
+
+def assigned(sink: type[Sink], src):
+    xs = [Store()]
+    sink.add(xs, src)
+    xs[-1].rows(1).append(2)
+
+class Request:
+    catalog: Catalog
+    def __init__(self, catalog):
+        self.catalog = catalog
+
+def request(src) -> Request:
+    return Request(src)
+
+def wrapped(src):
+    if isinstance(src, Catalog):
+        request(src).catalog.store.rows(1).append(2)
+
+def mixed():
+    xs = [Store()]
+    push = xs.append
+    push(Live())
+    xs[-1].rows(1).append(2)
+
+def choose(src, fallback) -> Catalog:
+    candidates = list()
+    if src is not None:
+        candidates.append(src)
+    candidates.append(fallback)
+    return candidates[0]
+
+def selected(src, fallback):
+    if isinstance(src, Catalog):
+        choose(src, fallback).store.rows(1).append(2)
+
+def add_store(xs, obj):
+    if isinstance(obj, Store):
+        xs.append(obj)
+
+def ordinary(obj):
+    xs = [Store()]
+    add_store(xs, obj)
+    xs[-1].rows(1).append(2)
+
+def build(src):
+    return Store(src)
+
+def resolve(src) -> Store:
+    return build(src)
+
+def resolved(src):
+    if isinstance(src, Catalog):
+        resolve(src).rows(1).append(2)
+"#;
+
+const PLUGIN_HANDOFFS: &str = r#"from abc import ABC
+from functools import cache
+
+class Store:
+    @cache
+    def rows(self, key: str) -> list[str]:
+        return []
+
+class Live:
+    def rows(self, key):
+        return []
+
+class Catalog(ABC):
+    store: Store
+
+@Catalog.register
+class Plugin:
+    store = Live()
+
+Source = Catalog
+
+def collect(xs, obj):
+    if isinstance(obj, Source):
+        xs.append(obj.store)
+
+def via_alias(local: Store, obj):
+    xs = [local]
+    collect(xs, obj)
+    xs[-1].rows("a").append("v")
+
+def add(xs, obj):
+    if isinstance(obj, Catalog):
+        xs.append(obj.store)
+
+def populate(xs, obj):
+    add(xs, obj)
+
+def via_wrapper(local: Store, obj):
+    xs = [local]
+    populate(xs, obj)
+    xs[-1].rows("a").append("v")
+
+def merge(xs, obj):
+    batch = []
+    if isinstance(obj, Catalog):
+        batch.append(obj.store)
+    xs.extend(batch)
+
+def via_batch(local: Store, obj):
+    xs = [local]
+    merge(xs, obj)
+    xs[-1].rows("a").append("v")
+
+def replace(xs, obj):
+    xs[0] = obj.store
+
+def via_item(local: Store, obj):
+    if isinstance(obj, Catalog):
+        xs = [local]
+        replace(xs, obj)
+        xs[0].rows("a").append("v")
+
+class Sink:
+    @staticmethod
+    def add(xs, item): pass
+
+def insert(cls, xs, item):
+    xs.append(item)
+
+class Local(Sink):
+    add = classmethod(insert)
+
+def via_override(local: Store, obj, sink: type[Sink]):
+    if isinstance(obj, Catalog):
+        xs = [local]
+        sink.add(xs, obj.store)
+        xs[-1].rows("a").append("v")
+
+class Installed(Sink):
+    pass
+
+def install(xs, item):
+    xs.append(item)
+
+Installed.add = staticmethod(install)
+
+def via_push(local: Store, obj):
+    if isinstance(obj, Catalog):
+        xs = [local]
+        push = xs.append
+        def add_one(item):
+            push(item)
+        add_one(obj.store)
+        xs[-1].rows("a").append("v")
+
+class Holder:
+    def __init__(self, store: Store):
+        self.store = store
+
+def via_holder(local: Store, obj):
+    if isinstance(obj, Catalog):
+        Holder(obj.store).store.rows("a").append("v")
+"#;
+
+const PLUGIN_CHOICES: &str = r#"from abc import ABC
+from functools import cache
+
+class Store:
+    @cache
+    def rows(self, key: str) -> list[str]:
+        return []
+
+class Live:
+    def rows(self, key):
+        return []
+
+class Catalog(ABC):
+    store: Store
+
+@Catalog.register
+class Plugin:
+    store = Live()
+
+def add_store(xs, obj: Store | Catalog):
+    if not isinstance(obj, Catalog):
+        xs.append(obj)
+
+def negative(local: Store, obj: Store | Catalog):
+    xs = [local]
+    add_store(xs, obj)
+    xs[-1].rows("a").append("v")
+
+def add_checked(xs, obj, kind=Store):
+    if isinstance(obj, kind):
+        xs.append(obj)
+
+def checked(local: Store, obj: Store):
+    xs = [local]
+    add_checked(xs, obj)
+    xs[-1].rows("a").append("v")
+
+def second(obj, fallback: Store) -> Store:
+    return fallback
+
+def choose(obj, fallback: Store) -> Store:
+    return second(obj, fallback)
+
+def forwarded(local: Store, obj):
+    if isinstance(obj, Catalog):
+        choose(obj, local).rows("a").append("v")
+"#;
+
+const PLUGIN_KEYWORDS: &str = r#"from abc import ABC
+from functools import cache
+
+
+class Store:
+    @cache
+    def items(self, key):
+        return []
+
+
+class Catalog(ABC):
+    store: Store
+
+
+@Catalog.register
+class Plugin:
+    class Remote:
+        def items(self, key):
+            return []
+    store = Remote()
+
+
+class Registry:
+    def add(self, found, store):
+        pass
+
+
+def insert(cls, found, store):
+    found.insert(0, store)
+
+
+class Local(Registry):
+    add = classmethod(insert)
+
+
+def update(source, registry: Registry):
+    if isinstance(source, Catalog):
+        found = [Store()]
+        registry.add(found, store=source.store)
+        found[0].items("k").append("v")
+"#;
+
+const PLUGIN_NESTED: &str = r#"from abc import ABC
+from functools import cache
+
+
+class Store:
+    @cache
+    def items(self, key):
+        return []
+
+
+class Catalog(ABC):
+    store: Store
+
+
+@Catalog.register
+class Plugin:
+    class Remote:
+        def items(self, key):
+            return []
+    store = Remote()
+
+
+class Registry:
+    def add(self, found, store):
+        pass
+
+
+class Local(Registry):
+    pass
+
+
+def insert(found, store):
+    found.insert(0, store)
+
+
+Local.add = staticmethod(insert)
+
+
+def update(source, registry: Registry):
+    if isinstance(source, Catalog):
+        found = [Store()]
+        registry.add(found, store=source.store)
+        found[0].items("k").append("v")
+"#;
+
+const PLAIN_LISTS: &str = r#"from functools import cache
+
+
+class Store:
+    @cache
+    def rows(self, key: str) -> list:
+        return []
+
+
+class Live:
+    def rows(self, key):
+        return []
+
+
+def alias_plain():
+    stores = [Store()]
+    push = stores.append
+    push(Live())
+    stores[-1].rows("a").append(4)
+
+
+def put(stores, store):
+    stores["main"] = store
+
+
+def item_plain():
+    stores = {"main": Store()}
+    put(stores, Live())
+    stores["main"].rows("a").append(5)
+
+
+def item_local():
+    stores = {"main": Store()}
+    stores["main"] = Live()
+    stores["main"].rows("a").append(6)
+"#;
+
+/// A receiver of a cached call that a value a true `isinstance` test of an ABC let through may
+/// reach through code heki does not follow in full (a helper handing it on, appending it to a
+/// list or extending one with it, storing it by item or keyword, a callback, a class method
+/// replacing a static method, a class bound after the class body) leaves the change of what the
+/// cached method returns heuristic, and so does any receiver read from a list, a dict, or what a
+/// call returns, ABC or not.
+#[test]
+fn mut114_a_receiver_code_may_hand_on_is_heuristic() {
+    let p = Project::new("mut114_handed_receivers");
+    p.write("plugin_helpers.py", PLUGIN_HELPERS);
+    p.write("plugin_overrides.py", PLUGIN_OVERRIDES);
+    p.write("plugin_forwards.py", PLUGIN_FORWARDS);
+    p.write("plugin_handoffs.py", PLUGIN_HANDOFFS);
+    p.write("plugin_choices.py", PLUGIN_CHOICES);
+    p.write("plugin_keywords.py", PLUGIN_KEYWORDS);
+    p.write("plugin_nested.py", PLUGIN_NESTED);
+    p.write("plain_lists.py", PLAIN_LISTS);
+    let expected: &[(&str, &str, u64, &str)] = &[
+        ("plain_lists.py", "alias_plain", 19, "heuristic"),
+        ("plain_lists.py", "item_plain", 29, "heuristic"),
+        ("plain_lists.py", "item_local", 35, "heuristic"),
+        ("plugin_choices.py", "negative", 27, "heuristic"),
+        ("plugin_choices.py", "checked", 36, "heuristic"),
+        ("plugin_choices.py", "forwarded", 46, "heuristic"),
+        ("plugin_forwards.py", "forwarded", 33, "heuristic"),
+        ("plugin_forwards.py", "staged", 45, "heuristic"),
+        ("plugin_forwards.py", "replaced", 54, "heuristic"),
+        ("plugin_forwards.py", "callback", 63, "heuristic"),
+        ("plugin_forwards.py", "assigned", 82, "heuristic"),
+        ("plugin_forwards.py", "wrapped", 94, "heuristic"),
+        ("plugin_forwards.py", "mixed", 100, "heuristic"),
+        ("plugin_forwards.py", "selected", 111, "heuristic"),
+        ("plugin_forwards.py", "ordinary", 120, "heuristic"),
+        ("plugin_forwards.py", "resolved", 130, "heuristic"),
+        ("plugin_handoffs.py", "via_alias", 29, "heuristic"),
+        ("plugin_handoffs.py", "via_wrapper", 41, "heuristic"),
+        ("plugin_handoffs.py", "via_batch", 52, "heuristic"),
+        ("plugin_handoffs.py", "via_item", 61, "heuristic"),
+        ("plugin_handoffs.py", "via_override", 77, "heuristic"),
+        ("plugin_handoffs.py", "via_push", 94, "heuristic"),
+        ("plugin_handoffs.py", "via_holder", 102, "heuristic"),
+        ("plugin_helpers.py", "returned", 40, "heuristic"),
+        ("plugin_helpers.py", "part", 45, "heuristic"),
+        ("plugin_helpers.py", "helper", 51, "heuristic"),
+        ("plugin_helpers.py", "alias", 59, "heuristic"),
+        ("plugin_helpers.py", "item", 71, "heuristic"),
+        ("plugin_keywords.py", "update", 40, "heuristic"),
+        ("plugin_nested.py", "update", 43, "heuristic"),
+        ("plugin_overrides.py", "merged", 42, "heuristic"),
+        ("plugin_overrides.py", "override", 59, "heuristic"),
+        ("plugin_overrides.py", "first", 73, "heuristic"),
+        ("plugin_overrides.py", "fresh", 81, "heuristic"),
+        ("plugin_overrides.py", "factory", 91, "heuristic"),
+        ("plugin_overrides.py", "before", 95, "heuristic"),
+    ];
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let mut reports: Vec<(&str, &str, u64, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap(),
+                d["qualname"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    reports.sort_unstable_by_key(|r| (r.0, r.2));
+    assert_eq!(reports, expected, "{diags:#?}");
+}
+
+const ESTABLISHED_RECEIVERS: &str = r#"from abc import ABC
+from functools import cache
+
+
+class Store:
+    @cache
+    def rows(self, key: str) -> list[str]:
+        return [key]
+
+    def own(self, key: str) -> None:
+        self.rows(key).append("v")
+
+
+class Local(Store):
+    def own(self, key: str) -> None:
+        super().rows(key).append("v")
+
+
+class Remote(Store):
+    pass
+
+
+class Index:
+    @classmethod
+    @cache
+    def names(cls, key: str) -> list[str]:
+        return [key]
+
+
+class Base(ABC):
+    @cache
+    def rows(self, key: str) -> list[str]:
+        return [key]
+
+
+def either(store: Local | Remote, key: str) -> None:
+    store.rows(key).append("v")
+
+
+def nullable(store: Store | None, key: str) -> None:
+    if store is not None:
+        store.rows(key).append("v")
+
+
+def kind(index: type[Index], key: str) -> None:
+    index.names(key).append("v")
+
+
+def abstract(base: Base, key: str) -> None:
+    base.rows(key).append("v")
+
+
+def tested(source, key: str) -> None:
+    if isinstance(source, Store):
+        source.rows(key).append("v")
+
+
+def held(stores: dict[str, Store], key: str) -> None:
+    stores[key].rows(key).append("v")
+
+"#;
+
+const ANNOTATED_BOUNDARY: &str = r#"from abc import ABC
+from functools import cache
+
+class Store:
+    @cache
+    def rows(self, key: str) -> list[str]:
+        return []
+
+class Live:
+    def rows(self, key):
+        return []
+
+class Catalog(ABC):
+    store: Store
+
+@Catalog.register
+class Plugin:
+    store = Live()
+
+def use(local: Store):
+    local.rows("a").append("v")
+
+def caller(obj):
+    if isinstance(obj, Catalog):
+        use(obj.store)
+
+class Box:
+    def __init__(self):
+        self.store: Store = Store()
+
+def put(box: Box, obj):
+    if isinstance(obj, Catalog):
+        box.store = obj.store
+
+def via_attr(box: Box):
+    box.store.rows("a").append("v")
+
+def ann_param(c: Catalog):
+    c.store.rows("a").append("v")
+
+def via_self_attr_ok(box: Box):
+    s = Store()
+    s.rows("a").append("v")
+"#;
+
+/// `MUT114` is exact where the code at the call establishes the class of the receiver: `self`,
+/// `super()`, a parameter annotated with classes that only they and their subclasses pass to
+/// `isinstance` (a union of them, `type[C]`, `C | None` past a test of `None`), a value a true
+/// `isinstance` test of an ordinary class decides, and an instance the function constructs. A
+/// parameter annotated with an ABC, an item of a dict, and an attribute of an annotated parameter
+/// leave "Every implementation" open with `receiver-class-not-established`. An annotation holds
+/// whatever reaches the parameter (R2), so a value an ABC test let through, handed to a parameter
+/// annotated with an ordinary class, is exact there (`use`).
+#[test]
+fn mut114_is_exact_only_where_the_code_establishes_the_receivers_class() {
+    let p = Project::new("mut114_established_receivers");
+    p.write("receivers.py", ESTABLISHED_RECEIVERS);
+    p.write("annotated_boundary.py", ANNOTATED_BOUNDARY);
+    let expected: &[(&str, &str, u64, &str)] = &[
+        ("annotated_boundary.py", "use", 21, "exact"),
+        ("annotated_boundary.py", "via_attr", 36, "heuristic"),
+        ("annotated_boundary.py", "ann_param", 39, "heuristic"),
+        ("annotated_boundary.py", "via_self_attr_ok", 43, "exact"),
+        ("receivers.py", "Store.own", 11, "exact"),
+        ("receivers.py", "Local.own", 16, "exact"),
+        ("receivers.py", "either", 37, "exact"),
+        ("receivers.py", "nullable", 42, "exact"),
+        ("receivers.py", "kind", 46, "exact"),
+        ("receivers.py", "abstract", 50, "heuristic"),
+        ("receivers.py", "tested", 55, "exact"),
+        ("receivers.py", "held", 59, "heuristic"),
+    ];
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let mut reports: Vec<(&str, &str, u64, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap(),
+                d["qualname"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    reports.sort_unstable_by_key(|r| (r.0, r.2));
+    assert_eq!(reports, expected, "{diags:#?}");
+    let open = vec!["Every implementation: receiver-class-not-established".to_owned()];
+    let premises: Vec<(String, String, Vec<String>)> = open_premise_reports(&p)
+        .into_iter()
+        .filter(|(_, certainty, _)| certainty == "heuristic")
+        .collect();
+    assert_eq!(
+        premises,
+        [
+            ("via_attr".to_owned(), "heuristic".to_owned(), open.clone()),
+            ("ann_param".to_owned(), "heuristic".to_owned(), open.clone()),
+            ("abstract".to_owned(), "heuristic".to_owned(), open.clone()),
+            ("held".to_owned(), "heuristic".to_owned(), open),
+        ]
+    );
+}
+
 const OPEN_INSTANCE_TESTS: &str = r#"import collections.abc
 import enum
 from abc import ABC, ABCMeta
