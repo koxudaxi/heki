@@ -33,11 +33,12 @@ data-key = true
 While the rule runs, a value of a declared union admitting `bool` and `int` or `float`
 (`Scalar: TypeAlias = bool | int | float | str | None`), or a sequence or set of one, counts too.
 heki follows the value through assignments, items, values, and subscripts of it (`.get()`,
-`.values()`, `.items()`, iteration, also in a comprehension or a generator expression),
-sequences built of it (a list or tuple display, `list()`, `zip()`, `sorted()`, `append`),
-returns, and the calls of the project. An attribute a row declares is followed on instances of
-the class and of its subclasses (`Sub.model_validate_json(text).enum`), except a subclass that
-declares or stores the attribute itself.
+`.values()`, `.items()`, `next()`, iteration, also in a comprehension or a generator
+expression), sequences built of it (a list or tuple display, `list()`, `zip()`, `sorted()`,
+`append`, a generator yielding it), returns, and the calls of the project. An attribute a row
+declares is followed on instances of the class and of its subclasses
+(`Sub.model_validate_json(text).enum`), except a subclass that declares or stores the attribute
+itself.
 
 The sites are:
 
@@ -123,3 +124,6 @@ No fix is offered: keying by kind changes what the set or mapping holds, and its
 ## Known limitations
 - An attribute declared `data-value` is found on an instance whose class heki knows exactly.
 - Iterating a JSON object yields its `str` keys, which heki still follows as JSON values.
+- A value handed to a generator expression is not followed into it when the function makes
+  another generator expression (or, before Python 3.12, another comprehension of the same kind):
+  heki keeps one summary for both.
