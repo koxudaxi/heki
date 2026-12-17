@@ -3342,10 +3342,11 @@ async def abstract_metaclass_calling_the_next_call():
 /// project `__new__`, also one a base defines on one of its `class` statements, may return an
 /// object of another class. A class taking `__new__` from `object` or a library base runs its
 /// `__init__`, and so does one whose `__new__` returns what `super().__new__(cls)` makes, of the
-/// class called (a subclass too), or the instance it keeps on `cls`. A method called on what
-/// such a `__new__` returns may be another class's, so the call has no exact claim, also
-/// through a function returning the construction (which gives one of two classes, no type), and
-/// one returning what heki does not know leaves the call heuristic.
+/// class called (a subclass too), an argument it tests is an instance, or the instance it keeps
+/// on `cls` (also in a mapping there). One kept in a module global is not followed. A method
+/// called on what such a `__new__` returns may be another class's, so the call has no exact
+/// claim, also through a function returning the construction (which gives one of two classes,
+/// no type), and one returning what heki does not know leaves the call heuristic.
 const NEW_METHODS: &str = r#"import sys
 import time
 
@@ -3467,6 +3468,42 @@ class Registry:
         time.sleep(1)
 
 
+class Service:
+    _instances = {}
+
+    def __new__(cls):
+        if cls not in cls._instances:
+            cls._instances[cls] = super().__new__(cls)
+        return cls._instances[cls]
+
+    def save(self):
+        time.sleep(1)
+
+
+class Version:
+    def __new__(cls, value):
+        if isinstance(value, Version):
+            return value
+        return super().__new__(cls)
+
+    def save(self):
+        time.sleep(1)
+
+
+_settings = None
+
+
+class Settings:
+    def __new__(cls):
+        global _settings
+        if _settings is None:
+            _settings = super().__new__(cls)
+        return _settings
+
+    def save(self):
+        time.sleep(1)
+
+
 class Built:
     def __new__(cls, factory):
         return factory()
@@ -3513,6 +3550,18 @@ async def method_of_a_kept_instance():
 
 async def kept_instance_through_a_function():
     make_registry().save()  # EFF101
+
+
+async def method_of_an_instance_kept_by_class():
+    Service().save()  # EFF101
+
+
+async def method_of_a_narrowed_argument_or_a_new_instance():
+    Version("1").save()  # EFF101
+
+
+async def method_of_an_instance_kept_in_a_global():
+    Settings().save()  # EFF101 [heuristic]
 
 
 async def new_returning_what_heki_does_not_know():

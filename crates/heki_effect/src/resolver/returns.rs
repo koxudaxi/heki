@@ -1029,36 +1029,43 @@ fn is_new(decls: &ModuleDecls, f: &IrFunction) -> bool {
 
 /// [`Returned::Constructed`] for the `__new__` `f` when each value it returns, `values`, is what a
 /// call gives (`super().__new__(cls)`, `Local()`), a parameter (`if isinstance(value, cls):
-/// return value`), or a read of an attribute of the class it is handed that `f` stores only
-/// what calls give in (`cls._instance`, the instance a singleton keeps), whose place in
-/// `values` the stored values take.
+/// return value`), or a read of an attribute of the class it is handed, or of an item of one,
+/// that `f` stores only what calls give in (`cls._instance`, `cls._instances[cls]`: the
+/// instance a singleton keeps), whose place in `values` the stored values take.
 fn constructed_returns(f: &IrFunction, values: &mut Vec<VarId>) -> Option<Returned> {
     let shape = FnShape::new(f);
     let cls = f.params.first()?.var;
     let is_call = |v: VarId| gives_call_result(&shape, v);
+    let kind = |v: VarId| shape.inst(shape.copy_root(v)).map(|i| &i.kind);
+    // The attribute of `cls` that `v` reads.
+    let on_cls = |v: VarId| match kind(v) {
+        Some(InstKind::AttrLoad { obj, attr, .. }) if shape.copy_root(*obj) == cls => {
+            Some(attr.as_str())
+        }
+        _ => None,
+    };
     let mut out = Vec::with_capacity(values.len());
     for &v in values.iter() {
         if is_call(v) || matches!(shape.def(shape.copy_root(v)), Def::Param) {
             out.push(v);
             continue;
         }
-        let Some(InstKind::AttrLoad { obj, attr, .. }) =
-            shape.inst(shape.copy_root(v)).map(|i| &i.kind)
-        else {
-            return None;
+        let (attr, item) = match kind(v) {
+            Some(InstKind::SubscriptLoad { obj, .. }) => (on_cls(*obj)?, true),
+            _ => (on_cls(v)?, false),
         };
-        (shape.copy_root(*obj) == cls).then_some(())?;
         let stored: Vec<VarId> = (f.blocks.iter().flat_map(|b| &b.insts))
             .filter_map(|i| match &i.kind {
                 InstKind::AttrStore {
                     obj,
                     attr: a,
                     value,
-                } if a == attr => Some((*obj, *value)),
+                } if !item && a == attr => (shape.copy_root(*obj) == cls).then_some(*value),
+                InstKind::SubscriptStore { obj, value, .. } if item => {
+                    (on_cls(*obj) == Some(attr)).then_some(*value)
+                }
                 _ => None,
             })
-            .filter(|(obj, _)| shape.copy_root(*obj) == cls)
-            .map(|(_, value)| value)
             .collect();
         (!stored.is_empty() && stored.iter().all(|s| is_call(*s))).then_some(())?;
         out.extend(stored);
