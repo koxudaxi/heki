@@ -1349,6 +1349,10 @@ impl BaselineKey {
 /// ([`BaselineKey::members_reached`]).
 type MemberOf<'k> = (&'k str, &'k str, &'k str, &'k str);
 
+/// What the entries naming a member allow beyond what they matched, and the sites each of them
+/// allows so ([`RatchetBaseline::member_pairs`]).
+type MemberSites<'k> = (Tally, Vec<(&'k BaselineKey, u32)>);
+
 /// Keys with an item each, by their file, code and function, and by their file, code and target:
 /// a key one part apart from another shares one of the two with it
 /// ([`BaselineKey::one_part_apart`]), so its lookup meets only the keys of that file and code
@@ -2904,16 +2908,24 @@ impl RatchetBaseline {
             .collect();
         // The written keys of the reports past their allowance, and of those entries moved to.
         let mut added: BTreeMap<BaselineKey, UpgradeCause> = BTreeMap::new();
-        let mut moved_to: Vec<(&BaselineKey, BaselineKey)> = Vec::new();
+        let mut written_moved: BTreeMap<&BaselineKey, BTreeSet<BaselineKey>> = BTreeMap::new();
         for d in diags.iter().filter(|d| !d.baseline_never) {
             for (own, key) in self.keys_written(d, key_path(&d.path), written) {
-                let entries = moved.get(&own).into_iter().flatten();
-                moved_to.extend(entries.map(|entry| (entry, key.clone())));
+                if let Some((own, _)) = moved.get_key_value(&own) {
+                    written_moved.entry(own).or_default().insert(key.clone());
+                }
                 if let Some(&cause) = past.get(&own) {
                     added.insert(key, cause);
                 }
             }
         }
+        let moved_to: Vec<(&BaselineKey, &BaselineKey)> = (written_moved.iter())
+            .flat_map(|(own, keys)| {
+                moved[*own]
+                    .iter()
+                    .flat_map(|entry| keys.iter().map(move |key| (entry, key)))
+            })
+            .collect();
         let group = format!("heki-{}", Release::RUNNING);
         let reason = match self.written_by {
             Some(writer) => format!(
@@ -2997,8 +3009,7 @@ impl RatchetBaseline {
             .filter(|e| !e.key.is_group() && self.contracts.contains_key(&e.key))
             .filter(|e| e.found.count < e.allowed.count && !taken.contains(&e.key));
         // Per member, what its entries allow beyond what they matched, and each entry's sites.
-        let mut of_member: BTreeMap<MemberOf<'_>, (Tally, Vec<(&BaselineKey, u32)>)> =
-            BTreeMap::new();
+        let mut of_member: BTreeMap<MemberOf<'_>, MemberSites<'_>> = BTreeMap::new();
         for e in entries {
             let left = e.allowed.beyond(e.found);
             for member in e.key.members_reached() {
@@ -3088,12 +3099,12 @@ impl RatchetBaseline {
         out: &Self,
         (entries, moved_to): (
             &BTreeMap<BaselineKey, BaselineKey>,
-            &[(&BaselineKey, BaselineKey)],
+            &[(&BaselineKey, &BaselineKey)],
         ),
         added: &BTreeMap<BaselineKey, UpgradeCause>,
     ) -> Vec<UpgradeChange> {
         let renamed = (entries.iter()).map(|(written, entry)| (entry, written));
-        let moved = (moved_to.iter()).map(|(entry, key)| (*entry, key));
+        let moved = moved_to.iter().copied();
         // A group entry passes to the smaller groups of its modules it holds.
         let holders = Groups::of(self.counts.keys());
         let split = (out.counts.keys().filter(|key| key.is_group()))
