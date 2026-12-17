@@ -5260,6 +5260,9 @@ const CB_WRAP: &str = "from pkg.cb_base import Backend\n\n\nclass Wrapper(Backen
 const CB_DIAMOND: &str = "from pkg.cb_base import Backend\nfrom pkg.cb_wrap import Wrapper\n\n\nclass Quiet(Backend):\n    def flush(self):\n        pass\n\n\nclass Store(Wrapper, Quiet):\n    pass\n";
 const CB_INSTALL: &str =
     "def quiet(self):\n    return None\n\n\ndef install(obj):\n    obj.flush = quiet\n";
+const CB_DECORATED: &str =
+    "from pkg.cb_install import install\n\n\n@install\nclass Other:\n    pass\n";
+const CB_DECORATED_HANDING: &str = "from pkg.cb_install import install\n\n\n@install\nclass Other:\n    pass\n\n\ndef apply(kind):\n    return install(kind)\n";
 
 /// A name the body of a subclass in another module binds hides the base's method of the name
 /// (`ProjectDecls::own_binding`): an alias of a method of the body runs that method, another
@@ -5270,7 +5273,8 @@ const CB_INSTALL: &str =
 /// `super()` in the class run that method on its instances
 /// (`ProjectDecls::super_targets_complete`). A function another module stores under the name
 /// through a receiver of no class may be bound on any instance
-/// (`ProjectDecls::callable_stored_untyped`): the call keeps the method as a candidate only.
+/// (`ProjectDecls::callable_stored_untyped`): the call keeps the method as a candidate only,
+/// unless the only project use of the function is a class decorator of another class.
 fn steps_class_body_bindings() -> Vec<Step> {
     vec![
         Step::new(
@@ -5345,6 +5349,25 @@ fn steps_class_body_bindings() -> Vec<Step> {
             ("pkg/cb_wrap.py", "EFF101 [heuristic]"),
         ])
         .absent(&[("pkg/cb_use.py", "EFF101"), ("pkg/cb_wrap.py", "EFF101")]),
+        Step::new(
+            "a class decorator of another class is the only use of the function",
+            vec![Action::Create(
+                "pkg/cb_decorated.py",
+                CB_DECORATED.to_owned(),
+            )],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101"), ("pkg/cb_wrap.py", "EFF101")]),
+        Step::new(
+            "a call hands the function a value of no class",
+            vec![save("pkg/cb_decorated.py", CB_DECORATED_HANDING)],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/cb_use.py", "EFF101")]),
+        Step::new(
+            "the decorated class is deleted",
+            vec![Action::Delete("pkg/cb_decorated.py")],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101 [heuristic]")]),
         Step::new(
             "the module storing it is deleted",
             vec![Action::Delete("pkg/cb_install.py")],

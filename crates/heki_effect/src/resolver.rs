@@ -928,6 +928,19 @@ pub struct StoresElsewhere {
     /// name on any class or instance may find it ([`ProjectDecls::callable_stored_untyped`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_callables: BTreeSet<String>,
+    /// Those of them a function of its own that is no method stores through its own parameter
+    /// instead, as `(function, position, name)`: such a store binds on the classes the project's
+    /// calls of the function hand the parameter ([`ProjectDecls::hooked_class`]), and on any class
+    /// where a call hands it something else or no call hands it a class
+    /// ([`ProjectDecls::callable_stored_untyped`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub param_callables: BTreeSet<(String, u8, String)>,
+    /// The parameters of project functions that are no methods a call of its code hands a value
+    /// that may be a class object but no project class heki names (`add_get(kind)` with `kind` a
+    /// value of no class), or its own first parameter otherwise than as
+    /// [`Self::handed_params`] lists, as `(function, position)`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub handed_unknown: BTreeSet<(String, u8)>,
     /// Those of them it stores through a global of a project module, by the global's fqn
     /// (`api.service.fetch = fake`, `setattr(service, "fetch", fake)` after
     /// `from api import service`): what a global holds is decided after the stores, so the

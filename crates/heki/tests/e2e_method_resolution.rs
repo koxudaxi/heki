@@ -2289,10 +2289,12 @@ async def alias_found_past_a_plain_base():
     Facade().load()  # EFF101
 "#;
 
-/// A function or another named object stored under a name through a receiver of no class (a
-/// class decorator's parameter, a helper's) may be bound on any class or instance: the lookup
-/// of that name runs it or the method. Another name, and a value of no named object, leave the
-/// method the one that runs.
+/// A function or another named object stored under a name through a receiver of no class may be
+/// bound on any class or instance: the lookup of that name runs it or the method. Through a
+/// class decorator's parameter it is bound on the classes the decorator is applied to, also
+/// through a helper the decorator hands the class to. Through a helper no call hands a class it
+/// is bound on any. Another name, and a value of no named object, leave the method the one that
+/// runs.
 const UNTYPED_STORES: &str = r#"import time
 
 
@@ -2308,6 +2310,10 @@ def add_get(cls):
 def add_put(cls):
     cls.put = quiet
     return cls
+
+
+def forwarded(cls):
+    return add_get(cls)
 
 
 def install(obj):
@@ -2339,6 +2345,11 @@ class Cached(Remote):
     pass
 
 
+@forwarded
+class Forwarded(Remote):
+    pass
+
+
 async def decorated():
     Offline().get()  # EFF101 [heuristic]
 
@@ -2352,7 +2363,11 @@ async def another_name():
 
 
 async def another_class():
-    Cached().get()  # EFF101 [heuristic]
+    Cached().get()  # EFF101
+
+
+async def through_a_helper():
+    Forwarded().get()  # EFF101 [heuristic]
 
 
 async def stored_by_a_helper(remote: Remote):
@@ -2373,6 +2388,45 @@ class Record:
 
 async def alias_of_a_stored_name():
     Record().save()  # EFF101 [heuristic]
+"#;
+
+/// [`UNTYPED_STORES`]'s decorator called with a value of no class too: it may store on any class.
+const UNTYPED_STORES_HANDED_ANY: &str = r#"import time
+
+
+def quiet(self):
+    return 0
+
+
+def add_get(cls):
+    cls.get = quiet
+    return cls
+
+
+def make(kind):
+    return add_get(kind)
+
+
+class Remote:
+    def get(self):
+        time.sleep(1)
+
+
+@add_get
+class Offline(Remote):
+    pass
+
+
+class Cached(Remote):
+    pass
+
+
+async def decorated():
+    Offline().get()  # EFF101 [heuristic]
+
+
+async def another_class():
+    Cached().get()  # EFF101 [heuristic]
 "#;
 
 /// A metaclass's `__call__` may hand back an instance without running `__init__` (a singleton's
@@ -2725,6 +2779,11 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
     check_marks(
         "lookup_untyped_stores",
         &[("pkg/stores.py", UNTYPED_STORES)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_untyped_stores_handed_any",
+        &[("pkg/stores.py", UNTYPED_STORES_HANDED_ANY)],
         &["EFF101"],
     );
     check_marks(

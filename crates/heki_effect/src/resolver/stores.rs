@@ -813,6 +813,8 @@ struct Foreign {
     unnamed: BTreeSet<String>,
     untyped: BTreeSet<String>,
     untyped_callables: BTreeSet<String>,
+    param_callables: BTreeSet<(String, u8, String)>,
+    handed_unknown: BTreeSet<(String, u8)>,
     through_globals: BTreeMap<String, BTreeSet<String>>,
     untyped_past_guard: BTreeSet<String>,
     untyped_unnamed: bool,
@@ -899,6 +901,8 @@ impl Foreign {
             unnamed: self.unnamed,
             untyped_attrs: self.untyped,
             untyped_callables: self.untyped_callables,
+            param_callables: self.param_callables,
+            handed_unknown: self.handed_unknown,
             through_globals: self.through_globals,
             untyped_past_guard: self.untyped_past_guard,
             untyped_unnamed: self.untyped_unnamed,
@@ -928,6 +932,8 @@ impl Foreign {
             && out.handed_on.is_empty()
             && out.hook_sites.is_empty()
             && out.handed_classes.is_empty()
+            && out.param_callables.is_empty()
+            && out.handed_unknown.is_empty()
             && out.state_set_on.is_empty());
         any.then_some(out)
     }
@@ -3984,7 +3990,8 @@ impl<'c, 'f> Classifier<'c, 'f> {
 
     /// Notes the project classes the call hands as class objects to the parameters of a
     /// project function it may call ([`StoresElsewhere::handed_classes`]): by position before
-    /// any unpacking, or by keyword.
+    /// any unpacking, or by keyword. A parameter of a function that is no method the call hands
+    /// another value that may be a class object is noted too ([`StoresElsewhere::handed_unknown`]).
     fn hand_classes(
         &self,
         out: &mut Sink<'_>,
@@ -3994,12 +4001,20 @@ impl<'c, 'f> Classifier<'c, 'f> {
         star_from: Option<u8>,
     ) {
         let project = self.cx.project;
-        let handed: Vec<(usize, Vec<String>)> = (args.iter().chain(kwargs.iter().map(|(_, v)| v)))
-            .enumerate()
+        let passed: Vec<VarId> = args
+            .iter()
+            .chain(kwargs.iter().map(|(_, v)| v))
+            .copied()
+            .collect();
+        let handed: Vec<(usize, Vec<String>)> = (passed.iter().enumerate())
             .filter(|(_, v)| self.known_class_objects(**v))
             .map(|(i, v)| (i, self.class_objects(*v)))
             .collect();
-        if handed.is_empty() {
+        let unknown: Vec<usize> = (passed.iter().enumerate())
+            .filter(|(_, v)| self.hands_unknown(**v))
+            .map(|(i, _)| i)
+            .collect();
+        if handed.is_empty() && unknown.is_empty() {
             return;
         }
         let callees = match self.types.ty(callee) {
@@ -4032,8 +4047,22 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     (out.foreign.handed_classes)
                         .extend(classes.iter().map(|c| (fqn.clone(), k, c.clone())));
                 }
+                if !decl.is_method && unknown.contains(&at) {
+                    out.foreign.handed_unknown.insert((fqn.clone(), k));
+                }
             }
         }
+    }
+
+    /// Whether `v`, an argument of a call, may be a class object heki names no project class
+    /// for: a value [`Self::may_be_class`] that is not one of known project classes, nor the
+    /// first parameter a function that is no method hands on unchanged, whose own handovers
+    /// decide ([`StoresElsewhere::handed_params`]).
+    fn hands_unknown(&self, v: VarId) -> bool {
+        let f = self.s.f;
+        let own_first = f.owner_class_qualname.is_none()
+            && (f.params.first()).is_some_and(|p| self.s.shape.copy_root(v) == p.var);
+        !own_first && !self.known_class_objects(v) && self.may_be_class(v)
     }
 
     /// The project class, canonical, that the module `module` holds under `name`: what calling
@@ -4416,7 +4445,17 @@ impl<'c, 'f> Classifier<'c, 'f> {
             // A special method stored through a parameter binds on the classes handed to it
             // ([`ProjectDecls::hooked_class`]); on an instance it binds nothing a lookup finds.
             if value.names_object() && !is_special_name(attr) && self.of_no_class(obj) {
-                out.foreign.untyped_callables.insert(attr.to_owned());
+                match self
+                    .own_param_of(obj)
+                    .filter(|_| self.s.f.owner_class_qualname.is_none())
+                {
+                    Some((fqn, k)) => {
+                        (out.foreign.param_callables).insert((fqn, k, attr.to_owned()));
+                    }
+                    None => {
+                        out.foreign.untyped_callables.insert(attr.to_owned());
+                    }
+                }
             }
             if let Some(global) = self.global_receiver(obj) {
                 let attrs = out.foreign.through_globals.entry(global).or_default();
@@ -5907,6 +5946,16 @@ type Handovers = FxHashMap<(String, u8), FxHashMap<(String, u8), Asker>>;
 /// The classes, by parameter, handed to it (`got`, with the code that sees the handover).
 type HandedClasses = FxHashMap<(String, u8), FxHashMap<String, Asker>>;
 
+/// The names under which functions store named objects through their own parameters, with the
+/// code that sees each store ([`StoresElsewhere::param_callables`]), and the parameters any call
+/// hands a value of no project class ([`StoresElsewhere::handed_unknown`]): a test's call counts
+/// for production code too.
+#[derive(Default)]
+struct ParamStores {
+    names: FxHashMap<(String, u8), FxHashMap<String, Asker>>,
+    unknown: FxHashSet<(String, u8)>,
+}
+
 /// The classes the parameter `key` gets: those handed to it and to every parameter handed on to
 /// it, along any chain of `handovers`; with `only`, those the code it names hands alone.
 fn handed_to<'g>(
@@ -6130,6 +6179,7 @@ impl ProjectDecls {
             FxHashMap::default();
         let mut handed: FxHashMap<(String, u8), FxHashMap<String, Asker>> = FxHashMap::default();
         let mut handovers: Handovers = FxHashMap::default();
+        let mut through_params = ParamStores::default();
         // The module `fqn` is in (or names), and the rest of it, when that is not `m`.
         let owner = |fqn: &str, m: &ModuleDecls| {
             let (owner, rest) = self.split_module(fqn)?;
@@ -6195,6 +6245,16 @@ impl ProjectDecls {
                 let to = handovers.entry((self.canonical(callee), *k)).or_default();
                 seen_by(to.entry((self.canonical(from), 0)), by);
             }
+            for (fqn, k, attr) in &stores.param_callables {
+                let names = through_params
+                    .names
+                    .entry((self.canonical(fqn), *k))
+                    .or_default();
+                seen_by(names.entry(attr.clone()), by);
+            }
+            for (fqn, k) in &stores.handed_unknown {
+                through_params.unknown.insert((self.canonical(fqn), *k));
+            }
             // A module's own global counts too: an import in a function of the module binds it
             // without loading it (`from pkg.rows import ROWS` in `pkg.rows` itself), which the
             // module's own tables do not see ([`heki_ir::ModuleConstants::tables`]).
@@ -6254,7 +6314,7 @@ impl ProjectDecls {
                 }
             }
         }
-        self.join_hooked_classes(&mut out, &hook_params, handed, &handovers);
+        self.join_hooked_classes(&mut out, &hook_params, handed, &handovers, &through_params);
         out.held = touched
             .into_iter()
             .filter_map(|(module, into)| {
@@ -6278,8 +6338,9 @@ impl ProjectDecls {
         hook_params: &FxHashMap<(String, u8), FxHashMap<String, Asker>>,
         handed: HandedClasses,
         handovers: &Handovers,
+        through_params: &ParamStores,
     ) {
-        if hook_params.is_empty() {
+        if hook_params.is_empty() && through_params.names.is_empty() {
             return;
         }
         let mut got = handed;
@@ -6319,6 +6380,37 @@ impl ProjectDecls {
                     let on_param = out.hook_param_classes.entry(key.clone()).or_default();
                     seen_by(on_param.entry(class.clone()), seen);
                 }
+            }
+        }
+        // A named object stored through a parameter binds on those classes alone where the
+        // project's calls hand the parameter nothing else, along any chain of handovers: a
+        // parameter handed on that no call hands a class may be handed anything.
+        for (key, names) in &through_params.names {
+            let classes = handed_to(&any, &budget, key, (&got, handovers), None);
+            let handed_unknown = || {
+                let reached = reach(
+                    &budget,
+                    [key],
+                    |k, next| {
+                        let handing = handovers.get(k).into_iter().flatten();
+                        next.extend(handing.map(|(from, _)| from));
+                    },
+                    |k| {
+                        let open = through_params.unknown.contains(k)
+                            || handed_to(&any, &budget, k, (&got, handovers), None).is_empty();
+                        match open {
+                            true => Visit::Stop(()),
+                            false => Visit::Expand,
+                        }
+                    },
+                );
+                reached != Answer::Known(None)
+            };
+            if !classes.is_empty() && !handed_unknown() {
+                continue;
+            }
+            for (name, stored_by) in names {
+                seen_by(out.untyped_callables.entry(name.clone()), *stored_by);
             }
         }
     }
@@ -6546,7 +6638,10 @@ impl ProjectDecls {
 
     /// Whether a module whose stores the code `asker` names sees stores a named object (a
     /// function, a class) under `attr` through a receiver of no class
-    /// ([`StoresElsewhere::untyped_callables`]): any class or instance may then hold it.
+    /// ([`StoresElsewhere::untyped_callables`]): any class or instance may then hold it. Through
+    /// a parameter of a function, only where no project call hands the parameter a class or a
+    /// call hands it a value of no project class ([`StoresElsewhere::param_callables`]):
+    /// otherwise the store binds on the classes handed to it ([`Self::hooked_class`]).
     pub(super) fn callable_stored_untyped(&self, attr: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_callable_key(attr)));
         (self.elsewhere.untyped_callables.get(attr)).is_some_and(|by| sees(*by, asker))
