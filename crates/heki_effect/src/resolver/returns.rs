@@ -784,9 +784,9 @@ pub(super) fn record_return_facts(
     // functions may return ([`ProjectDecls::constructed`]): decided first, and read by the rest.
     let (news, typed): (Vec<_>, Vec<_>) = (typed.into_iter())
         .partition(|(_, ds)| (ds.iter()).any(|d| matches!(d.returned, Returned::Constructed)));
+    let mut completed = completed_alone(input, decls, kb);
     let mut held: Option<ModuleDecls> = None;
     if !news.is_empty() {
-        let completed = completed_alone(input, decls, kb);
         let facts = ReturnFacts {
             cx: TypeCtx::new(input, &completed, kb),
             candidates: &candidates,
@@ -807,7 +807,9 @@ pub(super) fn record_return_facts(
             }
         }
     }
-    let completed = completed_alone(input, held.as_ref().unwrap_or(decls), kb);
+    if let Some(held) = &held {
+        completed = completed_alone(input, held, kb);
+    }
     let facts = ReturnFacts {
         cx: TypeCtx::new(input, &completed, kb),
         candidates: &candidates,
