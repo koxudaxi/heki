@@ -1770,7 +1770,10 @@ fn a_high_candidate_writes_the_default_unresolved_only_over_a_defaults_table() {
         "{report:#}"
     );
     let (_, out, _) = p.heki(&["recommend"]);
-    assert!(out.contains("unresolved = \"unique\"\n  fail = true\n"), "{out}");
+    assert!(
+        out.contains("unresolved = \"unique\"\n  fail = true\n"),
+        "{out}"
+    );
 }
 
 #[test]

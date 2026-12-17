@@ -327,7 +327,10 @@ class Store:
         &allow("\"repo\", \"Store\""),
     );
     assert_eq!((code, notes.len()), (1, 1), "{out}");
-    assert!(notes[0].starts_with("error: `scopes` entry `repo`"), "{out}");
+    assert!(
+        notes[0].starts_with("error: `scopes` entry `repo`"),
+        "{out}"
+    );
     let (code, notes, out) = run("", &allow("\"pkg.repo\", \"Store\""));
     assert_eq!((code, notes.len()), (0, 0), "{out}");
 }

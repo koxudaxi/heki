@@ -1688,10 +1688,7 @@ fn a_forbidden_name_is_carved_out_like_a_forbidden_module() {
     kept.extend(by_name);
     for (extra, expected) in [
         ("", kept),
-        (
-            "allow-imports = [\"pkg.parser.base\"]\n",
-            by_name.to_vec(),
-        ),
+        ("allow-imports = [\"pkg.parser.base\"]\n", by_name.to_vec()),
         (
             "allow-imports = [\"pkg.parser.base._helper\"]\n",
             by_name.to_vec(),

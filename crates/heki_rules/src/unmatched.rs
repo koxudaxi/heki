@@ -1317,8 +1317,7 @@ pub(crate) fn unmatched_entries(
         .flat_map(|a| a.scopes.iter().flatten())
         .collect();
     scopes.retain(|scope| seen.insert(scope.text()));
-    if lambda_tables.is_empty() && scopes.is_empty() && keys.iter().all(|k| k.entries.is_empty())
-    {
+    if lambda_tables.is_empty() && scopes.is_empty() && keys.iter().all(|k| k.entries.is_empty()) {
         return Ok(Vec::new());
     }
     let mut names = ProjectNames::new(cx);

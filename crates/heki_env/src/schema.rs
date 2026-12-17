@@ -270,10 +270,7 @@ const EXAMPLES: &[(&str, &str)] = &[
         "import-boundaries.allow-imports",
         r#"["<stdlib>", "pkg.model.*"]"#,
     ),
-    (
-        "import-boundaries.forbid-imports",
-        r#"["pkg.backends.*"]"#,
-    ),
+    ("import-boundaries.forbid-imports", r#"["pkg.backends.*"]"#),
     (
         "import-boundaries.entry-packages",
         r#"["pkg.parser", "pkg.model"]"#,

@@ -902,9 +902,7 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
         ),
         (
             "external",
-            format!(
-                "forbid-imports = [\"pkg.db\"]\nallow-imports = [\"yaml.safe_load\"]\n{all}"
-            ),
+            format!("forbid-imports = [\"pkg.db\"]\nallow-imports = [\"yaml.safe_load\"]\n{all}"),
             vec![("pkg/api.py", "from yaml import safe_load\n")],
             false,
         ),
@@ -1113,9 +1111,7 @@ fn a_module_of_relative_imports_is_allowed_where_a_walk_reaches_it() {
     assert!(!stdout.contains("IMP201"), "{stdout}");
     assert_eq!(
         unused(&stderr),
-        [
-            "error: `allow-imports` entry `<stdlib>` of import-boundaries `no-db` allowed no access"
-        ],
+        ["error: `allow-imports` entry `<stdlib>` of import-boundaries `no-db` allowed no access"],
         "{stderr}"
     );
     assert_eq!(code, 1, "{stderr}");
@@ -1133,10 +1129,7 @@ fn an_allowed_pattern_covering_an_open_import_is_used_only_where_the_contract_ma
             true,
         ),
         // The open import is not reported without `unresolved = "report"`.
-        (
-            "allow-imports = [\"<stdlib>\", \"pkg.plugins.*\"]\n",
-            false,
-        ),
+        ("allow-imports = [\"<stdlib>\", \"pkg.plugins.*\"]\n", false),
         // A forbidden pattern that may match under the head, or none that can.
         (
             "forbid-imports = [\"pkg.*\"]\nallow-imports = [\"pkg.plugins.*\"]\nunresolved = \"report\"\n",
