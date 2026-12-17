@@ -5371,6 +5371,20 @@ fn steps_class_body_bindings() -> Vec<Step> {
         )
         .present(&[("pkg/cb_use.py", "EFF101"), ("pkg/cb_wrap.py", "EFF101")]),
         Step::new(
+            "the module storing it binds an alias of the function",
+            vec![save(
+                "pkg/cb_install.py",
+                &format!("{CB_INSTALL}\n\npatch = install\n"),
+            )],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/cb_use.py", "EFF101")]),
+        Step::new(
+            "the alias is removed",
+            vec![save("pkg/cb_install.py", CB_INSTALL)],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101"), ("pkg/cb_wrap.py", "EFF101")]),
+        Step::new(
             "a call hands the function a value of no class",
             vec![save("pkg/cb_decorated.py", CB_DECORATED_HANDING)],
         )

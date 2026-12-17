@@ -1195,27 +1195,42 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
         // A function storing through its parameters read otherwise than as the callee of a call
         // (handed to `map` or `partial`, aliased into a class body, returned by a factory) may be
         // called with anything.
-        let storing = |v: VarId| match named(v) {
-            Some(Ty::Ref(fqn)) => storing_fqn(&fqn),
+        // So is a project module read otherwise than for a member (handed to a helper, kept on
+        // an instance, captured by a closure): code heki does not follow may call its functions.
+        let escaping = |v: VarId, member: bool| match named(v) {
+            Some(Ty::Ref(fqn)) => storing_fqn(&fqn)
+                .or_else(|| (!member && project.module(&fqn).is_some()).then_some(fqn)),
             _ => None,
         };
-        // The binding of a name to a value of its own name (a `def` in the module body, a join
-        // of two definitions of the name) reads nothing: another name is a copy of it, which a
-        // join of values is too (`install if offline else wrap`).
+        let storing = |v: VarId| escaping(v, false);
+        // The binding of a name to a value of its own name (a `def` or an import in the module
+        // body, a join of two definitions of the name) reads nothing: another name is a copy of
+        // it, which a join of values is too (`install if offline else wrap`).
         let other_name = |name: Option<&str>, v: VarId| f.var_name(v) != name;
         for inst in insts(f) {
             let mut operands = inst.kind.operands();
-            match &inst.kind {
+            let member_of = match &inst.kind {
                 InstKind::Call {
                     callee_var: Some(callee),
                     ..
-                } => operands.retain(|v| v != callee),
+                } => {
+                    operands.retain(|v| v != callee);
+                    None
+                }
                 InstKind::StoreGlobal { name, value } if !other_name(Some(name), *value) => {
                     operands.clear();
+                    None
                 }
-                _ => {}
-            }
-            out.escaped.extend(operands.into_iter().filter_map(storing));
+                InstKind::AttrLoad { obj, .. }
+                | InstKind::AttrStore { obj, .. }
+                | InstKind::AttrDelete { obj, .. } => Some(*obj),
+                InstKind::MethodCall { recv, .. } => Some(*recv),
+                _ => None,
+            };
+            let escaped = operands
+                .into_iter()
+                .filter_map(|v| escaping(v, Some(v) == member_of));
+            out.escaped.extend(escaped);
         }
         let joined = (f.blocks.iter()).flat_map(|b| &b.phis).flat_map(|phi| {
             (phi.incoming.iter())
@@ -6437,11 +6452,20 @@ impl ProjectDecls {
         }
         let mut got = handed;
         let handing: FxHashSet<&(String, u8)> = handovers.values().flat_map(|h| h.keys()).collect();
+        // The functions storing named objects through a parameter that a class decorator
+        // applies: it leaves every parameter but the first its default.
+        let storing: FxHashSet<&str> = (through_params.names.keys())
+            .map(|k| k.0.as_str())
+            .collect();
+        let mut decorating: FxHashSet<String> = FxHashSet::default();
         for m in self.modules.values() {
             let class_by = Asker::of(m.test_module);
             for (qualname, decl) in &m.classes {
                 for d in &decl.decorators {
                     let key = (self.canonical(&d.head), 0);
+                    if storing.contains(key.0.as_str()) {
+                        decorating.insert(key.0.clone());
+                    }
                     if hook_params.contains_key(&key) || handing.contains(&key) {
                         let class = self.canonical(&format!("{}.{qualname}", m.module_name));
                         seen_by(got.entry(key).or_default().entry(class), class_by);
@@ -6485,10 +6509,15 @@ impl ProjectDecls {
             let calls_noted = (self.split_module(&key.0))
                 .and_then(|(module, qualname)| module.functions.get(qualname))
                 .is_some_and(|d| d.stores_on_params & (1u64 << key.1) != 0);
+            // The function, or a module holding it, read otherwise than as a callee.
+            let mut holders = std::iter::successors(Some(key.0.as_str()), |p| {
+                p.rsplit_once('.').map(|(head, _)| head)
+            });
             let open = classes.is_empty()
                 || !calls_noted
                 || through_params.unknown.contains(key)
-                || through_params.escaped.contains(&key.0)
+                || holders.any(|p| through_params.escaped.contains(p))
+                || (key.1 != 0 && decorating.contains(&key.0))
                 || handovers.contains_key(key);
             if !open {
                 continue;

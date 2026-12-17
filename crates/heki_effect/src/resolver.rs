@@ -943,8 +943,9 @@ pub struct StoresElsewhere {
     pub handed_unknown: BTreeSet<(String, u8)>,
     /// The project functions that are no methods and store through a parameter
     /// ([`FunctionDecl::stores_on_params`]) its code reads otherwise than as the callee of a
-    /// call (`partial(install, cls)`, `patch = staticmethod(install)`): code heki does not follow
-    /// may call them with anything.
+    /// call (`partial(install, cls)`, `patch = staticmethod(install)`) or decorates, and the
+    /// project modules it reads otherwise than for a member (`setup(hooks)`): code heki does not
+    /// follow may call such a function, or one of such a module, with anything.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub escaped: BTreeSet<String>,
     /// Those of them it stores through a global of a project module, by the global's fqn

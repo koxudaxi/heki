@@ -2542,8 +2542,9 @@ async def unpacked():
 /// A function storing through its parameter, a class decorator of `Local`, handed another class
 /// in ways a call by its name does not show: a call in a function with no store of its own, an
 /// alias, a callback, a static method, a default, an unpacking, an instance, `partial`, `map`,
-/// a decorator factory, a conditional decorator and a decorator of the function itself. Each
-/// may store on `Remote` or a subclass.
+/// a decorator factory, a conditional decorator, a decorator of the function itself, and a
+/// class decorator leaving another parameter its default. Each may store on `Remote` or a
+/// subclass.
 /// The function only `Local`'s decorator uses binds on `Local` alone.
 const UNTYPED_STORES_OTHER_CALLS: &str = r#"import os
 import time
@@ -2680,6 +2681,14 @@ class Remote:
     def registered(self):
         time.sleep(1)
 
+    def other_default(self):
+        time.sleep(1)
+
+
+def by_other_default(cls, *, target=Remote):
+    target.other_default = quiet
+    return cls
+
 
 @by_keyword
 @by_alias
@@ -2695,8 +2704,12 @@ class Remote:
 @conditional
 @decorator_only
 @registered
+@by_other_default
 class Local:
     pass
+
+
+by_other_default(Local, target=Local)
 
 
 def setup_keyword():
@@ -2802,12 +2815,17 @@ async def registered_hook():
     Remote().registered()  # EFF101 [heuristic]
 
 
+async def other_default():
+    Remote().other_default()  # EFF101 [heuristic]
+
+
 async def decorated():
     Remote().decorated()  # EFF101
 "#;
 
 /// [`UNTYPED_STORES_OTHER_CALLS`] across modules: the decorator a member of its module, handed
-/// to `map` as one in another module (also by its dotted path), may store on any class. One only applied as a decorator
+/// to `map` as one in another module (also by its dotted path), or one of a module handed to a
+/// helper or captured by a closure, may store on any class. One only applied as a decorator
 /// binds on its class alone.
 const UNTYPED_STORES_HOOKS: &str = r#"def quiet(self=None):
     return 0
@@ -2827,10 +2845,26 @@ def decorator_only(target):
     target.decorated = quiet
     return target
 "#;
+const UNTYPED_STORES_HANDED_MODULE: &str = r#"def quiet(self=None):
+    return 0
+
+
+def by_helper(target):
+    target.by_helper = quiet
+    return target
+"#;
+const UNTYPED_STORES_CAPTURED_MODULE: &str = r#"def quiet(self=None):
+    return 0
+
+
+def by_closure(target):
+    target.by_closure = quiet
+    return target
+"#;
 const UNTYPED_STORES_HOOKED: &str = r#"import time
 
 import pkg.hooks
-from pkg import hooks
+from pkg import captured, handed, hooks
 
 
 class Remote:
@@ -2840,6 +2874,12 @@ class Remote:
     def by_path(self):
         time.sleep(1)
 
+    def by_helper(self):
+        time.sleep(1)
+
+    def by_closure(self):
+        time.sleep(1)
+
     def decorated(self):
         time.sleep(1)
 
@@ -2847,6 +2887,8 @@ class Remote:
 @hooks.by_map
 @hooks.by_path
 @hooks.decorator_only
+@handed.by_helper
+@captured.by_closure
 class Local:
     pass
 
@@ -2855,12 +2897,36 @@ patched = list(map(hooks.by_map, [Remote]))
 patched_by_path = list(map(pkg.hooks.by_path, [Remote]))
 
 
+def setup(module):
+    module.by_helper(target=Remote)
+
+
+setup(handed)
+
+
+def later():
+    from pkg import captured as local
+
+    return lambda: local.by_closure(Remote)
+
+
+later()()
+
+
 async def mapped():
     Remote().mapped()  # EFF101 [heuristic]
 
 
 async def by_path():
     Remote().by_path()  # EFF101 [heuristic]
+
+
+async def by_helper():
+    Remote().by_helper()  # EFF101 [heuristic]
+
+
+async def by_closure():
+    Remote().by_closure()  # EFF101 [heuristic]
 
 
 async def decorated():
@@ -3243,6 +3309,8 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
         "lookup_untyped_stores_hooks",
         &[
             ("pkg/hooks.py", UNTYPED_STORES_HOOKS),
+            ("pkg/handed.py", UNTYPED_STORES_HANDED_MODULE),
+            ("pkg/captured.py", UNTYPED_STORES_CAPTURED_MODULE),
             ("pkg/app.py", UNTYPED_STORES_HOOKED),
         ],
         &["EFF101"],
