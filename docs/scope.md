@@ -292,9 +292,10 @@ object heki does not name (`flush = build()`, a lambda, an import, a binding on 
 leaves the definition after it one candidate of the call, with no exact claim. A name bound to a
 method of a class of the module (`flush = close`, `fetch = Client.fetch`) runs that method. A
 `classmethod` or a `staticmethod` read from another class (`make = Factory.make`) is the object
-that read gives, a method bound to `Factory` or a plain function, and a call through the class
-holding it runs that object, as for a class of another module. A binding under
-`if TYPE_CHECKING:` binds nothing.
+that read gives, as for a class of another module: a method bound to `Factory`, which a call
+through the class or an instance runs, or a plain function, which a call through the class runs.
+An instance binds such a function to its first parameter, and heki leaves that call unresolved.
+A binding under `if TYPE_CHECKING:` binds nothing.
 A `def` the class body runs on some paths only (under `if sys.platform == "win32":`, in a `try`
 whose handler finishes the body) leaves the definition after it a candidate too: the call is
 exact only when every candidate gives the same fact. The `__init__` a `@dataclass` with init on
