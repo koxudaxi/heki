@@ -9167,6 +9167,38 @@ fn module_project(name: &str, config: &str, source: &str) -> Project {
     p
 }
 
+/// Hundreds of classes holding a client of one of two classes in an attribute of one name, each
+/// storing the second under a test of its own token: the module's stores are indexed once by
+/// name and class, not read again for each class asking about its attribute.
+#[test]
+fn hundreds_of_classes_storing_one_attribute_name_read_the_stores_once() {
+    const N: usize = 1_000;
+    let source = |n: usize| {
+        let mut lines = vec!["import requests".to_owned()];
+        for i in 0..n {
+            lines.push(format!(
+                "\n\nclass Worker{i}:\n    def __init__(self, token: str | None):\n        self.token = token\n        self.client = requests.Session()\n\n    def configure(self):\n        if self.token is not None:\n            self.client = Client()\n\n    async def run(self, url):\n        return self.client.get(url)"
+            ));
+        }
+        lines.push(
+            "\n\nclass Client:\n    def get(self, url):\n        return requests.get(url)\n"
+                .to_owned(),
+        );
+        lines.join("\n")
+    };
+    // The index is no walk with a budget: it is timed.
+    let (small_found, found) = timed_linear(N / 10, N, |n| {
+        let name = format!("bounds_bound_attribute_stores_{n}");
+        let p = module_project(&name, "[project]\nname = \"t\"\n", &source(n));
+        let ((_, stdout, _), took) = common::timed(|| p.check(&["--output-format", "json"]));
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let found = diags.iter().filter(|d| d["rule_code"] == "EFF101").count();
+        (found, took)
+    });
+    // The reports of the classes share their blocking call: the output folds them into one.
+    assert_eq!((small_found, found), (1, 1));
+}
+
 /// `EFF112` selected on top of the default rules.
 const EFF112_CONFIG: &str =
     "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF112\"]\n";
