@@ -21,11 +21,12 @@ data-key = true
 While the rule runs, a value of a declared union admitting `bool` and `int` or `float`
 (`Scalar: TypeAlias = bool | int | float | str | None`), or a sequence or set of one, counts too.
 heki follows the value through assignments, items, values, and subscripts of it (`.get()`,
-`.values()`, `.items()`, iteration, also in a comprehension or a generator expression),
-sequences built of it (a list or tuple display, `list()`, `zip()`, `sorted()`, `append`, a
-generator yielding it), returns, and the calls of the project. An attribute a row declares is followed on instances of
-the class and of its subclasses (`Sub.model_validate_json(text).enum`), except a subclass that
-declares or stores the attribute itself.
+`.values()`, `.items()`, `next()`, iteration, also in a comprehension or a generator
+expression), sequences built of it (a list or tuple display, `list()`, `zip()`, `sorted()`,
+`append`, a generator yielding it), returns, and the calls of the project. An attribute a row
+declares is followed on instances of the class and of its subclasses
+(`Sub.model_validate_json(text).enum`), except a subclass that declares or stores the attribute
+itself.
 
 The sites are:
 

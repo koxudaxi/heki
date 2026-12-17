@@ -1178,6 +1178,9 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 s if HOLDING_BUILTINS.contains(&s) && args.contains(&v) => {
                     out.push(Step::To(dst, kind.holding()));
                 }
+                // `next(items)` gives back an item, `next(items, default)` may give `default`.
+                "builtins.next" if first => out.push(Step::To(dst, kind.value())),
+                "builtins.next" if args.get(1) == Some(&v) => out.push(Step::To(dst, kind)),
                 s if (LIST_PUTS.iter()).any(|&(put, i)| put == s && args.get(i) == Some(&v)) => {
                     out.extend(recv.map(|r| Step::To(r, kind.holding())));
                 }
