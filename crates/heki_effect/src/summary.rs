@@ -2530,11 +2530,11 @@ impl<'a> Extractor<'a> {
     /// [`ArgBinding::param_class`] of the parameter `param` the argument `var` is: the method's
     /// own class for `self`, else the project class the parameter's annotation names. A `None`
     /// default makes the annotation an implicit `Optional` (PEP 484 before 2018). Where a test
-    /// on the path to the call narrows the value, the class it leaves the value an instance of
-    /// for certain replaces it when it derives from that class. A test of a class that does not
-    /// leaves none: it passes an instance of a class deriving from both outside the project, or
-    /// of a class registered with an ABC, which may run the methods of either. So does a test
-    /// leaving several classes, an unknown one, or one another class may pass.
+    /// on the path to the call narrows the value to classes deriving from that class, the one
+    /// class it leaves the value an instance of for certain replaces it. A test of a class that
+    /// does not derive from it leaves none: it passes an instance of a class deriving from both
+    /// outside the project, or of a class registered with an ABC, which may run the methods of
+    /// either. So does a test leaving the value of unknown class.
     fn own_param_class(&self, var: VarId, param: u8) -> Option<SharedLine> {
         let declared = if self.self_vars.contains(&var) {
             self.own_line()?
@@ -2549,11 +2549,20 @@ impl<'a> Extractor<'a> {
         if self.narrowed.get(self.pos.0, var).is_none() {
             return Some(declared);
         }
-        match (self.narrowed).certain_val_at(self.pos.0, var, self.types.get(&var))? {
-            Val::Inst(class, _) if self.cx.project.derives_from(class, declared.class()) => {
-                Some(self.cx.project.lineage(class, false))
-            }
-            _ => None,
+        let project = self.cx.project;
+        let left = self
+            .val(var)
+            .map_or(&[][..], |v| v.closed().instance_classes());
+        if left.is_empty()
+            || !left
+                .iter()
+                .all(|c| project.derives_from(c, declared.class()))
+        {
+            return None;
+        }
+        match (self.narrowed).certain_val_at(self.pos.0, var, self.types.get(&var)) {
+            Some(Val::Inst(class, _)) => Some(project.lineage(class, false)),
+            _ => Some(declared),
         }
     }
 
