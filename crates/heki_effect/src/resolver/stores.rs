@@ -4884,7 +4884,6 @@ struct StoredValue<'t> {
     var: VarId,
 }
 
-
 /// Most names [`exported_names`] reads from an `__all__`: each name a star import of the module
 /// binds is looked up in the list. Literal `__all__` lists of real packages hold up to about 900.
 const MAX_EXPORTS: usize = 4096;
