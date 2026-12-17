@@ -10,7 +10,7 @@
 //! listed directory, a name bound again, a helper changing the path on some paths only or in some
 //! implementations only). A second project keeps changes off Windows through helpers returning a
 //! test of the platform (and every way their names are bound again), a set kept in a local
-//! variable, a module tuple, and a helper raising on Windows before the change; it leaves out
+//! variable, a module tuple, and a helper raising on Windows before the change. It leaves out
 //! changes after the working directory moves, and reports changes after loops joining two tests.
 
 mod common;
