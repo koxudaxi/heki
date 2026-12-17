@@ -10378,25 +10378,6 @@ impl ProjectDecls {
         class == base || self.is_subclass(&class, &base)
     }
 
-    /// Whether `class` derives from the project class `base` and every project class along its
-    /// MRO is on the MRO of `base` or derives from it: an instance of `class` is of no project
-    /// class unrelated to `base` (`Writable(Cache)` for `Cache`, not `DiskStore(Store, Disk)` for
-    /// `Store`). A base follows every class deriving from it along an MRO, so one pass from its
-    /// end sees the bases of each class first, and no MRO of a class along it is computed.
-    pub(crate) fn within_family(&self, class: &str, base: &str) -> bool {
-        let (line, base) = (self.mro(&self.canonical(class)), self.canonical(base));
-        let above = self.mro(&base);
-        let mut below: FxHashSet<&str> = FxHashSet::default();
-        for c in line.iter().rev() {
-            if *c == base || (self.direct_bases(c).iter()).any(|b| below.contains(b.as_str())) {
-                below.insert(c);
-            } else if !above.contains(c) && self.is_project_class(c) {
-                return false;
-            }
-        }
-        below.contains(line[0].as_str())
-    }
-
     /// The method resolution order of `class`: Python's C3 linearization of its project bases;
     /// an external base stands for itself (its bases are not known). A hierarchy C3 cannot
     /// linearize (Python rejects the class statement, or a cycle) keeps the depth-first,
