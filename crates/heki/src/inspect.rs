@@ -317,11 +317,14 @@ fn run_walk(args: &InspectArgs, name: &str) -> Result<ExitCode> {
     };
     let compared = compared?;
     let files = Files::new(&indexed);
-    let place = |place: &[heki_effect::walks::Step], site: &heki_effect::walks::WalkSite| {
+    // Each file's lines are indexed once: a contract may list thousands of places in one file.
+    let mut lines: FxHashMap<&Path, heki_ast::LineIndex> = FxHashMap::default();
+    let mut place = |place: &[heki_effect::walks::Step], site: &heki_effect::walks::WalkSite| {
         let file = files.of(&site.func);
         let at = file.map(|f| {
-            let line = heki_ast::LineIndex::from_source(&f.source).line(site.span.start);
-            format!("{}:{line}", f.rel)
+            let index = (lines.entry(f.path.as_path()))
+                .or_insert_with(|| heki_ast::LineIndex::from_source(&f.source));
+            format!("{}:{}", f.rel, index.line(site.span.start))
         });
         WalkPlace {
             place: heki_effect::walks::place_text(place),

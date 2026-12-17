@@ -347,7 +347,10 @@ fn missing_places(
             }
             nodes = below;
         }
-        let Some((first, above)) = first.filter(|_| !deep) else {
+        // A place the mirror reads is reached, though no read stands for a place above it (a
+        // helper's result read on, when the helper reads nothing there itself).
+        let read = nodes.iter().any(|&n| tree.nodes[n].read);
+        let Some((first, above)) = first.filter(|_| !deep && !read) else {
             continue;
         };
         let missing = &place[..first];
