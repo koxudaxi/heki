@@ -54,7 +54,7 @@ forbid = ["reads-environment", "import-probes"]
 
 | `forbid` token | Forbids |
 | -------------- | ------- |
-| `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`, `blocking-sync`, `sleep` | that blocking effect |
+| `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`, `blocking-sync`, `sleep` | that blocking effect, as the ecosystem catalog tags the calls: `requests.get` is `blocking-net`, `sqlite3.Connection.execute` `blocking-db`, `open` `blocking-fs`, `subprocess.run` `blocking-subprocess`, `threading.Lock.acquire` `blocking-sync`, `time.sleep` `sleep` |
 | `blocking` | all six blocking effects |
 | `mutates-params` | changing a parameter in place (for a method, `self` is a parameter) |
 | `reads-environment` | reading the environment the program runs in: calling or reading what the ecosystem catalog tags `environment` (below), such as the environment variables, the platform, the interpreter, and the installed packages. It does not include import probes (`import-probes`) |

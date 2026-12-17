@@ -267,7 +267,9 @@ functions that may change the target without the call.
 - The names of `import-boundaries` are module names and module patterns (`shop.web.*`), never a
   class.
 - A name may be a glob with `*`, `?`, `[...]`, or `{a,b}`. A project name that matches nothing in
-  the analyzed files is reported as a warning ([Entries that match nothing](governance.md#entries-that-match-nothing)).
+  the analyzed files is reported: an error in `targets`, `scopes`, `importers`, and `producers`,
+  which fails the run, and a warning in the other keys
+  ([Entries that match nothing](governance.md#entries-that-match-nothing)).
 
 [How contracts apply](advanced.md#how-contracts-apply) gives every rule of matching, globs and
 private names included.

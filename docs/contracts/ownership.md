@@ -987,7 +987,8 @@ allowed-callers = ["@domain"]
 
 A function of `shop.web` that assigns `order._total`, calls `order._recalc()`, and reads
 `order._total` gets one report from each table (`MUT201`, `MUT204`, `MUT203`). In `call-owners`
-the glob names the methods only ([Attribute tables in call-owners](advanced.md#attribute-tables-in-call-owners)).
+the glob names the methods it matches (`_recalc`), and the attributes it matches are no call
+targets ([Attribute tables in call-owners](advanced.md#attribute-tables-in-call-owners)).
 `<private>` in an `import-boundaries` table is about private modules, not members
 ([Private modules](imports.md#private-modules)).
 
