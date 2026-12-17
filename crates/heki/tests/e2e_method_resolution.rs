@@ -2184,10 +2184,14 @@ fn a_class_with_more_mros_than_heki_lists_stands_for_the_rest_by_an_unknown_base
 /// whose stubs lack the name (also a standard-library class), a private name of a builtin, and a
 /// project base first leave the project method the one that runs. A base heki reads no members of
 /// may define any name, a property's name too, and a standard-library class a private name.
+/// `Generic` defines none, also for a name the body binds to another class's method.
 const LIBRARY_BASES: &str = r#"import threading
 import time
+from typing import Generic, TypeVar
 
 from vendor import VendorClient
+
+T = TypeVar("T")
 
 
 class Base:
@@ -2236,6 +2240,14 @@ class Mapping(dict, Getters):
     pass
 
 
+class Repo(Generic[T], Base):
+    pass
+
+
+class Facade:
+    load = Repo.load
+
+
 class Wrapper(dict, Base):
     async def through_super(self):
         return super().get("k")  # EFF101 [heuristic]
@@ -2271,6 +2283,10 @@ async def private_name_of_a_standard_library_base():
 
 async def property_past_a_builtin():
     Mapping().get("k")  # EFF101 [heuristic]
+
+
+async def alias_found_past_a_plain_base():
+    Facade().load()  # EFF101
 "#;
 
 /// A function or another named object stored under a name through a receiver of no class (a

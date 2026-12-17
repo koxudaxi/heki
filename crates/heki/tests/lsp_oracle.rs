@@ -3881,6 +3881,12 @@ fn steps_held_functions() -> Vec<Step> {
         ("pkg/held_field.py", "EFF101 [heuristic]"),
         ("pkg/held_partial.py", "EFF101"),
     ];
+    // Past the store of `rest` under `run` through a parameter of no class, any class may hold it.
+    const ALL_REBOUND: &[(&str, &str)] = &[
+        ("pkg/held_factory.py", "EFF101"),
+        ("pkg/held_field.py", "EFF101 [heuristic]"),
+        ("pkg/held_partial.py", "EFF101 [heuristic]"),
+    ];
     vec![
         Step::new(
             "the factory returns a function that does not wait",
@@ -4178,7 +4184,7 @@ fn steps_held_functions() -> Vec<Step> {
             vec![save("pkg/held_defs.py", HELD_DEFS_POSITIONED_TABLE)],
         )
         .absent(TABLE)
-        .present(ALL),
+        .present(ALL_REBOUND),
         Step::new(
             "the partial object in the table holds nothing again",
             vec![save("pkg/held_defs.py", HELD_DEFS)],
@@ -4189,7 +4195,7 @@ fn steps_held_functions() -> Vec<Step> {
             vec![save("pkg/held_defs.py", HELD_DEFS_NO_WAIT_TABLE)],
         )
         .absent(TABLE)
-        .present(ALL),
+        .present(ALL_REBOUND),
         Step::new(
             "the partial object in the table holds nothing again, so the default waits",
             vec![save("pkg/held_defs.py", HELD_DEFS)],
