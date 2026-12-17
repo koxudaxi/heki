@@ -415,7 +415,10 @@ def test_the_heki_cache_keys_cover_every_build_input(
     for name, patterns in keys.items():
         assert all("*" not in p or (p.endswith("/**") and "*" not in p[:-3]) for p in patterns)
         assert f".github/workflows/{name}" in patterns
-    assert {p for p in keys["ci.yml"] if not p.startswith(".github/")} == {
+    # The test archive is built through the opt-level wrapper, the docs binary is not.
+    wrapper = {"scripts/ci_test_opt0.rs", "scripts/ci_test_wrapper.sh"}
+    assert wrapper <= set(keys["ci.yml"])
+    assert {p for p in keys["ci.yml"] if not p.startswith(".github/")} - wrapper == {
         p for p in keys["docs.yml"] if not p.startswith(".github/")
     }
     patterns = keys["ci.yml"]
