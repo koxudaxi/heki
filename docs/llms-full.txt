@@ -5383,7 +5383,11 @@ def cancel(order: Order) -> None:
 
 Before `cancel` is written, nothing is reported. With `cancel`, code outside the owners calls
 `set_status`, so the write in `set_status` is reported, in `shop/core/store.py`, a file the change
-did not touch. A call of `_set` in `cancel` would be reported at that call. A `forbidden-*` list
+did not touch. The report names the caller ("called from `shop.web.views.cancel` (line 6), which
+is not an owner", or the first two such callers and how many more) and lists the calls from where
+each path of calls starts down to `set_status` as related locations, so
+`heki check --touched shop/web/views.py` shows it. A call of `_set` in `cancel` would be reported
+at that call. A `forbidden-*` list
 judges the same function, so `forbidden-writers = ["shop.web.*"]` does not report `cancel`, whose
 write is judged in `set_status`. An effect boundary takes no `attribution` and reports each
 scope function that reaches what it forbids through calls of code outside its scopes
