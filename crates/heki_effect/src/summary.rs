@@ -1500,6 +1500,16 @@ struct AttrBinding {
     deletes: bool,
 }
 
+/// Whether the outcome of `test` on a value stays while the value is bound: its identity with
+/// `None`, its class, or its equality to literals, not its truth or its attributes, which a
+/// change in place may alter ([`Extractor::bound_tests`]).
+fn lasts(test: &GuardTest) -> bool {
+    matches!(
+        test,
+        GuardTest::IsNone | GuardTest::IsInstance(_) | GuardTest::Equals(_)
+    )
+}
+
 /// The classes of the instances a value of `value` may be, `None` where heki does not know
 /// them.
 fn known_classes(value: Option<Val>) -> Option<Vec<String>> {
@@ -8975,10 +8985,7 @@ impl<'a> Extractor<'a> {
         kept.unwrap_or_else(|| {
             let stable = |g: &InputGuard| {
                 g.subject.param == 0
-                    && matches!(
-                        g.test,
-                        GuardTest::IsNone | GuardTest::IsInstance(_) | GuardTest::Equals(_)
-                    )
+                    && lasts(&g.test)
                     && (g.subject.attr.as_deref())
                         .is_some_and(|b| b != attr && self.bound_once(holder, b))
             };
