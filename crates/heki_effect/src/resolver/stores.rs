@@ -4853,14 +4853,13 @@ impl StoredValue<'_> {
     /// not know, which a caller or the default may make any function
     /// (`def install(obj, callback=quiet): obj.save = callback`).
     fn may_be_callable(&self) -> bool {
-        match self.ty {
-            Some(Some(t)) => matches!(
+        self.ty.is_some_and(|t| match t {
+            Some(t) => matches!(
                 t.through_open(),
                 Ty::Ref(_) | Ty::Class(_) | Ty::OneOf(_) | Ty::Partial(..) | Ty::Getter(_)
             ),
-            Some(None) => self.handed,
-            None => false,
-        }
+            None => self.handed,
+        })
     }
 }
 
