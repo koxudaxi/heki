@@ -3017,13 +3017,25 @@ class Command:
     @property
     def raw(self):
         return getattr(self, "_raw")
+
+
+class Report:
+    @property
+    def options(self):
+        return argparse.Namespace()
+
+
+class SettingsReport(Report):
+    @property
+    def options(self):
+        return Settings()
 "#;
 
 const ONE_CLASS_USE: &str = r#"import argparse
 import logging
 import sqlite3
 
-from pkg.model import Cache, Command, Record
+from pkg.model import Cache, Command, Record, Report
 
 
 def parse() -> object:
@@ -3084,6 +3096,11 @@ def mark(obj) -> None:
 
 def mark_loaded(items: list[Any]) -> None:
     mark(items[0])
+
+
+def report(r: Report) -> None:
+    opts = r.options
+    opts.verbose = True
 "#;
 
 /// Under `"unique"`, the default, an access on an object heki ties to one class outside the
@@ -3091,9 +3108,9 @@ def mark_loaded(items: list[Any]) -> None:
 /// a method without an annotation gives it), an object of a class outside the project a caller
 /// passes (`sqlite3.connect(...)`), and a name a project class takes from a base outside the
 /// project (`update` of `Cache(dict)`), which makes the name no target's alone. Kept: a property
-/// whose value heki cannot tell, a library object whose class a target class derives from
-/// (`Ledger(logging.Logger)`, `Config(argparse.Namespace)`: the object may be one), an object
-/// typed `Any`, and a caller binding an instance of the target's class.
+/// whose value heki cannot tell or a subclass overrides, a library object whose class a target
+/// class derives from (`Ledger(logging.Logger)`, `Config(argparse.Namespace)`: the object may
+/// be one), an object typed `Any`, and a caller binding an instance of the target's class.
 #[test]
 fn unique_ties_an_object_to_one_class_outside_the_targets() {
     let p = Project::new("unique_one_class");
@@ -3149,6 +3166,7 @@ allowed-callers = ["pkg.model.*"]
             d(u, 35, "MUT205", "tweak", "debug"),
             d(u, 50, "MUT207", "push", "update"),
             d(u, 61, "MUT205", "mark", "verbose"),
+            d(u, 70, "MUT205", "report", "verbose"),
         ]
     );
 }
