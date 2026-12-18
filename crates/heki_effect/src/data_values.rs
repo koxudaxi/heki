@@ -1198,8 +1198,12 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     /// puts its items in the display.
     fn displayed(&self, elems: &[VarId], tuple: bool, v: VarId, kind: ValueKind) -> Vec<ValueKind> {
         let starred = |e: VarId| self.input.f.var_name(e) == Some(heki_ir::UNPACKED);
-        // Only the positions a tuple keeps apart need the elements before them: one look at
-        // each element, as for a display of no tuple.
+        if starred(v) {
+            return vec![kind.item().holding()];
+        }
+        // Only the positions a tuple keeps apart need the elements before them. Past them the
+        // value is one of the display's items, without a look at the other elements: a display
+        // of thousands of values costs one step per value.
         let kept = if tuple {
             elems.len().min(usize::from(POSITIONS))
         } else {
@@ -1208,14 +1212,14 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         let first_star = (elems[..kept].iter())
             .position(|e| starred(*e))
             .unwrap_or(kept);
-        (elems.iter().enumerate())
-            .filter(|(_, e)| **e == v)
-            .map(|(position, e)| match u8::try_from(position) {
-                _ if starred(*e) => kind.item().holding(),
-                Ok(at) if position < first_star => kind.in_tuple(at),
-                _ => kind.holding(),
-            })
-            .collect()
+        let mut out: Vec<ValueKind> = (0..first_star)
+            .filter(|i| elems[*i] == v)
+            .filter_map(|i| u8::try_from(i).ok().map(|at| kind.in_tuple(at)))
+            .collect();
+        if out.is_empty() || elems[first_star..].contains(&v) {
+            out.push(kind.holding());
+        }
+        out
     }
 
     /// The position a subscript's index names: a constant `int` from 0 on.
