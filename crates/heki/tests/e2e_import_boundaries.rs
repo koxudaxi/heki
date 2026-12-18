@@ -79,17 +79,17 @@ const H6_CONTRACTS: &str = r#"
 [[tool.heki.import-boundaries]]
 name = "facts-leaf"
 importers = ["pkg.facts"]
-allowed-imports = ["<stdlib>", "pkg._records"]
+allow-imports = ["<stdlib>", "pkg._records"]
 
 [[tool.heki.import-boundaries]]
 name = "shared-model-backends"
 importers = ["pkg.model.shared"]
-forbidden-imports = ["pkg.model.backend", "pkg.model.backend.*"]
+forbid-imports = ["pkg.model.backend", "pkg.model.backend.*"]
 
 [[tool.heki.import-boundaries]]
 name = "no-root-import"
 importers = ["pkg.*"]
-forbidden-imports = ["pkg"]
+forbid-imports = ["pkg"]
 "#;
 
 const SHARED: &str = r#"import importlib
@@ -157,7 +157,7 @@ fn the_three_contracts_of_the_request_give_five_reports() {
 
 /// Outside a package, only its public entry: every module but the package's own may import
 /// `app.billing`, and none of its submodules, however the import names them. `app.billing.*`
-/// names `app.billing` too, so the entry is carved out by `allowed-imports`. Without it, the
+/// names `app.billing` too, so the entry is carved out by `allow-imports`. Without it, the
 /// imports of the package itself are forbidden as well.
 #[test]
 fn modules_outside_a_package_import_only_its_entry() {
@@ -169,7 +169,7 @@ fn modules_outside_a_package_import_only_its_entry() {
 [[tool.heki.import-boundaries]]
 name = "billing-entry"
 exclude = ["app.billing", "app.billing.*"]
-forbidden-imports = ["app.billing.*"]
+forbid-imports = ["app.billing.*"]
 {allowed}
 message = "import `app.billing` and use what it exports"
 "#
@@ -188,7 +188,7 @@ message = "import `app.billing` and use what it exports"
         );
         p
     };
-    let p = billing("imp_entry", "allowed-imports = [\"app.billing\"]");
+    let p = billing("imp_entry", "allow-imports = [\"app.billing\"]");
     assert_eq!(
         reports(&p),
         [
@@ -221,17 +221,17 @@ fn groups_name_the_standard_library_the_project_and_the_rest() {
 [[tool.heki.import-boundaries]]
 name = "stdlib-only"
 importers = ["pkg.leaf"]
-allowed-imports = ["<stdlib>"]
+allow-imports = ["<stdlib>"]
 
 [[tool.heki.import-boundaries]]
 name = "no-third-party"
 importers = ["pkg.core"]
-forbidden-imports = ["<third-party>"]
+forbid-imports = ["<third-party>"]
 
 [[tool.heki.import-boundaries]]
 name = "inside"
 importers = ["pkg.inner"]
-allowed-imports = ["<project>"]
+allow-imports = ["<project>"]
 
 [[tool.heki.import-boundaries]]
 name = "sealed"
@@ -281,7 +281,7 @@ unresolved = "report"
 /// importers (a module pattern) and single imports (a pair, a table of its two sides) out, in
 /// one list.
 #[test]
-fn allowed_imports_and_ignored_pairs_carve_out_of_forbidden_ones() {
+fn allow_imports_and_ignored_pairs_carve_out_of_forbidden_ones() {
     {
         let ignored = r#"["pkg.views.admin", { importer = "pkg.views.legacy", imported = "pkg.db.session" }, { importer = "pkg.views.*", imported = "<stdlib>" }]"#;
         let p = project(
@@ -291,8 +291,8 @@ fn allowed_imports_and_ignored_pairs_carve_out_of_forbidden_ones() {
 [[tool.heki.import-boundaries]]
 name = "views"
 importers = ["pkg.views.*"]
-forbidden-imports = ["pkg.db*"]
-allowed-imports = ["pkg.db.api"]
+forbid-imports = ["pkg.db*"]
+allow-imports = ["pkg.db.api"]
 exclude = {ignored}
 "#
             ),
@@ -321,7 +321,7 @@ exclude = {ignored}
 fn every_import_that_runs_counts_and_type_checking_ones_with_the_key() {
     let contract = |key: &str| {
         format!(
-            "[tool.heki]\ntarget-version = \"py315\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-db\"\nimporters = [\"pkg.user\", \"pkg.opened\"]\nforbidden-imports = [\"pkg.db\"]\n{key}\n"
+            "[tool.heki]\ntarget-version = \"py315\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-db\"\nimporters = [\"pkg.user\", \"pkg.opened\"]\nforbid-imports = [\"pkg.db\"]\n{key}\n"
         )
     };
     let user = r#"from typing import TYPE_CHECKING
@@ -392,7 +392,7 @@ fn a_from_import_of_a_name_the_package_binds_imports_the_package() {
 [[tool.heki.import-boundaries]]
 name = "no-parse-module"
 importers = ["app"]
-forbidden-imports = ["pkg.parse", "pkg.lex"]
+forbid-imports = ["pkg.parse", "pkg.lex"]
 "#;
     let p = project("imp_from", contract);
     p.write("pkg/__init__.py", "from .parse import run\n");
@@ -410,18 +410,18 @@ forbidden-imports = ["pkg.parse", "pkg.lex"]
     let (code, _, stderr) = p.check(&[]);
     assert_eq!(code, 2, "{stderr}");
     assert!(
-        stderr.starts_with("error: pyproject.toml:9:22: import-boundaries.forbidden-imports entry `pkg.parse` names both the module `pkg.parse` and the name `parse` the package `pkg` binds\n"),
+        stderr.starts_with("error: pyproject.toml:9:19: import-boundaries.forbid-imports entry `pkg.parse` names both the module `pkg.parse` and the name `parse` the package `pkg` binds\n"),
         "{stderr}"
     );
     // An importer names modules only, so it reads one way. A pair is read by its imported side:
     // the error names the table's `imported`.
     let pairs = [
         (
-            "importers = [\"pkg.parse\"]\nforbidden-imports = [\"pkg.lex\"]",
+            "importers = [\"pkg.parse\"]\nforbid-imports = [\"pkg.lex\"]",
             None,
         ),
         (
-            "importers = [\"app\"]\nforbidden-imports = [\"pkg.lex\"]\nexclude = [{ importer = \"app\", imported = \"pkg.parse\" }]",
+            "importers = [\"app\"]\nforbid-imports = [\"pkg.lex\"]\nexclude = [{ importer = \"app\", imported = \"pkg.parse\" }]",
             Some("import-boundaries.exclude entry `pkg.parse`"),
         ),
     ];
@@ -452,7 +452,7 @@ fn a_dotted_name_a_star_import_may_bind_is_a_name_of_the_module() {
 [[tool.heki.import-boundaries]]
 name = "no-run"
 importers = ["app"]
-forbidden-imports = ["pkg.api.run"]
+forbid-imports = ["pkg.api.run"]
 "#;
     let p = project("imp_star_name", contract);
     p.write("pkg/__init__.py", "");
@@ -524,7 +524,7 @@ fn by_name_imports_are_exact_only_when_every_name_breaks_the_contract() {
 [[tool.heki.import-boundaries]]
 name = "app-imports"
 importers = ["app"]
-forbidden-imports = ["pkg.db", "pkg.cache", "pkg.plugins.*", "yaml.loader", "requests"]
+forbid-imports = ["pkg.db", "pkg.cache", "pkg.plugins.*", "yaml.loader", "requests"]
 {unresolved}
 "#
         )
@@ -584,10 +584,10 @@ forbidden-imports = ["pkg.db", "pkg.cache", "pkg.plugins.*", "yaml.loader", "req
 /// An allowed list that covers every module under the head of a by-name import leaves it
 /// unreported, and one that does not reports it as open.
 #[test]
-fn a_head_is_open_unless_the_allowed_imports_cover_it() {
+fn a_head_is_open_unless_the_allow_imports_cover_it() {
     let contract = |allowed: &str| {
         format!(
-            "[[tool.heki.import-boundaries]]\nname = \"plugins\"\nimporters = [\"app\"]\nallowed-imports = [{allowed}]\nunresolved = \"report\"\n"
+            "[[tool.heki.import-boundaries]]\nname = \"plugins\"\nimporters = [\"app\"]\nallow-imports = [{allowed}]\nunresolved = \"report\"\n"
         )
     };
     for (allowed, expected) in [
@@ -630,7 +630,7 @@ fn a_head_no_forbidden_pattern_can_match_is_no_report() {
         let p = project(
             "imp_head_forbidden",
             &format!(
-                "[[tool.heki.import-boundaries]]\nname = \"plugins\"\nimporters = [\"app\"]\nforbidden-imports = [{forbidden}]\nunresolved = \"report\"\n"
+                "[[tool.heki.import-boundaries]]\nname = \"plugins\"\nimporters = [\"app\"]\nforbid-imports = [{forbidden}]\nunresolved = \"report\"\n"
             ),
         );
         p.write("pkg/__init__.py", "");
@@ -664,7 +664,7 @@ fn an_unknown_by_name_import_breaks_no_list_of_names() {
         let p = project(
             "imp_unknown_names_only",
             &format!(
-                "[[tool.heki.import-boundaries]]\nname = \"names\"\nimporters = [\"app\"]\nforbidden-imports = [\"pkg.db.Session\"]\n{relative}unresolved = \"report\"\n"
+                "[[tool.heki.import-boundaries]]\nname = \"names\"\nimporters = [\"app\"]\nforbid-imports = [\"pkg.db.Session\"]\n{relative}unresolved = \"report\"\n"
             ),
         );
         p.write("pkg/__init__.py", "");
@@ -691,7 +691,7 @@ def run() -> None:
 fn reach_follows_the_chains_of_imports() {
     let contract = |reach: &str| {
         format!(
-            "[[tool.heki.import-boundaries]]\nname = \"startup\"\nimporters = [\"pkg.cli\"]\nforbidden-imports = [\"torch\", \"pkg.heavy\"]\nreach = \"{reach}\"\n"
+            "[[tool.heki.import-boundaries]]\nname = \"startup\"\nimporters = [\"pkg.cli\"]\nforbid-imports = [\"torch\", \"pkg.heavy\"]\nreach = \"{reach}\"\n"
         )
     };
     let write = |p: &Project| {
@@ -769,7 +769,7 @@ fn reach_skips_accepted_imports_and_reports_open_sites_on_the_way() {
 [[tool.heki.import-boundaries]]
 name = "startup"
 importers = ["pkg.cli"]
-forbidden-imports = ["pkg", "pkg.heavy", "pkg.plugins.*", "yaml.loader"]
+forbid-imports = ["pkg", "pkg.heavy", "pkg.plugins.*", "yaml.loader"]
 exclude = [{ importer = "pkg.lazy", imported = "pkg.heavy" }]
 reach = "all"
 unresolved = "report"
@@ -825,7 +825,7 @@ fn reach_enters_no_package_of_the_importer_on_a_chain_back_into_it() {
 [[tool.heki.import-boundaries]]
 name = "no-json"
 importers = ["pkg.a.x", "pkg.b.y"]
-forbidden-imports = ["json"]
+forbid-imports = ["json"]
 reach = "all"
 "#,
     );
@@ -855,7 +855,7 @@ fn reach_reports_no_forbidden_package_holding_the_importer() {
 [[tool.heki.import-boundaries]]
 name = "no-legacy"
 importers = ["pkg.legacy.x", "pkg.y"]
-forbidden-imports = ["pkg.legacy"]
+forbid-imports = ["pkg.legacy"]
 reach = "all"
 "#,
     );
@@ -891,12 +891,12 @@ fn import_chain_under(name: &str, modules: usize, contract: &str) -> Project {
 fn a_contract_whose_walks_stop_early_warns() {
     let contract = |name: &str| {
         format!(
-            "[[tool.heki.import-boundaries]]\n{name}importers = [\"c.*\"]\nforbidden-imports = [\"json\"]\nreach = \"all\"\n"
+            "[[tool.heki.import-boundaries]]\n{name}importers = [\"c.*\"]\nforbid-imports = [\"json\"]\nreach = \"all\"\n"
         )
     };
     // A contract walking no chain of imports gives no such warning.
     let direct =
-        "[[tool.heki.import-boundaries]]\nimporters = [\"c.m0\"]\nforbidden-imports = [\"os\"]\n";
+        "[[tool.heki.import-boundaries]]\nimporters = [\"c.m0\"]\nforbid-imports = [\"os\"]\n";
     let both = format!("{}\n{direct}", contract("name = \"no-json\"\n"));
     let p = import_chain_under("imp_reach_budget", 400, &both);
     let (code, _, err) = p.check(&["--output-format", "json"]);
@@ -935,8 +935,8 @@ fn a_contract_whose_walks_stop_early_warns() {
 fn invalid_contracts_are_configuration_errors() {
     for (contract, expected) in [
         (
-            "allowed-imports = [\"<django>\"]",
-            "unknown group `<django>` in import-boundaries.allowed-imports",
+            "allow-imports = [\"<django>\"]",
+            "unknown group `<django>` in import-boundaries.allow-imports",
         ),
         (
             "exclude = [\"pkg.a -> pkg.b\"]",
@@ -959,8 +959,8 @@ fn invalid_contracts_are_configuration_errors() {
             "unknown `unresolved` value `yes` in import-boundaries `bad`",
         ),
         (
-            "forbidden-imports = [\"pkg.[\"]",
-            "invalid glob `pkg.[` in import-boundaries.forbidden-imports",
+            "forbid-imports = [\"pkg.[\"]",
+            "invalid glob `pkg.[` in import-boundaries.forbid-imports",
         ),
         (
             "relative-imports = [\"<stdlib>\"]",
@@ -972,20 +972,20 @@ fn invalid_contracts_are_configuration_errors() {
             "group `<django>` in import-boundaries.relative-imports",
         ),
         (
-            "forbidden-imports = [\"pkg.a:\"]",
-            "invalid name `pkg.a:` in import-boundaries.forbidden-imports",
+            "forbid-imports = [\"pkg.a:\"]",
+            "invalid name `pkg.a:` in import-boundaries.forbid-imports",
         ),
         (
-            "allowed-imports = [\"pkg.a:\"]",
-            "invalid name `pkg.a:` in import-boundaries.allowed-imports",
+            "allow-imports = [\"pkg.a:\"]",
+            "invalid name `pkg.a:` in import-boundaries.allow-imports",
         ),
         (
             "exclude = [{ importer = \"pkg.a\", imported = \":B\" }]",
             "invalid name `:B` in import-boundaries.exclude",
         ),
         (
-            "allowed-imports = [\"<private>\"]",
-            "group `<private>` in import-boundaries.allowed-imports: the group names imports a \
+            "allow-imports = [\"<private>\"]",
+            "group `<private>` in import-boundaries.allow-imports: the group names imports a \
              contract forbids",
         ),
         (
@@ -1002,12 +1002,12 @@ fn invalid_contracts_are_configuration_errors() {
             "invalid package `app:Invoice` in import-boundaries.entry-packages",
         ),
         (
-            "importers = [\"<project>\"]\nforbidden-imports = [\"pkg.db\"]",
+            "importers = [\"<project>\"]\nforbid-imports = [\"pkg.db\"]",
             "group `<project>` in import-boundaries.importers: groups are only valid for imported \
              modules",
         ),
         (
-            "exclude = [\"<private>\"]\nforbidden-imports = [\"pkg.db\"]",
+            "exclude = [\"<private>\"]\nforbid-imports = [\"pkg.db\"]",
             "group `<private>` in import-boundaries.exclude: groups are only valid for \
              imported modules",
         ),
@@ -1081,7 +1081,7 @@ fn runtime_package(p: &Project) {
 
 /// A package copied into other packages under another name, whose modules may import each other
 /// only relatively: `relative-imports` lists them once, and an import naming one by its full
-/// name is reported, also when `allowed-imports` lists it too.
+/// name is reported, also when `allow-imports` lists it too.
 #[test]
 fn relative_imports_allow_a_module_only_through_a_relative_import() {
     for allowed in [
@@ -1091,7 +1091,7 @@ fn relative_imports_allow_a_module_only_through_a_relative_import() {
         let p = project(
             "imp_relative",
             &format!(
-                "[[tool.heki.import-boundaries]]\nname = \"runtime-leaf\"\nimporters = [\"pkg._runtime\", \"pkg._runtime.*\"]\nallowed-imports = [{allowed}]\nrelative-imports = [\"pkg._runtime\", \"pkg._runtime.*\"]\n"
+                "[[tool.heki.import-boundaries]]\nname = \"runtime-leaf\"\nimporters = [\"pkg._runtime\", \"pkg._runtime.*\"]\nallow-imports = [{allowed}]\nrelative-imports = [\"pkg._runtime\", \"pkg._runtime.*\"]\n"
             ),
         );
         runtime_package(&p);
@@ -1148,7 +1148,7 @@ def by_name(flag: bool, name: str) -> object:
 fn relative_imports_judge_every_spelling_of_an_import() {
     let contract = |keys: &str| {
         format!(
-            "[tool.heki]\ntarget-version = \"py315\"\n\n[[tool.heki.import-boundaries]]\nname = \"runtime-leaf\"\nimporters = [\"pkg._runtime\", \"pkg._runtime.*\"]\nallowed-imports = [\"<stdlib>\"]\nrelative-imports = [\"pkg\", \"pkg.*\"]\n{keys}\n"
+            "[tool.heki]\ntarget-version = \"py315\"\n\n[[tool.heki.import-boundaries]]\nname = \"runtime-leaf\"\nimporters = [\"pkg._runtime\", \"pkg._runtime.*\"]\nallow-imports = [\"<stdlib>\"]\nrelative-imports = [\"pkg\", \"pkg.*\"]\n{keys}\n"
         )
     };
     let exact = [
@@ -1220,7 +1220,7 @@ fn relative_imports_judge_every_spelling_of_an_import() {
 const COMBINED: &str = "import json\nimport pkg._runtime.b\nimport pkg.other\nfrom . import b\n";
 
 /// `relative-imports` alone allows only the relative imports of its modules; with
-/// `forbidden-imports`, a relative import of a module both name is allowed and only the forbidden
+/// `forbid-imports`, a relative import of a module both name is allowed and only the forbidden
 /// modules are reported besides; an import pair of `exclude` accepts an import by the full name.
 #[test]
 fn relative_imports_combine_with_the_other_lists() {
@@ -1235,14 +1235,14 @@ fn relative_imports_combine_with_the_other_lists() {
             ],
         ),
         (
-            format!("{relative}\nforbidden-imports = [\"pkg\", \"pkg.*\"]"),
+            format!("{relative}\nforbid-imports = [\"pkg\", \"pkg.*\"]"),
             vec![
                 "pkg/_runtime/a.py:2 IMP201 <module> pkg._runtime.b",
                 "pkg/_runtime/a.py:3 IMP201 <module> pkg.other",
             ],
         ),
         (
-            format!("{relative}\nallowed-imports = [\"<stdlib>\", \"pkg.*\"]"),
+            format!("{relative}\nallow-imports = [\"<stdlib>\", \"pkg.*\"]"),
             vec!["pkg/_runtime/a.py:2 IMP201 <module> pkg._runtime.b"],
         ),
         (
@@ -1292,7 +1292,7 @@ def by_name(flag: bool, name: str) -> object:
 fn a_by_name_import_keeps_the_reason_of_each_alternative() {
     let p = project(
         "imp_relative_reasons",
-        "[[tool.heki.import-boundaries]]\nname = \"rt\"\nimporters = [\"pkg._runtime.a\"]\nallowed-imports = [\"<stdlib>\"]\nrelative-imports = [\"pkg._runtime.*\"]\nunresolved = \"report\"\n",
+        "[[tool.heki.import-boundaries]]\nname = \"rt\"\nimporters = [\"pkg._runtime.a\"]\nallow-imports = [\"<stdlib>\"]\nrelative-imports = [\"pkg._runtime.*\"]\nunresolved = \"report\"\n",
     );
     runtime_package(&p);
     p.write("pkg/plugins/__init__.py", "__path__ = [\"/opt/plugins\"]\n");
@@ -1333,7 +1333,7 @@ fn a_by_name_import_keeps_the_reason_of_each_alternative() {
 fn an_importer_outside_the_package_cannot_import_its_modules() {
     let p = project(
         "imp_relative_outside",
-        "[[tool.heki.import-boundaries]]\nname = \"rt\"\nimporters = [\"app\"]\nallowed-imports = [\"<stdlib>\"]\nrelative-imports = [\"pkg._runtime.*\"]\n",
+        "[[tool.heki.import-boundaries]]\nname = \"rt\"\nimporters = [\"app\"]\nallow-imports = [\"<stdlib>\"]\nrelative-imports = [\"pkg._runtime.*\"]\n",
     );
     runtime_package(&p);
     p.write("app.py", "import json\nfrom pkg._runtime import b\n");
@@ -1373,7 +1373,7 @@ fn reach_judges_how_only_the_importer_names_its_imports() {
         let p = project(
             "imp_relative_reach",
             &format!(
-                "[[tool.heki.import-boundaries]]\nname = \"rt\"\nimporters = [\"pkg._runtime.a\"]\nforbidden-imports = [\"torch\"]\nrelative-imports = [\"pkg._runtime.*\"]\nreach = \"{reach}\"\n"
+                "[[tool.heki.import-boundaries]]\nname = \"rt\"\nimporters = [\"pkg._runtime.a\"]\nforbid-imports = [\"torch\"]\nrelative-imports = [\"pkg._runtime.*\"]\nreach = \"{reach}\"\n"
             ),
         );
         runtime_package(&p);
@@ -1392,7 +1392,7 @@ const NAMES_CONTRACT: &str = r#"
 [[tool.heki.import-boundaries]]
 name = "ref-not-model"
 importers = ["app.ref.*"]
-forbidden-imports = ["app.model.*"]
+forbid-imports = ["app.model.*"]
 "#;
 
 /// A project whose reference layer imports names of a model module, the second one `second`.
@@ -1541,20 +1541,20 @@ fn a_baseline_entry_of_an_import_keeps_its_group_when_written_per_name() {
     assert!(!err.contains("in no group"), "{err}");
 }
 
-/// `allowed-imports` and the imported side of an import pair name one name of a module
+/// `allow-imports` and the imported side of an import pair name one name of a module
 /// (`module:name`): the import takes that name, and another name of the module is a report.
 #[test]
 fn a_name_of_a_module_is_allowed_or_ignored_by_itself() {
     for (key, expected) in [
         (
-            "allowed-imports = [\"app.model.names.A\"]",
+            "allow-imports = [\"app.model.names.A\"]",
             vec![
                 "app/ref/use.py:2 IMP201 f app.model.names.B",
                 "app/ref/more.py:1 IMP201 <module> app.model.names",
             ],
         ),
         (
-            "allowed-imports = [\"app.model.A\", \"app.model.*.A\", \"app.model.names.B\"]",
+            "allow-imports = [\"app.model.A\", \"app.model.*.A\", \"app.model.names.B\"]",
             vec!["app/ref/more.py:1 IMP201 <module> app.model.names"],
         ),
         (
@@ -1565,7 +1565,7 @@ fn a_name_of_a_module_is_allowed_or_ignored_by_itself() {
             ],
         ),
         (
-            "allowed-imports = [\"app.model.names.[AB]\"]\nforbidden-imports = [\"app.model.*\"]",
+            "allow-imports = [\"app.model.names.[AB]\"]\nforbid-imports = [\"app.model.*\"]",
             vec!["app/ref/more.py:1 IMP201 <module> app.model.names"],
         ),
     ] {
@@ -1573,8 +1573,8 @@ fn a_name_of_a_module_is_allowed_or_ignored_by_itself() {
             "imp_names_allowed",
             &format!(
                 "[[tool.heki.import-boundaries]]\nname = \"ref-not-model\"\nimporters = [\"app.ref.*\"]\n{key}\n{}",
-                "forbidden-imports = [\"app.model.*\"]\n"
-                    .repeat(usize::from(!key.contains("forbidden-imports")))
+                "forbid-imports = [\"app.model.*\"]\n"
+                    .repeat(usize::from(!key.contains("forbid-imports")))
             ),
             "B",
         );
@@ -1593,7 +1593,7 @@ fn a_name_of_a_module_is_allowed_or_ignored_by_itself() {
 fn a_name_of_an_external_package_is_allowed_by_itself() {
     let p = project(
         "imp_names_external",
-        "[[tool.heki.import-boundaries]]\nname = \"few\"\nimporters = [\"app\"]\nallowed-imports = [\"yaml.safe_load\", \"<stdlib>\"]\nunresolved = \"report\"\n",
+        "[[tool.heki.import-boundaries]]\nname = \"few\"\nimporters = [\"app\"]\nallow-imports = [\"yaml.safe_load\", \"<stdlib>\"]\nunresolved = \"report\"\n",
     );
     p.write(
         "app.py",
@@ -1607,7 +1607,7 @@ fn a_name_of_an_external_package_is_allowed_by_itself() {
 fn reach_does_not_follow_an_import_allowed_by_a_name() {
     let p = project(
         "imp_names_reach",
-        "[[tool.heki.import-boundaries]]\nname = \"reach\"\nimporters = [\"app.ref.use\"]\nforbidden-imports = [\"app.model.other\"]\nallowed-imports = [\"app.model.names.A\"]\nreach = \"all\"\n",
+        "[[tool.heki.import-boundaries]]\nname = \"reach\"\nimporters = [\"app.ref.use\"]\nforbid-imports = [\"app.model.other\"]\nallow-imports = [\"app.model.names.A\"]\nreach = \"all\"\n",
     );
     p.write("app/__init__.py", "");
     p.write("app/ref/__init__.py", "");
@@ -1647,7 +1647,7 @@ fn parser_project(dir: &str, contract: &str) -> Project {
     p
 }
 
-/// `forbidden-imports` takes `module:name` with a glob in either part: only the import of a
+/// `forbid-imports` takes `module:name` with a glob in either part: only the import of a
 /// matching name of a matching module is reported, not the module's public names or submodules.
 #[test]
 fn a_forbidden_import_names_a_module_and_a_name_of_it() {
@@ -1659,7 +1659,7 @@ fn a_forbidden_import_names_a_module_and_a_name_of_it() {
         let p = parser_project(
             "imp_forbidden_name",
             &format!(
-                "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbidden-imports = {forbidden}\n"
+                "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbid-imports = {forbidden}\n"
             ),
         );
         assert_eq!(
@@ -1677,7 +1677,7 @@ fn a_forbidden_import_names_a_module_and_a_name_of_it() {
 fn a_forbidden_name_is_carved_out_like_a_forbidden_module() {
     let contract = |extra: &str| {
         format!(
-            "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbidden-imports = [\"pkg.parser._*\", \"pkg.parser.*._*\"]\nunresolved = \"report\"\n{extra}"
+            "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbid-imports = [\"pkg.parser._*\", \"pkg.parser.*._*\"]\nunresolved = \"report\"\n{extra}"
         )
     };
     let by_name = [
@@ -1688,12 +1688,9 @@ fn a_forbidden_name_is_carved_out_like_a_forbidden_module() {
     kept.extend(by_name);
     for (extra, expected) in [
         ("", kept),
+        ("allow-imports = [\"pkg.parser.base\"]\n", by_name.to_vec()),
         (
-            "allowed-imports = [\"pkg.parser.base\"]\n",
-            by_name.to_vec(),
-        ),
-        (
-            "allowed-imports = [\"pkg.parser.base._helper\"]\n",
+            "allow-imports = [\"pkg.parser.base._helper\"]\n",
             by_name.to_vec(),
         ),
         (
@@ -1717,7 +1714,7 @@ fn a_forbidden_name_is_carved_out_like_a_forbidden_module() {
 fn a_forbidden_name_that_may_be_a_submodule_is_not_exact() {
     let contract = |forbidden: &str, unresolved: &str| {
         format!(
-            "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbidden-imports = [\"{forbidden}\"]\nunresolved = \"{unresolved}\"\n"
+            "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbid-imports = [\"{forbidden}\"]\nunresolved = \"{unresolved}\"\n"
         )
     };
     let p = project(
@@ -1763,7 +1760,7 @@ fn a_forbidden_name_that_may_be_a_submodule_is_not_exact() {
 fn a_by_name_import_is_judged_by_the_other_restrictions_of_a_forbidden_name_contract() {
     let p = project(
         "imp_forbidden_name_by_name_relative",
-        "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbidden-imports = [\"pkg.api._*\"]\nrelative-imports = [\"pkg.runtime\"]\nunresolved = \"report\"\n",
+        "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbid-imports = [\"pkg.api._*\"]\nrelative-imports = [\"pkg.runtime\"]\nunresolved = \"report\"\n",
     );
     p.write("pkg/__init__.py", "");
     p.write("pkg/runtime.py", "");
@@ -1780,7 +1777,7 @@ fn a_by_name_import_is_judged_by_the_other_restrictions_of_a_forbidden_name_cont
 fn reach_judges_a_forbidden_name_where_a_chain_imports_it() {
     let p = project(
         "imp_forbidden_name_reach",
-        "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbidden-imports = [\"pkg.parser.base._*\"]\nreach = \"all\"\n",
+        "[[tool.heki.import-boundaries]]\nname = \"private\"\nimporters = [\"pkg.use\"]\nforbid-imports = [\"pkg.parser.base._*\"]\nreach = \"all\"\n",
     );
     p.write("pkg/__init__.py", "");
     p.write("pkg/parser/__init__.py", "");
@@ -1809,7 +1806,7 @@ fn reach_judges_a_forbidden_name_where_a_chain_imports_it() {
 fn a_relative_import_beyond_the_top_package_is_unresolved() {
     let contract = |unresolved: &str| {
         format!(
-            "[[tool.heki.import-boundaries]]\nname = \"any\"\nimporters = [\"pkg\", \"pkg.*\"]\nforbidden-imports = [\"pkg.never\"]\nunresolved = \"{unresolved}\"\n"
+            "[[tool.heki.import-boundaries]]\nname = \"any\"\nimporters = [\"pkg\", \"pkg.*\"]\nforbid-imports = [\"pkg.never\"]\nunresolved = \"{unresolved}\"\n"
         )
     };
     let p = project("imp_beyond_top", &contract("report"));
@@ -1845,7 +1842,7 @@ fn a_relative_import_beyond_the_top_package_is_unresolved() {
 fn a_call_that_may_import_a_module_by_name_is_unresolved() {
     let p = project(
         "imp_maybe_by_name",
-        "[[tool.heki.import-boundaries]]\nname = \"backend-import\"\nimporters = [\"pkg.parser\"]\nforbidden-imports = [\"pkg.backend\", \"pkg.backend.*\"]\nunresolved = \"report\"\n",
+        "[[tool.heki.import-boundaries]]\nname = \"backend-import\"\nimporters = [\"pkg.parser\"]\nforbid-imports = [\"pkg.backend\", \"pkg.backend.*\"]\nunresolved = \"report\"\n",
     );
     p.write("pkg/__init__.py", "");
     p.write("pkg/backend.py", "X = 1\n");
@@ -1916,7 +1913,7 @@ def through_star():
 fn a_method_named_import_module_of_a_known_class_is_no_import() {
     let p = project(
         "imp_maybe_by_name_known",
-        "[[tool.heki.import-boundaries]]\nname = \"backend-import\"\nimporters = [\"pkg.parser\"]\nforbidden-imports = [\"pkg.backend\"]\nunresolved = \"report\"\n",
+        "[[tool.heki.import-boundaries]]\nname = \"backend-import\"\nimporters = [\"pkg.parser\"]\nforbid-imports = [\"pkg.backend\"]\nunresolved = \"report\"\n",
     );
     p.write("pkg/__init__.py", "");
     p.write("pkg/backend.py", "X = 1\n");
@@ -1927,7 +1924,7 @@ fn a_method_named_import_module_of_a_known_class_is_no_import() {
     assert_eq!(reports(&p), Vec::<String>::new());
     let ignoring = project(
         "imp_maybe_by_name_ignored",
-        "[[tool.heki.import-boundaries]]\nname = \"backend-import\"\nimporters = [\"pkg.parser\"]\nforbidden-imports = [\"pkg.backend\"]\n",
+        "[[tool.heki.import-boundaries]]\nname = \"backend-import\"\nimporters = [\"pkg.parser\"]\nforbid-imports = [\"pkg.backend\"]\n",
     );
     ignoring.write("pkg/__init__.py", "");
     ignoring.write("pkg/backend.py", "X = 1\n");
@@ -1952,7 +1949,7 @@ fn helps(p: &Project) -> Vec<String> {
 fn the_import_every_chain_to_a_forbidden_module_goes_through_is_named() {
     let contract = |reach: &str| {
         format!(
-            "[[tool.heki.import-boundaries]]\nname = \"startup\"\nimporters = [\"pkg.cli\"]\nforbidden-imports = [\"torch\", \"pkg.heavy\"]\nmessage = \"the command line starts fast\"\nreach = \"{reach}\"\n"
+            "[[tool.heki.import-boundaries]]\nname = \"startup\"\nimporters = [\"pkg.cli\"]\nforbid-imports = [\"torch\", \"pkg.heavy\"]\nmessage = \"the command line starts fast\"\nreach = \"{reach}\"\n"
         )
     };
     let write = |p: &Project| {
@@ -1998,7 +1995,7 @@ fn the_import_every_chain_to_a_forbidden_module_goes_through_is_named() {
 fn a_forbidden_module_reached_through_two_chains_keeps_the_message() {
     let p = project(
         "imp_reach_no_cut",
-        "[[tool.heki.import-boundaries]]\nname = \"startup\"\nimporters = [\"pkg.cli\"]\nforbidden-imports = [\"pkg.heavy\"]\nmessage = \"the command line starts fast\"\nreach = \"import-time\"\n",
+        "[[tool.heki.import-boundaries]]\nname = \"startup\"\nimporters = [\"pkg.cli\"]\nforbid-imports = [\"pkg.heavy\"]\nmessage = \"the command line starts fast\"\nreach = \"import-time\"\n",
     );
     p.write("pkg/__init__.py", "")
         .write("pkg/cli.py", "import pkg.a\nimport pkg.b\n")
@@ -2024,7 +2021,7 @@ fn private_package(p: &Project) {
     p.write("_tools.py", "");
 }
 
-/// `forbidden-imports = ["<private>"]`: a private module imported from another package of the
+/// `forbid-imports = ["<private>"]`: a private module imported from another package of the
 /// same top-level package, wherever the import runs, and through a module read with
 /// `module-reads`. The owner's own modules, test code, imports under `TYPE_CHECKING`, another
 /// top-level package, a top-level private module, the top package's private modules, dunder
@@ -2037,7 +2034,7 @@ fn private_group_forbids_private_modules_of_another_package() {
         r#"
 [[tool.heki.import-boundaries]]
 name = "private-modules"
-forbidden-imports = ["<private>"]
+forbid-imports = ["<private>"]
 exclude = [{ importer = "pkg.parser", imported = "pkg.model._*" }]
 module-reads = "report"
 "#,
@@ -2107,8 +2104,8 @@ fn private_group_follows_the_contract_keys() {
         r#"
 [[tool.heki.import-boundaries]]
 name = "private-modules"
-forbidden-imports = ["<private>"]
-allowed-imports = ["pkg.model._base._x"]
+forbid-imports = ["<private>"]
+allow-imports = ["pkg.model._base._x"]
 type-checking = "report"
 unresolved = "report"
 "#,
@@ -2154,7 +2151,7 @@ fn private_group_exempts_test_modules_from_open_imports() {
         r#"
 [[tool.heki.import-boundaries]]
 name = "private-modules"
-forbidden-imports = ["<private>"]
+forbid-imports = ["<private>"]
 unresolved = "report"
 "#,
     );
@@ -2182,7 +2179,7 @@ fn private_group_with_reach_judges_the_importers_own_imports() {
 [[tool.heki.import-boundaries]]
 name = "private-modules"
 importers = ["pkg.cli", "pkg.direct"]
-forbidden-imports = ["<private>"]
+forbid-imports = ["<private>"]
 reach = "all"
 "#,
     );
@@ -2310,7 +2307,7 @@ fail = true
 }
 
 /// `entry-packages` as a glob makes every package below a layer an entry package. Beside it,
-/// `allowed-imports` makes one submodule public, an import pair of `exclude` is a friend,
+/// `allow-imports` makes one submodule public, an import pair of `exclude` is a friend,
 /// `module-reads` counts a read by value, `type-checking = "report"` counts the imports under
 /// `TYPE_CHECKING`, and `message` is the help.
 #[test]
@@ -2321,7 +2318,7 @@ fn entry_packages_follow_the_contract_keys() {
 [[tool.heki.import-boundaries]]
 name = "domain-packages"
 entry-packages = ["app.domain.*"]
-allowed-imports = ["app.domain.*.events"]
+allow-imports = ["app.domain.*.events"]
 exclude = [{ importer = "app.admin", imported = "app.domain.orders.repository" }]
 module-reads = "report"
 type-checking = "report"
@@ -2408,7 +2405,7 @@ requires-python = ">=3.11"
 [[tool.heki.import-boundaries]]
 name = "domain-packages"
 entry-packages = ["app.domain.orders"]
-allowed-imports = ["app.domain.*.events"]
+allow-imports = ["app.domain.*.events"]
 exclude = [{ importer = "app.admin", imported = "app.domain.orders.repository" }]
 module-reads = "report"
 type-checking = "report"
@@ -2436,12 +2433,12 @@ fn entry_packages_beside_private_modules_and_the_root() {
 [[tool.heki.import-boundaries]]
 name = "public-api"
 entry-packages = ["pkg.parser", "pkg.model"]
-forbidden-imports = ["<private>"]
+forbid-imports = ["<private>"]
 
 [[tool.heki.import-boundaries]]
 name = "no-root-import"
 importers = ["pkg.*"]
-forbidden-imports = ["pkg"]
+forbid-imports = ["pkg"]
 "#,
     );
     p.write("pkg/__init__.py", "def generate() -> None:\n    pass\n");

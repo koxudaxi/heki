@@ -53,7 +53,7 @@ about, when there is one. For `effect-boundaries` (`EFF201`), `invalidation` (`M
 `import-boundaries` (`IMP201`), that is the entry the access matched, glob or module part
 included: the `forbid-calls`, `forbid-reads`, or `forbid-writes` entry, or the
 `forbid` token, of a boundary. The `targets` entry of an invalidation contract. The
-`forbidden-imports` pattern of a forbidden import, or the `relative-imports` one of a module
+`forbid-imports` pattern of a forbidden import, or the `relative-imports` one of a module
 imported by its full name. A report of an access several entries match points at the first,
 the one its `target` names. For the other contracts it is the entry whose text is the report's `target` (a
 target of `write-owners`, `read-owners`, or `call-owners`, a producer of `readonly-returns`
