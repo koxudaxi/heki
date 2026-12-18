@@ -1033,13 +1033,14 @@ pub struct StoresElsewhere {
     /// The project modules, by fqn, its calls hand by a name to a parameter of a project
     /// function (`install(api)`, `api.install(api, remote)`), with the function's fqn and the
     /// parameter's position: a name the function stores through that parameter
-    /// ([`Self::param_globals`]) binds a global of those modules
+    /// ([`Self::param_globals`]) binds an import name of those modules
     /// (`ProjectDecls::join_param_modules`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub handed_modules: BTreeSet<(String, u8, String)>,
     /// What its functions that are no methods store by name through a parameter of no class
     /// heki knows, or one typed as any module (`def install(module): module.backend = remote`):
-    /// a global of each project module a call hands the parameter ([`Self::handed_modules`]).
+    /// an import name of each project module a call hands the parameter
+    /// ([`Self::handed_modules`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub param_globals: Vec<ParamGlobal>,
     /// The parameters of project functions its functions that are no methods hand one of their

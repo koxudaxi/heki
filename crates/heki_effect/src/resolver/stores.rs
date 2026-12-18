@@ -6680,9 +6680,9 @@ impl ProjectDecls {
     /// statement makes, under the object the name gives too. A store into a package's attribute
     /// naming its submodule (`pkg.model = remote`) is noted for that submodule
     /// ([`Elsewhere::package_attrs`]). `from` is the module whose own statement stores, whose
-    /// own names its own facts keep (`None` for a store through a parameter: it binds the name
-    /// of the module handed over alone), and whether it is a test module: such a store runs
-    /// only under the test runner, so the code of test modules alone sees it.
+    /// own names its own facts keep (`None` for a store through a parameter: it binds the
+    /// import names of the module handed over alone), and whether it is a test module: such a
+    /// store runs only under the test runner, so the code of test modules alone sees it.
     fn file_global_store(
         &self,
         (out, touched): (&mut Elsewhere, &mut FxHashMap<String, Touched>),
@@ -6712,14 +6712,14 @@ impl ProjectDecls {
                 false => out.globals.entry(name),
             };
             joined.or_default().join(t);
-            if from.is_none() {
-                return;
-            }
         }
-        let fqn = match from {
-            Some(_) => self.canonical(written),
-            None => written.to_owned(),
-        };
+        // A store through a parameter binds the import names of the module handed over alone:
+        // the readers of its other globals do not read a value they cannot join with the
+        // global's own as one candidate, and would lose the call through it.
+        if from.is_none() {
+            return;
+        }
+        let fqn = self.canonical(written);
         let Some((owner, rest)) = self.split_module(&fqn).filter(|(owner, _)| other(owner)) else {
             return;
         };
@@ -6733,7 +6733,8 @@ impl ProjectDecls {
     }
 
     /// Files under [`Elsewhere::globals`] what functions store by name through a parameter
-    /// (`stores`, by the parameter) on the project modules handed to it: by a call naming the
+    /// (`stores`, by the parameter) into an import name of the project modules handed to it
+    /// ([`Self::file_global_store`]): by a call naming the
     /// module ([`StoresElsewhere::handed_modules`], `handed`), to a parameter handed on to it
     /// along any chain of `handovers`, or as its default ([`ProjectDecls::default_globals`]).
     /// `install(api)` with `def install(module): module.backend = remote` binds `api.backend`

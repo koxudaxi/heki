@@ -1206,8 +1206,11 @@ import pkg.models as kept
 from pkg.models import Backend
 
 
-def fetch(url):
+def slow(url):
     time.sleep(1)
+
+
+fetch = slow
 
 
 class Client:
@@ -1255,7 +1258,7 @@ async def through_kept(url):
 
 
 async def through_fetch(url):
-    fetch(url)  # EFF101 [heuristic]
+    fetch(url)  # EFF101
 
 
 async def through_a_reexported_class(url):
@@ -1273,8 +1276,9 @@ async def through_a_client_of_the_same_class(url):
 /// The helpers storing through their parameter, by name and through `setattr`, one through a
 /// default naming [`HANDED_IMPORTS`], one reached through another function handing its own
 /// parameter on, one typed as any module, and the calls handing them the module by position, by
-/// keyword, and not at all. One replaces a class the module imports from another module, and one
-/// stores a client of the class the module's own client is of.
+/// keyword, and not at all. One replaces a class the module imports from another module, one
+/// stores the function the module's own alias holds into it, and one stores a client of the class
+/// the module's own client is of.
 /// One stores into another name, and one is handed another module.
 const HANDED_HELPERS: &str = r#"from types import ModuleType
 
@@ -1309,8 +1313,8 @@ def install_typed(module: ModuleType):
     module.typed = remote
 
 
-def replace_fetch(module):
-    module.fetch = print
+def restore_fetch(module):
+    module.fetch = handed.slow
 
 
 def store_other(module):
@@ -1335,7 +1339,7 @@ install_by_default()
 hand_on(handed)
 set_by_name(handed)
 install_typed(handed)
-replace_fetch(handed)
+restore_fetch(handed)
 store_other(handed)
 replace_backend(handed)
 configure(handed)
@@ -1343,13 +1347,14 @@ keep(remote)
 handed.install_here(handed, remote)
 "#;
 
-/// A module's import name, or its function, holds what a helper of another module stores
+/// A module's import name holds what a helper of another module stores
 /// through its parameter (untyped or typed as any module) once a call hands the helper the
 /// module by name, by keyword, as the parameter's default, or through a parameter of another
 /// function handed on to it, also a helper of the module itself: a call through the name is then
 /// no exact target. A store into another name, and a store into another module, keep it, as do
-/// the module a replaced import name was imported from, and a store of a value of the class the
-/// name held.
+/// the module a replaced import name was imported from, and a store into a global the module
+/// binds by assignment: one restoring the function it held, or one of a value of the class it
+/// held.
 #[test]
 fn a_name_a_helper_stores_into_through_its_parameter_is_no_exact_target() {
     check_marks(
