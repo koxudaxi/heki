@@ -1356,9 +1356,9 @@ start(Transaction())
 Transaction.early = noop
 "#;
 
-/// #2310: a method the module body binds again on the class object past the class statement,
-/// on every path, to a function (`Transaction.commit = noop`) runs that function: a call of it
-/// does not call what the class body bound (`commit = flush`). A value a call makes
+/// A method the module body binds again on the class object past the class statement, on every
+/// path, to a function (`Transaction.commit = noop`) runs that function: a call of it does not
+/// call what the class body bound (`commit = flush`). A value a call makes
 /// (`wrap(Transaction.abort)`), a store in a function, one on some paths, and one past code
 /// the module body runs (a call, a method call, a class body calling, a decorator, a base's
 /// `__init_subclass__`, a property, a `__setitem__`, a `__bool__`), which may run the body's
