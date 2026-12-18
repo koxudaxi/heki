@@ -17895,6 +17895,13 @@ fn library_members(
     project: &ProjectDecls,
     kb: &EffectiveEcosystemKb,
 ) -> LibraryMembers {
+    let requirements: Vec<&[Box<str>]> = (project.protocol_requirements())
+        .filter(|required| !required.is_empty())
+        .collect();
+    // Without a protocol, no class walks its MRO: a deep chain of classes stays linear.
+    if requirements.is_empty() {
+        return LibraryMembers::default();
+    }
     let types = LibraryTypes::of(kb);
     // By base and name: whether the base declares it, with its stub row of positions.
     let mut declared: FxHashMap<(String, &str), Option<Option<Box<str>>>> = FxHashMap::default();
@@ -17914,7 +17921,7 @@ fn library_members(
             .flat_map(|d| d.members.iter().map(String::as_str))
             .collect();
         let mut members: Vec<LibraryMember> = Vec::new();
-        for required in project.protocol_requirements() {
+        for required in &requirements {
             let given: Option<Vec<LibraryMember>> = (required.iter().map(|n| &**n))
                 .filter(|n| !own.contains(n))
                 .map(|name| {
