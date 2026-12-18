@@ -298,8 +298,7 @@ fn docs_check_fails_where_a_page_marks_a_rule_heuristic_differently_from_the_rul
     );
     let unmeasured = docs.0.read("docs/rules/readonly-return-mutation.md");
     assert!(
-        unmeasured
-            .contains("It runs when its contract is declared. It has not been measured yet."),
+        unmeasured.contains("It runs when its contract is declared. It has not been measured yet."),
         "{unmeasured}"
     );
 
