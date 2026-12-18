@@ -1141,8 +1141,8 @@ pub const LAZY_JOINED_AS_LIST: Premise = Premise {
 
 pub const LAZY_IN_ALL: Premise = Premise {
     name: "Listed in `__all__`",
-    states: "the module binds `__all__` once, on every path, to a tuple or an unchanged list of at most 4,096 string literals naming the name (L4)",
-    decided_in: &["heki_effect::resolver::stores::exported_names"],
+    states: "the module binds `__all__` once, on every path, to a tuple or list of at most 4,096 string literals naming the name, which only `+=` or `extend` of such a display, `append`, or `remove` on every path change (L4)",
+    decided_in: &["heki_effect::resolver::public::exported_names"],
 };
 
 pub const LAZY_NO_DIR: Premise = Premise {

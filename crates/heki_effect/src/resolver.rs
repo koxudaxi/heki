@@ -161,7 +161,42 @@ struct Indexes {
     setstate_called: bool,
     pytest_modules: Metered<FxHashMap<String, Vec<String>>, tables::PytestModules>,
     rebound_owners: Metered<FxHashSet<String>, tables::ReboundOwners>,
-    public: Metered<FxHashMap<String, Vec<String>>, tables::Public>,
+    #[serde(default)]
+    public: PublicIndex,
+}
+
+/// [`ProjectDecls::public_paths`], built on the first question: only a summary snapshot asks
+/// it. It depends on the modules alone, so the indexes of the same modules are equal whether
+/// they have built it or not. A cache keeps it when an analysis built it, so the next run can
+/// tell which definitions became or stopped being public ([`ProjectDecls::index_changes`]).
+#[derive(Debug, Clone, Default)]
+struct PublicIndex(std::sync::OnceLock<PublicTable>);
+
+type PublicTable = Metered<FxHashMap<String, Vec<String>>, tables::Public>;
+
+impl PartialEq for PublicIndex {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.0.get(), other.0.get()) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        }
+    }
+}
+
+impl Serialize for PublicIndex {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.get().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for PublicIndex {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let index = Self::default();
+        if let Some(built) = Option::<PublicTable>::deserialize(deserializer)? {
+            let _ = index.0.set(built);
+        }
+        Ok(index)
+    }
 }
 
 /// The project classes a value of a container family's class may be at one level (R2 over the
@@ -2749,6 +2784,12 @@ pub struct ModuleDecls {
     /// [`Self::imports`]: the module offers them to its importers ([`public::exported`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub reexports: BTreeSet<String>,
+    /// The module's `__all__` when the module body adds other modules' `__all__` to it
+    /// (`__all__ += _core.__all__`, `__all__.extend(_sub.__all__)`), which the typing
+    /// specification lists: the names it lists itself, and the modules it adds those of. The
+    /// module's [`Self::exports`] is then `None`, as the names depend on the other modules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_from: Option<Box<public::AllFrom>>,
     /// The modules the module's runtime star imports name (`from ._utils import *`), in source
     /// order: they bind the names the module binds no other way (`ProjectDecls::star_binding`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5188,8 +5229,8 @@ pub struct ProjectDecls {
     /// `pkg.mod.C.run.__code__`): another module rebinds no attribute of a class not among them.
     rebound_owners: Metered<FxHashSet<String>, tables::ReboundOwners>,
     /// The project functions and classes code outside the project reaches by a public dotted
-    /// path, by fqn, with those paths, sorted ([`public::public_paths`]).
-    public: Metered<FxHashMap<String, Vec<String>>, tables::Public>,
+    /// path, by fqn, with those paths, sorted ([`public::public_paths`], [`PublicIndex`]).
+    public: PublicIndex,
     /// What project modules store into the globals of other modules and into the instances of
     /// their classes, joined (`ModuleDecls::stores_elsewhere`), and the modules whose own types
     /// then hold no longer.
@@ -5937,9 +5978,13 @@ impl ProjectDecls {
         for module in names_in_one(&before.getattr_open, &self.getattr_open) {
             out.insert(KeyKind::GrownGlobal, &format!("{module}.__getattr__"));
         }
-        for definition in before.public.keys().chain(self.public.keys()) {
-            if before.public.get(definition) != self.public.get(definition) {
-                out.insert(KeyKind::Public, definition);
+        // An analysis that read the public paths built them first.
+        if let Some(before_public) = before.public.0.get() {
+            let public = self.public_index();
+            for definition in before_public.keys().chain(public.keys()) {
+                if before_public.get(definition) != public.get(definition) {
+                    out.insert(KeyKind::Public, definition);
+                }
             }
         }
         for class in before.built.keys().chain(self.built.keys()) {
@@ -6189,8 +6234,7 @@ impl ProjectDecls {
         self.getattr_open = Metered::new(self.getattr_hooks_changed());
         self.forget_class_reads();
         self.changed_paths = Metered::new(self.package_path_changes());
-        self.public = Metered::new(public::public_paths(self));
-        self.forget_class_reads();
+        self.public = PublicIndex::default();
         self.copy_registered = self
             .modules
             .values()
@@ -6995,7 +7039,21 @@ impl ProjectDecls {
     /// ([`public::public_paths`]).
     pub fn public_paths(&self, fqn: &str) -> &[String] {
         self.read(|k| k.note(KeyKind::Public, fqn));
-        self.public.get(fqn).map_or(&[], Vec::as_slice)
+        self.public_index().get(fqn).map_or(&[], Vec::as_slice)
+    }
+
+    /// [`Self::public_paths`] of every definition, built once per version of the declarations
+    /// ([`PublicIndex`]). Every analysis asking shares it, so what building it reads is no read
+    /// of the analysis asking first.
+    fn public_index(&self) -> &PublicTable {
+        self.public.0.get_or_init(|| {
+            let recording = (self.recorder.on()).then(|| self.recorder.swap(Recorded::default()));
+            let index = Metered::new(public::public_paths(self));
+            if let Some(recorded) = recording {
+                self.recorder.swap(recorded);
+            }
+            index
+        })
     }
 
     /// Whether importing `name` (`pkg.config`) loads the project's module of that name: the
@@ -14444,7 +14502,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     readonly_metadata(input, &mut decls);
     decls.small_globals = input.ir.constants.displays.clone();
     decls.calls_setstate = stores::calls_setstate(input);
-    decls.exports = public::exported_names(input);
+    (decls.exports, decls.all_from) =
+        public::exported_names(input).map_or((None, None), |l| l.split(&decls.imports));
     let star_imports: Box<[String]> = stars.into_iter().map(|(_, module)| module).collect();
     decls.star_imports = (!star_imports.is_empty()).then_some(star_imports);
     let names = ImportNames {
@@ -19309,6 +19368,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     construction: None,
     exports: None,
     reexports: BTreeSet::new(),
+    all_from: None,
     star_imports: None,
     late_stars: None,
     pytest: None,

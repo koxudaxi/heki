@@ -528,6 +528,43 @@ fn a_star_import_binds_every_public_name_of_a_module_whose_all_takes_a_list_chan
 }
 
 #[test]
+fn the_snapshot_follows_classes_a_class_body_binds_and_all_of_other_modules() {
+    let p = Project::new("snapshot_public_reached");
+    p.write(
+        "api.py",
+        "import sys\n\n__all__ = [\"Client\", \"Transport\"]\n\n\n\
+         class Builder:\n    def build(self, items):\n        return items\n\n\n\
+         class Client:\n    Factory = Builder\n\n\n\
+         class WindowsTransport:\n    def send(self, items):\n        return items\n\n\n\
+         class UnixTransport:\n    pass\n\n\n\
+         if sys.platform == \"win32\":\n    class Transport(WindowsTransport):\n        \
+         class Options:\n            def apply(self, items):\n                return items\n\
+         else:\n    class Transport(UnixTransport):\n        pass\n",
+    )
+    .write(
+        "_core.py",
+        "__all__ = [\"normalize\"]\n\n\ndef normalize(items):\n    return items\n\n\n\
+         def helper(items):\n    return items\n",
+    )
+    .write(
+        "facade.py",
+        "import _core\nfrom _core import normalize, helper\n\n__all__ = []\n\
+         __all__ += _core.__all__\n",
+    );
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    // `facade` lists what `_core` lists, which leaves `helper` out.
+    assert_eq!(
+        recorded(&p),
+        [
+            "_core:normalize",
+            "api:Builder.build",
+            "api:Transport.Options.apply",
+            "api:WindowsTransport.send"
+        ]
+    );
+}
+
+#[test]
 fn the_snapshot_follows_aliases_nested_classes_of_bases_and_classes_of_each_branch() {
     let p = Project::new("snapshot_public_shapes");
     p.write(
