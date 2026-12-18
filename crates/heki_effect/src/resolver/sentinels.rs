@@ -4,7 +4,7 @@
 //! it registers with an ABC ([`super::ProjectDecls::implementers`]).
 
 use super::{
-    ModuleDecls, NamedAttr, PartialAttr, PassedFlag, const_literal, dataclass_args,
+    ModuleDecls, NamedAttr, PartialAttr, PassedFlag, TakenRead, const_literal, dataclass_args,
     is_summarized_function, keyword_bool, literal_value, qualifiers,
 };
 use crate::ModuleInput;
@@ -206,22 +206,130 @@ pub(super) fn named_attrs(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     }
 }
 
-impl NamedAttr {
-    /// The members the class body binds the attribute to by reading them off an object, each
-    /// as the fqn of what it reads it off and the name it reads (`export = Store.export` of a
-    /// class of `module`, [`Self::body_member`], or one of an import, [`Self::body`] and
-    /// [`Self::body_paths`], also wrapped in `staticmethod`).
-    pub(super) fn taken_members<'s>(
-        &'s self,
-        module: &'s str,
-    ) -> impl Iterator<Item = (String, &'s str)> + 's {
-        let member =
-            (self.body_member.iter()).map(move |(of, attr)| (format!("{module}.{of}"), &**attr));
-        let named = (self.body.iter()).chain(self.body_paths.iter().map(|(name, _)| name));
-        let read = named.filter_map(|name| name.rsplit_once('.'));
-        member.chain(read.map(|(holder, attr)| (holder.to_owned(), attr)))
+/// [`super::SparseDecls::taken_reads`]: the members the module's code reads off an object it
+/// names ([`named_path`]) to run them on an object of its choice, each with the class whose
+/// instances then run it as `self` ([`TakenRead::binder`]):
+/// - a read in a class body (`export = Store.export`, `dump = pkg.store.Store.export`), for that
+///   class;
+/// - a read stored on an object (`Live.export = Store.export`, also by `setattr`), for the class
+///   object the store names, or any object;
+/// - a read handed to `types.MethodType` or `functools.partial`, for any object;
+/// - a call of a member read off a named object with the `self` of the method making it first
+///   (`Store.export(self)`), for that method's class.
+pub(super) fn taken_reads(input: &ModuleInput<'_>, decls: &ModuleDecls) -> Box<[TakenRead]> {
+    let module = &decls.module_name;
+    let imports = super::import_statement_targets(input);
+    let mut out = Vec::new();
+    for f in &input.ir.functions {
+        let shape = FnShape::new(f);
+        let path = |v: VarId| named_path(input, (&shape, &imports), decls, v);
+        let read = |v: VarId| match shape.inst(shape.copy_root(v)).map(|i| &i.kind) {
+            Some(InstKind::AttrLoad { obj, attr, .. }) => Some((path(*obj)?, attr.clone())),
+            _ => None,
+        };
+        // The class of the instance the method gets first, with the variables holding it.
+        let receiver = f.owner_class_qualname.as_ref().filter(|_| {
+            !f.is_class_body
+                && is_summarized_function(f)
+                && !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any)
+        });
+        let selfs = (receiver.zip(f.params.first())).map(|(_, p)| super::self_aliases(f, p.var));
+        let is_self = |v: &VarId| {
+            selfs
+                .as_ref()
+                .is_some_and(|s| s.contains(&shape.copy_root(*v)))
+        };
+        // A call of one of [`BINDERS`] (by the name it ends in, then by what it resolves to)
+        // with a member read first.
+        let bound = |name: &str, callee: &dyn Fn() -> Option<String>, args: &[VarId]| {
+            let named = BINDERS
+                .iter()
+                .any(|b| b.rsplit_once('.').is_some_and(|(_, n)| n == name));
+            let binds = named && callee().is_some_and(|c| BINDERS.contains(&c.as_str()));
+            binds.then(|| read(*args.first()?)).flatten()
+        };
+        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+            let taken = match &inst.kind {
+                InstKind::MethodCall {
+                    recv, method, args, ..
+                } if args.first().is_some_and(is_self) => {
+                    let binder = receiver.map(|owner| format!("{module}.{owner}"));
+                    path(*recv).map(|holder| (holder, method.clone(), binder))
+                }
+                InstKind::AttrLoad { dst, .. } if f.is_class_body => {
+                    let binder = format!("{module}.{}", f.qualname);
+                    read(*dst).map(|(holder, name)| (holder, name, Some(binder)))
+                }
+                InstKind::AttrStore { obj, value, .. } => {
+                    read(*value).map(|(holder, name)| (holder, name, path(*obj)))
+                }
+                InstKind::Call {
+                    callee: text, args, ..
+                } if &**text == "setattr" && args.len() == 3 && !decls.binds("setattr") => {
+                    read(args[2]).map(|(holder, name)| (holder, name, path(args[0])))
+                }
+                InstKind::Call {
+                    callee_var: Some(callee),
+                    callee: text,
+                    args,
+                    ..
+                } => {
+                    let name = text.rsplit('.').next().unwrap_or(text);
+                    bound(name, &|| path(*callee), args).map(|(h, n)| (h, n, None))
+                }
+                InstKind::MethodCall {
+                    recv, method, args, ..
+                } => {
+                    let callee = || Some(format!("{}.{method}", path(*recv)?));
+                    bound(method, &callee, args).map(|(h, n)| (h, n, None))
+                }
+                _ => None,
+            };
+            if let Some((holder, name, binder)) = taken {
+                out.push(TakenRead {
+                    holder,
+                    name,
+                    binder,
+                });
+            }
+        }
     }
+    out.sort();
+    out.dedup();
+    out.into()
+}
 
+/// The calls whose first argument they bind to a receiver of the caller's choice
+/// ([`taken_reads`]).
+const BINDERS: [&str; 2] = ["types.MethodType", "functools.partial"];
+
+/// The object `var` of the function `shape` holds by a name the module reads (through copies,
+/// [`super::module_read`] with the targets of the module's imports): by the fqn of its import or
+/// of the module's own binding, or a dotted path below one (`pkg.store.Store`), or a class the
+/// module body defines, read there.
+fn named_path(
+    input: &ModuleInput<'_>,
+    (shape, imports): (&FnShape<'_>, &FxHashMap<Span, String>),
+    decls: &ModuleDecls,
+    var: VarId,
+) -> Option<String> {
+    match super::module_read(shape, imports, var) {
+        Some(super::ModuleRead::Name(text)) => return decls.resolve_dotted(&text, false),
+        Some(super::ModuleRead::Imported(fqn)) => return Some(fqn),
+        None => {}
+    }
+    match &shape.inst(shape.copy_root(var))?.kind {
+        InstKind::MakeClosure {
+            func_id: Some(id), ..
+        } => {
+            let class = input.ir.function(*id);
+            (class.is_class_body).then(|| format!("{}.{}", decls.module_name, class.qualname))
+        }
+        _ => None,
+    }
+}
+
+impl NamedAttr {
     /// Whether the class body binds the attribute to named objects, which a read of it on the
     /// class or an instance finds ([`super::ProjectDecls::class_aliases`]): one name, names on
     /// different paths, a `functools.partial` object or a getter object, and no field.

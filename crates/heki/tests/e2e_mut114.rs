@@ -6689,3 +6689,115 @@ fn mut114_a_method_another_class_binds_has_an_open_receiver() {
     let heuristic = |qualname: &str| (qualname.to_owned(), "heuristic".to_owned(), open.clone());
     assert_eq!(premises, vec![heuristic("Store.export"); 5]);
 }
+
+/// A class outside the method's family takes `Store.export` after its body or through a call:
+/// each module below holds `BORROWED_STORE`'s class (line 10 changes the cached list) with the
+/// lines that hand the method a receiver of another class.
+const TAKEN_ELSEWHERE: &[(&str, &str, &str)] = &[
+    // A store on the class object after its body.
+    (
+        "pkg/stored.py",
+        "",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n\nLive.export = Store.export\n",
+    ),
+    // A method passing its own `self` to the method read off the class.
+    (
+        "pkg/own_self.py",
+        "",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n    def dump(self):\n        Store.export(self)\n",
+    ),
+    // The same store by `setattr`.
+    (
+        "pkg/set_store.py",
+        "",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n\nsetattr(Live, \"export\", Store.export)\n",
+    ),
+    // A method object bound to any receiver.
+    (
+        "pkg/bound_store.py",
+        "import types\n",
+        "def bind(live):\n    return types.MethodType(Store.export, live)\n",
+    ),
+    // A partial object holding any receiver first.
+    (
+        "pkg/partial_store.py",
+        "from functools import partial\n",
+        "def bind(live):\n    return partial(Store.export, live)\n",
+    ),
+    // A class decorator storing it on the class it gets.
+    (
+        "pkg/decorated_store.py",
+        "",
+        "def borrow(cls):\n    cls.export = Store.export\n    return cls\n",
+    ),
+];
+
+/// Another module stores the method on a class of the store's module.
+const PATCHER: &str =
+    "import pkg.patched_store as store\n\nstore.Live.export = store.Store.export\n";
+
+/// A class of another module binds the method read through the module's dotted path.
+const DOTTED_LIVE: &str = r#"import pkg.dotted_store
+
+
+class Live:
+    dump = pkg.dotted_store.Store.export
+
+    def rows(self, key):
+        return [key]
+"#;
+
+/// The neighbours that keep the receiver: a subclass passing its own `self`, and a call on a new
+/// instance.
+const TAKEN_IN_FAMILY: &str = r#"class Sub(Store):
+    def dump(self):
+        Store.export(self)
+
+
+def go():
+    Store().export()
+"#;
+
+#[test]
+fn mut114_a_method_code_hands_a_receiver_of_another_class_has_an_open_receiver() {
+    let p = Project::new("mut114_taken_methods");
+    p.write("pkg/__init__.py", "");
+    for (path, head, tail) in TAKEN_ELSEWHERE {
+        p.write(path, &format!("{head}{BORROWED_STORE}\n\n{tail}"));
+    }
+    p.write(
+        "pkg/patched_store.py",
+        &format!("{BORROWED_STORE}\n\nclass Live:\n    pass\n"),
+    );
+    p.write("pkg/patcher.py", PATCHER);
+    p.write("pkg/dotted_store.py", BORROWED_STORE);
+    p.write("pkg/dotted_live.py", DOTTED_LIVE);
+    p.write(
+        "pkg/kept.py",
+        &format!("{BORROWED_STORE}\n\n{TAKEN_IN_FAMILY}"),
+    );
+    let expected: &[(&str, u64, &str)] = &[
+        ("pkg/bound_store.py", 11, "heuristic"),
+        ("pkg/decorated_store.py", 10, "heuristic"),
+        ("pkg/dotted_store.py", 10, "heuristic"),
+        ("pkg/kept.py", 10, "exact"),
+        ("pkg/own_self.py", 10, "heuristic"),
+        ("pkg/partial_store.py", 11, "heuristic"),
+        ("pkg/patched_store.py", 10, "heuristic"),
+        ("pkg/set_store.py", 10, "heuristic"),
+        ("pkg/stored.py", 10, "heuristic"),
+    ];
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let mut reports: Vec<(&str, u64, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    reports.sort_unstable();
+    assert_eq!(reports, expected, "{diags:#?}");
+}

@@ -6378,7 +6378,8 @@ fn steps_sentinel_identity() -> Vec<Step> {
 /// a lambda on the value unpacked from a tuple holding the tested one, and in another module on
 /// what a helper returns stays heuristic: the code does not establish the class of these
 /// receivers. A call on `self` turns heuristic once a class of another module binds the method
-/// in its body, and exact again once it does not, unsaved and saved. The server and the CLI are
+/// in its body, passes its own `self` to it, or gets it stored on it, and exact again once none
+/// does, unsaved and saved. The server and the CLI are
 /// compared on certainty and message at each step.
 fn steps_abc_instance_test() -> Vec<Step> {
     const PLAIN: &str = "from functools import cache\n\nfrom pkg.catalog_meta import CatalogMeta\n\n\nclass Catalog:\n    @cache\n    def items(self, key: str) -> list[str]:\n        return [key]\n";
@@ -6406,6 +6407,8 @@ fn steps_abc_instance_test() -> Vec<Step> {
         "class Live:\n",
         "class Live:\n    export = Store.export\n\n",
     );
+    let passing = format!("{BORROW_LIVE}\n    def dump(self):\n        Store.export(self)\n");
+    let storing = format!("{BORROW_LIVE}\n\nLive.export = Store.export\n");
     vec![
         Step::new(
             "a true isinstance test of a class another module defines leaves its instances",
@@ -6484,6 +6487,21 @@ fn steps_abc_instance_test() -> Vec<Step> {
         .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
         Step::new(
             "the edit is saved",
+            vec![save("pkg/borrow_live.py", BORROW_LIVE)],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "a method of the other class passes its own self to the method",
+            vec![save("pkg/borrow_live.py", &passing)],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "an unsaved edit stores the method on the other class instead",
+            vec![Action::Change("pkg/borrow_live.py", storing.clone())],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "the plain class is saved again",
             vec![save("pkg/borrow_live.py", BORROW_LIVE)],
         )
         .reported("pkg/borrow_store.py", &[(10, "MUT114")]),

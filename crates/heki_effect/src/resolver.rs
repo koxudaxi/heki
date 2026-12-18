@@ -2946,6 +2946,26 @@ pub struct SparseDecls {
     /// ([`ProjectDecls::default_globals`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub default_globals: Box<[DefaultGlobals]>,
+    /// The members the module's code reads off an object it names to run them on an object of
+    /// its choice ([`sentinels::taken_reads`]), sorted, each once: what
+    /// [`ProjectDecls::taken_members`] files.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub taken_reads: Box<[TakenRead]>,
+}
+
+/// A member the code of a module reads off an object it names (`Store.export`), to bind it in a
+/// class body, store it, or call it with a receiver of its own ([`SparseDecls::taken_reads`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TakenRead {
+    /// What it reads the member off, by the fqn the module gives that name: a class of the
+    /// module, an import, or a dotted path below one (`pkg.store.Store`).
+    pub holder: String,
+    /// The member's name.
+    pub name: String,
+    /// The class whose instances run it as `self`, by the fqn the module gives it: the class
+    /// whose body reads it, the class object a store binds it on, or the class whose method
+    /// passes its own `self` first. `None` where any object may.
+    pub binder: Option<String>,
 }
 
 /// The defaults of one function that name module globals ([`SparseDecls::default_globals`]):
@@ -5219,10 +5239,11 @@ pub struct ProjectDecls {
     /// (`ClassDecl::named_attrs`): an attribute with another name is no class alias
     /// ([`Self::class_alias`]), without walking any class hierarchy.
     alias_names: Metered<FxHashSet<String>, tables::AliasNames>,
-    /// The classes whose bodies bind a member they read off a class (`export = Store.export`,
-    /// [`NamedAttr::body_member`], [`NamedAttr::body`], [`NamedAttr::body_paths`]), by the name
-    /// read and the class it is read off (canonical): their instances may run the method the
-    /// lookup of the name along that class's MRO finds ([`Self::bound_elsewhere`]).
+    /// The classes that take a member read off a class (`export = Store.export` in a class body,
+    /// `Live.export = Store.export`, `Store.export(self)`: [`SparseDecls::taken_reads`]), and the
+    /// reads that hand it to any object, by the name read and the class it is read off
+    /// (canonical): their instances may run the method the lookup of the name along that
+    /// class's MRO finds ([`Self::bound_elsewhere`]).
     taken_members: Metered<TakenMembers, tables::TakenMembers>,
     /// Every project class deriving (transitively) from `TypedDict`.
     typed_dicts: Metered<FxHashSet<String>, tables::TypedDicts>,
@@ -6190,13 +6211,6 @@ impl ProjectDecls {
                     if named.names_objects() || named.body_member.is_some() {
                         alias_names.insert(attr.clone());
                     }
-                    for (holder, name) in named.taken_members(&m.module_name) {
-                        let by_holder = taken_members.entry(name.to_owned()).or_default();
-                        (by_holder.entry(out.canonical(&holder)).or_default()).push(TakenMember {
-                            binder: fqn.clone(),
-                            by: Asker::of(m.test_module),
-                        });
-                    }
                 }
                 // A class a type checker reads as a subclass may be one at run time: an
                 // instance of the base may be one of it. So may a class another of its `class`
@@ -6231,6 +6245,21 @@ impl ProjectDecls {
             subs.sort();
             subs.dedup();
         }
+        // Only a name some project class defines a method under is asked about.
+        let methods: FxHashSet<&str> = (out.modules.values())
+            .flat_map(|m| m.functions.keys())
+            .filter_map(|qualname| Some(qualname.rsplit_once('.')?.1))
+            .collect();
+        for m in out.modules.values() {
+            let reads = m.sparse.as_deref().map_or(&[][..], |s| &s.taken_reads);
+            for read in reads.iter().filter(|r| methods.contains(r.name.as_str())) {
+                let by_holder = taken_members.entry(read.name.clone()).or_default();
+                (by_holder.entry(out.canonical(&read.holder)).or_default()).push(TakenMember {
+                    binder: read.binder.as_deref().map(|b| out.canonical(b)),
+                    by: Asker::of(m.test_module),
+                });
+            }
+        }
         for binders in taken_members
             .values_mut()
             .flat_map(|by_holder| by_holder.values_mut())
@@ -6238,6 +6267,7 @@ impl ProjectDecls {
             binders.sort_by(|a, b| {
                 (&a.binder, a.by == Asker::Tests).cmp(&(&b.binder, b.by == Asker::Tests))
             });
+            binders.dedup();
         }
         self.production_subclasses = (subclasses.iter())
             .filter(|(_, subs)| subs.iter().any(|c| in_tests.contains(c)))
@@ -11006,11 +11036,12 @@ impl ProjectDecls {
         }
     }
 
-    /// Whether the body of a project class outside the family of the project class `owner`
-    /// (`owner`, its subclasses) binds the method `qualname` of `module` for code `asker` names,
-    /// reading it off a class of that family whose lookup finds it (`export = Store.export`,
-    /// also wrapped in `staticmethod`, [`Self::taken_members`]): the method then runs on
-    /// instances of a class that need not derive from `owner`.
+    /// Whether code `asker` names takes the method `qualname` of `module` for a project class
+    /// outside the family of the project class `owner` (`owner`, its subclasses), or for any
+    /// object, reading it off a class of that family whose lookup finds it ([`Self::taken_members`]:
+    /// `export = Store.export` in a class body, also wrapped in `staticmethod`, a store of it on
+    /// another class, `Store.export(self)` in a method of another class): the method then runs
+    /// on instances of a class that need not derive from `owner`.
     pub(crate) fn bound_elsewhere(
         &self,
         owner: &str,
@@ -11027,9 +11058,10 @@ impl ProjectDecls {
         family.any(|holder| {
             let mut binders = (by_holder.get(&holder).into_iter().flatten())
                 .filter(|t| stores::sees(t.by, asker));
-            binders.any(|t| !self.mro(&t.binder).iter().any(|c| c == owner))
-                && (self.mro_method(&holder, &name))
-                    .is_some_and(|k| k.module == module && k.qualname == qualname)
+            binders.any(|t| {
+                (t.binder.as_ref()).is_none_or(|b| !self.mro(b).iter().any(|c| c == owner))
+            }) && (self.mro_method(&holder, &name))
+                .is_some_and(|k| k.module == module && k.qualname == qualname)
         })
     }
 
@@ -14817,6 +14849,10 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     decls.file_constants = file_constants(input, &decls, &stores);
     decls.object_sentinels = sentinels::object_sentinels(input, &decls);
     sentinels::named_attrs(input, &mut decls);
+    let taken_reads = sentinels::taken_reads(input, &decls);
+    if !taken_reads.is_empty() {
+        decls.sparse.get_or_insert_with(Box::default).taken_reads = taken_reads;
+    }
     fields::init_fields(input, &mut decls);
     decls.copy_registrations = sentinels::copy_registrations(input, &decls);
     decls.abc_registrations = sentinels::abc_registrations(input, &decls);
@@ -19379,15 +19415,15 @@ struct SuperLookup {
     rebound: bool,
 }
 
-/// The classes whose bodies bind a member they read off a class, by the name read and the class
-/// read from ([`ProjectDecls::taken_members`]).
+/// The classes that take a member read off a class, by the name read and the class read from
+/// ([`ProjectDecls::taken_members`]).
 type TakenMembers = FxHashMap<String, FxHashMap<String, Vec<TakenMember>>>;
 
-/// A class whose body binds a member it reads off a class ([`ProjectDecls::taken_members`]).
+/// A class that takes a member read off a class ([`ProjectDecls::taken_members`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct TakenMember {
-    /// The class binding it, by fqn.
-    binder: String,
+    /// The class whose instances run it, by fqn ([`TakenRead::binder`]); `None` for any object.
+    binder: Option<String>,
     /// The code whose runs see the binding: that of a test module, or all code.
     by: Asker,
 }

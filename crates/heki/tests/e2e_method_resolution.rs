@@ -677,6 +677,65 @@ fn a_class_body_binding_an_inherited_attribute_holds_what_the_lookup_finds() {
     );
 }
 
+/// Two classes whose `flush` calls `close` on the receiver, whose `close` waits.
+const TAKEN_DEFINES: &str = r#"import time
+
+
+class Defines:
+    def flush(self):
+        self.close()
+
+    def close(self):
+        time.sleep(1)
+
+
+class Kept:
+    def flush(self):
+        self.close()
+
+    def close(self):
+        time.sleep(1)
+"#;
+
+/// A class of another module takes `Defines.flush` in its body: its own `close` does not wait.
+const TAKEN_TWIN: &str = r#"from pkg.defines import Defines, Kept
+
+
+class Twin:
+    def close(self):
+        pass
+
+    flush = Defines.flush
+
+
+async def a_copy_runs_on_the_class_holding_it():
+    Twin().flush()
+
+
+async def the_defining_class_shares_its_code():
+    Defines().flush()
+
+
+async def a_method_no_other_class_takes():
+    Kept().flush()  # EFF101
+"#;
+
+/// A method a class outside its family takes (`flush = Defines.flush` in a class body of another
+/// module) runs on the instances of that class, whose own methods a call through `self` then
+/// runs (`Twin.close`, which does not wait): no exact claim on what `self.close()` runs, on
+/// either class. A method no other class takes keeps it.
+#[test]
+fn a_method_another_class_takes_leaves_its_receiver_open() {
+    check_marks(
+        "method_taken_elsewhere",
+        &[
+            ("pkg/defines.py", TAKEN_DEFINES),
+            ("pkg/twin.py", TAKEN_TWIN),
+        ],
+        &["EFF101"],
+    );
+}
+
 const QUIET: &str = r#"class Quiet:
     def flush(self):
         return None

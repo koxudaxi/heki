@@ -2823,20 +2823,22 @@ impl<'e, 'a> Engine<'e, 'a> {
             let seeded = (cx.seeded_param(f, i)).filter(|_| !p.is_vararg && !p.is_kwarg);
             let fact = match &self.owner {
                 Some(owner) if i == 0 && !is_static => {
-                    // A class outside the owner's family whose body binds the method runs it on
-                    // its own instances. Read off its class, a class method stays bound to it.
-                    let elsewhere = || {
+                    // A class outside the owner's family that takes the method (`export =
+                    // Store.export`, `Store.export(self)`) runs it on its own instances: the
+                    // receiver may be another object, and a call on it may run other code. Read
+                    // off its class, a class method stays bound to it.
+                    let elsewhere = !is_classmethod && {
                         let module = cx.module_name();
                         cx.project
                             .bound_elsewhere(owner, module, &f.qualname, cx.asker())
                     };
-                    if is_classmethod || !elsewhere() {
+                    if !elsewhere {
                         self.stated_params.push(p.var);
                     }
-                    Fact::Known(if is_classmethod {
-                        Ty::Class(owner.clone())
-                    } else {
-                        Ty::inst(owner.as_str())
+                    Fact::Known(match (is_classmethod, elsewhere) {
+                        (true, _) => Ty::Class(owner.clone()),
+                        (false, false) => Ty::inst(owner.as_str()),
+                        (false, true) => Ty::inst(owner.as_str()).opened(),
                     })
                 }
                 _ if seeded.is_some() => seeded.map_or(Fact::Unknown, |(ty, guessed)| {
