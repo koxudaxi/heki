@@ -1657,6 +1657,8 @@ struct Extractor<'a> {
     /// The ways each mapping a call reads the entries of may be built, by its copy root
     /// ([`Self::mapping`]).
     mappings: RefCell<FxHashMap<VarId, keywords::Ways>>,
+    /// What [`Self::may_hold_unstored`] found for each value it walked through.
+    unstored: RefCell<FxHashMap<VarId, bool>>,
     /// The budget of the walks over the function's values ([`Self::global_roots`],
     /// [`Self::mapping`], [`Self::element_paths`], [`Self::entry_params`]) and of the mapping
     /// entries calls bind ([`Self::keyword_ways`]).
@@ -2259,6 +2261,7 @@ impl<'a> Extractor<'a> {
             global_reach: Closure::new(),
             object_changes: Vec::new(),
             mappings: RefCell::default(),
+            unstored: RefCell::default(),
             walk_budget: Budget::of_function("summary::walks", f),
             getter_budget: OnceCell::new(),
             receiver_paths: OnceCell::new(),
@@ -13740,9 +13743,10 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// [`crate::TypeCtx::reads_unstored`] in the function.
+    /// [`crate::TypeCtx::reads_unstored`] in the function, each value walked through once.
     fn may_hold_unstored(&self, var: VarId) -> bool {
-        (self.cx).reads_unstored(var, (self.shape, &self.types), &|v| self.val(v))
+        let shape = (self.shape, &self.types);
+        (self.cx).reads_unstored(var, shape, &|v| self.val(v), &self.unstored)
     }
 
     /// Whether `v` is a phi, with its inputs pushed on `next`.

@@ -20901,22 +20901,30 @@ impl<'a> TypeCtx<'a> {
     /// from, subscripted from, or returned by a call on such a value in turn
     /// (`self.owner.client`, `self.client.session()`, `m = self.client.open; m()`): a call
     /// through it may run another implementation than its type's. The value keeps its type for
-    /// every other use. Each step goes to a variable defined before, so the walk ends.
+    /// every other use. Each step goes to a variable defined before, so the walk ends. `known`
+    /// keeps the answer of each variable walked through, so the calls of a function walk each
+    /// variable once.
     pub(crate) fn reads_unstored<'v>(
         &self,
         var: VarId,
         (shape, types): (&FnShape<'_>, &FxHashMap<VarId, Val>),
         val: &dyn Fn(VarId) -> Option<&'v Val>,
+        known: &RefCell<FxHashMap<VarId, bool>>,
     ) -> bool {
+        let mut walked = Vec::new();
         let mut at = var;
-        loop {
+        let found = loop {
+            if let Some(&found) = known.borrow().get(&at) {
+                break found;
+            }
+            walked.push(at);
             let kind = shape.inst(shape.copy_root(at)).map(|i| &i.kind);
             if let Some(read) =
                 kind.and_then(|k| self.attr_read_of(k, &|v| shape.inst(v), types, val))
             {
                 let classes = val(read.obj).map_or(&[][..], Val::instance_classes);
                 if (classes.iter()).any(|c| self.project.read_may_find_unstored(c, &read.attr)) {
-                    return true;
+                    break true;
                 }
                 at = read.obj;
                 continue;
@@ -20928,9 +20936,13 @@ impl<'a> TypeCtx<'a> {
                     callee_var: Some(f),
                     ..
                 }) => *f,
-                _ => return false,
+                _ => break false,
             };
-        }
+        };
+        known
+            .borrow_mut()
+            .extend(walked.into_iter().map(|v| (v, found)));
+        found
     }
 
     /// The attribute read the instruction `kind` makes (`def` giving each variable's defining
