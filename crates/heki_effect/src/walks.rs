@@ -423,27 +423,36 @@ impl Cond {
 /// Where an instruction is: its block and its index there.
 type At = (BlockId, usize);
 
-/// The members of a display a value holds ([`FilterTest::Grown`]): the literals of the display
-/// of literals it starts as (none for another display), and the literals the function adds to it
-/// in place, each with where the change is (none when it may add another value).
+/// The members of a display a value holds ([`FilterTest::Grown`]), made at `made`: the literals
+/// of the display of literals it starts as (none for another display), and the changes in place
+/// that add to it, each with where it is and the literal it adds (none for another value). None
+/// when heki does not know every change.
 #[derive(Debug, Clone)]
 struct Members {
     start: Vec<LiteralValue>,
-    added: Option<Vec<(At, LiteralValue)>>,
+    added: Option<Vec<(At, Option<LiteralValue>)>>,
+    made: At,
 }
 
 impl Members {
-    /// A display, a value or a call result heki does not know every member of.
-    const UNKNOWN: Self = Self {
-        start: Vec::new(),
-        added: None,
-    };
+    /// A display holding a value heki does not know as a literal, or joining another.
+    fn unknown(made: At) -> Self {
+        Self {
+            start: Vec::new(),
+            added: None,
+            made,
+        }
+    }
 
-    /// The members with the literals `added` keeps, sorted: none when another value may be added.
+    /// The members with the literals of the changes `added` keeps, sorted: none when one adds
+    /// another value.
     fn with_added(&self, mut keep: impl FnMut(At) -> bool) -> Option<Vec<LiteralValue>> {
-        let added = self.added.as_ref()?.iter().filter(|(at, _)| keep(*at));
         let mut all: Vec<LiteralValue> = self.start.clone();
-        all.extend(added.map(|(_, literal)| literal.clone()));
+        for (at, literal) in self.added.as_ref()? {
+            if keep(*at) {
+                all.push(literal.clone()?);
+            }
+        }
         all.sort();
         all.dedup();
         Some(all)
@@ -695,8 +704,9 @@ struct Local<'i, 'f, 'c> {
     /// The changes in place the function makes ([`FnIndex::changes_in_place`]), read once a
     /// list or a set of literals is met: none past its budget.
     changes: OnceCell<Option<InPlaceChanges<'c>>>,
-    /// The blocks a path leaves each block for ([`Self::may_reach`]), as a test asks.
-    after: RefCell<FxHashMap<BlockId, FxHashSet<BlockId>>>,
+    /// The blocks a path leaves each block for without passing another block
+    /// ([`Self::may_reach`]), as a test asks.
+    after: RefCell<FxHashMap<(BlockId, BlockId), FxHashSet<BlockId>>>,
     /// The blocks where the function reads a place, hands one on, yields or returns one, or keeps
     /// one in a container: what a filter's branch decides.
     sites: FxHashSet<BlockId>,
@@ -873,7 +883,7 @@ impl<'c> Local<'_, '_, 'c> {
     /// `spec.METHODS`).
     fn members(&self, v: VarId, at: At) -> Option<FilterTest> {
         if let Some(members) = self.set_of(v) {
-            let all = members.with_added(|added| self.may_reach(added, at));
+            let all = members.with_added(|added| self.may_reach(added, at, members.made));
             return Some(match all {
                 Some(all) if all == members.start => FilterTest::OneOf(all),
                 all => FilterTest::Grown {
@@ -914,32 +924,34 @@ impl<'c> Local<'_, '_, 'c> {
     }
 
     /// The members of a copy made at `at` of the display `members` describe (`frozenset(s)`):
-    /// the literals added to the display before the copy is made.
+    /// the changes made to the display before the copy is made.
     fn copied(&self, members: &Members, at: At) -> Members {
         let added = (members.added.as_ref()).map(|added| {
             (added.iter())
-                .filter(|(added, _)| self.may_reach(*added, at))
+                .filter(|(added, _)| self.may_reach(*added, at, members.made))
                 .map(|(_, literal)| (at, literal.clone()))
                 .collect()
         });
         Members {
             start: members.start.clone(),
             added,
+            made: at,
         }
     }
 
-    /// Whether a path may lead from the instruction at `from` to the one at `to`.
-    fn may_reach(&self, (from_bb, i): At, (to_bb, j): At) -> bool {
+    /// Whether a path leads from the instruction at `from` to the one at `to` without making
+    /// the object again at `made` (a display made in a loop is a new one each time round).
+    fn may_reach(&self, (from_bb, i): At, (to_bb, j): At, (made_bb, _): At) -> bool {
         let shape = self.input.shape;
         if from_bb == to_bb && i < j {
             return true;
         }
         let mut after = self.after.borrow_mut();
-        let after = after.entry(from_bb).or_insert_with(|| {
+        let after = after.entry((from_bb, made_bb)).or_insert_with(|| {
             let mut seen = FxHashSet::default();
             let mut stack: Vec<BlockId> = shape.succs(from_bb).collect();
             while let Some(b) = stack.pop() {
-                if seen.insert(b) {
+                if b != made_bb && seen.insert(b) {
                     stack.extend(shape.succs(b));
                 }
             }
@@ -948,11 +960,12 @@ impl<'c> Local<'_, '_, 'c> {
         after.contains(&to_bb)
     }
 
-    /// The literals the function adds in place to the object `v` holds, through any value
-    /// holding it, each with the value the change defines: `add`, `append`, `insert`, and
-    /// `extend`, `update`, `+=` or `|=` with a display of literals. None when it may add another
-    /// value (a change that adds no item, such as `remove`, adds none).
-    fn added(&self, v: VarId) -> Option<Vec<(At, LiteralValue)>> {
+    /// The changes in place the function makes to the object `v` holds, through any value
+    /// holding it, that add to it, each with where it is and the literal it adds: `add`,
+    /// `append`, `insert`, and `extend`, `update`, `+=` or `|=` with displays of literals (none
+    /// for another value). A change that adds no item, such as `remove`, adds none. None past the
+    /// budget of the changes, and for an item store.
+    fn added(&self, v: VarId) -> Option<Vec<(At, Option<LiteralValue>)>> {
         let input = self.input;
         let changes = (self.changes).get_or_init(|| {
             let changes = FnIndex::new(input.f, input.constants).changes_in_place();
@@ -973,7 +986,10 @@ impl<'c> Local<'_, '_, 'c> {
                     return None;
                 };
                 let at = (bb, i as usize);
-                added.extend(self.added_by(inst)?.into_iter().map(|l| (at, l)));
+                match self.added_by(inst) {
+                    Some(literals) => added.extend(literals.into_iter().map(|l| (at, Some(l)))),
+                    None => added.push((at, None)),
+                }
             }
             let aliases = changes.aliased_by.get(&v).into_iter().flatten();
             stack.extend(aliases.filter(|a| seen.insert(**a)));
@@ -988,7 +1004,11 @@ impl<'c> Local<'_, '_, 'c> {
                 ("add" | "append" | "appendleft", [item]) | ("insert", [_, item]) => {
                     Some(vec![self.literal(*item)?])
                 }
-                ("extend" | "update", [items]) => self.display_literals(*items),
+                ("extend", [items]) => self.display_literals(*items),
+                ("update", items) => (items.iter())
+                    .map(|items| self.display_literals(*items))
+                    .collect::<Option<Vec<_>>>()
+                    .map(|literals| literals.concat()),
                 _ => None,
             },
             InstKind::BinOp {
@@ -1009,7 +1029,10 @@ impl<'c> Local<'_, '_, 'c> {
     /// for `-`, `&` and `*`, which add none. The home compares no members of it.
     fn note_joined_set(&mut self, (dst, at): (VarId, At), op: BinOpKind, lhs: VarId, rhs: VarId) {
         let (l, r) = (self.set_of(lhs), self.set_of(rhs));
-        let with = |m: Option<&Members>| m?.with_added(|added| self.may_reach(added, at));
+        let with = |m: Option<&Members>| {
+            let m = m?;
+            m.with_added(|added| self.may_reach(added, at, m.made))
+        };
         let all = match op {
             _ if l.is_none() && r.is_none() => return,
             BinOpKind::Add | BinOpKind::BitOr | BinOpKind::BitXor => {
@@ -1019,10 +1042,11 @@ impl<'c> Local<'_, '_, 'c> {
             // `"%s-%s" % (a, b)` makes a string.
             _ => return,
         };
-        let added = all.map(|all| all.into_iter().map(|literal| (at, literal)).collect());
+        let added = all.map(|all| all.into_iter().map(|l| (at, Some(l))).collect());
         let members = Members {
             start: Vec::new(),
             added,
+            made: at,
         };
         self.hold_set(dst, members, true);
     }
@@ -1358,7 +1382,9 @@ impl<'c> Local<'_, '_, 'c> {
                 for k in keys.iter().flatten() {
                     self.stepped(bb, &places, k, span);
                 }
-                if let Some(members) = self.members(*rhs, (bb, i)) {
+                // A test of a value holding no place is no filter: its members are not read.
+                let tested = (self.held(*lhs).iter()).any(|v| matches!(v, Sym::Place(..)));
+                if tested && let Some(members) = self.members(*rhs, (bb, i)) {
                     self.atom(*dst, *lhs, members, span);
                 }
             }
@@ -1379,12 +1405,14 @@ impl<'c> Local<'_, '_, 'c> {
                 let set = [BuiltinKind::Tuple, BuiltinKind::List, BuiltinKind::Set].contains(kind);
                 // An empty display is a container the function fills, no set it tests against.
                 if set && !elems.is_empty() {
+                    let made = (bb, i);
                     let members = match self.literals_of(elems) {
                         Some(start) => Members {
                             start,
                             added: Some(Vec::new()),
+                            made,
                         },
-                        None => Members::UNKNOWN,
+                        None => Members::unknown(made),
                     };
                     self.hold_set(*dst, members, *kind != BuiltinKind::Tuple);
                 }
