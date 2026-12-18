@@ -20549,8 +20549,8 @@ impl<'a> TypeCtx<'a> {
                     }
                     _ => false,
                 };
-                self.method_targets_complete(recv, method, &callee)
-                    && !self.of_unknown_construction(recv)
+                !self.of_unknown_construction(recv)
+                    && self.method_targets_complete(recv, method, &callee)
                     && !self.calls_unknown_property_value(recv, method)
                     && getter != Some(false)
                     && !replaced
@@ -20591,7 +20591,7 @@ impl<'a> TypeCtx<'a> {
             InstKind::Call { callee_var, .. } => {
                 let value = callee_var.and_then(&val);
                 let callee = self.resolve_call(value);
-                self.call_targets_complete(value, &callee) && !self.of_unknown_construction(value)
+                !self.of_unknown_construction(value) && self.call_targets_complete(value, &callee)
             }
             // A generator expression runs the code written there and no other.
             InstKind::MakeGenExpr {
