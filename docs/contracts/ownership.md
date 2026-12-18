@@ -67,7 +67,9 @@ count as writes:
   attribute written through. Instances of one class share the container when a construction
   that may run more than once for one holder hands it (outside the holder's own `__init__`, or
   in a loop), or when the class hands its own attribute to its constructor. The class's own
-  initialization, `own-receiver = "allow"`, and `fresh-objects` allow none of these changes.
+  initialization, `own-receiver = "allow"`, and `fresh-objects` allow none of these changes. A
+  change in the initialization of the object handing the container on, through its own `self`,
+  comes before it hands it on and writes its own attribute alone.
 
 These are allowed without an entry:
 

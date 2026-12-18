@@ -1486,18 +1486,45 @@ class Pool:
         self.workers = []
         for _ in range(2):
             self.workers.append(Worker(self.values))
+
+
+class Settings:
+    def __init__(self, options: dict[str, int]) -> None:
+        self.options = options
+
+
+class Service:
+    def __init__(self) -> None:
+        self.options: dict[str, int] = {}
+        self.options["retries"] = 3
+        self.settings = Settings(self.options)
+
+    def tune(self) -> None:
+        self.options["retries"] = 5
 "#;
 
-#[test]
-fn instances_sharing_one_container_change_it_for_each_other() {
-    let p = Project::new("shared_container_instances");
+/// The project of the nodes and models with one `write-owners` contract on `targets`, allowing
+/// `Node.child` and the writes through the receiver.
+fn graph(name: &str, targets: &str) -> Project {
+    let p = Project::new(name);
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"graph\"\ntargets = [\"pkg.nodes.Node.registry\", \"pkg.nodes.Leaf.registry\", \"pkg.models.Model.data\", \"pkg.models.Config.values\", \"pkg.models.Worker.values\"]\nallowed-writers = [\"pkg.nodes.Node.child\"]\nown-receiver = \"allow\"\n",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"graph\"\ntargets = [{targets}]\nallowed-writers = [\"pkg.nodes.Node.child\"]\nown-receiver = \"allow\"\n"
+        ),
     )
     .write("pkg/__init__.py", "")
     .write("pkg/nodes.py", NODES)
     .write("pkg/models.py", MODELS);
+    p
+}
+
+#[test]
+fn instances_sharing_one_container_change_it_for_each_other() {
+    let p = graph(
+        "shared_container_instances",
+        "\"pkg.nodes.Node.registry\", \"pkg.nodes.Leaf.registry\", \"pkg.models.Model.data\", \"pkg.models.Config.values\", \"pkg.models.Worker.values\"",
+    );
     // A node hands its own registry to the node it makes, every model a parser builds holds the
     // parser's dict, and the workers a pool makes in a loop hold the pool's: one instance's
     // change, in its own method or its initialization, changes what the others hold. A leaf
@@ -1540,5 +1567,27 @@ fn instances_sharing_one_container_change_it_for_each_other() {
                 &other("Node.register", "pkg.nodes.Node.registry", "pkg.nodes.Node")
             ),
         ]
+    );
+}
+
+#[test]
+fn the_initialization_handing_a_container_on_fills_it_first() {
+    // The service fills its dict in its `__init__` before it hands it to the settings: only the
+    // later change in `tune` changes what the settings hold.
+    let p = graph("shared_container_set_up", "\"pkg.models.Settings.options\"");
+    assert_eq!(
+        reports(&p),
+        vec![report(
+            "pkg/models.py",
+            55,
+            9,
+            "MUT201",
+            &shared(
+                "Service.tune",
+                "pkg.models.Settings.options",
+                "pkg.models.Service.options",
+                "graph"
+            ),
+        )]
     );
 }

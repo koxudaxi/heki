@@ -2006,7 +2006,7 @@ pub(crate) fn write_hits<'s, 't, 'h>(
 ) -> (Cow<'s, TypedFieldWriteSite>, Vec<Hit<'t, 'h>>) {
     match attributed(cx.decls, function, site) {
         Some(site) => {
-            let hits = target_hits(cx, targets, &site);
+            let hits = target_hits(cx, function, targets, &site);
             (site, hits)
         }
         None => (Cow::Borrowed(site), Vec::new()),
@@ -2017,19 +2017,21 @@ pub(crate) fn write_hits<'s, 't, 'h>(
 /// ([`target_hits`]): `None` when the write hits it in the attribute it names alone.
 pub(crate) type Hit<'t, 'h> = (usize, &'t ContractTarget, Option<(&'h str, &'h str)>);
 
-/// The targets a write the ownership attribution already charged ([`attributed`]) hits
-/// ([`write_hits`]). A change in place of a container another attribute holds too
-/// ([`SharedHolders::others`]) changes that attribute's object: it hits the targets of that
-/// attribute, and the hit names it. A rebinding changes the attribute it names alone.
+/// The targets a write the ownership attribution already charged ([`attributed`]) in the code
+/// of `function` hits ([`write_hits`]). A change in place of a container another attribute
+/// holds too ([`SharedHolders::others`]) changes that attribute's object: it hits the targets of
+/// that attribute, and the hit names it. A rebinding changes the attribute it names alone.
 fn target_hits<'t, 'h>(
     cx: &CheckContext<'h>,
+    function: &FuncKey,
     targets: &'t [ContractTarget],
     site: &TypedFieldWriteSite,
 ) -> Vec<Hit<'t, 'h>> {
     let others = if site.kind.rebinds() {
         Vec::new()
     } else {
-        shared_holders(cx).others(cx.decls, &site.class_qualname, &site.attr)
+        let setting_up = || sets_up_holder(cx, function, site);
+        shared_holders(cx).others(cx.decls, &site.class_qualname, &site.attr, setting_up)
     };
     let key = site.key.as_deref();
     let hits: Vec<Hit<'t, 'h>> = (targets.iter().enumerate())
@@ -2050,6 +2052,19 @@ fn target_hits<'t, 'h>(
 
 mod shared_holders;
 pub(crate) use shared_holders::SharedHolders;
+
+/// Whether the write `site` in `function` is part of the initialization of the object holding
+/// the attribute: an initializer of its class or a subclass on its own `self`
+/// ([`initializes_own_self`]). The object fills its container there before it hands it on.
+fn sets_up_holder(cx: &CheckContext<'_>, function: &FuncKey, site: &TypedFieldWriteSite) -> bool {
+    cx.index.summary(function).is_some_and(|s| {
+        initializes_own_self(function, s, site.obj_params)
+            && (s.owner_class_qualname.as_deref()).is_some_and(|owner| {
+                let owner = format!("{}.{owner}", function.module);
+                cx.decls.derives_from(&owner, &site.class_qualname)
+            })
+    })
+}
 
 /// The holders of shared containers of the index ([`SharedHolders`]), built once per state.
 fn shared_holders<'h>(cx: &CheckContext<'h>) -> &'h SharedHolders {
@@ -4945,7 +4960,7 @@ impl OwnerRule {
         let Some(site) = attributed(cx.decls, function, site) else {
             return (Cow::Borrowed(site), Vec::new());
         };
-        let written = target_hits(cx, &self.targets, &site);
+        let written = target_hits(cx, function, &self.targets, &site);
         (site, written)
     }
 }

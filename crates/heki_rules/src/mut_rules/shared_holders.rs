@@ -94,14 +94,16 @@ impl SharedHolders {
 
     /// The other attributes, as `(class, attr)`, that may hold the container the attribute
     /// `attr` of an object of class `class` holds: those whose container is handed to it, those
-    /// it hands its container to, and those handed the same container as it; the attribute
-    /// itself when several objects of its class may hold one container. A construction handing
-    /// on a container that was itself handed in is not followed further.
+    /// it hands its container to (unless the object is `setting_up` its container, before it
+    /// hands it on), and those handed the same container as it; the attribute itself when
+    /// several objects of its class may hold one container. A construction handing on a
+    /// container that was itself handed in is not followed further.
     pub(crate) fn others<'s>(
         &'s self,
         decls: &ProjectDecls,
         class: &str,
         attr: &str,
+        setting_up: impl Fn() -> bool,
     ) -> Vec<(&'s str, &'s str)> {
         let Some(ids) = self.by_attr.get(attr) else {
             return Vec::new();
@@ -118,7 +120,9 @@ impl SharedHolders {
             if h.several {
                 out.push(id);
             }
-            out.extend(&h.to);
+            if !h.to.is_empty() && !setting_up() {
+                out.extend(&h.to);
+            }
             for &from in &h.from {
                 out.push(from);
                 out.extend(self.holders[from].to.iter().filter(|&&m| m != id));
