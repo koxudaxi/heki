@@ -120,6 +120,7 @@ pub(crate) mod tables {
         pub(crate) ElsewhereStateSetOn = "index ProjectDecls::elsewhere.state_set_on";
         pub(crate) ElsewhereHookParamClasses = "index ProjectDecls::elsewhere.hook_param_classes";
         pub(crate) ElsewherePackageAttrs = "index ProjectDecls::elsewhere.package_attrs";
+        pub(crate) ElsewhereParamStores = "index ProjectDecls::elsewhere.param_stores";
     }
 }
 
@@ -6463,6 +6464,20 @@ impl ProjectDecls {
             .any(|import| self.import_rebound(m, import, asker))
     }
 
+    /// Whether a store through a parameter binds the import name `name` of `m`
+    /// ([`Self::param_stored`]): a call through the name reads it as one candidate, for a call
+    /// in the code `asker` names.
+    pub(crate) fn import_param_stored(&self, m: &ModuleDecls, name: &str, asker: Asker) -> bool {
+        self.param_stored(&format!("{}.{name}", m.module_name), asker)
+    }
+
+    /// [`Self::import_param_stored`] for an import name the module alias `alias` of `m` read its
+    /// object through ([`ModuleDecls::alias_imports`]).
+    fn alias_through_param_store(&self, m: &ModuleDecls, alias: &str, asker: Asker) -> bool {
+        (m.alias_imports.get(alias).into_iter().flatten())
+            .any(|import| self.import_param_stored(m, import, asker))
+    }
+
     /// Whether the import name `name` of the module `m` may hold another object than its import
     /// where code reads it, for a read in the code `asker` names: the module binds the name
     /// again ([`ModuleDecls::rebound_imports`]: a store or deletion besides the import, also
@@ -7728,6 +7743,9 @@ impl ProjectDecls {
                     }
                     opened = true;
                 }
+                // A store through a parameter handed the package: a call through it alone reads
+                // it ([`Self::param_stored`]).
+                opened |= objects && self.param_stored(&m.module_name, how.asker());
                 break;
             }
             let (first, tail) = match rest.split_once('.') {
@@ -7751,6 +7769,12 @@ impl ProjectDecls {
                 tail.is_some()
                     && (self.module(target)).is_some_and(|t| self.submodule_rebound(t, how.asker()))
             };
+            // What a store through a parameter binds a call through the name alone reads
+            // ([`Self::param_stored`]).
+            let param_stored = |target: &str| {
+                self.import_param_stored(m, first, how.asker())
+                    || (tail.is_some() && self.param_stored(target, how.asker()))
+            };
             let target = match m.imports.get(first) {
                 Some(_) if values && m.fixed_import(first).is_none() => return None,
                 Some(_) if held && rebound() => return None,
@@ -7758,7 +7782,7 @@ impl ProjectDecls {
                 Some(_) if m.alias_paths.contains_key(first) => break,
                 Some(target) if held && swapped(target) => return None,
                 Some(target) => {
-                    opened |= objects && (rebound() || swapped(target));
+                    opened |= objects && (rebound() || swapped(target) || param_stored(target));
                     aliased_in = None;
                     target
                 }
@@ -7788,7 +7812,9 @@ impl ProjectDecls {
                             if aliases
                                 && !self.alias_rebound(&m.module_name, first, how.asker()) =>
                         {
-                            opened |= objects && through_rebound();
+                            opened |= objects
+                                && (through_rebound()
+                                    || self.alias_through_param_store(m, first, how.asker()));
                             aliased_in = Some(m.module_name.clone());
                             target
                         }
@@ -22382,10 +22408,14 @@ impl<'a> TypeCtx<'a> {
 
     /// What the module's import name `name`, bound to `target`, gives where the module's code
     /// reads it: the object the import bound, one candidate once something may bind the name
-    /// again (`app.backend = pkg.remote`, [`ProjectDecls::import_rebound`], [`Ty::opened`]).
+    /// again (`app.backend = pkg.remote`, [`ProjectDecls::import_rebound`], also through a
+    /// parameter, [`ProjectDecls::import_param_stored`], [`Ty::opened`]).
     fn imported(&self, name: &str, target: &str) -> Ty {
         let ty = self.named(target);
-        match (self.project).import_rebound(self.module, name, self.asker()) {
+        let (project, asker) = (self.project, self.asker());
+        match project.import_rebound(self.module, name, asker)
+            || project.import_param_stored(self.module, name, asker)
+        {
             true => ty.opened(),
             false => ty,
         }

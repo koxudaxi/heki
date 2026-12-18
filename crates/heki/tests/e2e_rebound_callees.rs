@@ -1372,6 +1372,47 @@ fn names_no_helper_is_handed_are_exact_targets() {
     );
 }
 
+/// A module importing a model base class, another module deriving a model from it through its
+/// import name, and a helper storing another module into that name through its parameter.
+const HANDED_BASE_COMPAT: &str = "from django.db import models\n";
+
+const HANDED_BASE_SERVICE: &str = r#"from pkg.compat import models
+
+
+class Item(models.Model):
+    pass
+
+
+async def load(pk):
+    return Item.objects.get(pk=pk)  # EFF101
+"#;
+
+const HANDED_BASE_STORE: &str = r#"from django.contrib.gis.db import models
+
+from pkg import compat
+
+
+def enable_gis(module):
+    module.models = models
+
+
+enable_gis(compat)
+"#;
+
+/// A store through a parameter is read by a call through the name alone: a class statement
+/// reading its base through the name keeps the lookups its bases give, as before.
+#[test]
+fn a_base_read_through_a_name_a_helper_stores_into_keeps_its_lookups() {
+    check_marks(
+        "base_through_a_handed_name",
+        &[
+            ("pkg/compat.py", HANDED_BASE_COMPAT),
+            ("pkg/service.py", HANDED_BASE_SERVICE),
+            ("pkg/store.py", HANDED_BASE_STORE),
+        ],
+    );
+}
+
 /// A module replacing a submodule on its package (`pkg.models = remote`).
 const SUBMODULE_SWAP: &str = r#"import pkg.models
 from pkg import remote

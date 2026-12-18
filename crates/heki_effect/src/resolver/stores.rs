@@ -6244,10 +6244,17 @@ pub(super) struct Elsewhere {
     hook_param_classes:
         Metered<FxHashMap<(String, u8), SeenBy<String>>, tables::ElsewhereHookParamClasses>,
     /// The project submodules, by canonical fqn, whose package's attribute naming them some
-    /// other module binds (`pkg.model = remote`, also through a parameter a call hands the
-    /// package), with the code that sees the store ([`seen_by`],
-    /// [`ProjectDecls::package_attr_stored`]).
+    /// other module binds (`pkg.model = remote`), with the code that sees the store
+    /// ([`seen_by`], [`ProjectDecls::package_attr_stored`]).
     package_attrs: Metered<FxHashMap<String, Asker>, tables::ElsewherePackageAttrs>,
+    /// The names a store through a parameter binds on a project module a call hands it
+    /// (`install(api)` with `def install(module): module.backend = remote`): an import name of
+    /// the module, keyed as [`ProjectDecls::import_name_stored`] keys it (`app.backend`), or a
+    /// submodule whose package is handed over, by canonical fqn (`pkg.model`), with the code that
+    /// sees the store ([`seen_by`]). Only a call through the name reads it, as one candidate
+    /// ([`ProjectDecls::param_stored`]): a class statement reading its base through the name,
+    /// and a value read through it, stay what the import gave.
+    param_stores: Metered<FxHashMap<String, Asker>, tables::ElsewhereParamStores>,
 }
 
 /// The keys some module stores under, each with the code that sees the store ([`seen_by`]).
@@ -6470,6 +6477,11 @@ impl Elsewhere {
                 .into_iter()
                 .cloned(),
         );
+        out.extend(
+            changed_keys(&self.param_stores, &after.param_stores)
+                .into_iter()
+                .cloned(),
+        );
         out
     }
 }
@@ -6681,8 +6693,9 @@ impl ProjectDecls {
     /// naming its submodule (`pkg.model = remote`) is noted for that submodule
     /// ([`Elsewhere::package_attrs`]). `from` is the module whose own statement stores, whose
     /// own names its own facts keep (`None` for a store through a parameter: it binds the
-    /// import names of the module handed over alone), and whether it is a test module: such a
-    /// store runs only under the test runner, so the code of test modules alone sees it.
+    /// import names and submodules of the module handed over alone, under
+    /// [`Elsewhere::param_stores`]), and whether it is a test module: such a store runs only
+    /// under the test runner, so the code of test modules alone sees it.
     fn file_global_store(
         &self,
         (out, touched): (&mut Elsewhere, &mut FxHashMap<String, Touched>),
@@ -6701,17 +6714,23 @@ impl ProjectDecls {
                 && (t.binds() || t.deleted)
                 && !back()
             {
-                seen_by(out.package_attrs.entry(submodule), Asker::of(test));
+                let stored = match from {
+                    Some(_) => out.package_attrs.entry(submodule),
+                    None => out.param_stores.entry(submodule),
+                };
+                seen_by(stored, Asker::of(test));
             }
         }
         if let Some((owner, name)) = self.import_name_stored(written, Some(t))
             && other(owner)
         {
-            let joined = match test {
-                true => out.globals_in_tests.entry(name),
-                false => out.globals.entry(name),
-            };
-            joined.or_default().join(t);
+            match (from, test) {
+                // A store through a parameter is read by a call through the name alone
+                // ([`Elsewhere::param_stores`]).
+                (None, _) => seen_by(out.param_stores.entry(name), Asker::of(test)),
+                (Some(_), true) => out.globals_in_tests.entry(name).or_default().join(t),
+                (Some(_), false) => out.globals.entry(name).or_default().join(t),
+            }
         }
         // A store through a parameter binds the import names of the module handed over alone:
         // the readers of its other globals do not read a value they cannot join with the
@@ -6732,7 +6751,7 @@ impl ProjectDecls {
         out.globals.entry(fqn).or_default().join(t);
     }
 
-    /// Files under [`Elsewhere::globals`] what functions store by name through a parameter
+    /// Files under [`Elsewhere::param_stores`] what functions store by name through a parameter
     /// (`stores`, by the parameter) into an import name of the project modules handed to it
     /// ([`Self::file_global_store`]): by a call naming the
     /// module ([`StoresElsewhere::handed_modules`], `handed`), to a parameter handed on to it
@@ -7033,11 +7052,6 @@ impl ProjectDecls {
         (self.elsewhere.handed_on.get(fqn)).is_some_and(|&by| sees(by, asker))
     }
 
-    /// Whether another project module stores into the global `fqn` of `m`, by name in any
-    /// spelling (`lib.f = g`, `setattr(lib, "f", g)`) or under a name heki cannot read
-    /// (`setattr(lib, name, g)`), or changes the object it holds in place
-    /// (`lib.HANDLERS[kind] = run`). A test module's store counts only for the code of test
-    /// modules (`asker`).
     /// Whether another module stores into the attribute of a project package naming its
     /// submodule `fqn` (canonical, [`Elsewhere::package_attrs`]), for a read in the code `asker`
     /// names.
@@ -7046,6 +7060,19 @@ impl ProjectDecls {
         (self.elsewhere.package_attrs.get(fqn)).is_some_and(|&by| sees(by, asker))
     }
 
+    /// Whether a store through a parameter binds the import name or the submodule `fqn` of a
+    /// module a call hands it ([`Elsewhere::param_stores`]), for a call in the code `asker`
+    /// names.
+    pub(super) fn param_stored(&self, fqn: &str, asker: Asker) -> bool {
+        self.read(|k| k.note(KeyKind::GrownGlobal, fqn));
+        (self.elsewhere.param_stores.get(fqn)).is_some_and(|&by| sees(by, asker))
+    }
+
+    /// Whether another project module stores into the global `fqn` of `m`, by name in any
+    /// spelling (`lib.f = g`, `setattr(lib, "f", g)`) or under a name heki cannot read
+    /// (`setattr(lib, name, g)`), or changes the object it holds in place
+    /// (`lib.HANDLERS[kind] = run`). A test module's store counts only for the code of test
+    /// modules (`asker`).
     pub(super) fn global_stored_elsewhere(&self, m: &ModuleDecls, fqn: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, fqn));
         self.read(|k| k.note(KeyKind::GrownGlobal, &m.module_name));
