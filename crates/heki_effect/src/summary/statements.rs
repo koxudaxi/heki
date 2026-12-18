@@ -497,8 +497,12 @@ impl Extractor<'_> {
     }
 
     /// The keys of the module's table `name` (`ProjectDecls::table_or_keys`): what iterating
-    /// it gives.
+    /// it gives, when nothing in the module changes it either, through any name bound to it
+    /// ([`ModuleConstants::tables`]: a class attribute bound to it included).
     fn table_keys(&self, name: &str) -> Option<Vec<Text>> {
+        if !self.constants().tables.contains(name) {
+            return None;
+        }
         let fqn = format!("{}.{name}", self.cx.module_name());
         let table = self.cx.project.table_or_keys(&fqn, self.cx.asker())?;
         Some(
