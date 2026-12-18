@@ -289,10 +289,8 @@ pub(crate) fn breaks(old: &Signature, new: &Signature) -> Vec<Break> {
             (Kind::Either | Kind::Keyword, Kind::Positional) => {
                 out.push(Break::PositionalOnly(p.name.clone()))
             }
-            (Kind::Either, Kind::Either) => {
-                if old_at.get(&p.name) != new_at.get(&p.name) {
-                    out.push(Break::Moved(p.name.clone()));
-                }
+            (Kind::Either, Kind::Either) if old_at.get(&p.name) != new_at.get(&p.name) => {
+                out.push(Break::Moved(p.name.clone()))
             }
             _ => {}
         }
