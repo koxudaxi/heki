@@ -22,8 +22,11 @@ While the rule runs, a value of a declared union admitting `bool` and `int` or `
 (`Scalar: TypeAlias = bool | int | float | str | None`), or a sequence or set of one, counts too.
 heki follows the value through assignments, items, values, and subscripts of it (`.get()`,
 `.values()`, `.items()`, `next()`, iteration, also in a comprehension or a generator
-expression), sequences built of it (a list or tuple display, `list()`, `zip()`, `sorted()`,
-`append`, a generator yielding it), returns, and the calls of the project. An attribute a row
+expression), sequences built of it (a list or tuple display, `list()`, `zip()`, `enumerate()`,
+`sorted()`, `append`, a generator yielding it), returns, and the calls of the project. A tuple
+keeps the position of the value apart from its other items: the index `enumerate()` pairs with
+an item, the key `.items()` pairs with a value, and the other item of `("chunk", v)` are no JSON
+values, also where a function returns, yields, or is handed the tuple. An attribute a row
 declares is followed on instances of the class and of its subclasses
 (`Sub.model_validate_json(text).enum`), except a subclass that declares or stores the attribute
 itself.
@@ -56,6 +59,9 @@ It does not report:
   class pattern (`case str() as name`), holds no boolean and no number, or that is compared
   only with values of its own kind (a value narrowed to `bool` compared with `False`).
   `isinstance(v, int)` keeps the booleans, and the items of a list or dict still merge.
+- a value a function returns, or passes to a project function, where its type, or the declared
+  return type (`-> str | None`), holds no boolean and no number. Such a value is still followed
+  to a truthiness test (`DATA103`).
 - a value passed through a function declared `data-key = true`, or held beside its type in a
   tuple or list (`(type(v), v)`, `(type(v).__name__, v)`, also as a function returns it): both
   keep the kinds apart.
@@ -111,7 +117,13 @@ No fix is offered: keying by kind changes what the set or mapping holds, and its
 
 ## Known limitations
 - An attribute declared `data-value` is found on an instance whose class heki knows exactly.
-- Iterating a JSON object yields its `str` keys, which heki still follows as JSON values.
+- Iterating a JSON object (`for k in obj`, `obj.keys()`) yields its `str` keys, which heki
+  still follows as JSON values.
+- A tuple keeps its first four positions apart. An item past them, or after a starred element,
+  is taken as any item of the tuple.
+- A narrowing in a conditional expression (`v if isinstance(v, str) else None`) is lost where
+  its result is used. Returned from a function annotated `-> str | None`, the value is no longer
+  followed.
 - A value handed to a generator expression is not followed into it when the function makes
   another generator expression (or, before Python 3.12, another comprehension of the same kind):
   heki keeps one summary for both. Such a scope is taken to give back the items of the value,
