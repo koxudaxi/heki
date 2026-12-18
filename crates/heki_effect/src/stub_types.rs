@@ -293,6 +293,7 @@ pub(crate) fn attribute_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use heki_kb::Open;
 
     fn unbound() -> Binding<'static> {
         Binding {
@@ -315,14 +316,14 @@ mod tests {
                     class: "builtins.int".into(),
                     args: Args::None,
                     unlocked: false,
-                    open: false,
+                    open: Open::No,
                     excluded: Default::default(),
                 },
                 Obj {
                     class: "builtins.str".into(),
                     args: Args::None,
                     unlocked: false,
-                    open: false,
+                    open: Open::No,
                     excluded: Default::default(),
                 },
             ])
@@ -345,7 +346,7 @@ mod tests {
             class: "typing.ItemsView".into(),
             args: Args::items(inst("builtins.str")),
             unlocked: false,
-            open: false,
+            open: Open::No,
             excluded: Default::default(),
         };
         assert!(params(&odd_pairs).is_empty());

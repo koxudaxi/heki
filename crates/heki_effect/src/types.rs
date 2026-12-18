@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use heki_ir::walk::Join;
 use heki_ir::{BinOpKind, BuiltinKind, InstKind, VarId};
-use heki_kb::{ArgFact, LiteralValue};
+use heki_kb::{ArgFact, LiteralValue, Open};
 use serde::{Deserialize, Serialize};
 
 /// Deepest nesting of tracked type arguments (`dict[str, list[Model]]` nests 2 deep); deeper
@@ -309,8 +309,8 @@ pub struct Obj {
     /// A call whose targets code may bind again past the class bodies (`Tools.resolve = other`)
     /// gave the instance its class, directly or through the value it was read from. The
     /// declared result is one candidate only, so a call on the instance may run other code.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub open: bool,
+    #[serde(default, skip_serializing_if = "Open::is_no")]
+    pub open: Open,
     /// Project subclasses of the class the instance is known not to be an instance of.
     #[serde(default, skip_serializing_if = "Excluded::is_empty")]
     pub excluded: Excluded,
@@ -600,7 +600,7 @@ impl Ty {
             class: class.into(),
             args: Args::None,
             unlocked: false,
-            open: false,
+            open: Open::No,
             excluded: Excluded::default(),
         })
     }
@@ -611,7 +611,7 @@ impl Ty {
             class: class.to_owned(),
             args: args.within_depth(),
             unlocked: false,
-            open: false,
+            open: Open::No,
             excluded: Excluded::default(),
         })
     }
@@ -687,23 +687,31 @@ impl Ty {
     /// resolve to and carries the mark where those calls look: awaiting a coroutine reaches the
     /// value it holds, which carries it as [`Self::open_value`] says.
     pub(crate) fn opened(&self) -> Ty {
+        self.opened_as(Open::Other)
+    }
+
+    /// [`Self::opened`] for the reason `open`: what is read from a value open for it, or what
+    /// a class call heki does not type as a new instance gives ([`Open::Made`]). An instance
+    /// open for a larger reason keeps it.
+    pub(crate) fn opened_as(&self, open: Open) -> Ty {
         match self {
-            Ty::Coroutine(t) => Ty::Coroutine(Box::new(t.open_value())),
-            _ => self.open_value(),
+            _ if open.is_no() => self.clone(),
+            Ty::Coroutine(t) => Ty::Coroutine(Box::new(t.open_value(open))),
+            _ => self.open_value(open),
         }
     }
 
     /// The value marked open: an instance on its [`Obj::open`] (its type arguments too), a
     /// value of any other shape in a [`Ty::Open`].
-    fn open_value(&self) -> Ty {
+    fn open_value(&self, open: Open) -> Ty {
         match self {
             // An open value is opened once: its own value is wrapped again.
             _ if self.members().is_empty() => Ty::Open(Box::new(self.through_open().clone())),
             _ => self
                 .map_members(|o| {
                     Some(Obj {
-                        args: o.args.map_elems(|t| Some(t.open_value())),
-                        open: true,
+                        args: o.args.map_elems(|t| Some(t.open_value(open))),
+                        open: o.open.max(open),
                         ..o.clone()
                     })
                 })
@@ -713,12 +721,18 @@ impl Ty {
 
     /// Whether a call through the value resolves through a result its call may not give
     /// ([`Self::opened`]).
-    /// A coroutine or partial object is open when what it holds is, through every wrapper.
     pub(crate) fn is_open(&self) -> bool {
+        !self.open().is_no()
+    }
+
+    /// Why the value is open ([`Self::is_open`]): the largest reason of an instance it may be,
+    /// any other value in a [`Ty::Open`] for any reason. A coroutine or partial object is open
+    /// as what it holds is, through every wrapper.
+    pub(crate) fn open(&self) -> Open {
         match self {
-            Ty::Open(_) => true,
-            Ty::Coroutine(t) | Ty::Partial(t, ..) => t.is_open(),
-            _ => self.members().iter().any(|o| o.open),
+            Ty::Open(_) => Open::Other,
+            Ty::Coroutine(t) | Ty::Partial(t, ..) => t.open(),
+            _ => (self.members().iter().map(|o| o.open).max()).unwrap_or_default(),
         }
     }
 
@@ -764,7 +778,7 @@ impl Ty {
                 Ok(i) => {
                     out[i].args = out[i].args.join(&o.args);
                     out[i].unlocked |= o.unlocked;
-                    out[i].open |= o.open;
+                    out[i].open = out[i].open.max(o.open);
                     out[i].excluded = out[i].excluded.shared_with(&o.excluded);
                 }
                 Err(i) => out.insert(i, o),
@@ -899,7 +913,7 @@ impl Ty {
                 class: a.class.clone(),
                 args: a.args.join(&b.args),
                 unlocked: a.unlocked || b.unlocked,
-                open: a.open || b.open,
+                open: a.open.max(b.open),
                 excluded: a.excluded.shared_with(&b.excluded),
             })),
             (Ty::Ref(_) | Ty::OneOf(_), Ty::Ref(_) | Ty::OneOf(_)) => {
@@ -1622,7 +1636,7 @@ mod tests {
                 class: "builtins.tuple".into(),
                 args: Args::Tuple(Vec::new()),
                 unlocked: false,
-                open: false,
+                open: Open::No,
                 excluded: Excluded::default(),
             })
         );

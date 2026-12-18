@@ -186,7 +186,7 @@ impl<'a> Extractor<'a> {
         };
         let class = match self.val(call.recv_var?)?.closed() {
             Val::Ref(class) | Val::Class(class) | Val::Inst(class, _) => class,
-            Val::Super(_) | Val::Union(_) | Val::OneOf(_) | Val::Open(_) => return None,
+            Val::Super(_) | Val::Union(_) | Val::OneOf(_) | Val::Open(..) => return None,
         };
         if !self.cx.project.is_project_class(class) {
             return None;

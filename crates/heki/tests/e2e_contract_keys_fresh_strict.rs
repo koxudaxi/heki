@@ -4932,3 +4932,89 @@ fn a_write_on_what_new_allocates_is_one_of_the_class() {
         "`Pair.__new__` writes `pkg.model.Pair.mark` (by attribute) outside the write owners of `codes`"
     );
 }
+
+const NEW_AND_TWO_DEFINITIONS: &str = r#"import sys
+
+
+class A:
+    x = 0
+
+    def __new__(cls):
+        return super().__new__(cls)
+
+    def work(self) -> None:
+        pass
+
+
+class B:
+    x = 0
+
+    def work(self) -> None:
+        pass
+
+
+if sys.platform == "win32":
+
+    class Box:
+        def get(self) -> B:
+            return B()
+
+else:
+
+    class Box:
+        def get(self) -> A:
+            return A()
+"#;
+
+const NEW_AND_TWO_DEFINITIONS_USE: &str = r#"from pkg.model import A, Box
+
+
+def change(a):
+    print(a.x)
+    a.work()
+    a.x = 1
+
+
+def made() -> None:
+    a = A()
+    change(a)
+
+
+def boxed() -> None:
+    b = Box().get()
+    b.x = 1
+    print(b.x)
+    b.work()
+"#;
+
+/// A class call heki does not type as a new instance (`A` binds `__new__`) runs its methods as
+/// one candidate, yet the contracts tie what code does through the object to the class it
+/// calls, as for any instance of it: a helper handed the object writes `A.x` at the caller and
+/// reads and calls on an object of unknown class inside. A value of one candidate for another
+/// reason (what a method of a class with two `class` statements returns) is tied to no class.
+#[test]
+fn a_class_call_heki_does_not_type_as_a_new_instance_is_tied_to_its_class() {
+    let p = Project::new("new_tied_to_its_class");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\n\
+         select = [\"MUT201\", \"MUT203\", \"MUT206\", \"MUT207\", \"EFF201\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"store\"\ntargets = [\"A.x\"]\nfresh-objects = \"report\"\n\n\
+         [[tool.heki.read-owners]]\nname = \"look\"\ntargets = [\"A.x\"]\nunresolved = \"unique\"\n\n\
+         [[tool.heki.call-owners]]\nname = \"run\"\ntargets = [\"A.work\"]\nunresolved = \"unique\"\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.use\"]\nforbid-writes = [\"A.x\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", NEW_AND_TWO_DEFINITIONS)
+    .write("pkg/use.py", NEW_AND_TWO_DEFINITIONS_USE);
+    let u = "pkg/use.py";
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            d(u, 5, "MUT206", "change", "x"),
+            d(u, 6, "MUT207", "change", "work"),
+            d(u, 12, "EFF201", "made", "pure:A.x"),
+            d(u, 12, "MUT201", "made", "A.x"),
+        ]
+    );
+}

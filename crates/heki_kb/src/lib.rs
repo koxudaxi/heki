@@ -1402,6 +1402,31 @@ pub enum ArgLiteral {
     Int(i64),
 }
 
+/// Why a value is one candidate of its class only, ordered by how little heki ties to it: a
+/// value either of two may be has the larger.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum Open {
+    /// It is not: it is an instance of its class.
+    #[default]
+    No,
+    /// A class call heki does not type as a new instance of the class made it (the class or
+    /// one along its MRO binds `__new__` or has a project decorator): calls through it run one
+    /// candidate, while what ties it to a class (the contracts) reads the class the call names,
+    /// as for any instance of the class.
+    Made,
+    /// Anything else may have given an object of another class.
+    Other,
+}
+
+impl Open {
+    /// The value is not one candidate.
+    pub fn is_no(&self) -> bool {
+        *self == Open::No
+    }
+}
+
 /// What the analysis knows of an argument a call passes ([`EcosystemEntry::case_for`]), or of
 /// the value a call binds to a parameter of a project function, which the callee's tests of
 /// the parameter are decided by.
@@ -1428,8 +1453,8 @@ pub struct ArgFact {
     /// `class` is one candidate of the value's class only: what typed the value may have given
     /// an object of another class (a project `__new__`), so a call handing it back gives one
     /// candidate too.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub open: bool,
+    #[serde(default, skip_serializing_if = "Open::is_no")]
+    pub open: Open,
     /// Whether the value is true, when the analysis knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truthy: Option<bool>,
