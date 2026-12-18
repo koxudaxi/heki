@@ -434,8 +434,7 @@ impl PytestDecls {
                 Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => {
                     match self.named_marks.get(name) {
                         Some(uses) => named.extend(uses.iter().cloned()),
-                        None if binding(decls, name).is_some() => imported.push(name.clone()),
-                        None => {}
+                        None => imported.extend(binding(decls, name).map(|_| name.clone())),
                     }
                 }
                 // The module body's own import of the name (`from marks import needs_db`).
@@ -1201,18 +1200,18 @@ impl TestRun {
         (closure, reached): (&TestClosure, &[usize]),
         function_of: &dyn Fn(&FuncKey) -> Option<&'f IrFunction>,
     ) -> Self {
-        let mut fixtures: Vec<CalledFixture> = Vec::new();
-        for &g in reached {
-            let (key, fixture, _) = &closure.nodes[g];
-            if fixtures.iter().any(|c| &c.function == key) {
-                continue;
-            }
-            fixtures.extend(function_of(key).map(|def| CalledFixture {
-                function: key.clone(),
-                name: fixture.name.clone(),
-                span: def.undecorated,
-            }));
-        }
+        let mut seen = FxHashSet::default();
+        let nodes = (reached.iter()).map(|&g| &closure.nodes[g]);
+        let unique = nodes.filter(|(key, _, _)| seen.insert(key));
+        let fixtures = unique
+            .filter_map(|(key, fixture, _)| {
+                function_of(key).map(|def| CalledFixture {
+                    function: key.clone(),
+                    name: fixture.name.clone(),
+                    span: def.undecorated,
+                })
+            })
+            .collect();
         Self {
             test,
             span: f.undecorated,
@@ -1976,10 +1975,8 @@ impl TypeCtx<'_> {
         };
         let mut out = BTreeMap::new();
         let stars = self.module.star_imports.as_deref().unwrap_or_default();
-        for star in stars {
-            let Some(source) = self.project.module(star) else {
-                continue;
-            };
+        let sources = (stars.iter()).filter_map(|star| Some((star, self.project.module(star)?)));
+        for (star, source) in sources {
             let names: Vec<String> = match source.exports.as_deref() {
                 Some(exports) => exports.to_vec(),
                 None => top(source)
@@ -2039,15 +2036,12 @@ impl TypeCtx<'_> {
             decls.pytest.as_deref()?.test_flags.get(*qualname).copied()
         });
         let named = names.last().is_some_and(|n| n.starts_with("Test"));
-        if !flag.unwrap_or(named || unittest) || self.abstract_class(class, &mro, &project) {
-            return Vec::new();
-        }
         let constructed = ["__init__", "__new__"]
             .iter()
             .any(|m| self.project.mro_method(class, m).is_some());
-        if constructed && !unittest {
-            return Vec::new();
-        }
+        let collected = flag.unwrap_or(named || unittest)
+            && !self.abstract_class(class, &mro, &project)
+            && (unittest || !constructed);
         let outside = (mro.iter()).any(|c| {
             c != "builtins.object"
                 && !UNITTEST_CASES.contains(&c.as_str())
@@ -2058,7 +2052,7 @@ impl TypeCtx<'_> {
             (true, false) => TestKind::Unittest,
             (false, false) => TestKind::Pytest,
         };
-        let Some(&(module, qualname, decls)) = project.first() else {
+        let Some(&(module, qualname, decls)) = project.first().filter(|_| collected) else {
             return Vec::new();
         };
         let mut methods = BTreeSet::new();
@@ -2070,10 +2064,9 @@ impl TypeCtx<'_> {
             let own = members.filter_map(|q| Some(&q[prefix.len()..]).filter(|n| !n.contains('.')));
             methods.extend(own.filter(|n| n.starts_with("test")));
         }
-        for method in methods {
-            let Some(function) = self.project.mro_method(class, method) else {
-                continue;
-            };
+        let found = (methods.into_iter())
+            .filter_map(|method| Some((method, self.project.mro_method(class, method)?)));
+        for (method, function) in found {
             let defining = fixtures.entry(function.module.clone()).or_insert_with(|| {
                 let pytest =
                     (self.project.module(&function.module)).and_then(|d| d.pytest.as_deref());

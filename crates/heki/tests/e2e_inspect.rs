@@ -2791,6 +2791,172 @@ fn tests_lists_the_tests_pytest_collects_that_reach_a_function() {
     );
 }
 
+/// A conftest that loads a plugin overriding a builtin fixture, a star import of a module with
+/// `__all__` and one of a module importing pytest, and a test file with a class `__test__` heki
+/// cannot read, a class `pytestmark` of a mark bound to a name, and a class overriding `db` with
+/// a fixture whose name starts with `test`.
+const EDGE_SUITE: [(&str, &str); 7] = [
+    ("sel.py", "def changed():\n    return 1\n"),
+    (
+        "tests/conftest.py",
+        r#"import pytest
+
+from sel import changed
+
+pytest_plugins = ["tests.plugin"]
+
+
+@pytest.fixture
+def db():
+    return changed()
+"#,
+    ),
+    (
+        "tests/plugin.py",
+        r#"import pytest
+
+
+@pytest.fixture
+def tmp_path(tmp_path):
+    return tmp_path
+"#,
+    ),
+    (
+        "tests/exported.py",
+        r#"from sel import changed
+
+__all__ = ["TestExported"]
+
+
+class TestExported:
+    def test_exported(self):
+        assert changed()
+
+
+class TestHidden:
+    def test_hidden(self):
+        assert changed()
+"#,
+    ),
+    (
+        "tests/support.py",
+        r#"import pytest
+
+from sel import changed
+
+
+@pytest.fixture
+def ready():
+    return changed()
+"#,
+    ),
+    ("tests/__init__.py", ""),
+    (
+        "tests/test_edges.py",
+        r#"import sys
+from pathlib import Path
+
+import pytest
+
+from sel import changed
+from tests.exported import *
+from tests.support import *
+
+HERE = Path(__file__).resolve()
+requires_db = pytest.mark.usefixtures("db")
+
+
+class TestPlatform:
+    __test__ = sys.platform != "win32"
+
+    def test_platform(self):
+        assert changed()
+
+
+class TestMarked:
+    pytestmark = requires_db
+
+    def test_marked(self):
+        pass
+
+
+class TestOverride:
+    @pytest.fixture
+    def db(self, db):
+        return db
+
+    @pytest.fixture
+    def test_client(self, db):
+        return db
+
+    def test_override(self, test_client, tmp_path):
+        assert test_client
+"#,
+    ),
+];
+
+#[test]
+fn tests_follow_overrides_star_imports_and_unread_flags() {
+    let p = Project::new("inspect_tests_edges");
+    for (path, text) in EDGE_SUITE {
+        p.write(path, text);
+    }
+    // As `pytest --collect-only` collects them: `__all__` leaves `TestHidden` out, the fixture
+    // `test_client` is no test, and pytest's default holds for a `__test__` heki cannot read.
+    let (code, out, err) = p.heki(&["inspect", "sel.changed", "--tests"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "tests  4  (reaching sel.changed)",
+            "  tests/test_edges.py::TestExported::test_exported  (star import of tests.exported)",
+            "  tests/test_edges.py::TestMarked::test_marked  (fixture db, tests/conftest.py:9)",
+            "  tests/test_edges.py::TestOverride::test_override  (fixture db, tests/conftest.py:9)",
+            "  tests/test_edges.py::TestPlatform::test_platform",
+        ]
+    );
+    // The class's `db` gets the conftest's, and the plugin's `tmp_path` pytest's own (as
+    // `pytest --setup-show` shows).
+    let callers = |symbol: &str| {
+        let (code, out, err) = p.heki(&["inspect", symbol]);
+        assert_eq!(code, 0, "{err}");
+        let lines = out.lines().skip_while(|l| !l.starts_with("callers"));
+        lines
+            .take_while(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        callers("tests.conftest.db"),
+        [
+            "callers  4",
+            "  TestMarked.test_marked  tests/test_edges.py:24  (usefixtures db)",
+            "  TestOverride.db  tests/test_edges.py:30  (fixture db)",
+            "    TestOverride.test_client  tests/test_edges.py:34  (fixture db)",
+            "      TestOverride.test_override  tests/test_edges.py:37  (fixture test_client)",
+        ]
+    );
+    assert_eq!(
+        callers("tests.plugin.tmp_path"),
+        [
+            "callers  1",
+            "  TestOverride.test_override  tests/test_edges.py:37  (fixture tmp_path)",
+        ]
+    );
+    // An unknown function is an error object, and on standard input one entry of the array.
+    let (code, v, _) = inspect(&p, &["sel.missing", "--tests"]);
+    assert_eq!((code, v["error"]["kind"].as_str()), (2, Some("unknown")));
+    let (code, v) = inspect_each_json(&p, "sel.changed\nsel.missing\n", &["--tests"]);
+    assert_eq!(code, 2);
+    assert_eq!(
+        (
+            v[0]["tests"].as_array().map(Vec::len),
+            &v[1]["error"]["kind"]
+        ),
+        (Some(4), &json!("unknown"))
+    );
+}
+
 const CONTRACTS: &str = r#"[project]
 name = "t"
 
