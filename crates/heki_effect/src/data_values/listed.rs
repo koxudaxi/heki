@@ -222,19 +222,18 @@ impl Rel {
         SHAPES.iter().all(|s| self.at(*s).is_none())
     }
 
-    /// The map taking each shape where this one does, else where `other` does: a value returned
-    /// along two paths.
+    /// A value returned along two paths: each shape goes where the paths take it, and is none
+    /// where they disagree (the lines on one path, the text on the other).
     fn or(self, other: Rel) -> Rel {
-        let mut out = self;
-        for s in SHAPES {
-            if self.at(s).is_none()
-                && let Some(to) = other.at(s)
-            {
-                let shift = 4 * s as u64;
-                out = Rel((out.0 & !(0xF << shift)) | (to as u64) << shift);
-            }
+        let mut out = 0;
+        for from in SHAPES {
+            let to = match (self.at(from), other.at(from)) {
+                (Some(a), Some(b)) if a != b => None,
+                (a, b) => a.or(b),
+            };
+            out |= to.map_or(Self::NONE, |s| s as u64) << (4 * from as u64);
         }
-        out
+        Rel(out)
     }
 }
 

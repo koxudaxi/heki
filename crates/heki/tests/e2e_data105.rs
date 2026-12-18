@@ -524,6 +524,16 @@ def _split(out: str, width: int) -> list[str]:
 
 def split_either_way(root: Path) -> list[str]:
     return [(root / n).read_text() for n in _split(_git(root, "ls-files"), 0)]  # DATA105
+
+
+def _maybe_split(out: str, width: int) -> list[str] | str:
+    if width > 0:
+        return out.splitlines()
+    return out
+
+
+def split_or_not(root: Path) -> list[str]:
+    return [(root / n).read_text() for n in _maybe_split(_git(root, "ls-files"), 0)]
 "#;
 
 const SOURCES: &[(&str, &str)] = &[
