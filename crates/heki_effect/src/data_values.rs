@@ -1021,8 +1021,8 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     }
 
     /// Whether the function is a child scope sharing its summary with another of its qualname:
-    /// what it returns is not followed out of it (its creator takes it as a call it cannot
-    /// resolve).
+    /// what it returns is not followed out of it (its creator takes it to give back the items
+    /// of what it is handed).
     fn shares_its_summary(&self) -> bool {
         let f = self.input.f;
         f.passed_from.is_some() && !self.handed_its_iterable(f)
@@ -1034,8 +1034,8 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         match &inst.kind {
             // A child scope the function makes (a generator expression, a comprehension before
             // 3.12) runs the code written here on the iterable it is handed: its parameter 0. One
-            // sharing its summary with another is a call heki cannot resolve: what it gives back
-            // may hold the iterable.
+            // sharing its summary with another is taken to give back the items of the iterable,
+            // as a comprehension selecting them does.
             make if let Some((child, iterable)) = heki_ir::passed_iterable(make)
                 && iterable == v =>
             {
@@ -1048,11 +1048,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         opened: kind.opened,
                     }));
                 } else {
-                    let opened = ValueKind {
-                        opened: true,
-                        ..kind.value()
-                    };
-                    out.extend(make.dst().map(|dst| Step::To(dst, opened)));
+                    out.extend(make.dst().map(|dst| Step::To(dst, kind.value().holding())));
                 }
             }
             InstKind::Copy { dst, .. } => out.push(Step::To(*dst, kind)),

@@ -1216,6 +1216,20 @@ def picked(config, payload):
 def picked_first(config, payload):
     picker = Picker.model_validate_json(config)
     return picker.first(json.loads(payload)) == 1  # DATA102
+
+
+class Checked(BaseModel):
+    field: str
+
+    def values(self, rows):
+        if not all(self.field in r for r in rows):
+            raise ValueError("missing field")
+        return set(r[self.field] for r in rows)
+
+
+def checked(config, payload):
+    picker = Checked.model_validate_json(config)
+    return 1 in picker.values(json.loads(payload))  # DATA102
 "#;
 
 #[test]
