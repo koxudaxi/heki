@@ -2763,10 +2763,10 @@ pub struct ModuleDecls {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub unknown_globals: BTreeSet<String>,
     /// The runtime imports the module binds again (another module-level store, a store or
-    /// `del` in a function declaring the name `global`), and all of them when a star import,
-    /// `exec`, or `globals()` may rebind its names: such a name may hold another object than
-    /// the import, so no constant of the imported module ([`Self::fixed_import`]).
-    /// Boxed: few modules bind an import again.
+    /// `del` in a function declaring the name `global`), and all of them when `exec` or
+    /// `globals()` may rebind its names: such a name may hold another object than the import
+    /// ([`ProjectDecls::import_rebound`]). A star import may bind them too
+    /// ([`Self::late_stars`], [`Self::fixed_import`]). Boxed: few modules bind an import again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebound_imports: Option<Box<BTreeSet<String>>>,
     /// Module globals bound to a small display that no function of the module grows
@@ -2850,11 +2850,11 @@ pub struct ModuleDecls {
     /// order: they bind the names the module binds no other way (`ProjectDecls::star_binding`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub star_imports: Option<Box<[String]>>,
-    /// The module's own module-level classes and functions that one of its star imports may bind
-    /// again after their statement has run, each with the index in `star_imports` of the first
-    /// such import: the first after the name's first binding in the module body, or the first of
-    /// all when the body does not bind the name on every path ([`ProjectDecls::late_star_binding`]).
-    /// Boxed: few modules star-import after a definition.
+    /// The module's own module-level classes and functions, and its runtime imports, that one of
+    /// its star imports may bind again after their statement has run, each with the index in
+    /// `star_imports` of the first such import: the first after the name's first binding in the
+    /// module body, or the first of all when the body does not bind the name on every path
+    /// ([`ProjectDecls::late_star_binding`]). Boxed: few modules star-import after a definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub late_stars: Option<Box<BTreeMap<String, u32>>>,
     /// What pytest reads of the module: the fixtures it defines, the names its parametrize
@@ -3292,13 +3292,12 @@ impl ModuleDecls {
     }
 
     /// The fqn the runtime import of `name` binds, when nothing else in the module binds the
-    /// name ([`Self::rebound_imports`]): reading it gives what the import bound.
+    /// name ([`Self::rebound_imports`]) and the module has no star import, which may: reading
+    /// it gives what the import bound.
     pub fn fixed_import(&self, name: &str) -> Option<&String> {
         self.imports.get(name).filter(|_| {
-            !self
-                .rebound_imports
-                .as_ref()
-                .is_some_and(|names| names.contains(name))
+            self.star_imports.is_none()
+                && !(self.rebound_imports.as_ref()).is_some_and(|names| names.contains(name))
         })
     }
 
@@ -6406,12 +6405,53 @@ impl ProjectDecls {
         Some((owner, format!("{}.{name}", owner.module_name)))
     }
 
+    /// Whether reading the name `fqn` reads an import name that may hold another object, or a
+    /// module alias bound through one, on the way ([`Self::import_rebound`], [`Chase::Held`]).
+    pub(crate) fn read_through_rebound_import(&self, fqn: &str, asker: Asker) -> bool {
+        self.follow(fqn, Chase::Held(asker)).is_none()
+    }
+
+    /// Whether the body of the project class `decl` binds `name` to an object it read through an
+    /// import name that may hold another object ([`ClassDecl::named_attrs`]: `Client =
+    /// backend.Backend`, `fetch = staticmethod(backend.fetch)`, [`Self::read_through_rebound_import`]),
+    /// for a read in the code `asker` names.
+    fn body_read_through_rebound_import(&self, decl: &ClassDecl, name: &str, asker: Asker) -> bool {
+        decl.named_attrs.get(name).is_some_and(|named| {
+            (named.body.iter())
+                .chain(named.body_paths.iter().map(|(name, _)| name))
+                .chain(named.body_partial.iter().map(|partial| &partial.callable))
+                .chain(named.body_call.iter())
+                .any(|name| self.read_through_rebound_import(name, asker))
+        })
+    }
+
     /// Whether the module alias `alias` of `m` may have read its object through an import name
-    /// another module stores into ([`ModuleDecls::alias_imports`], [`Self::alias_rebound`]), for a read
-    /// in the code `asker` names.
+    /// that may hold another object ([`ModuleDecls::alias_imports`], [`Self::import_rebound`]),
+    /// for a read in the code `asker` names.
     fn alias_through_rebound_import(&self, m: &ModuleDecls, alias: &str, asker: Asker) -> bool {
         (m.alias_imports.get(alias).into_iter().flatten())
-            .any(|import| self.alias_rebound(&m.module_name, import, asker))
+            .any(|import| self.import_rebound(m, import, asker))
+    }
+
+    /// Whether the import name `name` of the module `m` may hold another object than its import
+    /// where code reads it, for a read in the code `asker` names: the module binds the name
+    /// again ([`ModuleDecls::rebound_imports`]: a store or deletion besides the import, also
+    /// under `global` in a function, or `exec` or `globals()`), a star import after the import
+    /// may bind it to another object ([`Self::late_star_binding`]: one of a module outside the
+    /// project may bind it to any), or another module stores into it ([`Self::alias_rebound`]).
+    pub(crate) fn import_rebound(&self, m: &ModuleDecls, name: &str, asker: Asker) -> bool {
+        let star_rebinds = || match self.late_star_binding(m, name) {
+            StarBinding::Unbound => false,
+            // A star import binding the object the import bound leaves it.
+            StarBinding::Bound { origin, .. } => m
+                .imports
+                .get(name)
+                .is_none_or(|import| self.canonical(&origin) != self.canonical(import)),
+            StarBinding::BoundOrUnbound { .. } | StarBinding::Open => true,
+        };
+        (m.rebound_imports.as_deref()).is_some_and(|names| names.contains(name))
+            || star_rebinds()
+            || self.alias_rebound(&m.module_name, name, asker)
     }
 
     /// Whether another project module may grow or rebinds the module global `fqn` (a display
@@ -6625,10 +6665,14 @@ impl ProjectDecls {
     /// stores into it, deletes it, or replaces its code ([`Self::rebound_elsewhere`]), or a
     /// module stores a function or another named object under the name through a receiver of no
     /// class, which may be that class or an instance of it ([`Self::callable_stored_untyped`]);
+    /// or its body binds the name to an object it read through an import name that may hold
+    /// another object ([`Self::body_read_through_rebound_import`]);
     /// or the project gives a project class of `mro` other bases (`__bases__`), or its instances
     /// another class (`__class__`); or the lookup reaches a base that names only the class a
-    /// type checker reads ([`Self::declared_only_base`]) before a class binding the name. For a
-    /// read or a call in the code `asker` names.
+    /// type checker reads ([`Self::declared_only_base`]), or a class whose statement read a base
+    /// through an import name that may hold another object
+    /// ([`Self::read_through_rebound_import`]), before a class binding the name. For a read or a
+    /// call in the code `asker` names.
     pub(crate) fn lookup_rebound(&self, mro: &[String], name: &str, asker: Asker) -> bool {
         let mut found = false;
         // Asked once for the whole MRO: a store through a receiver of no class names no class.
@@ -6646,6 +6690,7 @@ impl ProjectDecls {
             let stored = |attr: &str| self.bound_on_class(c, attr, asker);
             let rebinds_name = || {
                 stored(name)
+                    || self.body_read_through_rebound_import(decl, name, asker)
                     || *untyped.get_or_init(|| self.callable_stored_untyped(name, asker))
                     || (!m.rebound_definitions.is_empty()
                         && m.rebound_definitions
@@ -6662,6 +6707,13 @@ impl ProjectDecls {
             }
             // A `def` some paths through the body pass none of leaves the next class's binding.
             found |= decl.members.contains(name) && decl.defined_on(name) == DefinedOn::Every;
+            // A base the class statement read through an import name that may hold another
+            // object (`class Client(backend.Backend)`) may be another class: so may what the
+            // lookup finds past the class.
+            let bases = || decl.bases.iter().chain(decl.other_bases.iter().flatten());
+            if !found && bases().any(|base| self.read_through_rebound_import(base, asker)) {
+                return true;
+            }
         }
         false
     }
@@ -7538,10 +7590,11 @@ impl ProjectDecls {
             }
             // `imports` holds the names an import binds once the module has run
             // (`ModuleImport::rebound_at`): a class or function of the same name is shadowed by
-            // it. Another module storing into the name (`app.backend = pkg.remote`) may bind it
-            // to another object ([`Followed::opened`]).
+            // it. The module itself, a star import after it, or another module storing into the
+            // name (`app.backend = pkg.remote`) may bind it to another object
+            // ([`Self::import_rebound`], [`Followed::opened`]).
             let bound_elsewhere;
-            let rebound = || self.alias_rebound(&m.module_name, first, how.asker());
+            let rebound = || self.import_rebound(m, first, how.asker());
             let target = match m.imports.get(first) {
                 Some(_) if values && m.fixed_import(first).is_none() => return None,
                 Some(_) if held && rebound() => return None,
@@ -16627,8 +16680,8 @@ fn rebound_imports(
     stores: &GlobalStores<'_>,
     decls: &ModuleDecls,
 ) -> BTreeSet<String> {
-    let unfixed = input.ir.constants.dynamic || input.ir.has_star_import;
-    let rebound = |name: &str| unfixed || (stores.binds(name) && !stores.once(name));
+    let dynamic = input.ir.constants.dynamic;
+    let rebound = |name: &str| dynamic || (stores.binds(name) && !stores.once(name));
     decls
         .imports
         .keys()
@@ -17135,8 +17188,8 @@ fn runtime_star_imports(input: &ModuleInput<'_>) -> Vec<(Span, String)> {
 }
 
 /// [`ModuleDecls::late_stars`]: a star import binds the names it imports when it runs, so it
-/// binds a definition's name again when it runs after the definition's statement (later in the
-/// module body), or on a path where the body leaves the name unbound.
+/// binds a definition's or an import's name again when it runs after its statement (later in
+/// the module body), or on a path where the body leaves the name unbound.
 fn late_stars(
     decls: &ModuleDecls,
     bindings: &BodyBindings<'_>,
@@ -17148,6 +17201,7 @@ fn late_stars(
     (decls.classes.keys())
         .chain(decls.functions.keys())
         .filter(|q| !q.contains('.'))
+        .chain(decls.imports.keys())
         .filter_map(|q| {
             let first = bindings
                 .first_binding(q)
@@ -21558,14 +21612,16 @@ impl<'a> TypeCtx<'a> {
                 )
             }));
         }
-        let (named, is_static) = self.project.class_alias(class, attr, self.asker())?;
-        let named = self.project.object_named(named, self.asker());
+        let (name, is_static) = self.project.class_alias(class, attr, self.asker())?;
+        let named = self.project.object_named(name, self.asker());
         let binds = !is_static
             && matches!(
                 self.called_symbol(&named),
                 Symbol::Function(..) | Symbol::External | Symbol::Unknown | Symbol::Unread
             );
-        Some((!binds).then(|| self.named(&named)))
+        // Through the name the body reads: one candidate past an import name that may hold
+        // another object ([`ProjectDecls::named_ty`]).
+        Some((!binds).then(|| self.named(name)))
     }
 
     /// Whether `recv.attr(...)` calls the value of a property ([`Self::property_value`]) on some
@@ -22129,11 +22185,11 @@ impl<'a> TypeCtx<'a> {
     }
 
     /// What the module's import name `name`, bound to `target`, gives where the module's code
-    /// reads it: the object the import bound, one candidate once another module stores into
-    /// the name (`app.backend = pkg.remote`, [`Ty::opened`]).
+    /// reads it: the object the import bound, one candidate once something may bind the name
+    /// again (`app.backend = pkg.remote`, [`ProjectDecls::import_rebound`], [`Ty::opened`]).
     fn imported(&self, name: &str, target: &str) -> Ty {
         let ty = self.named(target);
-        match (self.project).alias_rebound(self.module_name(), name, self.asker()) {
+        match (self.project).import_rebound(self.module, name, self.asker()) {
             true => ty.opened(),
             false => ty,
         }
