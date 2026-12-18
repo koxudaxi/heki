@@ -8,7 +8,7 @@ gives every key with its default and the cases it covers.
 
 | Key | Kinds | Default | What it changes |
 | --- | ----- | ------- | --------------- |
-| `unresolved` | owners, `effect-boundaries`, `import-boundaries` | `"ignore"` | `"report"` also reports the accesses heki cannot tie to a class or a module ([below](#how-contracts-apply)). The owners also take `"unique"` ([Names other classes have](ownership.md#names-other-classes-have)). The reports come from `MUT205`, `MUT206`, `MUT207`, and `IMP202`; an owner or `import-boundaries` contract that sets `"report"` (or `"unique"`) while that rule does not run makes `heki check` warn, naming the code to select; an `effect-boundaries` contract reports through `EFF201` itself. |
+| `unresolved` | owners: `"unique"`, boundaries: `"ignore"` | `"report"` also reports the accesses heki cannot tie to a class or a module ([below](#how-contracts-apply)). The owners also take `"unique"`, their default, which leaves out the names other project classes have too ([Names other classes have](ownership.md#names-other-classes-have)). The reports come from `MUT205`, `MUT206`, `MUT207`, and `IMP202`. An owner or `import-boundaries` contract that sets `"report"` (or `"unique"`) while that rule does not run makes `heki check` warn, naming the code to select. An `effect-boundaries` contract reports through `EFF201` itself. |
 | `attribution` | owners | `"call-graph"` | Which function an access is judged in ([Where an access is judged](ownership.md#where-an-access-is-judged)). |
 | `own-receiver` | owners | `"report"` | `"allow"` allows an access through the method's own `self`, `cls`, or `super()` ([How contracts report](ownership.md#how-contracts-report)). |
 | `allowed-protocols` | owners | `[]` | Project protocols. An access through a value annotated with one of them is allowed ([How contracts report](ownership.md#how-contracts-report)). |
@@ -42,7 +42,7 @@ These three settings change what a contract reports more than their names sugges
 | ------- | ------- | --------------- |
 | [`attribution = "lexical"`](ownership.md#where-an-access-is-judged) | `"call-graph"` | An access is judged in the function whose code holds it, whoever calls that function, so each helper needs an entry of its own. |
 | [`passed-to = "pkg.passes.PassSpec"`](effects.md#functions-and-lambdas-a-call-passes) | none | A passed-to table in `scopes` names the callable where it is defined, and selects what its calls pass to the parameter in every module of the project, functions and lambdas alike, with no filter on the other arguments. |
-| [`unresolved = "report"`](#how-contracts-apply) | `"ignore"` | The contract also reports what it cannot tie to a class or a module, such as an access on an object of unknown class, under the rule the table above names. With the default these accesses are not reported. An ownership contract also takes `"unique"`, which leaves out an access of a name another project class has too unless a caller binds the object to an instance of a target's class. |
+| [`unresolved = "report"`](#how-contracts-apply) | owners: `"unique"`, boundaries: `"ignore"` | The contract also reports what it cannot tie to a class or a module, such as an access on an object of unknown class, under the rule the table above names. A boundary does not report these accesses by default. An ownership contract does, with `"unique"`, its default, which leaves out an access of a name another project class has too unless a caller binds the object to an instance of a target's class. `"ignore"` leaves out all of them. |
 
 ## How contracts apply
 
@@ -153,8 +153,8 @@ These three settings change what a contract reports more than their names sugges
   an unknown value of `forbid`,
   `fresh-objects`, `unresolved`, `references`, `attribution`, `own-receiver`, `type-checking`,
   or `reach`.
-- With `unresolved = "report"`, a contract also reports the accesses it cannot tie to a class,
-  each under its own rule (`MUT205` writes, `MUT206` reads, `MUT207` calls): an attribute or
+- With `unresolved = "report"` (and `"unique"`, the default of the owner contracts), a contract
+  also reports the accesses it cannot tie to a class, each under its own rule (`MUT205` writes, `MUT206` reads, `MUT207` calls): an attribute or
   method named like a target, accessed on an object of unknown class (an unannotated parameter,
   a loop variable, an untyped call result, `Any`, a protocol whose implementations heki cannot
   list). A baseline counts them apart from the violations the typed rules prove. An owner
@@ -162,10 +162,11 @@ These three settings change what a contract reports more than their names sugges
   attribute, an argument, a return: `HANDLERS = [helper]`, `REQUIRE = staticmethod(helper)`)
   in that function, as if it had no callers: such a function has callers heki does not see, so
   its allowed callers do not allow what it does.
-- With `unresolved = "unique"`, a `write-owners`, `read-owners`, or `call-owners` contract
-  reports such an access only when no project class outside the targets' classes has the name,
-  or where a caller binds the object to an instance of a target's class: see [Names other
-  classes have](ownership.md#names-other-classes-have).
+- With `unresolved = "unique"`, the default of a `write-owners`, `read-owners`, or
+  `call-owners` contract, it reports such an access only when the name is one of the targets'
+  project classes and no project class outside them has it, or where a caller binds the object
+  to an instance of a target's class: see [Names other classes
+  have](ownership.md#names-other-classes-have). `unresolved = "ignore"` reports none of them.
 - An attribute named through a string (`setattr`, `getattr`, `__dict__`, `vars`) is followed
   when the string is a constant: see [Dynamic names](../scope.md#dynamic-names).
 

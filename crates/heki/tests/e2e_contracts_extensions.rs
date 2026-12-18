@@ -1411,7 +1411,8 @@ fn extension_configuration_errors_exit_2() {
         "the globs of call-owners.targets are too many to match together",
     );
     // A contract whose rules do not run (`MUT204`, and its strict mode `MUT207`) is not
-    // validated (as for the other contracts); a target that names nothing reports nothing.
+    // validated (as for the other contracts). A target that names nothing reports nothing, and
+    // as an entry naming nothing it fails the run.
     p.write(
         "pyproject.toml",
         &format!(
@@ -1427,7 +1428,14 @@ fn extension_configuration_errors_exit_2() {
             owners("targets = [\"Nothing.here\", \"nowhere\"]\n")
         ),
     );
-    assert_eq!(p.check(&[]).0, 0);
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stderr.contains("Found 0 diagnostic(s)"), "{stdout}{stderr}");
+    assert_eq!(
+        stderr.matches("error: `targets` entry").count(),
+        2,
+        "{stderr}"
+    );
 }
 
 // ================================================================================ heki rule

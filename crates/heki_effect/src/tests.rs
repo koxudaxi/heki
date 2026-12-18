@@ -864,6 +864,7 @@ fn gate_5_handbuilt_file_summaries() {
         made_by: None,
         module_member: None,
         one_of: None,
+        left_out: false,
         cleanup: false,
     });
     index.update_file(file_b);
@@ -1734,6 +1735,7 @@ fn callers_left_without_a_defining_file_are_skipped() {
         made_by: None,
         module_member: None,
         one_of: None,
+        left_out: false,
         cleanup: false,
     });
     let live = key("c", "live");
@@ -1791,6 +1793,7 @@ fn callers_left_without_a_defining_file_are_skipped() {
         made_by: None,
         module_member: None,
         one_of: None,
+        left_out: false,
         cleanup: false,
     });
     file_c.call_sites.push(CallSite {
@@ -1846,6 +1849,7 @@ fn callers_left_without_a_defining_file_are_skipped() {
         made_by: None,
         module_member: None,
         one_of: None,
+        left_out: false,
         cleanup: false,
     });
     let dup = file("b_alt.py", "b", &[&caller]);
