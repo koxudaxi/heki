@@ -161,41 +161,23 @@ struct Indexes {
     setstate_called: bool,
     pytest_modules: Metered<FxHashMap<String, Vec<String>>, tables::PytestModules>,
     rebound_owners: Metered<FxHashSet<String>, tables::ReboundOwners>,
-    #[serde(default)]
+    #[serde(skip)]
     public: PublicIndex,
 }
 
 /// [`ProjectDecls::public_paths`], built on the first question: only a summary snapshot asks
 /// it. It depends on the modules alone, so the indexes of the same modules are equal whether
-/// they have built it or not. A cache keeps it when an analysis built it, so the next run can
-/// tell which definitions became or stopped being public ([`ProjectDecls::index_changes`]).
+/// they have built it or not, and a cache keeps none. A change of the modules compares it with
+/// the one of the earlier modules when that one was built, and else counts every module as
+/// changed ([`DeclPasses::changed`]).
 #[derive(Debug, Clone, Default)]
-struct PublicIndex(std::sync::OnceLock<PublicTable>);
+struct PublicIndex(std::sync::OnceLock<Arc<PublicTable>>);
 
 type PublicTable = Metered<FxHashMap<String, Vec<String>>, tables::Public>;
 
 impl PartialEq for PublicIndex {
-    fn eq(&self, other: &Self) -> bool {
-        match (self.0.get(), other.0.get()) {
-            (Some(a), Some(b)) => a == b,
-            _ => true,
-        }
-    }
-}
-
-impl Serialize for PublicIndex {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.get().serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for PublicIndex {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let index = Self::default();
-        if let Some(built) = Option::<PublicTable>::deserialize(deserializer)? {
-            let _ = index.0.set(built);
-        }
-        Ok(index)
+    fn eq(&self, _: &Self) -> bool {
+        true
     }
 }
 
@@ -4852,8 +4834,8 @@ pub enum KeyKind {
     /// along an MRO asks of each class it passes, and names a key per name only for a class
     /// some module binds a name on ([`ProjectDecls::lookup_rebound`]).
     ReboundOwner,
-    /// A project function or class asked for the public paths that reach it (a module can start
-    /// or stop exporting any module's definitions, [`ProjectDecls::public_paths`]).
+    /// A module whose definitions were asked for the public paths that reach them (a module can
+    /// start or stop exporting any module's definitions, [`ProjectDecls::public_paths`]).
     Public,
 }
 
@@ -5978,15 +5960,6 @@ impl ProjectDecls {
         for module in names_in_one(&before.getattr_open, &self.getattr_open) {
             out.insert(KeyKind::GrownGlobal, &format!("{module}.__getattr__"));
         }
-        // An analysis that read the public paths built them first.
-        if let Some(before_public) = before.public.0.get() {
-            let public = self.public_index();
-            for definition in before_public.keys().chain(public.keys()) {
-                if before_public.get(definition) != public.get(definition) {
-                    out.insert(KeyKind::Public, definition);
-                }
-            }
-        }
         for class in before.built.keys().chain(self.built.keys()) {
             if before.built.get(class) != self.built.get(class) {
                 out.insert(KeyKind::ClassFact, class);
@@ -7038,8 +7011,34 @@ impl ProjectDecls {
     /// fqn), sorted: empty for one code outside the project reaches by no public name
     /// ([`public::public_paths`]).
     pub fn public_paths(&self, fqn: &str) -> &[String] {
-        self.read(|k| k.note(KeyKind::Public, fqn));
+        let module = self
+            .split_module(fqn)
+            .map_or(fqn, |(m, _)| m.module_name.as_str());
+        self.read(|k| k.note(KeyKind::Public, module));
         self.public_index().get(fqn).map_or(&[], Vec::as_slice)
+    }
+
+    /// The public index when an analysis has built it ([`PublicIndex`]).
+    fn public_built(&self) -> Option<Arc<PublicTable>> {
+        self.public.0.get().cloned()
+    }
+
+    /// The modules whose definitions [`Self::public_paths`] answers for differently from
+    /// `before`, the index of earlier modules: every module when that one was not built.
+    fn public_changes(&self, before: Option<&PublicTable>, out: &mut DeclKeys) {
+        let Some(before) = before else {
+            for module in self.modules.keys() {
+                out.insert(KeyKind::Public, module);
+            }
+            return;
+        };
+        let now = self.public_index();
+        for definition in before.keys().chain(now.keys()) {
+            if before.get(definition) != now.get(definition) {
+                let module = (self.split_module(definition)).map(|(m, _)| m.module_name.as_str());
+                out.insert(KeyKind::Public, module.unwrap_or(definition));
+            }
+        }
     }
 
     /// [`Self::public_paths`] of every definition, built once per version of the declarations
@@ -7052,7 +7051,7 @@ impl ProjectDecls {
             if let Some(recorded) = recording {
                 self.recorder.swap(recorded);
             }
-            index
+            Arc::new(index)
         })
     }
 
@@ -13438,6 +13437,7 @@ impl DeclPasses {
         let before = self.structural.indexes();
         let before_completed = self.completed.indexes();
         let before_stores = self.completed.completed_joins();
+        let before_public = self.completed.public_built();
         self.structural.replace(completed.structural());
         self.completed.replace(completed);
         self.changed(
@@ -13445,6 +13445,7 @@ impl DeclPasses {
             Some(&before),
             Some(&before_completed),
             &before_stores,
+            before_public.as_deref(),
         )
     }
 
@@ -13453,6 +13454,7 @@ impl DeclPasses {
         let before = self.structural.indexes();
         let before_completed = self.completed.indexes();
         let before_stores = self.completed.completed_joins();
+        let before_public = self.completed.public_built();
         self.structural.remove(module);
         self.completed.remove(module);
         self.changed(
@@ -13460,6 +13462,7 @@ impl DeclPasses {
             Some(&before),
             Some(&before_completed),
             &before_stores,
+            before_public.as_deref(),
         )
     }
 
@@ -13469,19 +13472,22 @@ impl DeclPasses {
     /// without it: completion named the module's bases as before), and what the joins of the
     /// completed declarations give that differs from `before_stores`: what other modules'
     /// stores change (`ProjectDecls::elsewhere`), and what the modules bind to read-only
-    /// container fields (`ProjectDecls::field_values`).
+    /// container fields (`ProjectDecls::field_values`), and the modules whose definitions
+    /// changed their public paths from `before_public` ([`ProjectDecls::public_changes`]).
     fn changed(
         &self,
         module: &str,
         before: Option<&Indexes>,
         before_completed: Option<&Indexes>,
         before_stores: &CompletedJoins,
+        before_public: Option<&PublicTable>,
     ) -> DeclKeys {
         let mut out = before.map_or_else(DeclKeys::default, |b| self.structural.index_changes(b));
         if let Some(b) = before_completed {
             out.extend(self.completed.index_changes(b));
         }
         out.insert(KeyKind::Module, module);
+        self.completed.public_changes(before_public, &mut out);
         let (elsewhere, field_values, held_values, rebound_owners) = before_stores;
         for key in elsewhere.changes(&self.completed.elsewhere) {
             out.insert(KeyKind::GrownGlobal, &key);
@@ -13542,12 +13548,14 @@ pub(crate) fn update_module_decls(
         .then(|| passes.completed.indexes());
     let completed = Arc::new(completed);
     let before_stores = passes.completed.completed_joins();
+    let before_public = passes.completed.public_built();
     passes.completed.replace(Arc::clone(&completed));
     let changed = passes.changed(
         name,
         before.as_ref(),
         before_completed.as_ref(),
         &before_stores,
+        before_public.as_deref(),
     );
     (changed, completed, reads, restructured)
 }

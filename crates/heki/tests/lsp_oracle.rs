@@ -18443,8 +18443,12 @@ fn steps_recursive_snapshot() -> Vec<Step> {
 }
 
 /// `MUT103` on a function of a private module, public while another module exports it: the
-/// server checks the function's file again when the exporting module starts exporting it.
+/// server checks the function's file again when the exporting module starts or stops exporting
+/// it, by its imports or by its `__all__` alone.
 fn steps_exported_snapshot() -> Vec<Step> {
+    // The package imports both functions and lists some in `__all__`: only the list changes.
+    let listed =
+        |names: &str| format!("from app._shapes import grow, shrink\n\n__all__ = {names}\n");
     let changed = EXPORTED_IMPL.replace(
         "def shrink(items):\n    return list(items)\n",
         "def shrink(items):\n    items.pop()\n    return list(items)\n",
@@ -18468,6 +18472,26 @@ fn steps_exported_snapshot() -> Vec<Step> {
         Step::new(
             "it stops changing its argument",
             vec![save("app/_shapes.py", EXPORTED_IMPL)],
+        )
+        .absent(&[("app/_shapes.py", "MUT103")]),
+        Step::new(
+            "it changes its argument again",
+            vec![save("app/_shapes.py", &changed)],
+        )
+        .present(&[("app/_shapes.py", "MUT103")]),
+        Step::new(
+            "the package's `__all__` leaves it out",
+            vec![save("app/api.py", &listed(r#"["grow"]"#))],
+        )
+        .absent(&[("app/_shapes.py", "MUT103")]),
+        Step::new(
+            "the package's `__all__` lists it again",
+            vec![save("app/api.py", &listed(r#"["grow", "shrink"]"#))],
+        )
+        .present(&[("app/_shapes.py", "MUT103")]),
+        Step::new(
+            "the package's `__all__` leaves it out once more",
+            vec![save("app/api.py", &listed(r#"["grow"]"#))],
         )
         .absent(&[("app/_shapes.py", "MUT103")]),
     ]

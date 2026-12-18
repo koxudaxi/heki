@@ -6,11 +6,12 @@
 
 use super::{Asker, ModuleDecls, ProjectDecls, Symbol, aliases_of};
 use crate::ModuleInput;
-use heki_ir::walk::{Budget, FnShape, Visit, reach};
+use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{BinOpKind, BuiltinKind, Change, InstKind, IrFunction, LastBindings, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// Most names [`exported_names`] reads from an `__all__`: each name a star import of the module
 /// binds is looked up in the list. Literal `__all__` lists of real packages hold up to about 900.
@@ -386,7 +387,7 @@ pub(crate) struct Exports {
 }
 
 /// The public names the module `m` exports: those its `__all__` lists, when heki reads it
-/// ([`ModuleDecls::exports`], [`listed_from`]); else the module's own classes, functions, and
+/// ([`ModuleDecls::exports`], [`listed_from`] of every module it adds); else the module's own classes, functions, and
 /// other globals, the imports it re-exports ([`ModuleDecls::reexports`]), what its star imports
 /// bind, and the names its `__getattr__` serves. A plain import is the module's own business:
 /// the typing specification makes it private.
@@ -396,9 +397,12 @@ pub(crate) fn exported(project: &ProjectDecls, m: &ModuleDecls) -> Exports {
         names.extend(listed.iter().filter(|n| public_name(n)).cloned());
         return Exports { names };
     }
-    if let Some(all) = m.all_from.as_deref() {
-        listed_from(project, all, &mut names);
-        names.retain(|n| public_name(n));
+    if let Some(listed) = m
+        .all_from
+        .as_deref()
+        .and_then(|all| listed_from(project, all))
+    {
+        names.extend(listed.into_iter().filter(|n| public_name(n)));
         return Exports { names };
     }
     let top = |q: &&String| !q.contains('.');
@@ -415,12 +419,14 @@ pub(crate) fn exported(project: &ProjectDecls, m: &ModuleDecls) -> Exports {
     Exports { names }
 }
 
-/// Add the names an `__all__` built from other modules' `__all__` holds ([`ModuleDecls::all_from`])
-/// to `names`: its own, and those of each module it adds, through the modules they add in turn.
-/// A module without an `__all__` heki reads adds none.
-fn listed_from<'p>(project: &'p ProjectDecls, all: &'p AllFrom, names: &mut BTreeSet<String>) {
-    names.extend(all.names.iter().cloned());
-    let _ = reach(
+/// The names an `__all__` built from other modules' `__all__` holds ([`ModuleDecls::all_from`]):
+/// its own, and those of each module it adds, through the modules they add in turn. `None` when
+/// one of them is no project module or has no `__all__` heki reads: the module is then read as
+/// one whose `__all__` heki does not read.
+fn listed_from<'p>(project: &'p ProjectDecls, all: &'p AllFrom) -> Option<BTreeSet<String>> {
+    let mut names: BTreeSet<String> = all.names.iter().cloned().collect();
+    let mut known = true;
+    let walked = reach(
         &Budget::unmetered(ALL_FROM_OWNER),
         all.modules.iter().map(String::as_str),
         |module, out| {
@@ -435,10 +441,20 @@ fn listed_from<'p>(project: &'p ProjectDecls, all: &'p AllFrom, names: &mut BTre
             let listed = project.module(module).and_then(|m| {
                 (m.exports.as_deref()).or_else(|| m.all_from.as_deref().map(|a| &*a.names))
             });
-            names.extend(listed.into_iter().flatten().cloned());
+            match listed {
+                Some(listed) => names.extend(listed.iter().cloned()),
+                None => known = false,
+            }
             Visit::<()>::Expand
         },
     );
+    (known && matches!(walked, Answer::Known(_))).then_some(names)
+}
+
+/// Whether heki reads the `__all__` of `m` ([`ModuleDecls::exports`], [`listed_from`]).
+fn reads_all(project: &ProjectDecls, m: &ModuleDecls) -> bool {
+    m.exports.is_some()
+        || (m.all_from.as_deref()).is_some_and(|a| listed_from(project, a).is_some())
 }
 
 /// The public names the star imports of `m` bind: a star import binds the names its module's
@@ -452,8 +468,7 @@ fn star_names(project: &ProjectDecls, m: &ModuleDecls, names: &mut BTreeSet<Stri
         &Budget::unmetered(STAR_OWNER),
         stars.iter().map(String::as_str),
         |source, out| {
-            let star =
-                (project.module(source)).filter(|s| s.exports.is_none() && s.all_from.is_none());
+            let star = (project.module(source)).filter(|s| !reads_all(project, s));
             out.extend(
                 star.into_iter()
                     .flat_map(|s| s.star_imports.iter().flatten())
@@ -464,13 +479,12 @@ fn star_names(project: &ProjectDecls, m: &ModuleDecls, names: &mut BTreeSet<Stri
             let Some(s) = project.module(source) else {
                 return Visit::<()>::Prune;
             };
-            match (s.exports.as_deref(), s.all_from.as_deref()) {
+            let added = (s.all_from.as_deref()).and_then(|all| listed_from(project, all));
+            match (s.exports.as_deref(), added) {
                 (Some(listed), _) => {
                     names.extend(listed.iter().filter(|n| public_name(n)).cloned());
                 }
-                (None, Some(all)) => {
-                    let mut listed = BTreeSet::new();
-                    listed_from(project, all, &mut listed);
+                (None, Some(listed)) => {
                     names.extend(listed.into_iter().filter(|n| public_name(n)));
                 }
                 (None, None) => {
@@ -496,6 +510,7 @@ fn star_names(project: &ProjectDecls, m: &ModuleDecls, names: &mut BTreeSet<Stri
 pub(super) fn public_paths(project: &ProjectDecls) -> FxHashMap<String, Vec<String>> {
     let mut paths: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
     let mut bodies: FxHashMap<&str, ClassBodies<'_>> = FxHashMap::default();
+    let mut members: Members<'_> = FxHashMap::default();
     let mut modules: Vec<&ModuleDecls> = (project.modules.values())
         .map(|m| m.as_ref())
         .filter(|m| public_module(m))
@@ -509,7 +524,16 @@ pub(super) fn public_paths(project: &ProjectDecls) -> FxHashMap<String, Vec<Stri
                 Symbol::Function(key, _) => {
                     paths.entry(key.fqn()).or_default().insert(path);
                 }
-                Symbol::Class(_) => class_paths(project, &mut bodies, &named, &path, &mut paths),
+                Symbol::Class(_) => {
+                    class_paths(
+                        project,
+                        &mut bodies,
+                        &mut members,
+                        &named,
+                        &path,
+                        &mut paths,
+                    );
+                }
                 _ => {}
             }
         }
@@ -541,26 +565,85 @@ impl<'p> ClassBodies<'p> {
     }
 }
 
+/// The public members of each class [`class_paths`] has passed, by its module and qualname
+/// ([`class_members`]): every exported class along whose lineage it is reads them again.
+type Members<'p> = FxHashMap<(&'p str, &'p str), Rc<[(&'p str, Option<Member<'p>>)]>>;
+
+/// What a public member name of a class statement gives: a project function, or a project
+/// class by its module and qualname.
+#[derive(Clone)]
+enum Member<'p> {
+    Function(String),
+    Class((&'p str, &'p str)),
+}
+
+/// The project class `fqn` names, as its module's name and its qualname, both held by the
+/// declarations.
+fn class_key<'p>(project: &'p ProjectDecls, fqn: &str) -> Option<(&'p str, &'p str)> {
+    let (m, qualname) = project.split_module(fqn)?;
+    let (qualname, _) = m.classes.get_key_value(qualname)?;
+    Some((m.module_name.as_str(), qualname.as_str()))
+}
+
+/// The public member names ([`public_member`]) of the class `qualname` of `decls`, each once in
+/// the order it has them, with what each gives: a method one of its `class` statements defines,
+/// the method its MRO finds under the name (`add = _add` in the body), or the project function
+/// or class the name is bound to (`Builder = Builder`). A name bound to a plain value gives
+/// nothing but hides the name of a later class.
+fn class_members<'p>(
+    project: &'p ProjectDecls,
+    decls: &'p ModuleDecls,
+    body: &ClassBodies<'p>,
+    qualname: &'p str,
+) -> Rc<[(&'p str, Option<Member<'p>>)]> {
+    let m = decls.module_name.as_str();
+    let class = format!("{m}.{qualname}");
+    let defined = body.members.get(qualname);
+    let names = (project.class(&class).into_iter())
+        .flat_map(|d| d.members.iter().map(String::as_str))
+        .chain(defined.into_iter().flatten().copied());
+    let mut seen: FxHashSet<&str> = FxHashSet::default();
+    let mut out = Vec::new();
+    for name in names.filter(|n| public_member(n)) {
+        if !seen.insert(name) {
+            continue;
+        }
+        let method = format!("{qualname}.{name}");
+        let runs = (defined.is_some_and(|d| d.contains(name))
+            && decls.functions.contains_key(&method))
+        .then(|| format!("{m}.{method}"))
+        .or_else(|| project.mro_method(&class, name).map(|k| k.fqn()));
+        let member = match runs {
+            Some(method) => Some(Member::Function(method)),
+            None => {
+                let named = project.object_named(&format!("{class}.{name}"), Asker::Production);
+                match project.symbol(&named) {
+                    Symbol::Function(f, _) => Some(Member::Function(f.fqn())),
+                    Symbol::Class(_) => class_key(project, &named).map(Member::Class),
+                    _ => None,
+                }
+            }
+        };
+        out.push((name, member));
+    }
+    out.into()
+}
+
 /// The paths [`public_paths`] gives the project class `class`, exported as `path`, and what it
-/// reaches: each public member ([`public_member`]) of the classes along its MRO, and of their
+/// reaches: each public member ([`class_members`]) of the classes along its MRO, and of their
 /// bases in another `class` statement of it (on another branch), that is a method, or a name
 /// bound to a project function or class: a method a private base defines (`Client.fetch` of
 /// `_Base.fetch`), a nested class of a base (`Client.Builder` of `Base.Builder`), a class the
-/// body binds (`Builder = Builder`). The first class that has the name gives it.
+/// body binds (`Factory = Builder`). The first class that has the name gives it.
 fn class_paths<'p>(
     project: &'p ProjectDecls,
     bodies: &mut FxHashMap<&'p str, ClassBodies<'p>>,
+    members: &mut Members<'p>,
     class: &str,
     path: &str,
     paths: &mut FxHashMap<String, BTreeSet<String>>,
 ) {
-    // A class as its module's name and its qualname, both held by the declarations.
-    let key = |fqn: &str| -> Option<(&'p str, &'p str)> {
-        let (m, qualname) = project.split_module(fqn)?;
-        let (qualname, _) = m.classes.get_key_value(qualname)?;
-        Some((m.module_name.as_str(), qualname.as_str()))
-    };
-    let Some(start) = key(class) else {
+    let Some(start) = class_key(project, class) else {
         return;
     };
     // The path each class is first reached by.
@@ -580,45 +663,37 @@ fn class_paths<'p>(
                 .collect();
             let mut found: FxHashSet<&str> = FxHashSet::default();
             for base in &lineage {
-                let Some((m, q)) = key(base) else {
+                let Some((m, q)) = class_key(project, base) else {
                     continue;
                 };
-                let Some(decls) = project.module(m) else {
-                    continue;
+                let given = match members.get(&(m, q)) {
+                    Some(given) => Rc::clone(given),
+                    None => {
+                        let Some(decls) = project.module(m) else {
+                            continue;
+                        };
+                        let body = bodies.entry(m).or_insert_with(|| ClassBodies::of(decls));
+                        let given = class_members(project, decls, body, q);
+                        members.insert((m, q), Rc::clone(&given));
+                        given
+                    }
                 };
-                let body = bodies.entry(m).or_insert_with(|| ClassBodies::of(decls));
-                let defined = body.members.get(q);
-                let members = (project.class(base).into_iter())
-                    .flat_map(|d| d.members.iter().map(String::as_str))
-                    .chain(defined.into_iter().flatten().copied());
-                for name in members.filter(|n| public_member(n)) {
-                    if !found.insert(name) {
+                for (name, member) in given.iter() {
+                    if !found.insert(*name) {
                         continue;
                     }
-                    let member = format!("{path}.{name}");
-                    let method = format!("{q}.{name}");
-                    // A method this class statement defines, or one its MRO finds under the name
-                    // (`add = _add` in the body).
-                    let runs = (defined.is_some_and(|d| d.contains(name))
-                        && decls.functions.contains_key(&method))
-                    .then(|| format!("{m}.{method}"))
-                    .or_else(|| project.mro_method(base, name).map(|k| k.fqn()));
-                    if let Some(method) = runs {
-                        paths.entry(method).or_default().insert(member);
-                        continue;
-                    }
-                    let named = project.object_named(&format!("{m}.{q}.{name}"), Asker::Production);
-                    match project.symbol(&named) {
-                        Symbol::Function(f, _) => {
-                            paths.entry(f.fqn()).or_default().insert(member);
+                    match member {
+                        Some(Member::Function(method)) => {
+                            let member = format!("{path}.{name}");
+                            paths.entry(method.clone()).or_default().insert(member);
                         }
-                        Symbol::Class(_) => {
-                            if let Some(inner) = key(&named) {
-                                reached.entry(inner).or_insert(member);
-                                out.push(inner);
-                            }
+                        Some(Member::Class(inner)) => {
+                            reached
+                                .entry(*inner)
+                                .or_insert_with(|| format!("{path}.{name}"));
+                            out.push(*inner);
                         }
-                        _ => {}
+                        None => {}
                     }
                 }
             }

@@ -567,6 +567,53 @@ fn the_snapshot_follows_classes_a_class_body_binds_and_all_of_other_modules() {
 }
 
 #[test]
+fn an_all_adding_one_heki_does_not_read_leaves_the_module_read_as_one_without_all() {
+    let p = Project::new("snapshot_all_from_unread");
+    p.write(
+        "_core.py",
+        "import sys\n\n__all__ = [\"normalize\"]\nif sys.version_info >= (3, 11):\n    \
+         __all__.append(\"encode\")\n\n\ndef encode(text):\n    return text.encode()\n\n\n\
+         def normalize(items):\n    return sorted(items)\n",
+    )
+    .write(
+        "api.py",
+        "import _core\nfrom _core import normalize as normalize, encode as encode\n\n\
+         __all__ = []\n__all__ += _core.__all__\n",
+    );
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    // `_core` builds its `__all__` on one branch: `api` exports what it re-exports by name.
+    assert_eq!(recorded(&p), ["_core:encode", "_core:normalize"]);
+}
+
+#[test]
+fn a_cached_check_follows_a_function_its_package_stops_and_starts_listing() {
+    let p = Project::new("snapshot_listed_cached");
+    let api = |names: &str| format!("from _core import normalize\n\n__all__ = {names}\n");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"api\"\n\n[tool.heki]\nlint.extend-select = [\"MUT103\"]\n",
+    )
+    .write(
+        "_core.py",
+        "def normalize(items):\n    return sorted(items)\n",
+    )
+    .write("api.py", &api(r#"["normalize"]"#));
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    p.write(
+        "_core.py",
+        "def normalize(items):\n    items.sort()\n    return items\n",
+    );
+    let cache = p.dir.join(".heki_cache");
+    let check = ["check", "--select", "MUT103", "--output-format", "concise"];
+    let reported = |p: &Project| p.heki_incrementally(&cache, &check).0.1.contains("MUT103");
+    assert!(reported(&p));
+    p.write("api.py", &api("[]"));
+    assert!(!reported(&p));
+    p.write("api.py", &api(r#"["normalize"]"#));
+    assert!(reported(&p));
+}
+
+#[test]
 fn the_snapshot_follows_aliases_nested_classes_of_bases_and_classes_of_each_branch() {
     let p = Project::new("snapshot_public_shapes");
     p.write(
