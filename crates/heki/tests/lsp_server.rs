@@ -1604,12 +1604,13 @@ fn lsp_logs_an_import_contract_whose_walks_stop_early() {
 
 /// A contract entry that matches nothing is logged as a warning when the folder loads, in the
 /// text `heki check` warns with. An entry that matches gets no log: a configuration edit that
-/// makes the first entry match logs only the one that still matches nothing.
+/// makes the first entry match logs only the one that still matches nothing. A group no
+/// contract uses is logged too.
 #[test]
 fn lsp_logs_a_contract_entry_that_matches_nothing() {
     let config = |callers: &str| {
         format!(
-            "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"w\"\ntargets = [\"pkg.m.a\"]\nallowed-callers = [{callers}]\n"
+            "[project]\nname = \"t\"\n\n[tool.heki.groups]\nspare = [\"pkg.m.a\"]\n\n[[tool.heki.call-owners]]\nname = \"w\"\ntargets = [\"pkg.m.a\"]\nallowed-callers = [{callers}]\n"
         )
     };
     let p = Project::new("lsp_unmatched_entry");
@@ -1624,9 +1625,10 @@ fn lsp_logs_a_contract_entry_that_matches_nothing() {
     assert_eq!(log["params"]["type"], 2, "{log}");
     let message = log["params"]["message"].as_str().unwrap();
     assert!(
-        message.contains("from pyproject.toml:7") && message.ends_with("in the analyzed files"),
+        message.contains("from pyproject.toml:10") && message.ends_with("in the analyzed files"),
         "{message}"
     );
+    lsp.log("the group `spare` (pyproject.toml:5) is used by no contract");
     lsp.settle();
     lsp.request("heki/stats", Value::Null);
     let others: Vec<_> = (lsp.backlog.iter())

@@ -1560,19 +1560,18 @@ fn unjudged_importers(ws: &Workspace) -> Vec<String> {
 }
 
 /// The warnings of `heki check` on the contract entries that match nothing in the project `ws`
-/// indexes (`lint.unmatched-contract-entries`), each in the text of
-/// [`heki_rules::UnmatchedEntry::message`]. The server judges the whole project, as a `heki
-/// check` run over it does. A contract that does not compile is logged by the checks.
+/// indexes and on the groups no contract uses (`lint.unmatched-contract-entries`), in the texts
+/// `heki check` uses. The server judges the whole project, as a `heki check` run over it does.
+/// A contract that does not compile is logged by the checks.
 fn unmatched_entries(ws: &Workspace) -> Vec<String> {
-    if ws.env.cfg.lint.unmatched_contract_entries.unwrap_or_default()
-        == heki_env::UnmatchedEntries::Ignore
-    {
+    if !heki_rules::judges_unmatched(&ws.env, true) {
         return Vec::new();
     }
     let found =
         heki_rules::unmatched_entries(&ws.env, ws.index(), ws.declarations(), ws.selection());
-    (found.into_iter().flatten())
-        .map(|entry| entry.message())
+    let groups = (ws.env.cfg.sources.unused_groups.iter()).map(heki_rules::unused_group_message);
+    groups
+        .chain(found.into_iter().flatten().map(|entry| entry.message()))
         .collect()
 }
 

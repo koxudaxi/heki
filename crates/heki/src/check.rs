@@ -261,7 +261,7 @@ fn analyze(
         on_disk: reported,
     } = read;
     let whole_project = analyzes_whole_project(&sources)?;
-    let judges_unmatched = reported && judges_unmatched(&sources, whole_project);
+    let judges_unmatched = reported && heki_rules::judges_unmatched(&sources.env, whole_project);
     // The runs that write what their analysis did keep no cache.
     let cached_run = reported && args.report_suppressed.is_none() && args.walk_steps.is_none();
     let cache = (cached_run
@@ -458,16 +458,6 @@ fn find(
             .sum(),
     };
     Ok((found, hidden))
-}
-
-/// Whether the run reports the contract entries that match nothing
-/// (`lint.unmatched-contract-entries`): always when the key is set, and by default in a run over
-/// the whole project only (`whole_project`), since an entry naming code in a file the paths leave
-/// out would look unmatched.
-fn judges_unmatched<T, C>(project: &Project<T, C>, whole_project: bool) -> bool {
-    let configured = project.env.cfg.lint.unmatched_contract_entries;
-    let reported = configured.unwrap_or_default() != UnmatchedEntries::Ignore;
-    reported && (configured.is_some() || whole_project)
 }
 
 /// Whether `--fix` / `--diff` applies this diagnostic's fix, which a report carries only when
@@ -2262,10 +2252,7 @@ fn report_unmatched_entries(analyzed: &Analyzed, notices: &mut Notices) {
             SETTING,
             severity,
             Some((root, &group.file, group.line)),
-            format!(
-                "the group `{}` ({}:{}) is used by no contract",
-                group.name, group.file, group.line
-            ),
+            heki_rules::unused_group_message(group),
         );
     }
     for entry in analyzed.found.unmatched_entries.iter().flatten() {

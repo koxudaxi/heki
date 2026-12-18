@@ -2388,6 +2388,24 @@ pub fn unmatched_entries(
     unmatched::unmatched_entries(&cx)
 }
 
+/// Whether a run reports the contract entries that match nothing
+/// (`lint.unmatched-contract-entries`): always when the key is set, and by default in a run over
+/// the whole project only (`whole_project`), since an entry naming code in a file the paths leave
+/// out would look unmatched. `heki check` and the language server decide with this.
+pub fn judges_unmatched(env: &project::ProjectEnv, whole_project: bool) -> bool {
+    let configured = env.cfg.lint.unmatched_contract_entries;
+    let reported = configured.unwrap_or_default() != heki_env::UnmatchedEntries::Ignore;
+    reported && (configured.is_some() || whole_project)
+}
+
+/// The warning for a group no contract uses, as `heki check` and the language server say it.
+pub fn unused_group_message(group: &heki_env::UnusedGroup) -> String {
+    format!(
+        "the group `{}` ({}:{}) is used by no contract",
+        group.name, group.file, group.line
+    )
+}
+
 /// The `import-boundaries` contracts of `env`'s configuration whose walks leave importers of the
 /// files of `index` unjudged, with `decls` their declarations ([`UnjudgedImporters`]).
 pub fn unjudged_importers(
