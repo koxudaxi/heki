@@ -2472,6 +2472,16 @@ pub struct CallDrop {
     pub lasts: MayGiven,
 }
 
+impl CallDrop {
+    /// Clear the calls `drops` are made through ([`Self::only_via`]): the function's own call
+    /// sites, which only it compares with its sites ([`guards::through_call`]).
+    fn without_locations(drops: &mut [Self]) {
+        for d in drops {
+            d.only_via = d.only_via.map(|_| Span { start: 0, end: 0 });
+        }
+    }
+}
+
 /// The exact class of a value a function knows: a constant, a display or comprehension, or a
 /// buffer it constructs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -2896,6 +2906,15 @@ impl EffectSummary {
             )
         });
         out.param_change_sites.clear();
+        if let Some(drops) = &mut out.drops {
+            CallDrop::without_locations(drops);
+        }
+        if let Some(origins) = &mut out.return_origins {
+            origins.without_locations();
+        }
+        out.party_starts
+            .iter_mut()
+            .for_each(starts::PartyStart::without_locations);
         if let Some(f) = &mut out.shared_state {
             let f = Arc::make_mut(f);
             for (_, span) in &mut f.changed {
@@ -2996,8 +3015,9 @@ impl EffectSummary {
 
     /// Equality of everything callers copy into their own summaries: the facts, and the
     /// positions of call chains and write sites. Only the positions of the function's own read
-    /// sites, parameter, container, and global changes, iterations, and unresolved accesses are
-    /// left out: those are never propagated.
+    /// sites, parameter, container, and global changes, iterations, unresolved accesses, and of
+    /// the calls its drops are made through, its returned results come from, and that start
+    /// other parties are left out: those are never propagated.
     pub fn same_for_callers(&self, other: &Self) -> bool {
         let without_local = |s: &Self| Self {
             typed_field_read_sites: BTreeSet::new(),
@@ -3021,6 +3041,20 @@ impl EffectSummary {
             unresolved_access_sites: BTreeSet::new(),
             computed_reads: None,
             dispatch: None,
+            drops: s.drops.clone().map(|mut drops| {
+                CallDrop::without_locations(&mut drops);
+                drops
+            }),
+            return_origins: s.return_origins.clone().map(|mut origins| {
+                origins.without_locations();
+                origins
+            }),
+            party_starts: (s.party_starts.iter().cloned())
+                .map(|mut start| {
+                    start.without_locations();
+                    start
+                })
+                .collect(),
             ..s.clone()
         };
         without_local(self) == without_local(other) && self.same_facts(other)
@@ -4568,9 +4602,10 @@ impl FileSummary {
     }
 
     /// How the places of the file's local facts ([`Self::local_view`]) went from those of
-    /// `old`, when the two are equal but for them ([`positions::relocation`]). They are compared
-    /// one call site and one function's facts at a time: a module whose call sites share what
-    /// they hold would write far more tokens at once than it holds.
+    /// `old`, when the two are equal but for them ([`positions::relocation`]), the declaration
+    /// keys the summaries recorded as read left out ([`ProjectIndex::update_file`]). They are
+    /// compared one call site and one function's facts at a time: a module whose call sites
+    /// share what they hold would write far more tokens at once than it holds.
     fn relocation_from(&self, old: &Self) -> Option<positions::Relocation> {
         let FileSummary {
             path,
@@ -4581,7 +4616,7 @@ impl FileSummary {
             call_sites,
             reference_sites,
             decls,
-            decl_reads,
+            decl_reads: _,
             flows,
             cache_flows,
             external_accesses,
@@ -4592,7 +4627,7 @@ impl FileSummary {
         relocating.entries(&old.local_functions, local_functions)?;
         relocating.items(&old.call_sites, call_sites)?;
         relocating.items(&old.reference_sites, reference_sites)?;
-        relocating.part(&(&old.decls, &old.decl_reads), &(decls, decl_reads))?;
+        relocating.part(&old.decls, decls)?;
         relocating.entries(&old.flows, flows)?;
         relocating.entries(&old.cache_flows, cache_flows)?;
         relocating.entries(&old.external_accesses, external_accesses)?;
@@ -4631,6 +4666,32 @@ impl FileSummary {
                 .map(move |bc| (&site.caller, &bc.callee, site.span))
         })
     }
+}
+
+/// The final summaries of `old`'s functions with the places of the file moved as `relocation`
+/// says, and the functions whose places callers copy moved among them
+/// ([`EffectSummary::same_for_callers`]); `None` when one holds an offset of the file that
+/// `relocation` does not.
+fn moved_final_facts(
+    old: &FileSummary,
+    relocation: &positions::Relocation,
+) -> Option<(FxHashMap<FuncKey, Arc<EffectSummary>>, BTreeSet<FuncKey>)> {
+    let path = &old.path;
+    let mut functions = FxHashMap::default();
+    let mut moved = BTreeSet::new();
+    for (func, held) in &old.functions {
+        let summary = match positions::relocated(&**held, path, path, relocation)? {
+            Some(summary) => {
+                if !held.same_for_callers(&summary) {
+                    moved.insert(func.clone());
+                }
+                Arc::new(summary)
+            }
+            None => Arc::clone(held),
+        };
+        functions.insert(func.clone(), summary);
+    }
+    Some((functions, moved))
 }
 
 /// Early Cutoff also compares what class families read before propagation. The join over
@@ -5756,7 +5817,14 @@ impl ProjectIndex {
         if let Some(old) = self.files.get(&new_file.path) {
             let mut local = old.clone();
             local.reset_final_facts();
+            // The declaration keys a summary recorded as read are not facts of the file: they
+            // say which declaration changes make it summarize again, and the ones the new
+            // summary read replace the held ones.
+            local.decl_reads.clone_from(&new_file.decl_reads);
             if local == new_file {
+                if let Some(held) = self.files.get_mut(&new_file.path) {
+                    held.decl_reads = new_file.decl_reads;
+                }
                 return IncrementalUpdate {
                     summary_changed: false,
                     affected_callers: Vec::new(),
@@ -5766,6 +5834,23 @@ impl ProjectIndex {
                 };
             }
             relocation = new_file.relocation_from(&local);
+            // Facts that only moved: the final ones a full build derives from them are the held
+            // ones moved the same way, the file's own and the places of the file its callers
+            // copied. The capacities of queues are computed again only with the functions they
+            // reach.
+            let moved = (relocation.as_ref())
+                .filter(|_| !self.param_capacities.touched_by([old, &new_file]))
+                .and_then(|relocation| moved_final_facts(old, relocation));
+            if let (Some(relocation), Some((functions, moved))) = (&relocation, moved) {
+                let callers: Vec<FuncKey> = (self.callers_closure(&moved, &FxHashSet::default()))
+                    .into_iter()
+                    .filter(|k| self.func_files.get(k) != Some(&new_file.path))
+                    .collect();
+                let fresh = FxHashSet::default();
+                if (self.relocate_callers(&new_file.path, relocation, &callers, &fresh)).is_some() {
+                    return self.install_moved(new_file, functions, relocation.clone());
+                }
+            }
         }
         let path = new_file.path.clone();
         let old_file = self.files.remove(&path);
@@ -5959,6 +6044,31 @@ impl ProjectIndex {
             changed,
             imports_changed,
             relocated: relocation,
+        }
+    }
+
+    /// Install `new_file`, whose local facts are the ones the index held but for where they are
+    /// in its text (`relocation`), with the held final facts moved (`functions`, and the
+    /// results of the file's functions every full build gives them alike).
+    fn install_moved(
+        &mut self,
+        mut new_file: FileSummary,
+        functions: FxHashMap<FuncKey, Arc<EffectSummary>>,
+        relocation: positions::Relocation,
+    ) -> IncrementalUpdate {
+        let held = (self.files.get(&new_file.path)).and_then(|f| f.opt_in_tables.as_ref());
+        if let (Some(tables), Some(held)) = (&mut new_file.opt_in_tables, held) {
+            tables.fresh_returns.resolved = held.fresh_returns.resolved.clone();
+        }
+        new_file.functions = functions;
+        // The call edges are the held ones: the links stay.
+        self.files.insert(new_file.path.clone(), new_file);
+        IncrementalUpdate {
+            summary_changed: false,
+            affected_callers: Vec::new(),
+            changed: Vec::new(),
+            imports_changed: false,
+            relocated: Some(relocation),
         }
     }
 
