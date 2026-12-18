@@ -3308,13 +3308,25 @@ impl<'e, 'a> Engine<'e, 'a> {
             .set(i, fact, cx);
     }
 
+    /// Whether reading `__class__` on a value of `t`, an instance of project classes, gives
+    /// its class ([`ProjectDecls::reads_own_class`] of each).
+    fn reads_own_class(&self, t: &Ty) -> bool {
+        let (project, kb) = (self.cx.project, self.cx.kb);
+        let members = t.members();
+        !members.is_empty()
+            && (members.iter()).all(|o| {
+                project.is_project_class(&o.class)
+                    && project.reads_own_class(&o.class, kb, self.cx.asker())
+            })
+    }
+
     /// What `type(value)` returns for a value of type `t`: the class object of the instance's
     /// class ([`ProjectDecls::class_object`]). An instance of a protocol is one of the classes
     /// implementing it ([`ProjectDecls::protocol_implementers`], as a call on it dispatches).
     /// For more than one class (a union, several implementations), one of their class objects:
     /// each class or a project subclass of it, named one by one, as a [`Ty::Class`] holds one
-    /// class. (`value.__class__` is not this: a class or a subclass may rebind it, as proxies
-    /// do.)
+    /// class. `value.__class__` is this only where reading it gives the class
+    /// ([`Self::reads_own_class`]): a class or a subclass may rebind it, as proxies do.
     fn class_of(&self, t: &Ty) -> Option<Ty> {
         let project = self.cx.project;
         let mut classes: Vec<&str> = Vec::new();
@@ -4098,7 +4110,12 @@ impl<'e, 'a> Engine<'e, 'a> {
             }
             // An open receiver is read as the value it holds, its result open again
             // ([`Self::unlocked_from`]), as for `obj[index]` and `getattr(obj, name)`.
+            // `obj.__class__` gives what `type(obj)` gives where reading it gives the class of
+            // the value ([`ProjectDecls::reads_own_class`]).
             InstKind::AttrLoad { obj, attr, .. } => match self.need(*obj)?.map(Ty::through_open) {
+                Some(t) if attr == "__class__" && self.reads_own_class(t) => {
+                    return Ok(Self::opened_by(self.need(*obj)?, self.class_of(t)));
+                }
                 recv @ Some(Ty::Ref(fqn)) => match self.followed(recv, attr) {
                     Some(declared) => return self.cx.attribute_step(&declared, attr),
                     None => self.named_attribute(fqn, false, attr),
@@ -4592,7 +4609,12 @@ impl<'e, 'a> Engine<'e, 'a> {
                 }
             };
         }
-        Ok(match self.need(callable)?.map(Ty::through_open) {
+        self.call_typed(self.need(callable)?, call)
+    }
+
+    /// What calling a value of type `callee` returns.
+    fn call_typed(&self, callee: Option<&Ty>, call: Passed<'_>) -> Step {
+        Ok(match callee.map(Ty::through_open) {
             Some(Ty::Ref(fqn)) if fqn == "builtins.super" && call.args.is_empty() => {
                 self.owner.clone().map(Ty::Super)
             }
@@ -5104,6 +5126,15 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     fn method_call(&self, recv: VarId, method: &str, call: Passed<'_>) -> Step {
         let r = self.need(recv)?;
+        // `obj.__class__(...)` calls what `type(obj)` gives where reading `__class__` gives it
+        // (`AttrLoad` in [`Self::step`]).
+        if let Some(t) = r.map(Ty::through_open)
+            && method == "__class__"
+            && self.reads_own_class(t)
+        {
+            let made = self.call_typed(self.class_of(t).as_ref(), call)?;
+            return Ok(Self::opened_by(r, made));
+        }
         // A member of one of several named objects (`http.Session()`, `http` one of two modules)
         // gives what the member of one of them gives.
         if let Some(Ty::OneOf(fqns)) = r {

@@ -21440,9 +21440,10 @@ impl<'a> TypeCtx<'a> {
     /// The value reading `attr` on the instance `recv` (or on `super()`) of a project class gives
     /// when no class of its MRO defines a method or a property of the name: the attribute's
     /// declared type ([`ProjectDecls::member_type`]: its annotation along the MRO, or what the
-    /// project stores there), `typing.Self` bound to the instance. Calling it calls that value,
-    /// as a call of a parameter declared alike does: `self.kind(...)` of `self.kind:
-    /// type[Model]` constructs a `Model` (R2: or a subclass).
+    /// project stores there), `typing.Self` bound to the instance; `__class__` its class. Calling
+    /// it calls that value, as a call of a parameter declared alike does: `self.kind(...)` of
+    /// `self.kind: type[Model]` constructs a `Model` (R2: or a subclass), as `self.__class__()`
+    /// does.
     fn attribute_value(&self, recv: Recv<'_>, attr: &str) -> Option<Val> {
         let (class, skip_self) = match recv {
             Recv::Inst(class, _) | Recv::Exact(class) => (class, false),
@@ -21456,6 +21457,15 @@ impl<'a> TypeCtx<'a> {
                 .is_some()
         {
             return None;
+        }
+        // `obj.__class__` is the class object `type(obj)` is where reading it gives the class of
+        // the instance ([`ProjectDecls::reads_own_class`]); a protocol's values need not derive
+        // from it.
+        if attr == "__class__" && !skip_self {
+            let project = self.project;
+            return (project.protocol(class).is_none()
+                && project.reads_own_class(class, self.kb, self.asker()))
+            .then(|| Val::Class(class.to_owned()));
         }
         self.project
             .member_type(class, attr, skip_self)

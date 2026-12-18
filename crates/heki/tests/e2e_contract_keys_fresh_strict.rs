@@ -3299,6 +3299,61 @@ allowed-callers = ["pkg.model.*"]
     );
 }
 
+const OWN_CLASS_COPY: &str = r#"from typing import Self
+
+
+class Environment:
+    def __init__(self, enable_async: bool = False) -> None:
+        self.is_async = enable_async
+        self.cache: dict[str, str] = {}
+
+    def overlay(self, enable_async: bool | None = None) -> Self:
+        rv = object.__new__(self.__class__)
+        rv.__dict__.update(self.__dict__)
+        rv.cache = {}
+        if enable_async is not None:
+            rv.is_async = enable_async
+        return rv
+
+    def fresh(self) -> Self:
+        rv = self.__class__()
+        rv.cache = {}
+        return rv
+
+
+def clone(obj):
+    rv = object.__new__(obj.__class__)
+    rv.cache = {}
+    return rv
+"#;
+
+/// Under `"unique"`, `self.__class__` is the class of `self` where reading it gives it, as
+/// `type(self)` is: a copy made with `object.__new__(self.__class__)` or `self.__class__()` is a
+/// new object of the class, which `fresh-objects = "allow"` lets its maker write. The class of
+/// an object of unknown class stays unknown.
+#[test]
+fn unique_reads_the_class_of_a_copy_from_its_receiver() {
+    let p = Project::new("unique_own_class_copy");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.write-owners]]
+name = "constructed only"
+targets = ["pkg.env.Environment.is_async", "pkg.env.Environment.cache"]
+own-receiver = "allow"
+fresh-objects = "allow"
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/env.py", OWN_CLASS_COPY);
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![d("pkg/env.py", 25, "MUT205", "clone", "cache")]
+    );
+}
+
 #[test]
 fn strict_reads_and_calls_honor_the_contract_scopes_and_values() {
     let p = strict_access_project("strict_access_scopes", "unresolved = \"report\"\n");
