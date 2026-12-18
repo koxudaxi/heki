@@ -1361,13 +1361,13 @@ Transaction.early = noop
 /// does not call what the class body bound (`commit = flush`). A value a call makes
 /// (`wrap(Transaction.abort)`), a store in a function, one on some paths, and one past code
 /// the module body runs (a call, a method call, a class body calling, a decorator, a base's
-/// `__init_subclass__`, a property, a `__setitem__`), which may run the body's binding first,
-/// leave it a target.
+/// `__init_subclass__`, a property, a `__setitem__`, a `__bool__`), which may run the body's
+/// binding first, leave it a target.
 #[test]
 fn a_method_the_module_binds_again_past_the_class_runs_what_it_binds() {
     // A module whose body runs `code` (a method call, a class body, a decorator, the
-    // `__init_subclass__` of a base, a property, a `__setitem__`) that calls the body's binding
-    // before the store replaces it, past the classes and objects `before` makes.
+    // `__init_subclass__` of a base, a property, a `__setitem__`, a `__bool__`) that calls the
+    // body's binding before the store replaces it, past the classes and objects `before` makes.
     let boot = |before: &str, code: &str| {
         format!(
             "{before}class Boot:\n    def flush(self):\n        pass\n\n    begin = flush\n\n\ndef noop(self):\n    pass\n\n\ndef begins(boot: Boot):\n    boot.begin()  # MUT204\n\n\n{code}\n\n\nBoot.begin = noop\n"
@@ -1394,6 +1394,10 @@ fn a_method_the_module_binds_again_past_the_class_runs_what_it_binds() {
         "class Registry(dict):\n    def __setitem__(self, key, value):\n        begins(Boot())\n        super().__setitem__(key, value)\n\n\nregistry = Registry()\n\n\n",
         "registry[\"boot\"] = Boot",
     );
+    let flags = boot(
+        "from typing import TYPE_CHECKING\n\n\nclass Flags:\n    def __bool__(self):\n        begins(Boot())\n        return True\n\n\nflags = Flags()\n\n\n",
+        "if TYPE_CHECKING:\n    pass\nif flags:\n    pass",
+    );
     let targets = [
         "tx.Transaction",
         "startup.Boot",
@@ -1402,6 +1406,7 @@ fn a_method_the_module_binds_again_past_the_class_runs_what_it_binds() {
         "plugins.Boot",
         "settings.Boot",
         "registry.Boot",
+        "flags.Boot",
     ]
     .map(|t| format!("\"pkg.{t}.flush\""))
     .join(", ");
@@ -1420,6 +1425,7 @@ fn a_method_the_module_binds_again_past_the_class_runs_what_it_binds() {
             ("pkg/plugins.py", plugins.as_str()),
             ("pkg/settings.py", settings.as_str()),
             ("pkg/registry.py", registry.as_str()),
+            ("pkg/flags.py", flags.as_str()),
         ],
         &["MUT204"],
     );

@@ -19044,7 +19044,8 @@ fn class_attrs_rebound(
 }
 
 /// The starts of the instructions of the module or class body `f` that may run code, outside
-/// the annotations it evaluates ([`inst_runs_code`]).
+/// the annotations it evaluates ([`inst_runs_code`]), and of the tests of a value's truth that
+/// may.
 fn code_runs(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
@@ -19064,10 +19065,24 @@ fn code_runs(
     let defs: FxHashMap<VarId, &InstKind> = insts()
         .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
         .collect();
+    // A test of a value's truth (`if registry:`) runs its `__bool__` or `__len__`, unless the
+    // value is an import's (`if TYPE_CHECKING:`).
+    let tests = (f.blocks.iter())
+        .filter_map(|b| match (&b.terminator, b.term_span) {
+            (Terminator::Branch { cond, .. }, Some(span)) => Some((cond, span.start)),
+            _ => None,
+        })
+        .filter(|(cond, _)| match defs.get(cond) {
+            Some(InstKind::LoadGlobal { name, .. }) => !decls.imports.contains_key(name),
+            _ => true,
+        })
+        .map(|(_, at)| at)
+        .collect::<Vec<u32>>();
     insts()
         .filter(|i| !annotated(i.span))
         .filter(|i| inst_runs_code(input, decls, &defs, &i.kind, base_runs))
         .map(|i| i.span.start)
+        .chain(tests)
         .collect()
 }
 
