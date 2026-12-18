@@ -801,6 +801,19 @@ class Aliased(Abstract):
     client = Service.typed
 
 
+class LazyRemote:
+    def __get__(self, instance, owner):
+        return Remote()
+
+
+class Lazy(Abstract):
+    client = LazyRemote()
+
+
+class Rejoined(LocalMixin, Online):
+    client = Online.client
+
+
 class Chosen(LocalMixin, Service):
     client = Service.client
 
@@ -853,6 +866,14 @@ async def another_annotated_getter_implements_an_abstract_property():
     Aliased().client.send()  # EFF101
 
 
+async def a_descriptor_implements_an_abstract_property():
+    Lazy().client.send()  # EFF101
+
+
+async def a_base_getter_named_through_a_subclass_past_a_mixin():
+    Rejoined().client.send()  # EFF101
+
+
 async def a_base_getter_named_past_a_mixin():
     Chosen().client.send()  # EFF101
 
@@ -876,9 +897,10 @@ async def no_class_binds_the_annotated_one_again():
 /// the MRO the body names (`client = Service.client` in a class not deriving from `Service`) is
 /// no getter heki reads. An annotated getter is hidden only by a call of a class not deriving
 /// from the annotated one (`client = Local()`): a body implementing an abstract property with
-/// the annotated class, a factory or another annotated getter holds the annotation. `super()`
-/// past the binding class, a class binding nothing, and a body naming the getter it hides
-/// (`client = Service.client` past a mixin, from another module too) read the getter's value.
+/// the annotated class, a factory, another annotated getter or a descriptor holds the
+/// annotation. `super()` past the binding class, a class binding nothing, and a body naming the
+/// getter it hides (`client = Service.client` past a mixin, from another module too, or through
+/// a subclass of the getter's class) read the getter's value.
 #[test]
 fn a_name_a_class_body_binds_hides_the_getters_of_its_bases() {
     check_marks(

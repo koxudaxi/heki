@@ -11758,12 +11758,16 @@ impl ProjectDecls {
     }
 
     /// What a read finds through the getter `key` (`getter`, giving `value`) where the body of
-    /// the project class `binder` binds `attr` before it along the MRO. A getter without a
-    /// return annotation gives its value only where that binding names it (`client =
-    /// Base.client`, also of a class of another module). An annotated one gives its annotation,
+    /// the project class `binder` binds `attr` before it along the MRO. A binding naming that
+    /// getter (`client = Base.client`, also through a subclass of `Base` or from another module)
+    /// holds the same property. Otherwise a getter without a return annotation gives nothing:
+    /// what it returns says nothing of the other object. An annotated one gives its annotation,
     /// which type checkers hold a class attribute over the property to, unless the binding is
     /// a call of a project class that does not derive from the annotated project class
-    /// (`client = Local()` over `-> Remote`): the read finds that instance instead.
+    /// (`client = Local()` over `-> Remote`) and whose instances are what the call makes and
+    /// what a read of the attribute gives: no class of its MRO defines `__new__` or `__get__`
+    /// (a lazy descriptor), has a metaclass heki does not know, or is a base outside the
+    /// project but a plain one.
     fn hiding_binding_value(
         &self,
         binder: &str,
@@ -11773,16 +11777,18 @@ impl ProjectDecls {
         value: &Ty,
     ) -> Option<Ty> {
         let named = self.class(binder).and_then(|d| d.named_attrs.get(attr));
-        let Some(declared) = &getter.property_type else {
-            let fqn = key.fqn();
-            let names_getter = named.is_some_and(|named| {
-                (named.body.as_deref()).is_some_and(|n| self.canonical(n) == fqn)
-                    || (named.body_member.as_ref()).is_some_and(|(of, member)| {
-                        (self.split_module(binder))
-                            .is_some_and(|(m, _)| format!("{}.{of}.{member}", m.module_name) == fqn)
-                    })
-            });
-            return names_getter.then(|| value.clone());
+        let fqn = key.fqn();
+        let names_getter = matches!(self.own_binding(binder, attr), Own::Method(k) if k == *key)
+            || (named.and_then(|n| n.body.as_deref())).is_some_and(|n| self.canonical(n) == fqn);
+        if names_getter {
+            return Some(value.clone());
+        }
+        let declared = getter.property_type.as_ref()?;
+        let plain = |class: &str| {
+            ["__new__", "__get__"].into_iter().all(|name| {
+                let read = self.attr_read(class, name);
+                read.bases_known && !read.declared && !read.custom_metaclass
+            })
         };
         let callee = named.and_then(|n| n.body_call.as_deref());
         let other = callee
@@ -11790,7 +11796,8 @@ impl ProjectDecls {
             .is_some_and(|(callee, annotated)| {
                 let (callee, annotated) =
                     (self.canonical(callee), self.canonical(&annotated.class));
-                self.class(&callee).is_some_and(|d| !d.custom_metaclass)
+                self.is_project_class(&callee)
+                    && plain(&callee)
                     && self.is_project_class(&annotated)
                     && !self.is_protocol(&annotated)
                     && !self.derives_from(&callee, &annotated)
