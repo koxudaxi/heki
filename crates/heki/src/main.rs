@@ -602,9 +602,9 @@ struct InspectArgs {
     depth: u16,
     /// Preview: list the tests pytest collects whose run reaches the function, by node ID: those
     /// whose calls reach it, and those for which pytest calls a fixture whose calls reach it.
-    /// A test is the function a test file defines or binds by import, or a method `test*` of a
-    /// class `Test*` (or a `unittest.TestCase`) it binds, its inherited methods included. A call
-    /// heki does not resolve reaches nothing.
+    /// A test is a function `test*` a test file defines or binds by import, or a method `test*`
+    /// of a class `Test*` (or a `unittest.TestCase`) it binds, its inherited methods included.
+    /// The other tests whose run makes a call heki does not resolve are listed as open.
     #[arg(long, conflicts_with_all = ["callers", "imports", "project", "contracts"])]
     tests: bool,
     /// Show the imports of the project modules SYMBOL names (a module name or a glob over

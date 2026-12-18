@@ -2708,6 +2708,46 @@ To see what an edit changed in a function, inspect it before and after the edit 
 is a parameter leaving `only_reads.params`. Fact keys carry no line numbers, so a diff of the two
 JSON objects shows only what changed.
 
+## Tests that reach a function (experimental)
+
+`heki inspect NAME --tests` lists the tests pytest collects whose run reaches the function, by
+node ID, so that pytest can run only the tests an edit of the function can change. A test reaches
+it when its own calls do, or the calls of a fixture pytest calls for it.
+
+```console
+$ heki inspect sel.core.changed --tests
+tests  6  (reaching sel.core.changed)
+  tests/test_alias.py::test_alias
+  tests/test_fixture.py::test_uses_fixture  (fixture value, tests/conftest.py:7)
+  tests/test_imported.py::TestShared::test_one  (imported from tests/support.py)
+  tests/test_inherit.py::TestChild::test_one  (inherited from TestShared)
+  tests/test_inherit.py::TestShared::test_one  (imported from tests/support.py)
+  tests/test_star.py::TestShared::test_one  (star import of tests.support)
+```
+
+With `--output-format json`, an object (an array of them with `-` for the name, as above):
+
+| Field | Content |
+| ----- | ------- |
+| `schema`, `function` | the format, `tests-preview-1`, and the function's full name |
+| `collection_known` | false when the project's pytest settings change what pytest collects or load plugins (`python_files`, `python_classes`, `python_functions`, an `addopts` with `-p`): heki then lists no test |
+| `tests` | the tests, each with its node ID (`node_id`), the function it runs and where it is defined (`function`, `path`, `line`), how the test file binds the function or its class (`bound`: `defined`, `import`, or `star-import`, with the module it is imported from or the module of the star import in `bound_from`), the class the test's class inherits the method from (`inherited_from`), and, when the test's own calls do not reach the function, the fixture pytest calls for it whose calls do (`fixture`: `name`, `function`, `path`, `line`) |
+| `open` | the node IDs of the other tests whose run makes a call heki does not resolve, or whose class has a base outside the project that may give it fixtures: they may reach the function too. The text form names the first 10 |
+
+- The tests are those pytest collects from the test files (`test_*.py`, `*_test.py`): each
+  function `test*`, and each method `test*` of a class `Test*` without `__init__`, not abstract,
+  or of a subclass of `unittest.TestCase`, those its bases define included. A class or function the file
+  imports or a star import binds is collected there too, unless the settings say
+  `collect_imported_tests = false`. `__test__ = False` in a module, a class,
+  or on a function leaves them out, and `__test__ = True` collects a class of any name.
+- The fixtures pytest calls for a test are those `--callers` follows: its parameters, its
+  `usefixtures` marks (also a mark bound to a name, `requires_db =
+  pytest.mark.usefixtures("db")`, in the module or imported) and those of its classes and module, and the autouse fixtures in
+  its scope, each looked up from the test as pytest does, then the fixtures they request.
+- A parametrized test is listed once: its node ID runs every parameter set.
+- A call heki does not resolve reaches nothing. Run the `open` tests too when the list must be
+  complete.
+
 ## Facts of every function for project tests (experimental)
 
 `heki inspect --project` writes what heki knows of every function, method, lambda, and module body
@@ -10357,6 +10397,9 @@ Options:
           
           [default: 3]
 
+      --tests
+          Preview: list the tests pytest collects whose run reaches the function, by node ID: those whose calls reach it, and those for which pytest calls a fixture whose calls reach it. A test is a function `test*` a test file defines or binds by import, or a method `test*` of a class `Test*` (or a `unittest.TestCase`) it binds, its inherited methods included. The other tests whose run makes a call heki does not resolve are listed as open
+
       --imports
           Show the imports of the project modules SYMBOL names (a module name or a glob over module names): each import with when it runs and what it loads, and what loading the module loads while it loads
 
@@ -10992,6 +11035,7 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 | `cli-option.generate-prompt` | cli-option | `heki check --generate-prompt` | 0.2.2 | - |
 | `cli-option.init-contracts` | cli-option | `heki init --contracts` | 0.27.0 | - |
 | `cli-option.inspect-project` | cli-option | `heki inspect --project` | 0.29.0 | - |
+| `cli-option.inspect-tests` | cli-option | `heki inspect --tests` | 0.34.0 | - |
 | `command.inspect` | command | `heki inspect` | 0.2.1 | - |
 | `command.recommend` | command | `heki recommend` | 0.2.2 | - |
 | `command.skill` | command | `heki skill` | 0.2.5 | - |
@@ -11033,6 +11077,14 @@ The contracts it enables are those `heki recommend`, which is experimental, keep
 - **Since:** 0.29.0
 
 A preview of the facts project tests read: the fields of its records can still change until the format is frozen as `facts-1`. Every record names its format in `schema`, now `facts-preview-1`.
+
+## `cli-option.inspect-tests`
+
+- **Kind:** cli-option
+- **Target:** `heki inspect --tests`
+- **Since:** 0.34.0
+
+A preview of the tests that reach a function: which tests it lists and the fields of its output can still change until the format is frozen as `tests-1`. The output names its format in `schema`, now `tests-preview-1`.
 
 ## `command.inspect`
 

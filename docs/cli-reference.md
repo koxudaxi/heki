@@ -488,6 +488,9 @@ Options:
           
           [default: 3]
 
+      --tests
+          Preview: list the tests pytest collects whose run reaches the function, by node ID: those whose calls reach it, and those for which pytest calls a fixture whose calls reach it. A test is a function `test*` a test file defines or binds by import, or a method `test*` of a class `Test*` (or a `unittest.TestCase`) it binds, its inherited methods included. The other tests whose run makes a call heki does not resolve are listed as open
+
       --imports
           Show the imports of the project modules SYMBOL names (a module name or a glob over module names): each import with when it runs and what it loads, and what loading the module loads while it loads
 

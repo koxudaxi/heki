@@ -2437,6 +2437,25 @@ pytestmark = needs_db
 
 def test_module_mark():
     assert True
+
+
+class TestClassMark:
+    pytestmark = needs_db
+
+    def test_class_mark(self):
+        assert True
+"#,
+    ),
+    (
+        "tests/test_renamed_mark.py",
+        r#"from tests.marks import needs_db as requires
+
+
+class TestRenamed:
+    pytestmark = [requires]
+
+    def test_renamed(self):
+        assert True
 "#,
     ),
     (
@@ -2629,7 +2648,7 @@ fn tests_lists_the_tests_pytest_collects_that_reach_a_function() {
         out.lines().map(str::to_owned).collect::<Vec<_>>()
     };
     let changed = [
-        "tests  22  (reaching sel.core.changed)",
+        "tests  24  (reaching sel.core.changed)",
         "  tests/sub/test_api.py::test_api  (fixture base, tests/conftest.py:12)",
         "  tests/test_abstract.py::TestMemory::test_roundtrip  (inherited from TestStorage)",
         "  tests/test_alias.py::test_alias",
@@ -2637,6 +2656,7 @@ fn tests_lists_the_tests_pytest_collects_that_reach_a_function() {
         "  tests/test_imported.py::TestShared::test_one  (imported from tests/support.py)",
         "  tests/test_imported_mark.py::TestImportedMark::test_in_class  (fixture db, tests/conftest.py:7)",
         "  tests/test_imported_mark.py::test_imported_mark  (fixture db, tests/conftest.py:7)",
+        "  tests/test_imported_pytestmark.py::TestClassMark::test_class_mark  (fixture db, tests/conftest.py:7)",
         "  tests/test_imported_pytestmark.py::test_module_mark  (fixture db, tests/conftest.py:7)",
         "  tests/test_inherit.py::TestChild::test_one  (inherited from TestShared)",
         "  tests/test_inherit.py::TestShared::test_one  (imported from tests/support.py)",
@@ -2649,6 +2669,7 @@ fn tests_lists_the_tests_pytest_collects_that_reach_a_function() {
         "  tests/test_named.py::test_named  (fixture db, tests/conftest.py:7)",
         "  tests/test_off.py::TestOn::test_x  (inherited from TestOff)  (fixture db, tests/conftest.py:7)",
         "  tests/test_off.py::TestOn::test_y  (inherited from TestOff)",
+        "  tests/test_renamed_mark.py::TestRenamed::test_renamed  (fixture db, tests/conftest.py:7)",
         "  tests/test_star.py::TestShared::test_one  (star import of tests.support)",
         "  tests/test_unit.py::CheckU::test_c",
         "  tests/test_unit.py::TestU::test_u  (fixture db, tests/conftest.py:7)",
@@ -2662,17 +2683,19 @@ fn tests_lists_the_tests_pytest_collects_that_reach_a_function() {
     // name (of the module or imported, on a test or a class or in `pytestmark`), and the
     // `unittest` case marked with it.
     assert_eq!(
-        tests("tests.conftest.db")[..10],
+        tests("tests.conftest.db")[..12],
         [
-            "tests  9  (reaching tests.conftest.db)",
+            "tests  11  (reaching tests.conftest.db)",
             "  tests/test_imported_mark.py::TestImportedMark::test_in_class  (fixture db, tests/conftest.py:7)",
             "  tests/test_imported_mark.py::test_imported_mark  (fixture db, tests/conftest.py:7)",
+            "  tests/test_imported_pytestmark.py::TestClassMark::test_class_mark  (fixture db, tests/conftest.py:7)",
             "  tests/test_imported_pytestmark.py::test_module_mark  (fixture db, tests/conftest.py:7)",
             "  tests/test_module_named.py::test_in_module  (fixture db, tests/conftest.py:7)",
             "  tests/test_more.py::TestOuter::TestInner::test_inner  (fixture db, tests/conftest.py:7)",
             "  tests/test_named.py::TestNamed::test_m  (fixture db, tests/conftest.py:7)",
             "  tests/test_named.py::test_named  (fixture db, tests/conftest.py:7)",
             "  tests/test_off.py::TestOn::test_x  (inherited from TestOff)  (fixture db, tests/conftest.py:7)",
+            "  tests/test_renamed_mark.py::TestRenamed::test_renamed  (fixture db, tests/conftest.py:7)",
             "  tests/test_unit.py::TestU::test_u  (fixture db, tests/conftest.py:7)",
         ]
     );
@@ -2752,8 +2775,8 @@ fn tests_lists_the_tests_pytest_collects_that_reach_a_function() {
         "[project]\nname = \"t\"\n\n[tool.pytest.ini_options]\ncollect_imported_tests = false\n";
     p.write("pyproject.toml", settings);
     let defined = (changed.iter().enumerate())
-        .filter(|(i, _)| ![5, 10, 20].contains(i))
-        .map(|(_, line)| line.replace("tests  22", "tests  19"))
+        .filter(|(i, _)| ![5, 11, 22].contains(i))
+        .map(|(_, line)| line.replace("tests  24", "tests  21"))
         .collect::<Vec<_>>();
     assert_eq!(tests("sel.core.changed"), defined);
     // Settings that change which functions pytest collects leave the tests unknown.

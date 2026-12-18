@@ -438,6 +438,11 @@ impl PytestDecls {
                         None => {}
                     }
                 }
+                // The module body's own import of the name (`from marks import needs_db`).
+                Some(InstKind::Import { .. }) => {
+                    let name = body.var_name(root).filter(|n| binding(decls, n).is_some());
+                    imported.extend(name.map(str::to_owned));
+                }
                 _ => {}
             }
         }
