@@ -17240,6 +17240,28 @@ fn steps_import_boundaries() -> Vec<Step> {
         )
         .absent(&[("pkg/imp_priv.py", "IMP202")]),
         Step::new(
+            "a by-name import reads the module's table of module names",
+            vec![save(
+                "pkg/imp_priv.py",
+                "import importlib\n\n_T = {\"a\": \"pkg.imp_privmod\"}\n\n\ndef load(kind):\n    return importlib.import_module(_T[kind])\n",
+            )],
+        )
+        .absent(&[("pkg/imp_priv.py", "IMP202")]),
+        Step::new(
+            "another module changes the table in place",
+            vec![Action::Create(
+                "pkg/imp_table_user.py",
+                "import pkg.imp_priv\n\n\ndef swap():\n    pkg.imp_priv._T[\"a\"] = \"pkg.imp_banned\"\n"
+                    .to_owned(),
+            )],
+        )
+        .present(&[("pkg/imp_priv.py", "IMP202")]),
+        Step::new(
+            "the other module no longer changes it",
+            vec![save("pkg/imp_table_user.py", "import pkg.imp_priv\n")],
+        )
+        .absent(&[("pkg/imp_priv.py", "IMP202")]),
+        Step::new(
             "a module takes a private name its package binds",
             vec![
                 Action::Create("pkg/imp_pv/__init__.py", "_impl = 1\n".to_owned()),
