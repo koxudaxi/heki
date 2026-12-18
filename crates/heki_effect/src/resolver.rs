@@ -15079,7 +15079,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         }
     }
     decls.type_checking_functions = (unrun.into_iter())
-        .filter_map(|(qualname, unrun)| unrun.then(|| qualname.to_owned()))
+        .filter(|&(_, unrun)| unrun)
+        .map(|(qualname, _)| qualname.to_owned())
         .collect();
     let made_in = made_in(input);
     decls.made_in = (!made_in.is_empty()).then(|| Box::new(made_in));
