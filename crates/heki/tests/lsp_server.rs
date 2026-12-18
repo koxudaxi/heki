@@ -1662,6 +1662,23 @@ fn lsp_logs_a_contract_entry_that_matches_nothing() {
     lsp.stop(true);
 }
 
+/// `lint.unmatched-contract-entries = "error"` logs the entry as an error, as `heki check`
+/// reports it.
+#[test]
+fn lsp_logs_an_unmatched_entry_as_an_error_when_the_setting_says_error() {
+    let p = Project::new("lsp_unmatched_error");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunmatched-contract-entries = \"error\"\n\n[[tool.heki.call-owners]]\nname = \"w\"\ntargets = [\"pkg.m.a\"]\nallowed-callers = [\"pkg.m.gone\"]\n",
+    );
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/m.py", "def a() -> int:\n    return 1\n");
+    let mut lsp = ready_server(&p, json!({}));
+    let log = lsp.log("`allowed-callers` entry `pkg.m.gone` of call-owners `w`");
+    assert_eq!(log["params"]["type"], 1, "{log}");
+    lsp.stop(true);
+}
+
 /// `lint.unmatched-contract-entries = "ignore"` keeps the server from logging entries that match
 /// nothing, as it keeps `heki check` from warning about them.
 #[test]

@@ -318,7 +318,7 @@ impl State {
     }
 
     /// Index every folder.
-    fn load_all(&mut self) -> (Vec<Publish>, Vec<String>, Option<usize>) {
+    fn load_all(&mut self) -> (Vec<Publish>, Vec<Log>, Option<usize>) {
         let (mut pubs, mut errors, mut indexed) = (Vec::new(), Vec::new(), None);
         for i in 0..self.folders.len() {
             let (p, e, n) = self.load(i);
@@ -334,7 +334,7 @@ impl State {
     /// before, the files that do not parse or decode, and, when it is indexed again, every file
     /// that entered its project (as a created file's are). Returns the number of indexed files
     /// (`None`: the configuration is invalid; nothing in the folder is analyzed).
-    fn load(&mut self, i: usize) -> (Vec<Publish>, Vec<String>, Option<usize>) {
+    fn load(&mut self, i: usize) -> (Vec<Publish>, Vec<Log>, Option<usize>) {
         let shown_before = self.shown_in(i);
         let indexed_before: Option<BTreeSet<PathBuf>> =
             (self.folders[i].workspace.as_ref()).map(|ws| ws.indexed().cloned().collect());
@@ -397,6 +397,7 @@ impl State {
                     (failed.iter().map(ToString::to_string))
                         .chain(environment)
                         .chain(unjudged)
+                        .map(Log::from)
                         .chain(unmatched)
                         .collect(),
                     reported,
@@ -405,7 +406,7 @@ impl State {
             Err(e) => {
                 folder.baseline = e.baseline_path();
                 let problem = e.explain().locate(opts.config_file().as_deref());
-                (None, vec![logged(&problem)], Vec::new())
+                (None, vec![Log::from(logged(&problem))], Vec::new())
             }
         };
         let indexed = workspace.as_ref().map(|ws| ws.stats().indexed_files);
@@ -459,8 +460,8 @@ impl State {
     /// publishes what its files show.
     fn show_failures(
         &mut self,
-        (mut pubs, mut errors): (Vec<Publish>, Vec<String>),
-    ) -> (Vec<Publish>, Vec<String>) {
+        (mut pubs, mut errors): (Vec<Publish>, Vec<Log>),
+    ) -> (Vec<Publish>, Vec<Log>) {
         for i in 0..self.folders.len() {
             let failure = (self.folders[i].workspace.as_ref()).and_then(Workspace::check_failure);
             let before = std::mem::replace(&mut self.folders[i].failed, failure.clone());
@@ -472,7 +473,7 @@ impl State {
                 continue;
             };
             if before.as_ref() != Some(&failure) {
-                errors.push(logged(&failure));
+                errors.push(Log::from(logged(&failure)));
             }
             // What the analysis publishes in the folder shows nothing, and once the checks start
             // failing, neither does what its files showed before.
@@ -576,7 +577,7 @@ impl State {
 
     /// A document was saved: the folders whose module layout the save switched are loaded
     /// again, the others re-analyze it, then every queued file.
-    fn saved(&mut self, path: &Path) -> (Vec<Publish>, Vec<String>) {
+    fn saved(&mut self, path: &Path) -> (Vec<Publish>, Vec<Log>) {
         let (mut pubs, mut errors) = (Vec::new(), Vec::new());
         let loaded: Vec<usize> = (0..self.folders.len())
             .filter(|&i| self.folders[i].layout_changed(&self.deleted))
@@ -600,7 +601,7 @@ impl State {
     /// like a saved document (an open document with its own text), one that cannot be read is
     /// a module heki knows nothing about, a deleted one leaves the project; then everything they
     /// affect is re-analyzed.
-    fn files_changed(&mut self, changes: Vec<FileEvent>) -> (Vec<Publish>, Vec<String>) {
+    fn files_changed(&mut self, changes: Vec<FileEvent>) -> (Vec<Publish>, Vec<Log>) {
         let changes: Vec<(PathBuf, FileChangeType)> = changes
             .into_iter()
             .filter_map(|c| Some((path_of(&c.uri)?, c.typ)))
@@ -679,7 +680,7 @@ impl State {
         &mut self,
         added: Vec<PathBuf>,
         removed: &[PathBuf],
-    ) -> (Vec<Publish>, Vec<String>) {
+    ) -> (Vec<Publish>, Vec<Log>) {
         let removed_roots: Vec<PathBuf> = removed.iter().map(|p| folder_path(p)).collect();
         let gone = |f: &Folder| removed.contains(&f.named) || removed_roots.contains(&f.root);
         let orphaned: BTreeSet<PathBuf> = (self.shown_files())
@@ -748,7 +749,7 @@ impl State {
     /// read, or leaves the project when it is not on the disk or a Deleted event reported it,
     /// and so is everything that affects. The document's diagnostics leave with it, except the
     /// report of a disk text that is not text in its encoding, which `heki check` shows too.
-    fn closed(&mut self, path: &Path, uri: Url, was_open: bool) -> (Vec<Publish>, Vec<String>) {
+    fn closed(&mut self, path: &Path, uri: Url, was_open: bool) -> (Vec<Publish>, Vec<Log>) {
         let mut pubs = Vec::new();
         let disk = self.source_of(path);
         let report = (owner(&self.folders, path))
@@ -1026,11 +1027,11 @@ impl Backend {
         client: &Client,
         gate: tokio::sync::MutexGuard<'_, ()>,
         pubs: Vec<Publish>,
-        errors: Vec<String>,
+        errors: Vec<Log>,
     ) {
         for e in errors {
             client
-                .log_message(MessageType::WARNING, format!("heki: {e}"))
+                .log_message(e.level, format!("heki: {}", e.text))
                 .await;
         }
         let latest: FxHashMap<PathBuf, usize> = (pubs.iter().enumerate())
@@ -1104,8 +1105,8 @@ impl Backend {
     async fn publishing<'w>(
         work: &'w Work,
         state: &Arc<Mutex<State>>,
-        f: impl FnOnce(&mut State) -> (Vec<Publish>, Vec<String>) + Send + 'static,
-    ) -> ((Vec<Publish>, Vec<String>), tokio::sync::MutexGuard<'w, ()>) {
+        f: impl FnOnce(&mut State) -> (Vec<Publish>, Vec<Log>) + Send + 'static,
+    ) -> ((Vec<Publish>, Vec<Log>), tokio::sync::MutexGuard<'w, ()>) {
         Self::blocking(work, state, move |st| {
             let out = f(st);
             st.show_failures(out)
@@ -1559,12 +1560,28 @@ fn unjudged_importers(ws: &Workspace) -> Vec<String> {
         .collect()
 }
 
+/// A line the server logs to the client.
+struct Log {
+    level: MessageType,
+    text: String,
+}
+
+impl From<String> for Log {
+    /// A warning, as the server logs most of what it reports.
+    fn from(text: String) -> Self {
+        Self {
+            level: MessageType::WARNING,
+            text,
+        }
+    }
+}
+
 /// The warnings of `heki check` on the contract entries that match nothing in the project `ws`
 /// indexes and on the groups no contract uses (`lint.unmatched-contract-entries`), in the texts
 /// `heki check` uses. A folder that is not the project's root is a run over part of the project
 /// (`heki check` over a subdirectory), which judges none by default; a run whose checks fail, or
 /// a contract that does not compile, is logged by the checks.
-fn unmatched_entries(ws: &Workspace, folder: &Path) -> Vec<String> {
+fn unmatched_entries(ws: &Workspace, folder: &Path) -> Vec<Log> {
     let whole_project = ws.env.root.as_path() == folder;
     if ws.check_failure().is_some() || !heki_rules::judges_unmatched(&ws.env.cfg, whole_project) {
         return Vec::new();
@@ -1572,8 +1589,20 @@ fn unmatched_entries(ws: &Workspace, folder: &Path) -> Vec<String> {
     let found =
         heki_rules::unmatched_entries(&ws.env, ws.index(), ws.declarations(), ws.selection());
     let groups = (ws.env.cfg.sources.unused_groups.iter()).map(heki_rules::unused_group_message);
+    // The level of `heki check`'s notice for the setting.
+    let level = match ws
+        .env
+        .cfg
+        .lint
+        .unmatched_contract_entries
+        .unwrap_or_default()
+    {
+        heki_env::UnmatchedEntries::Error => MessageType::ERROR,
+        _ => MessageType::WARNING,
+    };
     groups
         .chain(found.into_iter().flatten().map(|entry| entry.message()))
+        .map(|text| Log { level, text })
         .collect()
 }
 
