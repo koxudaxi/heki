@@ -518,16 +518,31 @@ impl ProjectIndex {
     /// The functions whose calls reach `func`, transitively, `func` among them: each function
     /// once. A call heki does not resolve reaches nothing.
     pub fn reaching<'i>(&'i self, func: &FuncKey) -> FxHashSet<&'i FuncKey> {
+        let start = self.func_files.get_key_value(func).map(|(key, _)| key);
+        self.reaching_any(start)
+    }
+
+    /// The functions whose calls reach, transitively, a function making a call heki does not
+    /// resolve (`EffectSummary::unknown_calls`), those functions among them: what their runs
+    /// call is not all known.
+    pub fn reaching_unresolved(&self) -> FxHashSet<&FuncKey> {
+        let unresolved = (self.func_files.keys())
+            .filter(|func| self.summary(func).is_some_and(|s| s.unknown_calls));
+        self.reaching_any(unresolved)
+    }
+
+    /// The functions whose calls reach one of `starts`, transitively, `starts` among them.
+    fn reaching_any<'i>(
+        &'i self,
+        starts: impl IntoIterator<Item = &'i FuncKey>,
+    ) -> FxHashSet<&'i FuncKey> {
         let mut out = FxHashSet::default();
-        let Some((start, _)) = self.func_files.get_key_value(func) else {
-            return out;
-        };
         let budget = Budget::unmetered("tests reach");
         let next = |callee: &'i FuncKey, next: &mut Vec<&'i FuncKey>| {
             next.extend(self.reverse_call_graph.get(callee).into_iter().flatten());
         };
         // An unmetered walk ends known: the functions are recorded on the way.
-        let _ = reach(&budget, [start], next, |caller| {
+        let _ = reach(&budget, starts, next, |caller| {
             out.insert(caller);
             Visit::<()>::Expand
         });

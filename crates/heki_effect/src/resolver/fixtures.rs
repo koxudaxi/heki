@@ -140,6 +140,11 @@ pub struct PytestDecls {
     /// naming it applies the mark, in the module and in a module importing the name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub named_marks: BTreeMap<String, BTreeSet<String>>,
+    /// The names the module imports that a `pytestmark` (of the module, `""`, or of a class
+    /// body, by its qualname) holds: a mark another module binds to the name applies its
+    /// fixtures there ([`TypeCtx::imported_mark_uses`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub imported_marks: BTreeMap<String, BTreeSet<String>>,
     /// The literal `__test__` the module (`""`), a class body (by the class's qualname), or the
     /// module body on a module-level function or class (`test_x.__test__ = False`, by its name)
     /// sets: pytest collects nothing of what holds a false one, and collects a class holding a
@@ -223,7 +228,8 @@ impl PytestDecls {
                 (out.fixtures.entry(fixture.name.clone()).or_default())
                     .insert(fixture.key(), fixture);
             }
-            // A decorator naming a mark the module binds to a name applies its fixtures.
+            // A decorator naming a mark the module binds to a name applies its fixtures (one
+            // another module binds is read where a test is collected).
             let named = (f.decorators.iter())
                 .filter_map(|d| out.named_marks.get(decorator_parts(d).0))
                 .flatten()
@@ -252,6 +258,7 @@ impl PytestDecls {
             && out.calls.is_empty()
             && out.uses.is_empty()
             && out.named_marks.is_empty()
+            && out.imported_marks.is_empty()
             && out.test_flags.is_empty()
             && !out.generates_tests
             && out.plugins.is_none();
@@ -415,6 +422,7 @@ impl PytestDecls {
         // the body's own binding of the name, or a module-level one a class body reads.
         let marks = pytestmark.get_or_init(|| pytestmark_marks(body, &defs));
         let mut named = Vec::new();
+        let mut imported = Vec::new();
         for &held in marks {
             let root = read_names.shape.copy_root(held);
             match defs.get(&root) {
@@ -424,16 +432,21 @@ impl PytestDecls {
                     named.extend(args.iter().filter_map(|&a| string_literal_var(&defs, a)));
                 }
                 Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => {
-                    named.extend(self.named_marks.get(name).into_iter().flatten().cloned());
+                    match self.named_marks.get(name) {
+                        Some(uses) => named.extend(uses.iter().cloned()),
+                        None if binding(decls, name).is_some() => imported.push(name.clone()),
+                        None => {}
+                    }
                 }
                 _ => {}
             }
         }
-        if let Some(place) = (!named.is_empty())
-            .then(|| mark_place(body, (None, true)))
-            .flatten()
-        {
-            (self.uses.entry(place).or_default()).extend(named);
+        let place = mark_place(body, (None, true));
+        if let Some(place) = place.as_ref().filter(|_| !named.is_empty()) {
+            (self.uses.entry(place.clone()).or_default()).extend(named);
+        }
+        if let Some(place) = place.filter(|_| !imported.is_empty()) {
+            (self.imported_marks.entry(place).or_default()).extend(imported);
         }
         self.read_test_flags(body, &defs, &mut read_names);
     }
@@ -1117,8 +1130,30 @@ pub struct CollectedTest {
     /// The function the test runs: the file's own, one it imports, or one its class inherits.
     pub function: FuncKey,
     /// The innermost class of the node: its module and its qualname there.
-    class: Option<ClassPlace>,
+    pub class: Option<ClassPlace>,
+    /// How the file binds the function, or the outermost class of the node.
+    pub bound: TestBinding,
     kind: TestKind,
+}
+
+impl CollectedTest {
+    /// Whether heki reads what the test requests: false for a method of a class with a base
+    /// outside the project, which may hold fixtures and marks.
+    pub fn requests_read(&self) -> bool {
+        self.kind != TestKind::Unread
+    }
+}
+
+/// How a test file binds the function or class pytest collects a test from
+/// ([`CollectedTest::bound`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TestBinding {
+    /// The file defines it.
+    Defined,
+    /// The file imports it from the module, by name, that defines it.
+    Import(String),
+    /// A star import of the module, by name, binds it.
+    StarImport(String),
 }
 
 /// How pytest passes fixtures to a test ([`CollectedTest`]).
@@ -1242,6 +1277,12 @@ impl<'p> FixtureCallers<'p> {
         }
         let by_fixture = &self.found.get_or_init(|| self.collect()).by_fixture;
         by_fixture.get(fixture).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether heki reads which functions and classes pytest collects: false when the project's
+    /// pytest settings change it or load plugins, and then [`Self::tests`] is empty.
+    pub fn collection_known(&self) -> bool {
+        self.kb.pytest_discovery_known()
     }
 
     /// The tests pytest collects from the test files, each with the fixture functions it calls
@@ -1392,7 +1433,7 @@ impl TestClosure {
 }
 
 /// A class by its module and its qualname there.
-type ClassPlace = (String, String);
+pub type ClassPlace = (String, String);
 
 /// What the classes of a test's node give it ([`TypeCtx::class_marks`]).
 #[derive(Default)]
@@ -1703,7 +1744,7 @@ impl TypeCtx<'_> {
             let marks = (test.class.as_ref()).map(|class| {
                 &*class_wide
                     .entry(class.clone())
-                    .or_insert_with(|| self.class_marks(class))
+                    .or_insert_with(|| self.class_marks(class, function_of))
             });
             let decls = self.project.module(&test.function.module);
             let own = decls.and_then(|d| d.pytest.as_deref());
@@ -1720,7 +1761,9 @@ impl TypeCtx<'_> {
             let params = (f.params.iter())
                 .filter(|p| test.kind == TestKind::Pytest && marks_only && fixture_bindable(p))
                 .map(|p| (p.name.clone(), RequestedBy::Parameter));
-            let imported = decls.map_or_else(Vec::new, |d| self.imported_mark_uses(f, d));
+            let imported = decls.map_or_else(Vec::new, |d| {
+                self.imported_mark_uses(Some(f), &f.qualname, d)
+            });
             let own_uses = (own
                 .and_then(|d| d.uses.get(&f.qualname))
                 .into_iter()
@@ -1813,12 +1856,24 @@ impl TypeCtx<'_> {
     }
 
     /// The fixture names the marks another module binds to names request, for the decorators of
-    /// `f` (a function of `decls`) reading those names: the module's own names applied theirs
-    /// when its declarations were read ([`PytestDecls::uses`]).
-    fn imported_mark_uses(&self, f: &IrFunction, decls: &ModuleDecls) -> Vec<String> {
-        let own = decls.pytest.as_deref().map(|d| &d.named_marks);
-        (f.decorators.iter())
-            .filter(|d| own.is_none_or(|own| !own.contains_key(decorator_parts(d).0)))
+    /// `body` (a function or class body of `decls`, at `place`) and the `pytestmark` at `place`
+    /// reading those names ([`PytestDecls::imported_marks`]): the module's own names applied
+    /// theirs when its declarations were read ([`PytestDecls::uses`]).
+    fn imported_mark_uses(
+        &self,
+        body: Option<&IrFunction>,
+        place: &str,
+        decls: &ModuleDecls,
+    ) -> Vec<String> {
+        let pytest = decls.pytest.as_deref();
+        let own = pytest.map(|d| &d.named_marks);
+        let decorators = (body.into_iter().flat_map(|f| &f.decorators))
+            .filter(|d| own.is_none_or(|own| !own.contains_key(decorator_parts(d).0)));
+        let held = pytest
+            .and_then(|d| d.imported_marks.get(place))
+            .into_iter()
+            .flatten();
+        (decorators.chain(held))
             .filter_map(|d| self.named_mark(d, decls))
             .flatten()
             .cloned()
@@ -1847,10 +1902,27 @@ impl TypeCtx<'_> {
             return Vec::new();
         }
         let mut out = Vec::new();
-        for name in self.module_level_names() {
+        let imported = !self.kb.skips_imported_tests;
+        let names = self.module_level_names().into_iter();
+        for (name, star) in names {
             let object = (self.project).object_named(&format!("{module}.{name}"), self.asker());
+            let bound = match star {
+                Some(star) => TestBinding::StarImport(star),
+                None if self.module.functions.contains_key(&name)
+                    || self.module.classes.contains_key(&name) =>
+                {
+                    TestBinding::Defined
+                }
+                None => match self.project_module_of(&object) {
+                    Some((source, _)) => TestBinding::Import(source.to_owned()),
+                    None => continue,
+                },
+            };
+            if !imported && bound != TestBinding::Defined {
+                continue;
+            }
             if self.project.is_project_class(&object) {
-                self.collect_class(&object, vec![name], &mut out);
+                self.collect_class(&object, (vec![name], &bound), &mut out);
                 continue;
             }
             let Some((source, decls)) = self.project_module_of(&object) else {
@@ -1873,6 +1945,7 @@ impl TypeCtx<'_> {
                         qualname: qualname.to_owned(),
                     },
                     class: None,
+                    bound,
                     kind: TestKind::Pytest,
                 });
             }
@@ -1882,8 +1955,9 @@ impl TypeCtx<'_> {
 
     /// The names the module binds at module level that pytest may collect: its classes and
     /// functions, the names it imports or aliases, and the names its star imports of project
-    /// modules bind (their `__all__`, else their public names).
-    fn module_level_names(&self) -> BTreeSet<String> {
+    /// modules bind (their `__all__`, else their public names), each with the module of the
+    /// star import binding it.
+    fn module_level_names(&self) -> BTreeMap<String, Option<String>> {
         let top = |m: &ModuleDecls| {
             let defined = (m.functions.keys()).chain(m.classes.keys());
             (defined.chain(m.imports.keys()).chain(m.aliases.keys()))
@@ -1891,20 +1965,36 @@ impl TypeCtx<'_> {
                 .cloned()
                 .collect::<Vec<_>>()
         };
-        let mut out: BTreeSet<String> = top(self.module).into_iter().collect();
+        let mut out = BTreeMap::new();
         let stars = self.module.star_imports.as_deref().unwrap_or_default();
-        for source in stars.iter().filter_map(|s| self.project.module(s)) {
-            match source.exports.as_deref() {
-                Some(exports) => out.extend(exports.iter().cloned()),
-                None => out.extend(top(source).into_iter().filter(|n| !n.starts_with('_'))),
+        for star in stars {
+            let Some(source) = self.project.module(star) else {
+                continue;
+            };
+            let names: Vec<String> = match source.exports.as_deref() {
+                Some(exports) => exports.to_vec(),
+                None => top(source)
+                    .into_iter()
+                    .filter(|n| !n.starts_with('_'))
+                    .collect(),
+            };
+            for name in names {
+                out.insert(name, Some(star.clone()));
             }
         }
+        out.extend(top(self.module).into_iter().map(|name| (name, None)));
         out
     }
 
-    /// The tests of the class `class` (by fqn) a test file binds by the names `names` (the
-    /// class's, and those of the classes its node is nested in): see [`Self::collected_tests`].
-    fn collect_class(&self, class: &str, names: Vec<String>, out: &mut Vec<CollectedTest>) {
+    /// The tests of the class `class` (by fqn) a test file binds, as `bound` says, by the names
+    /// `names` (the class's, and those of the classes its node is nested in): see
+    /// [`Self::collected_tests`].
+    fn collect_class(
+        &self,
+        class: &str,
+        (names, bound): (Vec<String>, &TestBinding),
+        out: &mut Vec<CollectedTest>,
+    ) {
         let mro = self.project.mro_of(class);
         let unittest = mro.iter().any(|c| UNITTEST_CASES.contains(&c.as_str()));
         let project: Vec<(&str, &str, &ModuleDecls)> = (mro.iter())
@@ -1918,7 +2008,7 @@ impl TypeCtx<'_> {
             decls.pytest.as_deref()?.test_flags.get(*qualname).copied()
         });
         let named = names.last().is_some_and(|n| n.starts_with("Test"));
-        if !flag.unwrap_or(named || unittest) {
+        if !flag.unwrap_or(named || unittest) || self.abstract_class(class, &mro, &project) {
             return;
         }
         let constructed = ["__init__", "__new__"]
@@ -1965,6 +2055,7 @@ impl TypeCtx<'_> {
                 names,
                 function,
                 class: Some((module.to_owned(), qualname.to_owned())),
+                bound: bound.clone(),
                 kind,
             });
         }
@@ -1979,8 +2070,41 @@ impl TypeCtx<'_> {
         for inner in nested {
             let mut names = names.clone();
             names.push(inner[prefix.len()..].to_owned());
-            self.collect_class(&format!("{module}.{inner}"), names, out);
+            self.collect_class(&format!("{module}.{inner}"), (names, bound), out);
         }
+    }
+
+    /// Whether the class `class`, of the MRO `mro` and the project classes `project` on it, is
+    /// abstract, which pytest does not collect (`inspect.isabstract`): `abc.ABCMeta` makes it, and
+    /// a method of it is an `@abstractmethod` no class before on the MRO overrides.
+    fn abstract_class(
+        &self,
+        class: &str,
+        mro: &[String],
+        project: &[(&str, &str, &ModuleDecls)],
+    ) -> bool {
+        let abc_meta = |(_, qualname, decls): &&(&str, &str, &ModuleDecls)| {
+            let decl = decls.classes.get(*qualname);
+            decl.and_then(|c| c.metaclass.as_deref()) == Some("abc.ABCMeta")
+        };
+        if !(mro.iter().any(|c| c == "abc.ABC") || project.iter().any(|c| abc_meta(&c))) {
+            return false;
+        }
+        let abstract_method = |key: &FuncKey| {
+            let decls = self.project.module(&key.module);
+            decls
+                .and_then(|d| d.functions.get(&key.qualname))
+                .is_some_and(|f| f.is_abstract)
+        };
+        project.iter().any(|(_, owner, decls)| {
+            let prefix = format!("{owner}.");
+            let members = (decls.functions.range(prefix.clone()..))
+                .take_while(|(q, _)| q.starts_with(&prefix))
+                .filter(|(q, f)| f.is_abstract && !q[prefix.len()..].contains('.'));
+            members.map(|(q, _)| &q[prefix.len()..]).any(|name| {
+                (self.project.mro_method(class, name)).is_some_and(|key| abstract_method(&key))
+            })
+        })
     }
 
     /// The names a test of the module requests whatever its class: those of its module's
@@ -1988,7 +2112,10 @@ impl TypeCtx<'_> {
     /// `conftest.py` files above it, and of the plugins `pytest_plugins` names.
     fn module_requests(&self) -> Vec<(String, RequestedBy)> {
         let module = self.module_name();
-        let used = (self.module.pytest.iter()).flat_map(|d| d.uses.get("").into_iter().flatten());
+        let imported = self.imported_mark_uses(None, "", self.module);
+        let used = (self.module.pytest.iter())
+            .flat_map(|d| d.uses.get("").into_iter().flatten())
+            .chain(&imported);
         let declaring =
             (self.project.pytest_modules(PLUGINS).iter()).filter_map(|m| self.project.module(m));
         let plugins = plugin_modules(declaring).unwrap_or_default();
@@ -2008,7 +2135,11 @@ impl TypeCtx<'_> {
     /// `class` of `module` ([`Self::node_classes`]) on a test's node, and the autouse fixtures of each of
     /// pytest's class nodes: the fixtures its class's attributes hold by MRO, so that a class
     /// defining a fixture of the name an autouse fixture of a base has turns it off.
-    fn class_marks(&self, (module, class): &ClassPlace) -> ClassMarks {
+    fn class_marks<'f>(
+        &self,
+        (module, class): &ClassPlace,
+        function_of: &dyn Fn(&FuncKey) -> Option<&'f IrFunction>,
+    ) -> ClassMarks {
         let mut out = ClassMarks::default();
         let mut autouse = Vec::new();
         for node in enclosing_classes(module, class) {
@@ -2018,10 +2149,20 @@ impl TypeCtx<'_> {
             let places = classes.filter_map(|c| {
                 let (module, decls) = self.project_module_of(&c)?;
                 let owner = c[module.len()..].strip_prefix('.').unwrap_or(&c).to_owned();
-                Some((owner, decls.pytest.as_deref()?))
+                let body = function_of(&FuncKey {
+                    module: module.to_owned(),
+                    qualname: owner.clone(),
+                });
+                let imported = self.imported_mark_uses(body, &owner, decls);
+                Some((owner, decls.pytest.as_deref()?, imported))
             });
-            for (owner, pytest) in places {
-                let marked = pytest.uses.get(&owner).into_iter().flatten();
+            for (owner, pytest, imported) in places {
+                let marked = pytest
+                    .uses
+                    .get(&owner)
+                    .into_iter()
+                    .flatten()
+                    .chain(&imported);
                 (out.requests).extend(marked.map(|name| (name.clone(), RequestedBy::Usefixtures)));
                 out.direct
                     .extend(pytest.direct.get(&owner).into_iter().flatten().cloned());

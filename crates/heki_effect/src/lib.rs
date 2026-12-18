@@ -113,8 +113,8 @@ pub use resolver::{
     DeclKeys, DeclPasses, FamilyMembers, FamilyOpen, FixtureCaller, FixtureCallers,
     ForwardedReturn, ForwardingCall, FunctionDecl, HeldSentinel, HookSite, KeyKind, LazyListing,
     LazyModule, ModuleDecls, ModuleLayout, NamedAttr, ProjectDecls, ReadOnlyAttr, ReadOnlyKind,
-    RequestedBy, RestoredBy, StrConstant, StrValue, TestRun, TypeCtx, UnsetPath, Val, WriteHook,
-    aliases_of, detect_source_roots, func_qualname, is_source_dir, module_name_for_path,
+    RequestedBy, RestoredBy, StrConstant, StrValue, TestBinding, TestRun, TypeCtx, UnsetPath, Val,
+    WriteHook, aliases_of, detect_source_roots, func_qualname, is_source_dir, module_name_for_path,
     module_prefix, resolve_relative_module, self_aliases,
 };
 pub use summary::BLOCKING_EFFECTS;

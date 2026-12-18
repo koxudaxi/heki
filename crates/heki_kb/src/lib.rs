@@ -2399,6 +2399,9 @@ pub struct PytestSetup {
     /// (`python_files`, `python_classes`, `python_functions`, `addopts` with `-p`): heki cannot
     /// tell which functions pytest calls with fixtures.
     pub discovery_open: bool,
+    /// The settings turn off collecting the functions and classes a test file imports
+    /// (`collect_imported_tests = false`).
+    pub skips_imported_tests: bool,
 }
 
 /// A distribution whose catalog rows were checked against its releases
@@ -2507,6 +2510,11 @@ pub struct EffectiveEcosystemKb {
     /// when heki cannot tell which functions pytest calls with fixtures.
     #[serde(default)]
     pub fixtures: Option<BTreeMap<String, String>>,
+    /// Whether pytest leaves out the functions and classes a test file imports
+    /// ([`PytestSetup::skips_imported_tests`]). Only the test listing of `heki inspect` reads
+    /// it, so the digest does not key it.
+    #[serde(default)]
+    pub skips_imported_tests: bool,
     /// The library objects serving attribute names through `__getattr__`, by symbol, with
     /// their classes ([`GetattrObject`]).
     #[serde(default)]
@@ -2643,6 +2651,7 @@ impl EffectiveEcosystemKb {
             held_classes: BTreeMap::new(),
             fixture_rows: Vec::new(),
             fixtures: None,
+            skips_imported_tests: false,
             getattr_objects: BTreeMap::new(),
             patches: BTreeMap::new(),
             starts: BTreeMap::new(),
@@ -3107,6 +3116,7 @@ impl EffectiveEcosystemKb {
         );
         self.digest = blake3::hash(keyed.as_bytes()).to_hex().to_string();
         self.fixtures = reached;
+        self.skips_imported_tests = setup.skips_imported_tests;
         self
     }
 

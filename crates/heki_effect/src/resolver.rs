@@ -60,7 +60,7 @@ mod decorated;
 mod fields;
 pub(crate) mod fixtures;
 pub use fixtures::{
-    CalledFixture, CollectedTest, FixtureCaller, FixtureCallers, RequestedBy, TestRun,
+    CalledFixture, CollectedTest, FixtureCaller, FixtureCallers, RequestedBy, TestBinding, TestRun,
 };
 mod forwarded;
 mod getattr_exports;
