@@ -350,13 +350,28 @@ impl Extractor<'_> {
 
     /// The texts `container.get(key)` or `container.get(key, default)` gives on a module's
     /// table of string constants: one of its values, or the default when it is a string
-    /// constant. The `None` a missing key gives without a default names nothing: a statement or
-    /// a module name given it raises.
+    /// constant or an item of a module's constant texts (`_T.get(kind, _T["default"])`). The
+    /// `None` a missing key gives without a default names nothing: a statement or a module name
+    /// given it raises.
     fn got_texts(&self, container: VarId, args: &[VarId]) -> Option<Vec<Text>> {
         let values = self.str_table(container)?;
         let mut out: Vec<Text> = values.iter().map(|t| Text::Whole(t.clone())).collect();
         if let [_, default] = args {
-            out.push(Text::Whole(Arc::from(self.resolved_str(*default)?)));
+            match self.resolved_str(*default) {
+                Some(text) => out.push(Text::Whole(Arc::from(text))),
+                None => {
+                    let def = self.defs.get(&self.shape.copy_root(*default))?;
+                    let InstKind::SubscriptLoad {
+                        obj,
+                        is_slice: false,
+                        ..
+                    } = &def.kind
+                    else {
+                        return None;
+                    };
+                    out.extend(self.item_values(*obj)?);
+                }
+            }
         }
         Some(out)
     }

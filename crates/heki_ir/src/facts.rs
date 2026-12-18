@@ -1679,13 +1679,22 @@ impl<'a> FnIndex<'a> {
     }
 
     /// [`Self::changed_vars`] with every value bound to a name of the function: the attributes a
-    /// class body binds.
+    /// class body binds. A binding is the named copy the builder makes of the value it stores
+    /// (`handlers = HANDLERS`); a load is named for what it reads, and a new object built from
+    /// it (`handlers = {**HANDLERS}`, `HANDLERS.copy()`) is no alias of it.
     pub fn changed_or_bound_vars(&self, change: Change) -> FxHashSet<VarId> {
         let mut ops = self.escaping_operands(true, &FxHashSet::default(), change);
+        let f = self.f;
         ops.extend(
-            (self.f.var_names.iter().enumerate())
-                .filter(|(_, name)| name.is_some())
-                .map(|(i, _)| VarId(i as u32)),
+            (0..f.var_names.len())
+                .map(|i| VarId(i as u32))
+                .filter(|&v| {
+                    f.var_name(v).is_some()
+                        && matches!(
+                            self.shape.inst(v).map(|i| &i.kind),
+                            Some(InstKind::Copy { .. })
+                        )
+                }),
         );
         let budget = Budget::of_function("heki_ir::facts::FnIndex::grown_vars", self.f);
         self.alias_sources(&budget, ops)
