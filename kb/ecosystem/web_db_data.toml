@@ -417,6 +417,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "requests.Session.mount"
 sets_receiver_state = [{ arg = 1, param = "adapter", instance_of = ["requests.adapters.HTTPAdapter"] }]
+params = ["prefix", "adapter"]
 opaque_to_layer3 = true
 
 [[entries]]

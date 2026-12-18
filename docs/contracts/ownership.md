@@ -316,6 +316,15 @@ on some path, `setattr(copied, name, v)`, a write through `copied.__dict__`, `va
 `copied`), or keeping the list, ends the freshness of what is stored into it. A project function
 returning such an object does not carry the fact to its callers.
 
+An instance a class's constructor makes for each instance by calling a project class by name
+without arguments (`self.reg = Registry()`, bound once on every path as for containers) is new
+while the object holding it is, when its own construction runs only plain initializers (no
+dataclass-generated initializer, which may call `__post_init__`, and no class decorator):
+`h = Holder(); h.reg.entries.append(1)` constructs it. A change in place of what one of its
+attributes holds constructs it only when its own constructor made that container (a class
+attribute is every instance's). Keeping the holder, the instance, or a value read out of either,
+or rebinding the attribute first, ends it.
+
 A shallow copy's containers are the original's: only rebinding its attributes constructs it.
 
 A project function returns a new object at a call when every value it returns is one, or, on
@@ -337,13 +346,27 @@ a new object, and `attach(copied, keep=False)` of a helper storing its parameter
 leaves `copied` new. `copy_tree(node)` does not. A test of the caller's own parameter is decided at
 the calls of the caller. A function records at most four sets of at most four tests for each such
 store. Past them it keeps the object whatever it is passed. A write a helper makes to its own
-parameter after such a store still counts the store.
+parameter after such a store is decided at each call the same way:
+`add_child(parent, child, register=False)` hands over a `child` nothing kept. An empty list,
+dict, or set the call passes decides no truthiness test of a parameter the helper fills itself, or
+hands before the write to a call that fills it or keeps it (`validate(child, errors)` before
+`if errors:`). A call filling it only after the write leaves the test decided.
 
 In an effect boundary, a write a reached function makes to the object one of its parameters
 holds constructs that object when every call reaching the function hands it a new object that
 nothing kept yet, as the same write in the caller would: `set_flag(copy.copy(node))` with
 `def set_flag(node): node.flag = True`. A call handing it the scope function's input, or any
-other object, is reported, at that call.
+other object, is reported, at that call. A `write-owners` contract judges the same way the
+writes it charges to the call: those of a private helper, and those of an entry the call names
+(`reset(order, "options")` writing `order.data[key]`), whether or not the helper makes objects.
+
+Storing the value of an attribute of a new object or of a parameter (in an attribute, a global,
+an item, a builtin container by `append` and the like, also inside a display) outside the
+function's own objects ends what a change in place of that attribute's value constructs, until the
+attribute is rebound: `QUEUE.append(order.data)` before `order.data["k"] = 1` makes the write
+reported, `QUEUE.append(order.name)` or `rows.append(order.data)` into a list the function made
+does not. A helper handed the object rebinds it as well when it may rebind the attribute
+(`reset(order)` doing `order.data = {}`).
 
 A property is no attribute. A change in place of what a property returns is a write of
 the attribute its getter returns (`self.kids.append(n)` where `kids` returns `self.children`
@@ -782,9 +805,10 @@ With `unresolved = "report"`, a `write-owners`, `read-owners`, or `call-owners` 
 writes, reads, or calls of its last name on objects of unknown class (`MUT205`, `MUT206`,
 `MUT207`), and an effect boundary's entry its writes and reads (`EFF201`). A last name that is a
 glob (`Context._*`) matches there only the names a class the target names, or a project subclass
-of one, has from project code: the names the class or a project base declares (in its body, set
-on its instances by its methods or its module, or stored on the class object), and the names the
-code writes on objects typed with one of them. A name written on an object of unknown class gives
+of one, has from project code: the names the class or a project base declares (in its body or
+its `__slots__`, set on its instances by its methods or its module, or stored on the class
+object), and the names the code writes on objects typed with one of them. A class defined in
+several `class` statements (under `if` and again under `else`) has the names of each. A name written on an object of unknown class gives
 no class a member, as that object may be a mock, a fake, or another library's object: with
 `targets = ["Live._*"]`, `obj._zzz = 1` in one function leaves an untyped read of `obj._zzz`
 elsewhere unreported while `Live` never has `_zzz`. A name only a base outside the project gives the class
@@ -1042,7 +1066,11 @@ def cancel(order: Order) -> None:
 
 Before `cancel` is written, nothing is reported. With `cancel`, code outside the owners calls
 `set_status`, so the write in `set_status` is reported, in `shop/core/store.py`, a file the change
-did not touch. A call of `_set` in `cancel` would be reported at that call. A `forbidden-*` list
+did not touch. The report names the caller ("called from `shop.web.views.cancel` (line 6), which
+is not an owner", or the first two such callers and how many more) and lists the calls from where
+each path of calls starts down to `set_status` as related locations, so
+`heki check --touched shop/web/views.py` shows it. A call of `_set` in `cancel` would be reported
+at that call. A `forbidden-*` list
 judges the same function, so `forbidden-writers = ["shop.web.*"]` does not report `cancel`, whose
 write is judged in `set_status`. An effect boundary takes no `attribution` and reports each
 scope function that reaches what it forbids through calls of code outside its scopes

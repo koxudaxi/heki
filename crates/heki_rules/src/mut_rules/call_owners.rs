@@ -831,6 +831,7 @@ fn add_call_report<'c>(
         rule.note,
         message,
         chain,
+        &r.entering,
     );
 }
 
