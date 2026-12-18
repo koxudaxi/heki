@@ -2340,7 +2340,10 @@ fn a_subclass_writing_through_its_own_receiver_is_of_the_class_family() {
         "pyproject.toml",
         &applied(
             "[project]\nname = \"t\"\n",
-            &block.replace("own-receiver = \"allow\"\n", ""),
+            &(block.lines())
+                .filter(|line| !line.starts_with("own-receiver = "))
+                .map(|line| format!("{line}\n"))
+                .collect::<String>(),
         ),
     );
     let without = reports(&p);
