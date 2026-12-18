@@ -501,8 +501,10 @@ struct PlaceTests<'t> {
     exact: BTreeSet<&'t FilterTest>,
     /// The tests of a prefix, a suffix or a function by their keys ([`TestKey`]).
     by_key: BTreeMap<TestKey<'t>, Vec<usize>>,
-    /// The sets ([`Sets`]) of the tests of membership, each with its first test.
-    sets: BTreeMap<usize, usize>,
+    /// The sets ([`Sets`]) of the tests of membership, each with its first test, in the order
+    /// of those tests' sites once sealed ([`PlaceTests::seal`]), and the slot of each set there.
+    sets: Vec<(usize, usize)>,
+    slot: FxHashMap<usize, usize>,
     /// Whether some test is of membership, and whether heki does not know the members of one
     /// of them: such a set makes any other test of membership.
     any_set: bool,
@@ -528,11 +530,24 @@ impl<'t> PlaceTests<'t> {
             match members_of(index, test) {
                 None => self.unknown_set = true,
                 Some(members) => {
-                    let first = self.sets.entry(sets.id(members, true)).or_insert(at);
+                    let id = sets.id(members, true);
+                    let slot = *self.slot.entry(id).or_insert_with(|| {
+                        self.sets.push((id, at));
+                        self.sets.len() - 1
+                    });
+                    let first = &mut self.sets[slot].1;
                     *first = std::cmp::min_by_key(*first, at, |&i| self.tests[i].1);
                 }
             }
         }
+    }
+
+    /// Orders the sets by the sites of their first tests, once all tests are added.
+    fn seal(&mut self) {
+        self.sets.sort_by_key(|&(_, first)| self.tests[first].1);
+        self.slot = (self.sets.iter().enumerate())
+            .map(|(slot, &(id, _))| (id, slot))
+            .collect();
     }
 
     /// Whether a test of the mirror makes the home's `test`, with the members of a test of
@@ -554,11 +569,11 @@ impl<'t> PlaceTests<'t> {
             // A set holding every member holds the one the fewest sets hold.
             let home = sets.id(members, false);
             let candidates: Vec<usize> = if self.sets.len() <= members.len() {
-                self.sets.keys().copied().collect()
+                self.sets.iter().map(|&(id, _)| id).collect()
             } else {
                 let holding = members.iter().map(|m| sets.holding.get(m));
                 let rarest = holding.min_by_key(|p| p.map_or(0, |p| p.len())).flatten();
-                let tested_here = |set: &&usize| self.sets.contains_key(set);
+                let tested_here = |set: &&usize| self.slot.contains_key(set);
                 rarest
                     .into_iter()
                     .flatten()
@@ -581,35 +596,31 @@ impl<'t> PlaceTests<'t> {
             .any(|&i| constants_match(constants(test), constants(self.tests[i].0)))
     }
 
-    /// The sets tested here that share members with the set `home`, with how many, counted
-    /// through the sets holding each of the home's members.
-    fn sharing(&self, home: usize, sets: &Sets<'t>) -> Vec<(usize, usize)> {
-        let mut counts: FxHashMap<usize, usize> = FxHashMap::default();
-        for member in sets.members[home] {
-            for &set in sets.holding.get(member).into_iter().flatten() {
-                if self.sets.contains_key(&set) {
-                    *counts.entry(set).or_default() += 1;
-                }
-            }
-        }
-        counts.into_iter().collect()
-    }
-
     /// The set tested here lacking the fewest members of the set `home`, the first among
     /// equals, with the members it lacks.
     fn closest_set(&self, home: usize, sets: &Sets<'t>) -> Option<(WalkSite, Vec<LiteralValue>)> {
-        let site = |set: &usize| self.tests[self.sets[set]].1;
-        let best = (self.sharing(home, sets).into_iter())
-            .map(|(set, n)| (std::cmp::Reverse(n), site(&set), set))
-            .min()
-            .map(|(.., set)| set)
-            .or_else(|| self.sets.keys().copied().min_by_key(site))?;
-        let mirror = sets.members[best];
+        // The counts only grow, so the best so far is the best of the counts so far. The sets
+        // are in the order of their sites: the first among equals has the lowest slot.
+        let mut shared = vec![0u32; self.sets.len()];
+        let key = |slot: usize, shared: &[u32]| (shared[slot], std::cmp::Reverse(slot));
+        let mut best: Option<usize> = None;
+        for member in sets.members[home] {
+            for set in sets.holding.get(member).into_iter().flatten() {
+                if let Some(&slot) = self.slot.get(set) {
+                    shared[slot] += 1;
+                    if best.is_none_or(|b| key(slot, &shared) > key(b, &shared)) {
+                        best = Some(slot);
+                    }
+                }
+            }
+        }
+        let &(set, first) = self.sets.get(best.unwrap_or(0))?;
+        let mirror = sets.members[set];
         let lacking = (sets.members[home].iter())
             .filter(|m| mirror.binary_search(m).is_err())
             .cloned()
             .collect();
-        Some((site(&best).clone(), lacking))
+        Some((self.tests[first].1.clone(), lacking))
     }
 }
 
@@ -646,6 +657,7 @@ fn missing_filters<'t>(
                     .or_default()
                     .add(t, site, &mut sets, index);
             }
+            by_place.values_mut().for_each(PlaceTests::seal);
             Some((first, by_place))
         });
         let Some((mirror_at, by_place)) = &*found else {
