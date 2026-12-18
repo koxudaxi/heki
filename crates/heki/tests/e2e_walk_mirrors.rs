@@ -1554,6 +1554,8 @@ def codes(doc: dict) -> None:
 
 def codes_too(doc: dict) -> None:
     for item in doc["items"]:
+        if item.get("retry") in (404, 503):
+            continue
         if item.get("code") in (400, 404):
             if item.get("enabled") == "yes":
                 write(item["body"])
@@ -1614,9 +1616,10 @@ fn filters_of_each_kind_are_compared_where_the_mirror_iterates() {
     // A filter of the document's own keys, suffixes and tuples of prefixes, a container filled
     // under a filter, a literal on the left of `==`, a test of two values (no filter), a
     // predicate the mirror hands a value heki does not know, members that are numbers or
-    // booleans, a mirror handed each item by its caller (no filter compared), a test of a value
-    // where a tested key fixes the place (no filter), values that hold places in the code a
-    // tested key runs, and prefixes held in a constant (no filter on either side).
+    // booleans, a set of the mirror at another place sharing a member, a mirror handed each
+    // item by its caller (no filter compared), a test of a value where a tested key fixes the
+    // place (no filter), values that hold places in the code a tested key runs, and prefixes
+    // held in a constant (no filter on either side).
     let p = Project::new("walk_filter_shapes");
     p.write("pyproject.toml", SHAPES_TABLES);
     p.write("pkg/__init__.py", "");
@@ -1639,12 +1642,12 @@ fn filters_of_each_kind_are_compared_where_the_mirror_iterates() {
                 r#"`models_too` iterates `schemas` without the filter `models` applies there: `name.startswith(("x-", "X-"))` (pkg/m.py:26) (contract `models`)"#
             ),
             (
-                81,
+                83,
                 r#"codes:items/*/code:item.get("code") not in (400, 404, 409)"#,
                 r#"`codes_too` tests `items/*/code` with `item.get("code") in (400, 404)`, `codes` with `item.get("code") not in (400, 404, 409)` (pkg/m.py:72): `409` is missing (contract `codes`)"#
             ),
             (
-                82,
+                84,
                 r#"codes:items/*/enabled:item.get("enabled") not in (True, "yes")"#,
                 r#"`codes_too` tests `items/*/enabled` with `item.get("enabled") == "yes"`, `codes` with `item.get("enabled") not in (True, "yes")` (pkg/m.py:74): `True` is missing (contract `codes`)"#
             ),
