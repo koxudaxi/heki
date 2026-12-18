@@ -240,6 +240,138 @@ fn a_call_the_recorded_parameters_took_that_fails_now_is_reported_at_the_def() {
 }
 
 #[test]
+fn each_change_a_call_notices_is_named_in_the_report() {
+    let p = package("public_api_breaks");
+    let before = "\
+def drop(a, *, flag=None):
+    pass
+
+
+def pin(a, b):
+    pass
+
+
+def swap(a, b):
+    pass
+
+
+def narrow(a, b, /):
+    pass
+
+
+def spread(a, *rest):
+    pass
+
+
+def options(a, **extra):
+    pass
+
+
+def first(a=None, /):
+    pass
+
+
+def loose(a, b=None):
+    pass
+";
+    p.write("pkg/__init__.py", before);
+    write_snapshot(&p);
+    assert_eq!(snapshot(&p)["api"]["functions"]["pkg.spread"], "(a, *rest)");
+    p.write(
+        "pkg/__init__.py",
+        &before
+            .replace("drop(a, *, flag=None)", "drop(a)")
+            .replace("pin(a, b)", "pin(a, b, /)")
+            .replace("swap(a, b)", "swap(b, a)")
+            .replace("narrow(a, b, /)", "narrow(a, /, **kw)")
+            .replace("spread(a, *rest)", "spread(a)")
+            .replace("options(a, **extra)", "options(a)")
+            .replace("first(a=None, /)", "first(a, /)")
+            .replace("loose(a, b=None)", "loose(a, **kw)"),
+    );
+    let reports = imp107(&p, &[]);
+    assert_eq!(
+        reports.iter().map(|r| r.2.as_str()).collect::<Vec<_>>(),
+        [
+            "pkg.drop|removed:flag",
+            "pkg.pin|positional-only:a,positional-only:b",
+            "pkg.swap|moved:a,moved:b",
+            "pkg.narrow|positions:1",
+            "pkg.spread|removed:*rest",
+            "pkg.options|removed:**extra",
+            "pkg.first|required:a",
+            "pkg.loose|positions:1",
+        ],
+        "{reports:?}"
+    );
+    let messages: Vec<&str> = (reports.iter())
+        .map(|r| r.3.split(" now: ").nth(1).unwrap())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "`flag` was removed",
+            "`a` is positional-only, `b` is positional-only",
+            "`a` moved to another position, `b` moved to another position",
+            "it takes at most 1 positional arguments",
+            "`*rest` was removed",
+            "`**extra` was removed",
+            "`a` lost its default",
+            "it takes at most 1 positional arguments",
+        ]
+    );
+}
+
+#[test]
+fn a_stub_and_a_fallback_import_keep_the_comparison_to_the_implementation() {
+    let p = package("public_api_stub");
+    p.write("pkg/__init__.py", "")
+        .write(
+            "pkg/api.py",
+            "def load(path, mode=\"r\"):\n    return path\n",
+        )
+        .write(
+            "pkg/api.pyi",
+            "def load(path: str, mode: str = ...) -> str: ...\n",
+        )
+        .write(
+            "pkg/codec.py",
+            "try:\n    from pkg._fast import read\nexcept ImportError:\n    \
+             from pkg._slow import read\n\n__all__ = [\"read\"]\n",
+        )
+        .write("pkg/_fast.py", "def read(data):\n    return data\n")
+        .write("pkg/_slow.py", "def read(data):\n    return data\n");
+    write_snapshot(&p);
+    // The implementation's parameters are recorded; `pkg.codec.read` is one of two functions,
+    // so its parameters are not.
+    let functions = &snapshot(&p)["api"]["functions"];
+    assert_eq!(
+        functions,
+        &serde_json::json!({"pkg.api.load": "(path, mode=...)"})
+    );
+    p.write("pkg/api.py", "def load(path, mode):\n    return path\n")
+        .write("pkg/_fast.py", "def read(text):\n    return text\n");
+    assert_eq!(targets(&p), ["pkg.api.load|required:mode"]);
+}
+
+#[test]
+fn a_snapshot_written_over_part_of_the_project_keeps_the_interface_of_the_rest() {
+    let p = package("public_api_part_write");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/a/__init__.py", "")
+        .write("pkg/a/x.py", "def f(path):\n    pass\n")
+        .write("pkg/b/__init__.py", "")
+        .write("pkg/b/y.py", "def g(path):\n    pass\n");
+    write_snapshot(&p);
+    p.write("pkg/a/x.py", "def f(name):\n    pass\n")
+        .write("pkg/b/y.py", "def g(name):\n    pass\n");
+    // The write over `pkg/a` records the new `f` and keeps `g` as it was.
+    let (code, _, stderr) = p.heki(&["snapshot", "--write", "pkg/a"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(targets(&p), ["pkg.b.y.g|renamed:path:name"]);
+}
+
+#[test]
 fn additions_and_moves_between_private_modules_are_not_reported() {
     let p = library();
     std::fs::remove_file(p.dir.join("pkg/_impl.py")).unwrap();
@@ -256,7 +388,8 @@ fn additions_and_moves_between_private_modules_are_not_reported() {
                     "from pkg._client import Client as Client\nfrom pkg._fetch import fetch as fetch",
                 )
                 .replace("\"VERSION\"]", "\"VERSION\", \"extra\"]\nextra = 1"),
-        );
+        )
+        .write("pkg/util.py", &format!("{UTIL}\n\nclass Session:\n    pass\n"));
     assert_eq!(imp107(&p, &[]), vec![]);
 }
 
@@ -642,6 +775,36 @@ def _define(name):
             vec!["pkg.config.PythonVersion".to_owned()],
             "{python}"
         );
+        // A `__dir__` whose every return lists the namespace, on each branch, does too; one
+        // listing a table, or an `__all__` the hook builds from a table, may leave out a name
+        // the module imports, and no import's removal is reported.
+        let dir = "    return sorted(globals().keys() - hooks | _LAZY)\n";
+        let table = "_NAMES = [\"Formatter\", \"GenerateConfig\", \"PythonVersion\"]\n_LAZY = ";
+        let shapes = [
+            (
+                module.replace(
+                    dir,
+                    &format!(
+                        "    if _LAZY:\n    {dir}    return sorted(globals().keys() - hooks)\n"
+                    ),
+                ),
+                vec!["pkg.config.PythonVersion".to_owned()],
+            ),
+            (
+                (module.replace(dir, "    return sorted(_NAMES)\n")).replace("_LAZY = ", table),
+                vec![],
+            ),
+            (
+                (module.replace("in __dir__()", "in _NAMES")).replace("_LAZY = ", table),
+                vec![],
+            ),
+        ];
+        for (shape, reported) in shapes {
+            p.write("pkg/config.py", &shape);
+            write_snapshot(&p);
+            p.write("pkg/config.py", &shape.replace(", PythonVersion\n", "\n"));
+            assert_eq!(targets(&p), reported, "{python}: {shape}");
+        }
     }
 }
 

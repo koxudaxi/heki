@@ -2082,10 +2082,11 @@ fn one_append(shape: &FnShape<'_>, acc: VarId, kept: impl Fn(&InstKind) -> bool)
             InstKind::Copy { .. } => {}
             InstKind::MethodCall {
                 recv, method, args, ..
-            } if method == "append" && reads(recv) => match &args[..] {
-                [arg] if !reads(arg) && element.is_none() => element = Some(shape.copy_root(*arg)),
-                _ => return None,
-            },
+            } if method == "append" && reads(recv) => {
+                let arg =
+                    (args.first()).filter(|a| args.len() == 1 && !reads(a) && element.is_none());
+                element = Some(shape.copy_root(*arg?));
+            }
             kind if kind.operands().iter().any(reads) => {
                 if !kept(kind) {
                     return None;
@@ -2130,50 +2131,57 @@ fn lists_public_names(
             kwargs,
             star_from: None,
             ..
-        }) if kwargs.is_empty() => {
-            let Some(id) = heki_ir::comprehension_id(*callee_var, callee) else {
-                return false;
-            };
-            let comprehension = w.ir.function(heki_ir::FunctionId(id));
-            let inner = FnShape::new(comprehension);
-            let reads_call = (shape.f.blocks.iter().flat_map(|b| &b.insts)).any(|i| {
-                !matches!(i.kind, InstKind::Copy { .. })
-                    && !kept(&i.kind)
-                    && i.kind
-                        .operands()
-                        .iter()
-                        .any(|o| shape.copy_root(*o) == root)
-            });
-            let Some(first) = args.first().filter(|_| !reads_call) else {
-                return false;
-            };
-            let Some(acc) = returned_list(&inner) else {
-                return false;
-            };
-            let Some(element) = one_append(&inner, acc, |_| false) else {
-                return false;
-            };
-            // The comprehension's first loop takes the iterable its call passes first.
-            let iterable = inner.iterated_by(element).map(|i| inner.copy_root(i));
-            iterable.is_some_and(|i| inner.inst(i).is_none() && i == VarId(0))
-                && source(shape.copy_root(*first))
-                && keeps_public(&inner, element)
-        }
+        }) if kwargs.is_empty() => comprehension_lists(
+            w,
+            root,
+            (*callee_var, callee.as_str(), args.as_slice()),
+            kept,
+            source,
+        )
+        .is_some(),
         _ => false,
     }
+}
+
+/// [`lists_public_names`] for the call `root` of a comprehension function, given as its callee
+/// and arguments: `Some` when it lists the public names of a source `source` accepts.
+fn comprehension_lists(
+    w: &ListingWalks<'_, '_>,
+    root: VarId,
+    (callee_var, callee, args): (Option<VarId>, &str, &[VarId]),
+    kept: impl Fn(&InstKind) -> bool,
+    source: impl Fn(VarId) -> bool,
+) -> Option<()> {
+    let shape = w.shape;
+    let id = heki_ir::comprehension_id(callee_var, callee)?;
+    let comprehension = w.ir.function(heki_ir::FunctionId(id));
+    let inner = FnShape::new(comprehension);
+    let reads_call = (shape.f.blocks.iter().flat_map(|b| &b.insts)).any(|i| {
+        !matches!(i.kind, InstKind::Copy { .. })
+            && !kept(&i.kind)
+            && i.kind
+                .operands()
+                .iter()
+                .any(|o| shape.copy_root(*o) == root)
+    });
+    let first = args.first().filter(|_| !reads_call)?;
+    let element = one_append(&inner, returned_list(&inner)?, |_| false)?;
+    // The comprehension's first loop takes the iterable its call passes first.
+    let iterable = inner.iterated_by(element).map(|i| inner.copy_root(i));
+    (iterable.is_some_and(|i| inner.inst(i).is_none() && i == VarId(0))
+        && source(shape.copy_root(*first))
+        && keeps_public(&inner, element))
+    .then_some(())
 }
 
 /// The empty list every return of the comprehension function `shape` gives.
 fn returned_list(shape: &FnShape<'_>) -> Option<VarId> {
     let mut returned = shape.f.blocks.iter().filter_map(|b| match b.terminator {
-        Terminator::Return(Some(v)) => Some(Some(shape.copy_root(v))),
-        Terminator::Return(None) => Some(None),
+        Terminator::Return(v) => Some(v.map(|v| shape.copy_root(v))),
         _ => None,
     });
     let first = returned.next()??;
-    if !returned.all(|v| v == Some(first)) {
-        return None;
-    }
+    returned.all(|v| v == Some(first)).then_some(())?;
     matches!(
         shape.inst(first).map(|i| &i.kind),
         Some(InstKind::AllocBuiltin { kind: BuiltinKind::List, elems, .. }) if elems.is_empty()
@@ -2184,32 +2192,25 @@ fn returned_list(shape: &FnShape<'_>) -> Option<VarId> {
 /// Whether the only filter of the loop that takes `element` is `not element.startswith("_")`, or
 /// there is none.
 fn keeps_public(shape: &FnShape<'_>, element: VarId) -> bool {
-    let Some((at, _)) = shape.defining(element) else {
-        return false;
-    };
-    let Some(lp) = shape.innermost(at) else {
-        return false;
-    };
     let kind = |x: VarId| shape.inst(shape.copy_root(x)).map(|i| &i.kind);
-    (shape.f.blocks.iter())
-        .filter(|b| shape.in_body(lp, b.id))
-        .all(|b| match b.terminator {
-            Terminator::Branch { cond, .. } if shape.copy_root(cond) != element => {
-                let Some(InstKind::UnaryOp {
-                    op: UnaryOpKind::Not,
-                    operand,
-                    ..
-                }) = kind(cond)
-                else {
-                    return false;
-                };
-                matches!(kind(*operand), Some(InstKind::MethodCall { recv, method, args, .. })
-                    if method == "startswith"
-                        && shape.copy_root(*recv) == element
-                        && matches!(&args[..], [a] if shape.str_const(shape.copy_root(*a)) == Some("_")))
-            }
-            _ => true,
-        })
+    let private_test = |test: VarId| {
+        matches!(kind(test), Some(InstKind::MethodCall { recv, method, args, .. })
+            if method == "startswith"
+                && shape.copy_root(*recv) == element
+                && matches!(&args[..], [a] if shape.str_const(shape.copy_root(*a)) == Some("_")))
+    };
+    let loop_of = (shape.defining(element)).and_then(|(at, _)| shape.innermost(at));
+    loop_of.is_some_and(|lp| {
+        (shape.f.blocks.iter())
+            .filter(|b| shape.in_body(lp, b.id))
+            .all(|b| match b.terminator {
+                Terminator::Branch { cond, .. } if shape.copy_root(cond) != element => {
+                    matches!(kind(cond), Some(InstKind::UnaryOp { op: UnaryOpKind::Not, operand, .. })
+                        if private_test(*operand))
+                }
+                _ => true,
+            })
+    })
 }
 
 /// Whether every value the module's `__dir__` (the plain function `dir`) returns lists the
@@ -2225,17 +2226,11 @@ fn dir_lists_namespace(ir: &ModuleIr, dir: &IrFunction) -> bool {
         dir,
     );
     let kind = |x: VarId| shape.inst(shape.copy_root(x)).map(|i| &i.kind);
-    let private_names = |x: VarId| match kind(x) {
-        Some(InstKind::AllocBuiltin {
-            kind: BuiltinKind::Set,
-            elems,
-            ..
-        }) => (elems.iter()).all(|e| {
-            shape
-                .str_const(shape.copy_root(*e))
-                .is_some_and(|n| n.starts_with('_'))
-        }),
-        _ => false,
+    let private_names = |x: VarId| {
+        matches!(kind(x), Some(InstKind::AllocBuiltin { kind: BuiltinKind::Set, elems, .. })
+        if (elems.iter()).all(|e| {
+            (shape.str_const(shape.copy_root(*e))).is_some_and(|n| n.starts_with('_'))
+        }))
     };
     let link_of = |x: VarId| {
         let x = shape.copy_root(x);
@@ -2252,12 +2247,10 @@ fn dir_lists_namespace(ir: &ModuleIr, dir: &IrFunction) -> bool {
                 ..
             }) if matches!(callee.as_str(), "sorted" | "list")
                 && kwargs.is_empty()
+                && args.len() == 1
                 && listing_builtin(ir, &shape, &[], *callee_var, callee) =>
             {
-                match &args[..] {
-                    [a] => Err(*a),
-                    _ => Ok(false),
-                }
+                Err(args[0])
             }
             Some(InstKind::BinOp {
                 op: BinOpKind::Sub,

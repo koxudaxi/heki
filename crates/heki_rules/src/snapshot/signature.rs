@@ -142,9 +142,8 @@ impl Signature {
                 Some(name) => (name, true),
                 None => (name, false),
             };
-            if name.is_empty() || !name.chars().all(|c| c == '_' || c.is_alphanumeric()) {
-                return None;
-            }
+            let word = !name.is_empty() && name.chars().all(|c| c == '_' || c.is_alphanumeric());
+            word.then_some(())?;
             params.push(Param {
                 name: name.to_owned(),
                 kind,
@@ -317,8 +316,9 @@ pub(crate) fn breaks(old: &Signature, new: &Signature) -> Vec<Break> {
         let before = (new_at.get(&q.name)).and_then(|&j| old_pos.get(j));
         let known = match q.kind {
             // A positional-only parameter takes the argument of the same position: the
-            // earlier signature gave every call one there when its parameter had no default.
-            Kind::Positional => before.is_some_and(|o| !o.default),
+            // earlier signature gave every call one there unless its parameter had a default,
+            // whose loss is reported above.
+            Kind::Positional => before.is_some(),
             // So does one a position or its name binds, at the position of a positional-only
             // parameter, whose name no call gave: none could where no `**kwargs` took it. A
             // lost default there is reported above.
