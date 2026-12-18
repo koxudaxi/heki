@@ -1936,7 +1936,11 @@ mirrors = [
     "pkg.m.unpacked",
     "pkg.m.extended",
     "pkg.m.added_to",
-    "pkg.m.handed",
+    "pkg.m.combined",
+    "pkg.m.restricted",
+    "pkg.m.joined",
+    "pkg.m.stored",
+    "pkg.m.differed",
     "pkg.m.branch",
     "pkg.m.loop",
     "pkg.m.frozen",
@@ -1956,14 +1960,27 @@ mirrors = ["pkg.m.offsets_plus", "pkg.m.offsets_less"]
 name = "kinds"
 home = "pkg.m.kinds"
 mirrors = ["pkg.m.kinds_any", "pkg.m.kinds_untested"]
+
+[[tool.heki.walk-mirrors]]
+name = "grown"
+home = "pkg.m.grown"
+mirrors = ["pkg.m.grown_less", "pkg.m.grown_untested"]
+
+[[tool.heki.walk-mirrors]]
+name = "checked"
+home = "pkg.m.checked"
+mirrors = ["pkg.m.checked_too", "pkg.m.checked_untested"]
 "#;
 
 const UNKNOWN: &str = r#"LEGACY = 1.5
 KIND = "b"
 
 
-def register(supported: list) -> None:
-    supported.append(3)
+EXTRA = tuple(sorted({"c", "d"}))
+
+
+def valid_kind(kind):
+    return kind in (KIND, "c")
 
 
 def versions(doc):
@@ -2001,9 +2018,41 @@ def added_to(doc, extra):
             print(item["body"])
 
 
-def handed(doc):
-    supported = [1.5, 2]
-    register(supported)
+def combined(doc):
+    supported = {1.5, 2}
+    supported.add(4)
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def restricted(doc):
+    supported = {0, 1.5, 2}
+    supported.discard(0)
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def joined(doc):
+    supported = [1.5]
+    supported.extend([2, 3])
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def stored(doc):
+    supported = [1.5, 2, 0]
+    supported[2] = 3
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def differed(doc, other):
+    supported = {1.5, 2}
+    supported.symmetric_difference_update(other)
     for item in doc["items"]:
         if item["version"] in supported:
             print(item["body"])
@@ -2092,6 +2141,42 @@ def kinds_any(doc):
 
 
 def kinds_untested(doc):
+    for item in doc["items"]:
+        print(item["kind"], item["body"])
+
+
+def grown(doc):
+    kinds = ["a", "b"]
+    kinds.extend(EXTRA)
+    for item in doc["items"]:
+        if item["kind"] in kinds:
+            print(item["body"])
+
+
+def grown_less(doc):
+    for item in doc["items"]:
+        if item["kind"] in ("a",):
+            print(item["body"])
+
+
+def grown_untested(doc):
+    for item in doc["items"]:
+        print(item["kind"], item["body"])
+
+
+def checked(doc):
+    for item in doc["items"]:
+        if valid_kind(item["kind"]):
+            print(item["body"])
+
+
+def checked_too(doc):
+    for item in doc["items"]:
+        if valid_kind(item["kind"]):
+            print(item["body"])
+
+
+def checked_untested(doc):
     for item in doc["items"]:
         print(item["kind"], item["body"])
 "#;

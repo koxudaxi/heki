@@ -283,11 +283,18 @@ fn walk_units(index: &ProjectIndex) -> usize {
 }
 
 /// The members of the set a test of membership names: its literals, or those of the module's
-/// constant it names. `None` for another test, and for a set or a constant whose members heki
-/// does not know.
-fn members_of<'a>(index: &'a ProjectIndex, test: &'a FilterTest) -> Option<&'a [LiteralValue]> {
+/// constant it names. Of a set the function adds to, those a mirror's test may hold (`mirror`),
+/// or those the home's test starts with. `None` for another test, and for a set or a constant
+/// whose members heki does not know.
+fn members_of<'a>(
+    index: &'a ProjectIndex,
+    test: &'a FilterTest,
+    mirror: bool,
+) -> Option<&'a [LiteralValue]> {
     match test {
         FilterTest::OneOf(items) => Some(items),
+        FilterTest::Grown { all, .. } if mirror => all.as_deref(),
+        FilterTest::Grown { start, .. } => Some(start),
         FilterTest::InConstant(fqn) => {
             let (module, name) = fqn.rsplit_once('.')?;
             let body = FuncKey {
@@ -379,8 +386,9 @@ pub fn compare(
         .flat_map(|p| (1..=p.len()).map(move |i| &p[..i]))
         .collect();
     let filters: BTreeMap<(Vec<Step>, FilterTest), WalkSite> = (home_walked.filters.iter())
-        .filter(|((tested, _), _)| {
+        .filter(|((tested, test), _)| {
             anchor_of(tested).is_some_and(|(anchor, _)| on_the_way.contains(anchor))
+                && !test.unknown_start()
                 && !tested.contains(&reference)
                 && !ignored(tested, &rule.ignore)
         })
@@ -445,7 +453,7 @@ fn test_keys(test: &FilterTest) -> Vec<TestKey<'_>> {
         FilterTest::Prefix(texts) => texts.iter().map(|t| TestKey::Prefix(t)).collect(),
         FilterTest::Suffix(texts) => texts.iter().map(|t| TestKey::Suffix(t)).collect(),
         FilterTest::Call { callee, .. } => vec![TestKey::Call(callee)],
-        FilterTest::OneOf(_) | FilterTest::InConstant(_) | FilterTest::InUnknown => Vec::new(),
+        FilterTest::OneOf(_) | FilterTest::InConstant(_) | FilterTest::Grown { .. } => Vec::new(),
     }
 }
 
@@ -529,10 +537,10 @@ impl<'t> PlaceTests<'t> {
         }
         if matches!(
             test,
-            FilterTest::OneOf(_) | FilterTest::InConstant(_) | FilterTest::InUnknown
+            FilterTest::OneOf(_) | FilterTest::InConstant(_) | FilterTest::Grown { .. }
         ) {
             self.any_set = true;
-            match members_of(index, test) {
+            match members_of(index, test, true) {
                 None => self.unknown_set = true,
                 Some(members) => {
                     let id = sets.id(members, true);
@@ -573,7 +581,7 @@ impl<'t> PlaceTests<'t> {
         }
         if matches!(
             test,
-            FilterTest::OneOf(_) | FilterTest::InConstant(_) | FilterTest::InUnknown
+            FilterTest::OneOf(_) | FilterTest::InConstant(_) | FilterTest::Grown { .. }
         ) {
             let Some(members) = members.filter(|_| !self.unknown_set) else {
                 return self.any_set;
@@ -686,7 +694,7 @@ fn missing_filters<'t>(
         let Some((mirror_at, by_place)) = &*found else {
             continue;
         };
-        let members = members_of(index, test);
+        let members = members_of(index, test, false);
         let tests = by_place.get(below);
         if tests.is_some_and(|t| t.make(test, members, &mut sets)) {
             continue;

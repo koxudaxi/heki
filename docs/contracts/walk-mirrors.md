@@ -213,11 +213,14 @@ mirrors = [{ function = "pkg.report.measure", arguments = { kind = "openapi", sc
   a nested function).
 - Which key a constant of the module or a table holds (`node[PATHS]`, `node[MEMBERS[role]]`): such
   a walk reaches every key there.
-- A test of membership in a set handed in (`if key in kinds:`), which is no filter. A test of
-  membership in a set heki does not know every member of is the same filter as any other: a
-  constant of the module that is not a display of literals, a display holding another value (a
-  constant of the module, a name unpacked or bound again in a branch or a loop, `*extra`), and a
-  list or a set the function changes (`add`, `+=`, a call it is handed to).
+- A test of membership in a set handed in (`if key in kinds:`), which is no filter, and the
+  members of a set heki cannot read: a constant of the module that is not a display of literals,
+  a display holding another value (a constant of the module, a name unpacked or bound again in a
+  branch or a loop, `*extra`), and a list or a set the function adds another value to
+  (`kinds.extend(more)`). A mirror's test of membership in such a set is the same filter as any
+  other. The home's is compared by the literals of the display it starts as, and is no filter
+  when the display holds another value. A mirror's set counts the literals the function adds to
+  it (`add`, `append`, `extend` with a display), not what a function it is handed to adds.
 - Whether a filter keeps or skips the items it selects: `key == "get"` and `key != "get"`, `and`
   and `or`, are the same filter.
 - Which branch runs for a given document: conditions on anything but the constants of `arguments`
