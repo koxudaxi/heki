@@ -20170,7 +20170,10 @@ impl<'a> TypeCtx<'a> {
                 (callees, complete)
             }
         };
-        alternatives(callees.into_iter(), complete && !matches!(value, Val::Open(_)))
+        alternatives(
+            callees.into_iter(),
+            complete && !matches!(value, Val::Open(_)),
+        )
     }
 
     /// The classes a call or a property read on `value` dispatches on, class by class: the

@@ -7355,7 +7355,9 @@ impl ProjectDecls {
             !self.attr_stored_untyped_by_name(attr)
                 && !self.bound_on_classes(attr, Asker::Tests)
                 && !(hooks.iter()).any(|h| self.bound_after_body(&family, h, Asker::Tests))
-                && !(family.iter()).filter_map(|c| self.class(c)).any(binds_code)
+                && !(family.iter())
+                    .filter_map(|c| self.class(c))
+                    .any(binds_code)
         })
     }
 
