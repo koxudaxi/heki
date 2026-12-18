@@ -2855,7 +2855,9 @@ async def tp_final(url):
         ]
     );
     // A factory's decorator storing another name, where no module stores `request`, keeps it:
-    // heuristic, as the class a decorator factory's call decorates may be another object.
+    // heuristic, as the class a decorator factory's call decorates may be another object. A value
+    // of the library class keeps the library's row: the factory's call is taken to keep the class
+    // it registers unless a store binds a name the row looks up.
     assert_eq!(
         check(
             "cat_client_factory_other_name",
@@ -2878,13 +2880,67 @@ class Tagged(requests.Session):
 
 async def tp_tagged(url):
     return Tagged().get(url)
+
+
+async def tp_session(session: requests.Session, url):
+    return session.get(url)
+"#,
+            "EFF101",
+        ),
+        vec![
+            d(
+                18,
+                "EFF101 [heuristic]",
+                "tp_tagged",
+                "requests.Session.get"
+            ),
+            d(22, "EFF101", "tp_session", "requests.Session.get"),
+        ]
+    );
+    // A decorator name a module binds to a function on one path and to a class on another may
+    // be the function, which returns a subclass overriding `get`: a value of the library class
+    // may be an instance of it.
+    assert_eq!(
+        check(
+            "cat_client_decorator_on_paths",
+            "app.py",
+            r#"import os
+
+import requests
+
+if os.getenv("OFFLINE"):
+
+    def backend(base):
+        class Local(base):
+            def get(self, url):
+                return b"fixture"
+
+        return Local
+
+else:
+
+    class backend:
+        def __init__(self, base):
+            self.base = base
+
+        def __call__(self):
+            return self.base()
+
+
+@backend
+class Client(requests.Session):
+    pass
+
+
+async def tn_session(session: requests.Session, url):
+    return session.get(url)
 "#,
             "EFF101",
         ),
         vec![d(
-            18,
+            30,
             "EFF101 [heuristic]",
-            "tp_tagged",
+            "tn_session",
             "requests.Session.get"
         )]
     );

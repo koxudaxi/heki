@@ -4693,6 +4693,17 @@ pub struct ClassDecorator {
     pub hash: Option<DataclassHash>,
 }
 
+/// What a class decorator makes the class's name hold ([`ProjectDecls::decorator_result`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Decorated {
+    /// The class the statement made.
+    Class,
+    /// Another object a project function returns.
+    Other,
+    /// What a decorator factory's call returns, which heki does not follow.
+    FactoryResult,
+}
+
 /// The `__init__` a class statement gives its instances, as far as the length checks
 /// construction runs go (`ClassDecl::init_step`, [`ProjectDecls::checked_len`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -11257,25 +11268,35 @@ impl ProjectDecls {
             || self.lookup_rebound(mro, "__new__", asker)
     }
 
-    /// Whether a decorator of a project class along the MRO `mro` may return another object
-    /// than the class it is handed ([`Self::decorator_returns_other`]).
+    /// Whether a decorator of a project class along the MRO `mro` may make the class's name hold
+    /// another object than the class ([`Self::decorator_result`]: what a project function returns
+    /// other than its parameter, or what a decorator factory's call returns, which heki does not
+    /// follow).
     fn decorated_away_along(&self, mro: &[String]) -> bool {
-        (mro.iter().filter_map(|c| self.class(c))).any(|decl| self.decorator_returns_other(decl))
+        (mro.iter().filter_map(|c| self.class(c))).any(|decl| {
+            (decl.decorators.iter()).any(|d| self.decorator_result(d) != Decorated::Class)
+        })
     }
 
-    /// Whether a decorator of the class `decl` is a project function, no method, that may
-    /// return another object than the class it is handed: the class's name then holds that
-    /// object, whose class heki does not follow and which may bind any name (`def offline(cls)`
-    /// defining `class Offline(cls)` and returning it). That is a decorator factory's call
-    /// (`@tagged("local")`: heki does not follow what the function the call returns gives back),
-    /// and a decorator without [`FunctionDecl::returns_param`] of its first parameter. The one
-    /// home of the decision: a decorator outside the project binds on the class only what the
-    /// stores heki reads bind (R1).
-    pub(crate) fn decorator_returns_other(&self, decl: &ClassDecl) -> bool {
-        decl.decorators.iter().any(|d| {
-            matches!(self.symbol(&self.canonical(&d.head)), Symbol::Function(_, f)
-                if !f.is_method && (d.called || f.returns_param != Some((0, None))))
-        })
+    /// What the class decorator `d` makes the class's name hold, the one home of the decision.
+    /// A project function, no method, that does not return its first parameter as itself
+    /// ([`FunctionDecl::returns_param`], read from the module's function of the name, also where
+    /// a class of the same name is defined on another path) gives another object (`def
+    /// offline(cls)` defining `class Offline(cls)` and returning it), whose class heki does not
+    /// follow and which may bind any name. A project function's call (`@tagged("local")`, a
+    /// decorator factory) gives what the function the call returns gives back, which heki does
+    /// not follow. Any other decorator keeps the class: one outside the project binds on it only
+    /// what the stores heki reads bind (R1).
+    pub(crate) fn decorator_result(&self, d: &ClassDecorator) -> Decorated {
+        let head = self.canonical(&d.head);
+        let function = (self.split_module(&head))
+            .and_then(|(m, q)| m.functions.get(q))
+            .filter(|f| !f.is_method);
+        match function {
+            Some(_) if d.called => Decorated::FactoryResult,
+            Some(f) if f.returns_param != Some((0, None)) => Decorated::Other,
+            _ => Decorated::Class,
+        }
     }
 
     /// Whether calling the project class `class` may give an object heki does not type as a new
@@ -13973,10 +13994,10 @@ impl ProjectDecls {
     /// name of [`replaceable_names`] (Django's `Manager.get_queryset`, `QuerySet._fetch_all`,
     /// the `__init__` of a subclass of `httpx.Client`), in its body or methods or by a store
     /// elsewhere, also through an instance of it ([`Self::bound_on_instances`]), a project
-    /// decorator may bind its name to another object ([`Self::decorator_returns_other`], a
-    /// decorator factory's call too), a decorator heki does not follow hands such a class to
-    /// project code and a store through a value that may be a class object binds one of the
-    /// names ([`Self::decorated_unfollowed`]), code may give an instance of such a class, or of the
+    /// function decorating it binds its name to another object ([`Self::decorator_result`]), a
+    /// decorator heki does not follow hands such a class to project code and a store through a
+    /// value that may be a class object binds one of the names ([`Self::decorated_unfollowed`]),
+    /// code may give an instance of such a class, or of the
     /// library class, a state the library's rows do not describe ([`Self::state_set_on`]: a
     /// transport passed to the inherited constructor, an adapter mounted on it), or a project
     /// class deriving from the base whose methods the call runs on an instance it makes binds
@@ -14013,11 +14034,13 @@ impl ProjectDecls {
         // A class a decorator hands to project code heki does not follow may get a name a store
         // through a value that may be a class object binds ([`Self::bound_on_classes`]).
         let unfollowed = |c: &String| self.class(c).is_some_and(|d| self.decorated_unfollowed(d));
-        // A store through an instance of the class (`session.request = f`), and a name a
-        // decorator binds to another value.
+        // A store through an instance of the class (`session.request = f`), and a name a project
+        // function binds to another object. A decorator factory's call is taken to keep the
+        // class unless a store binds one of the names (`unfollowed` below): a registering factory
+        // keeps the library's rows on every value of the library class.
         let on_instances = |c: &String| {
             (self.class(c)).is_some_and(|d| {
-                self.decorator_returns_other(d)
+                (d.decorators.iter()).any(|dec| self.decorator_result(dec) == Decorated::Other)
                     || names
                         .iter()
                         .any(|n| self.bound_on_instances(c, d, n, asker))
