@@ -3680,6 +3680,8 @@ struct Classifier<'c, 'f> {
     declared: &'c dyn Fn(&str) -> Option<Ty>,
     unfixed: &'c Unfixed<'c>,
     budget: Budget,
+    /// The answers of [`Self::may_be_handed`] by value: many stores of one value walk it once.
+    handed: RefCell<FxHashMap<VarId, bool>>,
 }
 
 impl<'c, 'f> Classifier<'c, 'f> {
@@ -3700,6 +3702,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             declared,
             unfixed,
             budget: Budget::of_function("store targets", s.f),
+            handed: RefCell::default(),
         }
     }
 
@@ -3756,6 +3759,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             let op = attr_op(&inst.kind, |v| self.vals.get(&v), |v| self.key_name(v));
             if let Some(AttrOp::Store { obj, name, .. }) = &op {
                 self.on_class(&mut out, *obj, name, inst.span.start);
+                self.library_state(&mut out, *obj, name);
             }
             // A store giving the method's `self` a new subclass of its own class binds the names
             // its namespace binds on that class, which the class's facts keep
@@ -4491,6 +4495,42 @@ impl<'c, 'f> Classifier<'c, 'f> {
         }
     }
 
+    /// Notes the library classes whose instances a store under `name` through `obj` may give a
+    /// state their catalog rows do not describe ([`StoresElsewhere::state_set_on`]), when `obj`
+    /// is an instance or the class object of a library class and its catalogued methods look
+    /// the name up ([`super::replaceable_names`] of the class's rows: `session.request = f`,
+    /// `requests.Session.send = f`): the class itself, and each class whose state a case of its
+    /// rows keeps with an argument of the class (`adapter.send = f` of an adapter
+    /// `requests.Session.mount` keeps the state with). A store of data the methods do not run
+    /// (`adapter.max_retries = Retry(3)`, `session.verify = False`) keeps it. A name heki cannot
+    /// read may be any.
+    fn library_state(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>) {
+        let (project, kb) = (self.cx.project, self.cx.kb);
+        let classes: Vec<&str> = match self.types.ty(obj) {
+            Some(Ty::Ref(c) | Ty::Class(c)) => vec![c.as_str()],
+            t => (t.map_or(&[][..], Ty::members).iter())
+                .map(|o| o.class.as_str())
+                .collect(),
+        };
+        let names: Option<Vec<&str>> = match name {
+            AttrName::Named(n) => Some(vec![n.as_ref()]),
+            AttrName::OneOf(names) => Some(names.iter().map(String::as_str).collect()),
+            _ => None,
+        };
+        let looks_up = |symbol: &str| {
+            let replaceable = super::replaceable_names(kb, symbol);
+            (names.as_deref()).map_or(!replaceable.is_empty(), |names| {
+                names.iter().any(|n| replaceable.contains(n))
+            })
+        };
+        for class in classes.into_iter().filter(|c| !project.is_project_class(c)) {
+            if kb.rows_of(class).any(looks_up) {
+                out.foreign.state_set_on.insert(class.to_owned());
+                (out.foreign.state_set_on).extend(kb.states_kept_by(class).map(str::to_owned));
+            }
+        }
+    }
+
     /// The instance `super(Owner, obj)` is a proxy of, when `recv` is one: `obj`.
     fn super_instance(&self, recv: VarId) -> Option<VarId> {
         let shape = &self.s.shape;
@@ -4635,6 +4675,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             ty: if copy { None } else { self.types.stored(value) },
             may_be_none: self.may_be_none(value),
             copy,
+            var: value,
         };
         self.store_through(out, obj, attr, stored, global, guarded);
     }
@@ -4678,6 +4719,75 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// the budget it may be.
     fn may_be_none(&self, value: VarId) -> bool {
         let shape = &self.s.shape;
+        let none = |v: VarId| {
+            matches!(
+                shape.inst(v).map(|i| &i.kind),
+                Some(InstKind::Const {
+                    literal: heki_ir::ConstLiteral::None,
+                    ..
+                })
+            )
+        };
+        self.reached_by(value, none, |_| None)
+    }
+
+    /// Whether a call of the attribute a store binds to `value` may run it: an object heki
+    /// names, a function or a class among them, a partial or getter object, or a `Callable`; or a
+    /// value of a type heki does not know, of any class or of a protocol (any class implementing
+    /// it) that may come from a caller ([`Self::may_be_handed`]), which may make it any function
+    /// (`def install(obj, callback=quiet): obj.save = callback`).
+    fn may_be_callable(&self, value: &StoredValue<'_>) -> bool {
+        let project = self.cx.project;
+        value.ty.is_some_and(|t| match t {
+            Some(t) => {
+                matches!(
+                    t.through_open(),
+                    Ty::Ref(_) | Ty::Class(_) | Ty::OneOf(_) | Ty::Partial(..) | Ty::Getter(_)
+                ) || (t.members().iter()).any(|o| is_any_callable(&o.class))
+                    || ((t.members().iter())
+                        .any(|o| of_any_class(&o.class) || project.is_protocol(&o.class))
+                        && self.may_be_handed(value.var))
+            }
+            None => self.may_be_handed(value.var),
+        })
+    }
+
+    /// Whether `value` may come from a caller: a parameter of the function (what a caller passes
+    /// or its default) or a variable of an enclosing function it reads (`hook` in `def
+    /// make(hook): def install(obj): obj.save = hook`), reached through copies and branches
+    /// (`callback or quiet`), or read out of one: an item, an element, an attribute, or what a
+    /// method of it returns (`args[0]`, `kwargs["flush"]`, `for hook in hooks`,
+    /// `options.on_save`, `kwargs.get("flush")`). Past the budget it may. Each value is walked
+    /// once, so many stores of it spend no more of the budget.
+    fn may_be_handed(&self, value: VarId) -> bool {
+        let shape = &self.s.shape;
+        let handed = |v: VarId| {
+            matches!(shape.def(v), Def::Param)
+                || matches!(
+                    shape.inst(v).map(|i| &i.kind),
+                    Some(InstKind::LoadDeref { .. })
+                )
+        };
+        let read_out_of = |v: VarId| match &shape.inst(v)?.kind {
+            InstKind::SubscriptLoad { obj, .. } | InstKind::AttrLoad { obj, .. } => Some(*obj),
+            InstKind::MethodCall { recv, .. } => Some(*recv),
+            InstKind::IterNext { iter, .. } => Some(*iter),
+            InstKind::MakeIter { iterable, .. } => Some(*iterable),
+            _ => None,
+        };
+        *(self.handed.borrow_mut().entry(value))
+            .or_insert_with(|| self.reached_by(value, handed, read_out_of))
+    }
+
+    /// Whether a value `source` picks reaches `value` through copies and branches, and from the
+    /// value an instruction reads (`also`). Past the budget one may.
+    fn reached_by(
+        &self,
+        value: VarId,
+        source: impl Fn(VarId) -> bool,
+        also: impl Fn(VarId) -> Option<VarId>,
+    ) -> bool {
+        let shape = &self.s.shape;
         let f = self.s.f;
         let next = |v: VarId, out: &mut Vec<VarId>| match shape.def(v) {
             Def::Phi(b, i) => {
@@ -4688,15 +4798,13 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 if let Some(InstKind::Copy { src, .. }) = shape.inst(v).map(|i| &i.kind) {
                     out.push(*src);
                 }
+                out.extend(also(v));
             }
             Def::Param | Def::None => {}
         };
-        let visit = |v: VarId| match shape.inst(v).map(|i| &i.kind) {
-            Some(InstKind::Const {
-                literal: heki_ir::ConstLiteral::None,
-                ..
-            }) => Visit::Stop(()),
-            _ => Visit::Expand,
+        let visit = |v: VarId| match source(v) {
+            true => Visit::Stop(()),
+            false => Visit::Expand,
         };
         reach(&self.budget, [value], next, visit) != Answer::Known(None)
     }
@@ -4726,7 +4834,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             }
             // A special method stored through a parameter binds on the classes handed to it
             // ([`ProjectDecls::hooked_class`]); on an instance it binds nothing a lookup finds.
-            if value.names_object() && !is_special_name(attr) && self.of_no_class(obj) {
+            if !is_special_name(attr) && self.of_no_class(obj) && self.may_be_callable(&value) {
                 match self
                     .own_param_of(obj)
                     .filter(|_| self.s.f.owner_class_qualname.is_none())
@@ -4748,6 +4856,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             ty: value,
             may_be_none,
             copy,
+            ..
         } = value;
         // A store of `None` itself binds no type, and neither does a copy (`copy`).
         let may_be_none = may_be_none || (value.is_none() && !copy);
@@ -5160,19 +5269,8 @@ struct StoredValue<'t> {
     /// The value is the attribute's own on another instance ([`Classifier::copies_own`]),
     /// and `ty` is `None`.
     copy: bool,
-}
-
-impl StoredValue<'_> {
-    /// Whether the value is an object heki names, a function or a class among them, or a
-    /// partial or getter object: one a call of the attribute runs.
-    fn names_object(&self) -> bool {
-        self.ty.flatten().is_some_and(|t| {
-            matches!(
-                t.through_open(),
-                Ty::Ref(_) | Ty::Class(_) | Ty::OneOf(_) | Ty::Partial(..) | Ty::Getter(_)
-            )
-        })
-    }
+    /// The value stored.
+    var: VarId,
 }
 
 /// Most names [`exported_names`] reads from an `__all__`: each name a star import of the module
@@ -6267,7 +6365,7 @@ fn handed_to<'g>(
 
 /// Whether the code `asker` names sees a store that the code `stored_by` names makes
 /// ([`seen_by`]).
-fn sees(stored_by: Asker, asker: Asker) -> bool {
+pub(super) fn sees(stored_by: Asker, asker: Asker) -> bool {
     stored_by == Asker::Production || asker == Asker::Tests
 }
 
@@ -7065,6 +7163,21 @@ impl ProjectDecls {
             None => d.head.is_empty(),
         };
         decl.unresolved_decorator || decl.decorators.iter().any(unfollowed)
+    }
+
+    /// Whether a decorator of the class `decl` that heki follows, a module-level function of the
+    /// project ([`Self::decorated_unfollowed`] takes the others), returns another value than the
+    /// class it gets (`FunctionDecl::returns_param`): the class's name then holds that value
+    /// (`def offline(cls)` defining `class Offline(cls)` and returning it), whose class heki does
+    /// not follow and which may bind any name.
+    pub(super) fn decorated_away(&self, decl: &ClassDecl) -> bool {
+        let away = |d: &ClassDecorator| {
+            let head = self.canonical(&d.head);
+            let function = (self.split_module(&head)).and_then(|(m, q)| m.functions.get(q));
+            !d.called
+                && function.is_some_and(|f| !f.is_method && f.returns_param != Some((0, None)))
+        };
+        decl.decorators.iter().any(away)
     }
 
     /// The project class, canonical, a store through an instance of the class `class` stores
