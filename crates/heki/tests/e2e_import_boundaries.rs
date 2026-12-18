@@ -581,6 +581,172 @@ forbidden-imports = ["pkg.db", "pkg.cache", "pkg.plugins.*", "yaml.loader", "req
     }
 }
 
+const BY_TABLE: &str = r#"import importlib
+from types import MappingProxyType
+from typing import Final, Literal, TypeAlias
+
+_PLUGINS: Final = {"a": "pkg.plugins.a", "b": "pkg.plugins.b"}
+_RELATIVE = {"a": ".plugins.a", "b": ".plugins.b"}
+_PROXY = MappingProxyType({"a": "pkg.plugins.a"})
+_BY_MODULE = {"pkg.plugins.a": "A", "pkg.plugins.b": "B"}
+_NAMES = ("pkg.plugins.a", "pkg.plugins.b")
+_MIXED = {"a": "pkg.plugins.a", "secret": "pkg._private"}
+_SECRETS = {"s": "pkg._private"}
+Kind = Literal["pkg.plugins.a", "pkg.plugins.b"]
+Declared: TypeAlias = Literal["pkg.plugins.a"]
+
+
+def constant_key() -> object:
+    return importlib.import_module(_PLUGINS["a"])
+
+
+def any_key(kind: str) -> object:
+    return importlib.import_module(_PLUGINS[kind])
+
+
+def relative(kind: str) -> object:
+    return importlib.import_module(_RELATIVE[kind], __package__)
+
+
+def got(kind: str) -> object:
+    return importlib.import_module(_PLUGINS.get(kind))
+
+
+def got_default(kind: str) -> object:
+    return importlib.import_module(_PLUGINS.get(kind, "pkg.plugins.a"))
+
+
+def proxy(kind: str) -> object:
+    return importlib.import_module(_PROXY[kind])
+
+
+def aliased(kind: str) -> object:
+    table = _PLUGINS
+    return importlib.import_module(table[kind])
+
+
+def every_value() -> list[object]:
+    return [importlib.import_module(name) for name in _PLUGINS.values()]
+
+
+def every_key() -> None:
+    for name in _BY_MODULE:
+        importlib.import_module(name)
+
+
+def every_listed_key() -> None:
+    for name in _BY_MODULE.keys():
+        importlib.import_module(name)
+
+
+def tuple_item(i: int) -> object:
+    return importlib.import_module(_NAMES[i])
+
+
+def literal(name: Literal["pkg.plugins.a", "pkg.plugins.b"]) -> object:
+    return importlib.import_module(name)
+
+
+def literal_alias(name: Kind) -> object:
+    return importlib.import_module(name)
+
+
+def declared_alias(name: Declared) -> object:
+    return importlib.import_module(name)
+
+
+def forbidden_table(kind: str) -> object:
+    return importlib.import_module(_SECRETS[kind])
+
+
+def mixed_table(kind: str) -> object:
+    return importlib.import_module(_MIXED[kind])
+
+
+def plain(name: str) -> object:
+    return importlib.import_module(name)
+
+
+def default_from_caller(kind: str, name: str) -> object:
+    return importlib.import_module(_PLUGINS.get(kind, name))
+
+
+def from_input() -> object:
+    return importlib.import_module(input())
+
+
+def optional(name: Literal["pkg.plugins.a"] | None) -> object:
+    return importlib.import_module(name)
+"#;
+
+/// The module a table loader reads, bound once to a dict of module names (`TABLE`), whose
+/// changes the other files of the project may make.
+const TABLE_LOADER: &str = r#"import importlib
+
+_T = {"a": "pkg.plugins.a"}
+CHANGE
+
+
+def load(kind: str) -> object:
+    return importlib.import_module(_T[kind])
+"#;
+
+/// A by-name import of an item of the module's table of module names, or of a parameter whose
+/// `Literal` annotation lists them, imports one of those modules. The name stays open where the
+/// table may change (in the module, in another module, rebound) and where a caller passes any
+/// text, also as the default of `.get`.
+#[test]
+fn a_by_name_import_from_a_constant_table_or_a_literal_parameter_names_its_modules() {
+    let contract = r#"
+[[tool.heki.import-boundaries]]
+name = "no-private"
+importers = ["pkg.*"]
+forbidden-imports = ["pkg._private"]
+unresolved = "report"
+"#;
+    let p = project("imp_by_table", contract);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/_private.py", "");
+    p.write("pkg/plugins/__init__.py", "");
+    p.write("pkg/plugins/a.py", "");
+    p.write("pkg/plugins/b.py", "");
+    p.write("pkg/app.py", BY_TABLE);
+    let loader = |change: &str| TABLE_LOADER.replace("CHANGE\n", change);
+    p.write(
+        "pkg/changed.py",
+        &loader("\n\ndef add() -> None:\n    _T[\"b\"] = \"pkg._private\"\n"),
+    );
+    p.write(
+        "pkg/global_store.py",
+        &loader("\n\ndef swap() -> None:\n    global _T\n    _T = {\"a\": \"pkg._private\"}\n"),
+    );
+    p.write(
+        "pkg/class_body.py",
+        &loader("\n\nclass Holder:\n    _T = {\"a\": \"pkg._private\"}\n"),
+    );
+    p.write("pkg/rebound.py", &loader(""));
+    p.write("pkg/stored.py", &loader(""));
+    p.write(
+        "pkg/other.py",
+        "import pkg.rebound\nimport pkg.stored\n\n\ndef run() -> None:\n    pkg.rebound._T = {\"a\": \"pkg._private\"}\n    pkg.stored._T[\"a\"] = \"pkg._private\"\n",
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            "pkg/app.py:76 IMP201 forbidden_table pkg._private",
+            "pkg/app.py:80 IMP202 mixed_table pkg._private|pkg.plugins.a",
+            "pkg/app.py:84 IMP202 plain *",
+            "pkg/app.py:88 IMP202 default_from_caller *",
+            "pkg/app.py:92 IMP202 from_input *",
+            "pkg/app.py:96 IMP202 optional *",
+            "pkg/changed.py:11 IMP202 load *",
+            "pkg/global_store.py:12 IMP202 load *",
+            "pkg/rebound.py:7 IMP202 load *",
+            "pkg/stored.py:7 IMP202 load *",
+        ]
+    );
+}
+
 /// An allowed list that covers every module under the head of a by-name import leaves it
 /// unreported, and one that does not reports it as open.
 #[test]
