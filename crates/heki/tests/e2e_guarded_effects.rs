@@ -5703,7 +5703,7 @@ fn a_lock_also_stored_through_an_untyped_receiver_is_held() {
             ("pkg/app.py", OPEN_LOCK),
             ("pkg/install.py", OPEN_LOCK_STORE),
         ],
-        &["--select", "EFF106", "--heuristic"],
+        &["--select", "EFF106"],
         &["EFF106"],
     );
 }

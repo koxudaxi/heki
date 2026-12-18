@@ -191,8 +191,7 @@ fn describe(qualname: &str, held: &Held, line: Piece, offense: Offense) -> Repor
     }
 }
 
-/// Managers of non-async `with` items that hold a flagged lock or transaction, also as one
-/// candidate ([`Val::closed`]).
+/// Managers of non-async `with` items that hold a flagged lock or transaction.
 fn held_managers(
     tcx: &TypeCtx<'_>,
     shape: &FnShape<'_>,
@@ -210,7 +209,7 @@ fn held_managers(
         else {
             continue;
         };
-        let lock = match types.get(&mgr).map(Val::closed) {
+        let lock = match types.get(&mgr) {
             Some(Val::Inst(class, _)) if flagged(class) => Some((class.clone(), false)),
             _ => None,
         };

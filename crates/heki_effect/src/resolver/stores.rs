@@ -2098,7 +2098,6 @@ impl Deciding<'_> {
             return match (declared, read) {
                 (Some(d), Some(Read::Of(t))) => Some(Read::Of(d.holding_stored(Some(t)))),
                 (Some(_), None) => bare,
-                (None, Some(Read::Of(t))) => Some(Read::Of(project.as_read(class, attr, t))),
                 (_, read) => read,
             };
         }

@@ -4488,7 +4488,7 @@ fn state_and_a_lock_also_stored_through_an_untyped_receiver_are_read() {
     p.write("pkg/__init__.py", "")
         .write("pkg/app.py", OPEN_STATE)
         .write("pkg/install.py", OPEN_STATE_STORE);
-    let diags = diagnostics(&p, &["--select", "EFF117", "--heuristic"]);
+    let diags = diagnostics(&p, SELECT);
     assert_eq!(
         found(&diags),
         vec![d(

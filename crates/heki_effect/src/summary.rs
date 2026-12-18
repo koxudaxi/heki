@@ -2579,29 +2579,27 @@ impl<'a> Extractor<'a> {
     }
 
     /// `(callee, parameter, capacity)` of the argument `var` a call binds exactly to parameter
-    /// `slot` of `callee`, when it is a queue (`SiteQueues::handed`), also as one candidate
-    /// ([`Val::closed`]).
+    /// `slot` of `callee`, when it is a queue (`SiteQueues::handed`).
     fn handed_queue(
         &self,
         callee: &FuncKey,
         slot: usize,
         var: VarId,
     ) -> Option<(FuncKey, u8, CapacityOf)> {
-        let queue = matches!(self.types.get(&var).map(Val::closed), Some(Val::Inst(c, _)) if capacity::is_queue_class(self.cx.kb, c));
+        let queue = matches!(self.types.get(&var), Some(Val::Inst(c, _)) if capacity::is_queue_class(self.cx.kb, c));
         let slot = u8::try_from(slot).ok().filter(|_| queue)?;
         Some((callee.clone(), slot, self.capacity_of(var).capacity))
     }
 
     /// What `var` gives a queue (`capacity`): attributes and globals through the project's
-    /// declarations (of a receiver also as one candidate, [`Val::closed`]), the parameters as
-    /// keys.
+    /// declarations, the parameters as keys.
     fn capacity_of(&self, var: VarId) -> capacity::Walked {
         let owner = self.cx.owner_fqn(self.f);
         let class_of = |v: VarId| {
             if self.self_vars.contains(&v) {
                 return owner.clone();
             }
-            match self.types.get(&v).map(Val::closed) {
+            match self.types.get(&v) {
                 Some(Val::Inst(c, _)) if self.cx.project.is_project_class(c) => Some(c.clone()),
                 _ => None,
             }
@@ -8580,9 +8578,19 @@ impl<'a> Extractor<'a> {
                 self.deep_copy(&callee, call.passed(), span);
                 // A member of one of several objects (`_http.get(url)`), or a method of an
                 // instance of one of several classes: each object's or class's.
+                // A receiver an attribute read gives that may find another value
+                // ([`Self::reads_unstored`]) is one candidate of what the call runs on.
                 let alternatives = match (&callee, self.val(*recv)) {
-                    (Callee::Unresolved, Some(recv)) if !calls_property => {
-                        self.cx.alternative_method_callees(recv, method)
+                    (Callee::Unresolved, Some(value)) if !calls_property => {
+                        let open;
+                        let value = match self.reads_unstored(*recv) {
+                            true => {
+                                open = Val::Open(Box::new(value.clone()));
+                                &open
+                            }
+                            false => value,
+                        };
+                        self.cx.alternative_method_callees(value, method)
                     }
                     _ => None,
                 };
@@ -13701,9 +13709,12 @@ impl<'a> Extractor<'a> {
         let inst = self.f.block(bb).insts.get(index);
         // A receiver or callable of an open type may be another value than its call declares
         // ([`Ty::is_open`]): the call may run another implementation, as a call of a rebound
-        // method does. A held callable too (`m = obj.method; m()` goes through `obj`).
-        let through = inst.and_then(|i| self.resolved_through(&i.kind));
-        if through.is_some_and(Ty::is_open) {
+        // method does. A held callable too (`m = obj.method; m()` goes through `obj`). So may
+        // one an attribute read gives where the instance may hold no value of its own
+        // ([`Self::reads_unstored`]).
+        let through_var = inst.and_then(|i| self.resolved_through_var(&i.kind));
+        let through = through_var.and_then(|v| self.inferred.ty(v));
+        if through.is_some_and(Ty::is_open) || through_var.is_some_and(|v| self.reads_unstored(v)) {
             return Targets::Incomplete;
         }
         if let Some(&complete) = self.held_calls_complete.get(&(bb, index)) {
@@ -13718,23 +13729,27 @@ impl<'a> Extractor<'a> {
         Targets::of(complete, complete && through.is_some_and(Ty::is_unlocked))
     }
 
-    /// The type of the receiver or the callable the call `kind` was resolved through. An
-    /// [`Obj::unlocked`] one was typed by a declaration the Python environment holds.
+    /// The receiver or the callable the call `kind` was resolved through. An
+    /// [`Obj::unlocked`] type of it was typed by a declaration the Python environment holds.
     ///
     /// [`Obj::unlocked`]: crate::types::Obj::unlocked
-    fn resolved_through(&self, kind: &InstKind) -> Option<&Ty> {
-        let resolved_through = match kind {
-            InstKind::MethodCall { recv, .. } => *recv,
+    fn resolved_through_var(&self, kind: &InstKind) -> Option<VarId> {
+        match kind {
+            InstKind::MethodCall { recv, .. } => Some(*recv),
             // A bound method (`m = obj.method; m()`) calls through its receiver, as
             // `obj.method()` does.
             InstKind::Call {
                 callee_var: Some(callee),
                 ..
-            } => self.bound_method(*callee).map_or(*callee, |(recv, _)| recv),
-            InstKind::AttrLoad { obj, .. } | InstKind::SubscriptLoad { obj, .. } => *obj,
-            _ => return None,
-        };
-        self.inferred.ty(resolved_through)
+            } => Some(self.bound_method(*callee).map_or(*callee, |(recv, _)| recv)),
+            InstKind::AttrLoad { obj, .. } | InstKind::SubscriptLoad { obj, .. } => Some(*obj),
+            _ => None,
+        }
+    }
+
+    /// [`crate::TypeCtx::reads_unstored`] in the function.
+    fn reads_unstored(&self, var: VarId) -> bool {
+        (self.cx).reads_unstored(var, (self.shape, &self.types), &|v| self.val(v))
     }
 
     /// Whether `v` is a phi, with its inputs pushed on `next`.

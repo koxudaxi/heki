@@ -10974,11 +10974,22 @@ impl ProjectDecls {
     /// finds nothing ([`Self::found_before_stores`]). The getter's module is a declaration read
     /// like any other (`KeyKind::Module`).
     pub(crate) fn member_type(&self, class: &str, attr: &str, skip_self: bool) -> Option<Ty> {
+        match self.member_read(class, attr, skip_self)? {
+            MemberRead::Declared(t) => t,
+            MemberRead::Stored => self.stored_attr_type(class, attr),
+        }
+    }
+
+    /// Where [`Self::member_type`] takes the type of reading `attr` on an instance of `class`.
+    fn member_read(&self, class: &str, attr: &str, skip_self: bool) -> Option<MemberRead> {
         self.read(|k| k.note(KeyKind::PropertyName, attr));
         let property = self.property_names.contains(attr);
         for c in self.mro(class).iter().skip(usize::from(skip_self)) {
             if property && let Some(key) = self.own_method(c, attr) {
-                return self.function_decl(&key)?.property_type.clone();
+                let getter = self.function_decl(&key);
+                return Some(MemberRead::Declared(
+                    getter.and_then(|d| d.property_type.clone()),
+                ));
             }
             let Some(decl) = self.class(c) else {
                 continue;
@@ -10987,10 +10998,12 @@ impl ProjectDecls {
             let established = || matches!(store(), Some(AttrStore::Established(_)));
             if let Some(t) = decl.attr_types.get(attr) {
                 if !t.is_bare_container() {
-                    return Some(t.clone());
+                    return Some(MemberRead::Declared(Some(t.clone())));
                 }
                 let stored = established().then(|| self.stored_attr_type(class, attr));
-                return Some(t.holding_stored(stored.flatten()));
+                return Some(MemberRead::Declared(Some(
+                    t.holding_stored(stored.flatten()),
+                )));
             }
             let typed = match store() {
                 Some(AttrStore::Established(_)) => true,
@@ -10998,20 +11011,21 @@ impl ProjectDecls {
                 Some(AttrStore::Open) | None => false,
             };
             if typed {
-                return (self.stored_attr_type(class, attr)).map(|t| self.as_read(class, attr, t));
+                return Some(MemberRead::Stored);
             }
         }
         None
     }
 
-    /// `t`, the join of what the stores of `attr` bind in the instances of `class`, as a read of
-    /// it finds it: one candidate ([`Ty::opened`]) unless the read finds nothing else
-    /// ([`Self::reads_only_stored`]).
-    pub(crate) fn as_read(&self, class: &str, attr: &str, t: Ty) -> Ty {
-        match self.reads_only_stored(class, attr) {
-            true => t,
-            false => t.opened(),
-        }
+    /// Whether a read of `attr` on an instance of `class` has the type of what the project's
+    /// code stores into the instances ([`Self::member_type`]) and may also find a value none of
+    /// those stores binds ([`Self::reads_only_stored`]): a call on what it gives may run another
+    /// implementation than that type's.
+    pub(crate) fn read_may_find_unstored(&self, class: &str, attr: &str) -> bool {
+        matches!(
+            self.member_read(class, attr, false),
+            Some(MemberRead::Stored)
+        ) && !self.reads_only_stored(class, attr)
     }
 
     /// The join of what the project's code stores in `attr` of the instances of the classes
@@ -18914,7 +18928,7 @@ impl Val {
     /// The value calls through the value resolve on: the one a [`Val::Open`] holds, any other
     /// as it is. Only resolution reads through: whether the targets found are every target is
     /// asked of the value itself, and an open one never has every target.
-    pub fn closed(&self) -> &Val {
+    pub(crate) fn closed(&self) -> &Val {
         match self {
             Val::Open(held) => held,
             _ => self,
@@ -19189,6 +19203,16 @@ impl Ty {
             Ty::SelfType | Ty::Partial(..) | Ty::Coroutine(_) | Ty::Open(_) => None,
         }
     }
+}
+
+/// Where a read of an attribute on an instance takes its type ([`ProjectDecls::member_type`]).
+enum MemberRead {
+    /// A declaration: the return annotation of a property getter, none for a getter heki has no
+    /// declaration of, or the attribute's annotation (a bare container one holding what the
+    /// stores bind).
+    Declared(Option<Ty>),
+    /// What the project's code stores into the instances ([`ProjectDecls::stored_attr_type`]).
+    Stored,
 }
 
 /// Where a member no project class of an MRO defines comes from
@@ -20875,6 +20899,43 @@ impl<'a> TypeCtx<'a> {
             name: read.attr,
             default: read.default,
         })
+    }
+
+    /// Whether `var` holds what a read of an attribute gives that may find a value no store
+    /// into the instance binds ([`ProjectDecls::read_may_find_unstored`]), or what is read
+    /// from, subscripted from, or returned by a call on such a value in turn
+    /// (`self.owner.client`, `self.client.session()`, `m = self.client.open; m()`): a call
+    /// through it may run another implementation than its type's. The value keeps its type for
+    /// every other use. Each step goes to a variable defined before, so the walk ends.
+    pub(crate) fn reads_unstored<'v>(
+        &self,
+        var: VarId,
+        (shape, types): (&FnShape<'_>, &FxHashMap<VarId, Val>),
+        val: &dyn Fn(VarId) -> Option<&'v Val>,
+    ) -> bool {
+        let mut at = var;
+        loop {
+            let kind = shape.inst(shape.copy_root(at)).map(|i| &i.kind);
+            if let Some(read) =
+                kind.and_then(|k| self.attr_read_of(k, &|v| shape.inst(v), types, val))
+            {
+                let classes = val(read.obj).map_or(&[][..], Val::instance_classes);
+                if (classes.iter()).any(|c| self.project.read_may_find_unstored(c, &read.attr)) {
+                    return true;
+                }
+                at = read.obj;
+                continue;
+            }
+            at = match kind {
+                Some(InstKind::MethodCall { recv, .. }) => *recv,
+                Some(InstKind::SubscriptLoad { obj, .. }) => *obj,
+                Some(InstKind::Call {
+                    callee_var: Some(f),
+                    ..
+                }) => *f,
+                _ => return false,
+            };
+        }
     }
 
     /// The attribute read the instruction `kind` makes (`def` giving each variable's defining

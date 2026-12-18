@@ -8769,6 +8769,75 @@ fn a_call_on_one_of_several_classes_an_instance_may_hold_no_value_of_its_own_is_
     );
 }
 
+/// What is read from, called on, or subscripted from such a read in turn: an attribute of the
+/// value, a method's result, an item, through a local name, and a bound method held in a name.
+/// Each call through it is one candidate.
+const OWN_VALUE_CHAINS: &str = r#"import time
+
+
+class Session:
+    def send(self):
+        time.sleep(1)
+
+
+class Loud:
+    def __init__(self):
+        self.session = Session()
+        self.sessions = [Session()]
+
+    def open(self) -> Session:
+        return Session()
+
+
+class Quiet:
+    pass
+
+
+class Owner:
+    client = Quiet()
+
+    def __init__(self, flag):
+        if flag:
+            self.client = Loud()
+
+    async def by_attr(self):
+        self.client.session.send()  # EFF101 [heuristic]
+
+    async def by_call(self):
+        self.client.open().send()  # EFF101 [heuristic]
+
+    async def by_item(self):
+        self.client.sessions[0].send()  # EFF101 [heuristic]
+
+    async def by_local(self):
+        c = self.client
+        c.session.send()  # EFF101 [heuristic]
+
+    async def by_held(self):
+        m = self.client.open
+        m().send()  # EFF101 [heuristic]
+
+
+class Kept:
+    def __init__(self):
+        self.client = Loud()
+
+    async def by_attr(self):
+        self.client.session.send()  # EFF101
+
+    async def by_call(self):
+        self.client.open().send()  # EFF101
+"#;
+
+#[test]
+fn what_is_read_or_called_down_from_such_an_attribute_is_one_candidate() {
+    check_marks(
+        "own_value_chains",
+        &[("pkg/own_value_chains.py", OWN_VALUE_CHAINS)],
+        &["EFF101"],
+    );
+}
+
 /// Attributes only methods other than `__init__` store (`setup_method`, `connect`), or only
 /// other receivers of the class: the join of every store types them where a read before the
 /// stores run finds nothing, also a store that reads the attribute another store of the same
@@ -10827,7 +10896,7 @@ class Spelled:
         self.pool += [httpx.Client()]
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")  # EFF101
+        self.client.get("https://example.com")  # EFF101 [heuristic]
         for c in self.items:
             c.get("https://example.com")  # EFF101
 
