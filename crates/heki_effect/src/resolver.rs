@@ -5324,6 +5324,9 @@ pub struct ProjectDecls {
     /// The answers of [`Self::found_before_stores`] so far, by class and attribute; cleared
     /// with the indexes.
     found_before_stores: KeptAnswers<(String, String), bool>,
+    /// The answers of [`Self::reads_only_stored`] so far, by class and attribute; cleared with
+    /// the indexes.
+    reads_only_stored: KeptAnswers<(String, String), bool>,
     /// The answers of [`Self::held_attr`] so far, by class and attribute; cleared with the
     /// indexes.
     held_attrs: KeptAnswers<(String, String), Option<Ty>>,
@@ -5869,6 +5872,7 @@ impl ProjectDecls {
             attr_joins: Default::default(),
             attr_candidates: Default::default(),
             found_before_stores: Default::default(),
+            reads_only_stored: Default::default(),
             held_attrs: Default::default(),
             binds: Default::default(),
             constructed_values: Default::default(),
@@ -6112,6 +6116,7 @@ impl ProjectDecls {
         self.attr_joins.clear();
         self.attr_candidates.clear();
         self.found_before_stores.clear();
+        self.reads_only_stored.clear();
         self.held_attrs.clear();
         self.binds.clear();
         self.constructed_values.clear();
@@ -10993,10 +10998,20 @@ impl ProjectDecls {
                 Some(AttrStore::Open) | None => false,
             };
             if typed {
-                return self.stored_attr_type(class, attr);
+                return (self.stored_attr_type(class, attr)).map(|t| self.as_read(class, attr, t));
             }
         }
         None
+    }
+
+    /// `t`, the join of what the stores of `attr` bind in the instances of `class`, as a read of
+    /// it finds it: one candidate ([`Ty::opened`]) unless the read finds nothing else
+    /// ([`Self::reads_only_stored`]).
+    pub(crate) fn as_read(&self, class: &str, attr: &str, t: Ty) -> Ty {
+        match self.reads_only_stored(class, attr) {
+            true => t,
+            false => t.opened(),
+        }
     }
 
     /// The join of what the project's code stores in `attr` of the instances of the classes
