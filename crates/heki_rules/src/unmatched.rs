@@ -31,12 +31,13 @@ use crate::{
     has_glob_syntax, last_name, split_last_dot,
 };
 use heki_effect::{
-    AccessKind, ContractClass, FuncKey, ProjectDecls, ReadKind, Unresolved, resolver::FromImport,
+    AccessKind, ContractClass, FileSummary, FuncKey, ProjectDecls, ReadKind, Unresolved,
+    resolver::FromImport,
 };
 use heki_env::{
     AttributeEntry, AttributeTable, CallOwnerTarget, ClassEntry, ClassTable, Docs, EntryPlace,
     FunctionEntry, FunctionTable, HekiConfig, ImportExclusion, NamesTable, PairTable, PassedTo,
-    Problem, RemovedEntry, ScopeEntry, Setting, UnmatchedEntries,
+    Problem, RemovedEntry, ScopeEntry, Setting, UnmatchedEntries, WalkEntry,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
@@ -103,7 +104,18 @@ pub struct UnmatchedEntry {
     pub contracts_at: Vec<EntryPlace>,
 }
 
+/// The keys of a contract's subject, what it guards or confines: an entry of one that names
+/// nothing leaves the contract guarding nothing there.
+const SUBJECT_KEYS: [&str; 4] = ["targets", "scopes", "importers", "producers"];
+
 impl UnmatchedEntry {
+    /// Whether a run over the whole project fails on the entry when
+    /// `lint.unmatched-contract-entries` is unset: an entry of a contract's subject, which names
+    /// nothing wholly or in part. The entries of the other keys only warn.
+    pub fn fails_by_default(&self) -> bool {
+        SUBJECT_KEYS.contains(&self.key.as_str())
+    }
+
     /// The entry in one line, as `heki check` warns about it and `heki recommend` lists it.
     pub fn message(&self) -> String {
         let shown = |places: &[EntryPlace]| {
@@ -277,6 +289,8 @@ enum Listed<'c> {
     Texts(&'c [String]),
     Classes(&'c [ClassEntry], Subclasses),
     Functions(&'c [FunctionEntry]),
+    /// The functions of `walk-mirrors` walk entries (`home`, `mirrors`).
+    Walks(&'c [WalkEntry]),
     /// The targets of a `call-owners` contract: functions, and attribute tables naming methods.
     CallTargets(&'c [CallOwnerTarget]),
     Attributes(&'c [AttributeEntry]),
@@ -370,6 +384,7 @@ impl<'c> Listed<'c> {
                 })
                 .collect(),
             Self::Functions(entries) => entries.iter().map(function_entry).collect(),
+            Self::Walks(entries) => entries.iter().map(|e| (e.function(), None)).collect(),
             Self::CallTargets(entries) => (entries.iter())
                 .map(|e| match e {
                     CallOwnerTarget::Entry(entry) => function_entry(entry),
@@ -666,6 +681,27 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         ];
         push(&mut out, (i, &r.name), &lists);
     }
+    let walks = running(&config.walk_mirrors, "walk-mirrors", selection);
+    for (i, r) in walks.iter().enumerate() {
+        let lists = [
+            (
+                "walk-mirrors.home",
+                Listed::Walks(r.home.as_slice()),
+                Def(Function),
+            ),
+            (
+                "walk-mirrors.mirrors",
+                Listed::Walks(&r.mirrors),
+                Def(Function),
+            ),
+            (
+                "walk-mirrors.ends-at",
+                Listed::Functions(&r.ends_at),
+                Def(Function),
+            ),
+        ];
+        push(&mut out, (i, &r.name), &lists);
+    }
     let imports = running(&config.import_boundaries, "import-boundaries", selection);
     for (i, r) in imports.iter().enumerate() {
         let lists = [
@@ -741,6 +777,8 @@ struct ProjectNames<'a> {
     /// The modules of the analyzed files and the packages holding them, namespace packages
     /// included: what a module pattern may name.
     modules: FxHashSet<&'a str>,
+    /// The packages whose `__init__.py` holds no code ([`holds_no_code`]).
+    empty_packages: FxHashSet<&'a str>,
     /// The top-level modules outside the project heki knows the analyzed files to use: those
     /// their module-level imports name.
     imported_outside: FxHashSet<&'a str>,
@@ -842,7 +880,15 @@ impl WrittenForms {
 
 impl<'a> ProjectNames<'a> {
     fn new(cx: &CheckContext<'a>) -> Self {
-        let defined = cx.defined_functions();
+        let empty_packages: FxHashSet<&'a str> = (cx.index.files.values())
+            .filter(|f| f.decls.is_package && holds_no_code(f))
+            .map(|f| f.module_name.as_str())
+            .collect();
+        // The body of such a package is no code an entry may name.
+        let mut defined = cx.defined_functions();
+        defined.retain(|(key, _)| {
+            key.qualname != "<module>" || !empty_packages.contains(key.module.as_str())
+        });
         let mut functions_by_last: FxHashMap<Cow<'a, str>, Vec<&FuncKey>> = FxHashMap::default();
         let mut functions_within: FxHashMap<Cow<'a, str>, Vec<usize>> = FxHashMap::default();
         let mut accessed: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
@@ -939,6 +985,7 @@ impl<'a> ProjectNames<'a> {
         Self {
             project_modules,
             modules,
+            empty_packages,
             imported_outside,
             outside_calls,
             outside_reads,
@@ -1090,6 +1137,27 @@ impl<'a> ProjectNames<'a> {
             .into_iter()
             .flatten())
         .any(|&at| pattern.name().is_match(&self.functions[at].module))
+    }
+
+    /// What an entry naming nothing names none of when it names a package whose `__init__.py`
+    /// holds no code ([`Self::empty_packages`]): only that package, which leaves out the modules
+    /// below it, so it guards or allows nothing.
+    fn names_only_empty_package(&self, entry: &str) -> Option<Missing> {
+        if !self.empty_packages.contains(entry) {
+            return None;
+        }
+        let below = format!("{entry}.");
+        let hint = if self.modules.iter().any(|m| m.starts_with(&below)) {
+            format!(": `{entry}.*` names the package and the modules below it")
+        } else {
+            String::new()
+        };
+        Some(Missing {
+            selection: Some(format!(
+                "names only the package `{entry}`, whose `__init__.py` holds no code{hint}"
+            )),
+            ..Missing::new("module".to_owned(), Vec::new())
+        })
     }
 
     /// [`Self::names_within`] by [`DottedPattern::holds`]: a package holds the functions of its
@@ -1820,6 +1888,14 @@ fn judge<'a>(
             return Ok(None);
         }
         _ if names.names_outside(context, entry)? => return names.only_called(context, entry),
+        // An importer whose module imports nothing: a module of `relative-imports` is imported,
+        // which an empty package is too.
+        Shape::Module
+            if context == "import-boundaries.importers"
+                && let Some(missing) = names.names_only_empty_package(entry) =>
+        {
+            return Ok(Some(missing));
+        }
         Shape::Attribute
             if let Some(form) = namespace_form(entry, |m| cx.decls.module(m).is_some()) =>
         {
@@ -1845,6 +1921,11 @@ fn judge<'a>(
     };
     if matched {
         return Ok(None);
+    }
+    if let Definition::Scope | Definition::Function = definition
+        && let Some(missing) = names.names_only_empty_package(name)
+    {
+        return Ok(Some(missing));
     }
     let nearest = match definition {
         Definition::Class => (names.nearest_classes(name).into_iter())
@@ -1965,6 +2046,23 @@ fn judge_producer<'a>(
         named_at_run_time,
         ..Missing::new("function, method, or attribute".to_owned(), missing.nearest)
     }))
+}
+
+/// Whether the module of `file` holds no code: it binds no name and imports none (under
+/// `if TYPE_CHECKING:` either), calls nothing, and has no effect, as an empty `__init__.py`, or
+/// one holding a docstring or comments, does. A module heki could not read may hold any.
+fn holds_no_code(file: &FileSummary) -> bool {
+    let d = &file.decls;
+    !d.unread
+        && d.imports.is_empty()
+        && d.type_checking_imports.is_empty()
+        && d.star_imports.is_none()
+        && d.aliases.is_empty()
+        && d.classes.is_empty()
+        && d.functions.is_empty()
+        && d.unknown_globals.is_empty()
+        && file.call_sites.is_empty()
+        && (file.functions.values()).all(|s| s.direct_exec_effects.is_empty())
 }
 
 /// [`judge`] of an `import-boundaries` module pattern: it must match a module of the analyzed

@@ -33,6 +33,7 @@ use crate::selection::RuleSelection;
 use heki_diagnostics::{Diagnostic, Stylesheet};
 use heki_effect::Asker;
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex, delegates_to_callers};
+use heki_env::modes::{self, UNRESOLVED_OWNERS};
 use heki_env::{
     AttributeEntry, CallOwnerRule, CallOwnerTarget, EffectBoundaryRule, FunctionEntry,
     FunctionTable, HekiConfig, ReadOwnerRule, ScopeEntry, WriteOwnerRule, with_defaults,
@@ -481,6 +482,33 @@ impl Entry {
             Self::Write(e) => e.unresolved = mode,
             Self::Read(e) => e.unresolved = mode,
             Self::Call(e) => e.unresolved = mode,
+            Self::Boundary(_) => {}
+        }
+    }
+
+    /// Leave out `unresolved` where a table of the kind in `cfg` takes the same without it: the
+    /// default, which the kind's defaults table does not change.
+    fn leave_out_default_unresolved(&mut self, cfg: &HekiConfig) {
+        let default = UnresolvedMode::named(None);
+        let is_default = |mode: &Option<String>| UnresolvedMode::named(mode.as_deref()) == default;
+        let leave_out = |mode: &mut Option<String>, defaults: Option<&Option<String>>| {
+            if is_default(mode) && defaults.is_none_or(is_default) {
+                *mode = None;
+            }
+        };
+        match self {
+            Self::Write(e) => {
+                let defaults = cfg.write_owners_defaults.as_ref();
+                leave_out(&mut e.unresolved, defaults.map(|d| &d.unresolved));
+            }
+            Self::Read(e) => {
+                let defaults = cfg.read_owners_defaults.as_ref();
+                leave_out(&mut e.unresolved, defaults.map(|d| &d.unresolved));
+            }
+            Self::Call(e) => {
+                let defaults = cfg.call_owners_defaults.as_ref();
+                leave_out(&mut e.unresolved, defaults.map(|d| &d.unresolved));
+            }
             Self::Boundary(_) => {}
         }
     }
@@ -2240,10 +2268,11 @@ fn merge<'d>(
 }
 
 /// Give each block a name no contract of its kind in `cfg` or another block has
-/// ([`Block::names`]).
+/// ([`Block::names`]), and leave out the `unresolved` its table takes by default in `cfg`.
 fn name_blocks(blocks: &mut [Block], cfg: &HekiConfig) {
     let mut taken: FxHashMap<ContractKind, FxHashSet<String>> = FxHashMap::default();
     for block in blocks {
+        block.entry.leave_out_default_unresolved(cfg);
         let kind = block.entry.kind();
         let taken = taken
             .entry(kind)
@@ -2965,7 +2994,9 @@ fn render_block(out: &mut String, c: &ContractAdvice) {
         if unresolved > 0 {
             // The sites are listed once, after the blocks.
             trial.push_str(" (sites below), so unresolved = \"ignore\"");
-        } else if let Some(mode) = mode.filter(|_| reports_unresolved) {
+        } else if reports_unresolved {
+            // A left-out key is the default.
+            let mode = modes::value(mode, UNRESOLVED_OWNERS);
             let _ = write!(trial, " (unresolved = \"{mode}\")");
         } else if c.confidence == Confidence::Medium {
             let _ = write!(

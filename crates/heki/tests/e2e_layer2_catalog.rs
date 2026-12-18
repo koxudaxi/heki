@@ -3298,6 +3298,164 @@ async def tn_any(url):
     );
 }
 
+#[test]
+fn project_code_replacing_what_a_client_runs_leaves_it_unestablished() {
+    // A class decorator returning a subclass that overrides `request` binds the class's name to
+    // that subclass. One returning the class it gets keeps the exact report.
+    assert_eq!(
+        check(
+            "cat_client_decorated_away",
+            "app.py",
+            r#"import requests
+
+REGISTRY = []
+
+
+def offline(cls):
+    class Offline(cls):
+        def request(self, method, url, **kwargs):
+            return requests.Response()
+
+    return Offline
+
+
+def registered(cls):
+    REGISTRY.append(cls)
+    return cls
+
+
+@offline
+class Local(requests.Session):
+    pass
+
+
+@registered
+class Registered(requests.Session):
+    pass
+
+
+async def tn_local(url):
+    return Local().get(url)
+
+
+async def tp_registered(url):
+    return Registered().get(url)
+"#,
+            "EFF101",
+        ),
+        vec![
+            d(30, "EFF101 [heuristic]", "tn_local", "requests.Session.get"),
+            d(34, "EFF101", "tp_registered", "requests.Session.get"),
+        ]
+    );
+    // A store of `request` through an instance of a project subclass runs the stored function.
+    // A store of another name keeps the exact report.
+    assert_eq!(
+        check(
+            "cat_client_instance_store",
+            "app.py",
+            r#"import requests
+
+
+class Mine(requests.Session):
+    pass
+
+
+class Other(requests.Session):
+    pass
+
+
+def cached(method, url, **kwargs):
+    return requests.Response()
+
+
+async def tn_mine(url):
+    session = Mine()
+    session.request = cached
+    return session.get(url)
+
+
+async def tp_other(url):
+    session = Other()
+    session.label = "other"
+    return session.get(url)
+"#,
+            "EFF101",
+        ),
+        vec![
+            d(19, "EFF101 [heuristic]", "tn_mine", "requests.Session.get"),
+            d(25, "EFF101", "tp_other", "requests.Session.get"),
+        ]
+    );
+    // Stores into the library's own instances and class objects: a name its methods look up on
+    // a session or on an adapter the catalog keeps the state with, set on one instance or on
+    // the class, and names heki cannot read. Any value of the class may be the one changed, so
+    // each leaves every session heuristic.
+    let replaced = [
+        (
+            "session.request = cached",
+            "def cached(method, url, **kwargs):\n    return requests.Response()\n\n\nasync def load(url):\n    session = requests.Session()\n    session.request = cached\n    return session.get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "requests.Session.send = cached",
+            "def cached(self, request, **kwargs):\n    return requests.Response()\n\n\nrequests.Session.send = cached\n\n\nasync def load(url):\n    return requests.Session().get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "adapter.send = cached",
+            "def cached(request, **kwargs):\n    return requests.Response()\n\n\nasync def load(url):\n    session = requests.Session()\n    adapter = requests.adapters.HTTPAdapter(max_retries=3)\n    adapter.send = cached\n    session.mount(\"https://\", adapter)\n    return session.get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "HTTPAdapter.send = cached",
+            "from requests.adapters import HTTPAdapter\n\n\ndef cached(self, request, **kwargs):\n    return requests.Response()\n\n\nHTTPAdapter.send = cached\n\n\nasync def load(url):\n    return requests.Session().get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "setattr(session, name, value)",
+            "async def load(url, options):\n    session = requests.Session()\n    for name, value in options.items():\n        setattr(session, name, value)\n    return session.get(url)\n",
+            "requests.Session.get",
+        ),
+    ];
+    for (i, (shape, body, target)) in replaced.iter().enumerate() {
+        let source = format!("import httpx\nimport requests\n\n\n{body}");
+        let line = source.lines().count() as u64;
+        assert_eq!(
+            check(
+                &format!("cat_client_replaced_{i}"),
+                "app.py",
+                &source,
+                "EFF101"
+            ),
+            vec![d(line, "EFF101 [heuristic]", "load", target)],
+            "{shape}"
+        );
+    }
+    // Data stored on the session and on the adapter leave the exact report.
+    assert_eq!(
+        check(
+            "cat_client_data_stores",
+            "app.py",
+            r#"import requests
+from urllib3.util.retry import Retry
+
+
+async def load(url):
+    session = requests.Session()
+    session.verify = False
+    session.headers = {"User-Agent": "app"}
+    adapter = requests.adapters.HTTPAdapter()
+    adapter.max_retries = Retry(total=3)
+    session.mount("https://", adapter)
+    return session.get(url)
+"#,
+            "EFF101",
+        ),
+        vec![d(12, "EFF101", "load", "requests.Session.get")]
+    );
+}
+
 /// `sqlite3.connect` waits on a file only where heki establishes that its argument names one: a
 /// literal or a module constant without an in-memory form, or a path built from such parts and
 /// `__file__`, with or without `uri=True`, as no such part starts a URI query. Every other way of opening an in-memory database (a module constant, a partial, a

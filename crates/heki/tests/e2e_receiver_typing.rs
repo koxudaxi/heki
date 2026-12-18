@@ -2578,3 +2578,287 @@ fn calling_a_callable_value_gives_the_one_class_it_returns() {
     ]);
     assert_eq!(reported(&p, &[], "pkg/callables.py"), expected);
 }
+
+const REFUSED_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT201"]
+
+[[tool.heki.write-owners]]
+name = "values"
+targets = [
+    "Amount.value",
+    "Frozen.value",
+    "Frozen.items",
+    "Settings.debug",
+    "Settings.limit",
+    "Settings._cache",
+    "Base.debug",
+    "Thawed.value",
+    "Counter.value",
+    "Settings.total",
+    "Pinned.value",
+    "Loose.value",
+    "Thawable.debug",
+    "Frozen.pending",
+    "Frozen.parts",
+    "Frozen.mixed",
+    "Made.value",
+]
+allowed-writers = ["pkg.refusing.*"]
+"#;
+
+const REFUSING: &str = r#"import collections
+import dataclasses
+import functools
+from typing import TYPE_CHECKING, NamedTuple
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Amount(NamedTuple):
+    value: int
+
+
+@dataclasses.dataclass(frozen=True)
+class Frozen:
+    value: int = 0
+    items: list[int] = dataclasses.field(default_factory=list)
+    pending: list[int] | collections.deque[int] = dataclasses.field(default_factory=list)
+    parts: tuple[int, ...] = ()
+    mixed: list[int] | tuple[int, ...] = ()
+
+
+class Settings(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    debug: bool = False
+    limit: int = Field(default=0)
+    _cache: int = 0
+
+    @functools.cached_property
+    def total(self) -> int:
+        return 1
+
+
+class Base(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    debug: bool = False
+
+
+class Open(Base):
+    model_config = ConfigDict(frozen=False)
+
+
+@dataclasses.dataclass(frozen=True)
+class Thawed:
+    value: int = 0
+
+
+class Thawing(Thawed):
+    def __setattr__(self, name: str, value: object) -> None:
+        object.__setattr__(self, name, value)
+
+
+class Counter:
+    def __init__(self) -> None:
+        self.value = 0
+
+
+if TYPE_CHECKING:
+
+    @dataclasses.dataclass(frozen=True)
+    class Pinned:
+        value: int = 0
+
+else:
+
+    @dataclasses.dataclass
+    class Pinned:
+        value: int = 0
+
+
+if TYPE_CHECKING:
+
+    @dataclasses.dataclass(frozen=True)
+    class Loose:
+        value: int = 0
+
+else:
+
+    class Loose:
+        value: int = 0
+
+
+if TYPE_CHECKING:
+
+    @dataclasses.dataclass(frozen=True)
+    class Made:
+        value: int = 0
+
+else:
+    Made = dataclasses.make_dataclass("Made", [("value", int, 0)])
+
+
+class Thawable(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    debug: bool = False
+
+
+Thawable.model_config = ConfigDict(frozen=False)
+"#;
+
+const REFUSED: &str = r#"import argparse
+
+from pkg.refusing import (
+    Amount,
+    Base,
+    Counter,
+    Frozen,
+    Loose,
+    Made,
+    Pinned,
+    Settings,
+    Thawable,
+    Thawed,
+)
+
+
+def stores_a_named_tuple_field(a: Amount) -> None:
+    a.value = 1
+
+
+def stores_a_frozen_field(f: Frozen) -> None:
+    f.value = 1
+
+
+def deletes_a_frozen_field(f: Frozen) -> None:
+    del f.value
+
+
+def sets_a_frozen_field(f: Frozen) -> None:
+    setattr(f, "value", 1)
+
+
+def deletes_with_delattr(f: Frozen) -> None:
+    delattr(f, "value")
+
+
+def stores_on_a_frozen_model(s: Settings) -> None:
+    s.debug = True
+
+
+def stores_a_frozen_model_field_with_a_specifier(s: Settings) -> None:
+    s.limit = 1
+
+
+def stores_on_a_frozen_model_or_none(s: Settings | None) -> None:
+    s.debug = True
+
+
+def stores_on_a_library_object(ns: argparse.Namespace) -> None:
+    ns.value = 1
+
+
+def stores_on_an_untyped_object(obj) -> None:
+    obj.value = 1
+
+
+def changes_a_container_in_a_frozen_field(f: Frozen) -> None:
+    f.items.append(1)
+
+
+def stores_past_the_guard(f: Frozen) -> None:
+    object.__setattr__(f, "value", 1)
+
+
+def stores_a_private_name(s: Settings) -> None:
+    s._cache = 1
+
+
+def stores_on_a_model_a_subclass_unfreezes(b: Base) -> None:
+    b.debug = True
+
+
+def stores_on_a_class_a_subclass_hooks(t: Thawed) -> None:
+    t.value = 1
+
+
+def stores_on_a_plain_class(c: Counter) -> None:
+    c.value = 1
+
+
+def extends_a_list_in_a_frozen_field(f: Frozen) -> None:
+    f.items += [1]
+
+
+def invalidates_a_cached_property(s: Settings) -> None:
+    del s.total
+
+
+def stores_on_a_class_frozen_for_type_checkers(p: Pinned) -> None:
+    p.value = 1
+
+
+def stores_on_a_model_unfrozen_after_its_body(t: Thawable) -> None:
+    t.debug = True
+
+
+def stores_on_a_plain_class_frozen_for_type_checkers(o: Loose) -> None:
+    o.value = 1
+
+
+def extends_a_list_or_deque_in_a_frozen_field(f: Frozen) -> None:
+    f.pending += [1]
+
+
+def extends_a_tuple_in_a_frozen_field(f: Frozen) -> None:
+    f.parts += (1,)
+
+
+def extends_a_list_or_tuple_in_a_frozen_field(f: Frozen) -> None:
+    f.mixed += (1,)
+
+
+def stores_on_a_class_made_at_run_time(m: Made) -> None:
+    m.value = 1
+"#;
+
+/// A store or deletion the class refuses raises and writes nothing: a field of a `NamedTuple`
+/// or of a frozen dataclass (also through `setattr` and `delattr`), a public field of a frozen
+/// pydantic model, also one given by `Field(...)`, and `+=` on a frozen tuple field, which makes
+/// a new tuple. A change in place of a container a frozen field holds (also by `+=` on a list or a
+/// deque, which changes it before the store raises), a store past the class's
+/// `__setattr__`, a private name and a `cached_property` of a model, a store on a class a
+/// subclass unfreezes or gives a `__setattr__`, on a class frozen only for type checkers (a
+/// dataclass, a plain class or a `make_dataclass` class at run time), `+=` on a field that may
+/// hold a list or a tuple, and a store on a model whose configuration is replaced after its body
+/// are writes.
+#[test]
+fn a_store_the_class_refuses_writes_nothing() {
+    let p = Project::new("refused_stores");
+    p.write("pyproject.toml", REFUSED_CONFIG)
+        .write("pkg/__init__.py", "")
+        .write("pkg/refusing.py", REFUSING)
+        .write("pkg/refused.py", REFUSED);
+    let expected: BTreeSet<(String, String)> = [
+        "changes_a_container_in_a_frozen_field",
+        "stores_past_the_guard",
+        "stores_a_private_name",
+        "stores_on_a_model_a_subclass_unfreezes",
+        "stores_on_a_class_a_subclass_hooks",
+        "stores_on_a_plain_class",
+        "extends_a_list_in_a_frozen_field",
+        "invalidates_a_cached_property",
+        "stores_on_a_class_frozen_for_type_checkers",
+        "stores_on_a_model_unfrozen_after_its_body",
+        "stores_on_a_plain_class_frozen_for_type_checkers",
+        "extends_a_list_or_deque_in_a_frozen_field",
+        "extends_a_list_or_tuple_in_a_frozen_field",
+        "stores_on_a_class_made_at_run_time",
+    ]
+    .into_iter()
+    .map(|q| (q.to_owned(), "MUT201".to_owned()))
+    .collect();
+    assert_eq!(reported(&p, &[], "pkg/refused.py"), expected);
+}

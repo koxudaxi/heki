@@ -1051,8 +1051,10 @@ const OWN_BASE: &str =
     "class Box:\n    def __init__(self, items=None):\n        self.items = items or []\n";
 const OWN_SUB: &str = "from pkg.own_base import Box\n\n\nclass Bag(Box):\n    def order(self):\n        return sorted(self.items)\n";
 // A cache in an item of a global (`MUT112`): the caller takes what the function returns out of it
-// before changing it, until the function keeps it under another key.
+// before changing it, until the function keeps it under another key or another module fills it.
 const OWN_CACHE: &str = "_cache = {}\n\n\ndef rows(path):\n    try:\n        return _cache[\"rows\"]\n    except KeyError:\n        made = []\n        if not path:\n            return made\n        _cache[\"rows\"] = made\n        return made\n\n\ndef add(path):\n    found = rows(path)\n    _cache.pop(\"rows\", None)\n    found.append(1)\n";
+const OWN_CACHE_FILL: &str =
+    "from pkg.own_cache import _cache\n\n\ndef put(rows):\n    _cache[\"rows\"] = rows\n";
 const OWN_SUB_SORTING: &str = "from pkg.own_base import Box\n\n\nclass Bag(Box):\n    def order(self):\n        self.items.sort()\n";
 // `raise X from None` (`MUT112`): a handler raising what a helper in another module makes of the
 // caught exception, a new one on every path, then the exception itself for the helper's own class.
@@ -5267,6 +5269,15 @@ const CB_WRAP: &str = "from pkg.cb_base import Backend\n\n\nclass Wrapper(Backen
 const CB_DIAMOND: &str = "from pkg.cb_base import Backend\nfrom pkg.cb_wrap import Wrapper\n\n\nclass Quiet(Backend):\n    def flush(self):\n        pass\n\n\nclass Store(Wrapper, Quiet):\n    pass\n";
 const CB_INSTALL: &str =
     "def quiet(self):\n    return None\n\n\ndef install(obj):\n    obj.flush = quiet\n";
+const CB_STORE_CLASS_METHOD: &str = "import time\n\nfrom pkg.cb_base import Backend\n\n\nclass Waits:\n    @classmethod\n    def flush(cls):\n        time.sleep(1)\n\n\nclass Memory(Backend):\n    flush = Waits.flush\n";
+const CB_WAITS_BASE: &str =
+    "import time\n\n\nclass Base:\n    @classmethod\n    def flush(cls):\n        time.sleep(1)\n";
+const CB_WAITS_BASE_QUIET: &str =
+    "class Base:\n    @classmethod\n    def flush(cls):\n        return None\n";
+const CB_WAITS: &str = "from pkg.cb_wbase import Base\n\n\nclass Waits(Base):\n    pass\n";
+const CB_WAITS_OWN: &str = "from pkg.cb_wbase import Base\n\n\nclass Waits(Base):\n    @classmethod\n    def flush(cls):\n        return None\n";
+const CB_STORE_INHERITED: &str = "from pkg.cb_base import Backend\nfrom pkg.cb_waits import Waits\n\n\nclass Memory(Backend):\n    flush = Waits.flush\n";
+const CB_STORE_CLASS_METHOD_QUIET: &str = "from pkg.cb_base import Backend\n\n\nclass Waits:\n    @classmethod\n    def flush(cls):\n        return None\n\n\nclass Memory(Backend):\n    flush = Waits.flush\n";
 const CB_DECORATED: &str =
     "from pkg.cb_install import install\n\n\n@install\nclass Other:\n    pass\n";
 const CB_DECORATED_MAPPED: &str = "from pkg.cb_install import install\n\n\n@install\nclass Other:\n    pass\n\n\npatched = list(map(install, [Other]))\n";
@@ -5291,7 +5302,10 @@ const CB_DECORATED_STARRED: &str = "from pkg.cb_install import install\nfrom pkg
 /// unless the only project uses of the function are a class decorator of another class (not one
 /// handing it to `map` too) and calls handing it a class by a name nothing binds again (not after
 /// `global` in a function of the class's module, a store from another module, or a star import
-/// after the name's binding whose module binds the name).
+/// after the name's binding whose module binds the name). A `classmethod` of another class of the
+/// module the subclass binds the name to is the object the call runs
+/// (`ProjectDecls::member_objects`), and so is one a class of another module inherits from a base
+/// in a third (`ProjectDecls::inherited_methods`).
 fn steps_class_body_bindings() -> Vec<Step> {
     vec![
         Step::new(
@@ -5476,6 +5490,56 @@ fn steps_class_body_bindings() -> Vec<Step> {
             vec![Action::Delete("pkg/cb_install.py")],
         )
         .present(&[("pkg/cb_use.py", "EFF101"), ("pkg/cb_wrap.py", "EFF101")]),
+        Step::new(
+            "the subclass binds the name to a classmethod of another class that waits",
+            vec![save("pkg/cb_store.py", CB_STORE_CLASS_METHOD)],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101")])
+        .absent(&[("pkg/cb_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the classmethod returns at once",
+            vec![save("pkg/cb_store.py", CB_STORE_CLASS_METHOD_QUIET)],
+        )
+        .absent(&[
+            ("pkg/cb_use.py", "EFF101"),
+            ("pkg/cb_use.py", "EFF101 [heuristic]"),
+        ]),
+        Step::new(
+            "the subclass takes the base's method again",
+            vec![save("pkg/cb_store.py", CB_STORE)],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101")]),
+        Step::new(
+            "the subclass binds the name to a classmethod another module's class inherits",
+            vec![
+                Action::Create("pkg/cb_wbase.py", CB_WAITS_BASE.to_owned()),
+                Action::Create("pkg/cb_waits.py", CB_WAITS.to_owned()),
+                save("pkg/cb_store.py", CB_STORE_INHERITED),
+            ],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101")])
+        .absent(&[("pkg/cb_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "that class defines a classmethod of the name that returns at once",
+            vec![save("pkg/cb_waits.py", CB_WAITS_OWN)],
+        )
+        .absent(&[
+            ("pkg/cb_use.py", "EFF101"),
+            ("pkg/cb_use.py", "EFF101 [heuristic]"),
+        ]),
+        Step::new(
+            "that class inherits the classmethod again",
+            vec![save("pkg/cb_waits.py", CB_WAITS)],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101")]),
+        Step::new(
+            "the base's classmethod returns at once",
+            vec![save("pkg/cb_wbase.py", CB_WAITS_BASE_QUIET)],
+        )
+        .absent(&[
+            ("pkg/cb_use.py", "EFF101"),
+            ("pkg/cb_use.py", "EFF101 [heuristic]"),
+        ]),
     ]
 }
 
@@ -5936,6 +6000,57 @@ fn steps_library_state_unfollowed() -> Vec<Step> {
             vec![save("pkg/unfol_mount.py", &pooled)],
         )
         .reported("pkg/unfol_use.py", &[(7, "EFF101"), (11, "EFF101")]),
+    ]
+}
+
+/// What other modules do to replace what a library client runs (`FunctionDecl::returns_param`
+/// of a class decorator, `StoresElsewhere::state_set_on` of a store into a library instance): a
+/// decorator that returns a subclass overriding `request` leaves every session's claim open (any
+/// session may be an instance of the subclass, as for a subclass binding `request` itself), so
+/// does a helper storing `send` on a session it is handed once the decorator returns its class
+/// again, and both claims hold once the helper stores data.
+fn steps_library_state_replaced() -> Vec<Step> {
+    const KEEPS: &str = "def offline(cls):\n    return cls\n";
+    const AWAY: &str = "import requests\n\n\ndef offline(cls):\n    class Offline(cls):\n        def request(self, method, url, **kwargs):\n            return requests.Response()\n\n    return Offline\n";
+    const CLASSES: &str = "import requests\n\nfrom pkg.replst_deco import offline\n\n\n@offline\nclass Local(requests.Session):\n    pass\n";
+    const USE: &str = "import requests\n\nfrom pkg.replst_classes import Local\n\n\nasync def fetch(url):\n    return requests.Session().get(url)\n\n\nasync def local(url):\n    return Local().get(url)\n";
+    const DATA: &str = "import requests\n\n\ndef configure(session: requests.Session):\n    session.verify = False\n";
+    let sends = DATA.replace("session.verify = False", "session.send = print");
+    vec![
+        Step::new(
+            "the decorator returns its class and the helper stores data",
+            vec![
+                Action::Create("pkg/replst_deco.py", KEEPS.to_owned()),
+                Action::Create("pkg/replst_classes.py", CLASSES.to_owned()),
+                Action::Create("pkg/replst_use.py", USE.to_owned()),
+                Action::Create("pkg/replst_configure.py", DATA.to_owned()),
+            ],
+        )
+        .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
+        Step::new(
+            "the decorator returns a subclass overriding `request`",
+            vec![save("pkg/replst_deco.py", AWAY)],
+        )
+        .reported(
+            "pkg/replst_use.py",
+            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
+        ),
+        Step::new(
+            "the decorator returns its class and the helper stores `send` on the session",
+            vec![
+                save("pkg/replst_deco.py", KEEPS),
+                save("pkg/replst_configure.py", &sends),
+            ],
+        )
+        .reported(
+            "pkg/replst_use.py",
+            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
+        ),
+        Step::new(
+            "the helper stores data again",
+            vec![save("pkg/replst_configure.py", DATA)],
+        )
+        .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
     ]
 }
 
@@ -6453,16 +6568,23 @@ fn steps_sentinel_identity() -> Vec<Step> {
 /// only while the class's metaclass is no `abc.ABCMeta`, which passes the classes registered
 /// with it: the report turns heuristic once the class, in another module, derives from `ABC`,
 /// and exact again once it does not, and so does it once the metaclass the class names, in a
-/// third module, derives from `ABCMeta`, unsaved and saved. A call on a value joined from the
-/// tested one and a new instance turns with it, and so does a call in a lambda on the value
-/// unpacked from a tuple holding the tested one, and a call in another module on what a helper
-/// returns of a value its own test of a class of its module left open. The server and the CLI are
+/// third module, derives from `ABCMeta`, unsaved and saved. So does a call on a parameter
+/// annotated with the class. A call on a value joined from the tested one and a new instance, in
+/// a lambda on the value unpacked from a tuple holding the tested one, and in another module on
+/// what a helper returns stays heuristic: the code does not establish the class of these
+/// receivers. A call on `self` turns heuristic once a class of another module binds the method
+/// in its body, and exact again once it does not, unsaved and saved. The server and the CLI are
 /// compared on certainty and message at each step.
 fn steps_abc_instance_test() -> Vec<Step> {
     const PLAIN: &str = "from functools import cache\n\nfrom pkg.catalog_meta import CatalogMeta\n\n\nclass Catalog:\n    @cache\n    def items(self, key: str) -> list[str]:\n        return [key]\n";
     const META: &str = "class CatalogMeta(type):\n    pass\n";
-    const USE: &str = "from pkg.catalog_base import Catalog\n\n\ndef collect(source):\n    if isinstance(source, Catalog):\n        source.items(\"new\").append(\"x\")\n\n\ndef pick(source):\n    if isinstance(source, Catalog):\n        chosen = source\n    else:\n        chosen = Catalog()\n    chosen.items(\"new\").append(\"x\")\n\n\ndef deferred(source):\n    if isinstance(source, Catalog):\n        chosen, key = source, \"new\"\n        return lambda: chosen.items(key).append(\"x\")\n";
-    const REPORTED: Reported = &[(6, "MUT114"), (14, "MUT114"), (20, "MUT114")];
+    const USE: &str = "from pkg.catalog_base import Catalog\n\n\ndef collect(source):\n    if isinstance(source, Catalog):\n        source.items(\"new\").append(\"x\")\n\n\ndef pick(source):\n    if isinstance(source, Catalog):\n        chosen = source\n    else:\n        chosen = Catalog()\n    chosen.items(\"new\").append(\"x\")\n\n\ndef deferred(source):\n    if isinstance(source, Catalog):\n        chosen, key = source, \"new\"\n        return lambda: chosen.items(key).append(\"x\")\n\n\ndef annotated(source: Catalog):\n    source.items(\"new\").append(\"x\")\n";
+    const REPORTED: Reported = &[
+        (6, "MUT114"),
+        (14, "MUT114"),
+        (20, "MUT114"),
+        (24, "MUT114"),
+    ];
     let abstract_base = PLAIN
         .replace("from functools", "from abc import ABC\nfrom functools")
         .replace("class Catalog:", "class Catalog(ABC):");
@@ -6473,6 +6595,12 @@ fn steps_abc_instance_test() -> Vec<Step> {
     let abstract_source = HELPER
         .replace("from functools", "from abc import ABC\nfrom functools")
         .replace("class Source:", "class Source(ABC):");
+    const BORROW_STORE: &str = "from functools import cache\n\n\nclass Store:\n    @cache\n    def rows(self, key):\n        return [key]\n\n    def export(self):\n        self.rows(1).append(2)\n";
+    const BORROW_LIVE: &str = "from pkg.borrow_store import Store\n\n\nclass Live:\n    def rows(self, key):\n        return [key]\n";
+    let borrowing = BORROW_LIVE.replace(
+        "class Live:\n",
+        "class Live:\n    export = Store.export\n\n",
+    );
     vec![
         Step::new(
             "a true isinstance test of a class another module defines leaves its instances",
@@ -6531,6 +6659,29 @@ fn steps_abc_instance_test() -> Vec<Step> {
             vec![save("pkg/catalog_helper.py", HELPER)],
         )
         .reported("pkg/catalog_caller.py", &[(5, "MUT114")]),
+        Step::new(
+            "a method changes what a cached method of its class returns",
+            vec![
+                Action::Create("pkg/borrow_store.py", BORROW_STORE.to_owned()),
+                Action::Create("pkg/borrow_live.py", BORROW_LIVE.to_owned()),
+            ],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "a class of another module binds the method in its body",
+            vec![save("pkg/borrow_live.py", &borrowing)],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "an unsaved edit takes the binding out",
+            vec![Action::Change("pkg/borrow_live.py", BORROW_LIVE.to_owned())],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "the edit is saved",
+            vec![save("pkg/borrow_live.py", BORROW_LIVE)],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
     ]
 }
 
@@ -6827,6 +6978,48 @@ fn steps_property_writes() -> Vec<Step> {
             vec![
                 Action::Delete("pkg/pw_use.py"),
                 Action::Delete("pkg/pw_node.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
+const RS_MODEL: &str = "from dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass Point:\n    x: int = 0\n";
+const RS_USE: &str =
+    "from pkg.rs_model import Point\n\n\ndef move(p: Point) -> None:\n    p.x = 1\n";
+
+/// A store a frozen dataclass of another module refuses raises and writes nothing: the write
+/// comes and goes as the class is thawed and frozen again.
+fn steps_refused_stores() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"rs\"\ntargets = [\"Point.x\"]\nallowed-writers = [\"pkg.rs_model\"]\n"
+    );
+    let thawed = RS_MODEL.replace("frozen=True", "frozen=False");
+    vec![
+        Step::new(
+            "a store on a field of a frozen dataclass",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/rs_model.py", RS_MODEL.to_owned()),
+                Action::Create("pkg/rs_use.py", RS_USE.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/rs_use.py", "MUT201")]),
+        Step::new(
+            "the dataclass is no longer frozen",
+            vec![save("pkg/rs_model.py", &thawed)],
+        )
+        .present(&[("pkg/rs_use.py", "MUT201")]),
+        Step::new(
+            "the dataclass is frozen again",
+            vec![save("pkg/rs_model.py", RS_MODEL)],
+        )
+        .absent(&[("pkg/rs_use.py", "MUT201")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/rs_use.py"),
+                Action::Delete("pkg/rs_model.py"),
                 Action::Configure(CONFIG.to_owned()),
             ],
         ),
@@ -8995,6 +9188,20 @@ fn steps_contract_extensions() -> Vec<Step> {
             ("pkg/chain_low.py", "MUT203"),
             ("pkg/chain_low.py", "MUT204"),
         ]),
+        Step::new(
+            "a line above the call of the writers in the module between moves the call their reports name",
+            vec![Action::Save("pkg/chain_mid.py", format!("# relay\n{CHAIN_MID}"))],
+        )
+        .present(&[
+            ("pkg/chain_low.py", "MUT201"),
+            ("pkg/chain_low.py", "MUT203"),
+            ("pkg/chain_low.py", "MUT204"),
+        ]),
+        Step::new(
+            "the line goes again",
+            vec![save("pkg/chain_mid.py", CHAIN_MID)],
+        )
+        .present(&[("pkg/chain_low.py", "MUT201")]),
         Step::new(
             "only the allowed caller is left two modules above",
             vec![save("pkg/chain_top.py", CHAIN_TOP)],
@@ -12309,8 +12516,10 @@ fn steps_hash_writers() -> Vec<Step> {
 /// (`EffectSummary::return_origins`), also when the wrapper hands it a call's result
 /// (`ReturnOrigins::returned`), a call's constant argument rules out the returns a test of the
 /// parameter keeps from it (`ReturnOrigins::ways`), a store in `self.<attr>` follows the in-place changes
-/// that the methods of its class family make in other modules (`heki_rules::family_readers`), and a
-/// `raise ... from None` follows a helper returning the caught exception.
+/// that the methods of its class family make in other modules (`heki_rules::family_readers`), a
+/// removal from a cache leaves its item held while another module fills the cache
+/// (`ProjectDecls::grown_elsewhere`), and a `raise ... from None` follows a helper returning the
+/// caught exception.
 fn steps_mut112() -> Vec<Step> {
     vec![
         Step::new(
@@ -12324,6 +12533,16 @@ fn steps_mut112() -> Vec<Step> {
         Step::new(
             "the cache keeps it under the key the caller removes again",
             vec![save("pkg/own_cache.py", OWN_CACHE)],
+        )
+        .absent(&[("pkg/own_cache.py", "MUT112")]),
+        Step::new(
+            "another module fills the item with an object its caller holds",
+            vec![Action::Create("pkg/own_cache_fill.py", OWN_CACHE_FILL.to_owned())],
+        )
+        .present(&[("pkg/own_cache.py", "MUT112")]),
+        Step::new(
+            "the module filling the cache is deleted",
+            vec![Action::Delete("pkg/own_cache_fill.py")],
         )
         .absent(&[("pkg/own_cache.py", "MUT112")]),
         // The summaries carry the facts of `MUT112` and `MUT113` only while a rule reads them
@@ -18108,6 +18327,64 @@ fn steps_from(mut all: Vec<Step>, at: usize) -> Vec<Step> {
 }
 
 /// Runs `steps` in `s`, then fails with the disagreements of every step.
+const WALK_MIRRORS_CONTRACT: &str = r#"
+[[tool.heki.walk-mirrors]]
+name = "schemas"
+home = "pkg.wm_gen.generate"
+mirrors = ["pkg.wm_stats.schemas"]
+ends-at = ["pkg.wm_gen.emit"]
+"#;
+const WM_STEPS: &str = "def operations(doc):\n    for item in doc.get(\"paths\", {}).values():\n        yield from item.values()\n\n\ndef headers_of(response):\n    return response.get(\"headers\", {})\n";
+const WM_STEPS_CONTENT: &str = "def operations(doc):\n    for item in doc.get(\"paths\", {}).values():\n        yield from item.values()\n\n\ndef headers_of(response):\n    return response.get(\"content\", {})\n";
+const WM_GEN: &str = "from pkg.wm_steps import operations\n\n\ndef emit(schema):\n    return schema\n\n\ndef generate(doc):\n    for operation in operations(doc):\n        for response in operation.get(\"responses\", {}).values():\n            emit(response[\"schema\"])\n            for header in response.get(\"headers\", {}).values():\n                emit(header[\"schema\"])\n";
+const WM_GEN_NO_HEADERS: &str = "from pkg.wm_steps import operations\n\n\ndef emit(schema):\n    return schema\n\n\ndef generate(doc):\n    for operation in operations(doc):\n        for response in operation.get(\"responses\", {}).values():\n            emit(response[\"schema\"])\n";
+const WM_STATS: &str = "from pkg.wm_steps import operations\n\n\ndef schemas(doc):\n    for operation in operations(doc):\n        for response in operation.get(\"responses\", {}).values():\n            yield response[\"schema\"]\n";
+const WM_STATS_HEADERS: &str = "from pkg.wm_steps import headers_of, operations\n\n\ndef schemas(doc):\n    for operation in operations(doc):\n        for response in operation.get(\"responses\", {}).values():\n            yield response[\"schema\"]\n            for header in headers_of(response).values():\n                yield header[\"schema\"]\n";
+
+/// `MUT209` (`walk-mirrors`): the mirror in one module misses `headers`, which the home in another
+/// reads through a shared step module. The home stops and starts reading them, the mirror reads
+/// them through a helper of the step module, and the helper turns to `content`: each edit of
+/// another module moves the report in the mirror's.
+fn steps_walk_mirrors() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a walk-mirrors contract's mirror misses a place its home reaches",
+            vec![
+                Action::Configure(format!("{CONFIG}{WALK_MIRRORS_CONTRACT}")),
+                Action::Create("pkg/wm_steps.py", WM_STEPS.to_owned()),
+                Action::Create("pkg/wm_gen.py", WM_GEN.to_owned()),
+                Action::Create("pkg/wm_stats.py", WM_STATS.to_owned()),
+            ],
+        )
+        .present(&[("pkg/wm_stats.py", "MUT209")]),
+        Step::new(
+            "the home stops reading the place",
+            vec![save("pkg/wm_gen.py", WM_GEN_NO_HEADERS)],
+        )
+        .absent(&[("pkg/wm_stats.py", "MUT209")]),
+        Step::new(
+            "the home reads it again",
+            vec![save("pkg/wm_gen.py", WM_GEN)],
+        )
+        .present(&[("pkg/wm_stats.py", "MUT209")]),
+        Step::new(
+            "the mirror reads it through a helper of the step module",
+            vec![save("pkg/wm_stats.py", WM_STATS_HEADERS)],
+        )
+        .absent(&[("pkg/wm_stats.py", "MUT209")]),
+        Step::new(
+            "the helper reads another place",
+            vec![save("pkg/wm_steps.py", WM_STEPS_CONTENT)],
+        )
+        .present(&[("pkg/wm_stats.py", "MUT209")]),
+        Step::new(
+            "the helper reads the place again",
+            vec![save("pkg/wm_steps.py", WM_STEPS)],
+        )
+        .absent(&[("pkg/wm_stats.py", "MUT209")]),
+    ]
+}
+
 fn run_steps(mut s: Session, steps: &[Step]) {
     let mut failures = Vec::new();
     for step in steps {
@@ -18324,6 +18601,7 @@ sessions!(editing, Session::start, {
     witness_ways: steps_witness_ways,
     imported_constants: steps_imported_constants,
     equality_guards: steps_equality_guards,
+    walk_mirrors: steps_walk_mirrors,
     method_lookups: steps_method_lookups,
     class_body_bindings: steps_class_body_bindings,
     exact_instances: steps_exact_instances,
@@ -18335,6 +18613,7 @@ sessions!(editing, Session::start, {
     library_state_set: steps_library_state_set,
     library_state_handed: steps_library_state_handed,
     library_state_unfollowed: steps_library_state_unfollowed,
+    library_state_replaced: steps_library_state_replaced,
     getter_constants: steps_getter_constants,
     getter_receivers: steps_getter_receivers,
     subscript_memos: steps_subscript_memos,
@@ -18349,6 +18628,7 @@ sessions!(editing, Session::start, {
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,
     property_writes: steps_property_writes,
+    refused_stores: steps_refused_stores,
     attribute_tables: steps_attribute_tables,
     contracts: steps_contracts,
     allowed_examples: steps_allowed_examples,
@@ -19166,6 +19446,38 @@ fn lsp_diagnostics_equal_a_full_check_as_another_file_binds_a_method_again() {
         )
         .present(heuristic)
         .absent(exact),
+    ];
+    run_steps(s, &steps);
+}
+
+const BOUND_SRC: &str = "import asyncio\nfrom os import PathLike\nfrom pathlib import Path\nfrom typing import IO, cast\n\n\nclass Source:\n    def __init__(self, src: object) -> None:\n        self._input = src\n        self._file = cast(\"IO[bytes]\", src) if hasattr(src, \"read\") else None\n\n    def open(self):\n        if isinstance(self._input, PathLike):\n            self._file = Path(self._input).open(\"rb\")\n\n    def rewind(self):\n        if self._file is not None:\n            self._file.seek(0)\n\n    async def arewind(self):\n        if isinstance(self._input, PathLike):\n            await asyncio.to_thread(self.rewind)\n        else:\n            self.rewind()\n";
+const BOUND_SUB: &str = "from pathlib import Path\n\nfrom pkg.bound_src import Source\n\n\nclass Reopened(Source):\n    def reopen(self, name: str):\n        self._file = Path(name).open(\"rb\")\n";
+const BOUND_SUB_PLAIN: &str =
+    "from pkg.bound_src import Source\n\n\nclass Reopened(Source):\n    pass\n";
+
+/// A file stored only under `isinstance(self._input, PathLike)` is not read on the branch a
+/// caller takes where that test failed, until a subclass in another file stores one under no
+/// test, and again once that store goes.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_as_another_file_stores_an_attribute_under_no_test() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/bound_src.py", BOUND_SRC.to_owned()),
+    ];
+    let s = Session::start_with("lsp_oracle_bound_attr", OPEN_RESULTS_CONFIG, files, false);
+    let reported: &[(&str, &str)] = &[("pkg/bound_src.py", "EFF105 [heuristic]")];
+    let steps = [
+        Step::new("initial index", Vec::new()).absent(reported),
+        Step::new(
+            "a subclass in another file stores a file under no test",
+            vec![Action::Create("pkg/bound_sub.py", BOUND_SUB.to_owned())],
+        )
+        .present(reported),
+        Step::new(
+            "the subclass drops the store",
+            vec![save("pkg/bound_sub.py", BOUND_SUB_PLAIN)],
+        )
+        .absent(reported),
     ];
     run_steps(s, &steps);
 }
