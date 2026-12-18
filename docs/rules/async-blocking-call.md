@@ -177,8 +177,9 @@ Each step of the chain is established, not assumed:
   import that may bind it), every class that inherits a mixin method calling `self`, every
   member of a union. A call of a class along whose MRO a project class binds `__new__` (which
   may return an object of another class, or an instance an earlier call made) or that such a
-  decorator replaces (with a subclass overriding a method) has its `__init__`, and the methods
-  called on what it gives, as candidates only: an enumeration's call gives one of its members.
+  decorator replaces (with a subclass overriding a method) has its `__init__` as a candidate
+  only, and so does a method called on any instance of such a class, however heki typed it: an
+  enumeration's call gives one of its members.
   A class the module defines in more than one `class` statement it runs (both
   branches of an `if`, an `ImportError` fallback, also with the same bases) is the class the
   statement that ran made, and heki reads the body of the last statement only: a method call,
