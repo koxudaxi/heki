@@ -1429,40 +1429,46 @@ fn an_effect_boundary_forbids_a_change_through_another_holder() {
 
 #[test]
 fn an_effect_boundary_keeps_the_writes_of_two_holders_apart() {
-    // Each write names the attribute it is made through when a forbidden target names it, so
-    // the two writes keep their own reports.
-    let p = Project::new("shared_container_two_holders");
-    p.write(
-        "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"render\"\nscopes = [{ modules = [\"pkg.store\"] }]\nforbid-writes = [\"pkg.store.Store.data\", \"pkg.store.View.data\"]\n",
-    )
-    .write("pkg/__init__.py", "")
-    .write(
-        "pkg/store.py",
-        "class Store:\n    def __init__(self) -> None:\n        self.data: dict[str, int] = {}\n\n    def view(self) -> \"View\":\n        return View(self.data)\n\n\nclass View:\n    def __init__(self, data: dict[str, int]) -> None:\n        self.data = data\n\n\ndef update(store: Store, view: View) -> None:\n    store.data[\"count\"] = 1\n    view.data[\"size\"] = 2\n",
-    );
+    // Each write names the attribute it is made through when a forbidden target names it (an
+    // entry target too), so the two writes keep their own reports.
+    let store = "class Store:\n    def __init__(self) -> None:\n        self.data: dict[str, int] = {}\n\n    def view(self) -> \"View\":\n        return View(self.data)\n\n\nclass View:\n    def __init__(self, data: dict[str, int]) -> None:\n        self.data = data\n\n\ndef update(store: Store, view: View) -> None:\n    store.data[\"count\"] = 1\n    view.data[\"count\"] = 2\n";
+    let run = |name: &str, view_target: &str| {
+        let p = Project::new(name);
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"render\"\nscopes = [{{ modules = [\"pkg.store\"] }}]\nforbid-writes = [\"pkg.store.Store.data\", '{view_target}']\n"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/store.py", store);
+        reports(&p)
+    };
     let forbids = |target: &str| {
         format!("`update` writes `{target}` (in place), which effect boundary `render` forbids")
     };
-    assert_eq!(
-        reports(&p),
-        vec![
-            report(
-                "pkg/store.py",
-                15,
-                5,
-                "EFF201",
-                &forbids("pkg.store.Store.data")
-            ),
-            report(
-                "pkg/store.py",
-                16,
-                5,
-                "EFF201",
-                &forbids("pkg.store.View.data")
-            ),
-        ]
-    );
+    for (name, view_target) in [
+        ("shared_container_two_holders", "pkg.store.View.data"),
+        (
+            "shared_container_two_holders_entry",
+            "pkg.store.View.data[\"count\"]",
+        ),
+    ] {
+        assert_eq!(
+            run(name, view_target),
+            vec![
+                report(
+                    "pkg/store.py",
+                    15,
+                    5,
+                    "EFF201",
+                    &forbids("pkg.store.Store.data")
+                ),
+                report("pkg/store.py", 16, 5, "EFF201", &forbids(view_target)),
+            ],
+            "{view_target}"
+        );
+    }
 }
 
 const NODES: &str = r#"class Node:

@@ -144,8 +144,11 @@ impl SharedHolders {
         let above = (decls.ancestors_of(&class).into_iter())
             .filter_map(|base| self.index.get(&(base, attr.to_owned())).copied())
             .filter(|&id| self.holders[id].typed);
+        let holding: Vec<usize> = below.chain(above).collect();
         let mut out: Vec<usize> = Vec::new();
-        for id in below.chain(above) {
+        // The holders handing their container to one of `holding`, with how many of them.
+        let mut handing: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
+        for &id in &holding {
             let h = &self.holders[id];
             if h.several {
                 out.push(id);
@@ -154,9 +157,15 @@ impl SharedHolders {
                 out.extend(&h.to);
             }
             for &from in &h.from {
-                out.push(from);
-                out.extend(self.holders[from].to.iter().filter(|&&m| m != id));
+                handing.entry(from).or_insert((id, 0)).1 += 1;
             }
+        }
+        // The others handed the same container: each holder's recipients once. One the object
+        // may be is no other unless another of `holding` is handed the container too.
+        for (from, (id, count)) in handing {
+            out.push(from);
+            let to = self.holders[from].to.iter().copied();
+            out.extend(to.filter(|&m| count > 1 || m != id));
         }
         out
     }

@@ -2045,16 +2045,26 @@ fn target_hits<'t, 'h>(
             .min()
             .map(|id| holders.member(id))
     };
-    let mut hits: Vec<Hit<'t, 'h>> = (targets.iter().enumerate())
+    let hits: Vec<Hit<'t, 'h>> = (targets.iter().enumerate())
         .filter(|(_, t)| t.key.is_some() || !site.passed)
         .filter_map(|(i, t)| {
             let through = through(t);
             (through.is_some() || t.matches_write(site)).then_some((i, t, through))
         })
         .collect();
-    // The targets naming the attribute written first: a report takes the first hit, and two
-    // writes of other attributes keep their reports apart.
-    hits.sort_by_key(|(_, t, _)| !t.matches_write(site));
+    // The targets naming the attribute written come first, each group preferring its entry
+    // targets: a report takes the first hit, and the writes of two attributes keep their
+    // reports apart.
+    let (direct, shared): (Vec<_>, Vec<_>) =
+        (hits.into_iter()).partition(|(_, t, _)| t.matches_write(site));
+    let mut hits = entry_targets_first(direct);
+    hits.extend(entry_targets_first(shared));
+    hits
+}
+
+/// The hits of entry targets among `hits` when there are some, else `hits`: a write of an entry
+/// a target names is that target's.
+fn entry_targets_first<'t, 'h>(hits: Vec<Hit<'t, 'h>>) -> Vec<Hit<'t, 'h>> {
     if hits.iter().any(|(_, t, _)| t.key.is_some()) {
         hits.into_iter()
             .filter(|(_, t, _)| t.key.is_some())

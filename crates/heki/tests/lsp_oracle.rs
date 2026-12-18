@@ -6716,14 +6716,14 @@ fn steps_property_writes() -> Vec<Step> {
     ]
 }
 
-const SC_PROC: &str = "class Processor:\n    def __init__(self, abbrs: dict[str, str]) -> None:\n        self.abbrs = abbrs\n\n    def run(self, key: str) -> None:\n        self.abbrs[key] = key\n";
+const SC_PROC: &str = "class Processor:\n    def __init__(self, abbrs: dict[str, str]) -> None:\n        self.abbrs = abbrs\n\n    def run(self, key: str) -> None:\n        self.abbrs[key] = key\n\n\ndef clear(processor: Processor) -> None:\n    processor.abbrs.clear()\n";
 const SC_EXT: &str = "from pkg.sc_proc import Processor\n\n\nclass Ext:\n    def __init__(self) -> None:\n        self.abbrs: dict[str, str] = {}\n        self.processor = Processor(self.abbrs)\n";
-const SC_RENDER: &str = "from pkg.sc_proc import Processor\n\n\ndef render(processor: Processor) -> None:\n    processor.abbrs.clear()\n";
+const SC_RENDER: &str = "from pkg.sc_proc import Processor, clear\n\n\ndef render(processor: Processor) -> None:\n    clear(processor)\n";
 
 /// A construction in another module decides which attributes hold one container: the
 /// processor's change of the dict it is handed writes the extension's attribute, and so does a
-/// function an effect boundary scopes in a third module, while the extension hands it its own
-/// dict and the processor keeps it as passed.
+/// helper a function an effect boundary scopes in a third module calls, while the extension
+/// hands it its own dict and the processor keeps it as passed.
 fn steps_shared_containers() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"sc\"\ntargets = [\"pkg.sc_ext.Ext.abbrs\"]\nallowed-writers = [\"pkg.sc_ext\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"sc-render\"\nscopes = [{{ modules = [\"pkg.sc_render\"] }}]\nforbid-writes = [\"pkg.sc_ext.Ext.abbrs\"]\n"
