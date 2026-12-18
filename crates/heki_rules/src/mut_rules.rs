@@ -4056,6 +4056,12 @@ fn handed_changes<'a>(
 ) -> Vec<ParamChange<'a>> {
     let is_k = |p: &u8| usize::from(*p) == k;
     match (&o.param, want) {
+        // A callee that types the handed parameter with a project class records its own
+        // attribute changes as typed write sites (`EffectSummary::typed_params`): they are
+        // judged there, as when the caller calls it directly, not charged to this caller.
+        (Some((p, None)), ParamChange::Attr(_) | ParamChange::Attrs) if is_k(p) && typed => {
+            Vec::new()
+        }
         (Some((p, None)), _) if is_k(p) => vec![want],
         // A shallow copy holding the parameter's entries, or an entry of it: changed in place,
         // its own entries so changed, or an attribute of it written that neither the callee nor
