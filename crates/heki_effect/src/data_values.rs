@@ -383,18 +383,6 @@ impl ValueKind {
         ValueKind { built, ..self }
     }
 
-    /// A slice of the value (`v[1:]`): a sequence keeps what it holds, a tuple no longer knows
-    /// the position holding the data value.
-    fn sliced(self) -> ValueKind {
-        match self.built {
-            Built::Tuple(_) => ValueKind {
-                built: Built::Seq,
-                ..self
-            },
-            _ => self,
-        }
-    }
-
     /// A tuple holding the value at `position`. What the value holds itself counts as the data
     /// value there.
     fn in_tuple(self, position: u8) -> ValueKind {
@@ -1282,8 +1270,9 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 is_slice,
                 ..
             } if *obj == v => {
+                // A slice (`v[1:]`) holds items of `v`, at positions no longer known.
                 let item = match self.position(*index) {
-                    _ if *is_slice => Some(kind.sliced()),
+                    _ if *is_slice => Some(kind.item().holding()),
                     Some(position) => kind.at(position),
                     None => Some(kind.item()),
                 };
@@ -1436,17 +1425,22 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 }
                 "builtins.zip" => {
                     let star_from = match self.inst_kind(at) {
-                        InstKind::Call { star_from, .. } => *star_from,
+                        InstKind::Call { star_from, .. } => star_from.map(usize::from),
                         _ => None,
                     };
                     for (position, _) in args.iter().enumerate().filter(|(_, a)| **a == v) {
-                        let unpacked = star_from.is_some_and(|s| position >= usize::from(s));
                         let item = kind.item();
                         let held = match u8::try_from(position) {
-                            Ok(position) if !unpacked => item.in_tuple(position).holding(),
+                            Ok(at) if star_from.is_none_or(|s| position < s) => {
+                                item.in_tuple(at).holding()
+                            }
                             // `zip(*rows)` gives the columns of the rows: of tuples holding the
                             // value at one position, the column at that position holds it.
-                            _ if matches!(item.built, Built::Tuple(_)) => item,
+                            _ if star_from == Some(position)
+                                && matches!(item.built, Built::Tuple(_)) =>
+                            {
+                                item
+                            }
                             _ => item.holding(),
                         };
                         out.push(Step::To(dst, held));
