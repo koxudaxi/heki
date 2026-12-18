@@ -1041,6 +1041,16 @@ class Switched(Service):
         cls.client = Local()
 
 
+class Retyped(Service):
+    def go_offline(self):
+        type(self).client = Local()
+
+
+class Reclassed(Service):
+    def go_offline(self):
+        self.__class__.client = Local()
+
+
 class Registry:
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -1128,6 +1138,11 @@ async def a_store_through_cls():
     Switched().client.send()  # EFF101 [heuristic]
 
 
+async def a_store_through_the_class_of_self():
+    Retyped().client.send()  # EFF101 [heuristic]
+    Reclassed().client.send()  # EFF101 [heuristic]
+
+
 async def a_store_through_cls_in_a_base_past_the_getter():
     Registered().client.send()  # EFF101 [heuristic]
 
@@ -1192,6 +1207,7 @@ fn a_name_code_stores_on_the_class_object_hides_the_getters_of_its_bases() {
 /// it.
 const REBOUND_METHODS: &str = r#"import os
 
+from pkg import helpers
 from pkg.helpers import done
 
 
@@ -1204,6 +1220,7 @@ class Transaction:
     abort = flush
     rollback = flush
     retry = flush
+    release = flush
 
     def finish(self):
         self.flush()  # MUT204
@@ -1222,6 +1239,7 @@ def wrap(method):
 
 Transaction.commit = noop
 Transaction.close = done
+Transaction.release = helpers.done
 Transaction.abort = wrap(Transaction.abort)
 Transaction.finish = noop
 if os.environ.get("DRY_RUN"):
@@ -1242,6 +1260,10 @@ def commit(tx: Transaction):
 
 def close(tx: Transaction):
     tx.close()
+
+
+def release(tx: Transaction):
+    tx.release()
 
 
 def finish(tx: Transaction):

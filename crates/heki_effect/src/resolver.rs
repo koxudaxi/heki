@@ -1356,8 +1356,8 @@ pub struct ClassStore {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub every_path: bool,
     /// A store goes through `cls` in a class method of the class (`__init_subclass__`
-    /// included): it binds the name on the class the method runs on, the class or a subclass
-    /// of it.
+    /// included), or through `type(self)` or `self.__class__` in a method: it binds the name
+    /// on the class the method runs on, the class or a subclass of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub on_subclasses: bool,
 }
@@ -18894,8 +18894,31 @@ fn class_attrs_rebound(
             }
             _ => None,
         };
+        // The instance whose class `obj` reads: `type(inst)` or `inst.__class__`.
+        let class_read = |obj: VarId| match defs.get(&shape.copy_root(obj)) {
+            Some(InstKind::Call {
+                callee_var: Some(f),
+                args,
+                kwargs,
+                star_from: None,
+                ..
+            }) if kwargs.is_empty()
+                && !decls.binds("type")
+                && matches!(
+                    defs.get(&shape.copy_root(*f)),
+                    Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. })
+                        if name == "type"
+                ) =>
+            {
+                args.first().filter(|_| args.len() == 1).copied()
+            }
+            Some(InstKind::AttrLoad { obj, attr, .. }) if attr == "__class__" => Some(*obj),
+            _ => None,
+        };
         // The class `obj` is, or whose instance it is (`self`), and whether it is the class
-        // object a `class` statement of the module body made.
+        // object a `class` statement of the module body made. `type(self)` and
+        // `self.__class__` are the class of the instance a method runs on: its own class or a
+        // subclass, as `cls` in a class method.
         let class_of = |obj: VarId| match defs.get(&shape.copy_root(obj)) {
             Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. })
                 if decls.classes.contains_key(name.as_str()) =>
@@ -18907,16 +18930,18 @@ fn class_attrs_rebound(
             }) if input.ir.function(*id).is_class_body => {
                 Some((input.ir.function(*id).qualname.clone(), Through::Statement))
             }
-            _ => receiver
-                .as_ref()
-                .filter(|(_, selfs, _)| selfs.contains(&obj))
-                .map(|(owner, _, on_class)| {
-                    let through = match on_class {
-                        true => Through::Receiver,
-                        false => Through::Instance,
-                    };
-                    ((*owner).to_owned(), through)
-                }),
+            _ => {
+                let (owner, selfs, on_class) = receiver.as_ref()?;
+                let through = match (selfs.contains(&obj), on_class) {
+                    (true, true) => Through::Receiver,
+                    (true, false) => Through::Instance,
+                    (false, false) if class_read(obj).is_some_and(|v| selfs.contains(&v)) => {
+                        Through::Receiver
+                    }
+                    (false, _) => return None,
+                };
+                Some(((*owner).to_owned(), through))
+            }
         };
         for bb in &f.blocks {
             for inst in &bb.insts {
@@ -19015,7 +19040,7 @@ fn class_attrs_rebound(
 enum Through {
     /// The class object by its name.
     Name,
-    /// `cls` in a class method of the class: the class or a subclass.
+    /// `cls` in a class method of the class, or `type(self)`: the class or a subclass.
     Receiver,
     /// In the module body, the class object its `class` statement made.
     Statement,
