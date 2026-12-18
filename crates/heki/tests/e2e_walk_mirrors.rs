@@ -1850,8 +1850,9 @@ def floats(doc: dict) -> None:
 
 
 def floats_too(doc: dict) -> None:
+    low = -1.5
     for item in doc["items"]:
-        if item.get("rate") != 0.5 and item.get("rate") != -1.5:
+        if item.get("rate") != 0.5 and item.get("rate") != low:
             continue
         if item.get("version") == 2 and item.get("level") in (1.5, 2.5) and above(item, 2):
             write(item["body"])
@@ -1871,7 +1872,8 @@ fn the_tests_of_one_place_count_together_and_a_type_test_keeps_the_others() {
     // type test is, and a home's test beside one is compared. A mirror's tests of one place make
     // a set together: `!=` joined by `and`, two `if` statements, two `startswith` joined by `or`.
     // One lacking a member or a prefix is reported. Float literals are members, `2.0` the same
-    // as `2`, `-1.5` too, and a float handed to a predicate is no constant of it.
+    // as `2`, `-1.5` and a local holding it too, and a float handed to a predicate is no
+    // constant of it.
     let p = Project::new("walk_filters_together");
     p.write("pyproject.toml", TOGETHER_TABLES);
     p.write("pkg/__init__.py", "");
@@ -1909,12 +1911,12 @@ fn the_tests_of_one_place_count_together_and_a_type_test_keeps_the_others() {
                 r#"`unguarded` iterates `paths/*/parameters` without the filter `guarded` applies there: `parameter.get("in") == "header"` (pkg/m.py:124) (contract `guarded`)"#
             ),
             (
-                168,
+                169,
                 r#"floats:items/*/rate:item.get("rate") not in (-1.5, 0.5)"#,
                 r#"`floats_less` tests `items/*/rate` with `item.get("rate") == 0.5`, `floats` with `item.get("rate") not in (-1.5, 0.5)` (pkg/m.py:153): `-1.5` is missing (contract `floats`)"#
             ),
             (
-                169,
+                170,
                 r#"floats:items/*/level:item.get("level") not in (1.5, 2.5)"#,
                 r#"`floats_less` tests `items/*/level` with `item.get("level") in (1.5,)`, `floats` with `item.get("level") not in (1.5, 2.5)` (pkg/m.py:151): `2.5` is missing (contract `floats`)"#
             ),

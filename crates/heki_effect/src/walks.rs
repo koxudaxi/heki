@@ -757,7 +757,7 @@ impl Local<'_, '_, '_> {
             return fact.literal.clone();
         }
         let shape = self.input.shape;
-        let (sign, number) = match &shape.inst(v)?.kind {
+        let (sign, number) = match &shape.inst(shape.copy_root(v))?.kind {
             InstKind::UnaryOp {
                 op: UnaryOpKind::USub,
                 operand,
@@ -768,7 +768,7 @@ impl Local<'_, '_, '_> {
         let InstKind::Const {
             literal: ConstLiteral::Float(text),
             ..
-        } = &shape.inst(number)?.kind
+        } = &shape.inst(shape.copy_root(number))?.kind
         else {
             return None;
         };
