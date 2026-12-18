@@ -31,7 +31,8 @@ use crate::{
     has_glob_syntax, last_name, split_last_dot,
 };
 use heki_effect::{
-    AccessKind, ContractClass, FuncKey, ProjectDecls, ReadKind, Unresolved, resolver::FromImport,
+    AccessKind, ContractClass, FileSummary, FuncKey, ProjectDecls, ReadKind, Unresolved,
+    resolver::FromImport,
 };
 use heki_env::{
     AttributeEntry, AttributeTable, CallOwnerTarget, ClassEntry, ClassTable, Docs, EntryPlace,
@@ -103,7 +104,18 @@ pub struct UnmatchedEntry {
     pub contracts_at: Vec<EntryPlace>,
 }
 
+/// The keys of a contract's subject, what it guards or confines: an entry of one that names
+/// nothing leaves the contract guarding nothing there.
+const SUBJECT_KEYS: [&str; 4] = ["targets", "scopes", "importers", "producers"];
+
 impl UnmatchedEntry {
+    /// Whether a run over the whole project fails on the entry when
+    /// `lint.unmatched-contract-entries` is unset: an entry of a contract's subject, which names
+    /// nothing wholly or in part. The entries of the other keys only warn.
+    pub fn fails_by_default(&self) -> bool {
+        SUBJECT_KEYS.contains(&self.key.as_str())
+    }
+
     /// The entry in one line, as `heki check` warns about it and `heki recommend` lists it.
     pub fn message(&self) -> String {
         let shown = |places: &[EntryPlace]| {
@@ -765,6 +777,8 @@ struct ProjectNames<'a> {
     /// The modules of the analyzed files and the packages holding them, namespace packages
     /// included: what a module pattern may name.
     modules: FxHashSet<&'a str>,
+    /// The packages whose `__init__.py` holds no code ([`holds_no_code`]).
+    empty_packages: FxHashSet<&'a str>,
     /// The top-level modules outside the project heki knows the analyzed files to use: those
     /// their module-level imports name.
     imported_outside: FxHashSet<&'a str>,
@@ -866,7 +880,15 @@ impl WrittenForms {
 
 impl<'a> ProjectNames<'a> {
     fn new(cx: &CheckContext<'a>) -> Self {
-        let defined = cx.defined_functions();
+        let empty_packages: FxHashSet<&'a str> = (cx.index.files.values())
+            .filter(|f| f.decls.is_package && holds_no_code(f))
+            .map(|f| f.module_name.as_str())
+            .collect();
+        // The body of such a package is no code an entry may name.
+        let mut defined = cx.defined_functions();
+        defined.retain(|(key, _)| {
+            key.qualname != "<module>" || !empty_packages.contains(key.module.as_str())
+        });
         let mut functions_by_last: FxHashMap<Cow<'a, str>, Vec<&FuncKey>> = FxHashMap::default();
         let mut functions_within: FxHashMap<Cow<'a, str>, Vec<usize>> = FxHashMap::default();
         let mut accessed: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
@@ -963,6 +985,7 @@ impl<'a> ProjectNames<'a> {
         Self {
             project_modules,
             modules,
+            empty_packages,
             imported_outside,
             outside_calls,
             outside_reads,
@@ -1114,6 +1137,27 @@ impl<'a> ProjectNames<'a> {
             .into_iter()
             .flatten())
         .any(|&at| pattern.name().is_match(&self.functions[at].module))
+    }
+
+    /// What an entry naming nothing names none of when it names a package whose `__init__.py`
+    /// holds no code ([`Self::empty_packages`]): only that package, which leaves out the modules
+    /// below it, so it guards or allows nothing.
+    fn names_only_empty_package(&self, entry: &str) -> Option<Missing> {
+        if !self.empty_packages.contains(entry) {
+            return None;
+        }
+        let below = format!("{entry}.");
+        let hint = if self.modules.iter().any(|m| m.starts_with(&below)) {
+            format!(": `{entry}.*` names the package and the modules below it")
+        } else {
+            String::new()
+        };
+        Some(Missing {
+            selection: Some(format!(
+                "names only the package `{entry}`, whose `__init__.py` holds no code{hint}"
+            )),
+            ..Missing::new("module".to_owned(), Vec::new())
+        })
     }
 
     /// [`Self::names_within`] by [`DottedPattern::holds`]: a package holds the functions of its
@@ -1305,7 +1349,9 @@ pub(crate) fn unmatched_entries(
                             unmatched_functions(cx, &names, key.shape, key.context, table)?
                         }
                         Some(TableOf::Attribute(entry, table)) => {
-                            unmatched_attributes(cx, &mut names, key.context, (entry, table))?
+                            let siblings = attribute_siblings(&key, cx, (position, table));
+                            let own = (entry, table);
+                            unmatched_attributes(cx, &mut names, key.context, own, &siblings)?
                         }
                         Some(TableOf::Methods(text, table)) => {
                             unmatched_methods(cx, &names, key.context, (text, table))?
@@ -1516,6 +1562,105 @@ fn unmatched_classes(
         .collect())
 }
 
+/// The other attribute tables of `key` that one list of `attributes` was written out as together
+/// with the table at `position`: the same place in the configuration, the same classes and the
+/// same `exclude` entries.
+fn attribute_siblings<'c>(
+    key: &Key<'c>,
+    cx: &CheckContext<'_>,
+    (position, own): (usize, &AttributeTable),
+) -> Vec<(&'c AttributeEntry, &'c AttributeTable)> {
+    let sources = &cx.config.sources;
+    let place = |at: usize| {
+        let (kind, name) = (key.kind(), key.key());
+        sources
+            .entry_at(kind, key.index, name, at)
+            .map(|(_, d)| &d.place)
+    };
+    let own_place = place(position);
+    let same = |t: &AttributeTable| {
+        t.classes.as_ref().map(ClassEntry::text) == own.classes.as_ref().map(ClassEntry::text)
+            && (t.exclude.iter().map(AttributeEntry::text))
+                .eq(own.exclude.iter().map(AttributeEntry::text))
+    };
+    (key.entries.iter().into_iter().enumerate())
+        .filter(|&(at, _)| at != position && own_place.is_some() && place(at) == own_place)
+        .filter_map(|(_, (_, table))| {
+            if let Some(TableOf::Attribute(entry, table)) = table
+                && same(table)
+            {
+                Some((entry, table))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// One write of an attribute table's selection: its target, class, attribute and the key the
+/// target tells apart.
+type Write<'t, 'a> = (&'t ContractTarget, &'t str, &'a str, Option<&'t str>);
+
+/// What the targets of an attribute table select.
+enum Collected<'t, 'a> {
+    /// It selects nothing, for this reason.
+    Early(String),
+    /// A class names attributes at run time: nothing is judged.
+    RunTime,
+    Writes(Vec<Write<'t, 'a>>),
+}
+
+/// The writes of `targets`, one for each key a target tells apart, so an `exclude` entry is
+/// matched with the key it or the table names.
+fn attribute_writes<'t, 'a>(
+    cx: &CheckContext<'a>,
+    names: &mut ProjectNames<'a>,
+    (targets, classes_text, attributes): (&'t [ContractTarget], &str, &str),
+    with_dict_reads: bool,
+) -> Collected<'t, 'a> {
+    let mut writes: Vec<Write<'t, 'a>> = Vec::new();
+    let mut named_at_run_time = false;
+    for target in targets {
+        if target.classes.is_empty() {
+            return Collected::Early(format!(
+                "selects no class: `classes = {classes_text}` names none"
+            ));
+        }
+        let mut family: Vec<&String> = target.classes.iter().collect();
+        family.sort();
+        let mut selected: Vec<(&String, &'a str)> = Vec::new();
+        let mut unnamed = false;
+        for class in family {
+            let has = names.names_of(cx, class, with_dict_reads).clone();
+            selected.extend(
+                (has.into_iter())
+                    .filter(|n| target.matches_attr(n))
+                    .map(|n| (class, n)),
+            );
+            unnamed |= names.has_unnamed(cx, class);
+        }
+        if unnamed && !names.strict {
+            named_at_run_time = true;
+            continue;
+        }
+        if selected.is_empty() {
+            let count = target.classes.len();
+            let classes = if count == 1 { "class" } else { "classes" };
+            return Collected::Early(format!(
+                "selects no attribute: `classes` names {count} {classes}, `attributes = {attributes}` none of their members"
+            ));
+        }
+        let keys = target.keys_told_apart();
+        for &(c, n) in &selected {
+            writes.extend(keys.iter().map(|&k| (target, c.as_str(), n, k)));
+        }
+    }
+    if named_at_run_time {
+        return Collected::RunTime;
+    }
+    Collected::Writes(writes)
+}
+
 /// Why a selector table of attributes (`entry`) selects no attribute of the analyzed files:
 /// its `classes` entry selects no class, or (for a table there) one of its `exclude` entries
 /// removes nothing, or no class it selects has a member its `attributes` glob names; or one of
@@ -1528,6 +1673,7 @@ fn unmatched_attributes<'a>(
     names: &mut ProjectNames<'a>,
     context: &'static str,
     (entry, table): (&AttributeEntry, &AttributeTable),
+    siblings: &[(&AttributeEntry, &AttributeTable)],
 ) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
     let found = |why: Unselected| {
         let names_no = "attribute, method, or `__dict__` key".to_owned();
@@ -1560,48 +1706,16 @@ fn unmatched_attributes<'a>(
         .text();
     let attributes = table.attributes_glob().unwrap_or_default();
     let with_dict_reads = guards_reads(context);
-    // The writes of the selection, one for each key a target tells apart, so an `exclude` entry
-    // is matched with the key it or the table names.
-    let mut writes: Vec<(&ContractTarget, &str, &str, Option<&str>)> = Vec::new();
-    let mut named_at_run_time = false;
-    for target in &targets {
-        if target.classes.is_empty() {
-            return Ok(found(Unselected::nothing(format!(
-                "selects no class: `classes = {classes_text}` names none"
-            ))));
-        }
-        let mut family: Vec<&String> = target.classes.iter().collect();
-        family.sort();
-        let mut selected: Vec<(&String, &str)> = Vec::new();
-        let mut unnamed = false;
-        for class in family {
-            let has = names.names_of(cx, class, with_dict_reads).clone();
-            selected.extend(
-                (has.into_iter())
-                    .filter(|n| target.matches_attr(n))
-                    .map(|n| (class, n)),
-            );
-            unnamed |= names.has_unnamed(cx, class);
-        }
-        if unnamed && !names.strict {
-            named_at_run_time = true;
-            continue;
-        }
-        if selected.is_empty() {
-            let count = target.classes.len();
-            let classes = if count == 1 { "class" } else { "classes" };
-            return Ok(found(Unselected::nothing(format!(
-                "selects no attribute: `classes` names {count} {classes}, `attributes = {attributes}` none of their members"
-            ))));
-        }
-        let keys = target.keys_told_apart();
-        for &(c, n) in &selected {
-            writes.extend(keys.iter().map(|&k| (target, c.as_str(), n, k)));
-        }
-    }
-    if named_at_run_time {
-        return Ok(Vec::new());
-    }
+    let writes = match attribute_writes(
+        cx,
+        names,
+        (&targets, classes_text, attributes),
+        with_dict_reads,
+    ) {
+        Collected::Early(why) => return Ok(found(Unselected::nothing(why))),
+        Collected::RunTime => return Ok(Vec::new()),
+        Collected::Writes(writes) => writes,
+    };
     // What the table selects after all its `exclude` entries.
     let selects = (writes.iter()).any(|&(t, c, n, k)| t.matches_entry(c, n, k));
     let lacking = lacking_alternatives(table.attributes_glob(), &writes);
@@ -1618,12 +1732,40 @@ fn unmatched_attributes<'a>(
             selects,
         }));
     }
-    // Each target holds the table's `exclude` entries, in order.
-    let removes_nothing =
-        |j: usize| !(writes.iter()).any(|&(t, c, n, k)| t.exclude[j].matches_entry(c, n, k));
-    if let Some((_, written)) =
-        (table.exclude.iter().enumerate()).find(|(j, _)| removes_nothing(*j))
-    {
+    // Each target holds the table's `exclude` entries, in order. An `attributes` list is written
+    // out as one table per entry, so an `exclude` entry is judged over the writes of all of them.
+    let mut others = Vec::new();
+    for sibling in siblings {
+        let one = std::slice::from_ref(sibling.0);
+        let sibling_targets = parse_targets(cx, &names.classes, one, section, context)?;
+        others.push((
+            sibling_targets,
+            sibling.1.attributes_glob().unwrap_or_default(),
+        ));
+    }
+    let mut removed = vec![false; table.exclude.len()];
+    let mut mark = |writes: &[Write<'_, '_>]| {
+        for (j, removed) in removed.iter_mut().enumerate() {
+            *removed |= writes
+                .iter()
+                .any(|&(t, c, n, k)| t.exclude[j].matches_entry(c, n, k));
+        }
+    };
+    mark(&writes);
+    for (sibling_targets, glob) in &others {
+        // Siblings name the same classes, so none of them names attributes at run time (the
+        // table itself returned above when its classes do).
+        let collected = attribute_writes(
+            cx,
+            names,
+            (sibling_targets, classes_text, glob),
+            with_dict_reads,
+        );
+        if let Collected::Writes(writes) = collected {
+            mark(&writes);
+        }
+    }
+    if let Some((_, written)) = (table.exclude.iter().enumerate()).find(|&(j, _)| !removed[j]) {
         return Ok(found(Unselected::excluding_nothing(
             written.text(),
             selects,
@@ -1746,6 +1888,14 @@ fn judge<'a>(
             return Ok(None);
         }
         _ if names.names_outside(context, entry)? => return names.only_called(context, entry),
+        // An importer whose module imports nothing: a module of `relative-imports` is imported,
+        // which an empty package is too.
+        Shape::Module
+            if context == "import-boundaries.importers"
+                && let Some(missing) = names.names_only_empty_package(entry) =>
+        {
+            return Ok(Some(missing));
+        }
         Shape::Attribute
             if let Some(form) = namespace_form(entry, |m| cx.decls.module(m).is_some()) =>
         {
@@ -1771,6 +1921,11 @@ fn judge<'a>(
     };
     if matched {
         return Ok(None);
+    }
+    if let Definition::Scope | Definition::Function = definition
+        && let Some(missing) = names.names_only_empty_package(name)
+    {
+        return Ok(Some(missing));
     }
     let nearest = match definition {
         Definition::Class => (names.nearest_classes(name).into_iter())
@@ -1891,6 +2046,23 @@ fn judge_producer<'a>(
         named_at_run_time,
         ..Missing::new("function, method, or attribute".to_owned(), missing.nearest)
     }))
+}
+
+/// Whether the module of `file` holds no code: it binds no name and imports none (under
+/// `if TYPE_CHECKING:` either), calls nothing, and has no effect, as an empty `__init__.py`, or
+/// one holding a docstring or comments, does. A module heki could not read may hold any.
+fn holds_no_code(file: &FileSummary) -> bool {
+    let d = &file.decls;
+    !d.unread
+        && d.imports.is_empty()
+        && d.type_checking_imports.is_empty()
+        && d.star_imports.is_none()
+        && d.aliases.is_empty()
+        && d.classes.is_empty()
+        && d.functions.is_empty()
+        && d.unknown_globals.is_empty()
+        && file.call_sites.is_empty()
+        && (file.functions.values()).all(|s| s.direct_exec_effects.is_empty())
 }
 
 /// [`judge`] of an `import-boundaries` module pattern: it must match a module of the analyzed

@@ -48,7 +48,7 @@ pub use eff_rules::{
     FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes,
     modules_checked_against_options,
 };
-pub use gates::{entry_contracts, renamed_entry_targets};
+pub use gates::{entry_contracts, names_contract, renamed_entry_targets};
 pub use heki_diagnostics::{Certainty, Consequence};
 pub use imp_rules::{
     UnjudgedImporters, circular_failure_files, dependency_report_files, development_import_files,
@@ -530,7 +530,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: Some("MUT201"),
-        summary: "Strict mode of a `write-owners` contract (`unresolved = \"report\"` or `\"unique\"`): writing an attribute named like a target on an object of unknown class, or a computed attribute name on a guarded class.",
+        summary: "Strict mode of a `write-owners` contract (`unresolved`, `\"unique\"` by default): writing an attribute named like a target on an object of unknown class, or a computed attribute name on a guarded class.",
         doc: include_str!("../rule-docs/MUT205.md"),
     },
     RuleMeta {
@@ -544,7 +544,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: Some("MUT203"),
-        summary: "Strict mode of a `read-owners` contract (`unresolved = \"report\"` or `\"unique\"`): reading an attribute named like a target on an object of unknown class.",
+        summary: "Strict mode of a `read-owners` contract (`unresolved`, `\"unique\"` by default): reading an attribute named like a target on an object of unknown class.",
         doc: include_str!("../rule-docs/MUT206.md"),
     },
     RuleMeta {
@@ -558,7 +558,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: Some("MUT204"),
-        summary: "Strict mode of a `call-owners` contract (`unresolved = \"report\"` or `\"unique\"`): calling a method named like a target on an object of unknown class.",
+        summary: "Strict mode of a `call-owners` contract (`unresolved`, `\"unique\"` by default): calling a method named like a target on an object of unknown class.",
         doc: include_str!("../rule-docs/MUT207.md"),
     },
     RuleMeta {
@@ -826,6 +826,20 @@ pub const CORE_RULES: &[RuleMeta] = &[
         resolved_code: None,
         summary: "A second attempt of a call over the same input that may repeat what the first attempt changed (the output, module globals, a shared receiver or argument): a retry after a raise (a call in an `except` clause after the same call in the `try` body, or a retry loop) repeats what the first call changed before it raised, and a redo, whose first call returned normally and whose result only a test read, repeats everything the first call changed.",
         doc: include_str!("../rule-docs/EFF124.md"),
+    },
+    RuleMeta {
+        code: "EFF125",
+        slug: "path-changed-while-open",
+        family: RuleFamily::Eff,
+        certainty: Certainty::Heuristic,
+        activation: Activation::OptIn,
+        consequence: Consequence::Bug,
+        size_dependent_fix: false,
+        unsafe_fix: false,
+        auto_fix_default: false,
+        resolved_code: None,
+        summary: "A path renamed, replaced or deleted (`os.replace`, `Path.unlink`, `shutil.rmtree`), directly or through a call, while a `with` of the same function holds a handle on it or on a path below it open (`open`, `os.scandir`, `zipfile.ZipFile`): Windows refuses the change with `PermissionError`, which POSIX allows.",
+        doc: include_str!("../rule-docs/EFF125.md"),
     },
     RuleMeta {
         code: "EFF201",
@@ -2332,6 +2346,7 @@ pub fn check_project(
         eff_rules::eff115(&cx, u, &mut d);
         eff_rules::eff116(&cx, u, &mut d);
         eff_rules::eff124(&cx, u, &mut d);
+        eff_rules::eff125(&cx, u, &mut d);
         data_rules::data101(&cx, u, &mut d);
         data_rules::data102_103(&cx, u, &mut d);
         opt_rules::opt(&cx, u, &opt_opts, &mut d);
@@ -2821,6 +2836,7 @@ impl<'a> CheckContext<'a> {
             fails_run_by_config: false,
             baseline_never: false,
             finding: None,
+            claim_sinks: Vec::new(),
             takes_report_of: Vec::new(),
         });
         out.last_mut()

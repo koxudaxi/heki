@@ -220,12 +220,14 @@ pub trait Contracts: Debug + Send + Sync {
     /// (`TypedFieldWriteSite::through_protocol`).
     fn write_protocols(&self) -> bool;
 
-    /// Whether an effect boundary judges writes with `fresh-objects = "allow"`: a write that a
-    /// function its scopes reach makes to the object a parameter holds constructs it when every
-    /// call reaching the function hands it a new one, so every function with parameters tells
-    /// the writes and call arguments that are its parameters' objects nothing kept yet
-    /// (`Construction::Param`, `NewArg::Param`), and every function that allocates tells the
-    /// call arguments that are new objects nothing kept yet (`NewArg::New`), not only the
-    /// private helpers.
+    /// Whether an effect boundary or a `write-owners` contract judges writes with
+    /// `fresh-objects = "allow"`: a write that a function its scopes reach makes to the object a
+    /// parameter holds constructs it when every call reaching the function hands it a new one,
+    /// and a `write-owners` contract judges at each call the writes of a callee that the call
+    /// names the entry of (`reset(order, "options")` storing `order.data[key]`), public callees
+    /// included. So every function with parameters tells the writes and call arguments that are
+    /// its parameters' objects nothing kept yet (`Construction::Param`, `NewArg::Param`), and
+    /// every function that allocates tells the call arguments that are new objects nothing kept
+    /// yet (`NewArg::New`), not only the private helpers.
     fn judges_handed_objects(&self) -> bool;
 }

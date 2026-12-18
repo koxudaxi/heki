@@ -723,12 +723,18 @@ allowed-writers = ["@more-writers"]
     let warned: Vec<&str> = (stderr.lines())
         .filter_map(|l| l.strip_prefix("warning: "))
         .collect();
+    let failed: Vec<&str> = (stderr.lines())
+        .filter_map(|l| l.strip_prefix("error: "))
+        .collect();
+    assert!(
+        warned.contains(&"the group `unused` (pyproject.toml:9) is used by no contract"),
+        "{stdout}{stderr}"
+    );
     for expected in [
-        "the group `unused` (pyproject.toml:9) is used by no contract",
         "`targets` entry `pkg.m.Model.gone` of write-owners `main` (from pyproject.toml:13; contract at pyproject.toml:11) names no attribute, method, or `__dict__` key of `pkg.m.Model` in the analyzed files",
         "`targets` entry `pkg.m.Model.missing` of write-owners `included` (from contracts/w.toml:6; contract at contracts/w.toml:4) names no attribute, method, or `__dict__` key of `pkg.m.Model` in the analyzed files",
     ] {
-        assert!(warned.contains(&expected), "{expected}\n{stdout}{stderr}");
+        assert!(failed.contains(&expected), "{expected}\n{stdout}{stderr}");
     }
     assert!(
         warned.iter().any(|w| w.starts_with(
@@ -781,11 +787,14 @@ allowed-writers = ["@legacy"]
 fn a_reason_of_a_group_is_shown_with_its_entries_and_changes_no_report() {
     let p = project("fold_reasons", REASONED);
     let (_, stdout, stderr) = p.check(&[]);
+    assert!(
+        stderr.contains("error: `targets` entry `pkg.m.Model.missing` of write-owners `w` (from group `plain` at pyproject.toml:8; contract at pyproject.toml:14) names no attribute"),
+        "{stdout}{stderr}"
+    );
     let warned: Vec<&str> = (stderr.lines())
         .filter_map(|l| l.strip_prefix("warning: "))
         .collect();
     for expected in [
-        "`targets` entry `pkg.m.Model.missing` of write-owners `w` (from group `plain` at pyproject.toml:8; contract at pyproject.toml:14) names no attribute",
         "`allowed-writers` entry `pkg.m.gone_writer` of write-owners `w` (from group `gone` at pyproject.toml:6, reason \"Writers from before the store.\"; contract at pyproject.toml:14) names no function or method",
         r#"`allowed-writers` entry `pkg.m.also_gone` of write-owners `w` (from group `own` at pyproject.toml:12, reason "Kept for the \"old\" loader.\nRemove with it."; contract at pyproject.toml:14) names no function or method"#,
     ] {

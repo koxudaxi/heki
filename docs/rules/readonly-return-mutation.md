@@ -67,9 +67,11 @@ wrapper that returns a copy on one path and the shared value on another still re
 value. A value chosen by a test of a condition (`settings().copy() if preview else settings()`,
 or an `if` statement) and changed under a test of the same condition (`if preview:`) is the one
 that outcome chose: the change of the copy is not reported, a change where the shared value was
-chosen is. The condition is a parameter or a value set once per call, outside every loop, and
-not set again between the tests, and it is a `bool`, a number, a string, or a tuple, whose truth
-no change can turn (a list or a dict can be filled between the tests). A wrapper returning a tuple (`return schema, (copy.copy(other), n)`) hands out at each
+chosen is. The condition is not set again between the tests, and it is a `bool`, a number, a
+string, or a tuple, or a union of them, whose truth no change can turn (a list or a dict can be
+filled between the tests), or a value of no class heki knows that the function only tests. A
+condition a loop sets keeps one value for the round when it is set before the choice: a value
+chosen in an earlier round is still reported. A wrapper returning a tuple (`return schema, (copy.copy(other), n)`) hands out at each
 position what it holds there. Unpacking its result (`s, (o, _) = wrapper()`) reads only the
 unpacked position of the tuples the returns build: when two returns put different values at that
 position, the result may be either, and a return that hands out no such tuple adds nothing. A

@@ -2047,6 +2047,8 @@ mod tests {
         ("output_format", "prints the result"),
         ("color", "prints the result"),
         ("update_baseline", "records the result"),
+        ("accept_moves", "records the result"),
+        ("record_contract", "records the result"),
         (
             "no_baseline",
             "leaves the baseline out, which the key holds",

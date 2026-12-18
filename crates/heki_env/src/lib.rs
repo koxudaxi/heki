@@ -212,7 +212,8 @@ pub struct LintConfig {
     #[schemars(extend("default" = Severity::Warning))]
     pub unmatched_paths: Option<Severity>,
     /// What `heki check` does with a contract entry that matches nothing in the analyzed files.
-    /// Unset, a run over the whole project warns about them.
+    /// Unset, a run over the whole project fails on an entry of `targets`, `scopes`,
+    /// `importers`, or `producers`, and warns about the others.
     pub unmatched_contract_entries: Option<UnmatchedEntries>,
     /// `true`: `EFF112` (`set-order-output`) also counts the text of `warnings.warn` as an
     /// output, as it counts the message of a raised exception. Defaults to `false`.
@@ -394,9 +395,10 @@ pub struct WriteOwnerRule {
     pub fresh_objects: Option<String>,
     /// `"report"`: also report (`MUT205`) writes of an attribute named like a target on an
     /// object of unknown class, and computed attribute names written on a target class;
-    /// `"unique"`: as `"report"`, but a write on an object of unknown class only of a name no
-    /// project class outside the targets' classes has, and of a name no target names, only when
-    /// a class it would be new to has it; `"ignore"` (default) reports neither.
+    /// `"unique"` (default): as `"report"`, but a write on an object of unknown class only of a
+    /// name of the targets' project classes that no project class outside them has, and of a
+    /// name no target names, only when a class it would be new to has it; `"ignore"` reports
+    /// neither.
     #[schemars(extend("enum" = modes::UNRESOLVED_OWNERS))]
     pub unresolved: Option<String>,
     /// `"lexical"`: a write is judged in the function that holds it; `"call-graph"` (default):
@@ -446,9 +448,9 @@ pub struct ReadOwnerRule {
     /// The help of every `MUT203` report of this contract.
     pub message: Option<String>,
     /// `"report"`: also report (`MUT206`) reads of an attribute named like a target on an
-    /// object of unknown class; `"unique"`: only of a name no project class outside the targets'
-    /// classes has, or of an object a caller passes an instance of a target's class;
-    /// `"ignore"` (default) does not.
+    /// object of unknown class; `"unique"` (default): only of a name of the targets' project
+    /// classes that no project class outside them has, or of an object a caller passes an
+    /// instance of a target's class; `"ignore"` does not.
     #[schemars(extend("enum" = modes::UNRESOLVED_OWNERS))]
     pub unresolved: Option<String>,
     /// `"lexical"` or `"call-graph"` (default), as for `WriteOwnerRule`.
@@ -492,9 +494,9 @@ pub struct CallOwnerRule {
     /// The help of every `MUT204` report of this contract.
     pub message: Option<String>,
     /// `"report"`: also report (`MUT207`) calls of a method named like a target on an object
-    /// of unknown class; `"unique"`: only of a name no project class outside the targets'
-    /// classes has, or on an object a caller passes an instance of a target's class;
-    /// `"ignore"` (default) does not.
+    /// of unknown class; `"unique"` (default): only of a name of the targets' project classes
+    /// that no project class outside them has, or on an object a caller passes an instance of a
+    /// target's class; `"ignore"` does not.
     #[schemars(extend("enum" = modes::UNRESOLVED_OWNERS))]
     pub unresolved: Option<String>,
     /// `false`: a class target names the class itself (constructing a subclass is no call of

@@ -315,6 +315,17 @@ struct CheckArgs {
     /// files the paths leave out stay as they are.
     #[arg(long)]
     update_baseline: bool,
+    /// With `--update-baseline`: let an entry that now matches fewer sites give them to new
+    /// reports of the same rule and target (a renamed function, a moved file), one site for one,
+    /// and print a `moved:` line for each. A report no entry can give sites to still refuses the
+    /// update.
+    #[arg(long, requires = "update_baseline")]
+    accept_moves: bool,
+    /// With `--update-baseline`: record the reports of the contract NAME too, the old violations
+    /// of a contract added to a project that has a baseline (repeat it for several). A report of
+    /// any other contract or rule still refuses the update. A NAME no contract has is an error.
+    #[arg(long, value_name = "NAME", requires = "update_baseline")]
+    record_contract: Vec<String>,
     /// Compare with no Ratchet baseline, not the one the configuration names either: the run
     /// shows and judges every report, those the baseline records among them.
     #[arg(long, conflicts_with_all = ["baseline", "update_baseline", "watch"])]
@@ -386,6 +397,8 @@ impl CheckArgs {
             output_format,
             color: args.color.color,
             update_baseline: true,
+            accept_moves: false,
+            record_contract: Vec::new(),
             no_baseline: false,
             cache: args.cache,
             watch: false,

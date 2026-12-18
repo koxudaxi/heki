@@ -280,7 +280,12 @@ private names included.
 
 An `*-owners` contract protects its `targets` and lists who may touch them, by an `allowed-*` list
 of the functions that may (every other access is reported) or a `forbidden-*` list of those that
-may not ([Allowed and forbidden functions](ownership.md#allowed-and-forbidden-functions)). A
+may not ([Allowed and forbidden functions](ownership.md#allowed-and-forbidden-functions)). It
+also reports an access of a target's name on an object of unknown class (an unannotated parameter,
+`Any`). When another project class has a member of that name, or the target is a member of a class
+outside the project, it reports such an access only where a caller passes an instance of a
+target's class (`unresolved = "unique"`, [Names other classes
+have](ownership.md#names-other-classes-have)). A
 `*-boundaries` contract is drawn around the code it names (`scopes`, `importers`) and lists what
 that code must not reach or import. A list that several contracts share goes into a
 [named group](governance.md#named-groups).
