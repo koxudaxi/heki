@@ -2579,14 +2579,15 @@ impl<'a> Extractor<'a> {
     }
 
     /// `(callee, parameter, capacity)` of the argument `var` a call binds exactly to parameter
-    /// `slot` of `callee`, when it is a queue (`SiteQueues::handed`).
+    /// `slot` of `callee`, when it is a queue (`SiteQueues::handed`), also as one candidate
+    /// ([`Val::closed`]).
     fn handed_queue(
         &self,
         callee: &FuncKey,
         slot: usize,
         var: VarId,
     ) -> Option<(FuncKey, u8, CapacityOf)> {
-        let queue = matches!(self.types.get(&var), Some(Val::Inst(c, _)) if capacity::is_queue_class(self.cx.kb, c));
+        let queue = matches!(self.types.get(&var).map(Val::closed), Some(Val::Inst(c, _)) if capacity::is_queue_class(self.cx.kb, c));
         let slot = u8::try_from(slot).ok().filter(|_| queue)?;
         Some((callee.clone(), slot, self.capacity_of(var).capacity))
     }

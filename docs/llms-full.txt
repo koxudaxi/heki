@@ -11535,10 +11535,15 @@ Exact claims hold in every run consistent with ten assumptions:
   string literal, or a module or class name bound once to one), or under a name the storing
   function builds with constant text that can still spell it, may bind it, and a store under a
   name of unknown value (a parameter, a loop variable over `dir()`, `vars()`, or a mapping's keys,
-  a value read from data, a module name bound to a built string) is taken to bind none. This
-  gives up `setattr(cls, name, hook)` binding `__setattr__` through such a `name`. Code heki
-  does not read is taken to bind none either: a class decorator outside the project, and a call
-  or a closure the class is handed to, bind on it only what the stores heki reads bind.
+  a value read from data, a module name bound to a built string) is taken to bind none. So is
+  a store of any other name under a name of unknown value through a receiver heki cannot tie to
+  a class (`setattr(obj, name, hook)` in a loop over a mapping's items): it binds no method and
+  no attribute a call chain reads. This gives up `setattr(cls, name, hook)` binding
+  `__setattr__`, and `setattr(obj, name, fake)` binding a method or an attribute, through such
+  a `name`. Code heki does not read is taken to bind none either: a class decorator outside the
+  project, and a call or a closure the class is handed to, bind on it only what the stores heki
+  reads bind, and a base class or a metaclass outside the project binds no attribute that the
+  project stores into the instances of a subclass.
 - **R2**: a value annotated `C` is an instance of `C` or of a project subclass. For code outside
   test modules the subclass is one in a module that is no test module, as production code runs
   without the tests, and for test code it is any subclass. A premise that goes through a method
