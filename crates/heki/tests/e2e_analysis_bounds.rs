@@ -4122,10 +4122,10 @@ fn resets_through_a_chain(n: usize) -> String {
     lines.join("\n") + "\n"
 }
 
-/// A function keeps at most `DROPS_LIMIT` resets, its own and then those of its calls in their
-/// order, so the resets a chain of helpers makes grow with the chain, not with its square. A
-/// reset past the limit is not seen: the forced call resetting the last global keeps the guard
-/// of the lazy initialization keeping it, and the one resetting the second global reports.
+/// A function keeps at most `DROPS_LIMIT` resets, the first in the order of the globals' names,
+/// so the resets a chain of helpers makes grow with the chain, not with its square. A reset past
+/// the limit is not seen: the forced call resetting the last global (`_g399`) keeps the guard of
+/// the lazy initialization keeping it, and the one resetting the second global (`_g1`) reports.
 #[test]
 fn resets_through_calls_are_kept_up_to_a_limit() {
     let shape = |n: usize| {

@@ -1107,25 +1107,29 @@ fn kept_by_caller(slot: &KeptSlot, bc: &BoundCallee) -> Vec<KeptSlot> {
         .collect()
 }
 
-/// The most drops a function's summary keeps ([`EffectSummary::drops`]): its own first, then
-/// those of its calls in their order. A drop past them is not seen, and a call it would drop
-/// keeps its callee's guard.
+/// The most drops a function's summary keeps ([`EffectSummary::drops`]): the first in the order
+/// of their slots, kinds and parameters, whichever way the function makes them. A drop past
+/// them is not seen, and a call it would drop keeps its callee's guard.
 pub(crate) const DROPS_LIMIT: usize = 32;
 
 /// Add `d` to the drops of a function ([`EffectSummary::drops`]): one entry per slot, kind and
-/// parameters, made only through one call while no other way makes it.
+/// parameters, made only through one call while no other way makes it. The list is kept in the
+/// order of those, so it is the same whatever order the function's calls are solved in.
 pub(crate) fn add_drop(drops: &mut Vec<CallDrop>, d: CallDrop) {
-    let same = |k: &&mut CallDrop| {
-        k.slot == d.slot && k.resets == d.resets && k.deletes == d.deletes && k.params == d.params
-    };
-    let full = drops.len() >= DROPS_LIMIT;
-    match drops.iter_mut().find(same) {
-        Some(k) => {
+    fn key(k: &CallDrop) -> (&DroppedSlot, bool, bool, u64) {
+        (&k.slot, k.resets, k.deletes, k.params)
+    }
+    match drops.binary_search_by(|k| key(k).cmp(&key(&d))) {
+        Ok(at) => {
+            let k = &mut drops[at];
             k.only_via = k.only_via.filter(|via| d.only_via == Some(*via));
             k.lasts.join(&d.lasts);
         }
-        None if full => {}
-        None => drops.push(d),
+        Err(at) if at < DROPS_LIMIT => {
+            drops.insert(at, d);
+            drops.truncate(DROPS_LIMIT);
+        }
+        Err(_) => {}
     }
 }
 

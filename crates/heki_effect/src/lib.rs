@@ -2428,7 +2428,7 @@ pub struct KeptDrop {
 }
 
 /// What a [`KeptDrop`] drops.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DroppedSlot {
     /// An attribute of an object. The call's arguments that may be that object have this
