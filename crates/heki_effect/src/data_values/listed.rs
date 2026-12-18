@@ -38,7 +38,7 @@ use crate::resolver::Callee;
 use crate::types::{Ty, generic};
 use crate::{EffectSummary, FuncKey, TypeCtx};
 use heki_ast::Span;
-use heki_ir::walk::{Budget, Closure, FnShape, KeySet, Use, Visit, reach};
+use heki_ir::walk::{Budget, Closure, Def, FnShape, KeySet, Use, Visit, reach};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, InstKind, IrFunction, Terminator,
     VarId,
@@ -802,9 +802,14 @@ fn guarded_blocks(input: &LocalInput<'_, '_>) -> rustc_hash::FxHashSet<BlockId> 
         .map(|p| p.var)
         .collect();
     let flag = |v: VarId| flags.contains(&input.shape.copy_root(v));
-    let exists = |v: VarId| {
+    let file_test = |v: VarId| {
         matches!(input.shape.inst(input.shape.copy_root(v)).map(|i| &i.kind),
             Some(InstKind::MethodCall { method, .. }) if FILE_TESTS.contains(&method.as_str()))
+    };
+    // `name and (root / name).is_file()` is a phi of its sides.
+    let exists = |v: VarId| match input.shape.def(input.shape.copy_root(v)) {
+        Def::Phi(b, i) => (f.block(b).phis[i as usize].incoming.iter()).any(|&(_, x)| file_test(x)),
+        _ => file_test(v),
     };
     let tests_flag = |cond: VarId| {
         let root = input.shape.copy_root(cond);

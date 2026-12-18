@@ -500,7 +500,7 @@ def backed_up(backup: Path) -> None:
 
 
 def _existing(root: Path) -> list[str]:
-    return [n for n in _git(root, "ls-files").splitlines() if (root / n).is_file()]  # DATA105
+    return [n for n in _git(root, "ls-files").splitlines() if n and (root / n).is_file()]  # DATA105
 
 
 def opened_existing(root: Path) -> list[str]:
