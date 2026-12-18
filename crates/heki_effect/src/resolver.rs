@@ -851,7 +851,10 @@ impl ClassDecl {
     /// The names [`Self::rebinds`] holds for, each once per set it is in.
     pub fn rebound_names(&self) -> impl Iterator<Item = &str> {
         let on_class = self.class_stores.keys().map(String::as_str);
-        self.rebound_attrs.iter().map(String::as_str).chain(on_class)
+        self.rebound_attrs
+            .iter()
+            .map(String::as_str)
+            .chain(on_class)
     }
 
     /// A value the class body always binds (a mixin's `is_searchable = True`) prevents a later
@@ -6599,8 +6602,8 @@ impl ProjectDecls {
                 if m.test_module {
                     in_tests.insert(fqn.clone());
                 }
-                let replaced = (class.class_stores.iter())
-                    .filter(|(_, store)| store.replaced_by().is_some());
+                let replaced =
+                    (class.class_stores.iter()).filter(|(_, store)| store.replaced_by().is_some());
                 alias_names.extend(replaced.map(|(attr, _)| attr.clone()));
                 for (attr, named) in &class.named_attrs {
                     if named.names_objects() || named.body_member.is_some() {
@@ -12196,8 +12199,8 @@ impl ProjectDecls {
         for c in mro.iter().skip(usize::from(skip_self)) {
             if property {
                 if self.class_object_bound(c, attr, asker) {
-                    let every_path = store_of(c).is_some_and(|s| s.every_path)
-                        && !self.has_custom_metaclass(c);
+                    let every_path =
+                        store_of(c).is_some_and(|s| s.every_path) && !self.has_custom_metaclass(c);
                     stored = Some(stored.unwrap_or(false) || every_path);
                 }
                 match self.own_binding(c, attr) {
@@ -12215,7 +12218,10 @@ impl ProjectDecls {
                         let hooked = || !skip_self && self.hooks_every_read(&mro, asker);
                         let on_subclasses = || {
                             let mut walked = mro.iter().skip(usize::from(skip_self));
-                            walked.any(|c| store_of(c).is_some_and(|s| s.on_subclasses))
+                            walked.any(|c| {
+                                self.read(|k| k.note(KeyKind::ClassFact, c));
+                                store_of(c).is_some_and(|s| s.on_subclasses)
+                            })
                         };
                         let value = match stored {
                             Some(true) => None,
@@ -13066,8 +13072,11 @@ impl ProjectDecls {
         let overrides = |c: &String| {
             self.read(|k| k.note(KeyKind::ClassFact, c));
             self.class(c).is_none_or(|d| {
-                (d.members.iter().map(String::as_str).chain(d.rebound_names()))
-                    .any(|m| m.starts_with('_') || stubs.declares(base, m))
+                (d.members
+                    .iter()
+                    .map(String::as_str)
+                    .chain(d.rebound_names()))
+                .any(|m| m.starts_with('_') || stubs.declares(base, m))
             })
         };
         mro.first().is_some_and(|class| {
@@ -14471,9 +14480,7 @@ impl ProjectDecls {
         self.read(|k| k.note(KeyKind::ClassFact, class));
         self.own_method(class, name).is_some()
             || self.class(class).is_none_or(|d| {
-                !d.other_bases.is_empty()
-                    || d.members.contains(name)
-                    || d.rebinds(name)
+                !d.other_bases.is_empty() || d.members.contains(name) || d.rebinds(name)
             })
             || self.holds_on_instances(class, name)
     }
@@ -18940,7 +18947,9 @@ fn class_attrs_rebound(
                         rebound.insert((class, attr.clone()));
                     }
                     (_, None) => {
-                        let every_path = through == Through::Statement
+                        // A deletion leaves the next class's binding to a read.
+                        let every_path = value.is_some()
+                            && through == Through::Statement
                             && last.is_some_and(|l| l.always_runs(shape, bb.id));
                         let named = value.and_then(|v| {
                             stored_object(input, shape, v, decls, &globals, import_targets)
@@ -18950,7 +18959,10 @@ fn class_attrs_rebound(
                             every_path,
                             on_subclasses: through == Through::Receiver,
                         };
-                        on_class.entry((class, attr.clone())).or_default().push(store);
+                        on_class
+                            .entry((class, attr.clone()))
+                            .or_default()
+                            .push(store);
                     }
                 }
             }

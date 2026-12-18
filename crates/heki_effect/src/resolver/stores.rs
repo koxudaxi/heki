@@ -7472,7 +7472,9 @@ impl ProjectDecls {
     /// a read in the code `asker` names.
     pub(super) fn bound_on_class(&self, class: &str, name: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::ClassFact, class));
-        let own = self.class(class).is_some_and(|d| d.rebound_attrs.contains(name));
+        let own = self
+            .class(class)
+            .is_some_and(|d| d.rebound_attrs.contains(name));
         own || self.class_object_bound(class, name, asker)
     }
 

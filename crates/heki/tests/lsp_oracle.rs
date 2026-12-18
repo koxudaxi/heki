@@ -199,6 +199,8 @@ const STDOUT_USE: &str =
 // of a subclass in a third file: a class body binding the name there hides the getter.
 const PROP_BASE: &str = "import requests\n\n\nclass Remote:\n    def send(self):\n        requests.get(\"https://example.com\")\n\n\nclass Local:\n    def send(self):\n        pass\n\n\nclass Service:\n    @property\n    def client(self) -> Remote:\n        return Remote()\n";
 const PROP_SUB: &str = "from pkg.prop_base import Service\n\n\nclass Offline(Service):\n    pass\n";
+const PROP_SUB_STORED: &str = "from pkg.prop_base import Local, Service\n\n\nclass Offline(Service):\n    pass\n\n\nOffline.client = Local()\n";
+const PROP_STORE: &str = "from pkg.prop_base import Local\nfrom pkg.prop_sub import Offline\n\nOffline.client = Local()\n";
 const PROP_SUB_BOUND: &str =
     "from pkg.prop_base import Local, Service\n\n\nclass Offline(Service):\n    client = Local()\n";
 const PROP_USE: &str =
@@ -3956,6 +3958,29 @@ fn steps_declared_types() -> Vec<Step> {
         .absent(PROP),
         Step::new(
             "the subclass binds nothing again",
+            vec![save("pkg/prop_sub.py", PROP_SUB)],
+        )
+        .present(PROP),
+        Step::new(
+            "another file stores the property's name on the subclass's class object",
+            vec![Action::Create(
+                "pkg/prop_store.py",
+                PROP_STORE.to_owned(),
+            )],
+        )
+        .absent(PROP),
+        Step::new(
+            "the other file stores nothing",
+            vec![save("pkg/prop_store.py", "from pkg.prop_sub import Offline\n")],
+        )
+        .present(PROP),
+        Step::new(
+            "the subclass's module stores the name on its class object past the body",
+            vec![save("pkg/prop_sub.py", PROP_SUB_STORED)],
+        )
+        .absent(PROP),
+        Step::new(
+            "the subclass's module stores nothing again",
             vec![save("pkg/prop_sub.py", PROP_SUB)],
         )
         .present(PROP),
