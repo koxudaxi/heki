@@ -1891,6 +1891,385 @@ fn caller_lists_stop_at_their_caps() {
     let all = report_with(&p, &["target", "--callers"]);
     assert_eq!(all["callers"]["count"], 120);
     assert_eq!(all["callers"]["truncated"], false);
+    // The tests pytest calls a fixture for count against the same cap.
+    let fixture = "import pytest\n\n\n@pytest.fixture\ndef value():\n    return 1\n";
+    p.write("tests/__init__.py", "");
+    p.write("tests/conftest.py", fixture);
+    let tests: String = (0..120)
+        .map(|i| format!("def test_{i}(value):\n    pass\n\n\n"))
+        .collect();
+    p.write("tests/test_many.py", &tests);
+    let direct = report(&p, "tests.conftest.value");
+    assert_eq!(direct["callers"]["count"], 100);
+    assert_eq!(direct["callers"]["truncated"], true);
+}
+
+/// A pytest suite: fixtures in a `conftest.py`, one overriding another by name in a nearer
+/// `conftest.py`, one in a class body, one of a plugin `pytest_plugins` names, autouse fixtures
+/// (one a `conftest.py` imports), `usefixtures` marks, and a fixture requesting another.
+const PYTEST_SUITE: &[(&str, &str)] = &[
+    ("conftest.py", "pytest_plugins = [\"tests.plugin\"]\n"),
+    ("sel/__init__.py", ""),
+    (
+        "sel/core.py",
+        "def changed():\n    return 1\n\n\ndef other():\n    return 2\n",
+    ),
+    ("tests/__init__.py", ""),
+    (
+        "tests/conftest.py",
+        r#"import pytest
+
+from sel.core import changed
+
+
+@pytest.fixture
+def value():
+    return changed()
+
+
+@pytest.fixture
+def marked():
+    changed()
+
+
+@pytest.fixture
+def wrapped(value):
+    return value
+"#,
+    ),
+    (
+        "tests/test_param.py",
+        r#"import pytest
+
+
+def test_uses(value):
+    assert value == 1
+
+
+def test_missing(missing):
+    pass
+
+
+def test_wrapped(wrapped):
+    pass
+
+
+async def test_async(value):
+    pass
+
+
+def test_plugged(plugged):
+    pass
+
+
+@pytest.mark.parametrize("value", [3])
+def test_direct(value):
+    pass
+
+
+@pytest.mark.parametrize("value", [3], indirect=True)
+def test_indirect(value):
+    pass
+
+
+@pytest.mark.parametrize(("value", "plugged"), [(3, 4)], indirect=["value"])
+def test_listed(value, plugged):
+    pass
+
+
+FIXTURES = ["value"]
+
+
+@pytest.mark.parametrize("value", [3], indirect=FIXTURES)
+def test_named_list(value):
+    pass
+
+
+def helper(value):
+    return value
+"#,
+    ),
+    (
+        "tests/plugin.py",
+        "import pytest\n\nfrom sel.core import changed\n\n\n@pytest.fixture\ndef plugged():\n    return changed()\n",
+    ),
+    (
+        "tests/shared.py",
+        "import pytest\n\nfrom sel.core import other\n\n\n@pytest.fixture(autouse=True)\ndef cleanup():\n    other()\n",
+    ),
+    (
+        "tests/bases.py",
+        "import pytest\n\n\n@pytest.mark.usefixtures(\"marked\")\nclass Marked:\n    pass\n",
+    ),
+    (
+        "tests/test_mark.py",
+        r#"import pytest
+
+from tests.bases import Marked
+
+requires_marked = pytest.mark.usefixtures("marked")
+
+
+@pytest.mark.usefixtures("marked")
+def test_marked():
+    pass
+
+
+@pytest.mark.usefixtures("marked")
+class TestMarked:
+    def test_in_class(self):
+        pass
+
+
+class TestBody:
+    pytestmark = pytest.mark.usefixtures("marked")
+
+    def test_body(self):
+        pass
+
+
+class TestChild(Marked):
+    def test_child(self):
+        pass
+
+
+def test_plain():
+    pass
+"#,
+    ),
+    (
+        "tests/test_module_mark.py",
+        "import pytest\n\npytestmark = [pytest.mark.usefixtures(\"marked\")]\n\n\ndef test_in_module():\n    pass\n",
+    ),
+    (
+        "tests/test_module_param.py",
+        "import pytest\n\npytestmark = [pytest.mark.usefixtures(\"marked\"), pytest.mark.parametrize(\"value\", [5])]\n\n\ndef test_param_module(value):\n    pass\n",
+    ),
+    (
+        "tests/test_off.py",
+        r#"import pytest
+
+from sel.core import changed
+
+
+class Base:
+    @pytest.fixture(autouse=True)
+    def reset(self):
+        changed()
+
+
+class TestOn(Base):
+    def test_on(self):
+        pass
+
+
+class TestOff(Base):
+    pytestmark = pytest.mark.parametrize("value", [5])
+
+    @pytest.fixture
+    def reset(self):
+        pass
+
+    def test_off(self, value):
+        pass
+"#,
+    ),
+    (
+        "tests/test_class.py",
+        r#"import pytest
+
+from sel.core import changed
+
+
+class TestGroup:
+    @pytest.fixture
+    def local(self):
+        return changed()
+
+    def test_local(self, local):
+        pass
+"#,
+    ),
+    ("tests/sub/__init__.py", ""),
+    (
+        "tests/sub/conftest.py",
+        r#"import pytest
+
+from sel.core import other
+from tests.shared import cleanup  # noqa: F401
+
+
+@pytest.fixture
+def value():
+    return other()
+
+
+@pytest.fixture(autouse=True)
+def reset():
+    other()
+
+
+@pytest.fixture
+def wrapped(wrapped):
+    return wrapped
+"#,
+    ),
+    (
+        "tests/sub/test_near.py",
+        "def test_near(value):\n    pass\n\n\ndef test_deep(marked):\n    pass\n\n\ndef test_sub_wrapped(wrapped):\n    pass\n",
+    ),
+];
+
+/// The caller entries pytest makes by calling a fixture function, as `depth caller <- callee:
+/// name by` (no callee at depth 1), with `(of n)` when it may call `n` fixture functions for
+/// the name.
+fn fixture_callers(r: &Value) -> Vec<String> {
+    (r["callers"]["entries"].as_array().unwrap().iter())
+        .filter(|c| c.get("fixture").is_some())
+        .map(|c| {
+            let fixture = &c["fixture"];
+            let of = match c["candidates"].as_u64().unwrap() {
+                1 => String::new(),
+                n => format!(" (of {n})"),
+            };
+            let via = (c["via"].as_str()).map_or_else(String::new, |via| format!(" <- {via}"));
+            format!(
+                "{} {}{via}: {} {}{of}",
+                c["depth"],
+                c["fqn"].as_str().unwrap(),
+                fixture["name"].as_str().unwrap(),
+                fixture["by"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn callers_include_the_tests_and_fixtures_pytest_calls_a_fixture_for() {
+    let p = Project::new("inspect_fixture_callers");
+    for (path, text) in PYTEST_SUITE {
+        p.write(path, text);
+    }
+    // As `pytest --fixtures-per-test` binds them: `test_near` gets the `value` of its own
+    // directory's `conftest.py`, and so does `wrapped` for `test_sub_wrapped`; `test_missing`
+    // requests a name no fixture has, `test_direct`, `test_off` and `test_param_module` get
+    // `value` from a parametrize mark, `helper` is no test, the mark bound to `requires_marked`
+    // applies to no test, `TestOff` turns the autouse `reset` of its base off, and the autouse
+    // fixtures of `tests/sub` run for the tests below it only.
+    let changed = report_with(&p, &["sel.core.changed", "--callers", "--depth", "3"]);
+    let marked = "tests.conftest.marked";
+    let value = "tests.conftest.value";
+    assert_eq!(
+        fixture_callers(&changed),
+        [
+            format!("2 tests.sub.test_near.test_deep <- {marked}: marked parameter"),
+            format!("2 tests.test_mark.TestBody.test_body <- {marked}: marked usefixtures"),
+            format!("2 tests.test_mark.TestChild.test_child <- {marked}: marked usefixtures"),
+            format!("2 tests.test_mark.TestMarked.test_in_class <- {marked}: marked usefixtures"),
+            format!("2 tests.test_mark.test_marked <- {marked}: marked usefixtures"),
+            format!("2 tests.test_module_mark.test_in_module <- {marked}: marked usefixtures"),
+            format!("2 tests.test_module_param.test_param_module <- {marked}: marked usefixtures"),
+            format!("2 tests.conftest.wrapped <- {value}: value parameter (of 2)"),
+            format!("2 tests.test_param.test_async <- {value}: value parameter"),
+            format!("2 tests.test_param.test_indirect <- {value}: value parameter"),
+            format!("2 tests.test_param.test_listed <- {value}: value parameter"),
+            format!("2 tests.test_param.test_named_list <- {value}: value parameter"),
+            format!("2 tests.test_param.test_uses <- {value}: value parameter"),
+            "2 tests.test_param.test_plugged <- tests.plugin.plugged: plugged parameter".into(),
+            "2 tests.test_class.TestGroup.test_local <- tests.test_class.TestGroup.local: local parameter".into(),
+            "2 tests.test_off.TestOn.test_on <- tests.test_off.Base.reset: reset autouse".into(),
+            // A fixture requesting the name it defines gets the one its place overrides.
+            "3 tests.sub.conftest.wrapped <- tests.conftest.wrapped: wrapped parameter".into(),
+            "3 tests.test_param.test_wrapped <- tests.conftest.wrapped: wrapped parameter".into(),
+        ]
+    );
+    let other = report_with(&p, &["sel.core.other", "--callers", "--depth", "2"]);
+    let near = "tests.sub.test_near";
+    assert_eq!(
+        fixture_callers(&other),
+        [
+            format!("2 {near}.test_deep <- tests.shared.cleanup: cleanup autouse"),
+            format!("2 {near}.test_near <- tests.shared.cleanup: cleanup autouse"),
+            format!("2 {near}.test_sub_wrapped <- tests.shared.cleanup: cleanup autouse"),
+            format!("2 {near}.test_deep <- tests.sub.conftest.reset: reset autouse"),
+            format!("2 {near}.test_near <- tests.sub.conftest.reset: reset autouse"),
+            format!("2 {near}.test_sub_wrapped <- tests.sub.conftest.reset: reset autouse"),
+            "2 tests.conftest.wrapped <- tests.sub.conftest.value: value parameter (of 2)".into(),
+            format!("2 {near}.test_near <- tests.sub.conftest.value: value parameter"),
+        ]
+    );
+    // The direct callers of a fixture are the tests and fixtures requesting it.
+    let callers_text = |symbol: &str| {
+        let (code, out, err) = p.heki(&["inspect", symbol]);
+        assert_eq!(code, 0, "{err}");
+        let lines = out.lines().skip_while(|l| !l.starts_with("callers"));
+        lines
+            .take_while(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        callers_text("tests.conftest.value"),
+        [
+            "callers  6",
+            "  wrapped  tests/conftest.py:17  (fixture value, 1 of 2 candidates)",
+            "  test_param.test_async  tests/test_param.py:16  (fixture value)",
+            "  test_param.test_indirect  tests/test_param.py:30  (fixture value)",
+            "  test_param.test_listed  tests/test_param.py:35  (fixture value)",
+            "  test_param.test_named_list  tests/test_param.py:43  (fixture value)",
+            "  test_param.test_uses  tests/test_param.py:4  (fixture value)",
+        ]
+    );
+    assert_eq!(
+        callers_text("tests.sub.conftest.reset"),
+        [
+            "callers  3",
+            "  test_near.test_deep  tests/sub/test_near.py:5  (autouse fixture reset)",
+            "  test_near.test_near  tests/sub/test_near.py:1  (autouse fixture reset)",
+            "  test_near.test_sub_wrapped  tests/sub/test_near.py:9  (autouse fixture reset)",
+        ]
+    );
+    let usefixtures = callers_text(marked);
+    assert_eq!(
+        usefixtures[..3],
+        [
+            "callers  7",
+            "  test_near.test_deep  tests/sub/test_near.py:5  (fixture marked)",
+            "  TestBody.test_body  tests/test_mark.py:22  (usefixtures marked)",
+        ]
+    );
+    let off = callers_text("tests.test_off.TestOff.reset");
+    assert_eq!(off[0], "callers    none in the checked files");
+    // Settings that change which functions pytest collects leave the tests unknown.
+    let settings =
+        "[project]\nname = \"t\"\n\n[tool.pytest.ini_options]\npython_functions = [\"check_*\"]\n";
+    p.write("pyproject.toml", settings);
+    let changed = report_with(&p, &["sel.core.changed", "--callers", "--depth", "3"]);
+    assert_eq!(fixture_callers(&changed), Vec::<String>::new());
+}
+
+#[test]
+fn a_fixture_two_plugins_give_lists_each_as_a_candidate() {
+    let p = Project::new("inspect_fixture_plugins");
+    let plugged = "import pytest\n\n\n@pytest.fixture\ndef plugged():\n    return 1\n";
+    p.write("conftest.py", "pytest_plugins = [\"tests.plugin\"]\n");
+    p.write("tests/__init__.py", "");
+    p.write("tests/plugin.py", plugged);
+    p.write("tests/plugin2.py", plugged);
+    p.write("tests/test_one.py", "def test_one(plugged):\n    pass\n");
+    p.write(
+        "tests/test_two.py",
+        "pytest_plugins = [\"tests.plugin2\"]\n\n\ndef test_two(plugged):\n    pass\n",
+    );
+    // pytest registers the plugins in an order heki does not follow: either may serve a test.
+    let r = report(&p, "tests.plugin.plugged");
+    assert_eq!(
+        fixture_callers(&r),
+        [
+            "1 tests.test_one.test_one: plugged parameter (of 2)",
+            "1 tests.test_two.test_two: plugged parameter (of 2)",
+        ]
+    );
 }
 
 const CONTRACTS: &str = r#"[project]
@@ -5276,6 +5655,373 @@ fn a_started_process_or_thread_makes_the_function_impure() {
             .collect();
         assert_eq!(starts, [line], "{symbol}: {out}");
     }
+    // heki check reports none of it.
+    let (code, out, err) = p.heki(&["check", "--heuristic", "."]);
+    assert_eq!(code, 0, "{out}\n{err}");
+}
+
+const WAITS: &str = r#"import queue
+import subprocess
+import sys
+import threading
+import time
+
+SLOTS = threading.BoundedSemaphore(1)
+DRAW_BUDGET = 1.0
+EVENTS = queue.Queue()
+
+
+def _child(seconds: float, timeout: float) -> int:
+    code = f"import time; time.sleep({seconds})"
+    return subprocess.run([sys.executable, "-c", code], timeout=timeout, check=False).returncode
+
+
+def _reserve() -> None:
+    SLOTS.acquire()
+
+
+def signature(timeout: float, work: float) -> int:
+    _reserve()
+    try:
+        return _child(work, timeout)
+    finally:
+        SLOTS.release()
+
+
+def draw(work: float) -> int:
+    return _child(work, DRAW_BUDGET)
+
+
+def unit(timeout: float, work: float) -> int:
+    deadline = time.monotonic() + timeout
+    code = draw(work)
+    if time.monotonic() > deadline:
+        raise TimeoutError
+    return code
+
+
+def bounded(timeout: float, work: float) -> int:
+    deadline = time.monotonic() + timeout
+    if not SLOTS.acquire(timeout=timeout):
+        raise TimeoutError
+    try:
+        return _child(work, max(0.0, deadline - time.monotonic()))
+    finally:
+        SLOTS.release()
+
+
+def half(timeout: float) -> object:
+    return EVENTS.get(timeout=timeout / 2)
+
+
+def probe(budget: float) -> int:
+    deadline = time.monotonic() + budget
+    found = subprocess.run(["nvidia-smi"], timeout=5, check=False).returncode
+    while time.monotonic() < deadline:
+        time.sleep(0.1)
+    return found
+
+
+def _wait(event: threading.Event, timeout: float | None = None) -> bool:
+    return event.wait(timeout)
+
+
+def forever(event: threading.Event) -> bool:
+    return _wait(event)
+
+
+def given_none(event: threading.Event) -> bool:
+    return _wait(event, None)
+
+
+def unpacked(cmd: list[str], **options: object) -> int:
+    return subprocess.run(cmd, **options).returncode
+
+
+def try_take() -> bool:
+    return SLOTS.acquire(blocking=False)
+
+
+class Worker:
+    def __init__(self, timeout: float) -> None:
+        self.timeout = timeout
+
+    def take(self) -> object:
+        return EVENTS.get(timeout=self.timeout)
+
+
+def via_star(args: tuple[float, float]) -> int:
+    return _child(*args)
+
+
+def _tool(cmd: list[str], timeout: int = 30) -> int:
+    return subprocess.run(cmd, timeout=timeout, check=False).returncode
+
+
+def tool(cmd: list[str]) -> int:
+    return _tool(cmd)
+
+
+def _settle(proc: subprocess.Popen, timeout: float = 2.5) -> int:
+    return proc.wait(timeout)
+
+
+def settle(proc: subprocess.Popen) -> int:
+    return _settle(proc)
+
+
+if sys.platform == "win32":
+
+    def stop(cmd: list[str]) -> None:
+        subprocess.run(cmd, timeout=5, check=False)
+
+else:
+
+    def stop(cmd: list[str]) -> None:
+        subprocess.run(cmd, check=False)
+
+
+def build_info() -> type:
+    class Info:
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], timeout=10)
+
+    return Info
+
+
+def _wait_or_five(event: threading.Event, timeout: float | None = None) -> bool:
+    if timeout is None:
+        timeout = 5
+    return event.wait(timeout)
+
+
+def wait_or_five(event: threading.Event) -> bool:
+    return _wait_or_five(event)
+
+
+def _at_least_one(event: threading.Event, timeout: float) -> bool:
+    bounded = max(1, timeout)
+    return event.wait(bounded)
+
+
+def at_least_one(event: threading.Event) -> bool:
+    return _at_least_one(event, 0)
+"#;
+
+/// The waits of `symbol`'s report, each as the compact JSON of `[call, source, params,
+/// deadline, text, line, default]` of its timeout.
+fn waits_of(r: &Value) -> Vec<String> {
+    (r["waits"].as_array().unwrap().iter())
+        .map(|w| {
+            let t = &w["timeout"];
+            json!([
+                w["call"],
+                t["source"],
+                t["params"],
+                t["deadline"],
+                t["text"],
+                t["line"],
+                t["default"]
+            ])
+            .to_string()
+        })
+        .collect()
+}
+
+/// Each wait a function reaches whose library call takes a timeout, with where the timeout
+/// comes from, followed up the chain through the parameters it is: none, a constant, the
+/// function's parameter as it is or computed from it, a deadline, or another value. A wait
+/// with a constant timeout keeps `constant` under a deadline the function makes. `heki check`
+/// computes none of it.
+#[test]
+fn a_wait_says_where_its_timeout_comes_from() {
+    let p = Project::new("inspect_waits");
+    p.write("w.py", WAITS);
+    let expected: [(&str, &[&str]); 19] = [
+        (
+            "w.signature",
+            &[
+                r#"["subprocess.run","parameter",["timeout"],null,"timeout",24,false]"#,
+                r#"["threading.BoundedSemaphore.acquire","absent",[],null,null,18,false]"#,
+            ],
+        ),
+        (
+            "w.unit",
+            &[r#"["subprocess.run","constant",[],null,"DRAW_BUDGET",30,false]"#],
+        ),
+        (
+            "w.bounded",
+            &[
+                r#"["threading.BoundedSemaphore.acquire","parameter",["timeout"],null,"timeout",43,false]"#,
+                r#"["subprocess.run","deadline",[],"deadline","max(0.0, deadline - time.monotonic())",46,false]"#,
+            ],
+        ),
+        (
+            "w.half",
+            &[r#"["queue.Queue.get","derived",["timeout"],null,"timeout / 2",52,false]"#],
+        ),
+        // The control: a constant probe under a deadline the function makes.
+        (
+            "w.probe",
+            &[r#"["subprocess.run","constant",[],null,"5",57,false]"#],
+        ),
+        // The default `None` of a parameter the call leaves out, or `None` passed.
+        (
+            "w.forever",
+            &[r#"["threading.Event.wait","absent",[],null,"None",68,true]"#],
+        ),
+        (
+            "w.given_none",
+            &[r#"["threading.Event.wait","absent",[],null,"None",72,false]"#],
+        ),
+        (
+            "w.unpacked",
+            &[r#"["subprocess.run","other",[],null,null,76,false]"#],
+        ),
+        (
+            "w.Worker.take",
+            &[r#"["queue.Queue.get","other",[],null,"self.timeout",88,false]"#],
+        ),
+        // A parameter bound through unpacking is not followed.
+        (
+            "w.via_star",
+            &[r#"["subprocess.run","other",[],null,null,92,false]"#],
+        ),
+        // The literal default of a parameter the call leaves out.
+        (
+            "w.tool",
+            &[r#"["subprocess.run","constant",[],null,"30",100,true]"#],
+        ),
+        (
+            "w.settle",
+            &[r#"["subprocess.Popen.wait","constant",[],null,"2.5",108,true]"#],
+        ),
+        // Either definition of a name defined twice, and a class body the function runs.
+        (
+            "w.stop",
+            &[
+                r#"["subprocess.run","constant",[],null,"5",114,false]"#,
+                r#"["subprocess.run","absent",[],null,null,119,false]"#,
+            ],
+        ),
+        (
+            "w.build_info",
+            &[r#"["subprocess.check_output","constant",[],null,"10",124,false]"#],
+        ),
+        // A parameter replaced on some path is a value computed from it; computed from a
+        // default or a constant, it is not followed further.
+        (
+            "w._wait_or_five",
+            &[r#"["threading.Event.wait","derived",["timeout"],null,"timeout",132,false]"#],
+        ),
+        (
+            "w.wait_or_five",
+            &[r#"["threading.Event.wait","other",[],null,"timeout",132,false]"#],
+        ),
+        (
+            "w.at_least_one",
+            &[r#"["threading.Event.wait","other",[],null,"bounded",141,false]"#],
+        ),
+        // `blocking=False` returns at once: no wait.
+        ("w.try_take", &[]),
+        (
+            "w._reserve",
+            &[r#"["threading.BoundedSemaphore.acquire","absent",[],null,null,18,false]"#],
+        ),
+    ];
+    let found: Vec<(&str, Vec<String>)> = (expected.iter())
+        .map(|(symbol, _)| (*symbol, waits_of(&report(&p, symbol))))
+        .collect();
+    let expected: Vec<(&str, Vec<String>)> = (expected.iter())
+        .map(|(symbol, waits)| (*symbol, waits.iter().map(|w| (*w).to_owned()).collect()))
+        .collect();
+    assert_eq!(found, expected);
+    let r = report(&p, "w.unit");
+    assert_eq!(
+        hops(&r["waits"][0]["chain"]),
+        [
+            (35, "w.draw".to_owned()),
+            (30, "w._child".to_owned()),
+            (14, "subprocess.run".to_owned())
+        ],
+        "{r:#}"
+    );
+    assert_eq!(r["waits"][0]["timeout"]["path"], "w.py", "{r:#}");
+    // The text form: one line per wait, with the chain under it.
+    let (code, out, err) = p.heki(&["inspect", "w.signature"]);
+    assert_eq!(code, 0, "{err}");
+    let section: Vec<&str> = (out.lines())
+        .skip_while(|l| !l.starts_with("waits"))
+        .take_while(|l| !l.is_empty())
+        .collect();
+    assert_eq!(
+        section,
+        [
+            "waits",
+            "  subprocess.run (called), 2 calls down, timeout is parameter `timeout` as given",
+            "    w.py:24             w._child",
+            "    w.py:14             subprocess.run",
+            "  threading.BoundedSemaphore.acquire (called), 2 calls down, no timeout",
+            "    w.py:22             w._reserve",
+            "    w.py:18             BoundedSemaphore.acquire",
+        ],
+        "{out}"
+    );
+    let expected = [
+        (
+            "w.unit",
+            "  subprocess.run (called), 3 calls down, timeout `DRAW_BUDGET` at w.py:30, a constant",
+        ),
+        (
+            "w.bounded",
+            "  threading.BoundedSemaphore.acquire (called), directly, timeout is parameter `timeout` as given\n  subprocess.run (called), 2 calls down, timeout left to the deadline `deadline`: `max(0.0, deadline - time.monotonic())` at w.py:46",
+        ),
+        (
+            "w.half",
+            "  queue.Queue.get (called), directly, timeout computed from parameter `timeout`: `timeout / 2` at w.py:52",
+        ),
+        (
+            "w.probe",
+            "  subprocess.run (called), directly, timeout `5` at w.py:57, a constant",
+        ),
+        (
+            "w.forever",
+            "  threading.Event.wait (called), 2 calls down, no timeout (left out at w.py:68, default `None`)",
+        ),
+        (
+            "w.given_none",
+            "  threading.Event.wait (called), 2 calls down, no timeout (`None` at w.py:72)",
+        ),
+        (
+            "w.tool",
+            "  subprocess.run (called), 2 calls down, timeout `30`, the default of a parameter left out at w.py:100",
+        ),
+        (
+            "w.unpacked",
+            "  subprocess.run (called), directly, timeout passed at w.py:76, not followed further",
+        ),
+        (
+            "w.via_star",
+            "  subprocess.run (called), 2 calls down, timeout passed at w.py:92, not followed further",
+        ),
+        (
+            "w.Worker.take",
+            "  queue.Queue.get (called), directly, timeout `self.timeout` at w.py:88, not followed further",
+        ),
+    ];
+    let found: Vec<(&str, String)> = (expected.iter())
+        .map(|(symbol, _)| {
+            let (code, out, err) = p.heki(&["inspect", symbol]);
+            assert_eq!(code, 0, "{err}");
+            let waits: Vec<&str> = (out.lines())
+                .skip_while(|l| !l.starts_with("waits"))
+                .skip(1)
+                .take_while(|l| !l.is_empty())
+                .filter(|l| !l.starts_with("    "))
+                .collect();
+            (*symbol, waits.join("\n"))
+        })
+        .collect();
+    assert_eq!(found, expected.map(|(s, l)| (s, l.to_owned())));
     // heki check reports none of it.
     let (code, out, err) = p.heki(&["check", "--heuristic", "."]);
     assert_eq!(code, 0, "{out}\n{err}");

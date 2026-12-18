@@ -8,7 +8,7 @@ Strict mode of a `write-owners` contract (`unresolved`, `"unique"` by default): 
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. Of 10 sampled reports (round 6, 2026-12-17), 40% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 The strict mode of a `[[tool.heki.write-owners]]` contract, on unless the contract sets

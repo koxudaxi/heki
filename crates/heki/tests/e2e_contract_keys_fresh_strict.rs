@@ -2978,6 +2978,400 @@ fn unique_leaves_out_the_names_of_targets_no_project_class_has() {
     assert_eq!(found(&diagnostics(&p, &[])), []);
 }
 
+const ONE_CLASS_MODEL: &str = r#"import argparse
+import logging
+
+
+class Settings:
+    verbose = False
+
+
+class Config(argparse.Namespace):
+    dry_run = False
+
+
+class Transaction:
+    def commit(self) -> None:
+        pass
+
+
+class Ledger(logging.Logger):
+    def settle(self) -> None:
+        pass
+
+
+class Record:
+    def update(self, values) -> None:
+        pass
+
+
+class Cache(dict):
+    pass
+
+
+class Command:
+    @property
+    def options(self):
+        return argparse.Namespace()
+
+    @property
+    def raw(self):
+        return getattr(self, "_raw")
+
+
+class Report:
+    @property
+    def options(self):
+        return argparse.Namespace()
+
+
+class SettingsReport(Report):
+    @property
+    def options(self):
+        return Settings()
+"#;
+
+const ONE_CLASS_USE: &str = r#"import argparse
+import logging
+import sqlite3
+
+from pkg.model import Cache, Command, Record, Report
+
+
+def parse() -> object:
+    opts = Command().options
+    opts.verbose = True
+    return opts.verbose
+
+
+def parse_raw() -> object:
+    opts = Command().raw
+    opts.verbose = True
+    return opts.verbose
+
+
+def run() -> None:
+    def finish(db) -> None:
+        db.commit()
+
+    finish(db=sqlite3.connect(":memory:"))
+
+
+def close() -> None:
+    def settle(log) -> None:
+        log.settle()
+
+    settle(logging.getLogger("ledger"))
+
+
+def tweak(ns) -> None:
+    ns.dry_run = True
+
+
+def tweak_args(parser: argparse.ArgumentParser) -> None:
+    tweak(parser.parse_args())
+
+
+def refresh() -> None:
+    def apply(cache=Cache()) -> None:
+        cache.update({"active": True})
+
+    apply()
+
+
+def push(rec) -> None:
+    rec.update({"active": True})
+
+
+def push_record() -> None:
+    push(Record())
+
+
+from typing import Any
+
+
+def mark(obj) -> None:
+    obj.verbose = True
+
+
+def mark_loaded(items: list[Any]) -> None:
+    mark(items[0])
+
+
+def report(r: Report) -> None:
+    opts = r.options
+    opts.verbose = True
+"#;
+
+/// Under `"unique"`, the default, an access on an object heki ties to one class outside the
+/// targets is none of theirs: what an unannotated property returns (`argparse.Namespace()`, as
+/// a method without an annotation gives it), an object of a class outside the project a caller
+/// passes (`sqlite3.connect(...)`), and a name a project class takes from a base outside the
+/// project (`update` of `Cache(dict)`), which makes the name no target's alone. Kept: a property
+/// whose value heki cannot tell or a subclass overrides, a library object whose class a target
+/// class derives from (`Ledger(logging.Logger)`, `Config(argparse.Namespace)`: the object may
+/// be one), an object typed `Any`, and a caller binding an instance of the target's class.
+#[test]
+fn unique_ties_an_object_to_one_class_outside_the_targets() {
+    let p = Project::new("unique_one_class");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT201", "MUT203", "MUT204", "MUT205", "MUT206", "MUT207"]
+
+[[tool.heki.write-owners]]
+name = "settings"
+targets = ["pkg.model.Settings.verbose"]
+allowed-writers = ["pkg.model.*"]
+
+[[tool.heki.read-owners]]
+name = "settings"
+targets = ["pkg.model.Settings.verbose"]
+allowed-readers = ["pkg.model.*"]
+
+[[tool.heki.write-owners]]
+name = "configs"
+targets = ["pkg.model.Config.dry_run"]
+allowed-writers = ["pkg.model.*"]
+
+[[tool.heki.call-owners]]
+name = "transactions"
+targets = ["pkg.model.Transaction.commit"]
+allowed-callers = ["pkg.model.*"]
+
+[[tool.heki.call-owners]]
+name = "ledgers"
+targets = ["pkg.model.Ledger.settle"]
+allowed-callers = ["pkg.model.*"]
+
+[[tool.heki.call-owners]]
+name = "records"
+targets = ["pkg.model.Record.update"]
+allowed-callers = ["pkg.model.*"]
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", ONE_CLASS_MODEL)
+    .write("pkg/use.py", ONE_CLASS_USE);
+    let u = "pkg/use.py";
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            d(u, 16, "MUT205", "parse_raw", "verbose"),
+            d(u, 17, "MUT206", "parse_raw", "verbose"),
+            d(u, 29, "MUT207", "close.<locals>.settle", "settle"),
+            d(u, 35, "MUT205", "tweak", "dry_run"),
+            d(u, 50, "MUT207", "push", "update"),
+            d(u, 61, "MUT205", "mark", "verbose"),
+            d(u, 70, "MUT205", "report", "verbose"),
+        ]
+    );
+}
+
+const MAY_BE_TARGET_MODEL: &str = r#"from collections import OrderedDict
+from functools import cached_property
+from io import TextIOBase
+
+from click import Group
+
+
+class Transaction(OrderedDict):
+    def __int__(self) -> int:
+        return 1
+
+    def commit(self) -> None:
+        pass
+
+
+class Draft:
+    pass
+
+
+class Session:
+    @cached_property
+    def tx(self):
+        return Draft()
+
+
+@TextIOBase.register
+class Output:
+    def commit(self) -> None:
+        pass
+
+
+class Commands(Group):
+    def commit(self) -> None:
+        pass
+"#;
+
+const MAY_BE_TARGET_USE: &str = r#"from io import TextIOBase
+from typing import SupportsInt
+
+from click import Command
+
+from pkg.model import Session, Transaction
+
+
+def through_dicts(records: list[dict]) -> None:
+    def finish(tx):
+        tx.commit()
+
+    finish(records[0])
+
+
+def through_protocol(batches: list[SupportsInt]) -> None:
+    def finish(obj):
+        obj.commit()
+
+    finish(batches[0])
+
+
+def overwritten(s: Session) -> None:
+    s.tx = Transaction()
+    s.tx.commit()
+
+
+def through_streams(items: list[TextIOBase]) -> None:
+    def finish(stream):
+        stream.commit()
+
+    finish(items[0])
+
+
+def through_commands(items: list[Command]) -> None:
+    def finish(group):
+        group.commit()
+
+    finish(items[0])
+"#;
+
+/// Kept under `"unique"`: an object a caller types with a class outside the project that a
+/// target's class may be an instance of, deriving from it through another class outside the
+/// project (`dict` for `Transaction(OrderedDict)`, `click.Command` for `click.Group`, which no
+/// bundled stub holds), implementing a protocol (`SupportsInt`) or registered with an ABC
+/// (`io.TextIOBase`, whose metaclass its base names), and the value of a `cached_property`,
+/// which an assignment to the instance replaces.
+#[test]
+fn unique_keeps_an_object_a_targets_class_may_be() {
+    let p = Project::new("unique_may_be_target");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT204", "MUT207"]
+
+[[tool.heki.call-owners]]
+name = "transactions"
+targets = ["pkg.model.Transaction.commit", "pkg.model.Output.commit", "pkg.model.Commands.commit"]
+allowed-callers = ["pkg.model.*"]
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", MAY_BE_TARGET_MODEL)
+    .write("pkg/use.py", MAY_BE_TARGET_USE);
+    let u = "pkg/use.py";
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            d(u, 11, "MUT207", "through_dicts.<locals>.finish", "commit"),
+            d(
+                u,
+                18,
+                "MUT207",
+                "through_protocol.<locals>.finish",
+                "commit"
+            ),
+            d(u, 25, "MUT207", "overwritten", "commit"),
+            d(u, 30, "MUT207", "through_streams.<locals>.finish", "commit"),
+            d(
+                u,
+                37,
+                "MUT207",
+                "through_commands.<locals>.finish",
+                "commit"
+            ),
+        ]
+    );
+}
+
+const OWN_CLASS_COPY: &str = r#"from typing import Self
+
+
+class Environment:
+    def __init__(self, enable_async: bool = False) -> None:
+        self.is_async = enable_async
+        self.cache: dict[str, str] = {}
+
+    def overlay(self, enable_async: bool | None = None) -> Self:
+        rv = object.__new__(self.__class__)
+        rv.__dict__.update(self.__dict__)
+        rv.cache = {}
+        if enable_async is not None:
+            rv.is_async = enable_async
+        return rv
+
+    def fresh(self) -> Self:
+        rv = self.__class__()
+        rv.cache = {}
+        return rv
+
+
+def clone(obj):
+    rv = object.__new__(obj.__class__)
+    rv.cache = {}
+    return rv
+
+
+class Proxy:
+    def fresh(self) -> "Proxy":
+        rv = self.__class__()
+        rv.is_async = True
+        return rv
+
+
+def _target_attribute(self, name):
+    return object.__getattribute__(self, name)
+
+
+Proxy.__getattribute__ = _target_attribute
+"#;
+
+/// Under `"unique"`, `self.__class__` is the class of `self` where reading it gives it, as
+/// `type(self)` is: a copy made with `object.__new__(self.__class__)` or `self.__class__()` is a
+/// new object of the class, which `fresh-objects = "allow"` lets its maker write. The class of
+/// an object of unknown class stays unknown, and so does `__class__` of a class whose attribute
+/// reads a `__getattribute__` bound after its body runs.
+#[test]
+fn unique_reads_the_class_of_a_copy_from_its_receiver() {
+    let p = Project::new("unique_own_class_copy");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.write-owners]]
+name = "constructed only"
+targets = ["pkg.env.Environment.is_async", "pkg.env.Environment.cache"]
+own-receiver = "allow"
+fresh-objects = "allow"
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/env.py", OWN_CLASS_COPY);
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            d("pkg/env.py", 25, "MUT205", "clone", "cache"),
+            d("pkg/env.py", 32, "MUT205", "Proxy.fresh", "is_async"),
+        ]
+    );
+}
+
 #[test]
 fn strict_reads_and_calls_honor_the_contract_scopes_and_values() {
     let p = strict_access_project("strict_access_scopes", "unresolved = \"report\"\n");
@@ -5030,5 +5424,126 @@ fn a_write_on_what_new_allocates_is_one_of_the_class() {
     assert_eq!(
         message_at(&diags, m, 18),
         "`Pair.__new__` writes `pkg.model.Pair.mark` (by attribute) outside the write owners of `codes`"
+    );
+}
+
+const NEW_AND_DECORATED: &str = r#"from __future__ import annotations
+
+import sys
+from typing import Iterator
+
+
+class A:
+    x = 0
+
+    def __new__(cls):
+        return super().__new__(cls)
+
+    def work(self) -> None:
+        pass
+
+    def __iter__(self) -> Iterator[A]:
+        yield self
+
+
+class B:
+    x = 0
+
+    def work(self) -> None:
+        pass
+
+
+if sys.platform == "win32":
+
+    class Box:
+        def get(self) -> B:
+            return B()
+
+else:
+
+    class Box:
+        def get(self) -> A:
+            return A()
+
+
+def offline(cls):
+    class Local(cls):
+        pass
+
+    return Local
+
+
+@offline
+class Writer:
+    def __init__(self) -> None:
+        self.path = ""
+"#;
+
+const NEW_AND_DECORATED_USE: &str = r#"from pkg.model import A, Box, Writer
+
+
+def change(a):
+    print(a.x)
+    a.work()
+    a.x = 1
+
+
+def made() -> None:
+    a = A()
+    change(a)
+
+
+def boxed() -> None:
+    b = Box().get()
+    b.x = 1
+    print(b.x)
+    b.work()
+
+
+def iterated() -> None:
+    for a in A():
+        a.x = 2
+    type(A())().x = 3
+
+
+def fresh() -> None:
+    w = Writer()
+    w.path = "x"
+"#;
+
+/// Calls of a class with a project `__new__` (`A`) or a project decorator returning a subclass
+/// (`Writer`) run its methods as one candidate only, and change nothing of what the contracts
+/// tie to the object: a helper handed it writes `A.x` at the caller and reads and calls on an
+/// object of unknown class inside, the items its iteration gives and an instance of its type
+/// are of the class, and the decorated class's construction is a new object (`fresh-objects`).
+/// What a method of a class with two `class` statements returns is tied to no class.
+#[test]
+fn a_class_call_heki_does_not_type_as_a_new_instance_keeps_its_contract_reports() {
+    let p = Project::new("new_keeps_contract_reports");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\n\
+         select = [\"MUT201\", \"MUT203\", \"MUT206\", \"MUT207\", \"EFF201\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"store\"\ntargets = [\"A.x\", \"Writer.path\"]\nfresh-objects = \"report\"\n\n\
+         [[tool.heki.read-owners]]\nname = \"look\"\ntargets = [\"A.x\"]\nunresolved = \"unique\"\n\n\
+         [[tool.heki.call-owners]]\nname = \"run\"\ntargets = [\"A.work\"]\nunresolved = \"unique\"\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.use\"]\nforbid-writes = [\"A.x\", \"Writer.path\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", NEW_AND_DECORATED)
+    .write("pkg/use.py", NEW_AND_DECORATED_USE);
+    let u = "pkg/use.py";
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            d(u, 5, "MUT206", "change", "x"),
+            d(u, 6, "MUT207", "change", "work"),
+            d(u, 12, "EFF201", "made", "pure:A.x"),
+            d(u, 12, "MUT201", "made", "A.x"),
+            d(u, 24, "EFF201", "iterated", "pure:A.x"),
+            d(u, 24, "MUT201", "iterated", "A.x"),
+            d(u, 25, "MUT201", "iterated", "A.x"),
+            d(u, 30, "MUT201", "fresh", "Writer.path"),
+        ]
     );
 }

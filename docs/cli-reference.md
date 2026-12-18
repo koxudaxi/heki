@@ -161,6 +161,12 @@ Options:
       --update-baseline
           Generate or shrink-update the Ratchet baseline file, from directories: the entries of files the paths leave out stay as they are
 
+      --accept-moves
+          With `--update-baseline`: let an entry that now matches fewer sites give them to new reports of the same rule and target (a renamed function, a moved file), one site for one, and print a `moved:` line for each. A report no entry can give sites to still refuses the update
+
+      --record-contract <NAME>
+          With `--update-baseline`: record the reports of the contract NAME too, the old violations of a contract added to a project that has a baseline (repeat it for several). A report of any other contract or rule still refuses the update. A NAME no contract has is an error
+
       --no-baseline
           Compare with no Ratchet baseline, not the one the configuration names either: the run shows and judges every report, those the baseline records among them
 
@@ -493,6 +499,9 @@ Options:
 
       --contracts
           Summarize the contracts of the configuration: for each, the entries of its allowing keys by what they name (a module, one function, method, class, or attribute, or a pattern), the entries that allowed nothing in this run, that name nothing, and that another entry of their list covers, each at its place, the violations the baseline records of it, and each `<kind>-defaults` table with how many tables take each of its keys. Changes no file
+
+      --walk <NAME>
+          List the places the `walk-mirrors` contract NAME compares, each with the line of its home that reaches it, and the places each mirror does not read. Changes no file
 
       --color <WHEN>
           When to color the text output, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output is never colored

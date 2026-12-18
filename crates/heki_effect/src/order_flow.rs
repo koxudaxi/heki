@@ -704,7 +704,7 @@ type WorkCalls = FxHashMap<VarId, Vec<((BlockId, usize), VarId)>>;
 
 /// What a path made of a path names: a path made from it (`pathlib.Path`), its text (`str`,
 /// `os.fspath`), or it joined with more parts (`os.path.join`), the first argument.
-const PATH_KEEPING: &[&str] = &[
+pub(crate) const PATH_KEEPING: &[&str] = &[
     "pathlib.Path",
     "pathlib.PurePath",
     "pathlib.PosixPath",

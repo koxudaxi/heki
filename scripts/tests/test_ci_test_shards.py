@@ -9,13 +9,82 @@ from pathlib import Path
 import ci_test_shards as shards
 import pytest
 
-TABLE = shards.read_table(shards.TABLE)
+CONFIGURATIONS = [
+    "linux-coverage",
+    "macos-full",
+    "macos-pull-request",
+    "windows-full",
+    "windows-pull-request",
+]
+TABLE = shards.read_table(shards.table_path("linux-coverage"))
 
 
-def test_the_table_lists_only_names_the_filterset_can_spell() -> None:
-    assert TABLE
-    assert [t for t in TABLE if not shards.NAME.fullmatch(t[2])] == []
-    assert [t for t in TABLE if t[0] < shards.SLOW_SECONDS] == []
+def test_there_is_one_table_per_configuration() -> None:
+    assert sorted(p.stem for p in shards.TABLES.glob("*.tsv")) == CONFIGURATIONS
+    assert not shards.TABLES.with_name("ci_test_durations.tsv").exists()
+
+
+@pytest.mark.parametrize("name", CONFIGURATIONS)
+def test_the_table_lists_only_names_the_filterset_can_spell(name: str) -> None:
+    table = shards.read_table(shards.table_path(name))
+    assert table
+    assert [
+        t
+        for t in table
+        if not shards.NAME.fullmatch(t[1]) or not shards.NAME.fullmatch(t[2])
+    ] == []
+    assert [t for t in table if t[0] < shards.SLOW_SECONDS] == []
+
+
+@pytest.mark.parametrize(
+    "name", ["", "missing", "../ci_test_shards", "linux_coverage", "macos-full.tsv"]
+)
+def test_a_name_that_is_no_table_is_an_error_not_a_fallback(name: str) -> None:
+    with pytest.raises(SystemExit, match="no duration table"):
+        shards.table_path(name)
+
+
+def test_the_plan_reads_the_table_it_is_given(tmp_path: Path) -> None:
+    """Each configuration plans from its own table; the filter names the slow tests of that one."""
+    out = tmp_path / "shard.toml"
+    for name in CONFIGURATIONS:
+        table = shards.read_table(shards.table_path(name))
+        argv = [
+            "plan",
+            "--table",
+            name,
+            "--shard",
+            "1",
+            "--shards",
+            "3",
+            "--out",
+            str(out),
+        ]
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("sys.argv", ["ci_test_shards.py", *argv])
+            assert shards.main() == 0
+        assert out.read_text() == shards.plan(table, 1, 3, "")
+    plans = {
+        n: shards.plan(shards.read_table(shards.table_path(n)), 1, 3, "")
+        for n in CONFIGURATIONS
+    }
+    assert len(set(plans.values())) == len(CONFIGURATIONS)
+
+
+def test_durations_write_the_table_of_their_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "run.log"
+    log.write_text("         PASS [  12.000s] (  1/1) heki::lsp_oracle editing::a\n")
+    monkeypatch.setattr(shards, "TABLES", tmp_path / "tables")
+    monkeypatch.setattr(
+        "sys.argv",
+        ["ci_test_shards.py", "durations", "--table", "macos-full", str(log)],
+    )
+    assert shards.main() == 0
+    assert shards.read_table(tmp_path / "tables" / "macos-full.tsv") == [
+        (12.0, "heki::lsp_oracle", "editing::a")
+    ]
 
 
 @pytest.mark.parametrize("count", [1, 2, 4, 6, 12])
@@ -54,7 +123,9 @@ def test_the_plan_is_a_nextest_configuration(tmp_path: Path) -> None:
 
 def test_a_skipped_binary_takes_no_part_in_the_split() -> None:
     """The shards of a run that leaves `lsp_oracle` out split the other slow tests evenly."""
-    config = tomllib.loads(shards.plan(TABLE, 1, 2, "heki::lsp_oracle"))["profile"]["default"]
+    config = tomllib.loads(shards.plan(TABLE, 1, 2, "heki::lsp_oracle"))["profile"][
+        "default"
+    ]
     assert config["default-filter"].endswith(") & not binary_id(=heki::lsp_oracle)")
     kept = [t for t in TABLE if t[1] != "heki::lsp_oracle"]
     assert kept and len(kept) < len(TABLE)
@@ -70,8 +141,14 @@ def test_the_durations_of_logs_are_read_and_averaged(tmp_path: Path) -> None:
     first = tmp_path / "first.log"
     second = tmp_path / "second.log"
     line = "2026-01-01T00:00:00.0000000Z         PASS [{:>8}s] ({:>3}/9) heki::lsp_oracle {}\n"
-    first.write_text(line.format("10.000", 1, "editing::a") + line.format("2.000", 2, "editing::b"))
-    second.write_text(line.format("40.000", 1, "editing::a") + line.format("8.000", 2, "editing::b"))
+    first.write_text(
+        line.format("10.000", 1, "editing::a") + line.format("2.000", 2, "editing::b")
+    )
+    second.write_text(
+        line.format("40.000", 1, "editing::a") + line.format("8.000", 2, "editing::b")
+    )
     # The second group is scaled down to the first one's total, so `a` is 10 s in both and `b` is
     # below the slow limit.
-    assert shards.measure([[first], [second]]) == [(10.0, "heki::lsp_oracle", "editing::a")]
+    assert shards.measure([[first], [second]]) == [
+        (10.0, "heki::lsp_oracle", "editing::a")
+    ]

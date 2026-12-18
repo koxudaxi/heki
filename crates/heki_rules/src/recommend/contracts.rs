@@ -835,10 +835,10 @@ impl Generated {
     /// trial declares the candidates, so its index has the facts of their contracts, the names
     /// code computes at run time and writes on an object among them, which `heki check` reads
     /// with them.
-    pub(super) fn read_members(&mut self, index: &ProjectIndex) {
+    pub(super) fn read_members(&mut self, index: &ProjectIndex, kb: &EffectiveEcosystemKb) {
         let decls = index.project_decls();
         let members = ClassMembers::new(index);
-        let names = MemberNames::new(index, &decls, &members);
+        let names = MemberNames::new(index, (&decls, kb), &members);
         let mut families: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let mut family = |class: &str| -> Vec<String> {
             (families.entry(class.to_owned()))

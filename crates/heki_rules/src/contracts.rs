@@ -158,6 +158,8 @@ pub(crate) struct ConfigContracts {
     references: References,
     /// [`Contracts::module_members`].
     module_members: bool,
+    /// [`Contracts::walks`]: a `walk-mirrors` contract is declared.
+    walks: bool,
     /// Whether a `read-owners` or `write-owners` target names a module namespace name.
     owner_namespaces: bool,
     /// The module namespace names the `read-owners` and `write-owners` targets and the effect
@@ -526,6 +528,7 @@ impl ConfigContracts {
             references: counts_references(config),
             // A dotted call target may name a name a project module binds (`pkg.run`).
             module_members: call_target_texts(config).any(|t| t.contains(['.', ':'])),
+            walks: !config.walk_mirrors.is_empty(),
             owner_namespaces: !owners.is_empty(),
             namespaces: NamespaceIndex::of(
                 (owners.into_iter())
@@ -544,7 +547,8 @@ impl ConfigContracts {
                 .any(|r| !r.allowed_protocols.is_empty()),
             judges_handed_objects: config.effect_boundaries.iter().any(|b| {
                 !b.forbid_writes.is_empty() && b.fresh_objects.as_deref() != Some("report")
-            }),
+            }) || (config.write_owners.iter())
+                .any(|r| crate::mut_rules::allows_fresh(r.fresh_objects.as_deref())),
             // The tables typing lambdas first, then the boundaries' passed-to tables, which type
             // nothing.
             passed_scopes: (config.lambda_parameters.iter())
@@ -762,6 +766,10 @@ impl Contracts for ConfigContracts {
         self.external.probes
     }
 
+    fn walks(&self) -> bool {
+        self.walks
+    }
+
     fn reads_modules(&self) -> bool {
         self.external.module_reads
     }
@@ -854,6 +862,7 @@ pub fn summary_contracts(
         && !contracts.owner_namespaces
         && contracts.external.is_empty()
         && contracts.passed_scopes.is_empty()
+        && !contracts.walks
     {
         return Ok(None);
     }
@@ -912,13 +921,15 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         locks: selection.is_enabled("EFF109"),
         set_order: selection.is_enabled("EFF112"),
         data_values: selection.is_enabled("DATA102") || selection.is_enabled("DATA103"),
+        listed_paths: selection.is_enabled("DATA105"),
         exclusive: selection.is_enabled("EFF110"),
         // `EFF114` reads which project functions never return normally
-        // (`MustExec::never_returns`), and `EFF109`'s exact tier which calls are made on every
-        // return to every implementation (`CallSite::complete`, `CallSite::on_every_return`).
+        // (`MustExec::never_returns`), and `EFF109`'s exact tier and `EFF125` which calls are
+        // made on every return to every implementation (`CallSite::complete`,
+        // `CallSite::on_every_return`).
         must_effects: crate::eff_rules::MUST_EFFECT_RULES
             .iter()
-            .chain(&["EFF114", "EFF109"])
+            .chain(&["EFF114", "EFF109", "EFF125"])
             .any(|code| selection.is_enabled(code)),
         kept_values: crate::mut_rules::KEPT_VALUE_RULES
             .iter()
@@ -933,6 +944,7 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         // `EFF124` reads the output among the effects around raises.
         output: selection.is_enabled("EFF124"),
         starts: false,
+        waits: false,
         task_scopes: selection.is_enabled("EFF119"),
         fresh_returns: selection.is_enabled("MUT119"),
         // `EFF124` reads the module globals among the effects around raises.
@@ -951,12 +963,14 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         imported_modules: false,
         slot_classes: false,
         environment: false,
+        path_changes: selection.is_enabled("EFF125"),
     }
 }
 
 /// [`opt_in_facts`] with the facts `heki inspect` reads besides the rules: the shared state
 /// functions change, their writes to the output (`ExecEffectKind::Output`), the processes and
-/// threads they start (`heki_effect::EffectSummary::party_starts`), what they return
+/// threads they start (`heki_effect::EffectSummary::party_starts`), where their waits take
+/// their timeout from (`heki_effect::EffectSummary::waits`), what they return
 /// (`returns.origins`), the parameters they only read (`only_reads`), the modules they import
 /// (`imports`), and the calls heki is blind to, a library function the catalog has no entry for
 /// among them (`purity`). `heki check` computes them only for the rules it runs.
@@ -967,6 +981,7 @@ pub fn inspect_facts(selection: &RuleSelection) -> OptInFacts {
         shared_state: true,
         output: true,
         starts: true,
+        waits: true,
         only_read: true,
         dispatch: true,
         raises: true,
@@ -1277,6 +1292,13 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
         ];
         add(&mut out, "invalidation", &r.name, &lists);
     }
+    for r in &config.walk_mirrors {
+        let walks: Vec<Named<'_>> = (r.home.iter().chain(&r.mirrors))
+            .map(|e| (e.function(), e.function()))
+            .collect();
+        let lists = [("home", walks), ("ends-at", functions(&r.ends_at))];
+        add(&mut out, "walk-mirrors", &r.name, &lists);
+    }
     out
 }
 
@@ -1289,6 +1311,7 @@ pub fn contract_table_of_rule(code: &str) -> Option<&'static str> {
         "MUT204" | "MUT207" => "call-owners",
         "EFF201" => "effect-boundaries",
         "MUT208" => "invalidation",
+        "MUT209" => "walk-mirrors",
         "IMP201" | "IMP202" => "import-boundaries",
         "MUT202" => "readonly-returns",
         _ => return None,
@@ -1556,6 +1579,9 @@ impl<'c> ContractRoles<'c> {
         }
         for (place, rule) in config.import_boundaries.iter().enumerate() {
             add("import-boundaries", place, &rule.name, Vec::new());
+        }
+        for (place, rule) in config.walk_mirrors.iter().enumerate() {
+            add("walk-mirrors", place, &rule.name, Vec::new());
         }
         if self.kb.lookup(&fqn).is_some() {
             add("ecosystem", 0, &fqn, vec!["catalog-entry"]);

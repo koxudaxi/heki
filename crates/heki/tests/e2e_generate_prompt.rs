@@ -298,6 +298,7 @@ fn the_json_object_holds_the_same_content_and_follows_its_schema() {
                 "readonly-returns": [
                     {"name": "shared", "producers": ["app.store.shared"], "deep": false},
                 ],
+                "walk-mirrors": [],
                 "write-owners": [{
                     "name": "store",
                     "targets": ["app.store.Store.items"],

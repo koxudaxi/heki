@@ -2,7 +2,7 @@
 
 A contract is a rule about the project's own code that no type can state, such as which functions
 may change an attribute or which modules a package may import. On every run, `heki check` reports
-the code that breaks a contract. There are seven kinds, each an array of tables with a rule of its
+the code that breaks a contract. There are eight kinds, each an array of tables with a rule of its
 own:
 
 | Contract | Declares | Rule |
@@ -14,17 +14,18 @@ own:
 | [`import-boundaries`](imports.md#import-boundaries) | which modules a module may import (experimental) | `IMP201` |
 | [`readonly-returns`](ownership.md#readonly-returns) | results every caller shares | `MUT202` |
 | [`invalidation`](ownership.md#invalidation) | writes that must be announced | `MUT208` |
+| [`walk-mirrors`](walk-mirrors.md#walk-mirrors) | functions that must read the places of a document another function reads, with the same filters on the way | `MUT209` |
 
 A rule runs as soon as the configuration has a table of its kind, an experimental one too, and
 needs no `select`. The rules of the `unresolved` modes (`MUT205`, `MUT206`, `MUT207`, `IMP202`)
 run by default too: a `select` that leaves one out, or an `ignore` naming it, turns it off. The
 page of each kind ([Ownership contracts](ownership.md), [Effect boundaries](effects.md),
-[Import contracts](imports.md)) gives all of its keys and says what the kind reports and what
-it does not see. [Advanced keys](advanced.md) lists the keys that change how a contract matches,
-and [Project checks over heki facts](project-checks.md) shows how to write a check that no
-contract kind covers as a test. For a configuration that an earlier heki reads,
-[Migrating contracts](migrating.md) says what to write in place of each form and key heki no
-longer reads.
+[Import contracts](imports.md), [Walk mirrors](walk-mirrors.md)) gives all of its keys and says
+what the kind reports and what it does not see. [Advanced keys](advanced.md) lists the keys that
+change how a contract matches, and [Project checks over heki facts](project-checks.md) shows how
+to write a check that no contract kind covers as a test. For a configuration that an earlier heki
+reads, [Migrating contracts](migrating.md) says what to write in place of each form and key heki
+no longer reads.
 
 ## An example project
 
@@ -145,8 +146,8 @@ def currency() -> str:
 
 The packages `shop`, `shop.core`, and `shop.web` each have an empty `__init__.py`. The tables
 below go in `pyproject.toml`. A `heki.toml` takes the same tables without the `tool.heki.` prefix
-(`[[write-owners]]`). With all seven tables, `heki check` reports seven functions, one for each
-table, and exits with 1.
+(`[[write-owners]]`). With the seven tables below, `heki check` reports seven functions, one for
+each table, and exits with 1.
 
 ### `write-owners`
 
@@ -247,6 +248,9 @@ message = "After changing a price, call PriceCache.invalidate()."
 Code that changes `Product.price` must call `PriceCache.invalidate()` before it returns. heki
 reports `discount`. `Store.reprice` calls it and is not reported. `allowed-writers` lists the
 functions that may change the target without the call.
+
+The eighth kind, `walk-mirrors`, compares two walks of a loaded document: [Walk
+mirrors](walk-mirrors.md) shows it on an example of its own.
 
 ## How names are read
 
