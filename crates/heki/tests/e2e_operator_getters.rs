@@ -548,10 +548,10 @@ def worker(rows: list[ChainMap[str, int]], pool: ThreadPoolExecutor) -> object:
     assert_eq!(
         found,
         [
-            "pkg/lib.py:9:12: EFF201 [error, heuristic] `direct` reaches blocking_net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
-            "pkg/lib.py:13:12: EFF201 [error, heuristic] `through_getter` reaches blocking_net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
-            "pkg/lib.py:17:12: EFF201 [error, heuristic] `by_key` reaches blocking_net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
-            "pkg/lib.py:21:17: EFF201 [error, heuristic] `mapped` reaches blocking_net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
+            "pkg/lib.py:9:12: EFF201 [error, heuristic] `direct` reaches blocking-net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
+            "pkg/lib.py:13:12: EFF201 [error, heuristic] `through_getter` reaches blocking-net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
+            "pkg/lib.py:17:12: EFF201 [error, heuristic] `by_key` reaches blocking-net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
+            "pkg/lib.py:21:17: EFF201 [error, heuristic] `mapped` reaches blocking-net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
         ],
     );
 }
@@ -1132,9 +1132,10 @@ def several_getter():
 }
 
 /// A getter's call has the tier of the read it makes: `itemgetter("a")(TABLE)` runs what
-/// `TABLE["a"]` runs, the `functools.cache` `__getitem__` of the class of `TABLE`, and both are as
-/// exact as the method's own call, also with the getter held in a module global and called on a
-/// local instance. A parameter whose class has a subclass defining its own `__getitem__` may run
+/// `TABLE["a"]` runs, the `functools.cache` `__getitem__` of the class of `TABLE`, and both have
+/// the tier of the method's own call, also with the getter held in a module global and called on
+/// a local instance: heuristic on a module global, whose class the code at the call does not
+/// establish. A parameter whose class has a subclass defining its own `__getitem__` may run
 /// either method, so its subscript and its getter are heuristic. A value of no known class runs
 /// no method heki knows, and a getter of several keys returns a new tuple. An unpacking runs
 /// `__iter__` when the class has one, not the cached `__getitem__`. A getter a class attribute
@@ -1268,10 +1269,10 @@ def by_untyped_restock(booth: Booth):
     assert_eq!(
         tiers,
         [
-            ("by_getter", "exact"),
-            ("by_subscript", "exact"),
-            ("by_call", "exact"),
-            ("by_held_getter", "exact"),
+            ("by_getter", "heuristic"),
+            ("by_subscript", "heuristic"),
+            ("by_call", "heuristic"),
+            ("by_held_getter", "heuristic"),
             ("by_overridden_getter", "heuristic"),
             ("by_overridden_subscript", "heuristic"),
             ("by_class_getter", "exact"),

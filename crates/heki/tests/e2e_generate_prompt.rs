@@ -243,8 +243,8 @@ targets = ["app.store.Store.items"]
         "write a contract",
         "https://heki.koxudaxi.dev/configuration/#contracts",
         "write the thin wall the maintainers intend in `heki.toml`",
-        "`fail = true` on each table and a `message`",
-        "Do not copy the coupling the code has today into an `allowed-*` list",
+        "with a `message` on each table that says what to do instead",
+        "Do not copy the coupling the code has today into an allowed list",
         "`heki check --baseline <file> --update-baseline`",
     ] {
         assert!(guidance.contains(words), "{words}: {guidance}");

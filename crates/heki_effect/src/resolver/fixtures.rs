@@ -1,19 +1,23 @@
 //! The fixture pytest binds to a parameter of a test or a fixture it calls: the parameter reads
 //! as if annotated with what calling the fixture gives (assumption R9). The module facts come
-//! from the declarations pass ([`PytestDecls`]); [`TypeCtx::fixture_param`] is the one lookup,
-//! which only the Advisory lane's parameter seeding reads.
+//! from the declarations pass ([`PytestDecls`]). One lookup finds the fixtures pytest binds to a
+//! name ([`Binding`]): the Advisory lane's parameter seeding reads their types
+//! ([`TypeCtx::fixture_param`]), and `heki inspect` the fixture functions pytest calls for each
+//! test and fixture ([`TypeCtx::fixture_requests`]).
 
 use super::{KeyKind, ModuleDecls, ProjectDecls, TypeCtx, module_prefix, split_top_level};
-use crate::ModuleInput;
 use crate::types::{Elem, Ty};
+use crate::{FuncKey, ModuleInput};
 use heki_ast::Span;
-use heki_ir::walk::{Budget, FnShape};
+use heki_ir::walk::{self, Budget, FnShape, Visit};
 use heki_ir::{
-    BuiltinKind, Change, ConstLiteral, FunctionKind, GlobalStores, InstKind, IrFunction, VarId,
-    grown_by_functions,
+    BuiltinKind, Change, ConstLiteral, FunctionKind, GlobalStores, InstKind, IrFunction, ParamInfo,
+    VarId, grown_by_functions,
 };
+use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The key [`PytestDecls::parametrized`] holds for a parametrize mark whose names are no
@@ -35,6 +39,9 @@ const GENERATE_TESTS: &str = "pytest_generate_tests";
 
 /// The module attribute pytest reads the plugins to load from.
 const PLUGINS: &str = "pytest_plugins";
+
+/// The module or class attribute pytest reads the marks of its tests from.
+const PYTESTMARK: &str = "pytestmark";
 
 /// pytest's builtin plugins every release heki models has, which an entry of `pytest_plugins`
 /// names by their bare name: pytest imports `pytester` as `_pytest.pytester`, whatever module of
@@ -113,6 +120,15 @@ pub struct PytestDecls {
     /// ([`aliased_parametrize`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub calls: BTreeMap<String, BTreeSet<String>>,
+    /// The fixture names the `usefixtures` marks pytest applies to the tests of a function or
+    /// class name, by its qualname ([`mark_place`]), `""` for the module's.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub uses: BTreeMap<String, BTreeSet<String>>,
+    /// The names the parametrize marks pytest applies to the tests of a function or class give
+    /// values themselves (not `indirect`), placed as [`Self::uses`]: pytest passes the tests
+    /// the values, and calls no fixture of those names for them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub direct: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// The plugins a module's `pytest_plugins` loads.
@@ -147,6 +163,9 @@ pub struct Fixture {
     /// `scope=` is anything but the literal `"function"`: one value serves several tests.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared_scope: bool,
+    /// `autouse=True`: every test in its scope requests it by its name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub autouse: bool,
 }
 
 impl Fixture {
@@ -199,6 +218,7 @@ impl PytestDecls {
             && out.parametrized.is_empty()
             && out.marked.is_empty()
             && out.calls.is_empty()
+            && out.uses.is_empty()
             && !out.generates_tests
             && out.plugins.is_none();
         (scoped(decls) || !empty).then_some(out)
@@ -221,28 +241,20 @@ impl PytestDecls {
         self.parametrizes(name) || (self.marked.keys()).any(|q| self.marks(q, name))
     }
 
-    /// Record the names of a parametrize mark at `span` of `body`: for the function or class
-    /// whose decorator holds it ([`Self::marked`]), else for the module, and for the class of
-    /// a class body too.
+    /// Record the names of a parametrize mark of `body` ([`place_mark`]), and those it gives
+    /// values itself where pytest applies it ([`Self::direct`]): `at` is the function or class
+    /// whose decorator holds it, and whether `pytestmark` holds it.
     fn add_mark(
         &mut self,
         body: &IrFunction,
-        decorated: &[(Span, &str)],
-        span: Span,
-        names: Vec<String>,
+        at: (Option<&str>, bool),
+        (names, direct): (Vec<String>, Vec<String>),
     ) {
-        let holder = (decorated.iter())
-            .find(|(at, _)| at.start <= span.start && span.end <= at.end)
-            .map(|(_, qualname)| *qualname);
-        if let Some(qualname) = holder {
-            (self.marked.entry(qualname.to_owned()).or_default()).extend(names);
-            return;
+        if let Some(place) = mark_place(body, at) {
+            (self.direct.entry(place).or_default()).extend(direct);
         }
-        if body.is_class_body {
-            let class = self.marked.entry(body.qualname.clone()).or_default();
-            class.extend(names.iter().cloned());
-        }
-        self.parametrized.extend(names);
+        let places = (&mut self.marked, &mut self.parametrized);
+        place_mark(places, body, at.0, names);
     }
 
     /// The fixture `name` the module (`owner` `None`) or the class `owner` defines.
@@ -256,6 +268,11 @@ impl PytestDecls {
             .get(name)
             .into_iter()
             .flat_map(BTreeMap::values)
+    }
+
+    /// The fixture the function `qualname` defines, at module level or in a class body.
+    fn fixture_defined_by(&self, qualname: &str) -> Option<&Fixture> {
+        (self.fixtures.values().flat_map(BTreeMap::values)).find(|f| f.function == qualname)
     }
 
     /// The module-level fixture the function `qualname` defines.
@@ -282,6 +299,17 @@ impl PytestDecls {
             .collect();
         let parametrize = |text: &str| text.rsplit('.').next() == Some("parametrize");
         let mut read_names = ReadNames::new(body);
+        let pytestmark = OnceCell::new();
+        // The function or class whose decorator holds the mark the call at `span` makes, and
+        // whether `pytestmark` holds it.
+        let held = |span: Span, dst: Option<VarId>| {
+            let holder = mark_holder(decorated, span);
+            let marks = || pytestmark.get_or_init(|| pytestmark_marks(body, &defs));
+            (
+                holder,
+                holder.is_none() && dst.is_some_and(|d| marks().contains(&d)),
+            )
+        };
         for i in body.blocks.iter().flat_map(|b| &b.insts) {
             let (read, args, kwargs) = match &i.kind {
                 InstKind::MethodCall {
@@ -290,8 +318,15 @@ impl PytestDecls {
                     kwargs,
                     ..
                 } if method == "parametrize" => {
-                    let names = argnames(&defs, args, kwargs);
-                    self.add_mark(body, decorated, i.span, names);
+                    let at = held(i.span, i.kind.dst());
+                    self.add_mark(body, at, parametrized_names(&defs, args, kwargs));
+                    continue;
+                }
+                InstKind::MethodCall { method, args, .. } if method == "usefixtures" => {
+                    let names = (args.iter()).filter_map(|&a| string_literal_var(&defs, a));
+                    if let Some(place) = mark_place(body, held(i.span, i.kind.dst())) {
+                        (self.uses.entry(place).or_default()).extend(names);
+                    }
                     continue;
                 }
                 // `marks.params("db", [...])` of `import marks`.
@@ -318,8 +353,8 @@ impl PytestDecls {
                         || (decls.resolve_dotted(callee, false)).is_some_and(|s| parametrize(&s))
                         || callee_var.is_some_and(|v| read_names.reads_parametrize(v));
                     if named_parametrize {
-                        let names = argnames(&defs, args, kwargs);
-                        self.add_mark(body, decorated, i.span, names);
+                        let at = held(i.span, i.kind.dst());
+                        self.add_mark(body, at, parametrized_names(&defs, args, kwargs));
                         continue;
                     }
                     // The name the callee reads, through the body's own names for it (`local =
@@ -331,8 +366,8 @@ impl PytestDecls {
             };
             let resolved = decls.resolve_dotted(&read, false);
             if resolved.as_deref().is_some_and(parametrize) {
-                let names = argnames(&defs, args, kwargs);
-                self.add_mark(body, decorated, i.span, names);
+                let at = held(i.span, i.kind.dst());
+                self.add_mark(body, at, parametrized_names(&defs, args, kwargs));
             } else if let Some(object) = resolved
                 && imported(&read, decls)
                 && !pytest_object(&object)
@@ -342,6 +377,119 @@ impl PytestDecls {
                 names.extend(argnames(&defs, args, kwargs));
             }
         }
+    }
+}
+
+/// Record the names of a mark of `body`: in `by_holder` for the function or class `holder`
+/// whose decorator holds it, else in `outside` (it may apply to any test of the module), and in
+/// `by_holder` for the class of a class body too.
+fn place_mark(
+    (by_holder, outside): (
+        &mut BTreeMap<String, BTreeSet<String>>,
+        &mut BTreeSet<String>,
+    ),
+    body: &IrFunction,
+    holder: Option<&str>,
+    names: Vec<String>,
+) {
+    if let Some(qualname) = holder {
+        (by_holder.entry(qualname.to_owned()).or_default()).extend(names);
+        return;
+    }
+    if body.is_class_body {
+        let class = by_holder.entry(body.qualname.clone()).or_default();
+        class.extend(names.iter().cloned());
+    }
+    outside.extend(names);
+}
+
+/// The function or class whose decorator holds the mark at `span`.
+fn mark_holder<'d>(decorated: &[(Span, &'d str)], span: Span) -> Option<&'d str> {
+    (decorated.iter())
+        .find(|(at, _)| at.start <= span.start && span.end <= at.end)
+        .map(|(_, qualname)| *qualname)
+}
+
+/// Where pytest applies a mark of `body` held `at` ([`PytestDecls::read_body`]): to the tests of
+/// the function or class whose decorator holds it, or for a mark in `pytestmark`, of the class
+/// of a class body or of the module (`""`). A mark bound to another name is not followed.
+fn mark_place(body: &IrFunction, at: (Option<&str>, bool)) -> Option<String> {
+    match at {
+        (Some(holder), _) => Some(holder.to_owned()),
+        (None, false) => None,
+        (None, true) if body.is_class_body => Some(body.qualname.clone()),
+        (None, true) => Some(String::new()),
+    }
+}
+
+/// The marks `body` binds to `pytestmark`: the value it stores under the name, or each item of
+/// the list or tuple display it stores there.
+fn pytestmark_marks(body: &IrFunction, defs: &FxHashMap<VarId, &InstKind>) -> FxHashSet<VarId> {
+    let insts = body.blocks.iter().flat_map(|b| &b.insts);
+    let stored = insts.filter_map(|i| match &i.kind {
+        InstKind::StoreGlobal { name, value } if name == PYTESTMARK => Some(*value),
+        InstKind::Copy { dst, src } if body.var_name(*dst) == Some(PYTESTMARK) => Some(*src),
+        _ => i
+            .kind
+            .dst()
+            .filter(|&d| body.var_name(d) == Some(PYTESTMARK)),
+    });
+    let items = stored.flat_map(|value| match defs.get(&value) {
+        Some(InstKind::AllocBuiltin {
+            kind: BuiltinKind::List | BuiltinKind::Tuple,
+            elems,
+            ..
+        }) => elems.clone(),
+        _ => vec![value],
+    });
+    items.collect()
+}
+
+/// The names a parametrize call gives values ([`argnames`]), and those of them it gives values
+/// itself: all but those it hands to their fixtures by `indirect`, none when heki cannot read
+/// `indirect`.
+fn parametrized_names(
+    defs: &FxHashMap<VarId, &InstKind>,
+    args: &[VarId],
+    kwargs: &[(Option<String>, VarId)],
+) -> (Vec<String>, Vec<String>) {
+    let names = argnames(defs, args, kwargs);
+    let indirect = indirect_names(defs, args, kwargs, &names).unwrap_or_else(|| names.clone());
+    let direct: Vec<String> = (names.iter())
+        .filter(|n| !indirect.contains(n))
+        .cloned()
+        .collect();
+    (names, direct)
+}
+
+/// The names of `names` a parametrize call gives its fixtures (`indirect=True`, or a list or
+/// tuple of names), none without `indirect`; `None` when heki cannot read the argument.
+fn indirect_names(
+    defs: &FxHashMap<VarId, &InstKind>,
+    args: &[VarId],
+    kwargs: &[(Option<String>, VarId)],
+    names: &[String],
+) -> Option<Vec<String>> {
+    let indirect = (kwargs.iter())
+        .find(|(k, _)| k.as_deref() == Some("indirect"))
+        .map(|(_, v)| *v)
+        .or_else(|| args.get(2).copied());
+    let Some(indirect) = indirect else {
+        return Some(Vec::new());
+    };
+    match defs.get(&indirect)? {
+        InstKind::Const {
+            literal: ConstLiteral::Bool(all),
+            ..
+        } => Some(if *all { names.to_vec() } else { Vec::new() }),
+        InstKind::AllocBuiltin {
+            kind: BuiltinKind::List | BuiltinKind::Tuple,
+            elems,
+            ..
+        } => (elems.iter())
+            .map(|&e| string_literal_var(defs, e))
+            .collect(),
+        _ => None,
     }
 }
 
@@ -727,6 +875,7 @@ fn fixture_of(f: &IrFunction, decls: &ModuleDecls) -> Option<Fixture> {
     let shared_scope = argument("**").is_some()
         || argument("scope")
             .is_some_and(|value| string_literal(value).is_none_or(|scope| scope != "function"));
+    let autouse = argument("autouse").is_some_and(|value| value == "True");
     Some(Fixture {
         name: renamed.clone().unwrap_or_else(|| f.name.clone()),
         function: f.qualname.clone(),
@@ -738,6 +887,7 @@ fn fixture_of(f: &IrFunction, decls: &ModuleDecls) -> Option<Fixture> {
         ),
         is_async: matches!(f.kind, FunctionKind::Async | FunctionKind::AsyncGenerator),
         shared_scope,
+        autouse,
     })
 }
 
@@ -764,6 +914,7 @@ fn string_literal(text: &str) -> Option<String> {
 }
 
 /// Who requests a fixture by a parameter, and so where pytest's lookup starts.
+#[derive(Clone, Copy)]
 struct Requester<'f> {
     module: &'f str,
     /// The class of a test method or of a fixture defined in a class body, by qualname.
@@ -773,10 +924,277 @@ struct Requester<'f> {
     overriding: Option<&'f Fixture>,
 }
 
+/// How a test or a fixture requests a fixture ([`FixtureRequest`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestedBy {
+    /// A parameter of that name.
+    Parameter,
+    /// A `usefixtures` mark of the test, its class, or its module.
+    Usefixtures,
+    /// An autouse fixture of that name in the test's scope.
+    Autouse,
+}
+
+/// A fixture name a test or a fixture requests for the tests of a module, and the fixture
+/// functions of the project pytest may call for it.
+#[derive(Debug, Clone)]
+pub struct FixtureRequest {
+    pub requester: FuncKey,
+    pub name: String,
+    pub by: RequestedBy,
+    pub fixtures: Vec<FuncKey>,
+}
+
+/// A test or a fixture for which pytest calls a fixture function ([`FixtureCallers`]).
+#[derive(Debug, Clone)]
+pub struct FixtureCaller {
+    pub requester: FuncKey,
+    /// The requester's `def` statement without its decorators.
+    pub span: Span,
+    /// The fixture name it requests.
+    pub name: String,
+    pub by: RequestedBy,
+    /// How many fixture functions pytest may call for the name there, over the tests it serves.
+    pub candidates: usize,
+}
+
+/// The tests and fixtures for which pytest calls each fixture function of the project
+/// ([`TypeCtx::fixture_requests`] of every module pytest reads), found on the first ask for a
+/// fixture function.
+pub struct FixtureCallers<'p> {
+    decls: &'p ProjectDecls,
+    kb: &'p EffectiveEcosystemKb,
+    inputs: Vec<ModuleInput<'p>>,
+    by_fixture: OnceCell<FxHashMap<FuncKey, Vec<FixtureCaller>>>,
+}
+
+impl<'p> FixtureCallers<'p> {
+    /// The callers among the modules of `inputs`.
+    pub fn new(
+        decls: &'p ProjectDecls,
+        kb: &'p EffectiveEcosystemKb,
+        inputs: impl IntoIterator<Item = ModuleInput<'p>>,
+    ) -> Self {
+        let read = |input: &ModuleInput<'_>| {
+            (decls.module(&input.module_name)).is_some_and(|m| m.pytest.is_some())
+        };
+        Self {
+            decls,
+            kb,
+            inputs: inputs.into_iter().filter(read).collect(),
+            by_fixture: OnceCell::new(),
+        }
+    }
+
+    /// The tests and fixtures for which pytest calls `fixture`, by requester.
+    pub fn requesters_of(&self, fixture: &FuncKey) -> &[FixtureCaller] {
+        let pytest = (self.decls.module(&fixture.module)).and_then(|m| m.pytest.as_deref());
+        if !pytest.is_some_and(|p| p.fixture_defined_by(&fixture.qualname).is_some()) {
+            return &[];
+        }
+        let by_fixture = self.by_fixture.get_or_init(|| self.requesters_by_fixture());
+        by_fixture.get(fixture).map_or(&[], Vec::as_slice)
+    }
+
+    fn requesters_by_fixture(&self) -> FxHashMap<FuncKey, Vec<FixtureCaller>> {
+        let functions: FxHashMap<(&str, &str), &IrFunction> = (self.inputs.iter())
+            .flat_map(|input| {
+                let module = input.module_name.as_str();
+                (input.ir.functions.iter()).map(move |f| ((module, f.qualname.as_str()), f))
+            })
+            .collect();
+        let function_of =
+            |key: &FuncKey| (functions.get(&(key.module.as_str(), key.qualname.as_str()))).copied();
+        let mut requests: BTreeMap<(FuncKey, String), (RequestedBy, BTreeSet<FuncKey>)> =
+            BTreeMap::new();
+        for input in &self.inputs {
+            let cx = TypeCtx::new(input, self.decls, self.kb);
+            for request in cx.fixture_requests(&function_of) {
+                let key = (request.requester, request.name);
+                let (_, fixtures) = requests.entry(key).or_insert((request.by, BTreeSet::new()));
+                fixtures.extend(request.fixtures);
+            }
+        }
+        let mut out: FxHashMap<FuncKey, Vec<FixtureCaller>> = FxHashMap::default();
+        let spans = (requests.into_iter())
+            .filter_map(|(key, found)| Some((function_of(&key.0)?.undecorated, key, found)));
+        for (span, (requester, name), (by, fixtures)) in spans {
+            for fixture in &fixtures {
+                out.entry(fixture.clone()).or_default().push(FixtureCaller {
+                    requester: requester.clone(),
+                    span,
+                    name: name.clone(),
+                    by,
+                    candidates: fixtures.len(),
+                });
+            }
+        }
+        out
+    }
+}
+
+/// The fixtures the collected tests of one module reach ([`TypeCtx::fixture_requests`]): each
+/// fixture function once, the lookups made, and the requests found.
+#[derive(Default)]
+struct TestClosure {
+    /// The fixture functions reached, with their declarations.
+    nodes: Vec<(FuncKey, Fixture)>,
+    index: FxHashMap<FuncKey, usize>,
+    /// What the lookup of a name finds from the class of a test (`None` at module level), or
+    /// past the place of the overriding fixture of [`Self::nodes`].
+    found: FxHashMap<(Option<String>, String, Option<usize>), Vec<usize>>,
+    /// By requester and name, how it requests the name, and the fixture functions found.
+    edges: BTreeMap<(FuncKey, String), (RequestedBy, BTreeSet<FuncKey>)>,
+}
+
+impl TestClosure {
+    /// The fixtures the lookup of `name` finds for a test of `requester`'s place, or past the
+    /// place of the fixture `overriding` of [`Self::nodes`] when that fixture requests the name
+    /// it defines.
+    fn fixtures_for(
+        &mut self,
+        cx: &TypeCtx<'_>,
+        requester: &Requester<'_>,
+        name: &str,
+        overriding: Option<usize>,
+    ) -> Vec<usize> {
+        let class = overriding
+            .is_none()
+            .then(|| requester.class.map(str::to_owned));
+        let key = (class.flatten(), name.to_owned(), overriding);
+        if let Some(found) = self.found.get(&key) {
+            return found.clone();
+        }
+        let found = match overriding {
+            None => cx.fixture_lookup::<FixtureFunctions>(name, requester),
+            Some(g) => {
+                let (function, fixture) = &self.nodes[g];
+                let place = Requester {
+                    module: &function.module,
+                    class: fixture.owner.as_deref(),
+                    overriding: Some(fixture),
+                };
+                cx.fixture_lookup::<FixtureFunctions>(name, &place)
+            }
+        };
+        let keys = found.map_or_else(Vec::new, |found| found.0);
+        let found: Vec<usize> = (keys.into_iter())
+            .filter_map(|key| self.fixture_node(cx, key))
+            .filter(|&g| Some(g) != overriding)
+            .collect();
+        self.found.insert(key, found.clone());
+        found
+    }
+
+    /// The node of the fixture function `key`.
+    fn fixture_node(&mut self, cx: &TypeCtx<'_>, key: FuncKey) -> Option<usize> {
+        if let Some(&g) = self.index.get(&key) {
+            return Some(g);
+        }
+        let pytest = cx.project.module(&key.module)?.pytest.as_deref()?;
+        let fixture = pytest.fixture_defined_by(&key.qualname)?.clone();
+        self.index.insert(key.clone(), self.nodes.len());
+        self.nodes.push((key, fixture));
+        Some(self.nodes.len() - 1)
+    }
+
+    /// Record that `requester` requests `name` `by` and gets the fixtures `found`.
+    fn record(&mut self, requester: &FuncKey, name: &str, by: RequestedBy, found: &[usize]) {
+        if found.is_empty() {
+            return;
+        }
+        let key = (requester.clone(), name.to_owned());
+        let (_, fixtures) = self.edges.entry(key).or_insert((by, BTreeSet::new()));
+        fixtures.extend(found.iter().map(|&g| self.nodes[g].0.clone()));
+    }
+}
+
+/// What the classes of a test's node give it ([`TypeCtx::class_marks`]).
+#[derive(Default)]
+struct ClassMarks {
+    /// The names their `usefixtures` marks and autouse fixtures request.
+    requests: Vec<(String, RequestedBy)>,
+    /// The names their parametrize marks give values themselves ([`PytestDecls::direct`]).
+    direct: BTreeSet<String>,
+}
+
+/// pytest may pass a fixture to the parameter: it has no default and is no `*args` or
+/// `**kwargs`.
+fn fixture_bindable(p: &ParamInfo) -> bool {
+    !(p.has_default || p.is_vararg || p.is_kwarg)
+}
+
+/// What the lookup of the fixture pytest binds to a name gives for the fixtures it finds: the
+/// type the requester receives ([`TypeCtx::fixture_param`]), or the fixture functions pytest
+/// calls ([`TypeCtx::fixture_requests`]).
+pub(super) trait Binding: Clone {
+    /// What the fixture `fixture` of `module` gives; `None` when heki cannot tell.
+    fn of_fixture(cx: &TypeCtx<'_>, module: &str, fixture: &Fixture) -> Option<Self>;
+    /// What pytest's own fixture `name` gives; `None` for none.
+    fn builtin(cx: &TypeCtx<'_>, name: &str) -> Option<Self>;
+    /// What either of two answers gives; `None` when heki cannot tell.
+    fn either(self, other: &Self) -> Option<Self>;
+    /// The answers per name of [`TypeCtx::plugin_fixtures`] the context keeps.
+    fn kept_plugins<'c>(cx: &'c TypeCtx<'_>) -> Option<&'c Kept<Option<PluginFixtures<Self>>>>;
+}
+
+/// Answers a context keeps per fixture name.
+pub(super) type Kept<T> = RefCell<FxHashMap<String, T>>;
+
+impl Binding for Ty {
+    fn of_fixture(cx: &TypeCtx<'_>, module: &str, fixture: &Fixture) -> Option<Self> {
+        cx.fixture_ty(module, fixture)
+    }
+
+    fn builtin(cx: &TypeCtx<'_>, name: &str) -> Option<Self> {
+        cx.kb.fixture_class(name).map(Ty::inst)
+    }
+
+    fn either(self, other: &Self) -> Option<Self> {
+        self.join(other)
+    }
+
+    fn kept_plugins<'c>(cx: &'c TypeCtx<'_>) -> Option<&'c Kept<Option<PluginFixtures<Self>>>> {
+        Some(&cx.fixture_plugins)
+    }
+}
+
+/// The fixture functions of the project pytest may call for a name, each once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixtureFunctions(pub Vec<FuncKey>);
+
+impl Binding for FixtureFunctions {
+    fn of_fixture(_: &TypeCtx<'_>, module: &str, fixture: &Fixture) -> Option<Self> {
+        let key = FuncKey {
+            module: module.to_owned(),
+            qualname: fixture.function.clone(),
+        };
+        Some(Self(vec![key]))
+    }
+
+    /// pytest's own fixtures are no functions of the project.
+    fn builtin(_: &TypeCtx<'_>, _: &str) -> Option<Self> {
+        None
+    }
+
+    fn either(mut self, other: &Self) -> Option<Self> {
+        for key in &other.0 {
+            if !self.0.contains(key) {
+                self.0.push(key.clone());
+            }
+        }
+        Some(self)
+    }
+
+    fn kept_plugins<'c>(_: &'c TypeCtx<'_>) -> Option<&'c Kept<Option<PluginFixtures<Self>>>> {
+        None
+    }
+}
+
 /// The plugin modules giving a fixture of one name ([`TypeCtx::plugin_fixtures`]).
-#[derive(Clone, Default)]
-pub(super) struct PluginFixtures {
-    found: Vec<PluginFixture>,
+#[derive(Clone)]
+pub(super) struct PluginFixtures<A = Ty> {
+    found: Vec<PluginFixture<A>>,
     /// One `pytest_plugins` names every plugin found, and no other names any of them: pytest
     /// registers them in its order, so the last one gives the fixture.
     one_list: bool,
@@ -784,14 +1202,14 @@ pub(super) struct PluginFixtures {
 
 /// A fixture a plugin module of `pytest_plugins` registers.
 #[derive(Clone)]
-pub(super) struct PluginFixture {
+pub(super) struct PluginFixture<A> {
     /// The entry of `pytest_plugins` that registers it.
     plugin: String,
     /// The module defining the fixture function, which a module binding it registers under its
     /// own name, and the function's qualname.
     module: String,
     function: String,
-    ty: Ty,
+    answer: A,
 }
 
 /// The names a module binds by the fqn of their object, each with its place in
@@ -898,7 +1316,7 @@ impl TypeCtx<'_> {
 
     /// The fixture `f` defines (`None` for a test) and who requests, for parameter `i` of `f`
     /// when pytest binds that parameter to a fixture: the parameter has no default and is no
-    /// `*args` or `**kwargs`, and `f` is a collected test or a fixture, no parametrize mark
+    /// `*args` or `**kwargs`, and `f` is a collected `def` test or a fixture, no parametrize mark
     /// names the parameter.
     fn fixture_request<'f>(
         &'f self,
@@ -913,9 +1331,7 @@ impl TypeCtx<'_> {
             return None;
         }
         let pytest = self.module.pytest.as_deref();
-        let own = fixture_of(f, self.module)
-            .and_then(|fixture| pytest?.fixture(fixture.owner.as_deref(), &fixture.name))
-            .filter(|fixture| fixture.function == f.qualname);
+        let own = self.own_fixture(f);
         let name = p.name.as_str();
         let requester = match own {
             Some(fixture) => {
@@ -932,6 +1348,10 @@ impl TypeCtx<'_> {
             }
             None => {
                 let requester = self.collected_test(f)?;
+                // Only a plugin heki does not read runs an `async def` test.
+                if f.kind != FunctionKind::Sync {
+                    return None;
+                }
                 let parametrized = pytest.is_some_and(|d| d.parametrizes(name))
                     || self.marks_parametrize(f, &requester, name)
                     || self.aliased_marks(name).any(|m| m == requester.module);
@@ -942,6 +1362,187 @@ impl TypeCtx<'_> {
             }
         };
         Some((own, requester))
+    }
+
+    /// The fixtures pytest calls for each collected test of the module, and those it calls for
+    /// them in turn. A test requests each name once: by its parameters, then by the
+    /// `usefixtures` marks of the test, its classes and its module, then as an autouse fixture
+    /// in its scope. A name a parametrize mark of the test or its classes gives a value directly
+    /// is the test's own value, for which pytest calls no fixture, in the fixtures it calls
+    /// too. pytest looks the names of a fixture's parameters up from the test, so the fixture
+    /// gets the one the test sees, and a fixture requesting the name it defines gets the one its
+    /// own place overrides. A name heki cannot look up has none, and a fixture with decorators
+    /// other than marks requests none. `function_of` gives the functions of the project's
+    /// fixtures.
+    pub(crate) fn fixture_requests<'f>(
+        &self,
+        function_of: &dyn Fn(&FuncKey) -> Option<&'f IrFunction>,
+    ) -> Vec<FixtureRequest> {
+        let mut closure = TestClosure::default();
+        if !self.kb.pytest_discovery_known() {
+            return Vec::new();
+        }
+        let module = self.module_name();
+        let pytest = self.module.pytest.as_deref();
+        let module_wide: OnceCell<Vec<(String, RequestedBy)>> = OnceCell::new();
+        let mut class_wide: FxHashMap<&str, ClassMarks> = FxHashMap::default();
+        let functions =
+            (self.ir.functions.iter()).filter(|f| !f.is_module_body && !f.is_class_body);
+        for f in functions {
+            if self.own_fixture(f).is_some() {
+                continue;
+            }
+            let Some(requester) = self.collected_test(f) else {
+                continue;
+            };
+            let test = FuncKey {
+                module: module.to_owned(),
+                qualname: f.qualname.clone(),
+            };
+            let marks = (requester.class).map(|class| {
+                &*class_wide
+                    .entry(class)
+                    .or_insert_with(|| self.class_marks(class))
+            });
+            let direct = |place: &str| pytest.and_then(|d| d.direct.get(place)).into_iter();
+            let class_direct = marks.map(|m| &m.direct).into_iter();
+            let mut asked: FxHashSet<&str> = (direct(&f.qualname).chain(class_direct))
+                .chain(direct(""))
+                .flatten()
+                .map(String::as_str)
+                .collect();
+            let skipped = asked.clone();
+            let params = (f.params.iter())
+                .filter(|p| fixture_bindable(p))
+                .map(|p| (p.name.clone(), RequestedBy::Parameter));
+            let own_uses = (pytest
+                .and_then(|d| d.uses.get(&f.qualname))
+                .into_iter()
+                .flatten())
+            .map(|name| (name.clone(), RequestedBy::Usefixtures));
+            let class_uses = marks.into_iter().flat_map(|m| m.requests.iter().cloned());
+            let module_uses = module_wide
+                .get_or_init(|| self.module_requests())
+                .iter()
+                .cloned();
+            let names: Vec<(String, RequestedBy)> = params
+                .chain(own_uses)
+                .chain(class_uses)
+                .chain(module_uses)
+                .collect();
+            let mut starts = Vec::new();
+            for (name, by) in &names {
+                if asked.insert(name) {
+                    let found = closure.fixtures_for(self, &requester, name, None);
+                    closure.record(&test, name, *by, &found);
+                    starts.extend(found);
+                }
+            }
+            let budget = Budget::unmetered("fixture closure");
+            let next = |g: usize, next: &mut Vec<usize>| {
+                let (key, fixture) = closure.nodes[g].clone();
+                let read = function_of(&key).zip(self.project.module(&key.module));
+                let params = read.into_iter().flat_map(|(function, decls)| {
+                    let marks_only = (function.decorators.iter())
+                        .all(|d| is_fixture_decorator(d, decls) || is_mark(d, decls));
+                    (function.params.iter()).filter(move |p| marks_only && fixture_bindable(p))
+                });
+                for p in params.filter(|p| !skipped.contains(&*p.name)) {
+                    let overriding = (p.name == fixture.name).then_some(g);
+                    let found = closure.fixtures_for(self, &requester, &p.name, overriding);
+                    closure.record(&key, &p.name, RequestedBy::Parameter, &found);
+                    next.extend(found);
+                }
+            };
+            // An unmetered walk ends known: the requests are recorded on the way.
+            let _ = walk::reach(&budget, starts, next, |_| Visit::<()>::Expand);
+        }
+        (closure.edges.into_iter())
+            .map(|((requester, name), (by, fixtures))| FixtureRequest {
+                requester,
+                name,
+                by,
+                fixtures: fixtures.into_iter().collect(),
+            })
+            .collect()
+    }
+
+    /// The names a test of the module requests whatever its class: those of its module's
+    /// `usefixtures` marks in `pytestmark`, and the autouse fixtures of its module, of the
+    /// `conftest.py` files above it, and of the plugins `pytest_plugins` names.
+    fn module_requests(&self) -> Vec<(String, RequestedBy)> {
+        let module = self.module_name();
+        let used = (self.module.pytest.iter()).flat_map(|d| d.uses.get("").into_iter().flatten());
+        let declaring =
+            (self.project.pytest_modules(PLUGINS).iter()).filter_map(|m| self.project.module(m));
+        let plugins = plugin_modules(declaring).unwrap_or_default();
+        let places = (std::iter::once(module.to_owned()).chain(self.conftests(module))).chain(
+            (plugins.into_iter())
+                .filter(|p| !pytest_own(p))
+                .map(str::to_owned),
+        );
+        let autouse = (places.filter_map(|m| self.project.module(&m)))
+            .flat_map(|decls| self.autouse_at(decls));
+        (used.map(|name| (name.clone(), RequestedBy::Usefixtures)))
+            .chain(autouse.map(|name| (name, RequestedBy::Autouse)))
+            .collect()
+    }
+
+    /// The marks of the project classes whose marks and fixtures apply to the tests of the class
+    /// `class` of the module ([`Self::node_classes`]), and the autouse fixtures of each of
+    /// pytest's class nodes: the fixtures its class's attributes hold by MRO, so that a class
+    /// defining a fixture of the name an autouse fixture of a base has turns it off.
+    fn class_marks(&self, class: &str) -> ClassMarks {
+        let mut out = ClassMarks::default();
+        let mut autouse = Vec::new();
+        for node in enclosing_classes(self.module_name(), class) {
+            let mut held = FxHashSet::default();
+            let classes = (self.project.mro_of(&node).into_iter())
+                .filter(|c| self.project.is_project_class(c));
+            let places = classes.filter_map(|c| {
+                let (module, decls) = self.project_module_of(&c)?;
+                let owner = c[module.len()..].strip_prefix('.').unwrap_or(&c).to_owned();
+                Some((owner, decls.pytest.as_deref()?))
+            });
+            for (owner, pytest) in places {
+                let marked = pytest.uses.get(&owner).into_iter().flatten();
+                (out.requests).extend(marked.map(|name| (name.clone(), RequestedBy::Usefixtures)));
+                out.direct
+                    .extend(pytest.direct.get(&owner).into_iter().flatten().cloned());
+                let defined = pytest.fixtures.values().flat_map(BTreeMap::values);
+                let own = defined.filter(|f| f.owner.as_deref() == Some(&owner));
+                let visible = own.filter(|f| held.insert(f.name.clone()));
+                let on = visible.filter(|f| f.autouse);
+                autouse.extend(on.map(|f| (f.name.clone(), RequestedBy::Autouse)));
+            }
+        }
+        out.requests.extend(autouse);
+        out
+    }
+
+    /// The names of the autouse fixtures `decls` registers at module level: those it defines,
+    /// and those it binds by name (`from fixtures import reset`), under the name pytest
+    /// registers each by.
+    fn autouse_at(&self, decls: &ModuleDecls) -> Vec<String> {
+        let defined = (decls.pytest.iter())
+            .flat_map(|d| d.fixtures.values().flat_map(BTreeMap::values))
+            .filter(|f| f.autouse && f.owner.is_none())
+            .map(|f| f.name.clone());
+        let bound = bindings(decls).filter_map(|(name, target)| match self.bound_fixture(target) {
+            Bound::Fixture(_, f) if f.autouse => {
+                Some(if f.renamed { f.name } else { name.clone() })
+            }
+            _ => None,
+        });
+        defined.chain(bound).collect()
+    }
+
+    /// The fixture of the module's declarations `f` defines.
+    fn own_fixture(&self, f: &IrFunction) -> Option<&Fixture> {
+        let pytest = self.module.pytest.as_deref()?;
+        let fixture = fixture_of(f, self.module)?;
+        (pytest.fixture(fixture.owner.as_deref(), &fixture.name))
+            .filter(|fixture| fixture.function == f.qualname)
     }
 
     /// Whether pytest gives parameter `i` of the collected test `f` a fixture value each test
@@ -1084,16 +1685,16 @@ impl TypeCtx<'_> {
     }
 
     /// Where the lookup of the test `f` starts, when pytest's default discovery collects it: a
-    /// plain `def test*` at module level of a `test_*.py` or `*_test.py` module, or a method
-    /// `test*` of a class `Test*` that has no `__init__` or `__new__` and derives from project
-    /// classes only (pytest passes no fixtures to a `unittest.TestCase`). Every decorator is one
-    /// of pytest's marks.
+    /// `def test*` or `async def test*` at module level of a `test_*.py` or `*_test.py` module,
+    /// or a method `test*` of a class `Test*` that has no `__init__` or `__new__` and derives
+    /// from project classes only (pytest passes no fixtures to a `unittest.TestCase`). Every
+    /// decorator is one of pytest's marks.
     fn collected_test<'f>(&'f self, f: &'f IrFunction) -> Option<Requester<'f>> {
         let module = self.module_name();
         let marks_only = f.decorators.iter().all(|d| is_mark(d, self.module));
         if !collected_file(self.module)
             || !marks_only
-            || f.kind != FunctionKind::Sync
+            || !matches!(f.kind, FunctionKind::Sync | FunctionKind::Async)
             || !f.name.starts_with("test")
         {
             return None;
@@ -1207,8 +1808,8 @@ impl TypeCtx<'_> {
             .collect()
     }
 
-    /// The type of the fixture `name` the lookup from `requester` finds.
-    fn fixture_lookup(&self, name: &str, requester: &Requester<'_>) -> Option<Ty> {
+    /// What the fixture `name` the lookup from `requester` finds gives.
+    fn fixture_lookup<A: Binding>(&self, name: &str, requester: &Requester<'_>) -> Option<A> {
         let skip = requester.overriding;
         // An overriding fixture of a class starts past its class's node.
         let classes = (requester.class).map_or_else(Vec::new, |class| {
@@ -1219,7 +1820,7 @@ impl TypeCtx<'_> {
             let owner = class[module.len()..].strip_prefix('.')?;
             let defined = (decls.pytest.as_ref()).and_then(|d| d.fixture(Some(owner), name));
             if let Some(fixture) = defined {
-                return self.fixture_ty(module, fixture);
+                return A::of_fixture(self, module, fixture);
             }
         }
         let places =
@@ -1232,7 +1833,7 @@ impl TypeCtx<'_> {
                 continue;
             }
             match self.module_step(&place, decls, name) {
-                Step::Found(m, f) => return self.fixture_ty(&m, &f),
+                Step::Found(m, f) => return A::of_fixture(self, &m, &f),
                 Step::Open => return None,
                 Step::Next => {}
             }
@@ -1252,7 +1853,7 @@ impl TypeCtx<'_> {
     /// A fixture overriding the name asks for the fixture it overrides: its own registration is
     /// left out. Another plugin may be registered before or after it, which heki cannot tell,
     /// so the name is open then; with none, the overridden fixture is pytest's own.
-    fn plugin_lookup(&self, name: &str, overriding: Option<&Fixture>) -> Option<Ty> {
+    fn plugin_lookup<A: Binding>(&self, name: &str, overriding: Option<&Fixture>) -> Option<A> {
         let PluginFixtures {
             mut found,
             one_list,
@@ -1262,7 +1863,7 @@ impl TypeCtx<'_> {
             found.retain(|p| !(p.module == self.module_name() && p.function == own.function));
             if found.len() < before {
                 return match found.is_empty() {
-                    true => self.kb.fixture_class(name).map(Ty::inst),
+                    true => A::builtin(self, name),
                     false => None,
                 };
             }
@@ -1284,15 +1885,15 @@ impl TypeCtx<'_> {
         }
     }
 
-    /// The type of the fixture `name` among the plugin fixtures `plugins`, the last one when one
+    /// What the fixture `name` among the plugin fixtures `plugins` gives, the last one when one
     /// list orders them, joined with pytest's own fixture unless a plugin is `registered`
     /// before the test.
-    fn plugins_then_builtin(
+    fn plugins_then_builtin<A: Binding>(
         &self,
         name: &str,
-        plugins: PluginFixtures,
+        plugins: PluginFixtures<A>,
         registered: bool,
-    ) -> Option<Ty> {
+    ) -> Option<A> {
         let PluginFixtures {
             mut found,
             one_list,
@@ -1300,10 +1901,10 @@ impl TypeCtx<'_> {
         if one_list {
             found.drain(..found.len().saturating_sub(1));
         }
-        let builtin = (!registered).then(|| self.kb.fixture_class(name).map(Ty::inst));
-        let mut types = (found.into_iter().map(|p| p.ty)).chain(builtin.flatten());
-        let first = types.next()?;
-        types.try_fold(first, |joined, ty| joined.join(&ty))
+        let builtin = (!registered).then(|| A::builtin(self, name));
+        let mut answers = (found.into_iter().map(|p| p.answer)).chain(builtin.flatten());
+        let first = answers.next()?;
+        answers.try_fold(first, |joined, a| joined.either(&a))
     }
 
     /// The project modules a `pytest_plugins` of the project names that give a fixture `name`,
@@ -1312,9 +1913,10 @@ impl TypeCtx<'_> {
     /// binding heki cannot tell is no fixture, or a fixture heki cannot type. Each entry of each
     /// `pytest_plugins` is a step of a budget proportional to the module, past which the name is
     /// open.
-    fn plugin_fixtures(&self, name: &str) -> Option<PluginFixtures> {
-        if let Some(found) = self.fixture_plugins.borrow().get(name) {
-            return found.clone();
+    fn plugin_fixtures<A: Binding>(&self, name: &str) -> Option<PluginFixtures<A>> {
+        let kept = A::kept_plugins(self);
+        if let Some(found) = kept.and_then(|kept| kept.borrow().get(name).cloned()) {
+            return found;
         }
         let budget = self.fixture_budget("fixture plugins");
         let found = (|| {
@@ -1336,7 +1938,7 @@ impl TypeCtx<'_> {
                         continue;
                     }
                     if !seen.insert(entry) {
-                        names_found |= found.iter().any(|p: &PluginFixture| &p.plugin == entry);
+                        names_found |= found.iter().any(|p: &PluginFixture<A>| &p.plugin == entry);
                         continue;
                     }
                     let decls = self.project.module(entry)?;
@@ -1345,7 +1947,7 @@ impl TypeCtx<'_> {
                             names_found = true;
                             found.push(PluginFixture {
                                 plugin: entry.clone(),
-                                ty: self.fixture_ty(&m, &f)?,
+                                answer: A::of_fixture(self, &m, &f)?,
                                 module: m,
                                 function: f.function,
                             });
@@ -1361,7 +1963,9 @@ impl TypeCtx<'_> {
                 found,
             })
         })();
-        (self.fixture_plugins.borrow_mut()).insert(name.to_owned(), found.clone());
+        if let Some(kept) = kept {
+            kept.borrow_mut().insert(name.to_owned(), found.clone());
+        }
         found
     }
 

@@ -893,12 +893,12 @@
             "type": "string"
           },
           "unresolved": {
-            "default": "ignore",
-            "description": "`\"report\"`: also report (`MUT207`) calls of a method named like a target on an object\nof unknown class; `\"unique\"`: only of a name no project class outside the targets'\nclasses has, or on an object a caller passes an instance of a target's class;\n`\"ignore\"` (default) does not.",
+            "default": "unique",
+            "description": "`\"report\"`: also report (`MUT207`) calls of a method named like a target on an object\nof unknown class; `\"unique\"` (default): only of a name of the targets' project classes\nthat no project class outside them has, or on an object a caller passes an instance of a\ntarget's class; `\"ignore\"` does not.",
             "enum": [
+              "unique",
               "ignore",
-              "report",
-              "unique"
+              "report"
             ],
             "type": "string"
           },
@@ -1266,12 +1266,12 @@
           "type": "string"
         },
         "unresolved": {
-          "default": "ignore",
-          "description": "`\"report\"`: also report (`MUT207`) calls of a method named like a target on an object\nof unknown class; `\"unique\"`: only of a name no project class outside the targets'\nclasses has, or on an object a caller passes an instance of a target's class;\n`\"ignore\"` (default) does not.",
+          "default": "unique",
+          "description": "`\"report\"`: also report (`MUT207`) calls of a method named like a target on an object\nof unknown class; `\"unique\"` (default): only of a name of the targets' project classes\nthat no project class outside them has, or on an object a caller passes an instance of a\ntarget's class; `\"ignore\"` does not.",
           "enum": [
+            "unique",
             "ignore",
-            "report",
-            "unique"
+            "report"
           ],
           "type": "string"
         },
@@ -4260,9 +4260,9 @@
       "default": [],
       "items": {
         "additionalProperties": false,
-        "description": "`[[tool.heki.import-boundaries]]` contract for `IMP201`: which modules the modules of\n`importers` may import. Module patterns are whole module names or globs; `<stdlib>`,\n`<project>`, and `<third-party>` name groups, and `<private>` (in `forbidden-imports`) the\nprivate modules of another package.",
+        "description": "`[[tool.heki.import-boundaries]]` contract for `IMP201`: which modules the modules of\n`importers` may import. Module patterns are whole module names or globs; `<stdlib>`,\n`<project>`, and `<third-party>` name groups, and `<private>` (in `forbid-imports`) the\nprivate modules of another package.",
         "properties": {
-          "allowed-imports": {
+          "allow-imports": {
             "default": [],
             "description": "The modules the importers may import: every other import is reported.",
             "items": {
@@ -4331,7 +4331,7 @@
             "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
             "type": "boolean"
           },
-          "forbidden-imports": {
+          "forbid-imports": {
             "default": [],
             "description": "When set, only imports of these modules are reported (less the allowed ones).",
             "items": {
@@ -4429,7 +4429,7 @@
       "additionalProperties": false,
       "description": "The value of a key that a table of `import-boundaries` leaves out. `name`, `targets` identify or locate one contract, so a defaults table does not take them.",
       "properties": {
-        "allowed-imports": {
+        "allow-imports": {
           "default": [],
           "description": "The modules the importers may import: every other import is reported.",
           "items": {
@@ -4498,7 +4498,7 @@
           "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
           "type": "boolean"
         },
-        "forbidden-imports": {
+        "forbid-imports": {
           "default": [],
           "description": "When set, only imports of these modules are reported (less the allowed ones).",
           "items": {
@@ -5190,7 +5190,7 @@
           "properties": {
             "entries": {
               "default": [],
-              "description": "Functions that count as entry points besides the `[project.scripts]` and\n`[project.gui-scripts]` the project declares and its `if __name__ == \"__main__\":` blocks,\nwritten as an entry point names its object: `\"pkg.api:generate\"`, `\"pkg.cli:App.run\"`.\nAn exception that ends one of them ends the program, or reaches its caller as the error\nof the call (a library's public function). Defaults to none.",
+              "description": "Functions that count as entry points besides the `[project.scripts]` and\n`[project.gui-scripts]` the project declares and its `if __name__ == \"__main__\":` blocks,\nby their dotted names, as contracts name them: `\"pkg.api.generate\"`, `\"pkg.cli.App.run\"`.\nAn exception that ends one of them ends the program, or reaches its caller as the error\nof the call (a library's public function). Defaults to none.",
               "items": {
                 "type": "string"
               },
@@ -6030,12 +6030,12 @@
             "type": "array"
           },
           "unresolved": {
-            "default": "ignore",
-            "description": "`\"report\"`: also report (`MUT206`) reads of an attribute named like a target on an\nobject of unknown class; `\"unique\"`: only of a name no project class outside the targets'\nclasses has, or of an object a caller passes an instance of a target's class;\n`\"ignore\"` (default) does not.",
+            "default": "unique",
+            "description": "`\"report\"`: also report (`MUT206`) reads of an attribute named like a target on an\nobject of unknown class; `\"unique\"` (default): only of a name of the targets' project\nclasses that no project class outside them has, or of an object a caller passes an\ninstance of a target's class; `\"ignore\"` does not.",
             "enum": [
+              "unique",
               "ignore",
-              "report",
-              "unique"
+              "report"
             ],
             "type": "string"
           },
@@ -6382,12 +6382,12 @@
           "type": "string"
         },
         "unresolved": {
-          "default": "ignore",
-          "description": "`\"report\"`: also report (`MUT206`) reads of an attribute named like a target on an\nobject of unknown class; `\"unique\"`: only of a name no project class outside the targets'\nclasses has, or of an object a caller passes an instance of a target's class;\n`\"ignore\"` (default) does not.",
+          "default": "unique",
+          "description": "`\"report\"`: also report (`MUT206`) reads of an attribute named like a target on an\nobject of unknown class; `\"unique\"` (default): only of a name of the targets' project\nclasses that no project class outside them has, or of an object a caller passes an\ninstance of a target's class; `\"ignore\"` does not.",
           "enum": [
+            "unique",
             "ignore",
-            "report",
-            "unique"
+            "report"
           ],
           "type": "string"
         },
@@ -7543,12 +7543,12 @@
             "type": "array"
           },
           "unresolved": {
-            "default": "ignore",
-            "description": "`\"report\"`: also report (`MUT205`) writes of an attribute named like a target on an\nobject of unknown class, and computed attribute names written on a target class;\n`\"unique\"`: as `\"report\"`, but a write on an object of unknown class only of a name no\nproject class outside the targets' classes has, and of a name no target names, only when\na class it would be new to has it; `\"ignore\"` (default) reports neither.",
+            "default": "unique",
+            "description": "`\"report\"`: also report (`MUT205`) writes of an attribute named like a target on an\nobject of unknown class, and computed attribute names written on a target class;\n`\"unique\"` (default): as `\"report\"`, but a write on an object of unknown class only of a\nname of the targets' project classes that no project class outside them has, and of a\nname no target names, only when a class it would be new to has it; `\"ignore\"` reports\nneither.",
             "enum": [
+              "unique",
               "ignore",
-              "report",
-              "unique"
+              "report"
             ],
             "type": "string"
           },
@@ -7904,12 +7904,12 @@
           "type": "string"
         },
         "unresolved": {
-          "default": "ignore",
-          "description": "`\"report\"`: also report (`MUT205`) writes of an attribute named like a target on an\nobject of unknown class, and computed attribute names written on a target class;\n`\"unique\"`: as `\"report\"`, but a write on an object of unknown class only of a name no\nproject class outside the targets' classes has, and of a name no target names, only when\na class it would be new to has it; `\"ignore\"` (default) reports neither.",
+          "default": "unique",
+          "description": "`\"report\"`: also report (`MUT205`) writes of an attribute named like a target on an\nobject of unknown class, and computed attribute names written on a target class;\n`\"unique\"` (default): as `\"report\"`, but a write on an object of unknown class only of a\nname of the targets' project classes that no project class outside them has, and of a\nname no target names, only when a class it would be new to has it; `\"ignore\"` reports\nneither.",
           "enum": [
+            "unique",
             "ignore",
-            "report",
-            "unique"
+            "report"
           ],
           "type": "string"
         },

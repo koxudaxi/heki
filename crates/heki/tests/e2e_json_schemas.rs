@@ -405,7 +405,7 @@ fail = true
 [[import-boundaries]]
 name = "layers"
 importers = ["pkg.*"]
-forbidden-imports = ["json"]
+forbid-imports = ["json"]
 reach = "import-time"
 
 [imports]
@@ -420,11 +420,11 @@ fn the_configuration_schema_names_the_default_of_every_key() {
     let schema = schema("config-1");
     // The path a project that reads the defaults of a kind takes.
     let defaults = &schema["properties"]["write-owners-defaults"]["properties"];
-    assert_eq!(defaults["unresolved"]["default"], json!("ignore"));
+    assert_eq!(defaults["unresolved"]["default"], json!("unique"));
     assert_eq!(defaults["fresh-objects"]["default"], json!("allow"));
     assert_eq!(
         defaults["unresolved"]["enum"],
-        json!(["ignore", "report", "unique"])
+        json!(["unique", "ignore", "report"])
     );
     // A defaults table does not take the keys that name one contract.
     for key in ["name", "targets"] {
@@ -1087,6 +1087,26 @@ fn the_inspect_output_meets_its_schema() {
         &["--extend-select", "MUT112"],
     ));
 
+    // A fixture's callers: the tests pytest calls it for.
+    let fixtures = project(
+        "schema_inspect_fixtures",
+        "",
+        &[
+            ("tests/__init__.py", ""),
+            (
+                "tests/conftest.py",
+                "import pytest\n\n\n@pytest.fixture\ndef value():\n    return 1\n",
+            ),
+            ("tests/test_one.py", "def test_one(value):\n    pass\n"),
+        ],
+    );
+    all.extend(reports_on(
+        &schema,
+        &fixtures,
+        &["tests.conftest.value"],
+        &[],
+    ));
+
     let owners = Project::new("schema_inspect_contracts");
     owners
         .write("pyproject.toml", OWNER_CONTRACTS)
@@ -1237,7 +1257,7 @@ allowed-writers = ["@store", "pkg.store.Store.*", "pkg.store.Store.pay", "pkg.go
 
 [[tool.heki.import-boundaries]]
 importers = ["pkg.store"]
-allowed-imports = ["pkg.model"]
+allow-imports = ["pkg.model"]
 
 [[tool.heki.readonly-returns]]
 producers = ["pkg.store.Store.save"]

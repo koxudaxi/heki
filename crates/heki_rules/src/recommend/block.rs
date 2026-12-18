@@ -264,7 +264,6 @@ mod tests {
             targets: vec!["app.models.Order.items".into()],
             allowed_writers: vec!["app.store".into()],
             unresolved: Some("report".into()),
-            fail: Some(true),
             ..WriteOwnerRule::default()
         }
     }
@@ -405,7 +404,6 @@ mod tests {
                     "targets": ["app.models.Order.items"],
                     "allowed-writers": ["app.store"],
                     "unresolved": "report",
-                    "fail": true,
                 })
             );
             assert_eq!(
