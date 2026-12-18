@@ -1440,6 +1440,11 @@ impl<'f> LocalFlow<'f, '_> {
             .iter()
             .find(|(_, a)| *a == v)
             .and_then(|(k, _)| k.as_deref());
+        // The object a method changes (`names.append(line)`).
+        let recv = match self.inst_kind(at) {
+            InstKind::MethodCall { recv, .. } => Some(*recv),
+            _ => None,
+        };
         match self.input.callees.get(&at) {
             Some(Callee::External(s)) => match s.as_str() {
                 s if PATH_CLASSES.contains(&s)
@@ -1455,9 +1460,7 @@ impl<'f> LocalFlow<'f, '_> {
                     out.extend(Self::use_at(span, PathUse::Matched, rel));
                 }
                 "builtins.set.add" if first => {
-                    if let InstKind::MethodCall { recv, .. } = self.inst_kind(at) {
-                        out.push(Step::To(*recv, rel.map(Shape::held)));
-                    }
+                    out.extend(recv.map(|r| Step::To(r, rel.map(Shape::held))));
                 }
                 s if first
                     && (HOLDING_BUILTINS.contains(&s) || HASHING_BUILTINS.contains(&s))
@@ -1467,14 +1470,11 @@ impl<'f> LocalFlow<'f, '_> {
                     out.push(Step::To(dst, rel.map(held)));
                 }
                 s if (LIST_PUTS.iter()).any(|&(put, i)| put == s && args.get(i) == Some(&v)) => {
-                    if let InstKind::MethodCall { recv, .. } = self.inst_kind(at) {
-                        out.push(Step::To(*recv, rel.map(Shape::held)));
-                    }
+                    out.extend(recv.map(|r| Step::To(r, rel.map(Shape::held))));
                 }
                 "builtins.list.extend" if first => {
-                    if let InstKind::MethodCall { recv, .. } = self.inst_kind(at) {
-                        out.push(Step::To(*recv, rel.map(|s| s.item().and_then(Shape::held))));
-                    }
+                    let held = |s: Shape| s.item().and_then(Shape::held);
+                    out.extend(recv.map(|r| Step::To(r, rel.map(held))));
                 }
                 _ => {}
             },
@@ -1493,7 +1493,7 @@ impl<'f> LocalFlow<'f, '_> {
                 }));
             }
             Some(Callee::Project(..)) => {
-                if let Some(call) = self.calls.get(&at) {
+                for call in self.calls.get(&at).into_iter() {
                     for (callee, bound) in call.candidates {
                         for (param, var) in bound {
                             if *var == v {

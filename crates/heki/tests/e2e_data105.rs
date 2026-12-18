@@ -305,6 +305,25 @@ from pkg.wrappers import _git, _git_list
 NUL = "-z"
 
 
+class Repo:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def git(self, *args: str) -> str:
+        return subprocess.check_output(["git", "-C", str(self.root), *args], text=True)
+
+    def staged(self) -> list[Path]:
+        return [self.root / n for n in self.git("diff", "--cached", "--name-only").splitlines()]  # DATA105
+
+
+def _sh(root: Path, *args: str) -> str:
+    return subprocess.check_output([*args], cwd=root, text=True)
+
+
+def found(root: Path) -> list[Path]:
+    return [Path(p) for p in _sh(root, "find", ".", "-name", "*.py").splitlines()]
+
+
 class Lister:
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -317,15 +336,15 @@ class Lister:
         return [Path(n) for n in out.splitlines()]
 
 
-def _names(root: Path, staged: bool) -> list[str]:
+def _names(root: Path, split: bool) -> list[str] | str:
     out = _git(root, "diff", "--name-only")
-    if staged:
-        return out.strip().splitlines()
-    return out.splitlines()
+    if split:
+        return out.splitlines()
+    return out
 
 
 def changed_sources(root: Path) -> list[str]:
-    return [(root / name).read_text() for name in _names(root, False)]  # DATA105
+    return [(root / name).read_text() for name in _names(root, True)]  # DATA105
 
 
 def _diff_names(root: Path, rev: str) -> str:
