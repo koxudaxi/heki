@@ -15653,6 +15653,59 @@ fn a_parameter_returned_across_a_long_chain_of_modules_stays_within_the_budgets(
     );
 }
 
+/// A module of `n` helpers, each handing the module it gets on to the one before, the first
+/// storing into the module's import name through its parameter, and `n` modules, each handed to
+/// its helper by a call: what the store binds is filed on every module through one walk of the
+/// handovers back from the store, a step per helper. (Helpers spread over a chain of modules
+/// also take the walks of `handed`, which grow with the chain from each module, see
+/// `a_parameter_returned_across_a_long_chain_of_modules_stays_within_the_budgets`.)
+fn modules_handed_down_a_chain_of_helpers(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_modules_handed_down_helpers_{n}"));
+    let mut helpers =
+        "from pkg import remote\n\n\ndef install0(module):\n    module.backend = remote\n"
+            .to_owned();
+    for k in 1..n {
+        helpers += &format!(
+            "\n\ndef install{k}(module):\n    install{j}(module)\n",
+            j = k - 1
+        );
+    }
+    p.write("pkg/__init__.py", "")
+        .write(
+            "pkg/backend.py",
+            "import time\n\n\nclass Backend:\n    def get(self, url):\n        time.sleep(1)\n",
+        )
+        .write(
+            "pkg/remote.py",
+            "class Backend:\n    def get(self, url):\n        return None\n",
+        )
+        .write("pkg/helpers.py", &helpers);
+    for k in 0..n {
+        p.write(
+            &format!("pkg/app{k}.py"),
+            "import pkg.backend as backend\n\n\nasync def run(url):\n    backend.Backend().get(url)\n",
+        )
+        .write(
+            &format!("pkg/use{k}.py"),
+            &format!(
+                "from pkg import app{k}\nfrom pkg.helpers import install{k}\n\ninstall{k}(app{k})\n"
+            ),
+        );
+    }
+    p
+}
+
+#[test]
+fn modules_handed_down_a_chain_of_helpers_are_joined_once() {
+    let n = 200;
+    let found = check_linear(n, modules_handed_down_a_chain_of_helpers);
+    // One report for the calls of every module, each through a name the store may bind.
+    assert_eq!(
+        eff101_callers(&found),
+        [("run".to_owned(), "heuristic".to_owned())]
+    );
+}
+
 /// `(qualname, certainty)` of each `EFF101` report in `found`.
 fn eff101_callers(found: &[Value]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = (found.iter())

@@ -6328,6 +6328,35 @@ fn handed_to<'g>(
         .open_means(Rc::default())
 }
 
+/// The modules the parameter `key` gets: those calls hand to it and to every parameter handed on
+/// to it, along any chain of `handovers`, each parameter visited once; with `only`, those the
+/// code it names hands alone. It keeps one set, for `key`, so a long chain of handovers costs
+/// one step per parameter.
+fn modules_handed_to<'g>(
+    budget: &Budget,
+    key: &'g (String, u8),
+    (got, handovers): (&'g HandedClasses, &'g Handovers),
+    only: Option<Asker>,
+) -> BTreeSet<&'g str> {
+    let by = |by: &Asker| only.is_none_or(|o| *by == o);
+    let mut modules = BTreeSet::new();
+    // An unmetered budget is never spent: the walk ends with every parameter visited.
+    let _ = reach::<_, ()>(
+        budget,
+        [key],
+        |k, out| {
+            let handing = handovers.get(k).into_iter().flatten();
+            out.extend(handing.filter(|(_, b)| by(b)).map(|(from, _)| from));
+        },
+        |k| {
+            let handed = got.get(k).into_iter().flatten();
+            modules.extend(handed.filter(|(_, b)| by(b)).map(|(m, _)| m.as_str()));
+            Visit::Expand
+        },
+    );
+    modules
+}
+
 /// Whether the code `asker` names sees a store that the code `stored_by` names makes
 /// ([`seen_by`]).
 fn sees(stored_by: Asker, asker: Asker) -> bool {
@@ -6789,13 +6818,12 @@ impl ProjectDecls {
             return;
         }
         let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::join_param_modules");
-        let (any, production) = (Closure::new(), Closure::new());
         for (key, names) in stores {
-            let modules = handed_to(&any, &budget, key, (&got, handovers), None);
+            let modules = modules_handed_to(&budget, key, (&got, handovers), None);
             let in_production = Some(Asker::Production);
             let seen_in_production =
-                handed_to(&production, &budget, key, (&got, handovers), in_production);
-            for module in modules.iter() {
+                modules_handed_to(&budget, key, (&got, handovers), in_production);
+            for module in modules {
                 let by = match seen_in_production.contains(module) {
                     true => Asker::Production,
                     false => Asker::Tests,
