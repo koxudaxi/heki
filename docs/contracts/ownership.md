@@ -377,8 +377,9 @@ With `unresolved = "report"`, `MUT205` reports:
   mapping, and `|=` with a constant mapping, write the names they give instead (`MUT201`).
 - a computed attribute name written on a class object (`setattr(cls, name, v)`, also with `cls`
   annotated `type[T]` or `type`, as in a class decorator), where it may be only a target whose
-  attribute a class of the family binds on itself (in its body or by a store on the class
-  object), never one only instances hold.
+  attribute a class of the family may hold on itself (bound in its body, a slot, or stored
+  through a class object or by name on an object of unknown class), never one only instances
+  hold.
 - a name computed at run time written in a project module's namespace (`vars(api).clear()`,
   `api.__dict__.update(other)`, `setattr(api, name, v)`), where it may be any target naming a
   name of that module.

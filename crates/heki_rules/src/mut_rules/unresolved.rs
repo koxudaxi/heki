@@ -12,9 +12,9 @@
 
 use super::call_owners::CallOwnerRule;
 use super::{
-    Accessed, Allowance, AllowedExamples, ClassMembers, ContractTarget, FamilyMembers, MemberNames,
-    Membership, MergedReports, Named, OwnerRule, ReadOwnerRule, UnresolvedMode, placed_functions,
-    project_classes, runs_inside_allowed, write_hits,
+    Accessed, Allowance, AllowedExamples, ClassMembers, ClassObjectWrites, ContractTarget,
+    FamilyMembers, MemberNames, Membership, MergedReports, Named, OwnerRule, ReadOwnerRule,
+    UnresolvedMode, placed_functions, project_classes, runs_inside_allowed, write_hits,
 };
 use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
@@ -56,7 +56,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                 let hits: Vec<_> = (rule.targets.iter().enumerate())
                     .filter(|(k, t)| {
                         let at = (contract, *k);
-                        let held = || t.binds_on_class(cx.decls);
+                        let held = || t.binds_on_class(cx.decls, ClassObjectWrites::of(cx));
                         let on_class = || *held_on_class.entry(at).or_insert_with(held);
                         t.may_write_unresolved(&w.what, |attr| membership(at, t, attr), on_class)
                     })

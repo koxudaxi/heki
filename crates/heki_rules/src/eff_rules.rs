@@ -4,12 +4,12 @@
 use crate::allowance_uses::par;
 use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::mut_rules::{
-    CallTargetText, CallTargets, ClassMembers, ContractTarget, FunctionMatcher, FunctionMatchers,
-    GlobNames, MemberHolder, Membership, Overrides, References, SiteId, Subclasses, allows_fresh,
-    call_verb, called_members, contract_places, counts_references, group_texts,
-    helper_changes_field, initializes_itself, member_text, parse_call_targets, parse_read_targets,
-    parse_targets, project_classes, read_name, reports_unresolved, site_callee, split_item,
-    write_attribute, write_hits,
+    CallTargetText, CallTargets, ClassMembers, ClassObjectWrites, ContractTarget, FunctionMatcher,
+    FunctionMatchers, GlobNames, MemberHolder, Membership, Overrides, References, SiteId,
+    Subclasses, allows_fresh, call_verb, called_members, contract_places, counts_references,
+    group_texts, helper_changes_field, initializes_itself, member_text, parse_call_targets,
+    parse_read_targets, parse_targets, project_classes, read_name, reports_unresolved, site_callee,
+    split_item, write_attribute, write_hits,
 };
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, OpenCause};
@@ -1514,6 +1514,9 @@ struct Boundary {
     quiet: RefCell<FxHashMap<ReachNode, usize>>,
     /// What its searches ask of the class hierarchy, read once per class for the check.
     families: ClassFamilies,
+    /// Whether a class object of an entry's family may hold its member, by the entry's place
+    /// ([`ContractTarget::binds_on_class`]), found once per entry for the check.
+    held_on_class: RefCell<FxHashMap<EntryPlace, bool>>,
 }
 
 /// What the searches with one contract ask of the class hierarchy, each answer read once per
@@ -1913,6 +1916,25 @@ impl Boundary {
         }
     }
 
+    /// The write entries a write heki cannot tie to a class may write
+    /// ([`ContractTarget::may_write_unresolved`]): on an object of unknown class, a glob names
+    /// only the names its class family has from project code; on a class object, an entry whose
+    /// member a class object of its family may hold, found once per entry for the check.
+    fn writes_unresolved(&self, cx: &CheckContext<'_>, what: &Unresolved) -> Vec<&ContractTarget> {
+        let held = |place: EntryPlace, t: &ContractTarget| {
+            let bound = || t.binds_on_class(cx.decls, ClassObjectWrites::of(cx));
+            let mut held = self.held_on_class.borrow_mut();
+            *held.entry(place).or_insert_with(bound)
+        };
+        (self.write_entries())
+            .filter(|&(place, t)| {
+                let family = |attr: &str| self.membership(place, attr);
+                t.may_write_unresolved(what, family, || held(place, t))
+            })
+            .map(|(_, t)| t)
+            .collect()
+    }
+
     /// The contract with its allowing keys empty, marking nothing.
     fn new(contract: Arc<BoundaryContract>, (scopes_held, place): (Rc<ScopeIndex>, usize)) -> Self {
         Self {
@@ -1930,6 +1952,7 @@ impl Boundary {
             parameter_methods: ParameterMethods::default(),
             quiet: RefCell::default(),
             families: ClassFamilies::new(),
+            held_on_class: RefCell::default(),
         }
     }
 
@@ -2159,19 +2182,6 @@ impl Boundary {
         (self.read_entries())
             .filter(|&(place, t)| {
                 t.matches_on_unknown(attr, || self.membership(place, attr)) == Membership::Has
-            })
-            .map(|(_, t)| t)
-            .collect()
-    }
-
-    /// The write entries a write heki cannot tie to a class may write
-    /// ([`ContractTarget::may_write_unresolved`]): on an object of unknown class, a glob names
-    /// only the names its class family has from project code.
-    fn writes_unresolved(&self, decls: &ProjectDecls, what: &Unresolved) -> Vec<&ContractTarget> {
-        (self.write_entries())
-            .filter(|&(place, t)| {
-                let family = |attr: &str| self.membership(place, attr);
-                t.may_write_unresolved(what, family, || t.binds_on_class(decls))
             })
             .map(|(_, t)| t)
             .collect()
@@ -5507,7 +5517,7 @@ impl<'a> Reach<'a> {
             let all = &s.unresolved_write_sites;
             let writes = (self.facts(i, |m| &m.unresolved_writes, all, |w| w.span))
                 .filter(|w| matches!(w.what, Unresolved::Receiver(_)) && w.name_param.is_none())
-                .filter(|w| !b.writes_unresolved(cx.decls, &w.what).is_empty()
+                .filter(|w| !b.writes_unresolved(cx, &w.what).is_empty()
                     || b.checks_writes() && w.entry.is_some()
                     && matches!(&w.what, Unresolved::Receiver(attr) if cx.decls.names_property(attr)))
                 .map(|w| (w.obj_params, match &w.construction {
@@ -6305,7 +6315,7 @@ impl<'a> Reach<'a> {
         if b.allow_fresh && w.construction == Construction::Yes {
             return;
         }
-        let named = b.writes_unresolved(cx.decls, &w.what);
+        let named = b.writes_unresolved(cx, &w.what);
         // A class's own initialization (constructing a fresh object) is not a write, as in
         // `collect_writes`, also through the helpers it hands `self` to. Which target the
         // write hits is not known, so the initialization of a class of any target it may hit

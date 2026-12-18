@@ -1175,6 +1175,7 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     into.returns_by_class = None;
     into.unresolved_write_sites
         .extend(other.unresolved_write_sites);
+    into.class_object_writes.extend(other.class_object_writes);
     into.unresolved_access_sites
         .extend(other.unresolved_access_sites);
     if let Some(reads) = other.computed_reads {
@@ -6373,6 +6374,8 @@ impl<'a> Extractor<'a> {
         if let Some(class) = self.named_class(var) {
             let key = (None, EntryKey::Written);
             let written = self.class_written(Some(var));
+            let bound = (class.clone(), attr.to_owned());
+            self.summary.class_object_writes.insert(bound);
             return self.typed_site(class, attr, key, kind, span, written);
         }
         match self.named_holder(var) {
@@ -10652,6 +10655,8 @@ impl<'a> Extractor<'a> {
             match held.holder {
                 AttrHolder::Class(class) => {
                     let written = self.class_written(obj);
+                    let bound = (class.clone(), held.attr.clone());
+                    self.summary.class_object_writes.insert(bound);
                     self.typed_site(class, &held.attr, key, kind, span, written);
                 }
                 AttrHolder::Untyped => {

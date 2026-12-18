@@ -16,6 +16,7 @@ use heki_effect::guarded::StateKey;
 use heki_effect::readonly::{
     self, Derivation, ItemPath, ProtectedReturn, ReturnOrigin, ReturnedItems,
 };
+use heki_effect::resolver::Dataclass;
 use heki_effect::{
     AccessKind, ArgOrigin, Asker, AttrKeyPath, BoundCallee, CacheEvent, CacheFlow, CallHop,
     CallLeaves, CallSite, CallTarget, CallbackBinding, Callee, Construction, ContractClass,
@@ -1203,6 +1204,41 @@ pub(crate) use unset_restores::mut121;
 
 // ==================================================================================== MUT201
 
+/// The attributes project code may bind on a class object, for [`ContractTarget::binds_on_class`]:
+/// a name computed at run time on a class object may write them.
+#[derive(Default)]
+pub(crate) struct ClassObjectWrites {
+    /// By canonical class, the attributes code binds through a class object of it
+    /// ([`EffectSummary::class_object_writes`]).
+    by_class: FxHashMap<String, FxHashSet<String>>,
+    /// The attributes code writes by name on an object of unknown class, which may be a class
+    /// object ([`Unresolved::Receiver`]).
+    untyped: FxHashSet<String>,
+}
+
+impl ClassObjectWrites {
+    /// The table of the index `cx` checks, built once for its state.
+    pub(crate) fn of<'a>(cx: &CheckContext<'a>) -> &'a Self {
+        (cx.shared_tables().class_object_writes).get_or_init(|| Self::new(cx))
+    }
+
+    fn new(cx: &CheckContext<'_>) -> Self {
+        let mut out = Self::default();
+        for (_, s) in cx.defined_functions() {
+            for (class, attr) in &s.class_object_writes {
+                let attrs = out.by_class.entry(class.clone()).or_default();
+                attrs.insert(attr.clone());
+            }
+            for w in &s.unresolved_write_sites {
+                if let Unresolved::Receiver(attr) = &w.what {
+                    out.untyped.insert(attr.clone());
+                }
+            }
+        }
+        out
+    }
+}
+
 /// A `Class.attr` contract target (`write-owners`, `read-owners`, `effect-boundaries`), or
 /// an entry of the container an attribute holds (`Class.attr["key"]`), or the items of the
 /// instances of a class holding items (`Class[*]`, `Class["key"]`), write targets only, or a
@@ -1431,20 +1467,29 @@ impl ContractTarget {
 
     /// Whether a class object of the target's class family may hold the member as its own
     /// attribute: a class of the family, or one it inherits from, binds a name the member pattern
-    /// matches in its body (a `ClassVar` annotation without a value too), or its module stores
-    /// one on the class object ([`heki_effect::ClassDecl::class_object_attrs`]). An attribute only
-    /// instances set (in `__init__`) is none.
-    pub(crate) fn binds_on_class(&self, decls: &ProjectDecls) -> bool {
+    /// matches in its body (a `ClassVar` annotation without a value too), has slots (`__slots__`,
+    /// a dataclass with `slots=True`: a slot descriptor on the class), or project code binds one
+    /// on its class object ([`ClassObjectWrites`]), or on an object of unknown class, which may be
+    /// one. An attribute only instances set (in `__init__`) is none.
+    pub(crate) fn binds_on_class(&self, decls: &ProjectDecls, bound: &ClassObjectWrites) -> bool {
+        if bound.untyped.iter().any(|attr| self.matches_attr(attr)) {
+            return true;
+        }
         let mut seen: FxHashSet<String> = FxHashSet::default();
-        let binds = |d: &heki_effect::ClassDecl| {
+        let binds = |class: &str, d: &heki_effect::ClassDecl| {
+            let slots = matches!(d.dataclass, Some(Dataclass::Slots | Dataclass::Unread));
             let body = d.body_attrs.iter().chain(&d.class_vars).map(|n| &**n);
-            let stored = d.class_object_attrs.iter().map(String::as_str);
-            body.chain(stored).any(|n| self.matches_attr(n))
+            let stored = bound.by_class.get(class).into_iter().flatten();
+            slots
+                || d.members.contains("__slots__")
+                || body
+                    .chain(stored.map(String::as_str))
+                    .any(|n| self.matches_attr(n))
         };
         self.classes.iter().any(|class| {
             (std::iter::once(class.clone()).chain(decls.ancestors_of(class)))
                 .filter(|c| seen.insert(c.clone()))
-                .any(|c| decls.class_decl(&c).is_some_and(binds))
+                .any(|c| decls.class_decl(&c).is_some_and(|d| binds(&c, d)))
         })
     }
 

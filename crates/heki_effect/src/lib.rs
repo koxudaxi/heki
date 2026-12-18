@@ -1982,6 +1982,14 @@ pub struct EffectSummary {
     pub return_origins: Option<Box<ReturnOrigins>>,
     /// The function's own writes heki cannot tie to a class (`MUT205`; never propagated).
     pub unresolved_write_sites: BTreeSet<UnresolvedWriteSite>,
+    /// The attributes the function binds on the class object of a project class, as `(class,
+    /// attribute)` with the class canonical: a store, a deletion, or a change in place of the
+    /// container the attribute holds, through the class by name or through a class object that
+    /// is the class or a subclass (`Parser.mode = v`, `cls.mode = v`, `type(p).hooks[n] = f`).
+    /// Such an attribute is one a name computed at run time on a class object may write
+    /// ([`Unresolved::ClassObject`]). Never propagated.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub class_object_writes: BTreeSet<(String, String)>,
     /// The function's own reads and calls heki cannot tie to a class (`MUT206`, `MUT207`; never
     /// propagated).
     pub unresolved_access_sites: BTreeSet<UnresolvedAccessSite>,
@@ -3003,6 +3011,7 @@ impl EffectSummary {
             narrowed_param_changes: None,
             iterations: s.iterations.as_ref().and_then(|f| f.propagated()),
             unresolved_write_sites: BTreeSet::new(),
+            class_object_writes: BTreeSet::new(),
             unresolved_access_sites: BTreeSet::new(),
             computed_reads: None,
             dispatch: None,

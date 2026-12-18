@@ -5613,3 +5613,73 @@ fn writes_through_a_class_object_are_writes_of_the_class_attribute() {
         ]
     );
 }
+
+/// A name computed at run time on a class object of unknown class may write `Order.status`
+/// wherever some code binds it on the class: a store through the class in another module,
+/// through a parameter typed `type[Order]` or `type(self)`, or through an unannotated class
+/// decorator's parameter (which may be a class object), and a slot (`__slots__`, a dataclass
+/// with `slots=True`) is a descriptor on the class. Only an attribute that instances alone
+/// hold is no such target.
+#[test]
+fn a_class_object_holds_what_code_binds_on_it() {
+    let order = |body: &str| format!("from dataclasses import dataclass\n\n\n{body}");
+    let cases = [
+        (
+            "class Order:\n    def __init__(self) -> None:\n        self.status = \"new\"\n",
+            Some("from pkg.model import Order\n\nOrder.status = \"pending\"\n"),
+            true,
+        ),
+        (
+            "class Order:\n    pass\n\n\ndef install(cls: type[Order] = Order) -> None:\n    cls.status = \"strict\"\n",
+            None,
+            true,
+        ),
+        (
+            "class Order:\n    def __init__(self) -> None:\n        self.status = \"new\"\n\n    def reset(self) -> None:\n        type(self).status = \"new\"\n",
+            None,
+            true,
+        ),
+        (
+            "def register(cls):\n    cls.status = \"new\"\n    return cls\n\n\n@register\nclass Order:\n    pass\n",
+            None,
+            true,
+        ),
+        (
+            "@dataclass(slots=True)\nclass Order:\n    status: str\n",
+            None,
+            true,
+        ),
+        (
+            "class Order:\n    __slots__ = (\"status\",)\n\n    def __init__(self) -> None:\n        self.status = \"new\"\n",
+            None,
+            true,
+        ),
+        (
+            "class Order:\n    def __init__(self) -> None:\n        self.status = \"new\"\n",
+            None,
+            false,
+        ),
+    ];
+    let use_ = "from typing import Any\n\n\ndef any_class(cls: type[Any], name: str) -> None:\n    setattr(cls, name, 1)\n";
+    for (i, (model, other, reported)) in cases.into_iter().enumerate() {
+        let p = Project::new(&format!("class_object_holds_{i}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT205\"]\n\n\
+             [[tool.heki.write-owners]]\nname = \"order\"\ntargets = [\"pkg.model.Order.status\"]\n\
+             allowed-writers = [\"pkg.model.*\", \"pkg.other.*\"]\nunresolved = \"report\"\n",
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/model.py", &order(model))
+        .write("pkg/use.py", use_);
+        if let Some(other) = other {
+            p.write("pkg/other.py", other);
+        }
+        let expected = if reported {
+            vec![d("pkg/use.py", 5, "MUT205", "any_class", "*")]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(found(&diagnostics(&p, &[])), expected, "case {i}: {model}");
+    }
+}
