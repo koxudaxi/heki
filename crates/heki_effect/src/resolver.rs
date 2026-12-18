@@ -5409,8 +5409,7 @@ pub struct ProjectDecls {
     catalog_attributes: SharedMemo<(String, String), Option<String>, DeclKeys>,
     /// The answers of [`Self::class_object_attribute`] so far, by class, name, and whether a
     /// subclass may be read; cleared with the indexes.
-    class_object_attributes:
-        SharedMemo<(String, String, bool, Asker), Option<(String, bool)>, DeclKeys>,
+    class_object_attributes: SharedMemo<(String, String, bool, Asker), Option<ClassRow>, DeclKeys>,
     /// The answers of [`Self::effect_methods_replaced`] so far, by library base; cleared with
     /// the indexes.
     effect_methods_replaced: SharedMemo<(String, Asker), bool, DeclKeys>,
@@ -5711,6 +5710,10 @@ impl Chase {
         matches!(self, Chase::Types | Chase::Declared)
     }
 }
+
+/// The class of what reading an attribute on a class object gives, and whether it is one
+/// candidate ([`ProjectDecls::class_object_attribute`]).
+pub(crate) type ClassRow = (String, bool);
 
 /// Whether what looking a name up along an MRO finds may be another object than the class
 /// bodies bind ([`ProjectDecls::lookup_rebound`]).
@@ -12158,7 +12161,7 @@ impl ProjectDecls {
         subclasses: bool,
         kb: &EffectiveEcosystemKb,
         asker: Asker,
-    ) -> Option<(String, bool)> {
+    ) -> Option<ClassRow> {
         let class = self.canonical(class);
         if !self.is_project_class(&class) {
             return None;
@@ -12171,11 +12174,20 @@ impl ProjectDecls {
             (class.clone(), attr.to_owned(), subclasses, asker),
             || {
                 let along = |mro: &[String]| self.class_row_along(mro, attr, kb, asker);
-                let row = match subclasses {
-                    true => self.row_of_every_value(&class, asker, along),
-                    false => along(&mro),
-                };
-                row.map(|(class, open)| (class.to_owned(), open))
+                match subclasses {
+                    // Every class the value may be gives the class; the row is one candidate when
+                    // it is for one of them.
+                    true => {
+                        let open = std::cell::Cell::new(false);
+                        let row = self.row_of_every_value(&class, asker, |mro| {
+                            let (row, one_of) = along(mro)?;
+                            open.set(open.get() || one_of);
+                            Some(row)
+                        })?;
+                        Some((row.to_owned(), open.get()))
+                    }
+                    false => along(&mro).map(|(row, open)| (row.to_owned(), open)),
+                }
             },
         )
     }

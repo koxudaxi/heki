@@ -1376,11 +1376,23 @@ fn names_no_helper_is_handed_are_exact_targets() {
 /// import name, and a helper storing another module into that name through its parameter.
 const HANDED_BASE_COMPAT: &str = "from django.db import models\n";
 
-const HANDED_BASE_SERVICE: &str = r#"from pkg.compat import models
+const HANDED_BASE_SERVICE: &str = r#"from django.db import models as dj
+
+from pkg.compat import models
 
 
 class Item(models.Model):
     pass
+
+
+class Entry(models.Model):
+    @classmethod
+    async def load(cls, pk):
+        return cls.objects.get(pk=pk)  # EFF101
+
+
+class Special(Entry):
+    objects = dj.Manager()
 
 
 class Order(models.Model):
@@ -1440,6 +1452,46 @@ fn a_base_read_through_a_name_another_module_stores_into_gives_one_candidate_man
             ("pkg/compat.py", HANDED_BASE_COMPAT),
             ("pkg/service.py", &service),
             ("pkg/store.py", HANDED_BASE_STORED),
+        ],
+    );
+}
+
+const SWAPPED_BACKEND: &str = r#"from django.contrib.gis.db import models
+
+import pkg.backend
+
+pkg.backend = models
+"#;
+
+/// A model deriving from a class read through a submodule its package binds to another module
+/// (`pkg.backend = models`), and a subclass binding the same manager itself: the manager of
+/// `cls` is one candidate.
+#[test]
+fn a_manager_past_a_swapped_submodule_base_gives_one_candidate() {
+    let service = r#"from django.db import models
+
+from pkg.api import backend
+
+
+class Item(backend.Model):
+    @classmethod
+    async def load(cls, pk):
+        return cls.objects.get(pk=pk)  # EFF101 [heuristic]
+
+
+class Child(Item):
+    objects = models.Manager()
+"#;
+    check_marks(
+        "manager_past_a_swapped_submodule",
+        &[
+            (
+                "pkg/backend.py",
+                "from django.db.models import Manager, Model\n",
+            ),
+            ("pkg/api.py", "from pkg import backend\n"),
+            ("pkg/setup.py", SWAPPED_BACKEND),
+            ("pkg/service.py", service),
         ],
     );
 }
