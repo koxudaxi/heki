@@ -8,7 +8,7 @@ Writing a guarded attribute/container (directly, via alias, or via helper) outsi
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. Of 50 sampled reports (round 6, 2026-12-17), 92% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks writes to attributes and containers that a `[[tool.heki.write-owners]]` contract
@@ -19,7 +19,9 @@ allowed writers:
   (`Client.send = fake`, `pkg.api.Client.send = fake`, `del Client.send`,
   `setattr(Client, "send", fake)`, `delattr(Client, "send")`), as a patch of it is, also by
   changing in place the container the class attribute holds, directly or through a local alias
-  (`Client.ITEMS.append(x)`, `Client.TABLE["k"] = v`);
+  (`Client.ITEMS.append(x)`, `Client.TABLE["k"] = v`), and through a class object that is the
+  class or a subclass (`cls.send = fake` in a class method, a parameter typed `type[Client]`,
+  `type(client).send = fake`, `client.__class__.send = fake`);
 - directly (`model.fields = [...]`, `model.fields.append(...)`, `del model.fields`), also by
   calling on the attribute's value a project method that changes its own `self` in place, in
   its body, through its calls on `self`, or through `super()` (`model.bag.add(x)` with
@@ -213,7 +215,11 @@ A function that only runs inside the owner's operations is not reported either: 
 callers, and every path of callers above it starts in an allowed writer or the
 class's own initialization (a mutator method that only the store and `__init__` call). A
 function without project callers, one that is also called from anywhere else, or one reached
-only through a cycle of other functions stays reported.
+only through a cycle of other functions stays reported. The report of a function called from
+elsewhere names its callers whose paths start outside the allowed writers ("called from
+`shop.web.views.cancel` (line 6), which is not an owner", the first two and how many more), and
+lists the calls of such a path as related information, so `--touched` on the caller's file shows
+it.
 
 With `attribution = "lexical"`, neither of the two rules above applies: a write is judged in the
 function whose code holds it, whoever calls that function. The write statement is its function's
@@ -272,6 +278,23 @@ containers with the original, so only rebinding its attributes constructs it
 (`copied.data_types = [...]`); `copied.data_types.append(x)` changes the original's list and is
 reported. `fresh-objects = "report"` reports these writes like any other.
 
+A change in place of a container that another attribute holds too writes that attribute. A
+class whose `__init__` binds an attribute to a parameter as passed (`self.abbrs = abbrs`, the one
+store of the attribute there) holds the container a construction hands it from a typed attribute
+(`AbbrProcessor(self.abbrs)`, by position or keyword): `self.abbrs[k] = v` in the processor writes
+`AbbrExtension.abbrs`, `ext.abbrs.clear()` writes `AbbrProcessor.abbrs`, and a second class handed
+the same attribute shares it with both. The report names the attribute written through. Instances
+of one class share the container when a construction that may run more than once for one holder
+hands it (outside the holder's own `__init__`, or in a loop), or when the class hands its own
+attribute to its constructor (`Node(self.registry)`). The class's own initialization,
+`own-receiver = "allow"`, and `fresh-objects = "allow"` allow none of these changes: the object
+changed is also another's. Rebinding the attribute changes the object holding it alone, and so
+does a change in the initialization of the object handing the container on, through its own
+`self`: it fills the container before it hands it on. Not
+followed: the constructor a `@dataclass` generates, an attribute bound to an entry or a copy of
+a parameter (`self.data = data[key]`, `dict(data)`), and a container handed on by a second
+construction.
+
 The help starts with the contract's `message` and then names up to three allowed writers that
 write the member the report names themselves: public functions and methods an `allowed-writers`
 pattern names (with `forbidden-writers`, every function outside them), by fully qualified name
@@ -307,6 +330,10 @@ Its premises:
   `__enter__`, a lock a helper takes for a call heki sees only as a call, a receiver heki cannot
   tie to the lock's object, a longer chain of private helpers, and a generator returned through
   two plain functions or relayed by another generator count as not holding it.
+- **Shared container**: a change in place through an attribute a construction binds to the
+  container another attribute holds is a write of that attribute (assumption: the attribute
+  keeps what its `__init__` stores while it is changed). Heuristic: one construction handing it is
+  enough.
 - **Through helpers**: a helper's write, read, or call counts at its caller (with
   `attribution = "lexical"`: only a helper changing a typed object it is handed without knowing
   its class). Open: one path of the helper is enough.

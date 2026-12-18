@@ -4,7 +4,7 @@
 //! it registers with an ABC ([`super::ProjectDecls::implementers`]).
 
 use super::{
-    ModuleDecls, NamedAttr, PartialAttr, PassedFlag, const_literal, dataclass_args,
+    ModuleDecls, NamedAttr, PartialAttr, PassedFlag, TakenRead, const_literal, dataclass_args,
     is_summarized_function, keyword_bool, literal_value, qualifiers,
 };
 use crate::ModuleInput;
@@ -13,7 +13,8 @@ use crate::types::{Getter, HeldKeywords};
 use heki_ast::Span;
 use heki_ir::walk::FnShape;
 use heki_ir::{
-    BlockId, FunctionId, GlobalStores, InstKind, IrFunction, LastBindings, ModuleIr, VarId,
+    BlockId, FunctionId, GlobalStores, InstKind, IrFunction, LastBindings, ModuleConstants,
+    ModuleIr, VarId,
 };
 use heki_semantic::{NameResolution, ScopeKind};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -157,7 +158,14 @@ pub(super) fn named_attrs(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     let staticmethod_trusted = !constants.dynamic && !constants.shadowed.contains("staticmethod");
     let stores = GlobalStores::of(&input.ir.functions);
     for body in input.ir.functions.iter().filter(|f| f.is_class_body) {
-        class_body_names(body, decls, &stores, staticmethod_trusted, &mut found);
+        class_body_names(
+            body,
+            decls,
+            &stores,
+            staticmethod_trusted,
+            constants,
+            &mut found,
+        );
         method_defaults(input, body, decls, &stores, &mut defaults);
     }
     // The methods of the module's classes that run on an instance, with their receiver.
@@ -203,6 +211,131 @@ pub(super) fn named_attrs(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         if let Some(c) = decls.classes.get_mut(&class) {
             c.named_attrs.entry(attr).or_default().join(named);
         }
+    }
+}
+
+/// [`super::SparseDecls::taken_reads`]: the members the module's code reads off an object it
+/// names ([`named_path`]) to run them on an object of its choice, each with the class whose
+/// instances then run it as `self` ([`TakenRead::binder`]):
+/// - a read a name of a class body holds (`export = Store.export`, `dump =
+///   pkg.store.Store.export`), also through a call taking it (`field(default=Store.export)`), for
+///   that class;
+/// - a read stored on an object (`Live.export = Store.export`, also by `setattr`), for the class
+///   object the store names, or any object;
+/// - a read wrapped in `staticmethod` or `classmethod`, for any object;
+/// - a call of a member read off a named object with the `self` of the method making it first
+///   (`Store.export(self)`), for that method's class.
+pub(super) fn taken_reads(input: &ModuleInput<'_>, decls: &ModuleDecls) -> Box<[TakenRead]> {
+    let module = &decls.module_name;
+    let imports = super::import_statement_targets(input);
+    let mut out = Vec::new();
+    for f in &input.ir.functions {
+        let shape = FnShape::new(f);
+        let path = |v: VarId| named_path(input, (&shape, &imports), decls, v);
+        let read = |v: VarId| match shape.inst(shape.copy_root(v)).map(|i| &i.kind) {
+            Some(InstKind::AttrLoad { obj, attr, .. }) => Some((path(*obj)?, attr.clone())),
+            _ => None,
+        };
+        // The class of the instance the method gets first, with the variables holding it.
+        let receiver = f.owner_class_qualname.as_ref().filter(|_| {
+            !f.is_class_body
+                && is_summarized_function(f)
+                && !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any)
+        });
+        let selfs = (receiver.zip(f.params.first())).map(|(_, p)| super::self_aliases(f, p.var));
+        let is_self = |v: &VarId| {
+            selfs
+                .as_ref()
+                .is_some_and(|s| s.contains(&shape.copy_root(*v)))
+        };
+        // A member read (`Store.export`), and whether a builtin `staticmethod` or `classmethod`
+        // wraps it, which hands it whatever the call passes first, or the class. In a class body
+        // (`body`), also a read another call takes, whose result the name holds there
+        // (`field(default=Store.export)`, `property(Store.export)`).
+        let taken = |v: VarId, body: bool| match &shape.inst(shape.copy_root(v))?.kind {
+            InstKind::Call { callee, args, .. }
+                if matches!(&**callee, "staticmethod" | "classmethod") && !decls.binds(callee) =>
+            {
+                read(*args.first()?).map(|(holder, name)| (holder, name, true))
+            }
+            InstKind::Call { args, kwargs, .. } | InstKind::MethodCall { args, kwargs, .. }
+                if body =>
+            {
+                let mut values = args.iter().chain(kwargs.iter().map(|(_, v)| v));
+                values
+                    .find_map(|a| read(*a))
+                    .map(|(holder, name)| (holder, name, false))
+            }
+            _ => read(v).map(|(holder, name)| (holder, name, false)),
+        };
+        // A class body binds a name to what a statement gives it.
+        let binds_name = |dst: Option<VarId>| {
+            let name = dst.and_then(|d| f.var_name(d));
+            f.is_class_body && name.is_some_and(|n| !n.starts_with('.'))
+        };
+        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+            let found = match &inst.kind {
+                InstKind::MethodCall {
+                    recv, method, args, ..
+                } if args.first().is_some_and(is_self) => {
+                    let binder = receiver.map(|owner| format!("{module}.{owner}"));
+                    path(*recv).map(|holder| (holder, method.clone(), binder))
+                }
+                kind if binds_name(kind.dst()) => {
+                    let class = || format!("{module}.{}", f.qualname);
+                    (kind.dst().and_then(|d| taken(d, true)))
+                        .map(|(holder, name, wrapped)| (holder, name, (!wrapped).then(class)))
+                }
+                InstKind::AttrStore { obj, value, .. } => taken(*value, false)
+                    .map(|(holder, name, wrapped)| (holder, name, path(*obj).filter(|_| !wrapped))),
+                InstKind::Call {
+                    callee: text, args, ..
+                } if &**text == "setattr" && args.len() == 3 && !decls.binds("setattr") => {
+                    taken(args[2], false).map(|(holder, name, wrapped)| {
+                        (holder, name, path(args[0]).filter(|_| !wrapped))
+                    })
+                }
+                _ => None,
+            };
+            // A binding under `if TYPE_CHECKING:` never runs.
+            let runs = || !input.semantic.in_type_checking(inst.span.start);
+            if let Some((holder, name, binder)) = found.filter(|_| runs()) {
+                out.push(TakenRead {
+                    holder,
+                    name,
+                    binder,
+                });
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out.into()
+}
+
+/// The object `var` of the function `shape` holds by a name the module reads (through copies,
+/// [`super::module_read`] with the targets of the module's imports): by the fqn of its import or
+/// of the module's own binding, or a dotted path below one (`pkg.store.Store`), or a class the
+/// module body defines, read there.
+fn named_path(
+    input: &ModuleInput<'_>,
+    (shape, imports): (&FnShape<'_>, &FxHashMap<Span, String>),
+    decls: &ModuleDecls,
+    var: VarId,
+) -> Option<String> {
+    match super::module_read(shape, imports, var) {
+        Some(super::ModuleRead::Name(text)) => return decls.resolve_dotted(&text, false),
+        Some(super::ModuleRead::Imported(fqn)) => return Some(fqn),
+        None => {}
+    }
+    match &shape.inst(shape.copy_root(var))?.kind {
+        InstKind::MakeClosure {
+            func_id: Some(id), ..
+        } => {
+            let class = input.ir.function(*id);
+            (class.is_class_body).then(|| format!("{}.{}", decls.module_name, class.qualname))
+        }
+        _ => None,
     }
 }
 
@@ -298,6 +431,7 @@ fn class_body_names(
     decls: &ModuleDecls,
     stores: &GlobalStores<'_>,
     staticmethod_trusted: bool,
+    constants: &ModuleConstants,
     found: &mut Vec<(String, String, NamedAttr)>,
 ) {
     let resolve = |name: &str| decls.resolve_dotted(name, true);
@@ -344,7 +478,7 @@ fn class_body_names(
                 .push((bb.id, inst.span.start, binding));
         }
     }
-    let dataclass = (body.decorators.iter()).find_map(|d| dataclass_args(d, &resolve));
+    let dataclass = (body.decorators.iter()).find_map(|d| dataclass_args(d, &resolve, constants));
     // The `__init__` a stdlib `@dataclass` generates stores each field it takes: `init` left on,
     // and no `__init__` of the class's own, which it would keep.
     let generated_init = (dataclass.as_ref()).is_some_and(|a| a.flag("init", true) == Some(true))
@@ -672,11 +806,13 @@ pub(super) fn field_default(
 }
 
 /// Whether the arguments of a `@dataclass(...)` decorator leave `init` on: no `init=` other than
-/// `True`, and without one no `**` mapping, which may pass `init=False` (beside `init=True` it
-/// cannot pass it again).
-pub(super) fn init_left_on(args: &str) -> bool {
-    keyword_bool(args, "init")
-        .unwrap_or_else(|| PassedFlag::of_args(args, "init").or(Some(true)) == Some(true))
+/// `True`, and without one no `**` mapping that may pass `init=False` (beside `init=True` it
+/// cannot pass it again): a mapping the module binds to dict displays passes the keys of them
+/// alone ([`ModuleConstants::dict_keys`]).
+pub(super) fn init_left_on(args: &str, constants: &ModuleConstants) -> bool {
+    keyword_bool(args, "init").unwrap_or_else(|| {
+        PassedFlag::of_args(args, "init", constants).or(Some(true)) == Some(true)
+    })
 }
 
 /// [`ModuleDecls::copy_registrations`]: the classes `copyreg.pickle(C, ...)` and

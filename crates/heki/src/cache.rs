@@ -787,10 +787,10 @@ struct Glance {
     readers: u32,
 }
 
-/// The digest of pass 1 of a module's declarations, the same for the same declarations;
-/// 0 when they cannot be encoded.
+/// The digest of pass 1 of a module's declarations, the same for the same declarations
+/// wherever they are in the module's text; 0 when they cannot be encoded.
 fn structure_digest(decls: &ModuleDecls) -> u64 {
-    let bytes = packed::write(Vec::new(), decls).unwrap_or_default();
+    let bytes = packed::write_without_places(Vec::new(), decls).unwrap_or_default();
     let hash = blake3::hash(&bytes);
     u64::from_le_bytes(
         hash.as_bytes()[..8]
@@ -2047,6 +2047,8 @@ mod tests {
         ("output_format", "prints the result"),
         ("color", "prints the result"),
         ("update_baseline", "records the result"),
+        ("accept_moves", "records the result"),
+        ("record_contract", "records the result"),
         (
             "no_baseline",
             "leaves the baseline out, which the key holds",

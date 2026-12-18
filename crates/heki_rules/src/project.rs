@@ -1259,6 +1259,7 @@ impl CatalogInputs {
                 .cloned()
                 .collect(),
             discovery_open: heki_env::pytest_discovery_open(root),
+            skips_imported_tests: heki_env::pytest_skips_imported_tests(root),
         };
         Ok(Self { overrides, pytest })
     }
@@ -1483,6 +1484,7 @@ impl FileError {
             fails_run_by_config: false,
             baseline_never: false,
             finding: None,
+            claim_sinks: Vec::new(),
             takes_report_of: Vec::new(),
         })
     }
@@ -2290,9 +2292,13 @@ impl Indexed {
             .collect();
         let text_of = |p: &Path| sources.get(p).map(|t| (*t).to_owned());
         let texts = crate::RunTexts::new(&text_of);
+        let scope = self.project.scope();
+        let run_covers = scope.covered();
+        let part = !run_covers("");
         let extras = CheckExtras {
             soundness_kb: &env.soundness_kb,
             snapshot: self.snapshot.as_ref(),
+            covered: part.then_some(&run_covers as &(dyn Fn(&str) -> bool + Sync)),
             decls: Some(&self.decls),
             project_patches_builtins: Some(
                 self.project.files.iter().any(ParsedFile::patches_builtins),
@@ -2306,6 +2312,7 @@ impl Indexed {
             runtime: env.runtime,
             allowance_uses,
             project_shared,
+            sites: None,
         };
         check_project(units, cfg, &env.kb, index, &self.selection, &extras)
     }
@@ -2725,6 +2732,7 @@ impl SuppressionReport {
             fails_run_by_config: false,
             baseline_never: false,
             finding: None,
+            claim_sinks: Vec::new(),
             takes_report_of: Vec::new(),
         }
     }

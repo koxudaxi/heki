@@ -295,9 +295,20 @@ fn opt_diagnostics_carry_evidence_blocker_and_fix_in_json() {
     );
 }
 
+/// A project whose configuration enables `MUT103`: `heki snapshot` writes the effect summaries
+/// for it.
+fn with_mut103(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT103\"]\n",
+    );
+    p
+}
+
 #[test]
 fn snapshot_write_and_mut103_regressions() {
-    let p = Project::new("snapshot");
+    let p = with_mut103("snapshot");
     p.write(
         "pkg/__init__.py",
         "",
@@ -310,7 +321,7 @@ fn snapshot_write_and_mut103_regressions() {
     let (code, stdout, _) = p.heki(&["snapshot"]);
     assert_eq!(code, 0);
     let snap: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(snap["version"], 1);
+    assert_eq!(snap["version"], 2);
     assert!(snap["functions"].get("pkg.api:add").is_some());
     assert!(
         snap["functions"].get("pkg.api:_private").is_none(),
@@ -332,8 +343,8 @@ fn snapshot_write_and_mut103_regressions() {
         stdout.starts_with("pkg/api.py:1:1: MUT103 [warning, heuristic] `add` gained side effects since the summary snapshot: mutates parameter `items`"),
         "{stdout}"
     );
-    // MUT103 is opt-in.
-    assert_eq!(p.check(&[]).0, 0);
+    // The configuration enables MUT103, and `--ignore` turns it off.
+    assert_eq!(p.check(&["--ignore", "MUT103"]).0, 0);
     // `heki snapshot summary --write` refreshes it.
     assert_eq!(p.heki(&["snapshot", "summary", "--write"]).0, 0);
     assert_eq!(p.check(&["--extend-select", "MUT103"]).0, 0);
@@ -369,7 +380,7 @@ fn snapshot_write_and_mut103_regressions() {
 
 #[test]
 fn touched_snapshot_under_its_own_name_selects_every_report() {
-    let p = Project::new("touched_snapshot");
+    let p = with_mut103("touched_snapshot");
     let before = "def add(items, x):\n    return items + [x]\n";
     let after = "def add(items, x):\n    items.append(x)\n    return items\n";
     // The default name and a name of its own gate the same way.
@@ -399,7 +410,7 @@ const SNAPSHOT_BASE_API: &str =
 /// `heki snapshot` of the base project (the one a pull request branched from), stored as
 /// `base.json` in a directory of its own, outside the root of the project that is checked.
 fn base_snapshot(name: &str) -> (Project, String) {
-    let base = Project::new(name);
+    let base = with_mut103(name);
     base.write("pkg/__init__.py", "")
         .write("pkg/_helper.py", "def pause():\n    return 1\n")
         .write("pkg/api.py", SNAPSHOT_BASE_API);
@@ -412,7 +423,7 @@ fn base_snapshot(name: &str) -> (Project, String) {
 
 /// The project of the pull request: the private helper of another module now sleeps.
 fn snapshot_head(name: &str) -> Project {
-    let head = Project::new(name);
+    let head = with_mut103(name);
     head.write("pkg/__init__.py", "")
         .write(
             "pkg/_helper.py",
@@ -467,8 +478,10 @@ fn snapshot_path_that_cannot_be_read_is_an_error() {
     let broken = format!("{dir}/broken.json");
     for (text, what) in [
         ("not json", "invalid summary snapshot"),
-        ("{\"version\": 1}", "invalid summary snapshot"),
+        ("{\"version\": 2}", "invalid summary snapshot"),
         ("{\"version\": 99, \"functions\": {}}", "version"),
+        // A file of version 1, which another heki wrote, is refused by its version.
+        ("{\"version\": 1, \"functions\": {}}", "has version 1"),
     ] {
         head.write("broken.json", text);
         let (code, stdout, stderr) = run(&broken);
@@ -481,12 +494,22 @@ fn snapshot_path_that_cannot_be_read_is_an_error() {
 }
 
 #[test]
-fn snapshot_path_needs_mut103_and_does_not_meet_watch() {
+fn snapshot_path_needs_a_rule_comparing_with_it_and_does_not_meet_watch() {
     let (_base, base_json) = base_snapshot("snapshot_path_needs_rule");
     let head = snapshot_head("snapshot_path_needs_rule_head");
-    let (code, _, stderr) = head.check(&["--snapshot", &base_json]);
+    let (code, _, stderr) = head.check(&[
+        "--select",
+        "EFF101",
+        "--ignore",
+        "MUT103",
+        "--snapshot",
+        &base_json,
+    ]);
     assert_eq!(code, 2);
-    assert!(stderr.contains("`MUT103` is not enabled"), "{stderr}");
+    assert!(
+        stderr.contains("neither `MUT103` nor `IMP107` is enabled"),
+        "{stderr}"
+    );
     let (code, _, stderr) = head.check(&["--watch", "--snapshot", &base_json]);
     assert_eq!(code, 2);
     assert!(stderr.contains("cannot be used with"), "{stderr}");

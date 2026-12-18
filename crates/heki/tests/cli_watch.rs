@@ -162,7 +162,7 @@ fn watch_reads_no_walking_contract_its_rules_do_not_judge() {
     let p = Project::new("watch_unjudged_import_walks");
     p.write(
         "heki.toml",
-        "[lint]\nselect = [\"IMP101\"]\n\n[[import-boundaries]]\nreach = \"all\"\nforbidden-imports = [\"[\"]\n",
+        "[lint]\nselect = [\"IMP101\"]\n\n[[import-boundaries]]\nreach = \"all\"\nforbid-imports = [\"[\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/app.py", "def run():\n    return 1\n");
@@ -442,7 +442,8 @@ fn watch_reports_a_check_failing_on_a_rule_option_until_it_passes() {
 #[test]
 fn watch_validates_severities_and_loads_the_summary_snapshot() {
     let p = Project::new("watch_snapshot");
-    p.write("pkg/__init__.py", "")
+    p.enable_mut103()
+        .write("pkg/__init__.py", "")
         .write("pkg/api.py", "def add(items):\n    return items\n");
     assert!(
         common::heki_command()

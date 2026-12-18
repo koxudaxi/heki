@@ -11,7 +11,7 @@ and coding agents can check what they read. The schemas are in
 | ------ | ---------- | ------ |
 | Diagnostics, an array | `heki check --output-format json` | [check-1](schemas/check-1.json) |
 | Suppressed reports | `heki check --report-suppressed PATH` | [report-suppressed-1](schemas/report-suppressed-1.json) |
-| Effect summary snapshot | `heki snapshot --write`, or `heki snapshot` on stdout | [summary-snapshot-1](schemas/summary-snapshot-1.json) |
+| Effect summary snapshot | `heki snapshot --write`, or `heki snapshot` on stdout | [summary-snapshot-2](schemas/summary-snapshot-2.json), and [version 1](schemas/summary-snapshot-1.json) |
 | Ratchet baseline, version 1 | files written before baselines counted sites | [baseline-1](schemas/baseline-1.json) |
 | Ratchet baseline, version 2 | files that count sites | [baseline-2](schemas/baseline-2.json) |
 | Ratchet baseline, version 3 | `heki check --baseline FILE --update-baseline`, for a version 3 file | [baseline-3](schemas/baseline-3.json) |
@@ -53,7 +53,7 @@ about, when there is one. For `effect-boundaries` (`EFF201`), `invalidation` (`M
 `import-boundaries` (`IMP201`), that is the entry the access matched, glob or module part
 included: the `forbid-calls`, `forbid-reads`, or `forbid-writes` entry, or the
 `forbid` token, of a boundary. The `targets` entry of an invalidation contract. The
-`forbidden-imports` pattern of a forbidden import, or the `relative-imports` one of a module
+`forbid-imports` pattern of a forbidden import, or the `relative-imports` one of a module
 imported by its full name. A report of an access several entries match points at the first,
 the one its `target` names. For the other contracts it is the entry whose text is the report's `target` (a
 target of `write-owners`, `read-owners`, or `call-owners`, a producer of `readonly-returns`

@@ -469,6 +469,18 @@ fn steps() -> Vec<Step> {
             vec![write("pkg/other.py", other(""))],
             Way::Only(&["pkg/other.py", "pkg/peek.py"]),
         ),
+        // Whether the contracts read an entry two ways is one answer for the project, judged
+        // once: a function declared in a module they name reaches only the files reading it.
+        step(
+            "a module the contracts name declares a function",
+            vec![write("pkg/store.py", format!("{STORE}{MAKE}"))],
+            Way::Only(&["pkg/store.py", "pkg/fill.py"]),
+        ),
+        step(
+            "the function is gone again",
+            vec![write("pkg/store.py", STORE)],
+            Way::Only(&["pkg/store.py", "pkg/fill.py"]),
+        ),
     ]
 }
 
@@ -491,6 +503,9 @@ const STORE: &str = "class Store:
     def __init__(self) -> None:
         self._rows = 1
 ";
+
+/// A function declared after `Store`.
+const MAKE: &str = "\n\ndef make() -> Store:\n    return Store()\n";
 
 /// Reads on an object of unknown class of a name only `Store` has and of one only `Other` has.
 const PEEK: &str = "def peek(store):
@@ -738,6 +753,196 @@ def save(d: dict[str, int], path: Path) -> None:
     assert!(out.contains("pkg/order_src.py:13:"), "{out}");
 }
 
+/// A connection whose `restart` and `retry` call each other: each drops the socket only through
+/// one of its calls, and `make` returns the result of a call (`MUT112`'s facts). The facts hold
+/// the places of those calls.
+const MOVES_CONN: &str = "import time
+
+
+class Conn:
+    def __init__(self) -> None:
+        self.sock: object | None = None
+
+    def connect(self) -> object:
+        if self.sock is None:
+            time.sleep(1)
+            self.sock = object()
+        return self.sock
+
+    def close(self) -> None:
+        self.sock = None
+
+    def restart(self, n: int) -> None:
+        self.close()
+        if n:
+            self.retry(n - 1)
+
+    def retry(self, n: int) -> None:
+        self.restart(n)
+        self.connect()
+
+
+def make() -> list[int]:
+    return build()
+
+
+def build() -> list[int]:
+    return [1]
+";
+
+/// An `async def` whose blocking call is a chain through the connection's module, and a function
+/// keeping the result of `make`.
+const MOVES_USER: &str = "from pkg.conn import Conn, make
+
+
+async def run(c: Conn) -> None:
+    c.restart(2)
+
+
+def keep(items: list[int]) -> list[int]:
+    got = make()
+    got.append(len(items))
+    return got
+";
+
+/// Declarations that hold places: a property with its setter (a name the class body binds
+/// twice), a construction through `__new__` (`MUT121` names its line), and a special method
+/// bound after the class body (the run's note names its place).
+const MOVES_MODELS: &str = "from functools import cached_property
+
+
+class Picked:
+    def __init__(self) -> None:
+        self.raw: dict[str, object] = {}
+        self.name = \"\"
+
+    @property
+    def size(self) -> int:
+        return len(self.raw)
+
+    @size.setter
+    def size(self, value: int) -> None:
+        self.raw[\"size\"] = value
+
+    @cached_property
+    def features(self) -> int:
+        return len(self.raw)
+
+    def label(self) -> str:
+        return self.name
+
+
+def blank() -> Picked:
+    p = Picked.__new__(Picked)
+    return p
+
+
+Picked.__delattr__ = object.__delattr__
+";
+
+const MOVES_READER: &str = "from pkg.models import Picked, blank
+
+
+def fill(p: Picked) -> None:
+    p.raw[\"a\"] = 1
+    p.size = 2
+
+
+def show() -> str:
+    return blank().label()
+";
+
+/// Edits that only move code: a line above a module, a statement in a function that changes no
+/// fact. The edited file's facts and declarations are the ones the kept analysis holds but for
+/// where they are in its text, so a cached run analyzes that file alone and judges nothing over
+/// the whole index again, and prints what a run with no cache prints: the reports of other files
+/// show the moved places where they are now. The modules hold the facts whose places counted as
+/// changes before: drops made through one call in a call cycle, the calls whose results a
+/// function returns, a name a class body binds twice, a construction through `__new__`, and a
+/// special method bound after a class body.
+#[test]
+fn a_cached_run_after_an_edit_that_only_moves_code_analyzes_the_edited_file_alone() {
+    let p = Project::new("cache_oracle_moves");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT101\", \"MUT111\", \"MUT112\", \"MUT121\", \"EFF101\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/conn.py", MOVES_CONN)
+    .write("pkg/user.py", MOVES_USER)
+    .write("pkg/models.py", MOVES_MODELS)
+    .write("pkg/reader.py", MOVES_READER);
+    let cache = p.dir.join(".heki_cache");
+    let check = ["check", "--heuristic", "--fail-on", "warning"];
+    let ((_, out, _), way) = p.heki_incrementally(&cache, &check);
+    assert!(way.starts_with("cold"), "{way}");
+    assert!(out.contains("pkg/conn.py:10:13:"), "{out}");
+    assert!(out.contains("`__new__` at line 26"), "{out}");
+    let noted = |text: &str| format!("# a note\n{text}");
+    let restart_noted = MOVES_CONN.replace(
+        "        self.close()\n",
+        "        self.close()\n        tries = 0\n",
+    );
+    let blank_noted = MOVES_MODELS.replace("    return p\n", "    n = 1\n    return p\n");
+    // An edit of the connection's module also checks the caller's module again: its report
+    // shows places in the edited one.
+    let (alone, with_caller) = (
+        "warm (1 file analyzed again, 0 judgments over the whole index)",
+        "warm (2 files analyzed again, 0 judgments over the whole index)",
+    );
+    let steps = [
+        (
+            "a line above the module of the call cycle",
+            "pkg/conn.py",
+            noted(MOVES_CONN),
+            with_caller,
+        ),
+        (
+            "a line above the module of the declarations",
+            "pkg/models.py",
+            noted(MOVES_MODELS),
+            alone,
+        ),
+        (
+            "a local assignment in a member of the cycle",
+            "pkg/conn.py",
+            noted(&restart_noted),
+            with_caller,
+        ),
+        (
+            "a line above the module of the caller",
+            "pkg/user.py",
+            noted(MOVES_USER),
+            alone,
+        ),
+        (
+            "a local assignment below the construction",
+            "pkg/models.py",
+            noted(&blank_noted),
+            alone,
+        ),
+        (
+            "the module of the call cycle is as it was",
+            "pkg/conn.py",
+            MOVES_CONN.to_owned(),
+            with_caller,
+        ),
+        (
+            "the module of the declarations is as it was",
+            "pkg/models.py",
+            MOVES_MODELS.to_owned(),
+            alone,
+        ),
+    ];
+    for (name, rel, text, expected) in steps {
+        p.write(rel, &text);
+        let (_, way) = p.heki_incrementally(&cache, &check);
+        assert_eq!(way, expected, "step `{name}`");
+    }
+    let ((_, out, _), _) = p.heki_incrementally(&cache, &check);
+    assert!(out.contains("pkg/conn.py:10:13:"), "{out}");
+}
+
 /// On a project with no heki configuration, a run counts the heuristic reports it withholds:
 /// after each edit, the cached run prints the count a run with no cache prints.
 #[test]
@@ -844,7 +1049,7 @@ fn a_cached_run_warns_about_an_import_contract_whose_walks_stop_early() {
     let p = Project::new("cache_oracle_reach_budget");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"c.*\"]\nforbidden-imports = [\"json\"]\nreach = \"all\"\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"c.*\"]\nforbid-imports = [\"json\"]\nreach = \"all\"\n",
     )
     .write("c/__init__.py", "");
     let modules = 400;

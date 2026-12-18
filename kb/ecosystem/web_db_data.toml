@@ -218,6 +218,35 @@ builds_receiver = { arg = 0, param = "obj", only_from_dict = true }
 return_type = "Self"
 opaque_to_layer3 = true
 
+# The other class methods validating input into a new instance, annotated `-> Self` too
+# (checked in pydantic 2.14.4, `main.py`): `model_validate_json` (JSON text),
+# `model_validate_strings` (a dict of strings), and pydantic 1's `parse_obj`, `parse_raw` and
+# `parse_file`, which pydantic 2 keeps as deprecated methods.
+[[entries]]
+symbol = "pydantic.BaseModel.model_validate_json"
+return_type = "Self"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic.BaseModel.model_validate_strings"
+return_type = "Self"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic.BaseModel.parse_obj"
+return_type = "Self"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic.BaseModel.parse_raw"
+return_type = "Self"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic.BaseModel.parse_file"
+return_type = "Self"
+opaque_to_layer3 = true
+
 # The fields a model declares (see `[[declared_fields]]` in stdlib.toml), each kept in the
 # instance's `__dict__`: dicts from each field's name to its `FieldInfo` (`ModelField` in
 # pydantic 1, also `pydantic.v1`), read on the class or an instance. `__pydantic_fields__` exists
@@ -411,6 +440,16 @@ delegates_to = [
     "adapters", "get_adapter", "get_redirect_target", "merge_environment_settings",
     "prepare_request", "rebuild_auth", "rebuild_method", "rebuild_proxies", "resolve_redirects",
     "send", "should_strip_auth",
+]
+opaque_to_layer3 = true
+
+# The names `HTTPAdapter.send` looks up on the adapter while a session sends through it: a store
+# of one on an adapter instance or on the class replaces what the session's requests run.
+[[entries]]
+symbol = "requests.adapters.HTTPAdapter"
+delegates_to = [
+    "add_headers", "build_connection_pool_key_attributes", "build_response", "cert_verify",
+    "get_connection_with_tls_context", "proxy_headers", "proxy_manager_for", "request_url", "send",
 ]
 opaque_to_layer3 = true
 
@@ -631,6 +670,15 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "httpx.stream"
 effects = ["blocking_net", "unpooled_client_alloc"]
+opaque_to_layer3 = true
+
+# The names a client's requests look up on an `HTTPTransport` it sends through
+# (`transport.handle_request(request)`, which reads `self._pool`; checked in httpx 0.27.2, 0.28.1
+# and 0.29.0): a store of one on a transport instance or on the class replaces what the requests of
+# a client keeping it run.
+[[entries]]
+symbol = "httpx.HTTPTransport"
+delegates_to = ["_pool", "handle_request"]
 opaque_to_layer3 = true
 
 [[entries]]

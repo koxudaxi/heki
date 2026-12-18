@@ -164,6 +164,18 @@ impl Project {
         std::fs::read_to_string(self.dir.join(rel)).unwrap()
     }
 
+    /// Enables `MUT103` in the project's `pyproject.toml`: `heki snapshot` writes the effect
+    /// summaries for it.
+    pub fn enable_mut103(&self) -> &Self {
+        let config = self.read("pyproject.toml");
+        let select = "extend-select = [\"MUT103\"]\n";
+        let config = match config.split_once("[tool.heki.lint]\n") {
+            Some((head, tail)) => format!("{head}[tool.heki.lint]\n{select}{tail}"),
+            None => format!("{config}\n[tool.heki.lint]\n{select}"),
+        };
+        self.write("pyproject.toml", &config)
+    }
+
     /// Run `heki <args>` in the project directory: `(exit code, stdout, stderr)`. A run that
     /// takes the cache ([`takes_the_cache`]) runs twice with a fresh cache folder, cold and
     /// then warm: the warm run must take the pack the cold run wrote, leave it as it is, and print
@@ -451,8 +463,8 @@ pub const RECOMMEND_BLOCKING_MESSAGE: &str = "no function here reaches a blockin
 pub fn recommend_candidates_note() -> String {
     "the contract candidates are invariants the code keeps today, not architectural intent: \
      adopt only the boundaries you intend to keep. Each table sets a `message` that says what it \
-     keeps and how to fix a crossing, which you may reword, and `fail = true`, so that its reports \
-     fail `heki check`. Consider a CODEOWNERS-protected heki.toml, and put the legacy violations of \
-     a stricter wall in a Ratchet baseline, not in an `allowed-*` list."
+     keeps and how to fix a crossing, which you may reword, and its reports fail `heki check`. \
+     Consider a CODEOWNERS-protected heki.toml, and put the legacy violations of \
+     a stricter wall in a Ratchet baseline, not in an allowed list."
         .to_owned()
 }

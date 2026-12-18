@@ -350,28 +350,35 @@ class Cache:
 
 #[test]
 fn the_summary_snapshot_meets_its_schema() {
-    let schema = schema("summary-snapshot-1");
-    assert_closed_and_described("summary-snapshot-1", &schema);
+    let schema = schema("summary-snapshot-2");
+    assert_closed_and_described("summary-snapshot-2", &schema);
     let empty = project("schema_snapshot_empty", "", &[("a.py", "x = 1\n")]);
     assert_eq!(empty.heki(&["snapshot", "--write"]).0, 0);
     let none: Value = serde_json::from_str(&empty.read(".heki-summary-snapshot.json")).unwrap();
-    assert_eq!(none["functions"], json!({}));
+    // Without `MUT103` enabled, no effect summaries.
+    assert_eq!(none.get("functions"), None);
+    assert_eq!(
+        none["api"],
+        json!({"modules": {}, "classes": {}, "functions": {}})
+    );
     assert_valid(&schema, &none);
     let (code, printed, _) = empty.heki(&["snapshot"]);
     assert_eq!(code, 0);
     assert_valid(&schema, &serde_json::from_str(&printed).unwrap());
 
-    let p = project("schema_snapshot", "", &[("m.py", MUTATING)]);
+    // The package `t`, which the project distributes.
+    let p = project(
+        "schema_snapshot",
+        "[tool.heki.lint]\nextend-select = [\"MUT103\"]\n",
+        &[("t/__init__.py", ""), ("t/m.py", MUTATING)],
+    );
     assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
     let snapshot: Value = serde_json::from_str(&p.read(".heki-summary-snapshot.json")).unwrap();
     assert_valid(&schema, &snapshot);
-    assert_all_used(
-        &schema,
-        std::slice::from_ref(&snapshot),
-        "SnapshotEntry",
-        &[],
-    );
-    assert_eq!(declared_top(&schema).len(), 2);
+    for name in ["ApiSnapshot", "SnapshotEntry"] {
+        assert_all_used(&schema, std::slice::from_ref(&snapshot), name, &[]);
+    }
+    assert_eq!(declared_top(&schema).len(), 4);
 }
 
 /// A configuration that sets keys of every kind: the file the schema must accept and the reader
@@ -405,7 +412,7 @@ fail = true
 [[import-boundaries]]
 name = "layers"
 importers = ["pkg.*"]
-forbidden-imports = ["json"]
+forbid-imports = ["json"]
 reach = "import-time"
 
 [imports]
@@ -420,11 +427,11 @@ fn the_configuration_schema_names_the_default_of_every_key() {
     let schema = schema("config-1");
     // The path a project that reads the defaults of a kind takes.
     let defaults = &schema["properties"]["write-owners-defaults"]["properties"];
-    assert_eq!(defaults["unresolved"]["default"], json!("ignore"));
+    assert_eq!(defaults["unresolved"]["default"], json!("unique"));
     assert_eq!(defaults["fresh-objects"]["default"], json!("allow"));
     assert_eq!(
         defaults["unresolved"]["enum"],
-        json!(["ignore", "report", "unique"])
+        json!(["unique", "ignore", "report"])
     );
     // A defaults table does not take the keys that name one contract.
     for key in ["name", "targets"] {
@@ -1087,6 +1094,26 @@ fn the_inspect_output_meets_its_schema() {
         &["--extend-select", "MUT112"],
     ));
 
+    // A fixture's callers: the tests pytest calls it for.
+    let fixtures = project(
+        "schema_inspect_fixtures",
+        "",
+        &[
+            ("tests/__init__.py", ""),
+            (
+                "tests/conftest.py",
+                "import pytest\n\n\n@pytest.fixture\ndef value():\n    return 1\n",
+            ),
+            ("tests/test_one.py", "def test_one(value):\n    pass\n"),
+        ],
+    );
+    all.extend(reports_on(
+        &schema,
+        &fixtures,
+        &["tests.conftest.value"],
+        &[],
+    ));
+
     let owners = Project::new("schema_inspect_contracts");
     owners
         .write("pyproject.toml", OWNER_CONTRACTS)
@@ -1233,14 +1260,18 @@ store = { reason = "The store saves orders.", entries = ["pkg.store.Store.save"]
 [[tool.heki.write-owners]]
 name = "status"
 targets = ["pkg.model.Order.status"]
-allowed-writers = ["@store", "pkg.store.Store.*", "pkg.store.Store.pay", "pkg.gone.*"]
+allowed-writers = ["@store", "pkg.store.Store.*", "pkg.store.Store.pay", "pkg.gone.*", "pkg"]
 
 [[tool.heki.import-boundaries]]
 importers = ["pkg.store"]
-allowed-imports = ["pkg.model"]
+allow-imports = ["pkg.model"]
+
+[tool.heki.readonly-returns-defaults]
+deep = false
 
 [[tool.heki.readonly-returns]]
 producers = ["pkg.store.Store.save"]
+deep = true
 "#;
 
 const CONTRACTS_STORE: &str = "\
@@ -1297,6 +1328,9 @@ fn the_inspect_contracts_output_meets_its_schema() {
         "EntryReport",
         "ModuleNamed",
         "EntryPlace",
+        "DefaultsReport",
+        "DefaultKey",
+        "OtherValue",
     ] {
         assert_all_used(&schema, &all, name, &[]);
     }

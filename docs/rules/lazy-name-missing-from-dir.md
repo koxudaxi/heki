@@ -23,9 +23,9 @@ Its premises:
 - **Served by the hook**: the module's own `__getattr__` returns a value for the name, which no
   statement of the module binds, or a hook a project factory makes serves it as a key of the
   table the call passes.
-- **Listed in `__all__`**: the module binds `__all__` once, on every path, to a tuple or an
-  unchanged list of at most 4,096 string literals naming the name, which no other module rebinds or changes
-  in place.
+- **Listed in `__all__`**: the module binds `__all__` once, on every path, to a tuple or list of
+  at most 4,096 string literals naming the name, which only `+=` or `extend` of such a display,
+  `append`, or `remove` on every path change, and no other module rebinds or changes in place.
 - **No `__dir__`**: no statement of the module binds `__dir__`, neither a `def` nor the result
   of a factory call.
 - **Not hidden on purpose**: the name is no deprecated name (the hook and the module functions

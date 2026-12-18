@@ -1579,7 +1579,7 @@ fn lsp_logs_an_import_contract_whose_walks_stop_early() {
     let p = Project::new("lsp_reach_budget");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"c.*\"]\nforbidden-imports = [\"json\"]\nreach = \"all\"\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"c.*\"]\nforbid-imports = [\"json\"]\nreach = \"all\"\n",
     );
     p.write("c/__init__.py", "");
     let modules = 400;
@@ -1599,6 +1599,141 @@ fn lsp_logs_an_import_contract_whose_walks_stop_early() {
     lsp.notify("initialized", json!({}));
     let log = lsp.log("heki: the `import-boundaries` contract `no-json` judged");
     assert_eq!(log["params"]["type"], 2, "{log}");
+    lsp.stop(true);
+}
+
+/// A contract entry that matches nothing is logged as a warning when the folder loads, in the
+/// text `heki check` warns with. An entry that matches gets no log: a configuration edit that
+/// makes the first entry match logs only the one that still matches nothing. A group no
+/// contract uses is logged too.
+#[test]
+fn lsp_logs_a_contract_entry_that_matches_nothing() {
+    let config = |callers: &str| {
+        format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.groups]\nspare = [\"pkg.m.a\"]\n\n[[tool.heki.call-owners]]\nname = \"w\"\ntargets = [\"pkg.m.a\"]\nallowed-callers = [{callers}]\n"
+        )
+    };
+    let p = Project::new("lsp_unmatched_entry");
+    p.write("pyproject.toml", &config("\"pkg.m.gone\", \"pkg.m.a\""));
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/m.py", "def a() -> int:\n    return 1\n");
+    let mut lsp = ready_server(
+        &p,
+        json!({"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}}),
+    );
+    let log = lsp.log("`allowed-callers` entry `pkg.m.gone` of call-owners `w`");
+    assert_eq!(log["params"]["type"], 2, "{log}");
+    let message = log["params"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("from pyproject.toml:10") && message.ends_with("in the analyzed files"),
+        "{message}"
+    );
+    lsp.log("the group `spare` (pyproject.toml:5) is used by no contract");
+    lsp.settle();
+    lsp.request("heki/stats", Value::Null);
+    let others: Vec<_> = (lsp.backlog.iter())
+        .filter(|m| {
+            m["params"]["message"]
+                .as_str()
+                .is_some_and(|t| t.contains("names no function"))
+        })
+        .collect();
+    assert!(
+        others.is_empty(),
+        "the matching entry is logged: {others:#?}"
+    );
+    // The first entry now names a function that exists, the second one does not.
+    p.write("pyproject.toml", &config("\"pkg.m.a\", \"pkg.m.other\""));
+    lsp.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri(&p.dir.join("pyproject.toml")), "type": 2}]}),
+    );
+    lsp.log("`allowed-callers` entry `pkg.m.other` of call-owners `w`");
+    lsp.settle();
+    lsp.request("heki/stats", Value::Null);
+    let gone: Vec<_> = (lsp.backlog.iter())
+        .filter(|m| {
+            m["params"]["message"]
+                .as_str()
+                .is_some_and(|t| t.contains("pkg.m.gone"))
+        })
+        .collect();
+    assert!(gone.is_empty(), "{gone:#?}");
+    lsp.stop(true);
+}
+
+/// `lint.unmatched-contract-entries = "error"` logs the entry as an error, as `heki check`
+/// reports it.
+#[test]
+fn lsp_logs_an_unmatched_entry_as_an_error_when_the_setting_says_error() {
+    let p = Project::new("lsp_unmatched_error");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunmatched-contract-entries = \"error\"\n\n[[tool.heki.call-owners]]\nname = \"w\"\ntargets = [\"pkg.m.a\"]\nallowed-callers = [\"pkg.m.gone\"]\n",
+    );
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/m.py", "def a() -> int:\n    return 1\n");
+    let mut lsp = ready_server(&p, json!({}));
+    let log = lsp.log("`allowed-callers` entry `pkg.m.gone` of call-owners `w`");
+    assert_eq!(log["params"]["type"], 1, "{log}");
+    lsp.stop(true);
+}
+
+/// `lint.unmatched-contract-entries = "ignore"` keeps the server from logging entries that match
+/// nothing, as it keeps `heki check` from warning about them.
+#[test]
+fn lsp_does_not_log_unmatched_entries_when_the_setting_ignores_them() {
+    let p = Project::new("lsp_unmatched_ignored");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunmatched-contract-entries = \"ignore\"\n\n[[tool.heki.call-owners]]\nname = \"w\"\ntargets = [\"pkg.m.a\"]\nallowed-callers = [\"pkg.m.gone\"]\n",
+    );
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/m.py", "def a() -> int:\n    return 1\n");
+    let mut lsp = ready_server(&p, json!({}));
+    lsp.log("heki: indexed 2 file(s)");
+    lsp.settle();
+    lsp.request("heki/stats", Value::Null);
+    let logged: Vec<_> = (lsp.backlog.iter())
+        .filter(|m| {
+            m["params"]["message"]
+                .as_str()
+                .is_some_and(|t| t.contains("names no function"))
+        })
+        .collect();
+    assert!(logged.is_empty(), "{logged:#?}");
+    lsp.stop(true);
+}
+
+/// A folder below the project's root is a run over part of the project: `heki check` judges
+/// no entry there by default, and the server logs none.
+#[test]
+fn lsp_does_not_log_unmatched_entries_for_a_folder_below_the_project_root() {
+    let p = Project::new("lsp_unmatched_subfolder");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"w\"\ntargets = [\"pkg.m.a\"]\nallowed-callers = [\"pkg.m.gone\"]\n",
+    );
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/m.py", "def a() -> int:\n    return 1\n");
+    let below = p.dir.join("pkg");
+    let mut lsp = Lsp::start(&below, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({"processId": null, "rootUri": uri(&below), "capabilities": {}}),
+    );
+    lsp.notify("initialized", json!({}));
+    lsp.log("heki: indexed 2 file(s)");
+    lsp.settle();
+    lsp.request("heki/stats", Value::Null);
+    let logged: Vec<_> = (lsp.backlog.iter())
+        .filter(|m| {
+            m["params"]["message"]
+                .as_str()
+                .is_some_and(|t| t.contains("names no function"))
+        })
+        .collect();
+    assert!(logged.is_empty(), "{logged:#?}");
     lsp.stop(true);
 }
 

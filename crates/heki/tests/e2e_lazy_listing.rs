@@ -2,7 +2,8 @@
 //! a module with a `__getattr__` (PEP 562) that lists its names by another rule than the hook
 //! serves them. The request's modules (a list join in `__dir__` and in a module function, a
 //! literal `__all__` with no `__dir__`, the fixed form), a submodule the package serves, a
-//! deprecated name, a set and a `dict.fromkeys` listing, and a factory-made pair of hooks.
+//! deprecated name, a set and a `dict.fromkeys` listing, a hook testing names against a fixed set
+//! or tuple of literals, and a factory-made pair of hooks.
 
 mod common;
 
@@ -281,6 +282,26 @@ fn project() -> Project {
         &format!("{TABLE_MISSING}{SELF_PATCH}"),
     );
     p.write("pkg/all_rebound.py", TABLE_MISSING);
+    // The hook tests the name against a fixed set or tuple of literals instead of a table's keys.
+    let keyed = |source: &str, names: &str| {
+        source
+            .replace(
+                r#"_LAZY = {"Engine": "pkg._impl", "Loader": "pkg._impl"}"#,
+                &format!("_LAZY = {names}"),
+            )
+            .replace(
+                "import_module(_LAZY[name])",
+                r#"import_module("pkg._impl")"#,
+            )
+    };
+    p.write(
+        "pkg/set_missing.py",
+        &keyed(TABLE_MISSING, r#"frozenset({"Engine", "Loader"})"#),
+    );
+    p.write(
+        "pkg/tuple_twice.py",
+        &keyed(LAZY_TWICE, r#"("Engine", "Loader")"#),
+    );
     p.write("pkg/twice_cleared.py", TWICE_CHAIN);
     p.write("pkg/patches.py", PATCHES);
     p.write("pkg/deprecated.py", DEPRECATED);
@@ -319,8 +340,11 @@ fn lazy_listings_report_where_the_listing_and_the_hook_disagree() {
             "pkg/lazy_missing.py:10 IMP106",
             "pkg/lazy_twice.py:28 IMP105",
             "pkg/lazy_twice.py:32 IMP105",
+            "pkg/set_missing.py:4 IMP106",
             "pkg/sub/__init__.py:13 IMP105",
             "pkg/table_missing.py:4 IMP106",
+            "pkg/tuple_twice.py:28 IMP105",
+            "pkg/tuple_twice.py:32 IMP105",
             "pkg/twice_chain.py:18 IMP105",
             "pkg/twice_chain.py:22 IMP105",
         ]
@@ -335,6 +359,7 @@ fn each_rule_reports_only_when_selected() {
         [
             "pkg/factory_values.py:4 IMP106",
             "pkg/lazy_missing.py:10 IMP106",
+            "pkg/set_missing.py:4 IMP106",
             "pkg/table_missing.py:4 IMP106",
         ]
     );
@@ -344,6 +369,8 @@ fn each_rule_reports_only_when_selected() {
             "pkg/lazy_twice.py:28 IMP105",
             "pkg/lazy_twice.py:32 IMP105",
             "pkg/sub/__init__.py:13 IMP105",
+            "pkg/tuple_twice.py:28 IMP105",
+            "pkg/tuple_twice.py:32 IMP105",
             "pkg/twice_chain.py:18 IMP105",
             "pkg/twice_chain.py:22 IMP105",
         ]

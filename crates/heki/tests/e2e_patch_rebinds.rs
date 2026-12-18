@@ -838,9 +838,11 @@ fn a_test_rebinding_of_class_changes_what_class_reads_give_for_test_code_alone()
             true => p.write("tests/test_copy.py", &copy.replace("def ", "def test_")),
             false => p.write("pkg/copies.py", copy),
         };
+        // The stale entry, an error, fails the run.
         let (code, stdout, stderr) = p.heki(&["check"]);
-        assert_eq!(code, 0, "{stdout}{stderr}");
-        stderr.lines().any(|l| l.contains(entry))
+        let stale = stderr.lines().any(|l| l.contains(entry));
+        assert_eq!(code, i32::from(stale), "{stdout}{stderr}");
+        stale
     };
     let store = "Own.__class__ = Other\n";
     let patch = "def swap(monkeypatch):\n    monkeypatch.setattr(Own, \"__class__\", Other)\n";

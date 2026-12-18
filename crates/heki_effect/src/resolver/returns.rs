@@ -12,6 +12,7 @@
 use super::{
     Asker, Callee, ClassBinding, FunctionDecl, KeyKind, LookupOn, ModuleDecls, ProjectDecls, Ty,
     TypeCtx, Val, complete_decls, is_generator_function, is_summarized_function, keeps_body_result,
+    reads_body_result,
 };
 use crate::infer::{Called, HandedArgs, Inferred, MAX_HANDED_CALLS};
 use crate::partial::Partial;
@@ -23,7 +24,7 @@ use heki_ir::{
     Terminator, VarId,
 };
 use heki_kb::{ArgFact, EffectiveEcosystemKb, LiteralValue, ResultItems};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -74,6 +75,12 @@ pub struct ReturnFact {
     /// ([`TypeCtx::none_only_after_a_catch`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub none_after_catch: bool,
+    /// The truth on Windows of what every definition returns there, each a test of the platform
+    /// (`return sys.platform in ("linux", "darwin")`,
+    /// [`crate::fs_paths::PathCx::returned_on_windows`]): a branch on a call of the function is
+    /// decided on Windows as on the test (`EFF125`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<bool>,
 }
 
 fn is_zero(bits: &u64) -> bool {
@@ -631,6 +638,61 @@ impl ProjectDecls {
             matches!(t, Ty::Inst(_)).then_some(t)
         })
     }
+
+    /// The classes of the family of the project class `class` ([`Self::instance_family`]) that
+    /// the module `module` defines, when no code but theirs binds `attr` on an instance of
+    /// `class`, as far as the stores that type the attribute tell ([`Self::member_type`]): no
+    /// class of the family defined elsewhere stores it, binds it in its body or stores names heki
+    /// cannot read, no other module stores it through a receiver of a class of the family or,
+    /// by name, of no class heki knows, and no property has the name. With `value`, no class of
+    /// the family declares a type for it that an instance of the class `value` may have (a
+    /// dataclass field a constructor fills). What the code of `module` itself stores is the
+    /// caller's to read.
+    pub(crate) fn attr_bound_in_module(
+        &self,
+        class: &str,
+        attr: &str,
+        module: &str,
+        value: Option<&str>,
+    ) -> Option<Vec<String>> {
+        self.read(|k| k.note(KeyKind::PropertyName, attr));
+        let open = self.property_names.contains(attr) || self.attr_stored_untyped_by_name(attr);
+        let names = |list: &[Box<str>]| list.binary_search_by(|a| (**a).cmp(attr)).is_ok();
+        let declares = |t: &Ty, value: &str| {
+            let classes = t.val().map(|v| v.instance_classes().to_vec());
+            self.may_be_instance(classes.filter(|c| !c.is_empty()).as_deref(), value)
+        };
+        let mut own = Vec::new();
+        for c in self.instance_family(&self.canonical(class)) {
+            let decl = self.class(&c)?;
+            let declared = decl.attr_types.get(attr);
+            let here = (self.split_module(&c)).is_some_and(|(m, _)| m.module_name == module);
+            let stored_elsewhere = !here
+                && (decl.stored(attr).is_some()
+                    || names(&decl.unowned_attrs)
+                    || names(&decl.annotated_stores));
+            if open
+                || stored_elsewhere
+                || self.stores_any_attr(&c, decl)
+                || self.attr_stored_elsewhere(&c, attr)
+                || self.class_binding(&c, attr) != super::ClassBinding::None
+                || value.is_some_and(|v| declared.is_some_and(|t| declares(t, v)))
+            {
+                return None;
+            }
+            if here {
+                own.push(c);
+            }
+        }
+        Some(own)
+    }
+
+    /// Whether a value of the classes `classes` (`None`: classes heki does not know) may be an
+    /// instance a call dispatches on as `class` ([`TypeCtx::alternative_method_callees`]): one
+    /// of that class, or of a protocol, whose implementations a call dispatches on.
+    pub(crate) fn may_be_instance(&self, classes: Option<&[String]>, class: &str) -> bool {
+        classes.is_none_or(|cs| cs.iter().any(|c| c == class || self.is_protocol(c)))
+    }
 }
 
 /// The items a call of the project functions `keys` gives: those every one returns
@@ -776,7 +838,8 @@ pub(super) fn record_return_facts(
         decided.entry(qualname).or_default().self_attr = Some(attr);
     }
     let typed = typed_candidates(input, decls, kb);
-    if candidates.is_empty() && typed.is_empty() {
+    let platform = platform_tests(input, decls);
+    if candidates.is_empty() && typed.is_empty() && platform.is_empty() {
         write_return_facts(decls, decided);
         return;
     }
@@ -801,7 +864,71 @@ pub(super) fn record_return_facts(
             fact.ty_globals = facts.globals_read(decls, definitions);
         }
     }
+    for (qualname, definitions) in &platform {
+        let mut truths = definitions.iter().map(|f| facts.windows_truth(f));
+        let first = truths.next().flatten();
+        if let Some(truth) = first.filter(|t| truths.all(|other| other == Some(*t))) {
+            decided.entry(qualname).or_default().windows = Some(truth);
+        }
+    }
     write_return_facts(decls, decided);
+}
+
+/// The module members whose value tells the platform: `sys.platform`, `os.name`, and
+/// `platform.system`, called.
+const PLATFORM_READS: &[(&str, &str)] =
+    &[("sys", "platform"), ("os", "name"), ("platform", "system")];
+
+/// The definitions of each function of the module one of whose definitions may return a test of
+/// the platform ([`ReturnFact::windows`]): it reads `sys.platform`, `os.name` or
+/// `platform.system()`, and calling it gives what its body returns.
+fn platform_tests<'f>(
+    input: &'f ModuleInput<'_>,
+    decls: &ModuleDecls,
+) -> FxHashMap<&'f str, Vec<&'f IrFunction>> {
+    // By name, in one pass over the instructions: the module a global holds, and the reads
+    // of the platform through such a global (`import sys as s`, `s.platform`).
+    let reads_platform = |f: &IrFunction| {
+        let insts = || f.blocks.iter().flat_map(|b| &b.insts);
+        let modules: FxHashMap<VarId, &str> = insts()
+            .filter_map(|i| match &i.kind {
+                InstKind::LoadGlobal { dst, name, .. } => {
+                    Some((*dst, decls.fixed_import(name)?.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        let read = |obj: &VarId, member: &str| {
+            modules
+                .get(obj)
+                .is_some_and(|m| PLATFORM_READS.contains(&(*m, member)))
+        };
+        let imported = |fqn: &&str| {
+            fqn.rsplit_once('.')
+                .is_some_and(|m| PLATFORM_READS.contains(&m))
+        };
+        modules.values().any(imported)
+            || insts().any(|i| match &i.kind {
+                InstKind::AttrLoad { obj, attr, .. } => read(obj, attr),
+                InstKind::MethodCall { recv, method, .. } => read(recv, method),
+                _ => false,
+            })
+    };
+    let returns_body = |f: &IrFunction| {
+        matches!(f.kind, FunctionKind::Sync)
+            && !is_generator_function(f, decls)
+            && keeps_body_result(f, decls)
+    };
+    let summarized = || (input.ir.functions.iter()).filter(|f| is_summarized_function(f));
+    let tested: FxHashSet<&str> = summarized()
+        .filter(|f| returns_body(f) && reads_platform(f))
+        .map(|f| f.qualname.as_str())
+        .collect();
+    let mut out: FxHashMap<&str, Vec<&IrFunction>> = FxHashMap::default();
+    for f in summarized().filter(|f| tested.contains(f.qualname.as_str())) {
+        out.entry(&f.qualname).or_default().push(f);
+    }
+    out
 }
 
 fn write_return_facts(decls: &mut ModuleDecls, decided: FxHashMap<&str, ReturnFact>) {
@@ -1069,12 +1196,13 @@ fn returns_open(inferred: &Inferred, f: &IrFunction) -> bool {
         .any(|b| matches!(b.terminator, Terminator::Return(Some(v)) if inferred.open_in(b.id, v)))
 }
 
-/// The value of every `return` of `f`, when calling it runs its body and gives what it returns
-/// and each `return` gives a value.
+/// The value of every `return` of `f`, when calling it runs its body and gives what it returns,
+/// or reading it on an instance does (a property's getter: [`super::reads_body_result`]), and
+/// each `return` gives a value.
 fn returned_values(decls: &ModuleDecls, f: &IrFunction) -> Option<Vec<VarId>> {
     if !matches!(f.kind, FunctionKind::Sync | FunctionKind::Async)
         || is_generator_function(f, decls)
-        || !keeps_body_result(f, decls)
+        || !(keeps_body_result(f, decls) || reads_body_result(f, decls))
     {
         return None;
     }
@@ -1189,6 +1317,24 @@ struct ReturnFacts<'c, 'f> {
 }
 
 impl<'f> ReturnFacts<'_, 'f> {
+    /// What the definition `f` returns on Windows ([`ReturnFact::windows`]); `None` for a
+    /// definition that is no sync function returning what its body returns.
+    fn windows_truth(&self, f: &IrFunction) -> Option<bool> {
+        let decls = self.cx.module;
+        let defined = matches!(f.kind, FunctionKind::Sync)
+            && !is_generator_function(f, decls)
+            && keeps_body_result(f, decls);
+        let shape = FnShape::new(f);
+        let types = self.cx.infer(f);
+        let key = FuncKey {
+            module: decls.module_name.clone(),
+            qualname: f.qualname.clone(),
+        };
+        let px = crate::fs_paths::PathCx::new(&self.cx, &shape, &key, &types);
+        let budget = Budget::of_function("heki_effect::resolver::returns::windows", f);
+        px.returned_on_windows(&budget).filter(|_| defined)
+    }
+
     /// The facts of the candidates, by qualname: each pass decides every candidate from the
     /// facts of the pass before (a function returning what another of the module returns has
     /// its fact one pass after it), until no fact changes or [`MAX_RETURN_PASSES`] passes. A

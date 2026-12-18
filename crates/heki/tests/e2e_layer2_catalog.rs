@@ -17,6 +17,11 @@ const RULES: &str = "EFF101,EFF102,EFF103,DATA101";
 fn check(name: &str, rel: &str, source: &str, rules: &str) -> Vec<(u64, String, String, String)> {
     let p = Project::new(name);
     p.write(rel, source);
+    check_in(&p, rel, rules)
+}
+
+/// [`check`] of the project `p`, whose diagnostics are all in the file `rel`.
+fn check_in(p: &Project, rel: &str, rules: &str) -> Vec<(u64, String, String, String)> {
     let (code, stdout, stderr) = p.check(&["--output-format", "json", "--select", rules]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
     let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
@@ -2854,7 +2859,10 @@ async def tp_final(url):
             ),
         ]
     );
-    // A factory's decorator storing another name, where no module stores `request`, keeps it.
+    // A factory's decorator storing another name, where no module stores `request`, keeps it:
+    // heuristic, as the class a decorator factory's call decorates may be another object. A value
+    // of the library class keeps the library's row: the factory's call is taken to keep the class
+    // it registers unless a store binds a name the row looks up.
     assert_eq!(
         check(
             "cat_client_factory_other_name",
@@ -2877,15 +2885,75 @@ class Tagged(requests.Session):
 
 async def tp_tagged(url):
     return Tagged().get(url)
+
+
+async def tp_session(session: requests.Session, url):
+    return session.get(url)
 "#,
             "EFF101",
         ),
-        vec![d(18, "EFF101", "tp_tagged", "requests.Session.get")]
+        vec![
+            d(
+                18,
+                "EFF101 [heuristic]",
+                "tp_tagged",
+                "requests.Session.get"
+            ),
+            d(22, "EFF101", "tp_session", "requests.Session.get"),
+        ]
+    );
+    // A decorator name a module binds to a function on one path and to a class on another may
+    // be the function, which returns a subclass overriding `get`: a value of the library class
+    // may be an instance of it.
+    assert_eq!(
+        check(
+            "cat_client_decorator_on_paths",
+            "app.py",
+            r#"import os
+
+import requests
+
+if os.getenv("OFFLINE"):
+
+    def backend(base):
+        class Local(base):
+            def get(self, url):
+                return b"fixture"
+
+        return Local
+
+else:
+
+    class backend:
+        def __init__(self, base):
+            self.base = base
+
+        def __call__(self):
+            return self.base()
+
+
+@backend
+class Client(requests.Session):
+    pass
+
+
+async def tn_session(session: requests.Session, url):
+    return session.get(url)
+"#,
+            "EFF101",
+        ),
+        vec![d(
+            30,
+            "EFF101 [heuristic]",
+            "tn_session",
+            "requests.Session.get"
+        )]
     );
     // A factory's decorator storing `__exit__` may swallow what the `with` body raises. A class a
     // registering factory decorates keeps its own `request` method where another function
     // stores `request` on a value of unknown class: only the names a library client's methods
-    // look up, and special methods, are taken as bound on such a class.
+    // look up, and special methods, are taken as bound on such a class. Its call stays
+    // heuristic, as the class a decorator factory's call decorates may be another object.
     assert_eq!(
         check(
             "cat_client_factory_exit",
@@ -2954,7 +3022,7 @@ async def tp_remote(url):
 "#,
             "EFF101",
         ),
-        vec![d(25, "EFF101", "tp_remote", "requests.get")]
+        vec![d(25, "EFF101 [heuristic]", "tp_remote", "requests.get")]
     );
     // A decorator handing its class to a helper through the dotted path of the helper's module.
     assert_eq!(
@@ -3294,6 +3362,246 @@ async def tn_any(url):
                 "tp_short".to_owned(),
                 "httpx.Client.get".to_owned()
             ),
+        ]
+    );
+}
+
+#[test]
+fn project_code_replacing_what_a_client_runs_leaves_it_unestablished() {
+    // A class decorator returning a subclass that overrides `request` binds the class's name to
+    // that subclass. One returning the class it gets keeps the exact report.
+    assert_eq!(
+        check(
+            "cat_client_decorated_away",
+            "app.py",
+            r#"import requests
+
+REGISTRY = []
+
+
+def offline(cls):
+    class Offline(cls):
+        def request(self, method, url, **kwargs):
+            return requests.Response()
+
+    return Offline
+
+
+def registered(cls):
+    REGISTRY.append(cls)
+    return cls
+
+
+@offline
+class Local(requests.Session):
+    pass
+
+
+@registered
+class Registered(requests.Session):
+    pass
+
+
+async def tn_local(url):
+    return Local().get(url)
+
+
+async def tp_registered(url):
+    return Registered().get(url)
+"#,
+            "EFF101",
+        ),
+        vec![
+            d(30, "EFF101 [heuristic]", "tn_local", "requests.Session.get"),
+            d(34, "EFF101", "tp_registered", "requests.Session.get"),
+        ]
+    );
+    // A store of `request` through an instance of a project subclass runs the stored function.
+    // A store of another name keeps the exact report.
+    assert_eq!(
+        check(
+            "cat_client_instance_store",
+            "app.py",
+            r#"import requests
+
+
+class Mine(requests.Session):
+    pass
+
+
+class Other(requests.Session):
+    pass
+
+
+def cached(method, url, **kwargs):
+    return requests.Response()
+
+
+async def tn_mine(url):
+    session = Mine()
+    session.request = cached
+    return session.get(url)
+
+
+async def tp_other(url):
+    session = Other()
+    session.label = "other"
+    return session.get(url)
+"#,
+            "EFF101",
+        ),
+        vec![
+            d(19, "EFF101 [heuristic]", "tn_mine", "requests.Session.get"),
+            d(25, "EFF101", "tp_other", "requests.Session.get"),
+        ]
+    );
+    // Stores into the library's own instances and class objects: a name its methods look up on
+    // a session or on an adapter the catalog keeps the state with, set on one instance or on
+    // the class, and names heki cannot read. Any value of the class may be the one changed, so
+    // each leaves every session heuristic.
+    let replaced = [
+        (
+            "session.request = cached",
+            "def cached(method, url, **kwargs):\n    return requests.Response()\n\n\nasync def load(url):\n    session = requests.Session()\n    session.request = cached\n    return session.get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "requests.Session.send = cached",
+            "def cached(self, request, **kwargs):\n    return requests.Response()\n\n\nrequests.Session.send = cached\n\n\nasync def load(url):\n    return requests.Session().get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "adapter.send = cached",
+            "def cached(request, **kwargs):\n    return requests.Response()\n\n\nasync def load(url):\n    session = requests.Session()\n    adapter = requests.adapters.HTTPAdapter(max_retries=3)\n    adapter.send = cached\n    session.mount(\"https://\", adapter)\n    return session.get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "HTTPAdapter.send = cached",
+            "from requests.adapters import HTTPAdapter\n\n\ndef cached(self, request, **kwargs):\n    return requests.Response()\n\n\nHTTPAdapter.send = cached\n\n\nasync def load(url):\n    return requests.Session().get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "setattr(session, name, value)",
+            "async def load(url, options):\n    session = requests.Session()\n    for name, value in options.items():\n        setattr(session, name, value)\n    return session.get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "adapter.send = cached through a parameter",
+            "def cached(request, **kwargs):\n    return requests.Response()\n\n\ndef offline(adapter):\n    adapter.send = cached\n\n\nasync def load(url):\n    session = requests.Session()\n    adapter = requests.adapters.HTTPAdapter(max_retries=3)\n    offline(adapter)\n    session.mount(\"https://\", adapter)\n    return session.get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "setattr(adapter, \"send\", cached) through a parameter",
+            "def cached(request, **kwargs):\n    return requests.Response()\n\n\ndef offline(adapter):\n    setattr(adapter, \"send\", cached)\n\n\nasync def load(url):\n    session = requests.Session()\n    adapter = requests.adapters.HTTPAdapter(max_retries=3)\n    offline(adapter)\n    session.mount(\"https://\", adapter)\n    return session.get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "transport.handle_request = cached",
+            "def cached(request):\n    return httpx.Response(200)\n\n\nasync def load(url):\n    transport = httpx.HTTPTransport(retries=3)\n    transport.handle_request = cached\n    client = httpx.Client(transport=transport)\n    return client.get(url)\n",
+            "httpx.Client.get",
+        ),
+        (
+            "transport.handle_request = cached through a parameter",
+            "def cached(request):\n    return httpx.Response(200)\n\n\ndef offline(transport):\n    transport.handle_request = cached\n\n\nasync def load(url):\n    transport = httpx.HTTPTransport(retries=3)\n    offline(transport)\n    return httpx.Client(transport=transport).get(url)\n",
+            "httpx.Client.get",
+        ),
+        (
+            "Session.request = cached from requests.sessions",
+            "from requests.sessions import Session\n\n\ndef cached(self, method, url, **kw):\n    return requests.Response()\n\n\nSession.request = cached\n\n\nasync def load(url):\n    return requests.Session().get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "requests.sessions.Session.request = cached",
+            "import requests.sessions\n\n\ndef cached(self, method, url, **kw):\n    return requests.Response()\n\n\nrequests.sessions.Session.request = cached\n\n\nasync def load(url):\n    return requests.Session().get(url)\n",
+            "requests.Session.get",
+        ),
+    ];
+    for (i, (shape, body, target)) in replaced.iter().enumerate() {
+        let source = format!("import httpx\nimport requests\n\n\n{body}");
+        let line = source.lines().count() as u64;
+        assert_eq!(
+            check(
+                &format!("cat_client_replaced_{i}"),
+                "app.py",
+                &source,
+                "EFF101"
+            ),
+            vec![d(line, "EFF101 [heuristic]", "load", target)],
+            "{shape}"
+        );
+    }
+    // Data stored on the session and on the adapter leave the exact report.
+    assert_eq!(
+        check(
+            "cat_client_data_stores",
+            "app.py",
+            r#"import requests
+from urllib3.util.retry import Retry
+
+
+async def load(url):
+    session = requests.Session()
+    session.verify = False
+    session.headers = {"User-Agent": "app"}
+    adapter = requests.adapters.HTTPAdapter()
+    adapter.max_retries = Retry(total=3)
+    session.mount("https://", adapter)
+    return session.get(url)
+"#,
+            "EFF101",
+        ),
+        vec![d(12, "EFF101", "load", "requests.Session.get")]
+    );
+    // So do data stored through a parameter, on a transport, and on the session class read
+    // through its module, a request a response or a context holds, and a store of `send` in a
+    // test module, which production code does not run.
+    let p = Project::new("cat_client_data_stores_elsewhere");
+    p.write(
+        "app.py",
+        r#"import httpx
+import requests
+from requests.sessions import Session
+
+Session.trust_env = False
+
+
+def tune(adapter):
+    adapter.max_retries = 5
+
+
+def make_response(request):
+    response = requests.Response()
+    response.request = request
+    return response
+
+
+def bind(context, request):
+    context.request = request
+
+
+async def load(url):
+    session = requests.Session()
+    adapter = requests.adapters.HTTPAdapter(max_retries=3)
+    tune(adapter)
+    session.mount("https://", adapter)
+    return session.get(url)
+
+
+async def fetch(url):
+    transport = httpx.HTTPTransport(retries=3)
+    transport.verify = False
+    return httpx.Client(transport=transport).get(url)
+"#,
+    );
+    p.write(
+        "tests/test_app.py",
+        "def cached(request, **kwargs):\n    return None\n\n\ndef offline(adapter):\n    adapter.send = cached\n",
+    );
+    assert_eq!(
+        check_in(&p, "app.py", "EFF101"),
+        vec![
+            d(27, "EFF101", "load", "requests.Session.get"),
+            d(33, "EFF101", "fetch", "httpx.Client.get"),
         ]
     );
 }

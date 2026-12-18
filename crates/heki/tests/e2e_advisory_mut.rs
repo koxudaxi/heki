@@ -299,7 +299,7 @@ def choose(a: Model, b: Model, flag):
         ]
     );
     // `deep_write` mutates `m.inner`, not a guarded field.
-    let (_, stdout, _) = p.heki(&["snapshot"]);
+    let (_, stdout, _) = p.enable_mut103().heki(&["snapshot"]);
     let snap: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(
         snap["functions"]["app:deep_write"]["mutates_params"],

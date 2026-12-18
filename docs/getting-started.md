@@ -31,6 +31,7 @@ false ([Rule Precision](precision.md#certifications)). Without configuration, it
 - [`EFF109` (lock-reacquired-while-held)](rules/lock-reacquired-while-held.md)
 - [`EFF116` (generator-never-iterated)](rules/generator-never-iterated.md)
 - [`DATA101` (loop-carried-concat)](rules/loop-carried-concat.md)
+- [`IMP107` (public-api-removed)](rules/public-api-removed.md)
 - [`OPT101` (list-quadratic-concat)](rules/list-quadratic-concat.md)
 - [`OPT102` (set-dict-quadratic-merge)](rules/set-dict-quadratic-merge.md)
 - [`OPT113` (nested-loop-equijoin)](rules/nested-loop-equijoin.md)
@@ -77,7 +78,7 @@ heki-baseline.toml records 1 report(s), which heki check no longer shows:
 handler.py:4:5: EFF101 [error] `handler` runs the waiting call `time.sleep` on the event loop
 `heki check --no-baseline` shows them.
 
-heki.toml enables the 1 contract(s) the code keeps with high confidence (1 write-owners), with `fail = true`: heki check fails on a change that breaks one. Look over them before you commit heki.toml.
+heki.toml enables the 1 contract(s) the code keeps with high confidence (1 write-owners), and heki check fails on a change that breaks one. Look over them before you commit heki.toml.
 heki recommend found 1 exact type suggestion group(s): `heki recommend --focus types --diff | git apply` adds the annotations (heki init changes no Python file).
 Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.
 
@@ -98,7 +99,7 @@ when that takes more than a second), and writes:
 - `heki.toml`, or a `[tool.heki]` table at the end of `pyproject.toml`, with `target-version`
   from `requires-python`.
 - With `--contracts high` (experimental), every contract `heki recommend` marks ready, enabled
-  with its `message` and `fail = true`. These are the contracts the code keeps with high
+  with its `message`. These are the contracts the code keeps with high
   confidence. When one of them names a module by the name the source roots `heki recommend`
   proposes give it, `src` is enabled with them. Otherwise `src` stays commented out with the
   other keys. The baseline holds what `heki check` reports with the configuration written.

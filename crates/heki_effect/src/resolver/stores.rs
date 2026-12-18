@@ -191,6 +191,12 @@ fn untyped_callable_key(attr: &str) -> String {
     format!("^.{attr}")
 }
 
+/// The key an answer of [`ProjectDecls::any_callable_stored_untyped`] notes for a store under
+/// `attr` ([`StoresElsewhere::untyped_any_callables`]).
+fn untyped_any_callable_key(attr: &str) -> String {
+    format!("^?{attr}")
+}
+
 /// The same key for the stores under a name heki cannot read through such a receiver
 /// ([`StoresElsewhere::untyped_unnamed`]): no attribute is named `.` after the dot.
 const UNTYPED_UNNAMED_KEY: &str = "..";
@@ -816,6 +822,8 @@ struct Foreign {
     untyped_callables: BTreeSet<String>,
     param_callables: BTreeSet<(String, u8, String)>,
     param_globals: BTreeMap<(String, u8, String), ForeignStore>,
+    untyped_any_callables: BTreeSet<String>,
+    param_any_callables: BTreeSet<(String, u8, String)>,
     through_globals: BTreeMap<String, BTreeSet<String>>,
     untyped_past_guard: BTreeSet<String>,
     untyped_unnamed: bool,
@@ -903,6 +911,8 @@ impl Foreign {
             untyped_attrs: self.untyped,
             untyped_callables: self.untyped_callables,
             param_callables: self.param_callables,
+            untyped_any_callables: self.untyped_any_callables,
+            param_any_callables: self.param_any_callables,
             handed_unknown: BTreeSet::new(),
             escaped: BTreeSet::new(),
             through_globals: self.through_globals,
@@ -947,6 +957,7 @@ impl Foreign {
             && out.handed_classes.is_empty()
             && out.param_callables.is_empty()
             && out.param_globals.is_empty()
+            && out.param_any_callables.is_empty()
             && out.state_set_on.is_empty());
         any.then_some(out)
     }
@@ -1070,12 +1081,25 @@ pub(super) fn record(
                     dynamic: false,
                     ..unfixed.clone()
                 };
-                let (whole, keys) =
-                    split_tables(tables(decls, body, &body_types, &fixed, &changed));
+                let (whole, keys) = split_tables(tables(
+                    decls,
+                    body,
+                    &body_types,
+                    &fixed,
+                    &changed,
+                    &constants.tables,
+                ));
                 whole.into_iter().chain(keys).collect()
             });
         let (tables, key_tables) = split_tables(body.map_or_else(BTreeMap::new, |body| {
-            tables(decls, body, &body_types, &unfixed, &changed)
+            tables(
+                decls,
+                body,
+                &body_types,
+                &unfixed,
+                &changed,
+                &constants.tables,
+            )
         }));
         let declaring: BTreeMap<String, Ty> = decided
             .globals
@@ -1522,13 +1546,16 @@ fn holds_named(t: &Option<Ty>) -> bool {
 /// (and `**` entries of tables of the module), or a `types.MappingProxyType` of one
 /// ([`table_entries`]), when no function of the module changes the global's object in place
 /// (`changed`, [`Classifier::changed_globals`], and the module body's changes of the display it
-/// holds) and nothing may rebind the name (`unfixed`).
+/// holds) and nothing may rebind the name (`unfixed`). A global the module fixes (`fixed`,
+/// [`heki_ir::ModuleConstants::tables`]) to a display of string literals is a table of those
+/// keys too ([`literal_keys`]).
 fn tables(
     decls: &ModuleDecls,
     body: &StoringFn<'_>,
     types: &Inferred,
     unfixed: &Unfixed<'_>,
     changed: &FxHashSet<&str>,
+    fixed: &BTreeSet<String>,
 ) -> BTreeMap<String, Table> {
     let mut out = BTreeMap::new();
     let mut known = Known::default();
@@ -1546,7 +1573,9 @@ fn tables(
             {
                 continue;
             }
-            let Some(table) = table_entries(shape, body, types, &known, *value) else {
+            let table = table_entries(shape, body, types, &known, *value)
+                .or_else(|| fixed.contains(name).then(|| literal_keys(shape, *value))?);
+            let Some(table) = table else {
                 continue;
             };
             if table.len() > TABLE_ENTRIES {
@@ -1606,6 +1635,38 @@ fn table_entries(
         }
         _ => known_table(shape, types, known, display),
     }
+}
+
+/// The string literals of the tuple, list, or set display `value` is, or of the `frozenset` of
+/// one, each a key with an unknown value, once: what `name in _LAZY` tests the name against
+/// (`_LAZY = frozenset({"Engine", "Loader"})`). For a global its module fixes to that display
+/// ([`heki_ir::ModuleConstants::tables`]). `None` when an item is no string literal.
+fn literal_keys(shape: &FnShape<'_>, value: VarId) -> Option<Vec<(Box<str>, Option<Ty>)>> {
+    let mut at = shape.copy_root(value);
+    if let InstKind::Call { args, .. } = &shape.inst(at)?.kind
+        && let [display] = args.as_slice()
+    {
+        at = shape.copy_root(*display);
+    }
+    let InstKind::AllocBuiltin {
+        kind: BuiltinKind::Tuple | BuiltinKind::List | BuiltinKind::Set,
+        elems,
+        ..
+    } = &shape.inst(at)?.kind
+    else {
+        return None;
+    };
+    if elems.len() > TABLE_ENTRIES {
+        return None;
+    }
+    let mut keys: Vec<(Box<str>, Option<Ty>)> = Vec::with_capacity(elems.len());
+    for e in elems {
+        let key = shape.str_const(shape.copy_root(*e))?;
+        if !keys.iter().any(|(k, _)| **k == *key) {
+            keys.push((Box::from(key), None));
+        }
+    }
+    Some(keys)
 }
 
 /// The tables the module body has stored so far ([`tables`]), by the global holding each and by the
@@ -3711,6 +3772,8 @@ struct Classifier<'c, 'f> {
     declared: &'c dyn Fn(&str) -> Option<Ty>,
     unfixed: &'c Unfixed<'c>,
     budget: Budget,
+    /// The answers of [`Self::may_be_handed`] by value: many stores of one value walk it once.
+    handed: RefCell<FxHashMap<VarId, bool>>,
 }
 
 impl<'c, 'f> Classifier<'c, 'f> {
@@ -3731,6 +3794,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             declared,
             unfixed,
             budget: Budget::of_function("store targets", s.f),
+            handed: RefCell::default(),
         }
     }
 
@@ -3786,7 +3850,8 @@ impl<'c, 'f> Classifier<'c, 'f> {
             }
             let op = attr_op(&inst.kind, |v| self.vals.get(&v), |v| self.key_name(v));
             if let Some(AttrOp::Store { obj, name, .. }) = &op {
-                self.on_class(&mut out, *obj, name, inst.span.start);
+                self.on_class(&mut out, *obj, name, inst.span);
+                self.library_state(&mut out, *obj, name);
             }
             // A store giving the method's `self` a new subclass of its own class binds the names
             // its namespace binds on that class, which the class's facts keep
@@ -4174,7 +4239,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// namespace or a mapping, a value read from data) is noted only for the project classes
     /// `obj` is known to be the class object of ([`StoresElsewhere::unnamed_on_classes`]), as
     /// R1 takes a special method to be bound under its own name.
-    fn on_class(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>, start: u32) {
+    fn on_class(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>, span: heki_ast::Span) {
         if !self.may_be_class(obj) {
             return;
         }
@@ -4214,7 +4279,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
         for h in hooks {
             out.foreign.hook_sites.push(HookSite {
                 name: h.to_string(),
-                start,
+                span,
                 classes: classes.clone(),
                 through_param: through_param.clone(),
             });
@@ -4522,6 +4587,60 @@ impl<'c, 'f> Classifier<'c, 'f> {
         }
     }
 
+    /// Notes the library classes whose instances a store under `name` through `obj` may give a
+    /// state their catalog rows do not describe ([`StoresElsewhere::state_set_on`]): each class
+    /// `obj` may be an instance or the class object of whose catalogued methods look the name up
+    /// ([`heki_kb::EffectiveEcosystemKb::replaceable_names`] of the class's rows:
+    /// `session.request = f`, `requests.Session.send = f`), and each class whose state a case of
+    /// their rows keeps with an argument of such a class (`adapter.send = f` of an adapter
+    /// `requests.Session.mount` keeps the state with, `transport.handle_request = f` of a
+    /// transport `httpx.Client(transport=...)` keeps it with). Those are the library classes
+    /// `obj` holds, and in place of one no row names the classes of the same name and package
+    /// whose rows look up the name: it may be one of them under another import path
+    /// (`requests.sessions.Session`). A store of data the methods do not run
+    /// (`adapter.max_retries = Retry(3)`, `session.verify = False`) keeps it. A name heki cannot
+    /// read may be any name the rows of a class it holds look up. A receiver of no class is
+    /// [`ProjectDecls::replaces_delegate`]'s (R1).
+    fn library_state(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>) {
+        let (project, kb) = (self.cx.project, self.cx.kb);
+        let classes: Vec<&str> = match self.types.ty(obj) {
+            Some(Ty::Ref(c) | Ty::Class(c)) => vec![c.as_str()],
+            t => (t.map_or(&[][..], Ty::members).iter())
+                .map(|o| o.class.as_str())
+                .collect(),
+        };
+        let names: Option<Vec<&str>> = match name {
+            AttrName::Named(n) => Some(vec![n.as_ref()]),
+            AttrName::OneOf(names) => Some(names.iter().map(String::as_str).collect()),
+            _ => None,
+        };
+        let looks_up = |symbol: &str| {
+            let replaceable = kb.replaceable_names(symbol);
+            (names.as_deref()).map_or(!replaceable.is_empty(), |names| {
+                names.iter().any(|n| replaceable.contains(n))
+            })
+        };
+        // The package and the last name of a class: `requests.sessions.Session` may be
+        // `requests.Session`, never `requests.Response`.
+        fn ends(c: &str) -> (Option<&str>, Option<&str>) {
+            (c.split('.').next(), c.rsplit('.').next())
+        }
+        let mut noted: Vec<&str> = Vec::new();
+        let library = |c: &&str| !project.is_project_class(c) && !of_any_class(c);
+        for class in classes.into_iter().filter(library) {
+            if kb.rows_of(class).next().is_none() {
+                let looking_up = (names.iter().flatten()).flat_map(|n| kb.classes_looking_up(n));
+                noted.extend(looking_up.filter(|c| ends(c) == ends(class)));
+            } else if kb.rows_of(class).any(looks_up) {
+                noted.push(class);
+            }
+        }
+        for class in noted {
+            out.foreign.state_set_on.insert(class.to_owned());
+            (out.foreign.state_set_on).extend(kb.states_kept_by(class).map(str::to_owned));
+        }
+    }
+
     /// The instance `super(Owner, obj)` is a proxy of, when `recv` is one: `obj`.
     fn super_instance(&self, recv: VarId) -> Option<VarId> {
         let shape = &self.s.shape;
@@ -4616,6 +4735,14 @@ impl<'c, 'f> Classifier<'c, 'f> {
         (self.types.ty(obj)).is_none_or(|t| t.obj().is_some_and(|o| of_any_class(&o.class)))
     }
 
+    /// Whether the receiver `obj`, which holds no instance of a class whose stores are joined
+    /// ([`Self::holders`]), may hold an instance: inference gives it no class (a parameter
+    /// without an annotation), or classes outside the project (`object` and `Any` too, which any
+    /// object is of) or protocols. A store through it may bind on an instance of any class.
+    fn of_no_project_class(&self, obj: VarId) -> bool {
+        (self.types.ty(obj)).is_none_or(|t| !t.members().is_empty())
+    }
+
     /// The fqn of the global of a project module the receiver `obj` reads, which inference
     /// types as no value: what the global holds is not known before every module's stores are
     /// ([`StoresElsewhere::through_globals`]).
@@ -4666,6 +4793,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             ty: if copy { None } else { self.types.stored(value) },
             may_be_none: self.may_be_none(value),
             copy,
+            var: value,
         };
         self.store_through(out, obj, attr, stored, global, guarded);
     }
@@ -4709,6 +4837,107 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// the budget it may be.
     fn may_be_none(&self, value: VarId) -> bool {
         let shape = &self.s.shape;
+        let none = |v: VarId| {
+            matches!(
+                shape.inst(v).map(|i| &i.kind),
+                Some(InstKind::Const {
+                    literal: heki_ir::ConstLiteral::None,
+                    ..
+                })
+            )
+        };
+        self.reached_by(value, none, |_| None)
+    }
+
+    /// Whether a call of the attribute a store binds to `value` may run it: an object heki
+    /// names, a function or a class among them, a partial or getter object, or a `Callable`; or a
+    /// value of a type heki does not know, of any class or of a protocol (any class implementing
+    /// it) that may come from a caller ([`Self::may_be_handed`]), which may make it any function
+    /// (`def install(obj, callback=quiet): obj.save = callback`).
+    fn may_be_callable(&self, value: &StoredValue<'_>) -> bool {
+        let project = self.cx.project;
+        value.ty.is_some_and(|t| match t {
+            Some(t) => {
+                matches!(
+                    t.through_open(),
+                    Ty::Ref(_) | Ty::Class(_) | Ty::OneOf(_) | Ty::Partial(..) | Ty::Getter(_)
+                ) || (t.members().iter()).any(|o| is_any_callable(&o.class))
+                    || ((t.members().iter())
+                        .any(|o| of_any_class(&o.class) || project.is_protocol(&o.class))
+                        && self.may_be_handed(value.var))
+            }
+            None => self.may_be_handed(value.var),
+        })
+    }
+
+    /// Whether `value` may come from a caller: a parameter of the function (what a caller passes
+    /// or its default) or a variable of an enclosing function it reads (`hook` in `def
+    /// make(hook): def install(obj): obj.save = hook`), reached through copies and branches
+    /// (`callback or quiet`), or read out of one: an item, an element, an attribute, or what a
+    /// method of it returns (`args[0]`, `kwargs["flush"]`, `for hook in hooks`,
+    /// `options.on_save`, `kwargs.get("flush")`). Past the budget it may. Each value is walked
+    /// once, so many stores of it spend no more of the budget.
+    fn may_be_handed(&self, value: VarId) -> bool {
+        let shape = &self.s.shape;
+        let handed = |v: VarId| {
+            matches!(shape.def(v), Def::Param)
+                || matches!(
+                    shape.inst(v).map(|i| &i.kind),
+                    Some(InstKind::LoadDeref { .. })
+                )
+        };
+        let read_out_of = |v: VarId| match &shape.inst(v)?.kind {
+            InstKind::SubscriptLoad { obj, .. } | InstKind::AttrLoad { obj, .. } => Some(*obj),
+            InstKind::MethodCall { recv, .. } => Some(*recv),
+            InstKind::IterNext { iter, .. } => Some(*iter),
+            InstKind::MakeIter { iterable, .. } => Some(*iterable),
+            _ => None,
+        };
+        *(self.handed.borrow_mut().entry(value))
+            .or_insert_with(|| self.reached_by(value, handed, read_out_of))
+    }
+
+    /// Whether `value` may be a callable at all: any value but one certainly no callable, the
+    /// test of the stores that leave a call of the name no exact claim on its targets
+    /// ([`ProjectDecls::any_callable_stored_untyped`]). That is a value of a type whose every
+    /// instance lacks `__call__` ([`ProjectDecls::never_has`]: a constant, a display, what
+    /// `len()` returns, an instance of a project class without it), or a data value a loader
+    /// builds ([`Self::loaded_data`]). A value heki does not type, a named object, a `Callable`,
+    /// or a value of any class, of a protocol or of a library class may be one
+    /// (`get_hook(options)`, `next(iter(hooks))`, `getattr(settings, "on_save", quiet)`, a
+    /// parameter).
+    fn may_hold_callable(&self, value: &StoredValue<'_>) -> bool {
+        let (project, asker, kb) = (self.cx.project, self.cx.asker(), self.cx.kb);
+        let no_callable = |t: &Ty| {
+            !t.is_open()
+                && !t.members().is_empty()
+                && (t.members().iter()).all(|o| project.never_has(&o.class, "__call__", asker, kb))
+        };
+        value
+            .ty
+            .is_some_and(|t| !t.is_some_and(no_callable) && !self.loaded_data(value.var))
+    }
+
+    /// Whether `value` is what a call of a data loader the catalog lists returns, with no keyword
+    /// (`json.loads(text)`, `EcosystemEntry::data_value`): a JSON value, of which no kind is
+    /// callable. A keyword may hand the loader a hook that returns any object (`object_hook`).
+    fn loaded_data(&self, value: VarId) -> bool {
+        let shape = &self.s.shape;
+        (shape.inst(shape.copy_root(value)))
+            .and_then(|i| super::plain_callee(&i.kind, |v| self.vals.get(&v)))
+            .and_then(|(callee, ..)| self.cx.catalog(&callee.fqn()))
+            .is_some_and(|e| e.data_value.is_some())
+    }
+
+    /// Whether a value `source` picks reaches `value` through copies and branches, and from the
+    /// value an instruction reads (`also`). Past the budget one may.
+    fn reached_by(
+        &self,
+        value: VarId,
+        source: impl Fn(VarId) -> bool,
+        also: impl Fn(VarId) -> Option<VarId>,
+    ) -> bool {
+        let shape = &self.s.shape;
         let f = self.s.f;
         let next = |v: VarId, out: &mut Vec<VarId>| match shape.def(v) {
             Def::Phi(b, i) => {
@@ -4719,15 +4948,13 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 if let Some(InstKind::Copy { src, .. }) = shape.inst(v).map(|i| &i.kind) {
                     out.push(*src);
                 }
+                out.extend(also(v));
             }
             Def::Param | Def::None => {}
         };
-        let visit = |v: VarId| match shape.inst(v).map(|i| &i.kind) {
-            Some(InstKind::Const {
-                literal: heki_ir::ConstLiteral::None,
-                ..
-            }) => Visit::Stop(()),
-            _ => Visit::Expand,
+        let visit = |v: VarId| match source(v) {
+            true => Visit::Stop(()),
+            false => Visit::Expand,
         };
         reach(&self.budget, [value], next, visit) != Answer::Known(None)
     }
@@ -4765,16 +4992,31 @@ impl<'c, 'f> Classifier<'c, 'f> {
             }
             // A special method stored through a parameter binds on the classes handed to it
             // ([`ProjectDecls::hooked_class`]); on an instance it binds nothing a lookup finds.
-            if value.names_object() && !is_special_name(attr) && self.of_no_class(obj) {
+            // A value that may be a callable leaves a call of the name no exact claim on its
+            // targets. One that may be a function a caller hands, or a named one, also leaves
+            // what the call returns open.
+            let special = is_special_name(attr);
+            let opens = !special && self.of_no_class(obj) && self.may_be_callable(&value);
+            if opens
+                || (!special && self.of_no_project_class(obj) && self.may_hold_callable(&value))
+            {
+                let foreign = &mut out.foreign;
                 match self
                     .own_param_of(obj)
                     .filter(|_| self.s.f.owner_class_qualname.is_none())
                 {
                     Some((fqn, k)) => {
-                        (out.foreign.param_callables).insert((fqn, k, attr.to_owned()));
+                        let stored = (fqn, k, attr.to_owned());
+                        if opens {
+                            foreign.param_callables.insert(stored.clone());
+                        }
+                        foreign.param_any_callables.insert(stored);
                     }
                     None => {
-                        out.foreign.untyped_callables.insert(attr.to_owned());
+                        if opens {
+                            foreign.untyped_callables.insert(attr.to_owned());
+                        }
+                        foreign.untyped_any_callables.insert(attr.to_owned());
                     }
                 }
             }
@@ -4787,6 +5029,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             ty: value,
             may_be_none,
             copy,
+            ..
         } = value;
         // A store of `None` itself binds no type, and neither does a copy (`copy`).
         let may_be_none = may_be_none || (value.is_none() && !copy);
@@ -5206,81 +5449,8 @@ struct StoredValue<'t> {
     /// The value is the attribute's own on another instance ([`Classifier::copies_own`]),
     /// and `ty` is `None`.
     copy: bool,
-}
-
-impl StoredValue<'_> {
-    /// Whether the value is an object heki names, a function or a class among them, or a
-    /// partial or getter object: one a call of the attribute runs.
-    fn names_object(&self) -> bool {
-        self.ty.flatten().is_some_and(|t| {
-            matches!(
-                t.through_open(),
-                Ty::Ref(_) | Ty::Class(_) | Ty::OneOf(_) | Ty::Partial(..) | Ty::Getter(_)
-            )
-        })
-    }
-}
-
-/// Most names [`exported_names`] reads from an `__all__`: each name a star import of the module
-/// binds is looked up in the list. Literal `__all__` lists of real packages hold up to about 900.
-const MAX_EXPORTS: usize = 4096;
-
-/// [`ModuleDecls::exports`]: the module's `__all__`, when the module body binds it once, on
-/// every path that finishes it ([`LastBindings::always_runs`]: where it stays unbound, a star
-/// import binds every public name), to a tuple of string literals
-/// ([`heki_ir::ModuleConstants::str_tuples`]), or to a list of them nothing changes: the module
-/// body uses the list only to bind `__all__` ([`binds_only`]), and no code of the module changes
-/// it ([`heki_ir::ModuleConstants::tables`]). Past [`MAX_EXPORTS`] names the star import is open.
-pub(crate) fn exported_names(input: &ModuleInput<'_>) -> Option<Box<[String]>> {
-    let constants = &input.ir.constants;
-    let tuple = constants.str_tuples.get("__all__");
-    if tuple.is_none() && !constants.tables.contains("__all__") {
-        return None;
-    }
-    let body = input.ir.functions.iter().find(|f| f.is_module_body)?;
-    let shape = FnShape::new(body);
-    let (block, value) = body.blocks.iter().find_map(|b| {
-        b.insts.iter().find_map(|inst| match &inst.kind {
-            InstKind::StoreGlobal { name, value } if name == "__all__" => Some((b.id, *value)),
-            _ => None,
-        })
-    })?;
-    if !LastBindings::of(&shape).always_runs(&shape, block) {
-        return None;
-    }
-    if let Some(names) = tuple {
-        return (names.len() <= MAX_EXPORTS).then(|| names.iter().map(|n| n.to_string()).collect());
-    }
-    let list = shape.copy_root(value);
-    let Some(InstKind::AllocBuiltin {
-        kind: BuiltinKind::List,
-        elems,
-        ..
-    }) = shape.inst(list).map(|i| &i.kind)
-    else {
-        return None;
-    };
-    // A starred item (`[*base.__all__, "name"]`) lists what it unpacks.
-    let unpacks = (0..elems.len()).any(|i| body.is_starred(list, i));
-    if elems.len() > MAX_EXPORTS || unpacks || !binds_only(body, list, "__all__") {
-        return None;
-    }
-    elems
-        .iter()
-        .map(|e| shape.str_const(shape.copy_root(*e)).map(str::to_owned))
-        .collect()
-}
-
-/// Whether the module body `body` uses the list `list` only to bind the global `name`: no
-/// instruction but a copy and the store reads it or a copy of it (`__all__.append(n)` changes
-/// what the binding holds).
-fn binds_only(body: &IrFunction, list: VarId, name: &str) -> bool {
-    let held = aliases_of(body, [list]);
-    insts(body).all(|inst| match &inst.kind {
-        InstKind::Copy { .. } => true,
-        InstKind::StoreGlobal { name: n, .. } if n == name => true,
-        kind => !kind.operands().iter().any(|v| held.contains(v)),
-    })
+    /// The value stored.
+    var: VarId,
 }
 
 /// Whether the module may call `__setstate__` itself, outside a `__setstate__` handing its own
@@ -6202,6 +6372,10 @@ pub(super) struct Elsewhere {
     /// The attributes some module stores a named object to through a receiver of no class
     /// ([`StoresElsewhere::untyped_callables`]), with the code that sees the store ([`seen_by`]).
     untyped_callables: Metered<FxHashMap<String, Asker>, tables::ElsewhereUntypedCallables>,
+    /// The attributes some module stores a value that may be a callable to through a receiver
+    /// of no project class ([`StoresElsewhere::untyped_any_callables`]), with the code that sees
+    /// the store ([`seen_by`]).
+    untyped_any_callables: Metered<FxHashMap<String, Asker>, tables::ElsewhereUntypedAnyCallables>,
     /// Those of them some module stores past the guard of a frozen class
     /// ([`StoresElsewhere::untyped_past_guard`]).
     untyped_past_guard: Metered<FxHashSet<String>, tables::ElsewhereUntypedPastGuard>,
@@ -6298,6 +6472,9 @@ type ParamGlobals<'d> = FxHashMap<(String, u8), Vec<(&'d str, &'d StoredElsewher
 #[derive(Default)]
 struct ParamStores {
     names: FxHashMap<(String, u8), FxHashMap<String, Asker>>,
+    /// The names under which they store values that may be callables
+    /// ([`StoresElsewhere::param_any_callables`]).
+    any_names: FxHashMap<(String, u8), FxHashMap<String, Asker>>,
     unknown: FxHashSet<(String, u8)>,
     /// [`StoresElsewhere::escaped`].
     escaped: FxHashSet<String>,
@@ -6359,7 +6536,7 @@ fn modules_handed_to<'g>(
 
 /// Whether the code `asker` names sees a store that the code `stored_by` names makes
 /// ([`seen_by`]).
-fn sees(stored_by: Asker, asker: Asker) -> bool {
+pub(super) fn sees(stored_by: Asker, asker: Asker) -> bool {
     stored_by == Asker::Production || asker == Asker::Tests
 }
 
@@ -6464,6 +6641,8 @@ impl Elsewhere {
         out.extend(untyped.map(|attr| untyped_key(attr)));
         let callables = changed_keys(&self.untyped_callables, &after.untyped_callables);
         out.extend(callables.into_iter().map(|attr| untyped_callable_key(attr)));
+        let any = changed_keys(&self.untyped_any_callables, &after.untyped_any_callables);
+        out.extend(any.into_iter().map(|attr| untyped_any_callable_key(attr)));
         if self.untyped_unnamed != after.untyped_unnamed {
             out.insert(UNTYPED_UNNAMED_KEY.to_owned());
         }
@@ -6585,6 +6764,12 @@ impl ProjectDecls {
                     Asker::of(m.test_module),
                 );
             }
+            for attr in &stores.untyped_any_callables {
+                seen_by(
+                    out.untyped_any_callables.entry(attr.clone()),
+                    Asker::of(m.test_module),
+                );
+            }
             out.untyped_unnamed |= stores.untyped_unnamed;
             out.untyped_past_guard
                 .extend(stores.untyped_past_guard.iter().cloned());
@@ -6646,6 +6831,12 @@ impl ProjectDecls {
             for (fqn, k, attr) in &stores.param_callables {
                 let names = through_params
                     .names
+                    .entry((self.canonical(fqn), *k))
+                    .or_default();
+                seen_by(names.entry(attr.clone()), by);
+            }
+            for (fqn, k, attr) in &stores.param_any_callables {
+                let names = (through_params.any_names)
                     .entry((self.canonical(fqn), *k))
                     .or_default();
                 seen_by(names.entry(attr.clone()), by);
@@ -6852,14 +7043,14 @@ impl ProjectDecls {
         handovers: &Handovers,
         through_params: &ParamStores,
     ) {
-        if hook_params.is_empty() && through_params.names.is_empty() {
+        if hook_params.is_empty() && through_params.any_names.is_empty() {
             return;
         }
         let mut got = handed;
         let handing: FxHashSet<&(String, u8)> = handovers.values().flat_map(|h| h.keys()).collect();
         // The functions storing named objects through a parameter that a class decorator
         // applies: it leaves every parameter but the first its default.
-        let storing: FxHashSet<&str> = (through_params.names.keys())
+        let storing: FxHashSet<&str> = (through_params.any_names.keys())
             .map(|k| k.0.as_str())
             .collect();
         let mut decorating: FxHashSet<String> = FxHashSet::default();
@@ -6909,7 +7100,7 @@ impl ProjectDecls {
         // hands it a parameter of its own, and no code reads the function otherwise. The calls
         // noted are those of a parameter the function's own statements store on
         // (`FunctionDecl::stores_on_params`): a store of another form leaves them unknown.
-        for (key, names) in &through_params.names {
+        for (key, any_names) in &through_params.any_names {
             let classes = handed_to(&any, &budget, key, (&got, handovers), None);
             let calls_noted = (self.split_module(&key.0))
                 .and_then(|(module, qualname)| module.functions.get(qualname))
@@ -6927,7 +7118,10 @@ impl ProjectDecls {
             if !open {
                 continue;
             }
-            for (name, stored_by) in names {
+            for (name, stored_by) in any_names {
+                seen_by(out.untyped_any_callables.entry(name.clone()), *stored_by);
+            }
+            for (name, stored_by) in through_params.names.get(key).into_iter().flatten() {
                 seen_by(out.untyped_callables.entry(name.clone()), *stored_by);
             }
         }
@@ -7065,7 +7259,7 @@ impl ProjectDecls {
     /// holds: it stores into the name or changes its object in place
     /// ([`Self::global_stored_elsewhere`]), deletes it, or binds it again
     /// ([`Self::rebound_elsewhere`]). A display its own module fixes is then fixed no longer.
-    pub(super) fn table_changed_elsewhere(&self, m: &ModuleDecls, fqn: &str, asker: Asker) -> bool {
+    pub(crate) fn table_changed_elsewhere(&self, m: &ModuleDecls, fqn: &str, asker: Asker) -> bool {
         self.global_stored_elsewhere(m, fqn, asker)
             || self.rebound_elsewhere(fqn, asker)
             || self.handed_on_elsewhere(fqn, asker)
@@ -7181,6 +7375,20 @@ impl ProjectDecls {
     pub(super) fn callable_stored_untyped(&self, attr: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_callable_key(attr)));
         (self.elsewhere.untyped_callables.get(attr)).is_some_and(|by| sees(*by, asker))
+    }
+
+    /// Whether a module whose stores the code `asker` names sees stores a value that may be a
+    /// callable under `attr` through a receiver of no project class (a parameter without an
+    /// annotation, `Any`, a protocol, an instance of a library class), as
+    /// [`Self::callable_stored_untyped`] says of a named object
+    /// ([`StoresElsewhere::untyped_any_callables`]): any value but one certainly no callable.
+    /// Any instance may then hold it, so a call of the name may run it instead of what the
+    /// class binds: the call's targets are not all it may run
+    /// ([`crate::TypeCtx::stored_callable_on`]), while what it returns stays what the class's
+    /// method returns.
+    pub(crate) fn any_callable_stored_untyped(&self, attr: &str, asker: Asker) -> bool {
+        self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_any_callable_key(attr)));
+        (self.elsewhere.untyped_any_callables.get(attr)).is_some_and(|by| sees(*by, asker))
     }
 
     /// Whether some module stores `attr` by name through a receiver of no class heki knows
@@ -7380,7 +7588,7 @@ impl ProjectDecls {
 
     /// Whether a module whose store the code `asker` names sees stores into the class object of
     /// `class` under a name heki cannot read ([`StoresElsewhere::unnamed_on_classes`]).
-    fn unnamed_on_class(&self, class: &str, asker: Asker) -> bool {
+    pub(super) fn unnamed_on_class(&self, class: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, &unnamed_on_class_key(class)));
         (self.elsewhere.unnamed_on_classes.get(class)).is_some_and(|by| sees(*by, asker))
     }
@@ -7571,6 +7779,37 @@ impl ProjectDecls {
                 || self.bound_on_classes(attr, Asker::Tests)
                 || (hooks.iter()).any(|h| self.bound_after_body(&family, h, Asker::Tests))
                 || (family.iter()).filter_map(|c| self.class(c)).any(binds)
+        })
+    }
+
+    /// Whether every value a read of `attr` on an instance of the project class `class` finds is
+    /// one the stores into the instances bind, when it finds one. An instance may lack its own
+    /// value (`__init__` stores it on some paths only, a `del` removed it, `__new__` made the
+    /// instance without `__init__`), and the read then finds what the classes bind. So only
+    /// where, over the classes of its family ([`Self::instance_family`]), each body binds the
+    /// name to nothing but a constant or a display (`ClassDecl::code_attrs`) and defines neither
+    /// `__getattr__` nor `__getattribute__`, no code binds one of those hooks once the body has
+    /// run ([`Self::bound_after_body`]), no store binds the name through a receiver that may be
+    /// a class object (`Owner.client = v`, `cls.client = v`, [`Self::bound_on_classes`]), and no
+    /// module stores the name through a receiver of no class heki knows
+    /// ([`Self::attr_stored_untyped_by_name`]). A store under a name of unknown value binds none
+    /// of them, and a base outside the project or a metaclass binds none either (R1). The answer
+    /// is kept for the life of the indexes, as [`Self::found_before_stores`]'s.
+    pub(crate) fn reads_only_stored(&self, class: &str, attr: &str) -> bool {
+        let class = self.canonical(class);
+        let key = (class.clone(), attr.to_owned());
+        self.kept(&self.reads_only_stored, key, || {
+            let hooks = ["__getattr__", "__getattribute__"];
+            let family = self.instance_family(&class);
+            let binds_code = |d: &ClassDecl| {
+                d.code_attrs.contains(attr) || hooks.iter().any(|h| d.body_binds(h))
+            };
+            !self.attr_stored_untyped_by_name(attr)
+                && !self.bound_on_classes(attr, Asker::Tests)
+                && !(hooks.iter()).any(|h| self.bound_after_body(&family, h, Asker::Tests))
+                && !(family.iter())
+                    .filter_map(|c| self.class(c))
+                    .any(binds_code)
         })
     }
 

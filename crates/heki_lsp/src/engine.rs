@@ -19,11 +19,11 @@ use heki_rules::project::{
 };
 use heki_rules::{
     CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, FoldedCount, ModuleUnit,
-    ProjectLayout, ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE, SelectionError,
-    SentinelTestKey, SnapshotError, StaleWriteKey, SummarySnapshot, chain_facts, check_project,
-    circular_failure_files, deep_copy_files, dependency_report_files, development_import_files,
-    example_digest, example_digests, family_readers, import_cycle_files, kept_removals_in,
-    lazy_setup_files, sentinel_tests_in, stale_writes_by_file,
+    ProjectLayout, ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE, SNAPSHOT_RULES,
+    SelectionError, SentinelTestKey, SharedSites, SnapshotError, StaleWriteKey, SummarySnapshot,
+    chain_facts, check_project, circular_failure_files, deep_copy_files, dependency_report_files,
+    development_import_files, example_digest, example_digests, family_readers, import_cycle_files,
+    kept_removals_in, lazy_setup_files, sentinel_tests_in, stale_writes_by_file,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -77,7 +77,7 @@ impl heki_env::Explain for EngineError {
 
 /// The files of a project root whose change reloads the whole workspace: the configuration, the
 /// `hatch.toml` whose workspace members are source roots, pytest's settings files
-/// (`heki_env::PYTEST_SETTINGS_FILES`), and the summary snapshot (`MUT103`).
+/// (`heki_env::PYTEST_SETTINGS_FILES`), and the summary snapshot (`MUT103`, `IMP107`).
 pub const CONFIG_FILES: &[&str] = &[
     "pyproject.toml",
     "heki.toml",
@@ -181,6 +181,9 @@ enum ShownAt {
     Import(String),
     /// A write of shared state made holding a lock (the writes `EFF117` names), by the state.
     LockedWrite(String),
+    /// A test a walk makes of the keys or items of a document, by its text, which `MUT209`
+    /// quotes in the reports of the mirrors that do not make it.
+    WalkTest(String),
     /// Any other place of the file's facts: the reports of other files show its line (where
     /// `EFF112`'s set takes its order), which a comment turned into blank lines moves without
     /// moving a byte.
@@ -268,6 +271,17 @@ fn shown_places(file: &heki_effect::FileSummary, source: &str) -> Vec<SitePlace>
                 (t.span, at)
             }),
     );
+    let tests = (file.local_functions.values())
+        .filter_map(|s| s.walks.as_deref())
+        .flat_map(|w| w.filters.iter().chain(w.returns_test.iter().flatten()))
+        .map(|t| {
+            let text = source.get(t.span.start as usize..t.span.end as usize);
+            (
+                t.span,
+                ShownAt::WalkTest(text.unwrap_or_default().to_owned()),
+            )
+        });
+    changes.extend(tests);
     changes.sort();
     let calls = file
         .call_sites
@@ -308,10 +322,10 @@ pub struct EditOutcome {
     /// diagnostics show places of this file that moved, and every checked file when the project
     /// starts or stops patching `builtins`.
     pub affected: Vec<PathBuf>,
-    /// Of the other files whose results may change, those whose summaries a re-analysis in a
-    /// round of re-analyses ([`Workspace::refresh_all`]) leaves as they are: their checks are
-    /// made again against the final state, and they are not in `affected`. Elsewhere they are
-    /// in `affected`.
+    /// Of the other files whose results may change, those whose summaries the re-analysis
+    /// leaves as they are: their checks are made again against the final state, and they are not
+    /// in `affected`. [`Workspace::refresh_edited`] takes them with the queue of an edit outside
+    /// a round.
     pub rechecked: Vec<PathBuf>,
     /// The heuristic reports of exact rules the check withheld
     /// (`RuleSelection::withhold_heuristic`), set where `diagnostics` come from a check.
@@ -381,16 +395,6 @@ struct Affected {
     reanalyzed: Vec<PathBuf>,
     /// The others, whose checks only may change ([`EditOutcome::rechecked`]).
     rechecked: Vec<PathBuf>,
-}
-
-impl Affected {
-    /// Every file affected, sorted.
-    fn all(self) -> Vec<PathBuf> {
-        let mut all = self.reanalyzed;
-        all.extend(self.rechecked);
-        all.sort();
-        all
-    }
 }
 
 struct Reanalyzed {
@@ -855,7 +859,8 @@ impl Workspace {
         let selection =
             RuleSelection::resolve(&env_cfg.lint, selectors).map_err(EngineError::Selection)?;
         let snapshot_path = project.env.root.join(SNAPSHOT_FILE);
-        let snapshot = if selection.is_enabled("MUT103") && snapshot_path.exists() {
+        let compares = SNAPSHOT_RULES.iter().any(|code| selection.is_enabled(code));
+        let snapshot = if compares && snapshot_path.exists() {
             Some(SummarySnapshot::load(&snapshot_path).map_err(EngineError::Snapshot)?)
         } else {
             None
@@ -941,6 +946,7 @@ impl Workspace {
         let extras = CheckExtras {
             soundness_kb: &env.soundness_kb,
             snapshot: snapshot.as_ref(),
+            covered: None,
             decls: Some(decls.completed()),
             project_patches_builtins: Some(false),
             texts: Some(texts),
@@ -952,6 +958,7 @@ impl Workspace {
             runtime: env.runtime,
             allowance_uses: None,
             project_shared: Some(&project_shared),
+            sites: None,
         };
         // The check over no file judges the rules over the whole index, which the first checks
         // of files take.
@@ -1430,16 +1437,25 @@ impl Workspace {
     /// them, against the Ratchet baseline; records which other files they point into and what
     /// the check read of the declarations.
     fn check(&mut self, parsed: &ParsedFile, texts: &RunTexts<'_>) -> Vec<Diagnostic> {
-        let checked = self.checked(parsed, texts);
+        let checked = self.checked(parsed, texts, None);
         self.take_check(&parsed.path, checked).0
     }
 
     /// What [`Self::check`] finds against the current state, without changing it: files are
-    /// checked side by side.
-    fn checked(&self, parsed: &ParsedFile, texts: &RunTexts<'_>) -> Checked {
+    /// checked side by side, sharing the site tables of the state when given
+    /// ([`Self::shared_sites`]).
+    fn checked(
+        &self,
+        parsed: &ParsedFile,
+        texts: &RunTexts<'_>,
+        sites: Option<&SharedSites<'_>>,
+    ) -> Checked {
         let unit = parsed.unit();
         self.judge_shared(std::slice::from_ref(&unit), texts);
-        let extras = self.check_extras(texts);
+        let extras = CheckExtras {
+            sites,
+            ..self.check_extras(texts)
+        };
         let (checked, reads) = self.decls.completed().record(|| {
             let mut diags = check_project(
                 std::slice::from_ref(&unit),
@@ -1536,6 +1552,7 @@ impl Workspace {
         CheckExtras {
             soundness_kb: &self.env.soundness_kb,
             snapshot: self.snapshot.as_ref(),
+            covered: None,
             decls: Some(self.decls.completed()),
             project_patches_builtins: Some(!self.patching_builtins.is_empty()),
             texts: Some(texts),
@@ -1547,7 +1564,14 @@ impl Workspace {
             runtime: self.env.runtime,
             allowance_uses: self.allowance_uses.as_ref(),
             project_shared: Some(&self.project_shared),
+            sites: None,
         }
+    }
+
+    /// The site tables the checks of many files against the current index share, built once
+    /// for them ([`SharedSites::of`]).
+    fn shared_sites(&self) -> Option<SharedSites<'_>> {
+        SharedSites::of(&self.index, &self.env.cfg, &self.selection)
     }
 
     /// Judge the rules over the whole index for its current state, once, before the checks take
@@ -1564,8 +1588,8 @@ impl Workspace {
     /// Replace the judgments over the whole index after a change of the index, the declarations,
     /// or the places the reports show (in the files of `units`, as [`Self::judge_shared`]): the
     /// files whose reports from them changed, or every file when the contracts every check takes
-    /// parse differently, and the files `EFF117` may report in differently
-    /// ([`Self::note_guarded`]).
+    /// parse differently or read an entry two ways differently, and the files `EFF117` may report
+    /// in differently ([`Self::note_guarded`]).
     fn rejudge_shared(&mut self, units: &[ModuleUnit<'_>], texts: &RunTexts<'_>) -> Vec<PathBuf> {
         self.unjudge_shared();
         self.judge_changes(units, texts)
@@ -1630,7 +1654,36 @@ impl Workspace {
             self.project_shared.files_changed_from(&before)
         };
         changed.extend(self.note_guarded(&before));
+        // An effect boundary judges a change in place through an attribute against the other
+        // attributes holding the same container, which construction sites anywhere decide.
+        if self.selection.is_enabled("EFF201") {
+            let moved = self.project_shared.shared_holders_moved_from(&before);
+            if !moved.is_empty() {
+                changed.extend(self.changing_in_place(&moved));
+            }
+        }
         changed
+    }
+
+    /// The files of the functions changing in place an attribute named in `attrs`, and of every
+    /// function above them: an effect boundary reaches a change through the helpers its scope
+    /// calls.
+    fn changing_in_place(&self, attrs: &std::collections::BTreeSet<String>) -> Vec<PathBuf> {
+        let changes = |s: &heki_effect::EffectSummary| {
+            (s.typed_field_write_sites.iter()).any(|w| !w.kind.rebinds() && attrs.contains(&w.attr))
+        };
+        let mut writers: Vec<&FuncKey> = Vec::new();
+        let mut out: FxHashSet<PathBuf> = FxHashSet::default();
+        for f in self.index.files.values() {
+            for (key, summary) in f.functions.iter().chain(&f.local_functions) {
+                if changes(summary) {
+                    writers.push(key);
+                    out.insert(f.path.clone());
+                }
+            }
+        }
+        out.extend(self.above_files(&writers));
+        out.into_iter().collect()
     }
 
     /// Diagnostics of `text` as `path` against the current index (the summaries are unchanged).
@@ -2358,7 +2411,8 @@ impl Workspace {
         let (affected, update) = self.analyze_parsed(&parsed, None, false, texts);
         let outcome = EditOutcome {
             diagnostics: self.check(&parsed, texts),
-            affected: affected.all(),
+            affected: affected.reanalyzed,
+            rechecked: affected.rechecked,
             ..EditOutcome::default()
         };
         (outcome, Some(update))
@@ -2453,10 +2507,24 @@ impl Workspace {
         source_of: &dyn Fn(&Path) -> Source,
         texts: &RunTexts<'_>,
     ) -> BTreeMap<PathBuf, Option<EditOutcome>> {
+        self.refresh_edited(queued, Vec::new(), source_of, texts)
+    }
+
+    /// [`Self::refresh_all`] after edits ([`Self::edit`]): `queued` are the files whose
+    /// summaries read what the edits changed, `rechecked` the others whose checks only may
+    /// change ([`EditOutcome::rechecked`]), which are checked again without being summarized
+    /// again, as `heki check` does for a changed file.
+    pub fn refresh_edited(
+        &mut self,
+        queued: impl IntoIterator<Item = PathBuf>,
+        rechecked: impl IntoIterator<Item = PathBuf>,
+        source_of: &dyn Fn(&Path) -> Source,
+        texts: &RunTexts<'_>,
+    ) -> BTreeMap<PathBuf, Option<EditOutcome>> {
         let mut queue: BTreeSet<PathBuf> = queued.into_iter().collect();
         let mut out: BTreeMap<PathBuf, Option<EditOutcome>> = BTreeMap::new();
         // The files to check again against the final state whose summaries stay.
-        let mut rechecked: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut rechecked: BTreeSet<PathBuf> = rechecked.into_iter().collect();
         // Every file re-analyzed or queued, which the limit bounds.
         let mut reached: FxHashSet<PathBuf> = queue.iter().cloned().collect();
         let files_limit = self.refresh_limit.map_or(usize::MAX, |l| l.files);
@@ -2585,13 +2653,14 @@ impl Workspace {
         // A file checked again that does not parse (it stays a module heki knows nothing
         // about) has its syntax error for a report, as when a re-analysis finds it so.
         let this = &*self;
+        let sites = this.shared_sites();
         let check = |(path, text): (PathBuf, String)| {
             let checked = this.parse(&path, &text).map(|parsed| {
                 let unit = UnitFacts {
                     functions: parsed.analysis.ir.functions.len(),
                     imported: heki_rules::project::imported_modules(&parsed).collect(),
                 };
-                (this.checked(&parsed, texts), unit)
+                (this.checked(&parsed, texts, sites.as_ref()), unit)
             });
             (path, checked)
         };
@@ -2756,14 +2825,16 @@ impl Workspace {
         let batch = 2 * rayon::current_num_threads();
         let (first, rest) = paths.split_at(paths.len().min(1));
         for files in std::iter::once(first).chain(rest.chunks(batch)) {
+            let sites = self.shared_sites();
             let checked: Vec<_> = (files.par_iter())
                 .map(|path| {
                     let text =
                         heki_ast::read_source(path).map_err(|e| FileError::unreadable(path, &e))?;
                     let f = self.parse(path, &text)?;
-                    Ok::<_, FileError>((self.checked(&f, texts), f.path))
+                    Ok::<_, FileError>((self.checked(&f, texts, sites.as_ref()), f.path))
                 })
                 .collect();
+            drop(sites);
             for checked in checked {
                 match checked {
                     Ok((checked, path)) => {
@@ -3519,7 +3590,7 @@ mod tests {
             for (path, text) in write(edits) {
                 let texts = RunTexts::new(&Source::read_text);
                 let outcome = live.edit(&path, &text, &texts);
-                live.refresh_all(outcome.affected, &Source::read, &texts);
+                live.refresh_edited(outcome.affected, outcome.rechecked, &Source::read, &texts);
             }
             assert!(facts(&live) == facts(&load()), "{edits:?}");
         }

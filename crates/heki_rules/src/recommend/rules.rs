@@ -25,7 +25,8 @@ pub enum RulePolicy {
     /// is rarely harmful, or a bug whose harm is not assessed yet, worth reading but not worth
     /// failing a run for.
     List,
-    /// `MUT103` compares with a summary snapshot the user saves: listed, never counted.
+    /// `MUT103` and `IMP107` compare with a summary snapshot the user saves: listed, never
+    /// counted.
     Snapshot,
     /// A contract rule: declaring its contract selects it, so contract candidates cover it.
     Contract,
@@ -56,6 +57,7 @@ pub const RULE_POLICY: &[(&str, RulePolicy)] = &[
     ("MUT119", RulePolicy::Enable),
     ("MUT120", RulePolicy::Enable),
     ("IMP105", RulePolicy::List),
+    ("IMP107", RulePolicy::Snapshot),
     ("IMP106", RulePolicy::List),
     ("MUT201", RulePolicy::Contract),
     ("MUT202", RulePolicy::Contract),
@@ -65,6 +67,7 @@ pub const RULE_POLICY: &[(&str, RulePolicy)] = &[
     ("MUT206", RulePolicy::Contract),
     ("MUT207", RulePolicy::Contract),
     ("MUT208", RulePolicy::Contract),
+    ("MUT209", RulePolicy::Contract),
     ("IMP101", RulePolicy::List),
     ("IMP102", RulePolicy::Enable),
     ("IMP104", RulePolicy::Enable),
@@ -95,6 +98,7 @@ pub const RULE_POLICY: &[(&str, RulePolicy)] = &[
     ("DATA101", RulePolicy::List),
     ("DATA102", RulePolicy::List),
     ("DATA103", RulePolicy::List),
+    ("DATA105", RulePolicy::List),
     ("OPT101", RulePolicy::List),
     ("OPT102", RulePolicy::List),
     ("OPT103", RulePolicy::List),
@@ -203,7 +207,9 @@ fn advice(inputs: &Inputs<'_>, rule: &'static RuleMeta) -> Option<RuleAdvice> {
     let current = inputs.current;
     let enabled_now = current.is_enabled(rule.code);
     let policy = policy(rule.code);
-    if policy == RulePolicy::Contract || (enabled_now && !current.withholds_heuristic(rule.code)) {
+    // A rule comparing with the summary snapshot that runs now has nothing more to show.
+    let shows_all = policy == RulePolicy::Snapshot || !current.withholds_heuristic(rule.code);
+    if policy == RulePolicy::Contract || (enabled_now && shows_all) {
         return None;
     }
     let of_rule = |d: &&Diagnostic| d.rule_code == rule.code;
@@ -527,7 +533,9 @@ mod tests {
                 RulePolicy::Contract => {
                     assert_eq!(rule.activation, Activation::Contract, "{}", rule.code);
                 }
-                RulePolicy::Snapshot => assert_eq!(rule.code, "MUT103"),
+                RulePolicy::Snapshot => {
+                    assert!(crate::SNAPSHOT_RULES.contains(&rule.code), "{}", rule.code)
+                }
                 RulePolicy::List => {}
             }
             if rule.activation == Activation::Contract {

@@ -45,8 +45,8 @@ fn project(name: &str, files: &[(&str, &str)]) -> Project {
 
 /// The functions `MUT205` reports a write on an object of unknown class in.
 fn unknown_receivers(p: &Project) -> BTreeSet<String> {
-    let (_, out, err) = p.check(&["--config", "heki.toml", "--output-format", "concise", "pkg"]);
-    assert!(!err.contains("error:"), "{err}");
+    let (code, out, err) = p.check(&["--config", "heki.toml", "--output-format", "concise", "pkg"]);
+    assert!(code < 2, "{err}");
     out.lines()
         .filter(|l| l.contains("MUT205") && l.contains("on an object of unknown class"))
         .map(|l| {

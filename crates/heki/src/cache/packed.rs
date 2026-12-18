@@ -36,25 +36,39 @@ fn written<T, E: Debug>(result: Result<T, E>) -> Result<(), Refused> {
 
 /// Write `value` into `out`.
 pub(crate) fn write<W: Write>(out: W, value: &impl Serialize) -> Result<W, Refused> {
-    let mut packed = Packed(out);
-    value.serialize(&mut packed)?;
-    Ok(packed.0)
+    written_with(out, value, true)
 }
 
-struct Packed<W>(W);
+/// Write `value` into `out` with each place in a text ([`heki_ast::Span`]) as nil: two values
+/// equal but for where they are in their texts write the same bytes.
+pub(crate) fn write_without_places<W: Write>(out: W, value: &impl Serialize) -> Result<W, Refused> {
+    written_with(out, value, false)
+}
+
+fn written_with<W: Write>(out: W, value: &impl Serialize, places: bool) -> Result<W, Refused> {
+    let mut packed = Packed { out, places };
+    value.serialize(&mut packed)?;
+    Ok(packed.out)
+}
+
+struct Packed<W> {
+    out: W,
+    /// Whether the offsets of places are written.
+    places: bool,
+}
 
 impl<W: Write> Packed<W> {
     fn count(&mut self, len: usize, map: bool) -> Result<(), Refused> {
         let len = u32::try_from(len).map_err(|_| Refused(format!("{len} items")))?;
         if map {
-            written(encode::write_map_len(&mut self.0, len))
+            written(encode::write_map_len(&mut self.out, len))
         } else {
-            written(encode::write_array_len(&mut self.0, len))
+            written(encode::write_array_len(&mut self.out, len))
         }
     }
 
     fn variant(&mut self, index: u32) -> Result<(), Refused> {
-        written(encode::write_uint(&mut self.0, u64::from(index)))
+        written(encode::write_uint(&mut self.out, u64::from(index)))
     }
 
     /// The one-entry map whose key is the variant at `index`, its value to follow.
@@ -69,7 +83,16 @@ impl<W: Write> Packed<W> {
                 self.count(len, map)?;
                 None
             }
-            None => Some((Packed(Vec::new()), 0)),
+            None => {
+                let places = self.places;
+                Some((
+                    Packed {
+                        out: Vec::new(),
+                        places,
+                    },
+                    0,
+                ))
+            }
         };
         Ok(Items {
             to: self,
@@ -84,6 +107,18 @@ impl<W: Write> Packed<W> {
             to: self,
             next: 0,
             left: len,
+            place: false,
+        })
+    }
+
+    /// A place written as nil, its fields left out.
+    fn place(&mut self, len: usize) -> Result<Fields<'_, W>, Refused> {
+        written(encode::write_nil(&mut self.out))?;
+        Ok(Fields {
+            to: self,
+            next: 0,
+            left: len,
+            place: true,
         })
     }
 }
@@ -114,7 +149,7 @@ impl<W: Write> Items<'_, W> {
         // A map's count is of its entries, each a key and a value.
         let count = if self.map { count / 2 } else { count };
         self.to.count(count, self.map)?;
-        written(self.to.0.write_all(&held.0))
+        written(self.to.out.write_all(&held.out))
     }
 }
 
@@ -123,12 +158,17 @@ struct Fields<'a, W> {
     to: &'a mut Packed<W>,
     next: u32,
     left: usize,
+    /// The struct is a place written without its offsets ([`write_without_places`]).
+    place: bool,
 }
 
 impl<W: Write> Fields<'_, W> {
     fn field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Refused> {
         self.left = (self.left.checked_sub(1))
             .ok_or_else(|| Refused("more fields than the struct counts".to_owned()))?;
+        if self.place {
+            return Ok(());
+        }
         self.to.variant(self.next)?;
         self.next += 1;
         value.serialize(&mut *self.to)
@@ -160,7 +200,7 @@ impl<'a, W: Write> ser::Serializer for &'a mut Packed<W> {
     }
 
     fn serialize_bool(self, v: bool) -> Result<(), Refused> {
-        written(encode::write_bool(&mut self.0, v))
+        written(encode::write_bool(&mut self.out, v))
     }
 
     fn serialize_i8(self, v: i8) -> Result<(), Refused> {
@@ -176,7 +216,7 @@ impl<'a, W: Write> ser::Serializer for &'a mut Packed<W> {
     }
 
     fn serialize_i64(self, v: i64) -> Result<(), Refused> {
-        written(encode::write_sint(&mut self.0, v))
+        written(encode::write_sint(&mut self.out, v))
     }
 
     fn serialize_i128(self, v: i128) -> Result<(), Refused> {
@@ -196,7 +236,7 @@ impl<'a, W: Write> ser::Serializer for &'a mut Packed<W> {
     }
 
     fn serialize_u64(self, v: u64) -> Result<(), Refused> {
-        written(encode::write_uint(&mut self.0, v))
+        written(encode::write_uint(&mut self.out, v))
     }
 
     fn serialize_u128(self, v: u128) -> Result<(), Refused> {
@@ -204,11 +244,11 @@ impl<'a, W: Write> ser::Serializer for &'a mut Packed<W> {
     }
 
     fn serialize_f32(self, v: f32) -> Result<(), Refused> {
-        written(encode::write_f32(&mut self.0, v))
+        written(encode::write_f32(&mut self.out, v))
     }
 
     fn serialize_f64(self, v: f64) -> Result<(), Refused> {
-        written(encode::write_f64(&mut self.0, v))
+        written(encode::write_f64(&mut self.out, v))
     }
 
     fn serialize_char(self, v: char) -> Result<(), Refused> {
@@ -216,11 +256,11 @@ impl<'a, W: Write> ser::Serializer for &'a mut Packed<W> {
     }
 
     fn serialize_str(self, v: &str) -> Result<(), Refused> {
-        written(encode::write_str(&mut self.0, v))
+        written(encode::write_str(&mut self.out, v))
     }
 
     fn serialize_bytes(self, v: &[u8]) -> Result<(), Refused> {
-        written(encode::write_bin(&mut self.0, v))
+        written(encode::write_bin(&mut self.out, v))
     }
 
     fn serialize_none(self) -> Result<(), Refused> {
@@ -232,7 +272,7 @@ impl<'a, W: Write> ser::Serializer for &'a mut Packed<W> {
     }
 
     fn serialize_unit(self) -> Result<(), Refused> {
-        written(encode::write_nil(&mut self.0))
+        written(encode::write_nil(&mut self.out))
     }
 
     fn serialize_unit_struct(self, _: &'static str) -> Result<(), Refused> {
@@ -294,7 +334,10 @@ impl<'a, W: Write> ser::Serializer for &'a mut Packed<W> {
         self.items(len, true)
     }
 
-    fn serialize_struct(self, _: &'static str, len: usize) -> Result<Fields<'a, W>, Refused> {
+    fn serialize_struct(self, name: &'static str, len: usize) -> Result<Fields<'a, W>, Refused> {
+        if name == "Span" && !self.places {
+            return self.place(len);
+        }
         self.fields(len)
     }
 
@@ -540,6 +583,53 @@ mod tests {
         assert_eq!(read, every);
         let named = rmp_serde::to_vec_named(&every).unwrap();
         assert!(bytes.len() < named.len(), "{} {}", bytes.len(), named.len());
+    }
+
+    /// A place in a text, as [`heki_ast::Span`] writes it.
+    #[derive(Clone, Serialize)]
+    struct Span {
+        start: u32,
+        end: u32,
+    }
+
+    #[derive(Serialize)]
+    struct Placed {
+        name: &'static str,
+        places: Vec<Span>,
+        at: Option<Span>,
+    }
+
+    /// Values equal but for the offsets of their places write the same bytes without the
+    /// places, and other bytes with them. Values that differ in anything else differ either way.
+    #[test]
+    fn places_are_left_out_alone() {
+        let placed = |name, from: u32| Placed {
+            name,
+            places: vec![
+                Span {
+                    start: from,
+                    end: from + 3
+                };
+                2
+            ],
+            at: Some(Span {
+                start: from + 9,
+                end: from + 12,
+            }),
+        };
+        let both = |value: &Placed| {
+            let with = write(Vec::new(), value).unwrap();
+            (with, write_without_places(Vec::new(), value).unwrap())
+        };
+        let (here, there, other) = (
+            both(&placed("a", 0)),
+            both(&placed("a", 40)),
+            both(&placed("b", 0)),
+        );
+        assert_ne!(here.0, there.0);
+        assert_eq!(here.1, there.1);
+        assert_ne!(here.1, other.1);
+        assert!(here.1.len() < here.0.len());
     }
 
     /// A struct that writes other fields than it counts.

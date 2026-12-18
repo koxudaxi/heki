@@ -13,8 +13,10 @@ use common::{Project, repo_file};
 
 const PAGE: &str = "docs/contracts/migrating.md";
 
-/// The headings of the tables: what 0.30.0 renamed and removed, then what 0.29.0 removed.
-const HEADINGS: [&str; 2] = [
+/// The headings of the tables: what 0.34.0 renamed, what 0.30.0 renamed and removed, then what
+/// 0.29.0 removed.
+const HEADINGS: [&str; 3] = [
+    "### Renamed keys and forms",
     "### Renamed keys, values, and forms",
     "### Removed forms and keys",
 ];
@@ -162,7 +164,8 @@ fn configuration(place: &str) -> Option<(Slot, String)> {
             format!("{boundary}forbid = [\"blocking\"]\nallow-calls = [@]\n"),
         ),
         "forbid-reads" | "forbid-calls" | "forbid" => (Entry, format!("{boundary}{place} = [@]\n")),
-        "forbidden-imports" => (Entry, format!("{imports}{place} = [@]\n")),
+        // The rows of 0.29.0 name the key as it was spelled then.
+        "forbidden-imports" => (Entry, format!("{imports}forbid-imports = [@]\n")),
         "import-boundaries.exclude" => (Entry, format!("{imports}exclude = [@]\n")),
         "references" => (Bare, owners("call-owners", "pkg.mod.run") + "references = @\n"),
         "import-boundaries" => (Key, format!("{imports}@\n")),
@@ -178,6 +181,7 @@ fn configuration(place: &str) -> Option<(Slot, String)> {
             "[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"heki\"]\nscopes = [@]\n"
                 .into(),
         ),
+        "lint.exceptions.entries" => (Entry, "[tool.heki.lint.exceptions]\nentries = [@]\n".into()),
         "lint.select" | "lint.extend-select" | "lint.ignore" => {
             let key = &place["lint.".len()..];
             (Entry, format!("[tool.heki.lint]\n{key} = [@]\n"))

@@ -656,6 +656,11 @@ pub struct RaisesRow {
     /// which is one. Empty: every value the call is given counts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arguments: Vec<RaisesArgument>,
+    /// The flags that rule the class out: the call does not raise it where one of these is given
+    /// the constant `True` (`Path.unlink(missing_ok=True)` raises no `FileNotFoundError`). A
+    /// `*args` or `**kwargs` may carry the flag, so the row stays.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unless: Vec<RaisesArgument>,
 }
 
 /// A parameter of a call, as it is passed: by keyword `name`, or by position `index` among the
@@ -1233,6 +1238,10 @@ pub struct Starts {
     /// The call itself waits for the party to end (`subprocess.run`, `os.system`).
     #[serde(default)]
     pub waits: bool,
+    /// For a call that waits, the argument limiting how long it waits
+    /// ([`EcosystemEntry::timeout_slot`] where the entry has no case of it).
+    #[serde(default)]
+    pub timeout: Option<ArgSlot>,
     /// The call returns a coroutine that starts the party when it runs
     /// (`asyncio.create_subprocess_exec`): only an awaited call starts it where it is made.
     #[serde(default)]
@@ -1245,6 +1254,20 @@ pub struct Starts {
     /// for the end of a `with` statement over it.
     #[serde(default)]
     pub ends: Vec<String>,
+    /// Where the call gives what the party wrote to its standard output, when it waits for the
+    /// party and hands it back.
+    #[serde(default)]
+    pub stdout: Option<StdoutAt>,
+}
+
+/// Where a [`Starts`] call gives the party's standard output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StdoutAt {
+    /// The call returns it (`subprocess.check_output`).
+    Result,
+    /// The `stdout` attribute of what the call returns holds it (`subprocess.run`).
+    ResultAttribute,
 }
 
 impl Starts {
@@ -1631,7 +1654,20 @@ impl ArgCase {
     }
 }
 
+/// The keyword of the argument limiting how long a call waits, as the catalog's cases and
+/// `[[starts]]` rows name it.
+pub const TIMEOUT_PARAM: &str = "timeout";
+
 impl EcosystemEntry {
+    /// The argument limiting how long the call waits: the slot of its first case that tests the
+    /// `timeout` argument (`threading.Lock.acquire`, `queue.Queue.get`).
+    pub fn timeout_slot(&self) -> Option<(Option<u8>, Option<&str>)> {
+        (self.cases.iter())
+            .flat_map(|c| std::iter::once(c).chain(c.also.as_deref()))
+            .find(|c| c.param.as_deref() == Some(TIMEOUT_PARAM))
+            .map(|c| (c.arg, c.param.as_deref()))
+    }
+
     /// The entry as the analyses read it: an `async_safe` API never blocks the event loop, so
     /// it keeps only its loop-sensitive effects (`db_query`, `unpooled_client_alloc`).
     fn normalized(mut self) -> Self {
@@ -2399,6 +2435,9 @@ pub struct PytestSetup {
     /// (`python_files`, `python_classes`, `python_functions`, `addopts` with `-p`): heki cannot
     /// tell which functions pytest calls with fixtures.
     pub discovery_open: bool,
+    /// The settings turn off collecting the functions and classes a test file imports
+    /// (`collect_imported_tests = false`).
+    pub skips_imported_tests: bool,
 }
 
 /// A distribution whose catalog rows were checked against its releases
@@ -2507,6 +2546,11 @@ pub struct EffectiveEcosystemKb {
     /// when heki cannot tell which functions pytest calls with fixtures.
     #[serde(default)]
     pub fixtures: Option<BTreeMap<String, String>>,
+    /// Whether pytest leaves out the functions and classes a test file imports
+    /// ([`PytestSetup::skips_imported_tests`]). Only the test listing of `heki inspect` reads
+    /// it, so the digest does not key it.
+    #[serde(default)]
+    pub skips_imported_tests: bool,
     /// The library objects serving attribute names through `__getattr__`, by symbol, with
     /// their classes ([`GetattrObject`]).
     #[serde(default)]
@@ -2548,6 +2592,18 @@ pub struct EffectiveEcosystemKb {
     /// ([`Self::may_set_state`]).
     #[serde(default)]
     pub state_names: BTreeSet<String>,
+    /// A class some case keeping a receiver's state tests an argument for
+    /// ([`EcosystemEntry::sets_receiver_state`]: `requests.adapters.HTTPAdapter` of
+    /// `requests.Session.mount`), or a case of the constructor of a class with states
+    /// (`httpx.HTTPTransport` of `httpx.Client`) -> the classes whose state such an argument
+    /// keeps ([`Self::states_kept_by`]).
+    #[serde(default)]
+    pub kept_states: BTreeMap<String, BTreeSet<String>>,
+    /// A name a catalog row looks up on an instance of its class ([`Self::replaceable_names`])
+    /// -> the classes whose rows look it up ([`Self::classes_looking_up`]): the row's symbol and
+    /// the symbol's class, as [`Self::rows_of`] gives the row for both.
+    #[serde(default)]
+    pub looked_up_by: BTreeMap<String, BTreeSet<String>>,
     /// The classes and the flags some case tests an argument for ([`ArgCase::instance_of`],
     /// [`ArgCase::flag`]), with the catalog classes of [`Self::api_classes`]: what of an
     /// argument's class and flags can decide a case or a method ([`Self::decides_class`]).
@@ -2625,10 +2681,29 @@ impl EffectiveEcosystemKb {
                 method.into_iter().chain(params)
             })
             .collect();
-        Self {
+        let mut kept_states: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for e in entries.values() {
+            let class = (e.symbol.rsplit_once('.')).map_or(e.symbol.as_str(), |(class, _)| class);
+            let receiver = (e.sets_receiver_state.iter().flatten()).map(|c| (c, class));
+            // A constructor's case picking a state of its class keeps that state with the
+            // argument it tests (a client's transport).
+            let constructed = (e.cases.iter())
+                .filter(|c| c.return_type.is_some() && has_states(&e.symbol))
+                .map(|c| (c, e.symbol.as_str()));
+            for (case, class) in receiver.chain(constructed) {
+                let tested =
+                    (case.instance_of.iter()).chain(case.also.iter().flat_map(|a| &a.instance_of));
+                for arg in tested {
+                    (kept_states.entry(arg.clone()).or_default()).insert(class.to_owned());
+                }
+            }
+        }
+        let mut kb = Self {
             class_aliases,
             effect_method_names,
             state_names,
+            kept_states,
+            looked_up_by: BTreeMap::new(),
             entries,
             opaque_packages,
             user_symbols: BTreeSet::new(),
@@ -2643,6 +2718,7 @@ impl EffectiveEcosystemKb {
             held_classes: BTreeMap::new(),
             fixture_rows: Vec::new(),
             fixtures: None,
+            skips_imported_tests: false,
             getattr_objects: BTreeMap::new(),
             patches: BTreeMap::new(),
             starts: BTreeMap::new(),
@@ -2656,7 +2732,22 @@ impl EffectiveEcosystemKb {
             case_flags,
             digest,
             environment: None,
+        };
+        let mut looked_up_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for symbol in kb.entries.keys() {
+            // The row is one of its own symbol's and of its class's.
+            let class = symbol.rsplit_once('.').map(|(class, _)| class);
+            for name in kb.replaceable_names(symbol) {
+                let classes = looked_up_by.entry(name.to_owned()).or_default();
+                classes.extend(
+                    std::iter::once(symbol.as_str())
+                        .chain(class)
+                        .map(str::to_owned),
+                );
+            }
         }
+        kb.looked_up_by = looked_up_by;
+        kb
     }
 
     /// Embed `kb/ecosystem/*.toml` via `include_str!` and merge user `overrides`, in order:
@@ -3017,6 +3108,48 @@ impl EffectiveEcosystemKb {
             .map(|(class, _)| class.as_str())
     }
 
+    /// The classes whose state an argument of the class `class` keeps, by a case of their rows
+    /// that tests it ([`Self::kept_states`]): code replacing what such an instance's methods
+    /// look up after the library made it (an adapter's `send`) gives them a state the case does
+    /// not describe.
+    pub fn states_kept_by<'k>(&'k self, class: &str) -> impl Iterator<Item = &'k str> + 'k {
+        (self.kept_states.get(class).into_iter().flatten()).map(String::as_str)
+    }
+
+    /// The classes with an argument of which a case of the rows of `class` keeps its state
+    /// ([`Self::kept_states`]): those `class` is among the [`Self::states_kept_by`] of (a
+    /// `requests.Session`'s mounted `requests.adapters.HTTPAdapter`, an `httpx.Client`'s
+    /// `httpx.HTTPTransport`).
+    pub fn state_keepers<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
+        (self.kept_states.iter())
+            .filter(move |(_, kept)| kept.contains(class))
+            .map(|(keeper, _)| keeper.as_str())
+    }
+
+    /// The names the rows of the [`Self::state_keepers`] of `class` look up
+    /// ([`Self::replaceable_names`]): a session's mounted adapter's `send`, a client's
+    /// transport's `handle_request`.
+    pub fn keepers_looked_up<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
+        let rows = self
+            .state_keepers(class)
+            .flat_map(|keeper| self.rows_of(keeper));
+        rows.flat_map(|symbol| self.replaceable_names(symbol))
+    }
+
+    /// The symbols of the rows of the catalog class `class`: its own and its methods'
+    /// (`requests.Session`, `requests.Session.get`).
+    pub fn rows_of<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
+        let method = move |s: &str| {
+            (s.strip_prefix(class).and_then(|m| m.strip_prefix('.')))
+                .is_some_and(|m| !m.contains('.'))
+        };
+        let from = (std::ops::Bound::Included(class), std::ops::Bound::Unbounded);
+        (self.entries.range::<str, _>(from))
+            .map(|(s, _)| s.as_str())
+            .take_while(move |s| s.starts_with(class))
+            .filter(move |s| *s == class || method(s))
+    }
+
     /// Whether an argument's class can select a case, or a method of a catalog class.
     pub fn decides_class(&self, class: &str) -> bool {
         self.case_classes.contains(class)
@@ -3070,6 +3203,28 @@ impl EffectiveEcosystemKb {
         names(class).iter().chain(names(symbol))
     }
 
+    /// The names a project class deriving from a library class replaces what the library method
+    /// `symbol` runs by binding: those the catalog says the method looks up on the instance
+    /// ([`Self::delegates_of`]), and, where the catalog tells states of the class apart (a
+    /// client's transport, [`Self::states_of`]), the constructor, which sets the state with
+    /// arguments heki does not read, and the method itself, whose override runs the library's
+    /// through `super()` on such an instance.
+    pub fn replaceable_names<'k>(&'k self, symbol: &'k str) -> Vec<&'k str> {
+        let mut names: Vec<&str> = self.delegates_of(symbol).map(String::as_str).collect();
+        if let Some((library, method)) = symbol.rsplit_once('.')
+            && self.states_of(library).next().is_some()
+        {
+            names.extend(["__init__", "__new__", method]);
+        }
+        names
+    }
+
+    /// The classes whose rows ([`Self::rows_of`]) look up `name` on an instance
+    /// ([`Self::replaceable_names`], [`Self::looked_up_by`]).
+    pub fn classes_looking_up<'k>(&'k self, name: &str) -> impl Iterator<Item = &'k str> + 'k {
+        (self.looked_up_by.get(name).into_iter().flatten()).map(String::as_str)
+    }
+
     /// The library base whose methods the call of `symbol` runs on an instance it makes, and
     /// those methods ([`EcosystemEntry::effect_through`], [`EcosystemEntry::effect_methods`]).
     pub fn effect_through(&self, symbol: &str) -> Option<(&str, &[String])> {
@@ -3107,6 +3262,7 @@ impl EffectiveEcosystemKb {
         );
         self.digest = blake3::hash(keyed.as_bytes()).to_hex().to_string();
         self.fixtures = reached;
+        self.skips_imported_tests = setup.skips_imported_tests;
         self
     }
 
@@ -5656,6 +5812,16 @@ mod tests {
                     ..returning(SELF_RETURN_TYPE, entry(&[]))
                 },
             ),
+            (
+                s(&[
+                    "pydantic.BaseModel.model_validate_json",
+                    "pydantic.BaseModel.model_validate_strings",
+                    "pydantic.BaseModel.parse_obj",
+                    "pydantic.BaseModel.parse_raw",
+                    "pydantic.BaseModel.parse_file",
+                ]),
+                returning(SELF_RETURN_TYPE, entry(&[])),
+            ),
         ]
     }
 
@@ -5897,7 +6063,10 @@ mod tests {
                 s(&["os.dup2"]),
                 tagged(ProcessStateWrite::Fd(slot(1, "fd2"))),
             ),
-            (s(&["os.chdir"]), tagged(ProcessStateWrite::Cwd)),
+            (
+                s(&["os.chdir", "contextlib.chdir"]),
+                tagged(ProcessStateWrite::Cwd),
+            ),
             (s(&["os.umask"]), tagged(ProcessStateWrite::Umask)),
             (
                 s(&["locale.setlocale"]),
@@ -6535,6 +6704,33 @@ mod tests {
                 ]
                 .concat(),
                 entry(&[BlockingNet]),
+            ),
+            // The names `HTTPAdapter.send` looks up on the adapter while a session sends through
+            // it: a store of one replaces what the session's requests run.
+            (
+                s(&["requests.adapters.HTTPAdapter"]),
+                EcosystemEntry {
+                    delegates_to: s(&[
+                        "add_headers",
+                        "build_connection_pool_key_attributes",
+                        "build_response",
+                        "cert_verify",
+                        "get_connection_with_tls_context",
+                        "proxy_headers",
+                        "proxy_manager_for",
+                        "request_url",
+                        "send",
+                    ]),
+                    ..entry(&[])
+                },
+            ),
+            // The names a client's requests look up on an `HTTPTransport` it sends through.
+            (
+                s(&["httpx.HTTPTransport"]),
+                EcosystemEntry {
+                    delegates_to: s(&["_pool", "handle_request"]),
+                    ..entry(&[])
+                },
             ),
             // Mounting an adapter gives the session's requests of its prefix to it. The library's
             // own `HTTPAdapter` keeps what they wait on.
@@ -8528,6 +8724,29 @@ mod tests {
         ),
     ];
 
+    /// `(call, class, (name, index) of the flag that rules it out)` of the [`RaisesRow`]s with
+    /// `unless`: `shutil.rmtree(ignore_errors=True)` raises nothing, `Path.unlink(missing_ok=True)`
+    /// no `FileNotFoundError` (`os.unlink` has no such flag). The index counts after the receiver,
+    /// or after the first argument of a module function: `rmtree(path, ignore_errors)` is 0.
+    const RAISES_UNLESS: &[(&str, &str, RaisesParam)] = &[
+        (
+            "shutil.rmtree",
+            "builtins.FileNotFoundError",
+            ("ignore_errors", 0),
+        ),
+        (
+            "shutil.rmtree",
+            "builtins.PermissionError",
+            ("ignore_errors", 0),
+        ),
+        ("shutil.rmtree", "builtins.OSError", ("ignore_errors", 0)),
+        (
+            "pathlib.Path.unlink",
+            "builtins.FileNotFoundError",
+            ("missing_ok", 0),
+        ),
+    ];
+
     /// The calls with a `raises` column, as the documentation of each says.
     const RAISES: &[(&str, RaisesRows)] = &[
         (
@@ -9125,6 +9344,14 @@ mod tests {
                                         index: *index,
                                     })
                                     .collect(),
+                                unless: RAISES_UNLESS
+                                    .iter()
+                                    .filter(|(row, c, _)| *row == symbol.as_str() && c == class)
+                                    .map(|(.., (name, index))| RaisesArgument {
+                                        name: (*name).to_owned(),
+                                        index: *index,
+                                    })
+                                    .collect(),
                             })
                             .collect()
                     });
@@ -9423,6 +9650,7 @@ mod tests {
                 on: RaisesOn::Environment,
                 before: Some("3.13".to_owned()),
                 arguments: Vec::new(),
+                unless: Vec::new(),
             }]
         );
         let wrong = "[[entries]]\nsymbol = \"m.f\"\nraises = [{ class = \"builtins.ValueError\", on = \"user\" }]\n";

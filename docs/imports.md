@@ -123,12 +123,11 @@ Checked 1 file(s) (1 function(s)) with 14 rule(s) for changes to objects other c
 [[import-boundaries]]
 name = "domain-leaf"
 importers = ["app.domain.*"]
-forbidden-imports = ["app.web.*"]
+forbid-imports = ["app.web.*"]
 message = "the domain must not know the web layer"
-fail = true
 ```
 
-`forbidden-imports = ["<private>"]` keeps each package's private modules (`pkg.model._impl`) to
+`forbid-imports = ["<private>"]` keeps each package's private modules (`pkg.model._impl`) to
 the package, in one block for the whole project ([Private modules](contracts/imports.md#private-modules)).
 `entry-packages = ["app.billing", "app.shipping"]` makes each listed package entered from outside
 only through its `__init__.py`
@@ -151,11 +150,11 @@ app/domain/orders.py:2:31: IMP201 (import-boundary-violation) [error, heuristic]
 Found 1 error(s) in 5 file(s) (1 heuristic).
 ```
 
-The run exits with code 1. A table can also list `allowed-imports` (with `<stdlib>` for the standard library) so that everything else is forbidden. With `unresolved = "report"` (`heki check` warns when `IMP202` does not run), an import whose module heki cannot name is reported as `IMP202`.
+The run exits with code 1. A table can also list `allow-imports` (with `<stdlib>` for the standard library) so that everything else is forbidden. With `unresolved = "report"` (`heki check` warns when `IMP202` does not run), an import whose module heki cannot name is reported as `IMP202`. A by-name import of an item of a module's table of module names (`importlib.import_module(_LOADERS[kind])`), or of a parameter annotated with a `Literal` of them, names those modules.
 
 With `module-reads = "report"`, a contract also counts a module that the importer reaches by value without importing it: a submodule read through its package (`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, `sys.modules["pkg._impl"]`, or a call returning the module. Each is reported under `IMP201` as a read (`` `f` reads `pkg._impl` by value ``), with the module as its target, so an import and a read of it in one function share one baseline entry. A read keeps the timing an import in its place has: under `if TYPE_CHECKING:` it counts only with `type-checking = "report"`, and `reach = "import-time"` counts only the reads of the module body. Tier: heuristic, experimental, contract ([Modules reached by value](contracts/imports.md#modules-reached-by-value)).
 
-An `allowed-imports` or `exclude` entry can say why it is there: list it in a [group with a `reason`](contracts/governance.md#reasons-for-allowances). With [`unused-allowances = "warning"` or `"error"`](contracts/governance.md#unused-allowances) (opt-in, default `"ignore"`), `heki check` over the whole project reports each of these entries that allowed no import the contract would report without them and, for an import pair of `exclude`, stopped no step of a `reach` walk. A named `allowed-imports` entry that stops a `reach` walk counts as used only when following past it would break the contract; see [Unused allowances](contracts/governance.md#unused-allowances).
+An `allow-imports` or `exclude` entry can say why it is there: list it in a [group with a `reason`](contracts/governance.md#reasons-for-allowances). With [`unused-allowances = "warning"` or `"error"`](contracts/governance.md#unused-allowances) (opt-in, default `"ignore"`), `heki check` over the whole project reports each of these entries that allowed no import the contract would report without them and, for an import pair of `exclude`, stopped no step of a `reach` walk. A named `allow-imports` entry that stops a `reach` walk counts as used only when following past it would break the contract; see [Unused allowances](contracts/governance.md#unused-allowances).
 
 ## 🔬 Inspecting the module load graph
 
@@ -191,6 +190,7 @@ An import is not an effect: a function that only imports stays `pure`. The [fiel
 | [`IMP101`](rules/import-cycle.md) | project modules that import each other while they load, once per group | heuristic, experimental, opt-in |
 | [`IMP102`](rules/circular-import-failure.md) | a `from M import name` that raises `ImportError` when a module of its cycle is imported first | heuristic, experimental, opt-in |
 | [`IMP104`](rules/development-code-import.md) | a module of the distributed package that imports test code, or a module outside the source roots of a `src` layout | heuristic, experimental, opt-in |
+| [`IMP107`](rules/public-api-removed.md) | a public module, an exported name, a public member, or a call of a public function that the summary snapshot records and the package no longer gives or takes | exact, default (once a snapshot is written) |
 | [`IMP302`](rules/optional-dependency-at-import-time.md) | an import of a top-level package or a script's module that loads a module provided only by an extra | heuristic, experimental, opt-in |
 | [`IMP201`](rules/import-boundary-violation.md) | an import that an `import-boundaries` contract forbids or does not allow | heuristic, experimental, contract |
 | [`IMP202`](rules/unresolved-guarded-import.md) | strict mode of `import-boundaries`: an import whose module heki cannot name | heuristic, experimental, contract |

@@ -66,6 +66,7 @@ Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.
 - [Ownership & Calls](https://heki.koxudaxi.dev/contracts/ownership/): An owner contract protects its targets and lists who may write, read, or call them. readonly-returns protects the results every caller shares, and invalidation names the writes that must be announced
 - [Effect Boundaries](https://heki.koxudaxi.dev/contracts/effects/): effect-boundaries lists the I/O, writes, reads, and calls the code its scopes name must not reach
 - [Imports](https://heki.koxudaxi.dev/contracts/imports/): import-boundaries declares which modules a module may import
+- [Walk Mirrors](https://heki.koxudaxi.dev/contracts/walk-mirrors/): walk-mirrors compares two walks of one loaded document
 - [Governance & Baselines](https://heki.koxudaxi.dev/contracts/governance/): Named groups, reasons for allowances, unused allowances, included files, and baseline exclusions apply across contracts, and heki inspect --contracts summarizes them
 - [Advanced Keys](https://heki.koxudaxi.dev/contracts/advanced/): These keys change how a contract matches code and what it reports, beyond the keys of the Contracts overview
 - [Project Checks over Facts](https://heki.koxudaxi.dev/contracts/project-checks/): heki inspect --project writes the facts heki knows of every function of the project, and a project test can read them to check a rule that no contract kind states
@@ -76,7 +77,7 @@ Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.
 ## Reference
 
 - [Configuration](https://heki.koxudaxi.dev/configuration/): heki reads [tool.heki] from pyproject.toml, or a heki.toml / .heki.toml file with the same keys without the tool.heki prefix
-- [Rules](https://heki.koxudaxi.dev/rules/): heki has 64 rules in four families
+- [Rules](https://heki.koxudaxi.dev/rules/): heki has 67 rules in four families
 - [CLI](https://heki.koxudaxi.dev/cli-reference/): Exit codes: 0 no diagnostic that fails the run (warnings are reported without failing it, and a heuristic report is a warning unless the configuration makes it fail), 1 an error diagnostic, or any diagnostic with --fail-on warning (lint.fail-on), among the Ratchet regressions when a baseline is used (or a refused --update-baseline, or pending --diff changes), 2 configuration / I/O errors
 - [Output Formats](https://heki.koxudaxi.dev/output-formats/): Every JSON format heki writes has a JSON Schema in the repository, so that CI, governance tools, and coding agents can check what they read
 - [Experimental Features](https://heki.koxudaxi.dev/experimental/): Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes
@@ -101,6 +102,7 @@ Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.
 - [loop-db-query (EFF103)](https://heki.koxudaxi.dev/rules/loop-db-query/): A loop over data whose every iteration sends a database statement; its heuristic reports, a loop that can run a database query on every iteration
 - [loop-unpooled-client (EFF102)](https://heki.koxudaxi.dev/rules/loop-unpooled-client/): A loop over data whose every iteration makes an unpooled HTTP/DB/RPC client or a sessionless request; its heuristic reports, a loop that can make one on every iteration
 - [nested-loop-equijoin (OPT113)](https://heki.koxudaxi.dev/rules/nested-loop-equijoin/): Size-dependent nested-loop equi-join (for a in A: for b in B: if a.k == b.k) -> dict index
+- [public-api-removed (IMP107)](https://heki.koxudaxi.dev/rules/public-api-removed/): A public module, a name a module exports, a public member of an exported class, or a call of a public function that the summary snapshot records and the project no longer gives or takes: code outside the project that uses it fails
 - [readonly-param-mutation (MUT110)](https://heki.koxudaxi.dev/rules/readonly-param-mutation/): Handing a Sequence / Mapping / AbstractSet / ReadOnly parameter, as itself, to a function whose body (or a helper's) changes it in place at a named line
 - [set-dict-quadratic-merge (OPT102)](https://heki.koxudaxi.dev/rules/set-dict-quadratic-merge/): Unconditionally profitable set/dict quadratic merge ({**d, ...} with d first)
 
