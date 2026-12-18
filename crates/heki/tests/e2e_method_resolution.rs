@@ -9490,7 +9490,9 @@ def swap(owner: Owner) -> None:
 "#;
 
 /// Instances another module keeps in an attribute or a global, which only the stores of that
-/// attribute or global type.
+/// attribute or global type. Those stores go through receivers heki does not type when it
+/// reads them (a global, an attribute past the rounds), so a read of the name on any instance
+/// is one candidate (`Kept`).
 const HELD: &str = r#"import httpx
 
 
@@ -9523,7 +9525,7 @@ class Kept:
         self.client = httpx.Client()
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")  # EFF101
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 "#;
 
 const KEEPERS: &str = r#"import httpx
@@ -9571,6 +9573,7 @@ class Holder:
         self.kept.other = httpx.AsyncClient()
 "#;
 
+// Two projects: past a number of sites, one report names the others.
 #[test]
 fn stores_into_an_instance_through_any_receiver_the_inference_types() {
     check_marks(
@@ -9579,6 +9582,12 @@ fn stores_into_an_instance_through_any_receiver_the_inference_types() {
             ("pkg/receivers.py", RECEIVERS),
             ("pkg/elsewhere.py", ELSEWHERE),
             ("pkg/other_owner.py", OTHER_OWNER),
+        ],
+        &["EFF101"],
+    );
+    check_marks(
+        "receivers_held",
+        &[
             ("pkg/held.py", HELD),
             ("pkg/keepers.py", KEEPERS),
             ("pkg/keeper_past_the_rounds.py", KEEPER_PAST_THE_ROUNDS),
