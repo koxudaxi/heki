@@ -1602,6 +1602,64 @@ fn lsp_logs_an_import_contract_whose_walks_stop_early() {
     lsp.stop(true);
 }
 
+/// A contract entry that matches nothing is logged as a warning when the folder loads, in the
+/// text `heki check` warns with. An entry that matches gets no log: a configuration edit that
+/// makes the first entry match logs only the one that still matches nothing.
+#[test]
+fn lsp_logs_a_contract_entry_that_matches_nothing() {
+    let config = |callers: &str| {
+        format!(
+            "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"w\"\ntargets = [\"pkg.m.a\"]\nallowed-callers = [{callers}]\n"
+        )
+    };
+    let p = Project::new("lsp_unmatched_entry");
+    p.write("pyproject.toml", &config("\"pkg.m.gone\", \"pkg.m.a\""));
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/m.py", "def a() -> int:\n    return 1\n");
+    let mut lsp = ready_server(
+        &p,
+        json!({"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}}),
+    );
+    let log = lsp.log("`allowed-callers` entry `pkg.m.gone` of call-owners `w`");
+    assert_eq!(log["params"]["type"], 2, "{log}");
+    let message = log["params"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("from pyproject.toml:7") && message.ends_with("in the analyzed files"),
+        "{message}"
+    );
+    lsp.settle();
+    lsp.request("heki/stats", Value::Null);
+    let others: Vec<_> = (lsp.backlog.iter())
+        .filter(|m| {
+            m["params"]["message"]
+                .as_str()
+                .is_some_and(|t| t.contains("names no function"))
+        })
+        .collect();
+    assert!(
+        others.is_empty(),
+        "the matching entry is logged: {others:#?}"
+    );
+    // The first entry now names a function that exists, the second one does not.
+    p.write("pyproject.toml", &config("\"pkg.m.a\", \"pkg.m.other\""));
+    lsp.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri(&p.dir.join("pyproject.toml")), "type": 2}]}),
+    );
+    lsp.log("`allowed-callers` entry `pkg.m.other` of call-owners `w`");
+    lsp.settle();
+    lsp.request("heki/stats", Value::Null);
+    let gone: Vec<_> = (lsp.backlog.iter())
+        .filter(|m| {
+            m["params"]["message"]
+                .as_str()
+                .is_some_and(|t| t.contains("pkg.m.gone"))
+        })
+        .collect();
+    assert!(gone.is_empty(), "{gone:#?}");
+    lsp.stop(true);
+}
+
 /// The editor's `python` option is taken for a project that reads library types, and the
 /// problems of the environment are logged as `heki check` warns about them.
 #[test]

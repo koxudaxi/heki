@@ -385,6 +385,7 @@ impl State {
                 folder.baseline = ws.baseline_path().map(Path::to_path_buf);
                 let environment = environment_warnings(&ws.env.python);
                 let unjudged = unjudged_importers(&ws);
+                let unmatched = unmatched_entries(&ws);
                 // A file that does not parse or decode is a report of its own
                 // (`Workspace::diagnose`), published with the others: only a failed read is
                 // logged.
@@ -396,6 +397,7 @@ impl State {
                     (failed.iter().map(ToString::to_string))
                         .chain(environment)
                         .chain(unjudged)
+                        .chain(unmatched)
                         .collect(),
                     reported,
                 )
@@ -1554,6 +1556,23 @@ fn unjudged_importers(ws: &Workspace) -> Vec<String> {
         heki_rules::unjudged_importers(&ws.env, ws.index(), ws.declarations(), ws.selection());
     (found.into_iter().flatten())
         .map(|unjudged| unjudged.message())
+        .collect()
+}
+
+/// The warnings of `heki check` on the contract entries that match nothing in the project `ws`
+/// indexes (`lint.unmatched-contract-entries`), each in the text of
+/// [`heki_rules::UnmatchedEntry::message`]. The server judges the whole project, as a `heki
+/// check` run over it does. A contract that does not compile is logged by the checks.
+fn unmatched_entries(ws: &Workspace) -> Vec<String> {
+    if ws.env.cfg.lint.unmatched_contract_entries.unwrap_or_default()
+        == heki_env::UnmatchedEntries::Ignore
+    {
+        return Vec::new();
+    }
+    let found =
+        heki_rules::unmatched_entries(&ws.env, ws.index(), ws.declarations(), ws.selection());
+    (found.into_iter().flatten())
+        .map(|entry| entry.message())
         .collect()
 }
 
