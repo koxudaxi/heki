@@ -5551,6 +5551,35 @@ fn writes_through_a_class_object_are_writes_of_the_class_attribute() {
     assert_eq!(own, vec![d(u, 10, "MUT201", "typed_class", mode)]);
 }
 
+/// Of the writes heki cannot tie to a class in one function, an effect boundary reports the
+/// first: a name computed at run time on a class object is one of them like a name on any
+/// object, whichever comes first.
+#[test]
+fn a_class_object_write_is_one_of_the_writes_a_boundary_cannot_tie() {
+    let p = Project::new("class_object_unjudged_writes");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"writes\"\nscopes = [\"pkg.m.write*\"]\n\
+         forbid-writes = [\"pkg.m.Parser.results\"]\nunresolved = \"report\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/m.py",
+        "class Parser:\n    def __init__(self) -> None:\n        self.results = []\n\n\n\
+         def write_class(cls: type, obj, name):\n    setattr(cls, name, 1)\n    setattr(obj, name, 1)\n\n\n\
+         def write_object(obj, cls: type, name):\n    setattr(obj, name, 1)\n    setattr(cls, name, 1)\n",
+    );
+    let (m, at) = ("pkg/m.py", "writes:unresolved-writes:*");
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            d(m, 7, "EFF201", "write_class", at),
+            d(m, 12, "EFF201", "write_object", at),
+        ]
+    );
+}
+
 /// Inside `__new__`, what `super().__new__(cls, ...)`, `object.__new__(cls)` and a library
 /// type's `Base.__new__(cls, ...)` give is an instance of the class: a write on it is the
 /// class's own, judged as a write of that class, not one on an object of unknown class
