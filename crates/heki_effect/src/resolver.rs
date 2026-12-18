@@ -14079,11 +14079,21 @@ impl ProjectDecls {
                         .any(|n| self.bound_on_instances(c, d, n, asker))
             })
         };
+        // A function or a class stored under such a name through a receiver of no class, which
+        // may be an instance or the class object of any class (R1, [`Self::callable_stored_untyped`]):
+        // of the library class, or of one whose state it keeps (a mounted adapter, a client's
+        // transport), whose rows' names its methods then run.
+        let untyped = |n: &&str| self.callable_stored_untyped(n, asker);
+        let keeper_untyped = |keeper: &str| {
+            (kb.rows_of(keeper)).any(|s| kb.replaceable_names(s).iter().any(untyped))
+        };
         own.clone().any(binds)
             || own.clone().any(on_instances)
             || names.iter().any(|n| self.lookup_rebound(before, n, asker))
             || own.clone().any(state_set)
             || self.state_set_on(library, asker)
+            || names.iter().any(untyped)
+            || kb.state_keepers(library).any(keeper_untyped)
             || (own.into_iter().any(unfollowed)
                 && names.iter().any(|n| self.bound_on_classes(n, asker)))
     }

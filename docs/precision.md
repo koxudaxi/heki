@@ -213,9 +213,10 @@ Exact claims hold in every run consistent with ten assumptions:
   class decorator outside the project, and a call or a closure the class is handed to, bind on it
   only what the stores heki reads bind, and a base class or a metaclass outside the project binds no
   attribute that the project stores into the instances of a subclass. A store of a name the catalog
-  says a library class's methods look up (R3) binds it on that class and its instances, also through
-  a receiver heki cannot type, which may be any of them, and into a class of the library's package
-  that no catalog row names, which may be one under another import path. A class decorator in the
+  says a library class's methods look up (R3) binds it on that class and its instances, also into
+  the class of the same name in the library's package that no catalog row names, which may be the
+  same class under another import path, and a function or a class stored under such a name through a
+  receiver of no class may bind it on any of them. A class decorator in the
   project binds the class's name to what it returns, which is the class only where every return of
   the decorator returns its parameter, and a project `__new__` along the class's MRO may return an
   object of another class or one an earlier call made: a method, property or `__call__` run on an

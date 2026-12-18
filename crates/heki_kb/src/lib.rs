@@ -3116,6 +3116,16 @@ impl EffectiveEcosystemKb {
         (self.kept_states.get(class).into_iter().flatten()).map(String::as_str)
     }
 
+    /// The classes with an argument of which a case of the rows of `class` keeps its state
+    /// ([`Self::kept_states`]): those `class` is among the [`Self::states_kept_by`] of (a
+    /// `requests.Session`'s mounted `requests.adapters.HTTPAdapter`, an `httpx.Client`'s
+    /// `httpx.HTTPTransport`).
+    pub fn state_keepers<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
+        (self.kept_states.iter())
+            .filter(move |(_, kept)| kept.contains(class))
+            .map(|(keeper, _)| keeper.as_str())
+    }
+
     /// The symbols of the rows of the catalog class `class`: its own and its methods'
     /// (`requests.Session`, `requests.Session.get`).
     pub fn rows_of<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {

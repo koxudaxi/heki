@@ -3553,8 +3553,8 @@ async def load(url):
         vec![d(12, "EFF101", "load", "requests.Session.get")]
     );
     // So do data stored through a parameter, on a transport, and on the session class read
-    // through its module, and a store of `send` in a test module, which production code does not
-    // run.
+    // through its module, a request a response or a context holds, and a store of `send` in a
+    // test module, which production code does not run.
     let p = Project::new("cat_client_data_stores_elsewhere");
     p.write(
         "app.py",
@@ -3567,6 +3567,16 @@ Session.trust_env = False
 
 def tune(adapter):
     adapter.max_retries = 5
+
+
+def make_response(request):
+    response = requests.Response()
+    response.request = request
+    return response
+
+
+def bind(context, request):
+    context.request = request
 
 
 async def load(url):
@@ -3590,8 +3600,8 @@ async def fetch(url):
     assert_eq!(
         check_in(&p, "app.py", "EFF101"),
         vec![
-            d(17, "EFF101", "load", "requests.Session.get"),
-            d(23, "EFF101", "fetch", "httpx.Client.get"),
+            d(27, "EFF101", "load", "requests.Session.get"),
+            d(33, "EFF101", "fetch", "httpx.Client.get"),
         ]
     );
 }

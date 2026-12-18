@@ -4514,17 +4514,15 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// their rows keeps with an argument of such a class (`adapter.send = f` of an adapter
     /// `requests.Session.mount` keeps the state with, `transport.handle_request = f` of a
     /// transport `httpx.Client(transport=...)` keeps it with). Those are the library classes
-    /// `obj` holds, and in place of one no row names each class of its package whose rows look
-    /// up the name, which it may be under another import path (`requests.sessions.Session`).
-    /// Through a receiver heki cannot type (a parameter its callers may hand any value, `Any`,
-    /// `object`) they are every class whose rows look up the name, unless it is a special
-    /// method's. A store of data the methods do not run (`adapter.max_retries = Retry(3)`,
-    /// `session.verify = False`) keeps it. A name heki cannot read may be any name the rows of a
-    /// class it holds look up, and binds none otherwise (R1).
+    /// `obj` holds, and in place of one no row names the classes of the same name and package
+    /// whose rows look up the name: it may be one of them under another import path
+    /// (`requests.sessions.Session`). A store of data the methods do not run
+    /// (`adapter.max_retries = Retry(3)`, `session.verify = False`) keeps it. A name heki cannot
+    /// read may be any name the rows of a class it holds look up. A receiver of no class is
+    /// [`ProjectDecls::replaces_delegate`]'s (R1).
     fn library_state(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>) {
         let (project, kb) = (self.cx.project, self.cx.kb);
-        let ty = self.types.ty(obj);
-        let classes: Vec<&str> = match ty {
+        let classes: Vec<&str> = match self.types.ty(obj) {
             Some(Ty::Ref(c) | Ty::Class(c)) => vec![c.as_str()],
             t => (t.map_or(&[][..], Ty::members).iter())
                 .map(|o| o.class.as_str())
@@ -4541,22 +4539,15 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 names.iter().any(|n| replaceable.contains(n))
             })
         };
-        // The classes whose rows look up the name heki reads.
-        let looking_up = || (names.iter().flatten()).flat_map(|n| kb.classes_looking_up(n));
-        let untyped = ty.is_none_or(|t| {
-            !t.members().is_empty() && t.members().iter().all(|o| of_any_class(&o.class))
-        });
-        // A special method stored through such a receiver binds on the classes handed to it
-        // (as [`Self::store_through`] reads it): on an instance it binds nothing a lookup finds.
-        let untyped_names = (names.iter().flatten()).filter(|n| untyped && !is_special_name(n));
-        let mut noted: Vec<&str> = (untyped_names)
-            .flat_map(|n| kb.classes_looking_up(n))
-            .collect();
+        // The package and the last name of a class: `requests.sessions.Session` may be
+        // `requests.Session`, never `requests.Response`.
+        let ends = |c: &str| (c.split('.').next(), c.rsplit('.').next());
+        let mut noted: Vec<&str> = Vec::new();
         let library = |c: &&str| !project.is_project_class(c) && !of_any_class(c);
         for class in classes.into_iter().filter(library) {
             if kb.rows_of(class).next().is_none() {
-                let package = class.split('.').next();
-                noted.extend(looking_up().filter(|c| c.split('.').next() == package));
+                let looking_up = (names.iter().flatten()).flat_map(|n| kb.classes_looking_up(n));
+                noted.extend(looking_up.filter(|c| ends(c) == ends(class)));
             } else if kb.rows_of(class).any(looks_up) {
                 noted.push(class);
             }
