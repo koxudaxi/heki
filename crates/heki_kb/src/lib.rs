@@ -3126,6 +3126,16 @@ impl EffectiveEcosystemKb {
             .map(|(keeper, _)| keeper.as_str())
     }
 
+    /// The names the rows of the [`Self::state_keepers`] of `class` look up
+    /// ([`Self::replaceable_names`]): a session's mounted adapter's `send`, a client's
+    /// transport's `handle_request`.
+    pub fn keepers_looked_up<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
+        let rows = self
+            .state_keepers(class)
+            .flat_map(|keeper| self.rows_of(keeper));
+        rows.flat_map(|symbol| self.replaceable_names(symbol))
+    }
+
     /// The symbols of the rows of the catalog class `class`: its own and its methods'
     /// (`requests.Session`, `requests.Session.get`).
     pub fn rows_of<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
