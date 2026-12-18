@@ -440,7 +440,7 @@ impl Members {
     /// The members with the literals `added` keeps, sorted: none when another value may be added.
     fn with_added(&self, mut keep: impl FnMut(VarId) -> bool) -> Option<Vec<LiteralValue>> {
         let added = self.added.as_ref()?.iter().filter(|(at, _)| keep(*at));
-        let mut all: Vec<LiteralValue> = self.start.iter().cloned().collect();
+        let mut all: Vec<LiteralValue> = self.start.clone();
         all.extend(added.map(|(_, literal)| literal.clone()));
         all.sort();
         all.dedup();
