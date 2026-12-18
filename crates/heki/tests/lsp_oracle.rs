@@ -14921,6 +14921,22 @@ fn steps_relocations() -> Vec<Step> {
         .relocates()
         .cutoff(),
         Step::new(
+            "blank lines between the methods",
+            vec![save(
+                "pkg/picked.py",
+                &format!(
+                    "# models\n{}",
+                    PICKED.replace("\n    def label", "\n\n\n    def label")
+                ),
+            )],
+        )
+        .reported("pkg/picked.py", &[(9, "MUT121"), (18, "MUT121")])
+        .relocates()
+        .cutoff(),
+        // The server keeps the operations of each function, so a new statement changes its facts
+        // and the rules over the whole index are judged again. The readers of the module are still
+        // not analyzed again.
+        Step::new(
             "a local assignment below the __new__ call",
             vec![save(
                 "pkg/picked.py",
@@ -14931,7 +14947,6 @@ fn steps_relocations() -> Vec<Step> {
             )],
         )
         .reported("pkg/picked.py", &[(9, "MUT121"), (16, "MUT121")])
-        .relocates()
         .cutoff(),
         Step::new(
             "a call of print in the property",
@@ -14944,14 +14959,12 @@ fn steps_relocations() -> Vec<Step> {
             )],
         )
         .reported("pkg/picked.py", &[(10, "MUT121"), (17, "MUT121")])
-        .relocates()
         .cutoff(),
         Step::new(
             "the class is as it was",
             vec![save("pkg/picked.py", PICKED)],
         )
         .reported("pkg/picked.py", &[(8, "MUT121"), (15, "MUT121")])
-        .relocates()
         .cutoff(),
     ]
 }
