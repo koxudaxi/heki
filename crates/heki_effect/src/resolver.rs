@@ -922,10 +922,11 @@ pub struct StoresElsewhere {
     /// instance of any class ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_attrs: BTreeSet<String>,
-    /// Those of them but special methods it stores a function, a class or another object heki
-    /// names to through a receiver of no class at all (`cls.get = quiet` in a class decorator,
-    /// `obj.save = lambda: None` with `obj` a parameter without an annotation): the lookup of the
-    /// name on any class or instance may find it ([`ProjectDecls::callable_stored_untyped`]).
+    /// Those of them but special methods it stores a value that may be a callable to through a
+    /// receiver of no project class (`cls.get = quiet` in a class decorator, `obj.save =
+    /// get_hook(options)` with `obj` a parameter without an annotation, `session.get = fake`
+    /// with `session` a library class's instance): the lookup of the name on any class or
+    /// instance may find it ([`ProjectDecls::callable_stored_untyped`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_callables: BTreeSet<String>,
     /// Those of them a function of its own that is no method stores through its own parameter
@@ -2469,7 +2470,7 @@ impl FunctionDecl {
     /// `types.coroutine` makes awaitable) that no decorator replaces and no other definition of
     /// the name differs from ([`Self::definitions_differ`]), whose declared return
     /// ([`Self::declared_return`]) names instances only of classes no instance of which can be
-    /// awaited ([`ProjectDecls::never_awaitable`]).
+    /// awaited ([`ProjectDecls::never_has`]).
     pub(crate) fn result_never_awaitable(
         &self,
         project: &ProjectDecls,
@@ -2483,7 +2484,7 @@ impl FunctionDecl {
             && self.declared_return(project, asker).is_some_and(|t| {
                 let classes = t.members();
                 !classes.is_empty()
-                    && (classes.iter()).all(|o| project.never_awaitable(&o.class, asker, kb))
+                    && (classes.iter()).all(|o| project.never_has(&o.class, "__await__", asker, kb))
             })
     }
 
@@ -6525,8 +6526,9 @@ impl ProjectDecls {
     /// on `self` outside the body (`ClassDecl::rebound_attrs`), its class body binds it again
     /// or replaces the method's code ([`ModuleDecls::rebound_definitions`]), or another module
     /// stores into it, deletes it, or replaces its code ([`Self::rebound_elsewhere`]), or a
-    /// module stores a function or another named object under the name through a receiver of no
-    /// class, which may be that class or an instance of it ([`Self::callable_stored_untyped`]);
+    /// module stores a value that may be a callable under the name through a receiver of no
+    /// project class, which may be an instance of any class of `mro`, one outside the project
+    /// too ([`Self::callable_stored_untyped`]);
     /// or the project gives a project class of `mro` other bases (`__bases__`), or its instances
     /// another class (`__class__`); or the lookup reaches a base that names only the class a
     /// type checker reads ([`Self::declared_only_base`]) before a class binding the name. For a
@@ -6540,7 +6542,12 @@ impl ProjectDecls {
                 .split_module(c)
                 .and_then(|(m, q)| Some((m, q, m.classes.get(q)?)))
             else {
-                if !found && self.declared_only_base(c) {
+                // An instance of a class outside the project looks the name up in its own
+                // `__dict__` first too.
+                if !found
+                    && (self.declared_only_base(c)
+                        || *untyped.get_or_init(|| self.callable_stored_untyped(name, asker)))
+                {
                     return true;
                 }
                 continue;
@@ -12001,14 +12008,17 @@ impl ProjectDecls {
             && (self.lookups_on_paths(&class, name, false, Chase::Reexports)).all(lacks)
     }
 
-    /// Whether no instance of `class` can be awaited: a builtin type but `object` (none of them
-    /// defines `__await__`) or a project class that is no protocol (any class with its members
-    /// implements one), where no project subclass has `__await__` ([`Self::lacks_member`]), nor
-    /// the project class itself. Under R2 a value of a builtin type may be an instance of a
-    /// project subclass of it (`class Text(str)` defining `__await__`).
-    pub(crate) fn never_awaitable(
+    /// Whether no instance of `class` has the special method `name`: a builtin type but `object`
+    /// whose stubs declare none (no builtin type defines `__await__`, `type` and `staticmethod`
+    /// define `__call__`) or a project class that is no protocol (any class with its members
+    /// implements one), where no project subclass has it, in its body ([`Self::lacks_member`])
+    /// or bound after it ([`Self::lookup_rebound`]: `Hook.__call__ = f`), nor the project class
+    /// itself. Under R2 a value of a builtin type may be an instance of a project subclass of it
+    /// (`class Text(str)` defining `__await__`).
+    pub(crate) fn never_has(
         &self,
         class: &str,
+        name: &str,
         asker: Asker,
         kb: &EffectiveEcosystemKb,
     ) -> bool {
@@ -12017,12 +12027,17 @@ impl ProjectDecls {
         let known = if project {
             !self.is_protocol(&class)
         } else {
-            class.starts_with("builtins.") && class != "builtins.object"
+            class.starts_with("builtins.")
+                && class != "builtins.object"
+                && !library_declares(kb, &class, name)
         };
         known
             && (project.then(|| class.clone()).into_iter())
                 .chain(self.subclasses_of(&class, asker))
-                .all(|c| self.lacks_member(&c, "__await__", kb))
+                .all(|c| {
+                    self.lacks_member(&c, name, kb)
+                        && !self.lookup_rebound(&self.mro(&c), name, asker)
+                })
     }
 
     /// Whether an instance of the project class `class` (or, under R2, of a project subclass)

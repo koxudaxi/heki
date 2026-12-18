@@ -5262,6 +5262,10 @@ const CB_INSTALL: &str =
     "def quiet(self):\n    return None\n\n\ndef install(obj):\n    obj.flush = quiet\n";
 const CB_DECORATED: &str =
     "from pkg.cb_install import install\n\n\n@install\nclass Other:\n    pass\n";
+const CB_SESSION: &str =
+    "import requests\n\n\nasync def fetch(url):\n    return requests.Session().get(url)\n";
+const CB_HOOKS: &str = "def install(obj, options):\n    obj.get = options[\"get\"]\n";
+const CB_HOOKS_DISPLAY: &str = "def install(obj, options):\n    obj.get = [options]\n";
 const CB_DECORATED_MAPPED: &str = "from pkg.cb_install import install\n\n\n@install\nclass Other:\n    pass\n\n\npatched = list(map(install, [Other]))\n";
 const CB_DECORATED_HANDING: &str = "from pkg.cb_install import install\n\n\n@install\nclass Other:\n    pass\n\n\ndef apply(kind):\n    return install(kind)\n";
 
@@ -5276,7 +5280,8 @@ const CB_DECORATED_HANDING: &str = "from pkg.cb_install import install\n\n\n@ins
 /// through a receiver of no class may be bound on any instance
 /// (`ProjectDecls::callable_stored_untyped`): the call keeps the method as a candidate only,
 /// unless the only project use of the function is a class decorator of another class (not one
-/// handing it to `map` too).
+/// handing it to `map` too). So may any value but one certainly no callable, also on an instance
+/// of a library class.
 fn steps_class_body_bindings() -> Vec<Step> {
     vec![
         Step::new(
@@ -5400,6 +5405,23 @@ fn steps_class_body_bindings() -> Vec<Step> {
             vec![Action::Delete("pkg/cb_install.py")],
         )
         .present(&[("pkg/cb_use.py", "EFF101"), ("pkg/cb_wrap.py", "EFF101")]),
+        Step::new(
+            "a call of a library class's method",
+            vec![Action::Create("pkg/cb_session.py", CB_SESSION.to_owned())],
+        )
+        .present(&[("pkg/cb_session.py", "EFF101")]),
+        Step::new(
+            "another module stores a value under its name through a receiver of no class",
+            vec![Action::Create("pkg/cb_hooks.py", CB_HOOKS.to_owned())],
+        )
+        .present(&[("pkg/cb_session.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/cb_session.py", "EFF101")]),
+        Step::new(
+            "the module storing it stores a display instead",
+            vec![save("pkg/cb_hooks.py", CB_HOOKS_DISPLAY)],
+        )
+        .present(&[("pkg/cb_session.py", "EFF101")])
+        .absent(&[("pkg/cb_session.py", "EFF101 [heuristic]")]),
     ]
 }
 

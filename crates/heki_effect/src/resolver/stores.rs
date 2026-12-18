@@ -16,7 +16,8 @@ use super::{
     HookSite, InitStep, KeyKind, ModuleDecls, ProjectDecls, RestoreStores, RestoredBy, StateKeys,
     StoreDependency, StoreFallbacks, StoreTarget, StoredElsewhere, StoredName, StoresElsewhere,
     Table, TypeCtx, UnsetPath, aliases_of, is_any_callable, is_any_module, is_summarized_function,
-    kept_in_declarations, names_in_one, of_any_class, own_class_swap, self_aliases, tables,
+    kept_in_declarations, names_in_one, of_any_class, own_class_swap, plain_callee, self_aliases,
+    tables,
 };
 use crate::ModuleInput;
 use crate::infer::{Inferred, Keeping, KeptTypes};
@@ -3571,8 +3572,6 @@ struct Classifier<'c, 'f> {
     declared: &'c dyn Fn(&str) -> Option<Ty>,
     unfixed: &'c Unfixed<'c>,
     budget: Budget,
-    /// The answers of [`Self::may_be_handed`] by value: many stores of one value walk it once.
-    handed: RefCell<FxHashMap<VarId, bool>>,
 }
 
 impl<'c, 'f> Classifier<'c, 'f> {
@@ -3593,7 +3592,6 @@ impl<'c, 'f> Classifier<'c, 'f> {
             declared,
             unfixed,
             budget: Budget::of_function("store targets", s.f),
-            handed: RefCell::default(),
         }
     }
 
@@ -4418,10 +4416,12 @@ impl<'c, 'f> Classifier<'c, 'f> {
         }
     }
 
-    /// Whether inference gives the receiver `obj` no class (a parameter without an annotation),
-    /// or one any object is of (`object`, `Any`): it may be any class or any instance.
-    fn of_no_class(&self, obj: VarId) -> bool {
-        (self.types.ty(obj)).is_none_or(|t| t.obj().is_some_and(|o| of_any_class(&o.class)))
+    /// Whether the receiver `obj`, which holds no instance of a class whose stores are joined
+    /// ([`Self::holders`]), may hold an instance: inference gives it no class (a parameter
+    /// without an annotation), or classes outside the project (`object` and `Any` too, which any
+    /// object is of) or protocols. A store through it may bind on an instance of any class.
+    fn of_no_project_class(&self, obj: VarId) -> bool {
+        (self.types.ty(obj)).is_none_or(|t| !t.members().is_empty())
     }
 
     /// The fqn of the global of a project module the receiver `obj` reads, which inference
@@ -4518,7 +4518,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// the budget it may be.
     fn may_be_none(&self, value: VarId) -> bool {
         let shape = &self.s.shape;
-        let none = |v: VarId| {
+        self.reached_by(value, |v| {
             matches!(
                 shape.inst(v).map(|i| &i.kind),
                 Some(InstKind::Const {
@@ -4526,66 +4526,42 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     ..
                 })
             )
-        };
-        self.reached_by(value, none, |_| None)
-    }
-
-    /// Whether a call of the attribute a store binds to `value` may run it: an object heki
-    /// names, a function or a class among them, a partial or getter object, or a `Callable`; or a
-    /// value of a type heki does not know, of any class or of a protocol (any class implementing
-    /// it) that may come from a caller ([`Self::may_be_handed`]), which may make it any function
-    /// (`def install(obj, callback=quiet): obj.save = callback`).
-    fn may_be_callable(&self, value: &StoredValue<'_>) -> bool {
-        let project = self.cx.project;
-        value.ty.is_some_and(|t| match t {
-            Some(t) => {
-                matches!(
-                    t.through_open(),
-                    Ty::Ref(_) | Ty::Class(_) | Ty::OneOf(_) | Ty::Partial(..) | Ty::Getter(_)
-                ) || (t.members().iter()).any(|o| is_any_callable(&o.class))
-                    || ((t.members().iter())
-                        .any(|o| of_any_class(&o.class) || project.is_protocol(&o.class))
-                        && self.may_be_handed(value.var))
-            }
-            None => self.may_be_handed(value.var),
         })
     }
 
-    /// Whether `value` may come from a caller: a parameter of the function (what a caller passes
-    /// or its default) or a variable of an enclosing function it reads (`hook` in `def
-    /// make(hook): def install(obj): obj.save = hook`), reached through copies and branches
-    /// (`callback or quiet`), or read out of one: an item, an element, an attribute, or what a
-    /// method of it returns (`args[0]`, `kwargs["flush"]`, `for hook in hooks`,
-    /// `options.on_save`, `kwargs.get("flush")`). Past the budget it may. Each value is walked
-    /// once, so many stores of it spend no more of the budget.
-    fn may_be_handed(&self, value: VarId) -> bool {
-        let shape = &self.s.shape;
-        let handed = |v: VarId| {
-            matches!(shape.def(v), Def::Param)
-                || matches!(
-                    shape.inst(v).map(|i| &i.kind),
-                    Some(InstKind::LoadDeref { .. })
-                )
+    /// Whether a call of the attribute a store binds to `value` may run it: any value but one
+    /// certainly no callable. That is a value of a type whose every instance lacks `__call__`
+    /// ([`ProjectDecls::never_has`]: a constant, a display, what `len()` returns, an instance of
+    /// a project class without it), or a data value a loader builds ([`Self::loaded_data`]).
+    /// A value heki does not type, a named object, a `Callable`, or a value of any class, of a
+    /// protocol or of a library class may be one (`get_hook(options)`, `next(iter(hooks))`,
+    /// `getattr(settings, "on_save", quiet)`, a parameter).
+    fn may_be_callable(&self, value: &StoredValue<'_>) -> bool {
+        let (project, asker, kb) = (self.cx.project, self.cx.asker(), self.cx.kb);
+        let no_callable = |t: &Ty| {
+            !t.is_open()
+                && !t.members().is_empty()
+                && (t.members().iter()).all(|o| project.never_has(&o.class, "__call__", asker, kb))
         };
-        let read_out_of = |v: VarId| match &shape.inst(v)?.kind {
-            InstKind::SubscriptLoad { obj, .. } | InstKind::AttrLoad { obj, .. } => Some(*obj),
-            InstKind::MethodCall { recv, .. } => Some(*recv),
-            InstKind::IterNext { iter, .. } => Some(*iter),
-            InstKind::MakeIter { iterable, .. } => Some(*iterable),
-            _ => None,
-        };
-        *(self.handed.borrow_mut().entry(value))
-            .or_insert_with(|| self.reached_by(value, handed, read_out_of))
+        value
+            .ty
+            .is_some_and(|t| !t.is_some_and(no_callable) && !self.loaded_data(value.var))
     }
 
-    /// Whether a value `source` picks reaches `value` through copies and branches, and from the
-    /// value an instruction reads (`also`). Past the budget one may.
-    fn reached_by(
-        &self,
-        value: VarId,
-        source: impl Fn(VarId) -> bool,
-        also: impl Fn(VarId) -> Option<VarId>,
-    ) -> bool {
+    /// Whether `value` is what a call of a data loader the catalog lists returns, with no keyword
+    /// (`json.loads(text)`, `EcosystemEntry::data_value`): a JSON value, of which no kind is
+    /// callable. A keyword may hand the loader a hook that returns any object (`object_hook`).
+    fn loaded_data(&self, value: VarId) -> bool {
+        let shape = &self.s.shape;
+        (shape.inst(shape.copy_root(value)))
+            .and_then(|i| plain_callee(&i.kind, |v| self.vals.get(&v)))
+            .and_then(|(callee, ..)| self.cx.catalog(&callee.fqn()))
+            .is_some_and(|e| e.data_value.is_some())
+    }
+
+    /// Whether a value `source` picks reaches `value` through copies and branches. Past the
+    /// budget one may.
+    fn reached_by(&self, value: VarId, source: impl Fn(VarId) -> bool) -> bool {
         let shape = &self.s.shape;
         let f = self.s.f;
         let next = |v: VarId, out: &mut Vec<VarId>| match shape.def(v) {
@@ -4597,7 +4573,6 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 if let Some(InstKind::Copy { src, .. }) = shape.inst(v).map(|i| &i.kind) {
                     out.push(*src);
                 }
-                out.extend(also(v));
             }
             Def::Param | Def::None => {}
         };
@@ -4633,7 +4608,10 @@ impl<'c, 'f> Classifier<'c, 'f> {
             }
             // A special method stored through a parameter binds on the classes handed to it
             // ([`ProjectDecls::hooked_class`]); on an instance it binds nothing a lookup finds.
-            if !is_special_name(attr) && self.of_no_class(obj) && self.may_be_callable(&value) {
+            if !is_special_name(attr)
+                && self.of_no_project_class(obj)
+                && self.may_be_callable(&value)
+            {
                 match self
                     .own_param_of(obj)
                     .filter(|_| self.s.f.owner_class_qualname.is_none())
@@ -6824,8 +6802,8 @@ impl ProjectDecls {
         self.attr_stored_untyped_by_name(attr) || self.elsewhere.untyped_unnamed
     }
 
-    /// Whether a module whose stores the code `asker` names sees stores a named object (a
-    /// function, a class) under `attr` through a receiver of no class
+    /// Whether a module whose stores the code `asker` names sees stores a value that may be a
+    /// callable under `attr` through a receiver of no project class
     /// ([`StoresElsewhere::untyped_callables`]): any class or instance may then hold it. Through
     /// a parameter of a function, only where the project's class decorators and calls handing it
     /// a class by name are not all its uses ([`StoresElsewhere::param_callables`]): otherwise

@@ -2311,16 +2311,16 @@ async def alias_found_past_a_plain_base():
     Facade().load()  # EFF101
 "#;
 
-/// A function or another named object stored under a name through a receiver of no class may be
-/// bound on any class or instance: the lookup of that name runs it or the method. Through a
-/// class decorator's parameter it is bound on the classes the decorator is applied to and a
-/// call hands it by name. Through a helper no call hands a class it is bound on any. So is a
-/// `Callable`, and a parameter of the helper of no class, of any class or of a protocol, also
-/// joined with a fallback, which its default or a caller may make a function, an item, an
-/// element or an attribute of one, what a method of one returns, and a parameter of an
-/// enclosing function the helper reads. Another name, and a value of no named object (a
-/// constant, a parameter of a class that is none, a captured constant, a value of any class a
-/// library call returns), leave the method the one that runs.
+/// A value that may be a callable stored under a name through a receiver of no project class
+/// (none, or a protocol) may be bound on any class or instance: the lookup of that name runs it
+/// or the method. Through a class decorator's parameter it is bound on the classes the decorator
+/// is applied to and a call hands it by name. Through a helper no call hands a class it is bound
+/// on any. Any value may be a callable but a constant, a display, an instance of a class without
+/// `__call__` (an `int` parameter, a captured constant, what `len()` returns), and a JSON value a
+/// loader builds without a hook: a function, a `Callable`, a value of any class or of a
+/// protocol, a parameter, what a helper, a builtin or a bound method returns, a `getattr`
+/// default, an instance of a class with `__call__`. Another name, and a value certainly no
+/// callable, leave the method the one that runs.
 const UNTYPED_STORES: &str = r#"import json
 import time
 from collections.abc import Callable
@@ -2402,8 +2402,68 @@ def make_installer(hook):
     return install_close
 
 
-def install_loaded(obj, text):
+def install_loaded(obj, text, hook):
     obj.seek = json.loads(text)
+    obj.scan = json.loads(text, object_hook=hook)
+
+
+def get_hook(options):
+    return options["hook"]
+
+
+class Hook:
+    def __call__(self):
+        return 0
+
+
+class Plain:
+    pass
+
+
+def answer(self):
+    return 0
+
+
+class Aliased:
+    __call__ = answer
+
+
+class Patched:
+    pass
+
+
+Patched.__call__ = answer
+
+
+class Label(str):
+    def __call__(self):
+        return 0
+
+
+def install_labelled(obj, label: str):
+    obj.label = label
+    obj.sort = Aliased()
+    obj.split = Patched()
+
+
+def install_returned(obj, hooks, settings, **options):
+    obj.cancel = get_hook(options)
+    obj.trim = next(iter(hooks))
+    get = options.get
+    obj.merge = get("merge", quiet)
+    obj.order = getattr(settings, "on_order", quiet)
+    obj.shape = Hook()
+    obj.clear = Plain()
+    obj.limit = []
+    obj.count = len(hooks)
+
+
+class Saving(Protocol):
+    def store(self) -> None: ...
+
+
+def install_through_a_protocol(obj: Saving, callback):
+    obj.store = callback
 
 
 class Remote:
@@ -2465,6 +2525,45 @@ class Remote:
         time.sleep(1)
 
     def seek(self):
+        time.sleep(1)
+
+    def scan(self):
+        time.sleep(1)
+
+    def cancel(self):
+        time.sleep(1)
+
+    def trim(self):
+        time.sleep(1)
+
+    def merge(self):
+        time.sleep(1)
+
+    def order(self):
+        time.sleep(1)
+
+    def shape(self):
+        time.sleep(1)
+
+    def clear(self):
+        time.sleep(1)
+
+    def limit(self):
+        time.sleep(1)
+
+    def count(self):
+        time.sleep(1)
+
+    def store(self):
+        time.sleep(1)
+
+    def label(self):
+        time.sleep(1)
+
+    def sort(self):
+        time.sleep(1)
+
+    def split(self):
         time.sleep(1)
 
 
@@ -2572,6 +2671,58 @@ async def stored_a_captured_constant(remote: Remote):
 
 async def stored_a_value_a_library_call_returns(remote: Remote):
     remote.seek()  # EFF101
+
+
+async def stored_a_value_a_loader_with_a_hook_returns(remote: Remote):
+    remote.scan()  # EFF101 [heuristic]
+
+
+async def stored_what_a_helper_returns(remote: Remote):
+    remote.cancel()  # EFF101 [heuristic]
+
+
+async def stored_what_a_builtin_returns(remote: Remote):
+    remote.trim()  # EFF101 [heuristic]
+
+
+async def stored_what_a_bound_method_returns(remote: Remote):
+    remote.merge()  # EFF101 [heuristic]
+
+
+async def stored_a_getattr_default(remote: Remote):
+    remote.order()  # EFF101 [heuristic]
+
+
+async def stored_an_instance_of_a_class_with_call(remote: Remote):
+    remote.shape()  # EFF101 [heuristic]
+
+
+async def stored_an_instance_of_a_class_without_call(remote: Remote):
+    remote.clear()  # EFF101
+
+
+async def stored_a_display(remote: Remote):
+    remote.limit()  # EFF101
+
+
+async def stored_a_length(remote: Remote):
+    remote.count()  # EFF101
+
+
+async def stored_through_a_protocol(remote: Remote):
+    remote.store()  # EFF101 [heuristic]
+
+
+async def stored_a_value_of_a_builtin_type_a_project_subclass_makes_callable(remote: Remote):
+    remote.label()  # EFF101 [heuristic]
+
+
+async def stored_an_instance_of_a_class_binding_call_to_a_function(remote: Remote):
+    remote.sort()  # EFF101 [heuristic]
+
+
+async def stored_an_instance_of_a_class_given_call_after_its_body(remote: Remote):
+    remote.split()  # EFF101 [heuristic]
 
 
 def write_record(self):
@@ -3537,6 +3688,36 @@ else:
         pass
 "#;
 
+/// An instance of a library class looks a name up in its own `__dict__` first too: a value that
+/// may be a callable stored under the name through a receiver of no class, or of the library
+/// class, may run instead of the library's method. Another name leaves the library's method.
+const UNTYPED_STORES_LIBRARY: &str = r#"import requests
+
+
+def fake(url):
+    return None
+
+
+def install(obj, hook):
+    obj.get = hook
+
+
+async def through_a_receiver_of_no_class(url):
+    session = requests.Session()
+    install(session, fake)
+    return session.get(url)  # EFF101 [heuristic]
+
+
+async def through_a_receiver_of_the_library_class(url):
+    session = requests.Session()
+    session.head = lambda url: None
+    return session.head(url)  # EFF101 [heuristic]
+
+
+async def another_name(url):
+    return requests.Session().post(url)  # EFF101
+"#;
+
 #[test]
 fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
     check_marks(
@@ -3577,6 +3758,11 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
             ("pkg/captured.py", UNTYPED_STORES_CAPTURED_MODULE),
             ("pkg/app.py", UNTYPED_STORES_HOOKED),
         ],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_untyped_stores_library",
+        &[("pkg/app.py", UNTYPED_STORES_LIBRARY)],
         &["EFF101"],
     );
     check_marks(
