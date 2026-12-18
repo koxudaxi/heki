@@ -756,7 +756,8 @@ async def stored_by_a_test(url):
 "#;
 
 /// Another module reading the import names of [`IMPORT_NAMES`]: a class body binding a name to
-/// a class or a function read through one, and a class statement reading its base so. A value
+/// a class or a function read through one, a class statement reading its base so, and a
+/// parameter annotation naming a class so. A value
 /// of a class such a statement may derive from is an instance of a subclass the statement makes
 /// only where its base is that class, which the lookup reads. A subclass whose other base was
 /// read so may find the method in that base first.
@@ -884,6 +885,14 @@ async def kept_name(url):
 
 async def kept_alias(url):
     KeptChosen().get(url)  # EFF101
+
+
+async def annotated(client: backend.Backend, url):
+    client.get(url)  # EFF101 [heuristic]
+
+
+async def annotated_kept(client: kept.Backend, url):
+    client.get(url)  # EFF101
 "#;
 
 /// Another module stores into import names of `pkg.app`: another module, by name, through
@@ -912,9 +921,9 @@ def test_switch():
 "#;
 
 /// A name an import binds holds the module it imported, until another module stores another
-/// object into it: a call through the name, an alias or a global bound through it, and another
-/// module's read of it are then no exact target. A store of the imported module back, a store
-/// into another name, and a test module's store keep it.
+/// object into it: a call through the name, an alias or a global bound through it, another
+/// module's read of it, and a parameter annotated through it are then no exact target. A store
+/// of the imported module back, a store into another name, and a test module's store keep it.
 #[test]
 fn an_import_name_another_module_stores_into_is_no_exact_target() {
     check_marks(
@@ -991,7 +1000,8 @@ def show():
     return read_only
 "#;
 
-/// Calls through each name of [`REBOUND_HERE_IMPORTS`].
+/// Calls through each name of [`REBOUND_HERE_IMPORTS`], and a class statement and a parameter
+/// annotation reading a class through two of them.
 const REBOUND_HERE_CALLS: &str = r#"
 
 async def through_assigned(url):
@@ -1026,6 +1036,28 @@ async def through_a_local_import(url):
 
 async def through_a_name_typed_apart(url):
     typed.Backend().get(url)  # EFF101
+
+
+class Adapter(assigned.Backend):
+    async def load(self, url):
+        super().get(url)  # EFF101 [heuristic]
+
+
+async def through_a_base(url):
+    Adapter().get(url)  # EFF101 [heuristic]
+
+
+async def annotated(client: assigned.Backend, url):
+    client.get(url)  # EFF101 [heuristic]
+
+
+class KeptAdapter(read_only.Backend):
+    async def load(self, url):
+        super().get(url)  # EFF101
+
+
+async def annotated_kept(client: read_only.Backend, url):
+    client.get(url)  # EFF101
 "#;
 
 /// A module whose star import binds one of its import names to another module, one to the
@@ -1113,8 +1145,9 @@ async def through_same(url):
 /// again itself: on a path of its body, in a function after `global` (an assignment, an import,
 /// `del`), through `globals()`, or by a star import after the import that binds it to another
 /// object. A call through the name, in the module and in another module importing the name, is
-/// then no exact target. A name a function only reads after `global`, and one a star import
-/// binds to the same module or not at all, keep it.
+/// then no exact target, nor is a method of a class whose statement read its base through the
+/// name, or of a parameter whose annotation names a class through it. A name a function only
+/// reads after `global`, and one a star import binds to the same module or not at all, keep it.
 #[test]
 fn an_import_name_its_own_module_binds_again_is_no_exact_target() {
     let rebound_here = format!("{REBOUND_HERE_IMPORTS}{REBOUND_HERE_BINDINGS}{REBOUND_HERE_CALLS}");
@@ -1153,6 +1186,216 @@ fn import_names_their_module_binds_once_are_exact_targets() {
             ),
             ("pkg/starred_outside.py", &unstarred(STARRED_OUTSIDE)),
             ("pkg/reader.py", &exact(REBOUND_HERE_READ)),
+        ],
+    );
+}
+
+/// A module whose import names helpers of another module store into through a parameter, one
+/// of them its own helper, and a function they store another object into the same way.
+const HANDED_IMPORTS: &str = r#"import time
+
+import pkg.models as by_call
+import pkg.models as by_keyword
+import pkg.models as by_default
+import pkg.models as handed_on
+import pkg.models as by_setattr
+import pkg.models as by_own_helper
+import pkg.models as kept
+
+
+def fetch(url):
+    time.sleep(1)
+
+
+def install_here(module, value):
+    module.by_own_helper = value
+
+
+async def through_by_call(url):
+    by_call.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_by_keyword(url):
+    by_keyword.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_by_default(url):
+    by_default.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_handed_on(url):
+    handed_on.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_by_setattr(url):
+    by_setattr.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_by_own_helper(url):
+    by_own_helper.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_kept(url):
+    kept.Backend().get(url)  # EFF101
+
+
+async def through_fetch(url):
+    fetch(url)  # EFF101 [heuristic]
+"#;
+
+/// The helpers storing through their parameter, by name and through `setattr`, one through a
+/// default naming [`HANDED_IMPORTS`], one reached through another function handing its own
+/// parameter on, and the calls handing them the module by position, by keyword, and not at all.
+/// One stores into another name, and one is handed another module.
+const HANDED_HELPERS: &str = r#"from pkg import handed, remote
+
+
+def install(module):
+    module.by_call = remote
+
+
+def install_by_keyword(*, module):
+    module.by_keyword = remote
+
+
+def install_by_default(module=handed):
+    module.by_default = remote
+
+
+def install_on(module):
+    module.handed_on = remote
+
+
+def hand_on(module):
+    install_on(module)
+
+
+def set_by_name(module):
+    setattr(module, "by_setattr", remote)
+
+
+def replace_fetch(module):
+    module.fetch = print
+
+
+def store_other(module):
+    module.other = remote
+
+
+def keep(module):
+    module.kept = remote
+
+
+install(handed)
+install_by_keyword(module=handed)
+install_by_default()
+hand_on(handed)
+set_by_name(handed)
+replace_fetch(handed)
+store_other(handed)
+keep(remote)
+handed.install_here(handed, remote)
+"#;
+
+/// A module's import name, or its function, holds what a helper of another module stores
+/// through its parameter once a call hands the helper the module by name, by keyword, as the
+/// parameter's default, or through a parameter of another function handed on to it, also a
+/// helper of the module itself: a call through the name is then no exact target. A store into
+/// another name, and a store into another module, keep it.
+#[test]
+fn a_name_a_helper_stores_into_through_its_parameter_is_no_exact_target() {
+    check_marks(
+        "import_names_handed",
+        &[
+            ("pkg/models.py", IMPORTED_MODELS),
+            ("pkg/remote.py", IMPORTED_REMOTE),
+            ("pkg/handed.py", HANDED_IMPORTS),
+            ("pkg/helpers.py", HANDED_HELPERS),
+        ],
+    );
+}
+
+/// Without the calls handing the helpers the module, every call keeps its exact report.
+#[test]
+fn names_no_helper_is_handed_are_exact_targets() {
+    let exact = |text: &str| text.replace("# EFF101 [heuristic]", "# EFF101");
+    let helpers = HANDED_HELPERS.split("\n\n\ninstall(handed)").next().unwrap();
+    let helpers = helpers.replace("module=handed", "module=remote");
+    check_marks(
+        "import_names_not_handed",
+        &[
+            ("pkg/models.py", IMPORTED_MODELS),
+            ("pkg/remote.py", IMPORTED_REMOTE),
+            ("pkg/handed.py", &exact(HANDED_IMPORTS)),
+            ("pkg/helpers.py", &format!("{helpers}\n")),
+        ],
+    );
+}
+
+/// A module replacing a submodule on its package (`pkg.models = remote`).
+const SUBMODULE_SWAP: &str = r#"import pkg.models
+from pkg import remote
+
+pkg.models = remote
+
+
+async def through_the_package_here(url):
+    pkg.models.Backend().get(url)  # EFF101 [heuristic]
+"#;
+
+/// Reads of the submodule [`SUBMODULE_SWAP`] replaces: through the package's attribute, an
+/// import of it by another name, and a from-import of it from the package; and a from-import of
+/// its class, which reads the submodule itself.
+const SUBMODULE_READ: &str = r#"from pkg import swap
+import pkg.models
+import pkg.models as aliased
+from pkg import models
+from pkg.models import Backend
+
+
+async def through_the_package(url):
+    pkg.models.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_an_alias(url):
+    aliased.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_a_from_import(url):
+    models.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_the_submodule(url):
+    Backend().get(url)  # EFF101
+"#;
+
+/// A package's attribute naming its submodule holds what code stores into it: a read of the
+/// submodule through the package, in the storing module and in another one, is then no exact
+/// target. A from-import of a name of the submodule reads the submodule itself and keeps it.
+#[test]
+fn a_submodule_its_package_holds_another_object_for_is_no_exact_target() {
+    check_marks(
+        "submodule_swapped",
+        &[
+            ("pkg/models.py", IMPORTED_MODELS),
+            ("pkg/remote.py", IMPORTED_REMOTE),
+            ("pkg/swap.py", SUBMODULE_SWAP),
+            ("pkg/reader.py", SUBMODULE_READ),
+        ],
+    );
+}
+
+/// Without the store, every read of the submodule keeps its exact report.
+#[test]
+fn a_submodule_its_package_holds_alone_is_an_exact_target() {
+    let exact = |text: &str| text.replace("# EFF101 [heuristic]", "# EFF101");
+    check_marks(
+        "submodule_kept",
+        &[
+            ("pkg/models.py", IMPORTED_MODELS),
+            ("pkg/remote.py", IMPORTED_REMOTE),
+            ("pkg/swap.py", &exact(SUBMODULE_SWAP).replace("pkg.models = remote\n", "")),
+            ("pkg/reader.py", &exact(SUBMODULE_READ)),
         ],
     );
 }

@@ -2720,10 +2720,16 @@ impl<'e, 'a> Engine<'e, 'a> {
                     }
                     Fact::Known(ty)
                 }),
-                _ => match p
-                    .annotation
-                    .as_deref()
-                    .and_then(|a| cx.declared_param(f, a))
+                _ => match (p.annotation.as_deref())
+                    .and_then(|a| {
+                        let t = cx.declared_param(f, a)?;
+                        // Named through an import name that may hold another object: one
+                        // candidate.
+                        Some(match cx.annotation_through_rebound_import(a) {
+                            true => t.opened(),
+                            false => t,
+                        })
+                    })
                     .and_then(|t| t.bind_self(self.self_ty.as_ref()))
                 {
                     // `*args: T` is a tuple of `T`, `**kwargs: T` a dict of them.

@@ -1029,6 +1029,13 @@ pub struct StoresElsewhere {
     /// stores through that parameter ([`HookSite::through_param`]) binds on those classes.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub handed_classes: BTreeSet<(String, u8, String)>,
+    /// The project modules, by fqn, its calls hand by a name to a parameter of a project
+    /// function (`install(api)`, `api.install(api, remote)`), with the function's fqn and the
+    /// parameter's position: a name the function stores through that parameter
+    /// ([`HookSite::through_param`]) binds a global of those modules
+    /// (`ProjectDecls::join_param_modules`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub handed_modules: BTreeSet<(String, u8, String)>,
     /// The parameters of project functions its functions that are no methods hand one of their
     /// parameters to, as `(callee, position, function, its position)`: the classes a class
     /// decorator or a call hands the function go on to that parameter
@@ -1248,6 +1255,13 @@ pub struct ClassDecl {
     /// ([`is_unknown_base`]); a name the module does not bind (a builtin heki does not list) is
     /// left out.
     pub bases: Vec<String>,
+    /// The names a module-level class statement read its bases through an import name of its
+    /// module by, by their position in [`Self::bases`] (`ring.a.backend.Backend` for
+    /// `class Adapter(backend.Backend)` after `from . import b as backend`): the base is what the
+    /// import bound, and the name may hold another object ([`ProjectDecls::passes_rebound_base`]).
+    /// Empty when it read none so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bases_read: Vec<Option<String>>,
     /// The bases of the module's other `class` statements of the qualname that run, before the
     /// last one (`if sys.platform == "linux": class Busy(Retry)`, else `class Busy(Exception)`),
     /// each statement's as [`Self::bases`] holds them, also where they are the last one's: the
@@ -6458,6 +6472,21 @@ impl ProjectDecls {
             || self.alias_rebound(&m.module_name, name, asker)
     }
 
+    /// Whether the attribute of a project package naming its submodule `m` may hold another
+    /// object than the submodule, for a read in the code `asker` names: the package binds the
+    /// name by an import that may hold another object, or code stores into it
+    /// (`pkg.model = remote`, [`Self::import_rebound`], [`Self::alias_rebound`]). Python sets the
+    /// attribute when it loads the submodule, and `from pkg.model import Backend` reads the
+    /// submodule itself.
+    fn submodule_rebound(&self, m: &ModuleDecls, asker: Asker) -> bool {
+        (m.module_name.rsplit_once('.')).is_some_and(|(package, name)| {
+            self.module(package).is_some_and(|p| {
+                (p.imports.contains_key(name) && self.import_rebound(p, name, asker))
+                    || self.alias_rebound(package, name, asker)
+            })
+        })
+    }
+
     /// Whether the name `origin` a star import reads (`conf.backend` for `from conf import *`)
     /// is an import name its module binds again ([`ModuleDecls::rebound_imports`]: also under
     /// `global` in a function the module calls while it loads) or another module stores into
@@ -6754,7 +6783,8 @@ impl ProjectDecls {
 
     /// Whether looking `name` up past the project class `decl` may reach a base its statement
     /// read through an import name that may hold another object
-    /// ([`Self::read_through_rebound_import`]), which may be another class: a base before it in
+    /// ([`Self::read_through_rebound_import`], of its own module too: [`ClassDecl::bases_read`]),
+    /// which may be another class: a base before it in
     /// the statement whose body binds the name on every path decides first (C3 keeps the order
     /// of a statement's bases), and with `below`, a base leading to that class is given
     /// ([`Self::lookup_rebound_below`]). For a read or a call in the code `asker` names.
@@ -6776,9 +6806,10 @@ impl ProjectDecls {
             (self.class(&self.canonical(base)))
                 .is_some_and(|d| d.members.contains(name) && d.defined_on(name) == DefinedOn::Every)
         };
-        let passes = |bases: &[String]| {
-            for base in bases {
-                if self.read_through_rebound_import(base, asker) && !leads_below(base) {
+        let passes = |bases: &[String], read: &[Option<String>]| {
+            for (i, base) in bases.iter().enumerate() {
+                let as_read = read.get(i).and_then(Option::as_deref).unwrap_or(base);
+                if self.read_through_rebound_import(as_read, asker) && !leads_below(base) {
                     return true;
                 }
                 if binds(base) {
@@ -6787,9 +6818,8 @@ impl ProjectDecls {
             }
             false
         };
-        std::iter::once(&decl.bases)
-            .chain(decl.other_bases.iter())
-            .any(|bases| passes(bases))
+        passes(&decl.bases, &decl.bases_read)
+            || (decl.other_bases.iter()).any(|bases| passes(bases, &[]))
     }
 
     /// Whether `super().name` in the project class `owner` (canonical) may reach a base its
@@ -7672,6 +7702,15 @@ impl ProjectDecls {
                 break;
             };
             if rest.is_empty() {
+                // A submodule read as an attribute of its package (`from pkg import model`,
+                // `pkg.model`) is what the package's attribute holds, which code may bind to
+                // another object (`pkg.model = remote`, [`Self::submodule_rebound`]).
+                if (held || objects) && self.submodule_rebound(m, how.asker()) {
+                    if held {
+                        return None;
+                    }
+                    opened = true;
+                }
                 break;
             }
             let (first, tail) = match rest.split_once('.') {
@@ -14376,22 +14415,33 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                 .map(|(_, target, _, _)| target)
         };
         let mut bases: Vec<String> = Vec::new();
+        let mut bases_read: Vec<Option<String>> = Vec::new();
         let in_module_body = statement_in_module_body(semantic, class);
         if in_module_body {
             // The module body names its bases through the module's names; an expression
             // (`with_metaclass(Meta)`, `*bases`) is an unknown base.
             bases.extend(class.bases.iter().filter_map(|b| {
                 let Some(b) = b else {
+                    bases_read.push(None);
                     return Some(UNKNOWN_BASE.to_owned());
                 };
                 let head = b.split('[').next().unwrap_or(b).trim();
                 let (first, rest) = head.split_once('.').unwrap_or((head, ""));
-                match imported_here(first) {
-                    Some(target) if rest.is_empty() => Some(target.clone()),
-                    Some(target) => Some(format!("{target}.{rest}")),
-                    None => module_base(&decls, head),
-                }
+                let (base, read) = match imported_here(first) {
+                    Some(target) if rest.is_empty() => (target.clone(), None),
+                    Some(target) => (format!("{target}.{rest}"), None),
+                    None => {
+                        let read = (decls.imports.contains_key(first))
+                            .then(|| format!("{}.{head}", decls.module_name));
+                        (module_base(&decls, head)?, read)
+                    }
+                };
+                bases_read.push(read);
+                Some(base)
             }));
+            if bases_read.iter().all(Option::is_none) {
+                bases_read.clear();
+            }
         } else {
             let values = scoped.get(&class.span).map_or(&[][..], Vec::as_slice);
             // A starred base (`*bases`) gives classes at a place among the bases heki does not
@@ -14494,6 +14544,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         } else {
             c.bases = bases;
         }
+        c.bases_read = bases_read;
         c.metaclass = metaclass;
         c.custom_metaclass = custom_metaclass;
         c.unpacks_keywords = unpacks_keywords;
@@ -22314,6 +22365,21 @@ impl<'a> TypeCtx<'a> {
             Some(name) => self.imported(name, target),
             None => self.named(target),
         })
+    }
+
+    /// Whether the annotation `text` names something through an import name of the module that
+    /// may hold another object where code runs (`x: backend.Backend` after `backend` is bound
+    /// again, here or in the module it is imported from, [`ProjectDecls::read_through_rebound_import`]):
+    /// a value of what it names is then of one candidate class, as a value code reads through
+    /// the name is ([`Self::imported`]).
+    pub(crate) fn annotation_through_rebound_import(&self, text: &str) -> bool {
+        let names = text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'));
+        names
+            .filter(|n| (n.split('.').next()).is_some_and(|h| self.module.imports.contains_key(h)))
+            .any(|n| {
+                let read = format!("{}.{n}", self.module_name());
+                self.project.read_through_rebound_import(&read, self.asker())
+            })
     }
 
     /// What the module's import name `name`, bound to `target`, gives where the module's code

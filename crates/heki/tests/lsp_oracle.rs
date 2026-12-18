@@ -5301,6 +5301,87 @@ fn steps_import_names_rebound_here() -> Vec<Step> {
     ]
 }
 
+const PA_APP: &str =
+    "import pkg.pa_models as backend\n\n\nasync def fetch(url):\n    backend.Backend().get(url)\n";
+const PA_HELPER: &str =
+    "import pkg.pa_remote\n\n\ndef install(module):\n    module.backend = pkg.pa_remote\n";
+const PA_CALL: &str = "from pkg import pa_app, pa_helper\n\npa_helper.install(pa_app)\n";
+
+/// An import name a helper stores into through its parameter once a third module hands the
+/// helper the importing module (`StoresElsewhere::handed_modules`,
+/// `ProjectDecls::join_param_modules`): the call through the name turns heuristic once the third
+/// module is saved with the call, exact again when it hands the helper another module and when
+/// it is deleted.
+fn steps_import_names_handed() -> Vec<Step> {
+    let other = PA_CALL.replace("install(pa_app)", "install(pa_helper)");
+    vec![
+        Step::new(
+            "a module calls a method of a class read through an import name",
+            vec![
+                Action::Create("pkg/pa_models.py", IN_MODELS.to_owned()),
+                Action::Create("pkg/pa_remote.py", IN_REMOTE.to_owned()),
+                Action::Create("pkg/pa_app.py", PA_APP.to_owned()),
+                Action::Create("pkg/pa_helper.py", PA_HELPER.to_owned()),
+            ],
+        )
+        .present(&[("pkg/pa_app.py", "EFF101")]),
+        Step::new(
+            "another module hands the helper the module",
+            vec![Action::Create("pkg/pa_call.py", PA_CALL.to_owned())],
+        )
+        .present(&[("pkg/pa_app.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/pa_app.py", "EFF101")]),
+        Step::new(
+            "it hands the helper another module",
+            vec![save("pkg/pa_call.py", &other)],
+        )
+        .present(&[("pkg/pa_app.py", "EFF101")]),
+        Step::new(
+            "it hands the helper the module again",
+            vec![save("pkg/pa_call.py", PA_CALL)],
+        )
+        .present(&[("pkg/pa_app.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/pa_app.py", "EFF101")]),
+        Step::new(
+            "the module handing it over is deleted",
+            vec![Action::Delete("pkg/pa_call.py")],
+        )
+        .present(&[("pkg/pa_app.py", "EFF101")]),
+    ]
+}
+
+const SM_READ: &str =
+    "import pkg.sm_models\n\n\nasync def fetch(url):\n    pkg.sm_models.Backend().get(url)\n";
+const SM_SWAP: &str = "import pkg.sm_models\nimport pkg.sm_remote\n\npkg.sm_models = pkg.sm_remote\n";
+
+/// A submodule read through its package, whose attribute another module stores another module
+/// into (`ProjectDecls::submodule_rebound`): the call turns heuristic once the storing module is
+/// saved, exact again once it is deleted.
+fn steps_submodule_swapped() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a module calls a method of a class read through a package's submodule",
+            vec![
+                Action::Create("pkg/sm_models.py", IN_MODELS.to_owned()),
+                Action::Create("pkg/sm_remote.py", IN_REMOTE.to_owned()),
+                Action::Create("pkg/sm_read.py", SM_READ.to_owned()),
+            ],
+        )
+        .present(&[("pkg/sm_read.py", "EFF101")]),
+        Step::new(
+            "another module stores another module into the package's attribute",
+            vec![Action::Create("pkg/sm_swap.py", SM_SWAP.to_owned())],
+        )
+        .present(&[("pkg/sm_read.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/sm_read.py", "EFF101")]),
+        Step::new(
+            "the storing module is deleted",
+            vec![Action::Delete("pkg/sm_swap.py")],
+        )
+        .present(&[("pkg/sm_read.py", "EFF101")]),
+    ]
+}
+
 /// A helper of another module stops comparing its parameter with the literal the `async def`
 /// passes before its wait, and compares it again (`GuardTest::Equals`).
 fn steps_equality_guards() -> Vec<Step> {
@@ -18424,6 +18505,8 @@ sessions!(editing, Session::start, {
     imported_constants: steps_imported_constants,
     import_names_stored: steps_import_names_stored,
     import_names_rebound_here: steps_import_names_rebound_here,
+    import_names_handed: steps_import_names_handed,
+    submodule_swapped: steps_submodule_swapped,
     equality_guards: steps_equality_guards,
     method_lookups: steps_method_lookups,
     class_body_bindings: steps_class_body_bindings,
