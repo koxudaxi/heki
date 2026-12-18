@@ -1734,10 +1734,9 @@ impl TypeCtx<'_> {
         let pytest = self.module.pytest.as_deref();
         let module_wide: OnceCell<Vec<(String, RequestedBy)>> = OnceCell::new();
         let mut class_wide: FxHashMap<ClassPlace, ClassMarks> = FxHashMap::default();
-        for test in self.collected_tests() {
-            let Some(f) = function_of(&test.function) else {
-                continue;
-            };
+        let collected = self.collected_tests().into_iter();
+        let read = collected.filter_map(|test| function_of(&test.function).map(|f| (test, f)));
+        for (test, f) in read {
             let mut reached = Vec::new();
             if test.kind == TestKind::Unread {
                 tests.push(TestRun::new(test, f, (&closure, &reached), function_of));
