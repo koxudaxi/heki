@@ -3307,9 +3307,11 @@ async def abstract_metaclass_calling_the_next_call():
 /// object of another class. A class taking `__new__` from `object` or a library base runs its
 /// `__init__`. A method called on what a project `__new__` returns has its class's method as one
 /// candidate only, on any value of the class (one it keeps, one a function, an attribute or a
-/// function handing it back gives, one an annotation types), while an enumeration's call gives
-/// one of its members and a `__new__` only type checkers see binds none.
+/// function handing it back gives, one an annotation types, `self`), and so do its property, its
+/// `__call__`, a bound method a variable holds or a partial object or a helper calls, while an
+/// enumeration's call gives one of its members and a `__new__` only type checkers see binds none.
 const NEW_METHODS: &str = r#"import enum
+import functools
 import sys
 import time
 from typing import TYPE_CHECKING
@@ -3398,6 +3400,14 @@ class Writer:
     def save(self):
         time.sleep(1)
 
+    @property
+    def size(self):
+        time.sleep(1)
+        return 0
+
+    def __call__(self):
+        time.sleep(1)
+
 
 class Registry:
     _instance = None
@@ -3409,6 +3419,9 @@ class Registry:
 
     def save(self):
         time.sleep(1)
+
+    async def flush(self):
+        self.save()  # EFF101 [heuristic]
 
 
 class Color(enum.Enum):
@@ -3491,13 +3504,28 @@ async def method_of_an_annotated_value(writer: Writer, holder: Holder):
     writer.save()  # EFF101 [heuristic]
     holder.writer.save()  # EFF101 [heuristic]
     made().save()  # EFF101 [heuristic]
+
+
+def run_now(f):
+    f()
+
+
+async def property_call_or_held_method(writer: Writer):
+    writer.size  # EFF101 [heuristic]
+    writer()  # EFF101 [heuristic]
+    save = writer.save
+    save()  # EFF101 [heuristic]
+    functools.partial(writer.save)()  # EFF101 [heuristic]
+    run_now(writer.save)  # EFF101 [heuristic]
+    run_now(writer)  # EFF101 [heuristic]
 "#;
 
 /// A class decorator that is a project function returning another object than the class it is
 /// handed (a subclass overriding a method, also through a decorator factory) leaves the class's
-/// name holding that object: a call of the class, of a class deriving from it, and a method
-/// called on what it gives have their definitions as candidates only. One returning its
-/// parameter keeps them.
+/// name holding that object: a call of the class, of a class deriving from it, a method called on
+/// what it gives, a method read on either class object and `super()` in the deriving class have
+/// their definitions as candidates only, while `super()` in the decorated class follows the MRO
+/// its `class` statement made. One returning its parameter keeps them.
 const CLASS_DECORATORS: &str = r#"import requests
 
 
@@ -3608,6 +3636,31 @@ async def of_a_library_subclass():
 async def decorator_returning_the_class():
     Opened()  # EFF101
     Kept().save()  # EFF101
+
+
+class Saving:
+    def save(self):
+        time.sleep(1)
+
+
+@offline
+class Replaced(Saving):
+    @staticmethod
+    def check():
+        time.sleep(1)
+
+    async def run(self):
+        super().save()  # EFF101
+
+
+class Derived(Replaced):
+    async def run(self):
+        super().save()  # EFF101 [heuristic]
+
+
+async def on_the_class_object():
+    Replaced.check()  # EFF101 [heuristic]
+    Derived.check()  # EFF101 [heuristic]
 "#;
 
 /// `super()` in a class one of whose `class` statements derives from `Local` passes `Local`,

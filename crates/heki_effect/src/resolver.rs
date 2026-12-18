@@ -20626,12 +20626,8 @@ impl<'a> TypeCtx<'a> {
     /// `obj.__getitem__(key)` runs ([`Self::method_targets_complete`]). Python looks the method up
     /// on the class alone, and so does the call unless the instance holds a value of the name,
     /// which leaves the call open: the call's targets are every one the subscript can run when
-    /// they are every one the call can. An object that may be another than heki types it as
-    /// ([`Self::of_unknown_construction`]) has none as every one.
+    /// they are every one the call can.
     fn subscript_targets_complete(&self, obj: Option<&Val>) -> bool {
-        if self.of_unknown_construction(obj) {
-            return false;
-        }
         if let Some(Val::Ref(fqn)) = obj {
             return !self.project.call_rebound(fqn, self.asker());
         }
@@ -20906,7 +20902,7 @@ impl<'a> TypeCtx<'a> {
     /// however heki typed it, may be what such a call gave, an object of another class, and a
     /// class object or `super()` of a class a decorator replaces, or one of its bases, is another
     /// class ([`ProjectDecls::decorated_away`]). A call through it (a method, a property's
-    /// getter, `__call__`, `__getitem__`) has none of its targets as every one. Only the calls' claim reads
+    /// getter, `__call__`) has none of its targets as every one. Only the calls' claim reads
     /// it: the value stays what heki typed for what is read of it.
     pub fn of_unknown_construction(&self, recv: Option<&Val>) -> bool {
         let unknown = |c: &String| self.project.construction_unknown(c, self.asker());
