@@ -55,12 +55,13 @@ fn project(name: &str, pyproject: &str, test: &str) -> Project {
     p
 }
 
-/// `strict`: the contract reports the writes heki cannot tie (`unresolved = "report"`).
+/// `strict`: the contract reports the writes heki cannot tie (`unresolved = "report"`), else none
+/// (`"ignore"`).
 fn contract(strict: bool) -> String {
     let unresolved = if strict {
         "unresolved = \"report\"\n"
     } else {
-        ""
+        "unresolved = \"ignore\"\n"
     };
     format!("{CONTRACT}{unresolved}")
 }

@@ -715,10 +715,15 @@ pub enum Applied {
 /// the call passes for each of `params`, the callee's parameters in their order, matched by
 /// position and keyword in the parsed call (a comment or a line break inside it passes nothing).
 /// An unpacked argument (`*args`, `**options`) may pass any parameter the call does not pass by
-/// name or by position before it: [`Argument::Other`]. `None` for any other expression, and for
+/// name or by position before it: [`Argument::Other`], unless the mapping is a name whose keys
+/// `mapping_keys` gives: it passes those parameters alone. `None` for any other expression, and for
 /// a call that passes more positional arguments than `params` holds, a keyword not among them,
 /// or one parameter twice.
-pub fn call_arguments(text: &str, params: &[&str]) -> Option<Applied> {
+pub fn call_arguments(
+    text: &str,
+    params: &[&str],
+    mapping_keys: &dyn Fn(&str) -> Option<Vec<String>>,
+) -> Option<Applied> {
     use ruff_python_ast::Expr;
     let call = match parse_expression(text)? {
         Expr::Call(call) if dotted_name(&call.func).is_some() => call,
@@ -748,7 +753,25 @@ pub fn call_arguments(text: &str, params: &[&str]) -> Option<Applied> {
         let at = params.iter().position(|p| *p == name.as_str())?;
         *passed.get_mut(at).filter(|a| **a == Argument::Absent)? = value(arg);
     }
-    if starred < args.len() || keywords.iter().any(|k| k.arg.is_none()) {
+    let mut open = starred < args.len();
+    for mapping in keywords.iter().filter(|k| k.arg.is_none()) {
+        let keys = (mapping.value.as_name_expr()).and_then(|name| mapping_keys(name.id.as_str()));
+        let Some(keys) = keys else {
+            open = true;
+            continue;
+        };
+        // A key the call passes by name too, or no parameter takes, changes nothing here: it is
+        // an error at run time, and what the call passes by name stays.
+        let open_keys = keys
+            .iter()
+            .filter_map(|k| params.iter().position(|p| p == k));
+        for at in open_keys {
+            if let Some(a) = passed.get_mut(at).filter(|a| **a == Argument::Absent) {
+                *a = Argument::Other;
+            }
+        }
+    }
+    if open {
         let open = passed.iter_mut().filter(|a| **a == Argument::Absent);
         open.for_each(|a| *a = Argument::Other);
     }

@@ -33,6 +33,7 @@ use crate::selection::RuleSelection;
 use heki_diagnostics::{Diagnostic, Stylesheet};
 use heki_effect::Asker;
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex, delegates_to_callers};
+use heki_env::modes::{self, UNRESOLVED_OWNERS};
 use heki_env::{
     AttributeEntry, CallOwnerRule, CallOwnerTarget, EffectBoundaryRule, FunctionEntry,
     FunctionTable, HekiConfig, ReadOwnerRule, ScopeEntry, WriteOwnerRule, with_defaults,
@@ -448,15 +449,16 @@ impl Entry {
         !matches!(self, Self::Write(e) if e.allowed_writers.is_empty() && e.own_receiver.is_none())
     }
 
-    /// Set what the entry says when it is kept: its `message`, and `fail = true`, so that a
-    /// report of its contract fails `heki check` whatever the rule's tier.
+    /// Set what the entry says when it is kept: its `message`. A report of its contract fails
+    /// `heki check` whatever the rule's tier, as `fail` defaults to `true`
+    /// ([`Self::leave_out_defaults`]).
     fn set_stance(&mut self) {
         let message = Some(self.message());
         match self {
-            Self::Write(e) => (e.message, e.fail) = (message, Some(true)),
-            Self::Read(e) => (e.message, e.fail) = (message, Some(true)),
-            Self::Call(e) => (e.message, e.fail) = (message, Some(true)),
-            Self::Boundary(e) => (e.message, e.fail) = (message, Some(true)),
+            Self::Write(e) => e.message = message,
+            Self::Read(e) => e.message = message,
+            Self::Call(e) => e.message = message,
+            Self::Boundary(e) => e.message = message,
         }
     }
 
@@ -482,6 +484,42 @@ impl Entry {
             Self::Read(e) => e.unresolved = mode,
             Self::Call(e) => e.unresolved = mode,
             Self::Boundary(_) => {}
+        }
+    }
+
+    /// Leave out `unresolved` where a table of the kind in `cfg` takes the same without it: the
+    /// default, which the kind's defaults table does not change. Write `fail = true` only where
+    /// the defaults table sets `fail = false`, so that the contract fails `heki check` there
+    /// too.
+    fn leave_out_defaults(&mut self, cfg: &HekiConfig) {
+        let default = UnresolvedMode::named(None);
+        let is_default = |mode: &Option<String>| UnresolvedMode::named(mode.as_deref()) == default;
+        let leave_out = |mode: &mut Option<String>, defaults: Option<&Option<String>>| {
+            if is_default(mode) && defaults.is_none_or(is_default) {
+                *mode = None;
+            }
+        };
+        let fail = |defaults: Option<bool>| (defaults == Some(false)).then_some(true);
+        match self {
+            Self::Write(e) => {
+                let defaults = cfg.write_owners_defaults.as_ref();
+                leave_out(&mut e.unresolved, defaults.map(|d| &d.unresolved));
+                e.fail = fail(defaults.and_then(|d| d.fail));
+            }
+            Self::Read(e) => {
+                let defaults = cfg.read_owners_defaults.as_ref();
+                leave_out(&mut e.unresolved, defaults.map(|d| &d.unresolved));
+                e.fail = fail(defaults.and_then(|d| d.fail));
+            }
+            Self::Call(e) => {
+                let defaults = cfg.call_owners_defaults.as_ref();
+                leave_out(&mut e.unresolved, defaults.map(|d| &d.unresolved));
+                e.fail = fail(defaults.and_then(|d| d.fail));
+            }
+            Self::Boundary(e) => {
+                let defaults = cfg.effect_boundaries_defaults.as_ref();
+                e.fail = fail(defaults.and_then(|d| d.fail));
+            }
         }
     }
 
@@ -2240,10 +2278,12 @@ fn merge<'d>(
 }
 
 /// Give each block a name no contract of its kind in `cfg` or another block has
-/// ([`Block::names`]).
+/// ([`Block::names`]), and leave out the keys its table takes by default in `cfg`
+/// ([`Entry::leave_out_defaults`]).
 fn name_blocks(blocks: &mut [Block], cfg: &HekiConfig) {
     let mut taken: FxHashMap<ContractKind, FxHashSet<String>> = FxHashMap::default();
     for block in blocks {
+        block.entry.leave_out_defaults(cfg);
         let kind = block.entry.kind();
         let taken = taken
             .entry(kind)
@@ -2965,7 +3005,9 @@ fn render_block(out: &mut String, c: &ContractAdvice) {
         if unresolved > 0 {
             // The sites are listed once, after the blocks.
             trial.push_str(" (sites below), so unresolved = \"ignore\"");
-        } else if let Some(mode) = mode.filter(|_| reports_unresolved) {
+        } else if reports_unresolved {
+            // A left-out key is the default.
+            let mode = modes::value(mode, UNRESOLVED_OWNERS);
             let _ = write!(trial, " (unresolved = \"{mode}\")");
         } else if c.confidence == Confidence::Medium {
             let _ = write!(

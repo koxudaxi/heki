@@ -37,7 +37,7 @@ fn reports(p: &Project) -> Vec<String> {
 fn contract(module_reads: Option<&str>) -> String {
     let key = module_reads.map_or(String::new(), |m| format!("module-reads = \"{m}\"\n"));
     format!(
-        "[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-private\"\nforbidden-imports = [\"pkg._[!_]*\"]\nimporters = [\"tests.*\"]\n{key}"
+        "[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-private\"\nforbid-imports = [\"pkg._[!_]*\"]\nimporters = [\"tests.*\"]\n{key}"
     )
 }
 
