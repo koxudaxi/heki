@@ -16,8 +16,7 @@ use super::{
     HookSite, InitStep, KeyKind, ModuleDecls, ProjectDecls, RestoreStores, RestoredBy, StateKeys,
     StoreDependency, StoreFallbacks, StoreTarget, StoredElsewhere, StoredName, StoresElsewhere,
     Table, TypeCtx, UnsetPath, aliases_of, is_any_callable, is_any_module, is_summarized_function,
-    kept_in_declarations, names_in_one, of_any_class, own_class_swap, plain_callee, self_aliases,
-    tables,
+    kept_in_declarations, names_in_one, of_any_class, own_class_swap, self_aliases, tables,
 };
 use crate::ModuleInput;
 use crate::infer::{Inferred, Keeping, KeptTypes};
@@ -4554,7 +4553,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
     fn loaded_data(&self, value: VarId) -> bool {
         let shape = &self.s.shape;
         (shape.inst(shape.copy_root(value)))
-            .and_then(|i| plain_callee(&i.kind, |v| self.vals.get(&v)))
+            .and_then(|i| super::plain_callee(&i.kind, |v| self.vals.get(&v)))
             .and_then(|(callee, ..)| self.cx.catalog(&callee.fqn()))
             .is_some_and(|e| e.data_value.is_some())
     }
