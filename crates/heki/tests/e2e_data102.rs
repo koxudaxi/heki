@@ -968,6 +968,12 @@ def parsed_lines(lines: list[str]):
 
 def first_flag(text):
     return not [v for v in json.loads(text)][0]  # DATA103
+
+
+def counted(text):
+    values = [v for v in json.loads(text)]
+    seen = set(values)  # DATA102
+    return seen, frozenset(values)  # DATA102
 "#;
 
 fn comprehensions_project(name: &str, requires: &str) -> Project {
@@ -1006,6 +1012,8 @@ fn a_site_in_a_comprehension_or_generator_expression_is_reported_in_place_in_eve
         (11, "setcomp"),
         (35, "built_then_hashed"),
         (71, "parsed_lines"),
+        (80, "counted"),
+        (81, "counted"),
     ] {
         let d = (diags.iter())
             .find(|d| d["line"] == line)
@@ -1230,6 +1238,10 @@ class Checked(BaseModel):
 def checked(config, payload):
     picker = Checked.model_validate_json(config)
     return 1 in picker.values(json.loads(payload))  # DATA102
+
+
+def first_name(names: list[str], text):
+    return next((n for n in names if n), json.loads(text)) == 1  # DATA102
 "#;
 
 #[test]

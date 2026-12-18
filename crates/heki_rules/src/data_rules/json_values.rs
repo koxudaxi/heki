@@ -169,17 +169,17 @@ impl<'a> Rule<'a> {
         {
             let key = (std::ptr::from_ref(facts), *span);
             // A name found before ends the walk, and so does a loop handing a comprehension
-            // what it returned before: until the walk ends, a result names itself.
+            // what it returned before, or a comprehension handed no value of a source: until
+            // the walk ends, a result names itself.
             if let Some(&named) = self.names.borrow().get(&key) {
                 source = named;
                 break;
             }
             self.names.borrow_mut().insert(key, source);
             walked.push(key);
-            let Some(named) = self.handed_to(facts, *span, child) else {
-                break;
-            };
-            (facts, source) = named;
+            (facts, source) = self
+                .handed_to(facts, *span, child)
+                .unwrap_or((facts, source));
         }
         let mut names = self.names.borrow_mut();
         for key in walked {
