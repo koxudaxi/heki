@@ -3308,8 +3308,9 @@ async def abstract_metaclass_calling_the_next_call():
 /// `__init__`. A method called on what a project `__new__` returns has its class's method as one
 /// candidate only, on any value of the class (one it keeps, one a function, an attribute or a
 /// function handing it back gives, one an annotation types, `self`), and so do its property, its
-/// `__call__`, a bound method a variable holds or a partial object or a helper calls, while an
-/// enumeration's call gives one of its members and a `__new__` only type checkers see binds none.
+/// `__call__` (also of what a property gives), a bound method a variable holds or a partial object
+/// or a helper calls, while an enumeration's call gives one of its members and a `__new__` only
+/// type checkers see binds none.
 const NEW_METHODS: &str = r#"import enum
 import functools
 import sys
@@ -3495,6 +3496,10 @@ async def new_only_type_checkers_see():
 class Holder:
     writer: Writer
 
+    @property
+    def current(self) -> Writer:
+        return self.writer
+
 
 def made() -> Writer:
     return Writer(offline=True)
@@ -3504,6 +3509,7 @@ async def method_of_an_annotated_value(writer: Writer, holder: Holder):
     writer.save()  # EFF101 [heuristic]
     holder.writer.save()  # EFF101 [heuristic]
     made().save()  # EFF101 [heuristic]
+    holder.current()  # EFF101 [heuristic]
 
 
 def run_now(f):
@@ -3523,9 +3529,9 @@ async def property_call_or_held_method(writer: Writer):
 /// A class decorator that is a project function returning another object than the class it is
 /// handed (a subclass overriding a method, also through a decorator factory) leaves the class's
 /// name holding that object: a call of the class, of a class deriving from it, a method called on
-/// what it gives, a method read on either class object and `super()` in the deriving class have
-/// their definitions as candidates only, while `super()` in the decorated class follows the MRO
-/// its `class` statement made. One returning its parameter keeps them.
+/// what it gives, a method read on either class object (also held in a variable) and `super()` in
+/// the deriving class have their definitions as candidates only, while `super()` in the decorated
+/// class follows the MRO its `class` statement made. One returning its parameter keeps them.
 const CLASS_DECORATORS: &str = r#"import requests
 
 
@@ -3661,6 +3667,8 @@ class Derived(Replaced):
 async def on_the_class_object():
     Replaced.check()  # EFF101 [heuristic]
     Derived.check()  # EFF101 [heuristic]
+    check = Replaced.check
+    check()  # EFF101 [heuristic]
 "#;
 
 /// `super()` in a class one of whose `class` statements derives from `Local` passes `Local`,

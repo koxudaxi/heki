@@ -20546,6 +20546,7 @@ impl<'a> TypeCtx<'a> {
                 };
                 self.method_targets_complete(recv, method, &callee)
                     && !self.of_unknown_construction(recv)
+                    && !self.calls_unknown_property_value(recv, method)
                     && getter != Some(false)
                     && !replaced
             }
@@ -20903,18 +20904,31 @@ impl<'a> TypeCtx<'a> {
     /// class object or `super()` of a class a decorator replaces, or one of its bases, is another
     /// class ([`ProjectDecls::decorated_away`]). A call through it (a method, a property's
     /// getter, `__call__`) has none of its targets as every one. Only the calls' claim reads
-    /// it: the value stays what heki typed for what is read of it.
+    /// it: the value stays what heki typed for what is read of it. A method read on such a class
+    /// object (`check = C.check`) is one too.
     pub fn of_unknown_construction(&self, recv: Option<&Val>) -> bool {
         let unknown = |c: &String| self.project.construction_unknown(c, self.asker());
         match recv {
             Some(Val::Inst(class, _)) => unknown(class),
             Some(Val::Union(classes)) => classes.iter().any(unknown),
-            Some(Val::Ref(class) | Val::Class(class)) => {
-                self.project.is_project_class(class) && self.project.decorated_away(class, false)
+            Some(Val::Ref(name) | Val::Class(name)) => {
+                let owner = name.rsplit_once('.').map(|(owner, _)| owner);
+                ([Some(name.as_str()), owner].into_iter().flatten())
+                    .find(|c| self.project.is_project_class(c))
+                    .is_some_and(|c| self.project.decorated_away(c, false))
             }
             Some(Val::Super(class)) => self.project.decorated_away(class, true),
             _ => false,
         }
+    }
+
+    /// Whether calling `method` on `recv` calls the value a property of the class gives
+    /// ([`Self::property_value`]) and that value may be another object than heki types it as
+    /// ([`Self::of_unknown_construction`]).
+    fn calls_unknown_property_value(&self, recv: Option<&Val>, method: &str) -> bool {
+        (recv.and_then(Val::recv))
+            .and_then(|recv| self.property_value(recv, method))
+            .is_some_and(|value| self.of_unknown_construction(value.as_ref()))
     }
 
     /// Whether calling the name `fqn` runs only what [`Self::call_targets`] resolves it to: the
