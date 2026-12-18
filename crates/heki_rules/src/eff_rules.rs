@@ -46,6 +46,7 @@ use heki_kb::{
     Nondeterminism, WaitKind,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::borrow::Cow;
 use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
@@ -307,6 +308,7 @@ pub(crate) fn eff101_105(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 d.key_target = (d.target != r.root_cause.as_str()).then_some(r.root_cause.clone());
                 d.fold_key = Some(fold_key);
                 d.finding = claimed_finding(r, tier);
+                d.claim_sinks = claimed_sinks(r, tier);
                 d.open_records = open_premises.into_iter().map(OpenRecord::from).collect();
             }
         }
@@ -323,6 +325,16 @@ fn claimed_finding(r: &BoundaryReport, tier: Certainty) -> Option<String> {
     let direct = r.must.as_ref().is_some_and(|must| must.chain.len() == 1);
     (tier == Certainty::Heuristic || direct)
         .then(|| blocking_finding(r.effect, &chain, &chain[chain.len().saturating_sub(1)..]))
+}
+
+/// The calls an exact claim that the call runs one of several names, the call each target
+/// ends in ([`Diagnostic::claim_sinks`]); none for another report.
+fn claimed_sinks(r: &BoundaryReport, tier: Certainty) -> Vec<String> {
+    let one_of = r.must.as_ref().filter(|must| !must.witnesses.is_empty());
+    let sinks = one_of
+        .filter(|_| tier == Certainty::Exact)
+        .map(SiteMust::sinks);
+    sinks.into_iter().flatten().map(str::to_owned).collect()
 }
 
 /// What a report of blocking calls is about ([`Diagnostic::finding`]): the effect, each call of
@@ -1157,6 +1169,7 @@ mod held_across_io;
 mod lock_retaken;
 mod loop_resets;
 mod never_iterated;
+mod path_held;
 pub(crate) mod recursion_handlers;
 mod retried_effects;
 mod set_order_output;
@@ -1294,6 +1307,16 @@ pub(crate) fn eff124(
     out: &mut Vec<Diagnostic>,
 ) {
     retried_effects::run(cx, unit, out);
+}
+
+/// `EFF125` (opt-in): a path renamed, replaced or deleted while a handle of the function holds
+/// it open, which Windows refuses.
+pub(crate) fn eff125(
+    cx: &CheckContext<'_>,
+    unit: &crate::UnitRun<'_, '_>,
+    out: &mut Vec<Diagnostic>,
+) {
+    path_held::run(cx, unit, out);
 }
 
 /// `forbid` tokens of `[[tool.heki.effect-boundaries]]` and the execution effects each one
@@ -1882,6 +1905,15 @@ impl Boundary {
         names_function(&self.allowances.allow_calls, key)
     }
 
+    /// Whether `allow-calls` names the methods of the type the receiver of `site` is typed with
+    /// that the call runs through it ([`CallSite::through_type`]): a protocol's method, or a
+    /// class's own method that subclasses override. The call is then allowed whatever
+    /// implementation runs, as one of a function the entry names is.
+    fn allows_through(&self, site: &CallSite) -> bool {
+        let mut through = site.through_type().peekable();
+        through.peek().is_some() && through.all(|k| self.allows_callee(k))
+    }
+
     /// A Layer 2 symbol (or one of its modules / classes) that `allow-calls` names.
     fn allows_symbol(&self, cx: &CheckContext<'_>, symbol: &str) -> bool {
         self.allows_named(cx, symbol, symbol)
@@ -1894,22 +1926,18 @@ impl Boundary {
         (self.allowances.allow_calls.iter()).any(|p| p.encloses_def(cx.decls, name, qualname))
     }
 
-    /// Whether `allow-calls` names everything `site` calls: the class it constructs (or one
-    /// of its modules / classes), or each of its project callees; for a call through a value
-    /// typed with a project protocol, also the method the protocol declares
-    /// ([`CallSite::declared`]): the call targets judge such a call by the declaration and by
-    /// the implementations it runs.
+    /// Whether `allow-calls` names everything `site` calls: the methods of the type its
+    /// receiver is typed with that it runs through it ([`Self::allows_through`]), the class it
+    /// constructs (or one of its modules / classes), or each of its project callees.
     fn allows_call(&self, cx: &CheckContext<'_>, site: &CallSite) -> bool {
-        let every_callee =
-            || (site.project_callees().iter()).all(|bc| self.allows_callee(&bc.callee));
-        if let Some(declared) = site.declared() {
-            return self.allows_callee(declared) || every_callee();
+        if self.allows_through(site) {
+            return true;
         }
         match &site.constructs {
             Some(class) => {
                 self.allows_named(cx, class, cx.decls.class_qualname(class).unwrap_or(class))
             }
-            None => every_callee(),
+            None => (site.project_callees().iter()).all(|bc| self.allows_callee(&bc.callee)),
         }
     }
 
@@ -1964,8 +1992,7 @@ impl Boundary {
         }
         if self.marks.is_on() && !self.forbid_calls.called(cx.decls, site).is_empty() {
             let callees = site.project_callees().iter().map(|bc| &bc.callee);
-            site.declared()
-                .into_iter()
+            site.through_type()
                 .chain(callees)
                 .for_each(|k| self.mark_callee(k));
             if let Some(class) = &site.constructs {
@@ -2052,26 +2079,31 @@ impl Boundary {
         let s = cx.index.summary(callee)?;
         let d = cx.index.delivery(site, s).filter(|d| d.into == into)?;
         let runs_body = d.from == s.body_facts();
-        let allowed =
-            runs_body && self.allows_callee(callee) || d.via.is_some_and(|p| self.allows_callee(p));
+        let allowed = runs_body && (self.allows_callee(callee) || self.allows_through(site))
+            || d.via.is_some_and(|p| self.allows_callee(p));
         (!allowed).then_some(d)
     }
 
-    /// Either the generator or the function iterating it can allow a write. A function
+    /// Either the generator or the function iterating it can allow a write, and so can the
+    /// methods of the receiver's type a call runs through ([`Self::allows_through`]). A function
     /// returning the generator runs its own body at a different site.
     fn refusing_callees(
+        &self,
         cx: &CheckContext<'_>,
+        site: &CallSite,
         callee: &FuncKey,
         d: &Delivery<'_>,
-    ) -> impl Iterator<Item = FuncKey> {
+    ) -> Vec<FuncKey> {
         let runs_body = cx
             .index
             .summary(callee)
             .is_some_and(|s| d.from == s.body_facts());
-        runs_body
-            .then(|| callee.clone())
-            .into_iter()
-            .chain(d.via.cloned())
+        let through = (runs_body && self.allows_through(site)).then(|| site.through_type());
+        (runs_body.then_some(callee).into_iter())
+            .chain(through.into_iter().flatten())
+            .chain(d.via)
+            .cloned()
+            .collect()
     }
 
     /// [`Self::counts`] of the body of `callee` at `site`; with `past`, a callee the contract
@@ -2087,9 +2119,7 @@ impl Boundary {
         if let Some((contract, refused)) = past
             && contract.counts(cx, site, callee, Facts::Body).is_none()
         {
-            refused
-                .borrow_mut()
-                .extend(Self::refusing_callees(cx, callee, &d));
+            (refused.borrow_mut()).extend(contract.refusing_callees(cx, site, callee, &d));
         }
         Some(d)
     }
@@ -2676,13 +2706,13 @@ pub(crate) fn eff201(
     {
         cx.reference_sites_by_caller()
     } else {
-        SitesByCaller::default()
+        Cow::default()
     };
     let selects_lambdas = boundaries.iter().any(|b| !b.passed_to.is_empty());
     // Each unit is searched on its own, with its own copy of the boundaries' tables, and the
     // searches of the bare contracts (`unused-allowances`), which share a budget per boundary,
     // run after, in the order of the units and their functions.
-    let sites_pair = (&sites, &references);
+    let sites_pair = (&*sites, &*references);
     let searched: Vec<Result<UnitSearches, RuleConfigError>> = if cx.decls.recording() {
         let search = |unit| search_unit(cx, &boundaries, sites_pair, selects_lambdas, unit);
         cx.units.iter().map(search).collect()
@@ -3308,8 +3338,9 @@ enum DownStep<P> {
 /// the object when a later one through the same parameter does not.
 type ParameterWrite = (usize, u8, NewCond);
 
-/// Without aliases every write to the same parameter shares a route. Otherwise
-/// a relay may pass different earlier stores back to the caller for each write.
+/// Without aliases every write to the same parameter shares a route, unless stores under tests
+/// may have kept the object before the write, which each call decides. Otherwise a relay may
+/// pass different earlier stores back to the caller for each write.
 struct EarlierStores {
     aliases: bool,
     conditions: Vec<NewCond>,
@@ -3326,7 +3357,7 @@ impl EarlierStores {
     }
 
     fn intern(&mut self, cond: &NewCond) -> usize {
-        if !self.aliases || cond.is_empty() {
+        if cond.is_empty() || !self.aliases && !cond.stores_under_tests() {
             return 0;
         }
         *self.ids.entry(cond.clone()).or_insert_with(|| {
@@ -3914,6 +3945,10 @@ struct Reach<'a> {
     /// Followed call edges.
     edges: Vec<Followed<'a>>,
     exec: BTreeMap<ExecEffectKind, Found>,
+    /// By the place of a library call and an effect: the targets of the call the boundary forbids
+    /// for it, those the call leaves out included (`CallSite::left_out`): an exact claim that the
+    /// call runs one of several is the boundary's only where each is (`Diagnostic::claim_sinks`).
+    forbidden_targets: BTreeMap<(&'a std::path::Path, u32, ExecEffectKind), BTreeSet<String>>,
     writes: BTreeMap<WriteBucket, Found>,
     /// The item writes whose receiver or key the followed calls pass ([`Self::passed_values`]).
     keyed_writes: Vec<KeyedWrite>,
@@ -4279,6 +4314,7 @@ impl<'a> Reach<'a> {
             judged_members: FxHashSet::default(),
             edges: Vec::new(),
             exec: BTreeMap::new(),
+            forbidden_targets: BTreeMap::new(),
             writes: BTreeMap::new(),
             keyed_writes: Vec::new(),
             keyed_names: Vec::new(),
@@ -4396,6 +4432,13 @@ impl<'a> Reach<'a> {
                             continue;
                         }
                         for e in forbidden {
+                            let place = (path, site.span.start, *e);
+                            let targets = reach.forbidden_targets.entry(place).or_default();
+                            targets.insert(symbol.clone());
+                            // A target the call leaves out is no finding of its own.
+                            if site.left_out() {
+                                continue;
+                            }
                             let nodes = &reach.nodes;
                             note(&mut reach.exec, *e, (func.fqn(), site.span), || {
                                 let mut chain = chain_to(nodes, i);
@@ -6545,7 +6588,7 @@ impl<'a> Reach<'a> {
             self.refused.push(Refused {
                 node: (bc.callee.clone(), d.from, place, receivers),
                 span: site.span,
-                refusing: Boundary::refusing_callees(cx, &bc.callee, &d).collect(),
+                refusing: b.refusing_callees(cx, site, &bc.callee, &d),
                 passed: Vec::new(),
             });
             self.refused_at.push((i, bc.clone()));
@@ -6614,32 +6657,34 @@ impl<'a> Reach<'a> {
         };
         // A blocking call's report names the effect and the call that has it, as `EFF101` and
         // `EFF105` name what they report ([`Diagnostic::finding`]).
-        let mut emit = |found: &Found, target: String, message: String, entry, finding| {
-            let span = found.chain.first().map_or(found.span, |h| h.span);
-            if let Some(d) = cx.emit(
-                out,
-                "EFF201",
-                unit,
-                span,
-                &key.qualname,
-                format!("{}:{target}", b.name),
-                message,
-                help(),
-                &found.chain,
-            ) {
-                d.sites = u32::try_from(found.sites.len()).unwrap_or(u32::MAX);
-                d.unresolved_sites = listed_sites(found);
-                of_boundary(d, entry);
-                let sites = d.sites.max(1);
-                d.reached = (found.called_reached()).unwrap_or_else(|| {
-                    vec![Reached {
-                        name: target,
-                        sites,
-                    }]
-                });
-                d.finding = finding;
-            }
-        };
+        let mut emit =
+            |found: &Found, target: String, message: String, entry, finding, claim_sinks| {
+                let span = found.chain.first().map_or(found.span, |h| h.span);
+                if let Some(d) = cx.emit(
+                    out,
+                    "EFF201",
+                    unit,
+                    span,
+                    &key.qualname,
+                    format!("{}:{target}", b.name),
+                    message,
+                    help(),
+                    &found.chain,
+                ) {
+                    d.sites = u32::try_from(found.sites.len()).unwrap_or(u32::MAX);
+                    d.unresolved_sites = listed_sites(found);
+                    of_boundary(d, entry);
+                    let sites = d.sites.max(1);
+                    d.reached = (found.called_reached()).unwrap_or_else(|| {
+                        vec![Reached {
+                            name: target,
+                            sites,
+                        }]
+                    });
+                    d.finding = finding;
+                    d.claim_sinks = claim_sinks;
+                }
+            };
         let forbid = |position: Option<usize>| position.map(|p| ("forbid", p));
         for (effect, found) in &self.exec {
             let sink = found.chain.last().map_or("", |h| h.callee.as_str());
@@ -6650,6 +6695,13 @@ impl<'a> Reach<'a> {
             let name = effect_name(*effect);
             let message = forbids(format!("`{}` reaches {name} (`{sink}`{via})", key.qualname));
             let chain: Vec<&CallHop> = found.chain.iter().collect();
+            let claim_sinks = (found.chain.last())
+                .and_then(|h| {
+                    self.forbidden_targets
+                        .get(&(h.path.as_path(), h.span.start, *effect))
+                })
+                .map(|targets| targets.iter().cloned().collect())
+                .unwrap_or_default();
             emit(
                 found,
                 name.to_owned(),
@@ -6660,6 +6712,7 @@ impl<'a> Reach<'a> {
                     &chain,
                     &chain[chain.len().saturating_sub(1)..],
                 )),
+                claim_sinks,
             );
         }
         let via_first = |found: &Found| {
@@ -6677,14 +6730,21 @@ impl<'a> Reach<'a> {
                         "`{}` writes `{attr}` ({}{via})",
                         key.qualname, found.kind
                     ));
-                    emit(found, attr.clone(), message, found.entry, None);
+                    emit(found, attr.clone(), message, found.entry, None, Vec::new());
                 }
                 WriteBucket::UnresolvedKey(container) => {
                     let message = format!(
                         "`{}` writes an entry of `{container}` under a key heki cannot tell ({}{via}), where {} names some of its entries",
                         key.qualname, found.kind, b.label
                     );
-                    emit(found, format!("{container}[?]"), message, found.entry, None);
+                    emit(
+                        found,
+                        format!("{container}[?]"),
+                        message,
+                        found.entry,
+                        None,
+                        Vec::new(),
+                    );
                 }
             }
         }
@@ -6696,7 +6756,14 @@ impl<'a> Reach<'a> {
                 "`{}` reads `{attr}` ({}{via})",
                 key.qualname, found.kind
             ));
-            emit(found, format!("reads:{attr}"), message, found.entry, None);
+            emit(
+                found,
+                format!("reads:{attr}"),
+                message,
+                found.entry,
+                None,
+                Vec::new(),
+            );
         }
         for (group, found) in &self.calls {
             let (target, called) = group_texts(&b.forbid_calls, group, None);
@@ -6707,7 +6774,14 @@ impl<'a> Reach<'a> {
             let message = forbids(format!("`{}` {} {called}{via}", key.qualname, found.kind));
             // The first of the targets the call matches, as the report's target lists them.
             let first = group.first().map(|&t| ("forbid-calls", t));
-            emit(found, format!("calls:{target}"), message, first, None);
+            emit(
+                found,
+                format!("calls:{target}"),
+                message,
+                first,
+                None,
+                Vec::new(),
+            );
         }
         for (&token, (found, how, name)) in &self.environment {
             // The verb of `nondeterminism` is the first site's.
@@ -6745,6 +6819,7 @@ impl<'a> Reach<'a> {
                 message,
                 forbid(b.token_place(token)),
                 None,
+                Vec::new(),
             );
         }
         for (kind, found) in &self.unjudged {
@@ -6826,7 +6901,7 @@ impl<'a> Reach<'a> {
                     (target, message)
                 }
             };
-            emit(found, target, message, None, None);
+            emit(found, target, message, None, None, Vec::new());
         }
         if let Some(position) = b.mutates_params {
             let (bits, sites) = self.mutated_params(cx, f.params.len());

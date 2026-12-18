@@ -2,7 +2,7 @@
 
 # Rules
 
-heki has 63 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](../precision.md) says how a rule is certified and what each one measured. Each rule's page says what a report states.
+heki has 65 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](../precision.md) says how a rule is certified and what each one measured. Each rule's page says what a report states.
 
 - The default rules are exact. They run by default, and for a prefix such as `EFF` or `ALL`. A report of a default rule that did not establish every premise (an `OPT` report whose rewrite is not proven) is shown with `lint.heuristic = true` (`--heuristic`) or when `select` / `extend-select` names the rule's code or name.
 - The opt-in rules marked 🔌 run only when `select` / `extend-select` names their exact code or name, and then show every report. A prefix or `ALL` never selects them.
@@ -45,6 +45,7 @@ Shared state written behind its owner's back: stale caches, write-ownership cont
 | MUT206 | [unresolved-guarded-read](unresolved-guarded-read.md) | Strict mode of a `read-owners` contract (`unresolved`, `"unique"` by default): reading an attribute named like a target on an object of unknown class. | ≈ 📜 |
 | MUT207 | [unresolved-guarded-call](unresolved-guarded-call.md) | Strict mode of a `call-owners` contract (`unresolved`, `"unique"` by default): calling a method named like a target on an object of unknown class. | ≈ 📜 |
 | MUT208 | [write-without-invalidation](write-without-invalidation.md) | Writing a declared `invalidation` target (directly, via alias, or via helper) without reaching one of its invalidators on every path to the function's return. | ≈ 📜 |
+| MUT209 | [walk-mirror-misses-place](walk-mirror-misses-place.md) | A mirror of a `walk-mirrors` contract does not read a place of the document that the contract's home walk reaches. | ≈ 📜 |
 
 ## Execution Effects (EFF)
 
@@ -69,6 +70,7 @@ Work that runs where it should not: blocking calls on the event loop, clients an
 | EFF119 | [yield-in-cancel-scope](yield-in-cancel-scope.md) | A `yield` of a plain generator while a cancel scope of the running task is open (a task group, a nursery, a timeout, a cancel scope, or a project context manager holding one across its own `yield`): a cancellation of the scope while the generator is suspended lands in the code iterating it, and the scope exits wherever the generator is resumed or closed. | ≈ 🔌 |
 | EFF121 | [input-error-escapes-entry](input-error-escapes-entry.md) | A call the catalog says raises on bad input (`tomllib.loads`, `Path.read_text`, `str.encode`), given a value that is no constant, whose exception no `except` takes on the way up to an entry point (a `[project.scripts]` function, a `__main__` block, a `lint.exceptions.entries` function): bad input ends the program in a traceback instead of a message. | ≈ 🔌 |
 | EFF124 | [retry-repeats-effects](retry-repeats-effects.md) | A second attempt of a call over the same input that may repeat what the first attempt changed (the output, module globals, a shared receiver or argument): a retry after a raise (a call in an `except` clause after the same call in the `try` body, or a retry loop) repeats what the first call changed before it raised, and a redo, whose first call returned normally and whose result only a test read, repeats everything the first call changed. | ≈ 🔌 |
+| EFF125 | [path-changed-while-open](path-changed-while-open.md) | A path renamed, replaced or deleted (`os.replace`, `Path.unlink`, `shutil.rmtree`), directly or through a call, while a `with` of the same function holds a handle on it or on a path below it open (`open`, `os.scandir`, `zipfile.ZipFile`): Windows refuses the change with `PermissionError`, which POSIX allows. | ≈ 🔌 |
 | EFF201 | [effect-boundary-violation](effect-boundary-violation.md) | Reaching a forbidden effect (directly or through calls) from a declared `effect-boundaries` scope. | ≈ 📜 |
 
 ## Data Pipelines (DATA)

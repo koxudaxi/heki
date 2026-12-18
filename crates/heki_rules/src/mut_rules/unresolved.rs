@@ -12,9 +12,9 @@
 
 use super::call_owners::CallOwnerRule;
 use super::{
-    Accessed, Allowance, AllowedExamples, ClassMembers, ContractTarget, FamilyMembers, MemberNames,
-    Membership, MergedReports, Named, OwnerRule, ReadOwnerRule, UnresolvedMode, placed_functions,
-    project_classes, runs_inside_allowed, write_hits,
+    Accessed, Allowance, AllowedExamples, ClassMembers, ContractTarget, Entering, FamilyMembers,
+    MemberNames, Membership, MergedReports, Named, OwnerRule, ReadOwnerRule, UnresolvedMode,
+    placed_functions, project_classes, runs_inside_allowed, write_hits,
 };
 use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
@@ -615,6 +615,7 @@ fn add<'u>(
         note,
         message,
         Vec::new,
+        &Entering::default(),
     );
 }
 

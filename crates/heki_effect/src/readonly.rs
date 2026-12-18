@@ -1314,7 +1314,7 @@ fn cache_branches(text: &str, module: &ModuleDecls) -> Option<Vec<CacheBranch>> 
                 Some("functools.cache") => Keeper::Cache,
                 _ => return None,
             };
-            let passed = match heki_ast::call_arguments(&text, &["maxsize", "typed"])? {
+            let passed = match heki_ast::call_arguments(&text, &["maxsize", "typed"], &|_| None)? {
                 Applied::Directly => [Argument::Absent; 2],
                 // `functools.cache` takes the function only.
                 Applied::Called(passed) => (keeper == Keeper::LruCache)

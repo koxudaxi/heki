@@ -43,7 +43,7 @@ forbid = ["reads-environment", "import-probes"]
 | `forbid-calls` | `[]` | Functions, methods, or classes the scope functions must not call, matched as the `targets` of `call-owners`. An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
 | `allow-writes` | `[]` | `Class.attr` writes (and `Class[*]` items) or attribute tables the boundary allows of those `forbid-writes` names. Needs `forbid-writes`. |
 | `allow-reads` | `[]` | `Class.attr` reads, attribute tables, names of a project module, or attributes of a module outside the project, the boundary allows of those `forbid-reads` names. Needs `forbid-reads`. |
-| `allow-calls` | `[]` | Functions, classes, modules, or ecosystem symbols whose effects are allowed: paths through them are not followed, and calls of them are no `forbid-calls` violation. A [function table](advanced.md#function-tables) names a method and its overrides in the project subclasses of a class (`{ subclasses-of = ["pkg.Base"], methods = "run" }`). |
+| `allow-calls` | `[]` | Functions, classes, modules, or ecosystem symbols whose effects are allowed: paths through them are not followed, and calls of them are no `forbid-calls` violation. A [function table](advanced.md#function-tables) names a method and its overrides in the project subclasses of a class (`{ subclasses-of = ["pkg.Base"], methods = "run" }`). A method of a protocol or of a base class allows the calls through a value typed with it ([Calls through a protocol or a base class](#calls-through-a-protocol-or-a-base-class)). |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes (as in `write-owners`) counts as a write of the boundary. |
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"all"`, as for `call-owners`: whether a reference handing a `forbid-calls` entry on (and a class statement naming one among its bases, and any other use of its value) counts as a call of it. |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `forbid-writes` names on an object of unknown class or under a name computed at run time, and a read of one `forbid-reads` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. On an object of unknown class an entry ending in a glob (`Live._*`) matches only the names its classes have from project code, as an ownership target does ([Globs on objects of unknown class](ownership.md#globs-on-objects-of-unknown-class)). An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`), and a name computed at run time written in a project module's namespace (`vars(api).clear()`, `setattr(api, name, v)`) when an `allow-writes` entry names every name of that module (`pkg.api.*`). A call that may run more functions than heki follows (eight) is judged when `allow-calls` names every one of them. Each kind is one report per scope function, at the first one with its chain. The JSON output lists every site of a call or write report ([Output Formats](../output-formats.md#what-an-effect-boundary-cannot-judge)). |
@@ -95,6 +95,34 @@ These are not seen by default:
   unknown class) and a function it does not model (`eval`). `unresolved = "report"` reports them.
 - a call of a function outside the project that the ecosystem catalog does not tag, as in a
   library heki does not know. No setting reports it.
+
+### Calls through a protocol or a base class
+
+A call through a value typed with a protocol (`repo: OrderRepo`) runs one of the project classes
+that implement it, so a boundary follows the call into each of them. A core that may do I/O
+only through its ports allows the port's methods by name. A call through a value typed with the
+port is then allowed, whatever adapter runs, and nothing past it is followed:
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "core-is-pure"
+scopes = ["app.core.*"]
+forbid = ["blocking", "nondeterminism"]
+allow-calls = ["app.core.ports.OrderRepo.load", "app.core.ports.Clock.now"]
+```
+
+```python
+# app/core/service.py
+def pay(repo: OrderRepo, clock: Clock, order_id: int) -> float:
+    total = repo.load(order_id)          # allowed: OrderRepo.load
+    repo.save(order_id, total)           # EFF201: save is not allowed
+    return clock.now()                   # allowed: Clock.now
+```
+
+The same holds for a method of a base class that subclasses override (an `abc.ABC` port), called
+through a parameter or an attribute of `self` typed with the base class, or an item of a loop
+over a list of them. A call of an adapter itself (`SqlOrderRepo(conn).load(1)`) is judged by
+the adapter's method, and a direct `sqlite3` or `time.time` call in the core is reported.
 
 ### Names of a project module in read entries
 

@@ -37,7 +37,7 @@ pub use pytest_settings::{PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_ope
 pub use schema::{RemovedFrom, removed_contract_keys};
 pub use selector::{
     AttributeEntry, AttributeTable, CallOwnerTarget, ClassEntry, ClassTable, FunctionEntry,
-    FunctionTable, GroupEntry, ImportExclusion, NamesTable, PairTable, PassedTo, ScopeEntry,
+    FunctionTable, GroupEntry, ImportExclusion, NamesTable, PairTable, PassedTo, ScopeEntry, TESTS,
     names_table_text, takes_function_tables, takes_names_tables,
 };
 pub use stdlib::is_stdlib_module;
@@ -880,6 +880,127 @@ pub struct InvalidationRule {
     pub unused_allowances: Option<UnusedAllowances>,
 }
 
+/// `[[tool.heki.walk-mirrors]]` contract for `MUT209`: each of `mirrors` must reach every place
+/// of a document that the walk `home` reaches.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct WalkMirrorRule {
+    pub name: String,
+    /// The home walk: a function, or a walk table. Required.
+    pub home: Option<WalkEntry>,
+    /// The functions, or walk tables, that must each reach what the home reaches.
+    pub mirrors: Vec<WalkEntry>,
+    /// Functions where the home's walk ends (function patterns or function tables): heki does
+    /// not follow into them, and only the places the home hands to them are compared. Empty:
+    /// every place the home reads is compared.
+    pub ends_at: Vec<FunctionEntry>,
+    /// Places a mirror leaves out on purpose, each a list of keys from the document's root, `*`
+    /// standing for any key or item (`["paths", "*", "*", "servers"]`). A place ignores the
+    /// places below it.
+    pub ignore: Vec<Vec<String>>,
+    /// The help of every `MUT209` report of this contract.
+    pub message: Option<String>,
+    /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
+    /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
+    /// `false`: they fail the run only as `lint.fail-on` says.
+    #[schemars(extend("default" = true))]
+    pub fail: Option<bool>,
+    /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
+    /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
+    /// `"allow"` (default): a baseline records them like any other report.
+    #[schemars(extend("default" = BaselineMode::default()))]
+    pub baseline: Option<BaselineMode>,
+}
+
+impl WalkMirrorRule {
+    /// The name of the contract when the configuration gives none: its home's function.
+    fn derived_name(&self) -> String {
+        (self.home.as_ref()).map_or_else(|| "walk-mirrors".to_owned(), |h| h.function().to_owned())
+    }
+}
+
+/// A walk of a `walk-mirrors` contract: a function whose first parameter (after `self` or `cls`)
+/// holds the root of the document, or a table saying more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum WalkEntry {
+    Function(String),
+    Table(WalkTable),
+}
+
+impl WalkEntry {
+    /// The dotted name of the function.
+    pub fn function(&self) -> &str {
+        match self {
+            Self::Function(name) => name,
+            Self::Table(table) => &table.function,
+        }
+    }
+
+    /// The table of the walk, its defaults filled in for a function written alone.
+    pub fn table(&self) -> WalkTable {
+        match self {
+            Self::Function(name) => WalkTable {
+                function: name.clone(),
+                ..WalkTable::default()
+            },
+            Self::Table(table) => table.clone(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WalkEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::value::MapAccessDeserializer;
+
+        struct Entry;
+        impl<'de> serde::de::Visitor<'de> for Entry {
+            type Value = WalkEntry;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a function's dotted name, or a walk table")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Self::Value, E> {
+                Ok(WalkEntry::Function(name.to_owned()))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                WalkTable::deserialize(MapAccessDeserializer::new(map)).map(WalkEntry::Table)
+            }
+        }
+        deserializer.deserialize_any(Entry)
+    }
+}
+
+/// A walk table of a `walk-mirrors` contract.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct WalkTable {
+    /// The function's dotted name.
+    pub function: String,
+    /// The parameter that holds the document; unset: the first one after `self` or `cls`.
+    pub document: Option<String>,
+    /// The place of the document that parameter holds, as a list of keys; empty: the root.
+    pub at: Vec<String>,
+    /// Constants the function is called with, by parameter name: a parameter left out has its
+    /// default when it has one, and any value otherwise.
+    pub arguments: BTreeMap<String, WalkArgument>,
+}
+
+/// A constant of the `arguments` of a walk table: a list stands for a set of values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum WalkArgument {
+    Bool(bool),
+    Int(i64),
+    Str(String),
+    Set(Vec<WalkArgument>),
+}
+
 /// `[[tool.heki.ecosystem]]` user addition / override of a Layer 2 ecosystem KB entry.
 ///
 /// `effects` holds Execution Effect names exactly as spelled in `kb/ecosystem/*.toml`
@@ -1159,6 +1280,7 @@ pub struct HekiConfig {
     pub invalidation: Vec<InvalidationRule>,
     pub effect_boundaries: Vec<EffectBoundaryRule>,
     pub import_boundaries: Vec<ImportBoundaryRule>,
+    pub walk_mirrors: Vec<WalkMirrorRule>,
     /// The `<contract>-defaults` tables of the main file, their groups expanded. The loaders
     /// have folded each into the tables of its contract, so the contracts above hold the
     /// effective values. A table a tool adds to the configuration afterwards takes them through
@@ -1170,6 +1292,7 @@ pub struct HekiConfig {
     pub invalidation_defaults: Option<InvalidationRule>,
     pub effect_boundaries_defaults: Option<EffectBoundaryRule>,
     pub import_boundaries_defaults: Option<ImportBoundaryRule>,
+    pub walk_mirrors_defaults: Option<WalkMirrorRule>,
     pub imports: ImportsConfig,
     /// `[tool.heki.library-types]`: the environment library declarations are read from.
     pub library_types: environment::LibraryTypesConfig,
@@ -1992,6 +2115,7 @@ impl HekiConfig {
         "invalidation",
         "effect-boundaries",
         "import-boundaries",
+        "walk-mirrors",
         "write-owners-defaults",
         "read-owners-defaults",
         "call-owners-defaults",
@@ -1999,6 +2123,7 @@ impl HekiConfig {
         "invalidation-defaults",
         "effect-boundaries-defaults",
         "import-boundaries-defaults",
+        "walk-mirrors-defaults",
         "imports",
         "library-types",
         "ecosystem",
@@ -2016,6 +2141,7 @@ impl HekiConfig {
         "readonly-returns",
         "invalidation",
         "import-boundaries",
+        "walk-mirrors",
     ];
 
     /// Name each contract without `name` by the first entry of its subject key and the count
@@ -2112,6 +2238,13 @@ impl HekiConfig {
                 derived,
             ),
         ];
+        // A walk table is named by its home's function, which is one value, not a list.
+        for (i, rule) in self.walk_mirrors.iter_mut().enumerate() {
+            if rule.name.is_empty() {
+                rule.name = rule.derived_name();
+                derived.insert(("walk-mirrors", i));
+            }
+        }
         same.into_iter().flatten().next().map_or(Ok(()), Err)
     }
 
@@ -2155,7 +2288,8 @@ impl HekiConfig {
             && self.effect_boundaries.is_empty()
             && self.readonly_returns.is_empty()
             && self.invalidation.is_empty()
-            && self.import_boundaries.is_empty())
+            && self.import_boundaries.is_empty()
+            && self.walk_mirrors.is_empty())
     }
 
     /// Load a configuration file ([`ConfigLayout`]) of the project rooted at `root`: the
@@ -2691,6 +2825,7 @@ data-key = true
             invalidation: Vec::new(),
             effect_boundaries: Vec::new(),
             import_boundaries: Vec::new(),
+            walk_mirrors: Vec::new(),
             write_owners_defaults: Some(WriteOwnerRule::default()),
             read_owners_defaults: Some(ReadOwnerRule::default()),
             call_owners_defaults: Some(CallOwnerRule::default()),
@@ -2698,6 +2833,7 @@ data-key = true
             invalidation_defaults: Some(InvalidationRule::default()),
             effect_boundaries_defaults: Some(EffectBoundaryRule::default()),
             import_boundaries_defaults: Some(ImportBoundaryRule::default()),
+            walk_mirrors_defaults: Some(WalkMirrorRule::default()),
             imports: ImportsConfig::default(),
             library_types: environment::LibraryTypesConfig {
                 python: Some(PathBuf::from(".venv")),
