@@ -17968,12 +17968,17 @@ const WF_SPEC: &str = "METHODS = frozenset({\"get\", \"put\", \"query\"})\n";
 const WF_SPEC_PATCH: &str = "METHODS = frozenset({\"get\", \"put\", \"query\", \"patch\"})\n";
 const WF_GEN: &str = "from pkg.wf_spec import METHODS\n\n\ndef emit(schema):\n    return schema\n\n\ndef generate(doc):\n    for item in doc.get(\"paths\", {}).values():\n        for method, operation in item.items():\n            if method not in METHODS:\n                continue\n            emit(operation[\"schema\"])\n";
 const WF_STATS: &str = "_METHODS = (\"get\", \"put\", \"query\")\n\n\ndef schemas(doc):\n    for item in doc[\"paths\"].values():\n        for method, operation in item.items():\n            if method in _METHODS:\n                yield operation[\"schema\"]\n";
+const WF_STATS_PRED: &str = "from pkg.wf_pred import wanted\n\n\ndef schemas(doc):\n    for item in doc[\"paths\"].values():\n        for method, operation in item.items():\n            if wanted(method, operation):\n                yield operation[\"schema\"]\n";
+const WF_PRED: &str = "def wanted(method, operation):\n    return method in (\"get\", \"put\", \"query\") and isinstance(operation, dict)\n";
+const WF_PRED_ANY: &str =
+    "def wanted(method, operation):\n    return isinstance(operation, dict) and bool(method)\n";
 
 /// `MUT209` (`walk-mirrors`) filters: the home skips the methods a constant of a third module
 /// does not list, the mirror those its own tuple does not. The constant gains a member the tuple
 /// lacks, and loses it again: an edit of the module the constant is in moves the report in the
 /// mirror's. Between, the home's test changes its text and keeps its place: the report in the
-/// mirror's module quotes the new text.
+/// mirror's module quotes the new text. Then the mirror tests the methods through a predicate of
+/// a fourth module, beside a type test, and the predicate stops testing them and starts again.
 fn steps_walk_filters() -> Vec<Step> {
     vec![
         Step::new(
@@ -17999,6 +18004,24 @@ fn steps_walk_filters() -> Vec<Step> {
         Step::new(
             "the constant loses it again",
             vec![save("pkg/wf_spec.py", WF_SPEC)],
+        )
+        .absent(&[("pkg/wf_stats.py", "MUT209")]),
+        Step::new(
+            "the mirror tests the methods through a predicate that also tests a type",
+            vec![
+                Action::Create("pkg/wf_pred.py", WF_PRED.to_owned()),
+                save("pkg/wf_stats.py", WF_STATS_PRED),
+            ],
+        )
+        .absent(&[("pkg/wf_stats.py", "MUT209")]),
+        Step::new(
+            "the predicate keeps only its type test",
+            vec![save("pkg/wf_pred.py", WF_PRED_ANY)],
+        )
+        .present(&[("pkg/wf_stats.py", "MUT209")]),
+        Step::new(
+            "the predicate tests the methods again",
+            vec![save("pkg/wf_pred.py", WF_PRED)],
         )
         .absent(&[("pkg/wf_stats.py", "MUT209")]),
     ]
