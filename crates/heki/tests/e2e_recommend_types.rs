@@ -1301,7 +1301,7 @@ fn a_report_the_added_import_makes_withholds_its_group_in_every_file() {
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"pure-core\"\n\
-         importers = [\"app.core\"]\nallowed-imports = [\"<project>\", \"typing\"]\n",
+         importers = [\"app.core\"]\nallow-imports = [\"<project>\", \"typing\"]\n",
     )
     .write("app/__init__.py", "")
     .write(
@@ -2530,7 +2530,7 @@ fn an_import_a_walk_reaches_withholds_its_group_in_the_importer() {
     let boundary = |forbidden: &str| {
         format!(
             "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"client\"\n\
-             importers = [\"app.client\"]\nreach = \"all\"\nforbidden-imports = [\"{forbidden}\"]\n"
+             importers = [\"app.client\"]\nreach = \"all\"\nforbid-imports = [\"{forbidden}\"]\n"
         )
     };
     p.write("pyproject.toml", &boundary("collections.abc"))

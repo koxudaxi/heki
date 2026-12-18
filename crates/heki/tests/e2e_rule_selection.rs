@@ -821,7 +821,7 @@ fn an_unresolved_setting_whose_rule_is_not_selected_is_warned_about() {
 [[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"pkg.m.Parser.results\"]\nallowed-writers = [\"pkg.m.Parser.*\"]\nunresolved = \"unique\"\n\n\
 [[tool.heki.read-owners]]\nname = \"r\"\ntargets = [\"pkg.m.Parser.results\"]\nallowed-readers = [\"pkg.m.Parser\"]\nunresolved = \"report\"\n\n\
 [[tool.heki.call-owners]]\ntargets = [\"pkg.m.Parser.results\"]\nallowed-callers = [\"pkg.m.Parser\"]\nunresolved = \"report\"\n\n\
-[[tool.heki.import-boundaries]]\nname = \"i\"\nimporters = [\"pkg.*\"]\nforbidden-imports = [\"os\"]\nunresolved = \"report\"\n\n\
+[[tool.heki.import-boundaries]]\nname = \"i\"\nimporters = [\"pkg.*\"]\nforbid-imports = [\"os\"]\nunresolved = \"report\"\n\n\
 [[tool.heki.read-owners]]\nname = \"quiet\"\ntargets = [\"pkg.m.Parser.results\"]\nallowed-readers = [\"pkg.m.Parser\"]\n";
     let toml = |select: &str| {
         format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\n{select}\n\n{contracts}")

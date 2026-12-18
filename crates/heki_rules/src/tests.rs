@@ -118,6 +118,7 @@ fn check_analyzed(
         runtime: RuntimeProfile::from(PythonVersion::PY315),
         allowance_uses: None,
         project_shared: None,
+        sites: None,
     };
     check_project(&units, config, &kb, &index, &selection, &extras).unwrap()
 }
@@ -560,6 +561,7 @@ fn mut201_glob_writers_and_bad_targets() {
         runtime: RuntimeProfile::from(PythonVersion::PY315),
         allowance_uses: None,
         project_shared: None,
+        sites: None,
             }
         ),
         Err(RuleConfigError::InvalidTarget { section: "write-owners", target: t }) if t == "nodot"
@@ -1061,6 +1063,7 @@ fn check_declared(
         runtime: RuntimeProfile::from(PythonVersion::PY315),
         allowance_uses: None,
         project_shared: None,
+        sites: None,
     };
     check_project(&units, &config, &kb, &index, &selection, &extras).unwrap()
 }

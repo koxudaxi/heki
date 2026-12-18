@@ -763,6 +763,103 @@ fn function_tables_select_by_every_key_and_exclude_within_their_table() {
     }
 }
 
+/// A write of `Store.count` by a test function, as each test file holds it.
+const TEST_WRITE: &str =
+    "from pkg.store import Store\n\n\ndef test_poke(s: Store) -> None:\n    s.count = 7\n";
+
+/// `<tests>` names the code of the test modules wherever they are: a top-level `tests` package, a
+/// package's own `tests/`, `test_*.py` and `*_test.py` beside the code, a `conftest.py`, and a
+/// file the pytest settings name. A module pattern (`tests.*`) names the top-level package only.
+/// `<tests>` is an entry of `forbidden-*` and of a table's `exclude` too.
+#[test]
+fn tests_names_the_code_of_the_test_modules() {
+    let tests = [
+        "conftest.py:5",
+        "pkg/check_store.py:5",
+        "pkg/store_test.py:5",
+        "pkg/test_inline.py:5",
+        "pkg/tests/test_pkg.py:5",
+        "tests/test_top.py:5",
+    ];
+    let production = [
+        "pkg/store.py:6",
+        "pkg/store.py:11",
+        "pkg/users.py:5",
+        "pkg/users.py:9",
+    ];
+    let pytest = "\n[tool.pytest.ini_options]\npython_files = [\"test_*.py\", \"*_test.py\", \"check_*.py\"]\n";
+    let cases = [
+        (r#"["<tests>"]"#, "", production.to_vec()),
+        (
+            r#"["tests.*"]"#,
+            "",
+            production.iter().chain(&tests[..5]).copied().collect(),
+        ),
+        (r#"[]"#, "forbidden-writers = [\"<tests>\"]", tests.to_vec()),
+        (
+            r#"[{ modules = ["pkg.*"], exclude = ["<tests>"] }]"#,
+            "",
+            tests.to_vec(),
+        ),
+    ];
+    for (i, (writers, rest, expected)) in cases.into_iter().enumerate() {
+        let p = writers_project(
+            &format!("selectors_tests_{i}"),
+            writers,
+            &format!("{rest}{pytest}"),
+        );
+        p.write("pkg/tests/__init__.py", "");
+        p.write("tests/__init__.py", "");
+        for file in tests {
+            p.write(file.split(':').next().unwrap(), TEST_WRITE);
+        }
+        let mut found = writes(&p);
+        found.sort();
+        let mut expected = expected;
+        expected.sort_unstable();
+        assert_eq!(found, expected, "{writers} {rest}");
+    }
+}
+
+/// `<tests>` where the analyzed files hold no test module names nothing.
+#[test]
+fn tests_with_no_test_module_is_an_unmatched_entry() {
+    let p = writers_project(
+        "selectors_tests_unmatched",
+        r#"["<tests>"]"#,
+        "\n[tool.heki.lint]\nunmatched-contract-entries = \"warning\"\n",
+    );
+    let (_, _, stderr) = p.check(&["--select", "MUT201"]);
+    let warned: Vec<&str> = (stderr.lines())
+        .filter(|l| l.starts_with("warning: `allowed-writers` entry `<tests>`"))
+        .map(|l| l.split(") ").nth(1).unwrap())
+        .collect();
+    assert_eq!(
+        warned,
+        ["selects no function: `<tests>` names none"],
+        "{stderr}"
+    );
+}
+
+/// The configuration writes `<tests>` back as written, also in a table's `exclude`, beside a
+/// table it writes inline (`--generate-prompt` shows the contracts as TOML).
+#[test]
+fn tests_is_written_back_as_written() {
+    let p = writers_project(
+        "selectors_tests_written",
+        r#"["<tests>", { modules = ["pkg.*"], exclude = ["<tests>"] }]"#,
+        "",
+    );
+    let (code, out, err) = p.heki(&["check", "--generate-prompt"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(
+        out.contains(
+            "allowed-writers = [\"<tests>\", { exclude = [\"<tests>\"], modules = [\"pkg.*\"] }]\n"
+        ),
+        "{out}"
+    );
+}
+
 /// A function table selects the body of a class as the string naming its module does: the class
 /// owns the lines its `class` statement runs. A table whose keys hold for the class names them,
 /// also where nothing else of the module is left (`unmatched-contract-entries`), and in a list of
@@ -886,15 +983,17 @@ def show(nap: Nap, pause: Pause) -> None:
 
 /// A function table in `allow-calls` names a method and its overrides in the project
 /// subclasses of a class, as listing each override does, so a subclass written later is allowed
-/// with no change of the configuration. A group may hold the table.
+/// with no change of the configuration, also called on the subclass. A group may hold the table.
 #[test]
 fn allow_calls_takes_function_tables() {
     let table = r#"{ subclasses-of = ["pkg.pause.Pause"], methods = "wait" }"#;
     let cases = [
+        // `pause.wait()` runs through `Pause`, which the entry names; `nap.wait()` runs the
+        // override of `Nap`, which it does not.
         (
             r#"["Pause.wait"]"#.to_owned(),
             "",
-            vec![("pkg/page.py".to_owned(), 15)],
+            vec![("pkg/page.py".to_owned(), 16)],
         ),
         (r#"["Pause.wait", "Nap.wait"]"#.to_owned(), "", vec![]),
         (format!("[{table}]"), "", vec![]),
@@ -921,6 +1020,229 @@ fn allow_calls_takes_function_tables() {
             .collect();
         assert_eq!(lines, expected, "{callees}");
     }
+}
+
+const PORTS: &str = r#"import abc
+from typing import Protocol
+
+
+class Repo(Protocol):
+    def load(self) -> int: ...
+
+
+class Clock(abc.ABC):
+    @abc.abstractmethod
+    def now(self) -> float: ...
+"#;
+
+const ADAPTERS: &str = r#"import time
+
+from pkg.ports import Clock
+
+
+class SleepyRepo:
+    def load(self) -> int:
+        time.sleep(1)
+        return 1
+
+
+class SleepyClock(Clock):
+    def now(self) -> float:
+        time.sleep(1)
+        return 0.0
+"#;
+
+const CORE: &str = r#"from pkg.adapters import SleepyRepo
+from pkg.ports import Clock, Repo
+
+
+def by_param(repo: Repo) -> int:
+    return repo.load()
+
+
+class Service:
+    def __init__(self, clock: Clock) -> None:
+        self.clock = clock
+
+    def by_field(self) -> float:
+        return self.clock.now()
+
+
+def by_items(clocks: list[Clock]) -> None:
+    for clock in clocks:
+        clock.now()
+
+
+def by_adapter() -> int:
+    return SleepyRepo().load()
+"#;
+
+/// An `allow-calls` entry naming a method of a protocol, or of a base class its subclasses
+/// override, allows a call through a value typed with it, whatever implementation runs: through
+/// a parameter, an attribute of `self`, and the item of a loop. A call of an adapter itself is
+/// judged by the adapter's method. The entries are used, and a call the entry allows is no
+/// `forbid-calls` violation of the port method either.
+#[test]
+fn allow_calls_naming_a_port_method_allows_the_calls_through_the_port() {
+    let ports = r#"["pkg.ports.Repo.load", "pkg.ports.Clock.now"]"#;
+    let sleep = "forbid = [\"sleep\"]";
+    let calls = "forbid-calls = [\"pkg.ports.Clock.now\"]";
+    let cases = [
+        (sleep, "[]", vec![6, 14, 19, 23]),
+        (sleep, ports, vec![23]),
+        (sleep, r#"["pkg.ports.Clock.now"]"#, vec![6, 23]),
+        (calls, "[]", vec![14, 19]),
+        (calls, r#"["pkg.ports.Clock.now"]"#, vec![]),
+    ];
+    for (i, (forbid, callees, expected)) in cases.into_iter().enumerate() {
+        let p = Project::new(&format!("selectors_allow_calls_ports_{i}"));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"core\"\nscopes = [\"pkg.core\"]\n{forbid}\nunused-allowances = \"warning\"\nallow-calls = {callees}\n"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/ports.py", PORTS)
+        .write("pkg/adapters.py", ADAPTERS)
+        .write("pkg/core.py", CORE);
+        let lines: Vec<u64> = (reports(&p, "EFF201").into_iter())
+            .map(|(file, line, _)| {
+                assert_eq!(file, "pkg/core.py");
+                line
+            })
+            .collect();
+        assert_eq!(lines, expected, "{forbid} {callees}");
+        let (_, _, stderr) = p.check(&["--select", "EFF201"]);
+        assert!(
+            !stderr.contains("allowed no access"),
+            "{forbid} {callees}: {stderr}"
+        );
+    }
+}
+
+const ALIASED: &str = r#"import time
+from typing import Protocol
+
+
+class Store(Protocol):
+    def read(self) -> bytes: ...
+
+    def refresh(self) -> bytes: ...
+
+
+class LiveStore:
+    def read(self) -> bytes:
+        return b"live"
+
+    refresh = read
+
+
+class RemoteStore:
+    def read(self) -> bytes:
+        return b"cached"
+
+    def refresh(self) -> bytes:
+        time.sleep(1)
+        return b"live"
+
+
+def work(store: Store) -> bytes:
+    return store.refresh()
+"#;
+
+/// The call through the protocol is of the member it names, `refresh`, even where an
+/// implementation holds another method under that name (`refresh = read`): an entry naming
+/// `Store.read` allows nothing there, and one naming `Store.refresh` allows the call.
+#[test]
+fn allow_calls_through_a_protocol_names_the_called_member() {
+    for (i, (callees, expected, unused)) in [
+        ("pkg.mod.Store.read", vec![28], true),
+        ("pkg.mod.Store.refresh", vec![], false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = Project::new(&format!("selectors_allow_calls_aliased_{i}"));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"core\"\nscopes = [\"pkg.mod.work\"]\nforbid = [\"sleep\"]\nunused-allowances = \"warning\"\nallow-calls = [\"{callees}\"]\n"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/mod.py", ALIASED);
+        let lines: Vec<u64> = (reports(&p, "EFF201").into_iter())
+            .map(|(_, line, _)| line)
+            .collect();
+        assert_eq!(lines, expected, "{callees}");
+        let (_, _, stderr) = p.check(&["--select", "EFF201"]);
+        assert_eq!(
+            stderr.contains("allowed no access"),
+            unused,
+            "{callees}: {stderr}"
+        );
+    }
+}
+
+const CALLABLE_PROPERTY: &str = r#"import time
+from typing import Protocol
+
+
+class Reader:
+    def __call__(self) -> bytes:
+        time.sleep(1)
+        return b"data"
+
+
+class Store(Protocol):
+    @property
+    def read(self) -> Reader: ...
+
+
+class Live:
+    def __init__(self) -> None:
+        self.read = Reader()
+
+
+def work(store: Store) -> bytes:
+    return store.read()
+"#;
+
+/// Calling what a protocol's property gives calls the value's `__call__`, not a method of the
+/// protocol: an entry naming the property allows nothing there, `forbid-calls` naming it is no
+/// violation, and `allowed-protocols` does not allow the call of `Reader.__call__`.
+#[test]
+fn a_call_of_a_protocol_property_value_is_not_through_the_protocol() {
+    let p = Project::new("selectors_allow_calls_property");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.effect-boundaries]]
+name = "core"
+scopes = ["pkg.mod.work"]
+forbid = ["sleep"]
+allow-calls = ["pkg.mod.Store.read"]
+
+[[tool.heki.effect-boundaries]]
+name = "access"
+scopes = ["pkg.mod.work"]
+forbid-calls = ["pkg.mod.Store.read"]
+
+[[tool.heki.call-owners]]
+targets = ["pkg.mod.Reader.__call__"]
+allowed-protocols = ["pkg.mod.Store"]
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/mod.py", CALLABLE_PROPERTY);
+    let line = |(_, line, named): (String, u64, String)| (line, named);
+    let effects: Vec<_> = reports(&p, "EFF201").into_iter().map(line).collect();
+    assert_eq!(effects, [(22, "time.sleep".to_owned())]);
+    let calls: Vec<_> = reports(&p, "MUT204").into_iter().map(line).collect();
+    assert_eq!(calls, [(22, "pkg.mod.Reader.__call__".to_owned())]);
 }
 
 const ITEMS: &str = r#"import time

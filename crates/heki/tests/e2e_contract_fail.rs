@@ -108,7 +108,7 @@ const KINDS: &[Kind] = &[
     },
     Kind {
         key: "import-boundaries",
-        table: "name = \"o\"\nimporters = [\"pkg.a\"]\nforbidden-imports = [\"pkg.b\"]\n",
+        table: "name = \"o\"\nimporters = [\"pkg.a\"]\nforbid-imports = [\"pkg.b\"]\n",
         files: &[
             ("pkg/__init__.py", ""),
             ("pkg/a.py", "import pkg.b\n"),
@@ -362,13 +362,13 @@ fn a_report_an_inline_suppression_hides_does_not_fail() {
     let p = Project::new("fail_suppressed");
     p.write("pyproject.toml", TWO_TABLES).write(
         "app.py",
-        "class Model:\n    def __init__(self) -> None:\n        self.value = 0\n\n\ndef writes(m: Model) -> None:\n    m.value = 1  # heki: ignore[MUT201]\n",
+        "class Model:\n    def __init__(self) -> None:\n        self.value = 0\n        self.other = 0\n\n\ndef writes(m: Model) -> None:\n    m.value = 1  # heki: ignore[MUT201]\n",
     );
     let (code, out, err) = check(&p, &[]);
     assert_eq!(code, 0, "{out}{err}");
     p.write(
         "app.py",
-        "class Model:\n    def __init__(self) -> None:\n        self.value = 0\n\n\ndef writes(m: Model) -> None:\n    m.value = 1\n",
+        "class Model:\n    def __init__(self) -> None:\n        self.value = 0\n        self.other = 0\n\n\ndef writes(m: Model) -> None:\n    m.value = 1\n",
     );
     assert_eq!(check(&p, &[]).0, 1);
 }
@@ -379,7 +379,7 @@ fn touched_fails_on_the_reports_it_shows() {
     p.write("pyproject.toml", TWO_TABLES)
         .write(
             "model.py",
-            "class Model:\n    def __init__(self) -> None:\n        self.value = 0\n",
+            "class Model:\n    def __init__(self) -> None:\n        self.value = 0\n        self.other = 0\n",
         )
         .write(
             "bad.py",

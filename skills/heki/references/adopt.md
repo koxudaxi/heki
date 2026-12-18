@@ -25,7 +25,7 @@ $ heki init --yes --contracts high --agents-md --skill claude-code --dry-run
 ```
 
 `--contracts high` enables the contracts the code keeps with high confidence, each with a
-`message` and `fail = true`, and enables `src` with them when one of them names a module by the
+`message`, and enables `src` with them when one of them names a module by the
 source roots `heki recommend` proposes. The other keys stay commented out. Show the user the
 enabled tables and say that each is a decision once it is kept: a change that breaks one fails
 `heki check`, and moving it is a reviewed change. Wait for the user's answer. When the user wants
@@ -67,8 +67,8 @@ nobody reads. Wait for the user's answer before writing either.
 
 ## 4. Write the rest
 
-1. Put each contract you add in `heki.toml`, with `fail = true` so that a crossed wall fails the
-   run, not in code the agent edits as part of its task. heki reads only the first of `heki.toml`, `.heki.toml` and `[tool.heki]` in
+1. Put each contract you add in `heki.toml`, not in code the agent edits as part of its task. A
+   crossed wall fails the run. heki reads only the first of `heki.toml`, `.heki.toml` and `[tool.heki]` in
    `pyproject.toml` that exists, without merging them. If the repository already configures heki in
    `.heki.toml` or `pyproject.toml`, add to that file, or move all of its settings into the new
    `heki.toml` in the same change.

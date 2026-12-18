@@ -411,7 +411,7 @@ enum Reach {
 }
 
 /// Why an import breaks a contract, with the entry of the contract that says so: the first
-/// `forbidden-imports` pattern the module matches (`Forbidden`), or the `relative-imports` one
+/// `forbid-imports` pattern the module matches (`Forbidden`), or the `relative-imports` one
 /// (`Absolute`), by its list and place there.
 #[derive(Debug, Clone, Copy)]
 struct Breach {
@@ -425,7 +425,7 @@ impl From<Why> for Breach {
     }
 }
 
-/// A module pattern of `allowed-imports`, `forbidden-imports`, or `relative-imports` that a
+/// A module pattern of `allow-imports`, `forbid-imports`, or `relative-imports` that a
 /// name matches: its contract, its list, and its place there.
 #[derive(Debug, Clone, Copy)]
 struct Matched {
@@ -452,7 +452,7 @@ enum Why {
     /// itself.
     Entry,
     NotAllowed,
-    /// The contract allows no import: it sets none of `allowed-imports`, `forbidden-imports`,
+    /// The contract allows no import: it sets none of `allow-imports`, `forbid-imports`,
     /// and `relative-imports`.
     AllowsNone,
     /// The importer names by its full name a module the contract allows only through a relative
@@ -465,7 +465,7 @@ struct ImportContract<'c> {
     label: String,
     note: Option<&'c str>,
     allowed: Imports,
-    /// The `forbidden-imports` patterns, then the `entry-packages` ones from `entries_from` on.
+    /// The `forbid-imports` patterns, then the `entry-packages` ones from `entries_from` on.
     forbidden: Imports,
     entries_from: usize,
     /// The `entry-packages` entries, as `forbidden` holds them.
@@ -494,7 +494,7 @@ impl ImportMarks {
     fn of(uses: Option<&AllowanceUses>, c: usize) -> Self {
         let marks = |key| AllowanceUses::marks(uses, SECTION, c, key);
         Self {
-            allowed: marks("allowed-imports"),
+            allowed: marks("allow-imports"),
             excluded: marks(EXCLUDE),
         }
     }
@@ -502,7 +502,7 @@ impl ImportMarks {
 
 impl ImportContract<'_> {
     /// Whether the contract lists the modules it allows: every other import breaks it, unless
-    /// `forbidden-imports` is set.
+    /// `forbid-imports` is set.
     fn lists_allowed(&self) -> bool {
         self.allowed.is_set() || self.relative.is_set()
     }
@@ -647,7 +647,7 @@ struct ImportContracts<'c> {
     every_module: Vec<usize>,
     /// The importer patterns of `exclude`, with their contracts and places in the list.
     exempt: (PartIndex, Vec<(usize, usize)>),
-    /// The module patterns of `allowed-imports`, `forbidden-imports`, and `relative-imports`.
+    /// The module patterns of `allow-imports`, `forbid-imports`, and `relative-imports`.
     imports: (PartIndex, Vec<Matched>),
     /// The importer sides of the import pairs of `exclude`, each with its pair.
     ignored: (PartIndex, Vec<IgnoredPair>),
@@ -701,13 +701,13 @@ impl<'c> ImportContracts<'c> {
             for (side, texts, context) in [
                 (
                     Side::Allowed,
-                    &rule.allowed_imports,
-                    "import-boundaries.allowed-imports",
+                    &rule.allow_imports,
+                    "import-boundaries.allow-imports",
                 ),
                 (
                     Side::Forbidden,
-                    &rule.forbidden_imports,
-                    "import-boundaries.forbidden-imports",
+                    &rule.forbid_imports,
+                    "import-boundaries.forbid-imports",
                 ),
                 (
                     Side::Relative,
@@ -804,7 +804,7 @@ impl<'c> ImportContracts<'c> {
             importers: indexed(importers, "import-boundaries.importers")?,
             every_module,
             exempt: indexed(exempt, EXCLUDED)?,
-            imports: indexed(imports, "import-boundaries.allowed-imports")?,
+            imports: indexed(imports, "import-boundaries.allow-imports")?,
             ignored: indexed(ignored, EXCLUDED)?,
         })
     }
@@ -865,9 +865,9 @@ impl<'c> ImportContracts<'c> {
         ids.into_iter().map(|i| owners[i]).collect()
     }
 
-    /// Whether contract `c` allows `module` by what it lists as allowed (`allowed-imports`,
+    /// Whether contract `c` allows `module` by what it lists as allowed (`allow-imports`,
     /// `relative-imports`), by the module patterns it `matched`. It is asked where the module
-    /// would break the contract otherwise, so the `allowed-imports` entries allowing a module
+    /// would break the contract otherwise, so the `allow-imports` entries allowing a module
     /// that no `relative-imports` entry names are marked.
     fn allows(&self, c: usize, module: Imported<'_>, matched: &[Matched]) -> bool {
         let contract = &self.contracts[c];
@@ -907,13 +907,13 @@ impl<'c> ImportContracts<'c> {
                 let position = forbidden.first_matching(module, indexed)?;
                 let (why, entry) = match forbidden.patterns[position] {
                     ImportPattern::Group(Group::Private) => {
-                        (Why::Private, ("forbidden-imports", position))
+                        (Why::Private, ("forbid-imports", position))
                     }
                     ImportPattern::Entry(_) => (
                         Why::Entry,
                         ("entry-packages", position - contract.entries_from),
                     ),
-                    _ => (Why::Forbidden, ("forbidden-imports", position)),
+                    _ => (Why::Forbidden, ("forbid-imports", position)),
                 };
                 (!self.allows(c, module, matched)).then_some(Breach {
                     why,
@@ -925,13 +925,13 @@ impl<'c> ImportContracts<'c> {
     }
 
     /// Why the name that the import of `module` takes breaks contract `c` by a forbidden name
-    /// alone (`forbidden-imports = ["pkg.db:_*"]`), unless the contract allows it.
+    /// alone (`forbid-imports = ["pkg.db:_*"]`), unless the contract allows it.
     fn forbids_taken(&self, c: usize, module: Imported<'_>, matched: &[Matched]) -> Option<Breach> {
         let forbidden = &self.contracts[c].forbidden;
         let position = forbidden.patterns.iter().position(|p| p.names(module))?;
         (!self.allows(c, module, matched)).then_some(Breach {
             why: Why::Forbidden,
-            entry: Some(("forbidden-imports", position)),
+            entry: Some(("forbid-imports", position)),
         })
     }
 
@@ -955,7 +955,7 @@ impl<'c> ImportContracts<'c> {
     /// Whether contract `c` stops a walk at its step importing `module` by `importer`: it accepts
     /// the import (an import pair of `exclude`), or names the name the import takes, as an allowed import
     /// or as an accepted one of `importer`. The pairs are marked without following the chain past
-    /// them, whatever lies there. `Some` holds the `allowed-imports` entries naming the name: one
+    /// them, whatever lies there. `Some` holds the `allow-imports` entries naming the name: one
     /// is used only where the walk past the step reaches an import that breaks the contract with
     /// its allowing keys empty ([`Run::mark_named`]), as at a statement.
     fn cuts(
@@ -978,7 +978,7 @@ impl<'c> ImportContracts<'c> {
         }
     }
 
-    /// The places of the `allowed-imports` entries of contract `c` naming the name that the
+    /// The places of the `allow-imports` entries of contract `c` naming the name that the
     /// import of `module` takes.
     fn naming(&self, c: usize, module: Imported<'_>) -> impl Iterator<Item = usize> {
         (self.contracts[c].allowed.patterns.iter().enumerate())
@@ -1040,7 +1040,7 @@ impl<'c> ImportContracts<'c> {
         if !pairs.is_empty() {
             let marks = &self.contracts[c].marks;
             // Each entry clearing an import the contract breaks with its allowing keys empty is
-            // used: the pairs accepting it and the `allowed-imports` entries allowing it, a name
+            // used: the pairs accepting it and the `allow-imports` entries allowing it, a name
             // entry too. A walk marks the pair of each step it cuts ([`Self::cuts`]), so a site
             // judged for the names it takes (`!loading`) has its pair marked already, and its
             // entries allowing a forbidden name it takes are marked here, as at a statement.
@@ -1199,7 +1199,7 @@ struct Hop {
     parent: bool,
 }
 
-/// A step of a walk that `allowed-imports` entries stop by the name its import takes: the
+/// A step of a walk that `allow-imports` entries stop by the name its import takes: the
 /// module whose site it is, the module the site loads, and the places of the entries.
 type NamedStep = (u32, ModuleRef, Vec<usize>);
 
@@ -1219,7 +1219,7 @@ enum Findings<'b> {
     Reported(&'b Budget),
 }
 
-/// What judges the `allowed-imports` entries naming the steps the walks of one contract stop,
+/// What judges the `allow-imports` entries naming the steps the walks of one contract stop,
 /// past them ([`Run::mark_named`]): the contracts with their allowing keys empty, and the budget
 /// those judgments share, apart from the walks' own. A walk enters no module holding its
 /// importer, so whether a module leads to an import the contract breaks is kept once for the
@@ -1365,7 +1365,7 @@ pub(crate) fn imp201_imp202(
         return Ok(());
     };
     // The contracts with their allowing keys empty, for the entries judged by a probe of their
-    // own: the importer patterns of `exclude`, and the `allowed-imports` entries naming the steps
+    // own: the importer patterns of `exclude`, and the `allow-imports` entries naming the steps
     // a walk stops.
     let probes = (contracts.contracts.iter().enumerate()).any(|(k, c)| {
         (c.marks.excluded.is_on() && contracts.exempts_importers(k))
@@ -1473,7 +1473,7 @@ fn mark_walked_allowances(
 fn without_allowances(rules: &[ImportBoundaryRule]) -> Vec<ImportBoundaryRule> {
     (rules.iter())
         .map(|r| ImportBoundaryRule {
-            allowed_imports: Vec::new(),
+            allow_imports: Vec::new(),
             exclude: Vec::new(),
             ..r.clone()
         })
@@ -1849,7 +1849,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
 
     /// The walk of contract `c` from the importer `m`: every module a counted import of `m`
     /// leads to through the project's modules, each by a shortest chain, its findings judged as
-    /// `findings` says. `past`: the `allowed-imports` entries naming the steps it stops are
+    /// `findings` says. `past`: the `allow-imports` entries naming the steps it stops are
     /// judged past them ([`Self::mark_named`]). `false` when the walk ran out of `budget`.
     fn walk(
         &mut self,
@@ -2005,7 +2005,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         }
     }
 
-    /// Mark the `allowed-imports` entries of contract `c` naming the steps that the walk from the
+    /// Mark the `allow-imports` entries of contract `c` naming the steps that the walk from the
     /// importer `m` stops (`named`) where the walk would go on past the step to an import the
     /// contract breaks with its allowing keys empty: into a module it does not allow, or to a
     /// site of a module there that breaks it (or may, with `unresolved = "report"`). What each
@@ -2167,7 +2167,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
     /// The steps of a walk of contract `c` out of the module `k`: each module a counted import of
     /// `k` loads anew, after its parent packages, that `enters` takes (the walk from an importer
     /// takes none holding it), with the hop into it. A module outside the project has no steps.
-    /// `named` gets the steps that `allowed-imports` entries stop by the name their import takes.
+    /// `named` gets the steps that `allow-imports` entries stop by the name their import takes.
     fn steps(
         &self,
         c: usize,

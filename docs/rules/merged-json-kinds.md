@@ -33,8 +33,12 @@ data-key = true
 While the rule runs, a value of a declared union admitting `bool` and `int` or `float`
 (`Scalar: TypeAlias = bool | int | float | str | None`), or a sequence or set of one, counts too.
 heki follows the value through assignments, items, values, and subscripts of it (`.get()`,
-`.values()`, `.items()`, iteration), sequences built of it (a list or tuple display, `list()`,
-`zip()`, `sorted()`, `append`), returns, and the calls of the project.
+`.values()`, `.items()`, `next()`, iteration, also in a comprehension or a generator
+expression), sequences built of it (a list or tuple display, `list()`, `zip()`, `sorted()`,
+`append`, a generator yielding it), returns, and the calls of the project. An attribute a row
+declares is followed on instances of the class and of its subclasses
+(`Sub.model_validate_json(text).enum`), except a subclass that declares or stores the attribute
+itself.
 
 The sites are:
 
@@ -45,8 +49,9 @@ The sites are:
 - an argument of a function cached by `functools.cache` or `functools.lru_cache` without
   `typed=True`: `f(1)` returns what `f(True)` cached.
 
-A site in the function is reported there. A project function whose parameter reaches a site is
-reported where a JSON value is passed to it.
+A site in the function is reported there, also one in a comprehension or a generator expression
+over the value, whatever Python version the project targets. A project function whose parameter
+reaches a site is reported where a JSON value is passed to it.
 
 It does not report:
 
@@ -117,6 +122,9 @@ def members(path):
 No fix is offered: keying by kind changes what the set or mapping holds, and its readers.
 
 ## Known limitations
-- An attribute declared `data-value` is found on an instance whose class heki knows exactly; an
-  attribute inherited from a declared class is not followed.
+- An attribute declared `data-value` is found on an instance whose class heki knows exactly.
 - Iterating a JSON object yields its `str` keys, which heki still follows as JSON values.
+- A value handed to a generator expression is not followed into it when the function makes
+  another generator expression (or, before Python 3.12, another comprehension of the same kind):
+  heki keeps one summary for both. Such a scope is taken to give back the items of the value,
+  as a comprehension selecting them does, and no site inside it is reported.
