@@ -10,9 +10,11 @@
 //!
 //! The home's filters on the way to its places are compared too: the tests deciding which keys
 //! or items of a `*` step the walk goes on with. A mirror reading the keys or items there makes
-//! the same test, at the same place below them, or is reported where it reads them. A test of
-//! membership the mirror makes with fewer members is reported with the members it lacks. No
-//! filter is compared at or below a place the mirror misses.
+//! the same test, at the same place below them, or is reported where it reads them. The
+//! mirror's tests of one place count together: their members, prefixes and suffixes make one
+//! set each, whatever joins the tests. A test of membership whose members the mirror's tests
+//! lack is reported with the members it lacks. No filter is compared at or below a place the
+//! mirror misses.
 
 use super::{FunctionMatcher, Overrides};
 use crate::{CheckContext, RuleConfigError};
@@ -550,9 +552,13 @@ impl<'t> PlaceTests<'t> {
             .collect();
     }
 
-    /// Whether a test of the mirror makes the home's `test`, with the members of a test of
-    /// membership: an equal test, a set holding every member, a predicate called with the same
-    /// constants, the same literals at least.
+    /// Whether the mirror's tests here make the home's `test`, with the members of a test of
+    /// membership: an equal test, a predicate called with the same constants, or the literals
+    /// of the home's test among those of the mirror's tests of the same kind. The tests of one
+    /// place count together, so they make a set by their members, prefixes and suffixes
+    /// whatever joins them: `key != "a" and key != "b"` and two `if` statements make
+    /// `key not in ("a", "b")`, `startswith("x-") or startswith("X-")` makes
+    /// `startswith(("x-", "X-"))`.
     fn make(
         &self,
         test: &'t FilterTest,
@@ -581,23 +587,33 @@ impl<'t> PlaceTests<'t> {
                     .copied()
                     .collect()
             };
-            return (candidates.into_iter()).any(|set| sets.shared(home, set) == members.len());
+            return (candidates.into_iter()).any(|set| sets.shared(home, set) == members.len())
+                || members.iter().all(|m| self.holds(m, sets));
         }
-        // A test with every key of the home's: the same literals at least, or the same function,
-        // then called with the same constants.
-        let keys = test_keys(test);
-        let postings: Option<Vec<&Vec<usize>>> = keys.iter().map(|k| self.by_key.get(k)).collect();
-        let Some(postings) = postings else {
-            return false;
-        };
-        let has_every_key = |i: &usize| postings.iter().all(|p| p.binary_search(i).is_ok());
-        let rarest = postings.iter().min_by_key(|p| p.len()).copied();
-        (rarest.into_iter().flatten().filter(|i| has_every_key(i)))
-            .any(|&i| constants_match(constants(test), constants(self.tests[i].0)))
+        // The same function called with the same constants, or every prefix or suffix.
+        if let FilterTest::Call { callee, .. } = test {
+            let calls = self.by_key.get(&TestKey::Call(callee)).into_iter();
+            let mirror = |i: &usize| constants(self.tests[*i].0);
+            return calls
+                .flatten()
+                .any(|i| constants_match(constants(test), mirror(i)));
+        }
+        (test_keys(test).iter()).all(|k| self.by_key.contains_key(k))
+    }
+
+    /// Whether a set tested here holds `member`: through the sets holding it or the sets here,
+    /// whichever are fewer.
+    fn holds(&self, member: &LiteralValue, sets: &Sets<'t>) -> bool {
+        let holding = sets.holding.get(member).map_or(&[][..], Vec::as_slice);
+        if holding.len() <= self.sets.len() {
+            holding.iter().any(|set| self.slot.contains_key(set))
+        } else {
+            (self.sets.iter()).any(|&(set, _)| sets.members[set].binary_search(member).is_ok())
+        }
     }
 
     /// The set tested here lacking the fewest members of the set `home`, the first among
-    /// equals, with the members it lacks.
+    /// equals, with the members no set here holds.
     fn closest_set(&self, home: usize, sets: &Sets<'t>) -> Option<(WalkSite, Vec<LiteralValue>)> {
         // The counts only grow, so the best so far is the best of the counts so far. The sets
         // are in the order of their sites: the first among equals has the lowest slot.
@@ -614,10 +630,9 @@ impl<'t> PlaceTests<'t> {
                 }
             }
         }
-        let &(set, first) = self.sets.get(best.unwrap_or(0))?;
-        let mirror = sets.members[set];
+        let &(_, first) = self.sets.get(best.unwrap_or(0))?;
         let lacking = (sets.members[home].iter())
-            .filter(|m| mirror.binary_search(m).is_err())
+            .filter(|m| !self.holds(m, sets))
             .cloned()
             .collect();
         Some((self.tests[first].1.clone(), lacking))
