@@ -8697,7 +8697,8 @@ impl<'a> Extractor<'a> {
             _ => None,
         };
         if partial.is_some() {
-            let complete = self.cx.call_targets_complete(callable, &target);
+            let complete = self.cx.call_targets_complete(callable, &target)
+                && !self.cx.of_unknown_construction(callable);
             self.held_calls_complete.insert((bb, index), complete);
         }
         let constructs = self.construction(kind);
@@ -9322,7 +9323,11 @@ impl<'a> Extractor<'a> {
     fn callable_targets_complete(&self, var: VarId, callee: &Callee) -> bool {
         match self.held_callable(var) {
             Some(method) => (self.cx).held_targets_complete(&method, self.val(method.recv), callee),
-            None => self.cx.call_targets_complete(self.val(var), callee),
+            None => {
+                let value = self.val(var);
+                self.cx.call_targets_complete(value, callee)
+                    && !self.cx.of_unknown_construction(value)
+            }
         }
     }
 

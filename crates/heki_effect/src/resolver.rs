@@ -10679,10 +10679,19 @@ impl ProjectDecls {
     /// ([`Self::decorated_away_along`]). A value of the class, however typed, may be what such
     /// a call gave ([`TypeCtx::of_unknown_construction`]). For a call in the code `asker` names.
     pub(crate) fn construction_unknown(&self, class: &str, asker: Asker) -> bool {
-        (self.mros_on_paths(class, Chase::Reexports).all().iter()).any(|mro| {
-            (!mro.iter().any(|c| ENUMS.contains(&c.as_str())) && self.binds_new_along(mro, asker))
-                || self.decorated_away_along(mro)
-        })
+        self.decorated_away(class, false)
+            || (self.mros_on_paths(class, Chase::Reexports).all().iter()).any(|mro| {
+                !mro.iter().any(|c| ENUMS.contains(&c.as_str())) && self.binds_new_along(mro, asker)
+            })
+    }
+
+    /// Whether the name of the project class `class` or of a base along an MRO it may have
+    /// holds what a project decorator returns ([`Self::decorated_away_along`]), with
+    /// `bases_only` of a base only: `super()` in a method of a class a decorator replaces
+    /// follows the MRO the class statement made.
+    pub(crate) fn decorated_away(&self, class: &str, bases_only: bool) -> bool {
+        (self.mros_on_paths(class, Chase::Reexports).all().iter())
+            .any(|mro| self.decorated_away_along(&mro[usize::from(bases_only).min(mro.len())..]))
     }
 
     /// The type of the value of a member of the project enumeration `class` (`value`,
@@ -20552,6 +20561,7 @@ impl<'a> TypeCtx<'a> {
             {
                 let recv = val(read.obj);
                 matches!(getters, Callee::Project(keys, _) if self.getter_targets_complete(recv, &read.attr, &keys))
+                    && !self.of_unknown_construction(recv)
             }
             InstKind::Call {
                 callee_var: Some(getter),
@@ -20575,7 +20585,7 @@ impl<'a> TypeCtx<'a> {
             InstKind::Call { callee_var, .. } => {
                 let value = callee_var.and_then(&val);
                 let callee = self.resolve_call(value);
-                self.call_targets_complete(value, &callee)
+                self.call_targets_complete(value, &callee) && !self.of_unknown_construction(value)
             }
             // A generator expression runs the code written there and no other.
             InstKind::MakeGenExpr {
@@ -20616,8 +20626,12 @@ impl<'a> TypeCtx<'a> {
     /// `obj.__getitem__(key)` runs ([`Self::method_targets_complete`]). Python looks the method up
     /// on the class alone, and so does the call unless the instance holds a value of the name,
     /// which leaves the call open: the call's targets are every one the subscript can run when
-    /// they are every one the call can.
+    /// they are every one the call can. An object that may be another than heki types it as
+    /// ([`Self::of_unknown_construction`]) has none as every one.
     fn subscript_targets_complete(&self, obj: Option<&Val>) -> bool {
+        if self.of_unknown_construction(obj) {
+            return false;
+        }
         if let Some(Val::Ref(fqn)) = obj {
             return !self.project.call_rebound(fqn, self.asker());
         }
@@ -20737,7 +20751,8 @@ impl<'a> TypeCtx<'a> {
         };
         let getters = self.resolve_attr_load(val(obj), &name)?;
         Some(
-            matches!(getters, Callee::Project(keys, _) if self.getter_targets_complete(val(obj), &name, &keys)),
+            matches!(getters, Callee::Project(keys, _) if self.getter_targets_complete(val(obj), &name, &keys))
+                && !self.of_unknown_construction(val(obj)),
         )
     }
 
@@ -20885,17 +20900,23 @@ impl<'a> TypeCtx<'a> {
             && !self.of_unknown_construction(recv)
     }
 
-    /// Whether `recv` may be an instance of a class whose call heki does not type as a new
-    /// instance ([`ProjectDecls::construction_unknown`]: a project `__new__`, a project class
-    /// decorator replacing the class), however heki typed it: it may be what such a call gave,
-    /// an object of another class, so a method call on it has none of its targets as every one.
-    /// Only the calls' claim reads it: the value itself stays an instance of the class for
-    /// what is read of it.
+    /// Whether `recv` may be another object than heki takes it for where a class call heki does
+    /// not type as a new instance is involved ([`ProjectDecls::construction_unknown`]: a project
+    /// `__new__`, a project class decorator replacing the class): an instance of such a class,
+    /// however heki typed it, may be what such a call gave, an object of another class, and a
+    /// class object or `super()` of a class a decorator replaces, or one of its bases, is another
+    /// class ([`ProjectDecls::decorated_away`]). A call through it (a method, a property's
+    /// getter, `__call__`, `__getitem__`) has none of its targets as every one. Only the calls' claim reads
+    /// it: the value stays what heki typed for what is read of it.
     pub fn of_unknown_construction(&self, recv: Option<&Val>) -> bool {
         let unknown = |c: &String| self.project.construction_unknown(c, self.asker());
         match recv {
             Some(Val::Inst(class, _)) => unknown(class),
             Some(Val::Union(classes)) => classes.iter().any(unknown),
+            Some(Val::Ref(class) | Val::Class(class)) => {
+                self.project.is_project_class(class) && self.project.decorated_away(class, false)
+            }
+            Some(Val::Super(class)) => self.project.decorated_away(class, true),
             _ => false,
         }
     }
