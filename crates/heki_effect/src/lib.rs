@@ -4668,6 +4668,9 @@ impl FileSummary {
     }
 }
 
+/// The final summaries of a file's functions ([`FileSummary::functions`]).
+type FinalSummaries = FxHashMap<FuncKey, Arc<EffectSummary>>;
+
 /// The final summaries of `old`'s functions with the places of the file moved as `relocation`
 /// says, and the functions whose places callers copy moved among them
 /// ([`EffectSummary::same_for_callers`]); `None` when one holds an offset of the file that
@@ -4675,7 +4678,7 @@ impl FileSummary {
 fn moved_final_facts(
     old: &FileSummary,
     relocation: &positions::Relocation,
-) -> Option<(FxHashMap<FuncKey, Arc<EffectSummary>>, BTreeSet<FuncKey>)> {
+) -> Option<(FinalSummaries, BTreeSet<FuncKey>)> {
     let path = &old.path;
     let mut functions = FxHashMap::default();
     let mut moved = BTreeSet::new();
@@ -6053,7 +6056,7 @@ impl ProjectIndex {
     fn install_moved(
         &mut self,
         mut new_file: FileSummary,
-        functions: FxHashMap<FuncKey, Arc<EffectSummary>>,
+        functions: FinalSummaries,
         relocation: positions::Relocation,
     ) -> IncrementalUpdate {
         let held = (self.files.get(&new_file.path)).and_then(|f| f.opt_in_tables.as_ref());
