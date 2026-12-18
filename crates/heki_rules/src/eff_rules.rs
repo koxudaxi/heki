@@ -46,6 +46,7 @@ use heki_kb::{
     Nondeterminism, WaitKind,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::borrow::Cow;
 use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
@@ -1168,6 +1169,7 @@ mod held_across_io;
 mod lock_retaken;
 mod loop_resets;
 mod never_iterated;
+mod path_held;
 pub(crate) mod recursion_handlers;
 mod retried_effects;
 mod set_order_output;
@@ -1305,6 +1307,16 @@ pub(crate) fn eff124(
     out: &mut Vec<Diagnostic>,
 ) {
     retried_effects::run(cx, unit, out);
+}
+
+/// `EFF125` (opt-in): a path renamed, replaced or deleted while a handle of the function holds
+/// it open, which Windows refuses.
+pub(crate) fn eff125(
+    cx: &CheckContext<'_>,
+    unit: &crate::UnitRun<'_, '_>,
+    out: &mut Vec<Diagnostic>,
+) {
+    path_held::run(cx, unit, out);
 }
 
 /// `forbid` tokens of `[[tool.heki.effect-boundaries]]` and the execution effects each one
@@ -1893,6 +1905,15 @@ impl Boundary {
         names_function(&self.allowances.allow_calls, key)
     }
 
+    /// Whether `allow-calls` names the methods of the type the receiver of `site` is typed with
+    /// that the call runs through it ([`CallSite::through_type`]): a protocol's method, or a
+    /// class's own method that subclasses override. The call is then allowed whatever
+    /// implementation runs, as one of a function the entry names is.
+    fn allows_through(&self, site: &CallSite) -> bool {
+        let mut through = site.through_type().peekable();
+        through.peek().is_some() && through.all(|k| self.allows_callee(k))
+    }
+
     /// A Layer 2 symbol (or one of its modules / classes) that `allow-calls` names.
     fn allows_symbol(&self, cx: &CheckContext<'_>, symbol: &str) -> bool {
         self.allows_named(cx, symbol, symbol)
@@ -1905,22 +1926,18 @@ impl Boundary {
         (self.allowances.allow_calls.iter()).any(|p| p.encloses_def(cx.decls, name, qualname))
     }
 
-    /// Whether `allow-calls` names everything `site` calls: the class it constructs (or one
-    /// of its modules / classes), or each of its project callees; for a call through a value
-    /// typed with a project protocol, also the method the protocol declares
-    /// ([`CallSite::declared`]): the call targets judge such a call by the declaration and by
-    /// the implementations it runs.
+    /// Whether `allow-calls` names everything `site` calls: the methods of the type its
+    /// receiver is typed with that it runs through it ([`Self::allows_through`]), the class it
+    /// constructs (or one of its modules / classes), or each of its project callees.
     fn allows_call(&self, cx: &CheckContext<'_>, site: &CallSite) -> bool {
-        let every_callee =
-            || (site.project_callees().iter()).all(|bc| self.allows_callee(&bc.callee));
-        if let Some(declared) = site.declared() {
-            return self.allows_callee(declared) || every_callee();
+        if self.allows_through(site) {
+            return true;
         }
         match &site.constructs {
             Some(class) => {
                 self.allows_named(cx, class, cx.decls.class_qualname(class).unwrap_or(class))
             }
-            None => every_callee(),
+            None => (site.project_callees().iter()).all(|bc| self.allows_callee(&bc.callee)),
         }
     }
 
@@ -1975,8 +1992,7 @@ impl Boundary {
         }
         if self.marks.is_on() && !self.forbid_calls.called(cx.decls, site).is_empty() {
             let callees = site.project_callees().iter().map(|bc| &bc.callee);
-            site.declared()
-                .into_iter()
+            site.through_type()
                 .chain(callees)
                 .for_each(|k| self.mark_callee(k));
             if let Some(class) = &site.constructs {
@@ -2063,26 +2079,31 @@ impl Boundary {
         let s = cx.index.summary(callee)?;
         let d = cx.index.delivery(site, s).filter(|d| d.into == into)?;
         let runs_body = d.from == s.body_facts();
-        let allowed =
-            runs_body && self.allows_callee(callee) || d.via.is_some_and(|p| self.allows_callee(p));
+        let allowed = runs_body && (self.allows_callee(callee) || self.allows_through(site))
+            || d.via.is_some_and(|p| self.allows_callee(p));
         (!allowed).then_some(d)
     }
 
-    /// Either the generator or the function iterating it can allow a write. A function
+    /// Either the generator or the function iterating it can allow a write, and so can the
+    /// methods of the receiver's type a call runs through ([`Self::allows_through`]). A function
     /// returning the generator runs its own body at a different site.
     fn refusing_callees(
+        &self,
         cx: &CheckContext<'_>,
+        site: &CallSite,
         callee: &FuncKey,
         d: &Delivery<'_>,
-    ) -> impl Iterator<Item = FuncKey> {
+    ) -> Vec<FuncKey> {
         let runs_body = cx
             .index
             .summary(callee)
             .is_some_and(|s| d.from == s.body_facts());
-        runs_body
-            .then(|| callee.clone())
-            .into_iter()
-            .chain(d.via.cloned())
+        let through = (runs_body && self.allows_through(site)).then(|| site.through_type());
+        (runs_body.then_some(callee).into_iter())
+            .chain(through.into_iter().flatten())
+            .chain(d.via)
+            .cloned()
+            .collect()
     }
 
     /// [`Self::counts`] of the body of `callee` at `site`; with `past`, a callee the contract
@@ -2098,9 +2119,7 @@ impl Boundary {
         if let Some((contract, refused)) = past
             && contract.counts(cx, site, callee, Facts::Body).is_none()
         {
-            refused
-                .borrow_mut()
-                .extend(Self::refusing_callees(cx, callee, &d));
+            (refused.borrow_mut()).extend(contract.refusing_callees(cx, site, callee, &d));
         }
         Some(d)
     }
@@ -2687,13 +2706,13 @@ pub(crate) fn eff201(
     {
         cx.reference_sites_by_caller()
     } else {
-        SitesByCaller::default()
+        Cow::default()
     };
     let selects_lambdas = boundaries.iter().any(|b| !b.passed_to.is_empty());
     // Each unit is searched on its own, with its own copy of the boundaries' tables, and the
     // searches of the bare contracts (`unused-allowances`), which share a budget per boundary,
     // run after, in the order of the units and their functions.
-    let sites_pair = (&sites, &references);
+    let sites_pair = (&*sites, &*references);
     let searched: Vec<Result<UnitSearches, RuleConfigError>> = if cx.decls.recording() {
         let search = |unit| search_unit(cx, &boundaries, sites_pair, selects_lambdas, unit);
         cx.units.iter().map(search).collect()
@@ -3319,8 +3338,9 @@ enum DownStep<P> {
 /// the object when a later one through the same parameter does not.
 type ParameterWrite = (usize, u8, NewCond);
 
-/// Without aliases every write to the same parameter shares a route. Otherwise
-/// a relay may pass different earlier stores back to the caller for each write.
+/// Without aliases every write to the same parameter shares a route, unless stores under tests
+/// may have kept the object before the write, which each call decides. Otherwise a relay may
+/// pass different earlier stores back to the caller for each write.
 struct EarlierStores {
     aliases: bool,
     conditions: Vec<NewCond>,
@@ -3337,7 +3357,7 @@ impl EarlierStores {
     }
 
     fn intern(&mut self, cond: &NewCond) -> usize {
-        if !self.aliases || cond.is_empty() {
+        if cond.is_empty() || !self.aliases && !cond.stores_under_tests() {
             return 0;
         }
         *self.ids.entry(cond.clone()).or_insert_with(|| {
@@ -6568,7 +6588,7 @@ impl<'a> Reach<'a> {
             self.refused.push(Refused {
                 node: (bc.callee.clone(), d.from, place, receivers),
                 span: site.span,
-                refusing: Boundary::refusing_callees(cx, &bc.callee, &d).collect(),
+                refusing: b.refusing_callees(cx, site, &bc.callee, &d),
                 passed: Vec::new(),
             });
             self.refused_at.push((i, bc.clone()));
@@ -6673,7 +6693,13 @@ impl<'a> Reach<'a> {
                 _ => String::new(),
             };
             let name = effect_name(*effect);
-            let message = forbids(format!("`{}` reaches {name} (`{sink}`{via})", key.qualname));
+            // The report spells the effect as the `forbid` token naming it alone does
+            // (`blocking-db`), and the baseline key keeps its catalog name (`blocking_db`).
+            let token = name.replace('_', "-");
+            let message = forbids(format!(
+                "`{}` reaches {token} (`{sink}`{via})",
+                key.qualname
+            ));
             let chain: Vec<&CallHop> = found.chain.iter().collect();
             let claim_sinks = (found.chain.last())
                 .and_then(|h| {

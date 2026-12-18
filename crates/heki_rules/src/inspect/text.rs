@@ -2,7 +2,9 @@
 //! hops shown by its first two and last two hops. Every place is the file relative to the
 //! project root, as the header gives the function's, and the line.
 
-use super::{HandleInfo, Hop, InspectReport, Location, ParamChangeInfo, StartInfo};
+use super::{
+    HandleInfo, Hop, InspectReport, Location, ParamChangeInfo, StartInfo, TimeoutInfo, WaitInfo,
+};
 use heki_diagnostics::{Cell, Stylesheet};
 use std::fmt::Write;
 
@@ -120,6 +122,50 @@ fn start_text(s: &Stylesheet, t: &StartInfo, module: &str) -> String {
     }
     parts.extend(t.handle.iter().map(|h| handle_text(s, t, h, module)));
     parts.join(", ")
+}
+
+/// A wait on one line: the call, how far down, and where its timeout comes from in plain words.
+fn wait_text(s: &Stylesheet, w: &WaitInfo) -> String {
+    let how = if w.direct {
+        "directly".to_owned()
+    } else {
+        format!("{} calls down", w.chain.len())
+    };
+    format!("{} ({}), {how}, {}", w.call, w.runs, timeout_text(s, w))
+}
+
+/// Where the timeout of `w` comes from: the value and the call deciding it, unless that is the
+/// function's own parameter.
+fn timeout_text(s: &Stylesheet, w: &WaitInfo) -> String {
+    let t: &TimeoutInfo = &w.timeout;
+    let at = s.path_line(&t.path, t.line);
+    let value = t.text.as_deref().map(|v| format!("`{v}`"));
+    let names = |params: &[String]| {
+        let names: Vec<String> = params.iter().map(|p| format!("`{p}`")).collect();
+        names.join(" and ")
+    };
+    let value = value.unwrap_or_default();
+    match t.source {
+        "absent" if t.default => format!("no timeout (left out at {at}, default {value})"),
+        "absent" if t.text.is_some() => format!("no timeout ({value} at {at})"),
+        "absent" => "no timeout".to_owned(),
+        "constant" if t.default => {
+            format!("timeout {value}, the default of a parameter left out at {at}")
+        }
+        "constant" => format!("timeout {value} at {at}, a constant"),
+        "parameter" => format!("timeout is parameter {} as given", names(&t.params)),
+        "derived" => format!(
+            "timeout computed from parameter {}: {value} at {at}",
+            names(&t.params)
+        ),
+        "deadline" => {
+            let deadline = (t.deadline.as_deref())
+                .map_or("a deadline".to_owned(), |d| format!("the deadline `{d}`"));
+            format!("timeout left to {deadline}: {value} at {at}")
+        }
+        _ if t.text.is_some() => format!("timeout {value} at {at}, not followed further"),
+        _ => format!("timeout passed at {at}, not followed further"),
+    }
 }
 
 /// What the function making the call does with the object ending the party: the calls ending
@@ -264,6 +310,15 @@ pub fn render_text(r: &InspectReport, styles: &Stylesheet) -> String {
     }
     if !starts.is_empty() {
         sections.push(Section::new("starts", None::<String>, starts));
+    }
+    // Most functions wait on nothing that takes a timeout: the section is left out then.
+    let mut waits = String::new();
+    for w in &r.waits {
+        let _ = writeln!(waits, "  {}", wait_text(s, w));
+        chain_lines(s, &mut waits, "    ", &w.chain);
+    }
+    if !waits.is_empty() {
+        sections.push(Section::new("waits", None::<String>, waits));
     }
     let changes = changes_text(s, r);
     sections.push(Section::new("changes", none(&changes), changes));
@@ -420,6 +475,14 @@ pub fn render_text(r: &InspectReport, styles: &Stylesheet) -> String {
         }
         if e.roles != ["call"] {
             notes.push(e.roles.join(", "));
+        }
+        if let Some(fixture) = &e.fixture {
+            let how = match fixture.by {
+                "autouse" => "autouse fixture",
+                "usefixtures" => "usefixtures",
+                _ => "fixture",
+            };
+            notes.push(format!("{how} {}", fixture.name));
         }
         if e.candidates > 1 {
             notes.push(format!("1 of {} candidates", e.candidates));

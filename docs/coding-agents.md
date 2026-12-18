@@ -267,7 +267,6 @@ name = "generation-store"
 targets = ["pkg.model.DataModel.fields"]
 allowed-writers = ["Store.*"]
 message = "fields change only through GenerationStore, which keeps the index in step: use GenerationStore.set_fields()"
-fail = true
 ```
 
 Put the contracts and the baseline path in `heki.toml`, and give that file an owner
@@ -294,8 +293,10 @@ nor reads the clock or a random value through the calls heki tags
 ([Values that change from run to run](contracts/effects.md#values-that-change-from-run-to-run)
 lists them and the forms left out, such as `time.localtime()`). Replace `app` and the names with
 yours, and record what already crosses the walls with `heki check --update-baseline`. A baseline
-that exists already refuses the new findings: delete it and record it again
-([Ratchet baselines](adoption.md#ratchet-baselines)).
+that exists already refuses the new findings: record them into it with `--record-contract` and
+each wall's name (`heki check --update-baseline --record-contract package-entries
+--record-contract process-and-sleep --record-contract core-is-pure`,
+[Ratchet baselines](adoption.md#ratchet-baselines)).
 
 ```toml
 # heki.toml
@@ -304,23 +305,20 @@ baseline = "heki-baseline.toml"
 [[import-boundaries]]   # experimental
 name = "package-entries"
 entry-packages = ["app.billing", "app.shipping"]
-forbidden-imports = ["<private>"]
+forbid-imports = ["<private>"]
 message = "import what the package's __init__.py exports, and export a name there before using it outside"
-fail = true
 
 [[call-owners]]
 name = "process-and-sleep"
 targets = ["time.sleep", "subprocess.*"]
 allowed-callers = ["app.system"]
 message = "run commands with app.system.run_command() and wait with app.system.wait()"
-fail = true
 
 [[effect-boundaries]]
 name = "core-is-pure"
 scopes = ["app.core.*"]
 forbid = ["blocking", "nondeterminism"]
 message = "pass the time and the data in as arguments: app.core computes, its callers do the I/O"
-fail = true
 ```
 
 - `entry-packages` lets the rest of the project import `app.billing` and the names its
@@ -355,9 +353,10 @@ maintainers want kept.
 
 `heki recommend` lists the contracts the code already keeps. They are invariants of today, not
 architectural intent, and an agent that copies every one of them, or every existing writer,
-caller, or import into an `allowed-*` list, writes today's debt into the architecture. Declare the
-wall the team wants, and record what already crosses it in a [Ratchet baseline](adoption.md#ratchet-baselines),
-so that the old violations can only shrink and a new one fails at once.
+caller, or import into an allowed list (`allowed-*`, `allow-imports`), writes today's debt into
+the architecture. Declare the wall the team wants, and record what already crosses it in a
+[Ratchet baseline](adoption.md#ratchet-baselines), so that the old violations can only shrink and
+a new one fails at once.
 
 [`heki init --contracts high`](getting-started.md#set-up-a-repository-heki-init) (experimental)
 takes the candidates as they are, but only those the code keeps with high confidence, and only
@@ -382,17 +381,18 @@ To stop agents from copying a legacy API into new code, see
 
 1. The agent inspects the code with `heki recommend`, `heki inspect`, and `heki inspect
    --imports`.
-2. It proposes a thin ideal wall in `heki.toml`, with `fail = true` on each table and a `message` that
-   says what to write instead. The old and undesired writers, readers, callers, and imports stay
-   out of `allowed-*`.
+2. It proposes a thin ideal wall in `heki.toml`, with a `message` on each table that says what to
+   write instead. The old and undesired writers, readers, callers, and imports stay
+   out of the allowed lists.
 3. The maintainer approves the change to `heki.toml`, which is protected by `CODEOWNERS`.
-4. The violations that exist today go to the baseline:
-   `heki check --baseline heki-baseline.toml --update-baseline`. A baseline refuses new findings
-   once it exists, so the maintainer deletes the one `heki init` wrote, if any, before it is
-   recorded again.
+4. The maintainer records the violations that exist today in the baseline with one command:
+   `heki check --baseline heki-baseline.toml --update-baseline --record-contract <name>` over a
+   baseline that exists, such as the one `heki init` wrote, adds only the new wall's findings and
+   refuses any other new finding. Without a baseline yet, the same command without
+   `--record-contract` writes the first one.
 
 The agent presents the change as a small diff: what each wall protects, why, and how many old
-violations enter the baseline. It never widens an `allowed-*` list, loosens `forbid`, grows the
+violations enter the baseline. It never widens an allowed list, loosens `forbid`, grows the
 baseline, or adds a suppression without the maintainer's approval. The
 [Agent Skill](#agent-skill-experimental) carries this protocol in `references/contracts.md`.
 
@@ -400,8 +400,8 @@ baseline, or adds a suppression without the maintainer's approval. The
 
 Before approving a pull request that adds or changes contracts:
 
-1. No `allowed-*` list holds a legacy workaround: every entry is a function or module that should
-   write, read, call, or import the target.
+1. No allowed list (`allowed-*`, `allow-imports`) holds a legacy workaround: every entry is a
+   function or module that should write, read, call, or import the target.
 2. Every `message` says what to write instead, so that an agent can act on it.
 3. `heki.toml`, the baseline, and the CI configuration are protected by `CODEOWNERS`.
 4. The baseline did not grow, and no new suppression comment hides a report. With
@@ -418,11 +418,13 @@ Before approving a pull request that adds or changes contracts:
 
 A [Stop hook](https://code.claude.com/docs/en/hooks) runs when Claude Code is about to end its turn.
 With it, the agent needs no heki call while it works. The script below runs `heki check` and, when
-it exits with 1 (findings that fail the run), sends the text to the agent and keeps it working.
-Exit code 2 of the hook means "block, and read stderr". heki's own failure (exit code 2, or no
-`heki` on the path) lets the turn end, so a configuration error does not loop. The hook input has
+it does not pass, sends the text to the agent and keeps it working: exit code 1 (findings that
+fail the run) and exit code 2 (a run that could not check, such as a baseline that cannot be read
+or a configuration error) alike. Exit code 2 of the hook means "block, and read stderr". On the
+first stop, only a missing `heki` on the path lets the turn end without a check. The hook input has
 `stop_hook_active`, which is `true` while Claude Code is already continuing because of a stop hook.
-The script stops blocking then, so it hands a failing run back once per stop.
+The script stops blocking then, so it hands a failing or broken run back once per stop and never
+loops.
 
 ```sh
 #!/bin/sh
@@ -431,9 +433,8 @@ input=$(cat)
 case $input in
   *'"stop_hook_active":true'* | *'"stop_hook_active": true'*) exit 0 ;;
 esac
-report=$(heki check 2>&1)
-status=$?
-[ "$status" -eq 1 ] || exit 0
+command -v heki >/dev/null 2>&1 || exit 0
+report=$(heki check 2>&1) && exit 0
 printf '%s\n' "$report" >&2
 exit 2
 ```
@@ -462,16 +463,16 @@ One pull request adds the walls, and every later pull request, from a person or 
 against them. Replace `app` with your package.
 
 1. Run the default rules, then let `heki init` write `heki.toml` with the walls the code already
-   keeps and a baseline of today's findings:
+   keeps. The baseline waits for step 3, when every wall is in:
 
     ```console
     $ uvx heki check
-    $ uvx heki init --contracts high
+    $ uvx heki init --contracts high --no-baseline
     ```
 
     Look over `heki.toml` before you commit it. Each enabled table is a decision once you keep it.
 
-2. Add the walls the team wants beyond those to `heki.toml`, with `fail = true` on each wall.
+2. Add the walls the team wants beyond those to `heki.toml`. Their reports fail the run.
    heki reads the first of `heki.toml`, `.heki.toml`, and `pyproject.toml` it finds and does not
    merge them: a project that already has `[tool.heki]` in `pyproject.toml` must move every
    setting into `heki.toml` (without the `tool.heki` prefix), or they stop applying:
@@ -489,12 +490,12 @@ against them. Replace `app` with your package.
     targets = ["app.models.Order.items"]
     allowed-writers = ["app.store.*"]
     message = "change Order.items through app.store"
-    fail = true   # the default: the contract's reports fail the run
     ```
 
 3. Record today's findings, the old crossings of the walls and the suppression comments there
-   are among them, so that only new ones fail. A baseline refuses new findings once it exists, so
-   delete the one `heki init` wrote, if any, before you record it again:
+   are among them, so that only new ones fail. A baseline refuses new findings once it exists: a
+   wall added later records its old violations with `--record-contract` and its name
+   ([Ratchet baselines](adoption.md#ratchet-baselines)).
 
     ```console
     $ uvx heki check --update-baseline
@@ -612,6 +613,7 @@ $ printf '%s\n' app.users.load_user 'app.orders.*' | heki inspect - --output-for
 | `function` | the function: full name, module, kind, definition lines, `async`, `generator`, `abstract`, `stub`, class, decorators, parameters, the call that offloads it to a thread or process pool, and whether a caller drives it without an event loop |
 | `effects` | the network, database, file, subprocess, sleep, and lock waits it reaches, and the clients and queries it creates, each with the shortest call chain |
 | `starts` | the processes and threads it starts, itself or through calls (`party`: `process`, `thread`, or `thread_or_process` for a pool that may run either), each with the library call, the call chain, what the call hands the party (`argv`, `env`, `cwd`, `target`: the variable's name or the expression, and the parameters it may be), whether the call waits for it (`waits`), and what the function making the call does with the object ending it (`handle`: the calls there ending it, `with` for the end of a `with` over it, `returned_as` `result` or `result[i]`, and `kept_in` attributes and globals) |
+| `waits` | the waits it reaches whose library call takes a timeout (a lock's `acquire`, `Event.wait`, `Queue.get`, `Future.result`, `Popen.wait`, `subprocess.run`), itself or through calls, each with the library call, the call chain, and where the timeout comes from (`timeout.source`: `absent` when the call leaves it out or passes `None` and waits without a limit, `constant` for a literal or a module constant, `parameter` for a parameter of the function as it is on every path, `derived` for a value computed from its parameters or replaced on some path (`if timeout is None: timeout = 5`), `deadline` for a value computed from a local holding a clock reading plus a budget (`deadline = time.monotonic() + timeout`), and `other`, also for a value computed from a constant or a default up the chain), followed up the chain through the parameters it is, with the parameters (`params`), the deadline's name (`deadline`), the value as written (`text`; `default` when it is the default of a parameter the call leaves out), and the call deciding it (`path`, `line`). Through callees, one wait per kind of effect, the one `effects` shows. Opt-in: computed only for `heki inspect`; no rule reads it |
 | `changes` | the parameters, `self` attributes, other objects' attributes, module globals, and closure cells it changes, directly or through calls, with the call chain to the change |
 | `retains` | the parameters it stores where they outlive the call |
 | `only_reads` | its parameters annotated with a mutable container (`list`, `dict`, `set`), those it and every function it hands them to only read (no change, no store, every call resolved), those whose uses the read-only type (`Sequence`, `Mapping`, `AbstractSet`) allows, those whose name it binds once, and, by parameter it only reads, the kinds of read that reach the object here and in the functions it is handed to (`reads`). These are the function's facts: `heki recommend` also checks that no project subclass of the argument's class changes it in one of those reads, so a parameter listed here is no proof that every override only reads |
@@ -623,7 +625,7 @@ $ printf '%s\n' app.users.load_user 'app.orders.*' | heki inspect - --output-for
 | `patches` | the function's own calls of library rows that change state a test or a scope undoes later (`monkeypatch.setattr`, `delitem`, `setenv`, `syspath_prepend`, `chdir`, `context()`), each with the call, its place, what it changes (`target`, and `key` when the call spells it as a string), `undo` (`old-value`: the old value, or its absence, is recorded whatever it was; `if-present`: recorded only when the name is present, so a delete of an absent name with `raising=False` (`raising_false`) records nothing and what code adds under that name afterwards stays; `whole`: the whole container is restored; `scope`: every call on the object the block yields is undone when it exits). Absent for none |
 | `purity` | `pure`, `impure` with the reasons (`starts_processes` and `starts_threads` among them), or `unknown` with the reasons. Whatever the verdict, the functions below it whose calls heki cannot resolve, nearest first, each with the call chain to it, and what the verdict assumes |
 | `callees` | the project functions its calls run, in the order of the calls, each with the place of the call and `candidates`, how many functions the call may run (1: heki resolved it to that function alone. A call of a method subclasses override lists each of them). Calls heki cannot resolve and library calls are not in it (`purity.unknown_reach`, `effects`) |
-| `callers` | who calls it, whether in a loop. With `--callers`, transitively |
+| `callers` | who calls it, whether in a loop. For a pytest fixture, also the tests and fixtures pytest calls it for (`fixture`: the name they request, and `by` a `parameter`, a `usefixtures` mark, or an `autouse` fixture in their scope), as pytest looks the names up from each test, the fixtures' too. With `--callers`, transitively |
 | `reports` | what `heki check` reports in it. With `--callers`, also above it |
 | `contracts` | the contracts that name it, with its roles in them, and the contracts the reports above are of (role `reported`) |
 

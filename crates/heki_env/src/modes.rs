@@ -14,9 +14,9 @@ use std::fmt;
 pub const UNRESOLVED: &[&str] = &["ignore", "report"];
 
 /// `unresolved` of an ownership contract (`write-owners`, `read-owners`, `call-owners`): whether
-/// writes, reads, or calls heki cannot tie to a class are reported, and with `unique`, an access
-/// on an object of unknown class only under a name no project class outside the targets has.
-pub const UNRESOLVED_OWNERS: &[&str] = &["ignore", "report", "unique"];
+/// writes, reads, or calls heki cannot tie to a class are reported, with `unique` an access on
+/// an object of unknown class only under a name no project class outside the targets has.
+pub const UNRESOLVED_OWNERS: &[&str] = &["unique", "ignore", "report"];
 
 /// `fresh-objects`: whether writes that construct the object they write are a violation.
 pub const FRESH_OBJECTS: &[&str] = &["allow", "report"];

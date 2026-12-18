@@ -40,6 +40,7 @@ mod edited;
 pub use edited::{FactChange, OffsetMap, Restated};
 mod environment;
 pub mod fresh;
+pub mod fs_paths;
 pub mod guarded;
 pub mod guards;
 pub mod handlers;
@@ -77,6 +78,8 @@ mod stub_types;
 mod summary;
 pub mod task_scopes;
 pub mod types;
+pub mod waits;
+pub mod walks;
 mod witness;
 
 pub use cache_flow::{
@@ -109,11 +112,12 @@ pub use readonly::{container_call_receiver, container_mutator};
 pub use report::{BoundaryReport, boundary_reports, boundary_reports_in};
 pub use resolver::{
     ATTR_HOOKS, Asker, Callee, CapturedParams, ClassDecl, CopyMade, DeclKeys, DeclPasses,
-    FamilyMembers, FamilyOpen, ForwardedReturn, ForwardingCall, FunctionDecl, HeldSentinel,
-    HookSite, KeyKind, LazyListing, LazyModule, ModuleDecls, ModuleLayout, NamedAttr, ProjectDecls,
-    ReadOnlyAttr, ReadOnlyKind, RestoredBy, StrConstant, StrValue, TypeCtx, UnsetPath, Val,
-    WriteHook, aliases_of, detect_source_roots, func_qualname, is_source_dir, module_name_for_path,
-    module_prefix, resolve_relative_module, self_aliases,
+    FamilyMembers, FamilyOpen, FixtureCaller, FixtureCallers, ForwardedReturn, ForwardingCall,
+    FunctionDecl, HeldSentinel, HookSite, KeyKind, LazyListing, LazyModule, ModuleDecls,
+    ModuleLayout, NamedAttr, ProjectDecls, ReadOnlyAttr, ReadOnlyKind, RequestedBy, RestoredBy,
+    StrConstant, StrValue, TypeCtx, UnsetPath, Val, WriteHook, aliases_of, detect_source_roots,
+    func_qualname, is_source_dir, module_name_for_path, module_prefix, resolve_relative_module,
+    self_aliases,
 };
 pub use summary::BLOCKING_EFFECTS;
 
@@ -926,6 +930,14 @@ pub enum KeptBy {
     /// A link into an object a call of a project function returned (`Escape::Into`): the value
     /// is as public as its holder, kept unless that call returns a new object there.
     Holder(NewFrom),
+    /// The value of the object's attribute `.0` is stored: the object is still new, but what
+    /// the attribute holds may be held elsewhere, so a change of it in place constructs nothing.
+    /// Only the questions of such changes carry it.
+    Part(String),
+    /// A [`KeptBy::Part`] of attribute `.0`, then the object handed to these parameters of
+    /// project functions (sorted): ended when one of those callees rebinds the attribute
+    /// ([`EffectSummary::rebinds_param_attr`]), as a rebinding in the function itself ends it.
+    PartUntil(String, Vec<(FuncKey, u8)>),
 }
 
 /// What a call tells of the tests its callee makes of its parameters ([`MayGiven`]): the
@@ -1084,6 +1096,12 @@ impl NewCond {
 
     pub(crate) fn prior(&self) -> Option<&Prior> {
         self.0.as_ref()?.prior.as_deref()
+    }
+
+    /// Whether stores under tests of the function's inputs may have kept a parameter's object
+    /// before the write: each call decides them by what it passes.
+    pub fn stores_under_tests(&self) -> bool {
+        self.prior().is_some_and(|p| !p.tested.is_empty())
     }
 
     pub(crate) fn share_with(&mut self, aliases: u64) {
@@ -1989,6 +2007,11 @@ pub struct EffectSummary {
     /// [`Self::lock_facts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locks: Option<Box<LockFacts>>,
+    /// The `EFF125` facts: the paths the function renames, replaces or deletes whenever it
+    /// returns normally, in its own names (`None` when it changes none, as most functions;
+    /// propagated).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_changes: Option<Box<fs_paths::PathChanges>>,
     /// The `EFF110` facts: the objects allowing one operation at a time the function uses when
     /// its body runs, itself or through the calls that run there on its task, in its own names,
     /// unless it holds a lock there (`None` when it uses none, as most functions; read through
@@ -2115,6 +2138,16 @@ pub struct EffectSummary {
     /// as most functions, and while no rule reads them: [`OptInFacts::data_values`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_values: Option<Box<data_values::DataValueFacts>>,
+    /// Where the pathnames git lists without `-z` flow in the function (`DATA105`; `None` when
+    /// none does, as most functions, and while the rule does not run:
+    /// [`OptInFacts::listed_paths`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_paths: Option<Box<data_values::listed::ListedFacts>>,
+    /// What the function reads of the documents its parameters hold (`MUT209`; `None` while no
+    /// `walk-mirrors` contract is declared, [`Contracts::walks`], and for a function without
+    /// parameters that reads none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub walks: Option<Box<walks::WalkFacts>>,
     /// What the contracts whose function tables select methods with their overrides say of the
     /// function as an override ([`Contracts::override_roles`]), a local fact, `None` while they
     /// say nothing.
@@ -2135,6 +2168,12 @@ pub struct EffectSummary {
     /// [`ExecEffectKind::ProcessStart`] and [`ExecEffectKind::ThreadStart`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub party_starts: Vec<starts::PartyStart>,
+    /// Where the waits of the function's own body take their timeout from, and what its project
+    /// calls pass to their callees' parameters ([`waits::WaitFacts`]). `None` for none, and
+    /// while no reader asks for them ([`OptInFacts::waits`]). Never propagated: a caller reaches
+    /// them through the chains of the blocking effects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<Box<waits::WaitFacts>>,
     /// `EFF124`: what the function returns where its parameters are instances of some classes
     /// ([`attempts::ReturnsByClass`]); `None` when no value it returns tells anything, and while
     /// [`OptInFacts::raise_effects`] is off. Never propagated.
@@ -2886,6 +2925,8 @@ impl EffectSummary {
             }
         }
         out.param_inplace_sites.clear();
+        // Read only by `heki inspect`, never by a rule or a caller's summary.
+        out.waits = None;
         if let Some(r) = &mut out.raises {
             r.without_locations();
         }
@@ -2893,6 +2934,8 @@ impl EffectSummary {
             i.without_locations();
         }
         out.data_values = (out.data_values).map(|d| Box::new(d.without_locations()));
+        out.listed_paths = (out.listed_paths).map(|d| Box::new(d.without_locations()));
+        out.walks = (out.walks).map(|w| Box::new(w.without_locations()));
         out.set_order = (out.set_order).map(|o| Box::new(o.without_locations()));
         out.retyped_param_changes = None;
         // Which parameters a caller's report may enter is a fact, the lines are positions.
@@ -2913,6 +2956,7 @@ impl EffectSummary {
         }
         out.iterations = out.iterations.map(|f| Box::new(f.without_locations()));
         out.locks = out.locks.map(|l| Box::new(l.without_locations()));
+        out.path_changes = (out.path_changes).map(|p| Box::new(p.without_locations()));
         out.exclusive =
             (out.exclusive).map(|uses| Box::new(one_at_a_time::without_locations(&uses)));
         out.iterated = out.iterated.map(|i| Box::new(i.without_locations()));
@@ -3000,6 +3044,7 @@ impl EffectSummary {
             unresolved_access_sites: BTreeSet::new(),
             computed_reads: None,
             dispatch: None,
+            waits: None,
             ..s.clone()
         };
         without_local(self) == without_local(other) && self.same_facts(other)
@@ -3040,6 +3085,13 @@ impl EffectSummary {
     /// [`Self::locks`], to add facts to.
     pub(crate) fn lock_facts_mut(&mut self) -> &mut LockFacts {
         self.locks.get_or_insert_with(Box::default)
+    }
+
+    /// Add the `EFF125` facts of `other`: a change of a path either definition makes.
+    pub(crate) fn absorb_path_changes(&mut self, other: Option<Box<fs_paths::PathChanges>>) {
+        for (name, change) in other.into_iter().flat_map(|o| o.0) {
+            (self.path_changes.get_or_insert_with(Box::default)).add(name, change);
+        }
     }
 
     /// Add the `EFF109` facts of `other` ([`LockFacts::absorb`]).
@@ -4182,6 +4234,30 @@ impl CallSite {
         self.dispatch.as_ref()?.declared.as_ref()
     }
 
+    /// The methods of the type the receiver is typed with that the call runs through it: the
+    /// method a protocol declares ([`Self::declared`]), or, when some callees are overrides
+    /// in subclasses of the receiver's class that run only on instances of them
+    /// ([`Dispatch::providers`], [`Dispatch::item_overrides`]), the other callees, which the
+    /// class itself runs. None for a receiver of a union, and for one whose class no subclass
+    /// overrides the method of: the callees are what the call runs.
+    pub fn through_type(&self) -> impl Iterator<Item = &FuncKey> {
+        let dispatch = self.dispatch.as_deref();
+        let declared = dispatch.and_then(|d| d.declared.as_ref());
+        let overridden = dispatch.filter(|d| {
+            declared.is_none()
+                && !d.of_union
+                && (!d.providers.is_empty() || !d.item_overrides.is_empty())
+        });
+        let own = overridden.into_iter().flat_map(move |d| {
+            let callees = self.project_callees().iter();
+            (0u16..).zip(callees).filter_map(move |(i, bc)| {
+                let provided = d.providers.binary_search_by_key(&i, |(p, _)| *p).is_ok();
+                (!provided && d.item_overrides.binary_search(&i).is_err()).then_some(&bc.callee)
+            })
+        });
+        declared.into_iter().chain(own)
+    }
+
     /// Parameters of the caller the receiver of a class method's or a static method's call may be
     /// ([`Dispatch::recv_params`]).
     pub fn recv_params(&self) -> u64 {
@@ -5057,6 +5133,8 @@ pub struct OptInFacts {
     pub set_order: bool,
     /// [`EffectSummary::data_values`] (`DATA102`, `DATA103`).
     pub data_values: bool,
+    /// [`EffectSummary::listed_paths`] (`DATA105`).
+    pub listed_paths: bool,
     pub call_cycles: bool,
     /// [`OptInTables::unawaited_handoffs`] (`EFF115`, `EFF116`).
     pub unawaited_handoffs: bool,
@@ -5072,6 +5150,8 @@ pub struct OptInFacts {
     /// `ExecEffectKind::ThreadStart`, [`EffectSummary::party_starts`]), which `heki inspect`
     /// shows. No rule reads them yet.
     pub starts: bool,
+    /// [`EffectSummary::waits`], which `heki inspect` shows. No rule reads them.
+    pub waits: bool,
     /// [`EffectSummary::holds_task_scope`], and the references handing a project function on
     /// ([`FileSummary::reference_sites`]) with the ones that hand a generator function to a call
     /// making it a context manager ([`CallSite::into_wrapper`]) (`EFF119`).
@@ -5110,6 +5190,8 @@ pub struct OptInFacts {
     /// no contract names them: the facts `heki recommend`'s boundaries forbidding
     /// `reads-environment` are drawn from.
     pub environment: bool,
+    /// [`EffectSummary::path_changes`] (`EFF125`).
+    pub path_changes: bool,
 }
 
 impl OptInFacts {
@@ -5128,12 +5210,14 @@ impl OptInFacts {
         parameter_methods: false,
         set_order: true,
         data_values: true,
+        listed_paths: true,
         call_cycles: true,
         unawaited_handoffs: true,
         guarded: true,
         checkpoints: true,
         output: true,
         starts: true,
+        waits: true,
         task_scopes: true,
         fresh_returns: true,
         imports: true,
@@ -5146,6 +5230,7 @@ impl OptInFacts {
         imported_modules: true,
         slot_classes: true,
         environment: false,
+        path_changes: true,
     };
 
     /// Whether the summaries keep the effect `e` of the catalog calls and declared functions:

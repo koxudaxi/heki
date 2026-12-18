@@ -2307,6 +2307,7 @@ impl Indexed {
             runtime: env.runtime,
             allowance_uses,
             project_shared,
+            sites: None,
         };
         check_project(units, cfg, &env.kb, index, &self.selection, &extras)
     }

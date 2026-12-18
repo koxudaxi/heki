@@ -78,6 +78,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "fixture": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FixtureUse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a test or a fixture that requests the function as a pytest fixture, which pytest\ncalls for it: the name it requests and how."
+        },
         "fqn": {
           "description": "The caller.",
           "type": "string"
@@ -423,7 +434,7 @@
       "additionalProperties": false,
       "properties": {
         "kind": {
-          "description": "The contract table: `write-owners`, `read-owners`, `call-owners`, `effect-boundaries`, `readonly-returns`, `invalidation`, `import-boundaries`, or `ecosystem`.",
+          "description": "The contract table: `write-owners`, `read-owners`, `call-owners`, `effect-boundaries`, `readonly-returns`, `invalidation`, `import-boundaries`, `walk-mirrors`, or `ecosystem`.",
           "enum": [
             "write-owners",
             "read-owners",
@@ -432,6 +443,7 @@
             "readonly-returns",
             "invalidation",
             "import-boundaries",
+            "walk-mirrors",
             "ecosystem"
           ],
           "type": "string"
@@ -484,6 +496,7 @@
         "https://heki.koxudaxi.dev/configuration/#readonly-returns",
         "https://heki.koxudaxi.dev/configuration/#invalidation",
         "https://heki.koxudaxi.dev/configuration/#import-boundaries",
+        "https://heki.koxudaxi.dev/configuration/#walk-mirrors",
         "https://heki.koxudaxi.dev/configuration/#named-groups",
         "https://heki.koxudaxi.dev/configuration/#reasons-for-allowances",
         "https://heki.koxudaxi.dev/configuration/#several-configuration-files",
@@ -508,6 +521,7 @@
         "https://heki.koxudaxi.dev/cli-reference/#heki-version",
         "https://heki.koxudaxi.dev/coding-agents/#what-a-function-does-heki-inspect-experimental",
         "https://heki.koxudaxi.dev/coding-agents/#facts-of-every-function-for-project-tests-experimental",
+        "https://heki.koxudaxi.dev/contracts/walk-mirrors/#listing-the-places-heki-inspect-walk",
         "https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init"
       ],
       "type": "string"
@@ -720,6 +734,30 @@
         "help",
         "kind",
         "message"
+      ],
+      "type": "object"
+    },
+    "FixtureUse": {
+      "additionalProperties": false,
+      "description": "The request of a test or a fixture for which pytest calls a fixture function.",
+      "properties": {
+        "by": {
+          "description": "`parameter` (a parameter of that name), `usefixtures` (a mark of the test, its class, or\nits module), or `autouse` (an autouse fixture of that name in the test's scope).",
+          "enum": [
+            "parameter",
+            "usefixtures",
+            "autouse"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "description": "The fixture name requested.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "by"
       ],
       "type": "object"
     },
@@ -1260,6 +1298,13 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "waits": {
+          "description": "The waits it reaches that take a timeout, with where each timeout comes from.",
+          "items": {
+            "$ref": "#/$defs/WaitInfo"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -1274,6 +1319,7 @@
         "purity",
         "effects",
         "starts",
+        "waits",
         "changes",
         "retains",
         "only_reads",
@@ -2502,6 +2548,69 @@
       ],
       "type": "object"
     },
+    "TimeoutInfo": {
+      "additionalProperties": false,
+      "description": "Where the timeout of a wait comes from: the call on the chain that decides it.",
+      "properties": {
+        "deadline": {
+          "description": "`deadline`: the local holding the deadline, when the source names it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default": {
+          "description": "`text` is the default of a parameter the deciding call leaves out.",
+          "type": "boolean"
+        },
+        "line": {
+          "description": "Its line.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "params": {
+          "description": "`parameter`, `derived`: the parameters of the function.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "The file of the deciding call, relative to the project root: the wait, or the call on\nthe chain passing the value on.",
+          "type": "string"
+        },
+        "source": {
+          "description": "`absent` (left out, or `None`: the call waits without a limit), `constant` (a literal or\na module constant), `parameter` (a parameter of the function, as it is), `derived`\n(computed from parameters of the function), `deadline` (computed from a local holding a\nclock reading plus a budget), or `other` (a value heki does not follow further).",
+          "enum": [
+            "absent",
+            "constant",
+            "parameter",
+            "derived",
+            "deadline",
+            "other"
+          ],
+          "type": "string"
+        },
+        "text": {
+          "description": "The value as the deciding call passes it: the variable's name, the expression, or the\nliteral default of a parameter the call leaves out, at most 80 characters. None for a\ntimeout left out.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "source",
+        "params",
+        "deadline",
+        "text",
+        "default",
+        "path",
+        "line"
+      ],
+      "type": "object"
+    },
     "UnknownAt": {
       "additionalProperties": false,
       "properties": {
@@ -2707,6 +2816,49 @@
         "function",
         "attribute",
         "kind"
+      ],
+      "type": "object"
+    },
+    "WaitInfo": {
+      "additionalProperties": false,
+      "description": "A wait the function reaches whose library call takes a timeout (`heki_effect::waits`).",
+      "properties": {
+        "call": {
+          "description": "The library call that waits (`subprocess.run`, `threading.Lock.acquire`).",
+          "type": "string"
+        },
+        "chain": {
+          "description": "The calls from the function to the wait.",
+          "items": {
+            "$ref": "#/$defs/Hop"
+          },
+          "type": "array"
+        },
+        "direct": {
+          "description": "Whether the function makes the call itself, not only through a callee.",
+          "type": "boolean"
+        },
+        "runs": {
+          "description": "When the body making the call runs: `called`, `awaited`, `iterated`, or\n`result_iterated`.",
+          "enum": [
+            "called",
+            "awaited",
+            "iterated",
+            "result_iterated"
+          ],
+          "type": "string"
+        },
+        "timeout": {
+          "$ref": "#/$defs/TimeoutInfo",
+          "description": "Where the timeout comes from, followed up the chain through the parameters it is."
+        }
+      },
+      "required": [
+        "call",
+        "direct",
+        "runs",
+        "chain",
+        "timeout"
       ],
       "type": "object"
     }
