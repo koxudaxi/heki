@@ -613,6 +613,15 @@ pub(crate) fn local_facts(input: &LocalInput<'_, '_>) -> Option<Box<WalkFacts>> 
     (!empty).then(|| Box::new(facts))
 }
 
+/// The fact of a constant a value holds: a string, an integer, a boolean or `None`.
+fn const_fact(literal: &ConstLiteral) -> Option<ArgFact> {
+    let held = matches!(
+        literal,
+        ConstLiteral::Str(_) | ConstLiteral::Int(_) | ConstLiteral::Bool(_) | ConstLiteral::None
+    );
+    held.then(|| literal_fact(literal)).flatten()
+}
+
 /// [`WalkFacts::returns_test`] of a function returning the conditions `conds`. A test of a set
 /// no literal of which heki knows it starts with is left out (as no filter of a home), and a
 /// condition of only such tests too: a function returning one is compared by its name.
@@ -847,7 +856,7 @@ impl<'c> Local<'_, '_, 'c> {
                 ..
             } => text,
             // A constant the walk has not reached yet: an item a later change adds to a list.
-            InstKind::Const { literal, .. } if sign > 0.0 => return literal_fact(literal)?.literal,
+            InstKind::Const { literal, .. } if sign > 0.0 => return const_fact(literal)?.literal,
             _ => return None,
         };
         let f = sign * text.parse::<f64>().ok()?;
@@ -973,9 +982,39 @@ impl<'c> Local<'_, '_, 'c> {
                 ("extend" | "update", [items]) => self.display_literals(*items),
                 _ => None,
             },
-            InstKind::BinOp { rhs, .. } => self.display_literals(*rhs),
+            InstKind::BinOp { op, rhs, .. } => match op {
+                BinOpKind::Add | BinOpKind::BitOr | BinOpKind::BitXor => {
+                    self.display_literals(*rhs)
+                }
+                BinOpKind::Sub | BinOpKind::BitAnd | BinOpKind::Mult => Some(Vec::new()),
+                _ => None,
+            },
             _ => None,
         }
+    }
+
+    /// The members of `lhs op rhs` defining `dst` when an operand is a display: those of both
+    /// for `+`, `|` and `^` (`supported += [3]`, `BASE | {"x"}`), and those of the left one for
+    /// `-`, `&` and `*`, which add none. The home compares no members of it.
+    fn note_joined_set(&mut self, dst: VarId, op: BinOpKind, lhs: VarId, rhs: VarId) {
+        let (l, r) = (self.set_of(lhs), self.set_of(rhs));
+        if l.is_none() && r.is_none() {
+            return;
+        }
+        let at = |m: Option<&Members>| m?.with_added(|added| self.may_reach(added, dst));
+        let all = match op {
+            BinOpKind::Add | BinOpKind::BitOr | BinOpKind::BitXor => {
+                at(l).zip(at(r)).map(|(l, r)| [l, r].concat())
+            }
+            BinOpKind::Sub | BinOpKind::BitAnd | BinOpKind::Mult => at(l),
+            _ => None,
+        };
+        let added = all.map(|all| all.into_iter().map(|literal| (dst, literal)).collect());
+        let members = Members {
+            start: Vec::new(),
+            added,
+        };
+        self.hold_set(dst, members, true);
     }
 
     /// The literals of the display of literals `v` holds, sorted.
@@ -1222,16 +1261,7 @@ impl<'c> Local<'_, '_, 'c> {
     fn visit_inst(&mut self, bb: BlockId, i: usize, kind: &InstKind, span: Span) {
         match kind {
             InstKind::Const { dst, literal } => {
-                if let Some(fact) = (matches!(
-                    literal,
-                    ConstLiteral::Str(_)
-                        | ConstLiteral::Int(_)
-                        | ConstLiteral::Bool(_)
-                        | ConstLiteral::None
-                ))
-                .then(|| literal_fact(literal))
-                .flatten()
-                {
+                if let Some(fact) = const_fact(literal) {
                     self.hold(*dst, vec![Sym::Const(Box::new(fact))]);
                 }
             }
@@ -1363,11 +1393,7 @@ impl<'c> Local<'_, '_, 'c> {
             InstKind::BinOp {
                 dst, op, lhs, rhs, ..
             } => {
-                // A display joined with other values (`supported += extra`, `BASE | {"x"}`)
-                // holds members heki does not know.
-                if self.set_of(*lhs).is_some() || self.set_of(*rhs).is_some() {
-                    self.sets.insert(*dst, Members::UNKNOWN);
-                }
+                self.note_joined_set(*dst, *op, *lhs, *rhs);
                 if *op != BinOpKind::BitOr {
                     return;
                 }
