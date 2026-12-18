@@ -158,6 +158,20 @@ impl ReturnOrigins {
         self.returned.is_empty() && self.nodes.is_empty()
     }
 
+    /// Clear the places of the calls whose results the function returns: the function's own
+    /// call sites, which propagation resolves for it alone (callers read [`Self::at_call`]).
+    pub(crate) fn without_locations(&mut self) {
+        let ways = self.ways.iter_mut().map(|w| &mut w.origins);
+        for local in std::iter::once(&mut self.returned)
+            .chain(&mut self.nodes)
+            .chain(ways)
+        {
+            for result in &mut local.results {
+                result.span = Span { start: 0, end: 0 };
+            }
+        }
+    }
+
     /// What the object the function returns may be at the call at `site` binding `bc`: what the
     /// ways the call's arguments do not decide against return ([`guards::need_at_call`]). A test
     /// the call cannot decide leaves its way taken.

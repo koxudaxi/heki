@@ -315,6 +315,17 @@ struct CheckArgs {
     /// files the paths leave out stay as they are.
     #[arg(long)]
     update_baseline: bool,
+    /// With `--update-baseline`: let an entry that now matches fewer sites give them to new
+    /// reports of the same rule and target (a renamed function, a moved file), one site for one,
+    /// and print a `moved:` line for each. A report no entry can give sites to still refuses the
+    /// update.
+    #[arg(long, requires = "update_baseline")]
+    accept_moves: bool,
+    /// With `--update-baseline`: record the reports of the contract NAME too, the old violations
+    /// of a contract added to a project that has a baseline (repeat it for several). A report of
+    /// any other contract or rule still refuses the update. A NAME no contract has is an error.
+    #[arg(long, value_name = "NAME", requires = "update_baseline")]
+    record_contract: Vec<String>,
     /// Compare with no Ratchet baseline, not the one the configuration names either: the run
     /// shows and judges every report, those the baseline records among them.
     #[arg(long, conflicts_with_all = ["baseline", "update_baseline", "watch"])]
@@ -386,6 +397,8 @@ impl CheckArgs {
             output_format,
             color: args.color.color,
             update_baseline: true,
+            accept_moves: false,
+            record_contract: Vec::new(),
             no_baseline: false,
             cache: args.cache,
             watch: false,
@@ -600,6 +613,13 @@ struct InspectArgs {
     /// How many caller levels `--callers` lists.
     #[arg(long, requires = "callers", default_value_t = 3, value_parser = clap::value_parser!(u16).range(1..=100))]
     depth: u16,
+    /// Preview: list the tests pytest collects whose run reaches the function, by node ID: those
+    /// whose calls reach it, and those for which pytest calls a fixture whose calls reach it.
+    /// A test is a function `test*` a test file defines or binds by import, or a method `test*`
+    /// of a class `Test*` (or a `unittest.TestCase`) it binds, its inherited methods included.
+    /// The other tests whose run makes a call heki does not resolve are listed as open.
+    #[arg(long, conflicts_with_all = ["callers", "imports", "project", "contracts"])]
+    tests: bool,
     /// Show the imports of the project modules SYMBOL names (a module name or a glob over
     /// module names): each import with when it runs and what it loads, and what loading the
     /// module loads while it loads.
@@ -608,8 +628,8 @@ struct InspectArgs {
     /// Summarize the contracts of the configuration: for each, the entries of its allowing keys
     /// by what they name (a module, one function, method, class, or attribute, or a pattern),
     /// the entries that allowed nothing in this run, that name nothing, and that another entry
-    /// of their list covers, each at its place, and the violations the baseline records of it.
-    /// Changes no file.
+    /// of their list covers, each at its place, the violations the baseline records of it, and
+    /// each `<kind>-defaults` table with how many tables take each of its keys. Changes no file.
     #[arg(long, conflicts_with_all = ["callers", "imports", "project"])]
     contracts: bool,
     /// List the places the `walk-mirrors` contract NAME compares, each with the line of its home
@@ -701,8 +721,8 @@ struct InitArgs {
     #[arg(long, overrides_with = "recommend")]
     no_recommend: bool,
     /// Experimental: `high` writes the contracts `heki recommend` finds the code keeps with high
-    /// confidence enabled, with their `message` and `fail = true`, so that `heki check` fails on
-    /// a change that breaks one, and the other keys commented out. When one of them names a
+    /// confidence enabled, with their `message`, so that `heki check` fails on a change that
+    /// breaks one, and the other keys commented out. When one of them names a
     /// module by the name the source roots `heki recommend` proposes give it, `src` is enabled
     /// with them, and the baseline is of what `heki check` reports with the configuration
     /// written. `commented` (the default answer) comments them out too. Without it, `heki init`

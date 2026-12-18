@@ -16,13 +16,16 @@ own:
 | [`invalidation`](ownership.md#invalidation) | writes that must be announced | `MUT208` |
 | [`walk-mirrors`](walk-mirrors.md#walk-mirrors) | functions that must read the places of a document another function reads, with the same filters on the way | `MUT209` |
 
-A rule runs as soon as the configuration has a table of its kind, an experimental one too. The page
-of each kind ([Ownership contracts](ownership.md), [Effect boundaries](effects.md), [Import
-contracts](imports.md), [Walk mirrors](walk-mirrors.md)) gives all of its keys and says what the
-kind reports and what it does not see. [Advanced keys](advanced.md) lists the keys that change how a
-contract matches, and [Project checks over heki facts](project-checks.md) shows how to write a check
-that no contract kind covers as a test. For a configuration that an earlier heki reads, [Migrating
-contracts](migrating.md) says what to write in place of each form and key heki no longer reads.
+A rule runs as soon as the configuration has a table of its kind, an experimental one too, and
+needs no `select`. The rules of the `unresolved` modes (`MUT205`, `MUT206`, `MUT207`, `IMP202`)
+run by default too: a `select` that leaves one out, or an `ignore` naming it, turns it off. The
+page of each kind ([Ownership contracts](ownership.md), [Effect boundaries](effects.md),
+[Import contracts](imports.md), [Walk mirrors](walk-mirrors.md)) gives all of its keys and says
+what the kind reports and what it does not see. [Advanced keys](advanced.md) lists the keys that
+change how a contract matches, and [Project checks over heki facts](project-checks.md) shows how
+to write a check that no contract kind covers as a test. For a configuration that an earlier heki
+reads, [Migrating contracts](migrating.md) says what to write in place of each form and key heki
+no longer reads.
 
 ## An example project
 
@@ -212,12 +215,12 @@ with every token of `forbid`.
 [[tool.heki.import-boundaries]]
 name = "core-below-web"
 importers = ["shop.core.*"]
-forbidden-imports = ["shop.web.*"]
+forbid-imports = ["shop.web.*"]
 message = "shop.core does not import shop.web."
 ```
 
 No module of `shop.core` may import `shop.web` or a module below it. heki reports the import in
-`shop/core/report.py`. With `allowed-imports` instead, the importers may import only the modules
+`shop/core/report.py`. With `allow-imports` instead, the importers may import only the modules
 it names, so the list usually holds `<stdlib>` (the standard library) too.
 
 ### `readonly-returns`
@@ -261,10 +264,16 @@ mirrors](walk-mirrors.md) shows it on an example of its own.
 - `Store.*` names every method and attribute of `Store`. In a list of functions such as
   `allowed-writers`, and in `scopes`, the class name alone (`shop.core.store.Store`) names the
   class body, its methods, and the functions nested in them.
+- A package's name alone (`shop.core`) names only its `__init__.py`. Write `shop.core.*` for the
+  package and every module below it.
+- In `targets`, `Store.save` covers the methods that override it in subclasses too. In a list of
+  code such as `allowed-callers`, the same name is that one method.
 - The names of `import-boundaries` are module names and module patterns (`shop.web.*`), never a
   class.
 - A name may be a glob with `*`, `?`, `[...]`, or `{a,b}`. A project name that matches nothing in
-  the analyzed files is reported as a warning ([Entries that match nothing](governance.md#entries-that-match-nothing)).
+  the analyzed files is reported: an error in `targets`, `scopes`, `importers`, and `producers`,
+  which fails the run, and a warning in the other keys
+  ([Entries that match nothing](governance.md#entries-that-match-nothing)).
 
 [How contracts apply](advanced.md#how-contracts-apply) gives every rule of matching, globs and
 private names included.
@@ -280,10 +289,32 @@ private names included.
 
 An `*-owners` contract protects its `targets` and lists who may touch them, by an `allowed-*` list
 of the functions that may (every other access is reported) or a `forbidden-*` list of those that
-may not ([Allowed and forbidden functions](ownership.md#allowed-and-forbidden-functions)). A
+may not ([Allowed and forbidden functions](ownership.md#allowed-and-forbidden-functions)). It
+also reports an access of a target's name on an object of unknown class (an unannotated parameter,
+`Any`). When another project class has a member of that name, or the target is a member of a class
+outside the project, it reports such an access only where a caller passes an instance of a
+target's class (`unresolved = "unique"`, [Names other classes
+have](ownership.md#names-other-classes-have)). A
 `*-boundaries` contract is drawn around the code it names (`scopes`, `importers`) and lists what
 that code must not reach or import. A list that several contracts share goes into a
 [named group](governance.md#named-groups).
+
+## An owner or a boundary
+
+Three tables can keep a layer from changing a field, and each reports different code. Take
+`shop.services`, with the owner `OrderService.pay` and a public helper `set_status`, which both
+assign `Order.status`, and three functions of the module `shop.web`: `cancel_view` assigns
+`order.status` itself, `refund_view` calls `set_status`, and `pay_view` calls
+`OrderService().pay`.
+
+| You want | Write | `cancel_view` | `refund_view` | `pay_view` |
+| --- | --- | --- | --- | --- |
+| only `OrderService` changes the status, whoever calls it | `write-owners`, `allowed-writers = ["shop.services.OrderService"]` | reported | reported, in `set_status` | not reported |
+| `shop.web` never assigns the status itself | `write-owners`, `forbidden-writers = ["shop.web"]` | reported | not reported | not reported |
+| nothing `shop.web` runs, however deep, changes the status | `effect-boundaries`, `scopes = ["shop.web"]`, `forbid-writes = ["shop.models.Order.status"]` | reported | reported | reported |
+
+[Where an access is judged](ownership.md#where-an-access-is-judged) says why the first table
+reports `set_status` and not `refund_view`.
 
 ## Naming a contract
 

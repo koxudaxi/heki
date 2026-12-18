@@ -610,13 +610,13 @@ fn eff201_reaches_forbidden_effects_through_calls() {
     assert_eq!(page["help"], "render entry points must stay pure");
     assert_eq!(
         page["message"],
-        "`Page.render` reaches blocking_net (`requests.get`), which effect boundary `pure-render` forbids"
+        "`Page.render` reaches blocking-net (`requests.get`), which effect boundary `pure-render` forbids"
     );
     assert_eq!(related(page), ["`Page.render` calls `requests.get`"]);
     let card = &diags[8];
     assert_eq!(
         card["message"],
-        "`Card.render` reaches blocking_net (`requests.get` via `pkg.views.Card.body`), which effect boundary `pure-render` forbids"
+        "`Card.render` reaches blocking-net (`requests.get` via `pkg.views.Card.body`), which effect boundary `pure-render` forbids"
     );
     assert_eq!(
         related(card),
@@ -632,7 +632,7 @@ fn eff201_reaches_forbidden_effects_through_calls() {
     assert_eq!(card["related"][4]["line"], 6);
     assert_eq!(
         diags[0]["message"],
-        "`check` reaches blocking_net (`requests.get` via `pkg.io.fetch`), which effect boundary `domain` forbids"
+        "`check` reaches blocking-net (`requests.get` via `pkg.io.fetch`), which effect boundary `domain` forbids"
     );
     assert!(diags.iter().all(|x| x["fix"].is_null()));
 }
@@ -1183,6 +1183,22 @@ class Builder:
             .map(|x| x["rule_code"].as_str().unwrap())
             .collect::<Vec<_>>(),
         ["MUT201", "MUT201", "MUT203", "MUT203", "MUT201", "MUT201"],
+        "{diags:#?}"
+    );
+    // The reports name the callers that make them, an initializer among them. A function
+    // without callers, or called only in a cycle, names none.
+    let callers: Vec<String> = (messages(&diags).iter())
+        .map(|m| {
+            m.split_once(": called from ")
+                .map_or("", |(_, c)| c)
+                .to_owned()
+        })
+        .collect();
+    let parse = |line| format!("`pkg.model.Parser.parse` (line {line}), which is not an owner");
+    let builder = "`pkg.model.Builder.__init__` (line 55), which is not an owner";
+    assert_eq!(
+        callers,
+        ["", &parse(45), &parse(45), &parse(46), "", builder],
         "{diags:#?}"
     );
 }

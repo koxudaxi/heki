@@ -36,6 +36,27 @@ pub struct PartyStart {
     pub handle: Option<HandleUses>,
 }
 
+impl PartyStart {
+    /// Clear the places of the call and of what it hands the party: the function's own, which
+    /// its callers never copy (`heki inspect` reads them from the function's summary).
+    pub(crate) fn without_locations(&mut self) {
+        let none = Span { start: 0, end: 0 };
+        self.span = none;
+        let values = [
+            &mut self.argv,
+            &mut self.env,
+            &mut self.cwd,
+            &mut self.target,
+        ];
+        for value in values.into_iter().flatten() {
+            value.span = value.span.map(|_| none);
+        }
+        for (_, span) in self.handle.iter_mut().flat_map(|h| &mut h.ends) {
+            *span = none;
+        }
+    }
+}
+
 /// A value a call hands a party: the variable's name when the source names it, else the
 /// expression computing it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

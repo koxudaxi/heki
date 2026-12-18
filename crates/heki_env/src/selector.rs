@@ -710,9 +710,13 @@ impl<'de> Deserialize<'de> for CallOwnerTarget {
     }
 }
 
+/// The entry of a list of functions naming the code of the project's test modules: a table
+/// selecting them ([`FunctionTable::tests`]), written as this name.
+pub const TESTS: &str = "<tests>";
+
 /// An entry of a list of functions: a function pattern, as the list takes it, or a selector
 /// table.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum FunctionEntry {
     Pattern(String),
@@ -720,6 +724,15 @@ pub enum FunctionEntry {
 }
 
 impl FunctionEntry {
+    /// The entry `text` writes: a pattern, or the table [`TESTS`] stands for.
+    fn from_text(text: String) -> Self {
+        if text == TESTS {
+            Self::Table(Box::new(FunctionTable::tests()))
+        } else {
+            Self::Pattern(text)
+        }
+    }
+
     /// The entry as reports and baselines name it: the pattern, or the table in its inline
     /// form.
     pub fn text(&self) -> &str {
@@ -740,13 +753,23 @@ impl FunctionEntry {
 
 impl From<&str> for FunctionEntry {
     fn from(pattern: &str) -> Self {
-        Self::Pattern(pattern.to_owned())
+        Self::from_text(pattern.to_owned())
     }
 }
 
 impl From<String> for FunctionEntry {
     fn from(pattern: String) -> Self {
-        Self::Pattern(pattern)
+        Self::from_text(pattern)
+    }
+}
+
+/// An entry is written as the configuration takes it: [`TESTS`] as its name.
+impl Serialize for FunctionEntry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Table(table) if !table.tests => table.serialize(serializer),
+            _ => serializer.serialize_str(self.text()),
+        }
     }
 }
 
@@ -767,7 +790,7 @@ impl<'de> Deserialize<'de> for FunctionEntry {
             }
 
             fn visit_str<E: serde::de::Error>(self, pattern: &str) -> Result<Self::Value, E> {
-                Ok(FunctionEntry::Pattern(pattern.to_owned()))
+                Ok(pattern.into())
             }
 
             fn visit_map<A: serde::de::MapAccess<'de>>(
@@ -828,11 +851,26 @@ pub struct FunctionTable {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(min = 1))]
     pub exclude: Vec<FunctionEntry>,
+    /// The table [`TESTS`] stands for: the code of the project's test modules, the files pytest
+    /// collects tests or fixtures from (`tests/`, `test_*.py`, `*_test.py`, `conftest.py`, the
+    /// files its settings name) and `tests.py`.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub tests: bool,
     #[serde(skip)]
     text: String,
 }
 
 impl FunctionTable {
+    /// The table [`TESTS`] stands for.
+    pub fn tests() -> Self {
+        Self {
+            tests: true,
+            text: TESTS.to_owned(),
+            ..Self::default()
+        }
+    }
+
     /// The table selecting the code of `modules` but what the entries of `exclude` select, as
     /// `heki recommend` writes a scope.
     pub fn of_modules(modules: &[String], exclude: &[String]) -> Self {
@@ -857,6 +895,7 @@ fn function_table(table: &toml::Table) -> Result<FunctionTable, String> {
         decorated_with: globs(table, "decorated-with")?,
         methods: member_glob(table, "methods", "method")?,
         exclude: excluded(table, function_entry)?,
+        tests: false,
         text: written(table),
     })
 }
@@ -883,7 +922,7 @@ fn member_glob(table: &toml::Table, key: &str, word: &str) -> Result<Option<Stri
 /// An entry of a function table's `exclude`.
 fn function_entry(value: &toml::Value) -> Result<FunctionEntry, String> {
     match value {
-        toml::Value::String(pattern) => Ok(FunctionEntry::Pattern(pattern.clone())),
+        toml::Value::String(pattern) => Ok(pattern.as_str().into()),
         toml::Value::Table(table) => {
             function_table(table).map(|table| FunctionEntry::Table(Box::new(table)))
         }

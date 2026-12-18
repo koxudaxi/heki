@@ -14,12 +14,13 @@ use crate::color::stdout_styles;
 use crate::{InspectArgs, OutputFormat, ReportFormat};
 use anyhow::{Context, Result};
 use heki_diagnostics::{Diagnostic, path_text};
-use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
+use heki_effect::{FixtureCallers, FuncKey, ProjectDecls, ProjectIndex};
 use heki_env::{Docs, Problem};
 use heki_rules::allowance_uses::AllowanceUses;
 use heki_rules::contract_view::{Judged, contracts_report, render_contracts_text};
 use heki_rules::import_view::{ImportsFailure, imports_report, render_imports_text};
 use heki_rules::inspect::facts::file_facts;
+use heki_rules::inspect::reaching_tests::{TestsReport, render_tests_text, tests_report};
 use heki_rules::inspect::{
     Functions, GlobMatches, InspectInputs, InspectQuery, InspectReport, Inspector, MAX_CALLERS,
     MAX_CANDIDATES, Resolution, Symbol, render_text, resolve_line,
@@ -564,8 +565,13 @@ fn run_function(args: &InspectArgs) -> Result<ExitCode> {
         })
         .collect();
     let reports = match (&indexed, &decls, &files) {
+        (Some(indexed), Some(decls), Some(files)) if !asked.is_empty() && args.tests => {
+            build_tests(indexed, decls, files, &asked)
+        }
         (Some(indexed), Some(decls), Some(files)) if !asked.is_empty() => {
-            build(args, indexed, decls, files, &asked, &errors)?
+            (build(args, indexed, decls, files, &asked, &errors)?.into_iter())
+                .map(|r| Shown::Function(Box::new(r)))
+                .collect()
         }
         _ => Vec::new(),
     };
@@ -594,50 +600,96 @@ fn print(
     each: bool,
     queries: &[String],
     outcomes: &[Outcome],
-    reports: Vec<InspectReport>,
+    reports: Vec<Shown>,
     files: Option<&Files<'_>>,
     errors: &[String],
 ) -> Result<bool> {
     let json = args.json();
     let mut reports = reports.into_iter();
     let mut entries = Vec::new();
+    let mut tests = Vec::new();
     let mut sections = false;
     let mut failed = false;
+    let styles = stdout_styles(args.color.color);
     for (query, outcome) in queries.iter().zip(outcomes) {
         match outcome {
             Ok(keys) => {
                 for report in reports.by_ref().take(keys.len()) {
-                    if json {
-                        entries.push(Entry::Report(Box::new(report)));
-                        continue;
-                    }
-                    if std::mem::replace(&mut sections, true) {
+                    if !json && std::mem::replace(&mut sections, true) {
                         println!();
                     }
-                    print!("{}", render_text(&report, &stdout_styles(args.color.color)));
+                    match report {
+                        Shown::Function(report) if json => entries.push(Entry::Report(report)),
+                        Shown::Function(report) => print!("{}", render_text(&report, &styles)),
+                        Shown::Tests(report) if json => tests.push(TestsEntry::Tests(report)),
+                        Shown::Tests(report) => print!("{}", render_tests_text(&report, &styles)),
+                    }
                 }
             }
             Err(failure) => {
                 failed = true;
                 let listed = listed(files, failure);
                 if json {
-                    entries.push(Entry::Error(Box::new(error_object(
-                        query, failure, &listed, errors,
-                    ))));
+                    let error = Box::new(error_object(query, failure, &listed, errors));
+                    match args.tests {
+                        true => tests.push(TestsEntry::Error(error)),
+                        false => entries.push(Entry::Error(error)),
+                    }
                 }
                 print_failure(failure, &listed);
             }
         }
     }
     if json {
-        let out = if each {
-            serde_json::to_string_pretty(&entries)?
-        } else {
-            serde_json::to_string_pretty(&entries[0])?
+        let out = match (args.tests, each) {
+            (true, true) => serde_json::to_string_pretty(&tests)?,
+            (true, false) => serde_json::to_string_pretty(&tests[0])?,
+            (false, true) => serde_json::to_string_pretty(&entries)?,
+            (false, false) => serde_json::to_string_pretty(&entries[0])?,
         };
         println!("{out}");
     }
     Ok(failed)
+}
+
+/// A report on a function [`print`] shows: what `heki inspect` reports, or with `--tests` the
+/// tests that reach it.
+enum Shown {
+    Function(Box<InspectReport>),
+    Tests(Box<TestsReport>),
+}
+
+/// One element of the JSON output of `--tests`: the tests reaching a function, or the error
+/// object of a symbol.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum TestsEntry {
+    Tests(Box<TestsReport>),
+    Error(Box<InspectError>),
+}
+
+/// `--tests`: the tests pytest collects that reach each function `asked` names, from the test
+/// files of the project ([`heki_rules::inspect::reaching_tests`]).
+fn build_tests(
+    indexed: &Indexed,
+    decls: &ProjectDecls,
+    files: &Files<'_>,
+    asked: &[Asked<'_>],
+) -> Vec<Shown> {
+    let index = &indexed.index;
+    let env = &indexed.project.env;
+    let inputs = files.files.iter().map(ParsedFile::input);
+    let fixtures = FixtureCallers::new(decls, &env.kb, inputs);
+    let rel_of = |p: &Path| files.at(p).map_or_else(|| path_text(p), |f| f.rel.clone());
+    let by_path = &files.by_path;
+    let text_of = |p: &Path| by_path.get(p).map(|f| f.source.clone());
+    let texts = heki_rules::RunTexts::new(&text_of);
+    (asked.iter())
+        .map(|(_, key, _)| {
+            let report = tests_report(index, &fixtures, key, &rel_of, &texts);
+            Shown::Tests(Box::new(report))
+        })
+        .collect()
 }
 
 /// The symbols on standard input, one per line, blank lines left out.
@@ -997,10 +1049,12 @@ fn build<'p>(
         }
     };
     let mut calls = index.calls_by_caller();
+    let inputs = files.files.iter().map(ParsedFile::input);
+    let fixtures = FixtureCallers::new(decls, &env.kb, inputs);
     for (_, key, _) in asked {
         files.of(key).into_iter().for_each(&mut add);
         if args.callers {
-            let found = index.callers_within(&mut calls, key, depth, MAX_CALLERS);
+            let found = index.callers_within(&mut calls, key, depth, MAX_CALLERS, Some(&fixtures));
             found
                 .sites
                 .iter()
@@ -1032,6 +1086,7 @@ fn build<'p>(
         reports,
         contracts: &contracts,
         errors: errors.to_vec(),
+        fixtures: Some(&fixtures),
     };
     let inspector = Inspector::new(&inputs);
     Ok(asked

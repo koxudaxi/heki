@@ -33,11 +33,13 @@ pub use inline_suppressions::{
 };
 pub use problem::{Docs, Explain, Problem, RemovedEntry, Setting};
 pub use published::{SCHEMA_SITE, published_schema};
-pub use pytest_settings::{PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_open};
+pub use pytest_settings::{
+    PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_open, pytest_skips_imported_tests,
+};
 pub use schema::{RemovedFrom, removed_contract_keys};
 pub use selector::{
     AttributeEntry, AttributeTable, CallOwnerTarget, ClassEntry, ClassTable, FunctionEntry,
-    FunctionTable, GroupEntry, ImportExclusion, NamesTable, PairTable, PassedTo, ScopeEntry,
+    FunctionTable, GroupEntry, ImportExclusion, NamesTable, PairTable, PassedTo, ScopeEntry, TESTS,
     names_table_text, takes_function_tables, takes_names_tables,
 };
 pub use stdlib::is_stdlib_module;
@@ -212,7 +214,8 @@ pub struct LintConfig {
     #[schemars(extend("default" = Severity::Warning))]
     pub unmatched_paths: Option<Severity>,
     /// What `heki check` does with a contract entry that matches nothing in the analyzed files.
-    /// Unset, a run over the whole project warns about them.
+    /// Unset, a run over the whole project fails on an entry of `targets`, `scopes`,
+    /// `importers`, or `producers`, and warns about the others.
     pub unmatched_contract_entries: Option<UnmatchedEntries>,
     /// `true`: `EFF112` (`set-order-output`) also counts the text of `warnings.warn` as an
     /// output, as it counts the message of a raised exception. Defaults to `false`.
@@ -239,7 +242,7 @@ pub struct LintConfig {
 pub struct ExceptionsConfig {
     /// Functions that count as entry points besides the `[project.scripts]` and
     /// `[project.gui-scripts]` the project declares and its `if __name__ == "__main__":` blocks,
-    /// written as an entry point names its object: `"pkg.api:generate"`, `"pkg.cli:App.run"`.
+    /// by their dotted names, as contracts name them: `"pkg.api.generate"`, `"pkg.cli.App.run"`.
     /// An exception that ends one of them ends the program, or reaches its caller as the error
     /// of the call (a library's public function). Defaults to none.
     pub entries: Vec<String>,
@@ -394,9 +397,10 @@ pub struct WriteOwnerRule {
     pub fresh_objects: Option<String>,
     /// `"report"`: also report (`MUT205`) writes of an attribute named like a target on an
     /// object of unknown class, and computed attribute names written on a target class;
-    /// `"unique"`: as `"report"`, but a write on an object of unknown class only of a name no
-    /// project class outside the targets' classes has, and of a name no target names, only when
-    /// a class it would be new to has it; `"ignore"` (default) reports neither.
+    /// `"unique"` (default): as `"report"`, but a write on an object of unknown class only of a
+    /// name of the targets' project classes that no project class outside them has, and of a
+    /// name no target names, only when a class it would be new to has it; `"ignore"` reports
+    /// neither.
     #[schemars(extend("enum" = modes::UNRESOLVED_OWNERS))]
     pub unresolved: Option<String>,
     /// `"lexical"`: a write is judged in the function that holds it; `"call-graph"` (default):
@@ -446,9 +450,9 @@ pub struct ReadOwnerRule {
     /// The help of every `MUT203` report of this contract.
     pub message: Option<String>,
     /// `"report"`: also report (`MUT206`) reads of an attribute named like a target on an
-    /// object of unknown class; `"unique"`: only of a name no project class outside the targets'
-    /// classes has, or of an object a caller passes an instance of a target's class;
-    /// `"ignore"` (default) does not.
+    /// object of unknown class; `"unique"` (default): only of a name of the targets' project
+    /// classes that no project class outside them has, or of an object a caller passes an
+    /// instance of a target's class; `"ignore"` does not.
     #[schemars(extend("enum" = modes::UNRESOLVED_OWNERS))]
     pub unresolved: Option<String>,
     /// `"lexical"` or `"call-graph"` (default), as for `WriteOwnerRule`.
@@ -492,9 +496,9 @@ pub struct CallOwnerRule {
     /// The help of every `MUT204` report of this contract.
     pub message: Option<String>,
     /// `"report"`: also report (`MUT207`) calls of a method named like a target on an object
-    /// of unknown class; `"unique"`: only of a name no project class outside the targets'
-    /// classes has, or on an object a caller passes an instance of a target's class;
-    /// `"ignore"` (default) does not.
+    /// of unknown class; `"unique"` (default): only of a name of the targets' project classes
+    /// that no project class outside them has, or on an object a caller passes an instance of a
+    /// target's class; `"ignore"` does not.
     #[schemars(extend("enum" = modes::UNRESOLVED_OWNERS))]
     pub unresolved: Option<String>,
     /// `false`: a class target names the class itself (constructing a subclass is no call of
@@ -542,7 +546,7 @@ pub struct CallOwnerRule {
 
 /// `[[tool.heki.import-boundaries]]` contract for `IMP201`: which modules the modules of
 /// `importers` may import. Module patterns are whole module names or globs; `<stdlib>`,
-/// `<project>`, and `<third-party>` name groups, and `<private>` (in `forbidden-imports`) the
+/// `<project>`, and `<third-party>` name groups, and `<private>` (in `forbid-imports`) the
 /// private modules of another package.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
@@ -555,9 +559,9 @@ pub struct ImportBoundaryRule {
     /// accepts. An `@name` entry stands for the entries of a group.
     pub exclude: Vec<ImportExclusion>,
     /// The modules the importers may import: every other import is reported.
-    pub allowed_imports: Vec<String>,
+    pub allow_imports: Vec<String>,
     /// When set, only imports of these modules are reported (less the allowed ones).
-    pub forbidden_imports: Vec<String>,
+    pub forbid_imports: Vec<String>,
     /// Packages entered from outside only through their own module (`__init__.py`): an import of
     /// a module below one by an importer outside it, not a test module, is reported like a
     /// forbidden one.
@@ -2276,6 +2280,15 @@ impl HekiConfig {
             sources: sources.clone(),
             ..toml::from_str(text).unwrap_or_default()
         }
+    }
+
+    /// The `<kind>-defaults` tables of [`Self::defaults_tables`] as written, by kind: each with
+    /// the keys it writes, also those written with the value a table without them holds
+    /// (`deep = false`, `allowed-callers = []`).
+    pub fn defaults_written(&self) -> toml::Table {
+        (self.sources.defaults())
+            .and_then(|(text, _)| toml::from_str(text).ok())
+            .unwrap_or_default()
     }
 
     /// Whether a contract is declared: a table of one of [`Self::CONTRACT_KEYS`].

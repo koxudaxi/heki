@@ -939,6 +939,33 @@ def parser_entry_copy_through_property(model: Model) -> list[str]:
     return tags
 
 
+def parser_bad_through_the_class_object(model: Model) -> None:
+    # EXPECT: MUT201 (a store through the class object writes the class attribute)
+    type(model).fields = []
+
+
+class FieldView:
+    def __init__(self, fields: list[str]) -> None:
+        self.fields = fields
+
+    def add(self, name: str) -> None:
+        # EXPECT: MUT201 (the view holds the list `Model.fields` holds)
+        self.fields.append(name)
+
+
+class FieldCopy:
+    def __init__(self, fields: list[str]) -> None:
+        self.fields = list(fields)
+
+    def add(self, name: str) -> None:
+        # MUST NOT report MUT201: the copy holds a list of its own
+        self.fields.append(name)
+
+
+def parser_views(model: Model) -> tuple[FieldView, FieldCopy]:
+    return FieldView(model.fields), FieldCopy(model.fields)
+
+
 # ==============================================================================
 # MUT114: @lru_cache result shared mutation
 # ==============================================================================
