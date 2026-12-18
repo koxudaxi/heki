@@ -3688,9 +3688,11 @@ else:
         pass
 "#;
 
-/// A store through a receiver of no class of what a helper returns leaves the call of the name
-/// no exact claim on its targets, while what the call returns stays what the class's method
-/// returns: the write through it is still one of `Model.items`.
+/// A store through a receiver of no class of what a helper returns leaves a call or a property
+/// read of the name no exact claim on its targets, a method read on its class by name and the
+/// class read through `type()` too, while what the call returns stays what the class's method
+/// returns: the write through it, or through what a mapping pattern reads by `get`, is still one
+/// of `Model.items`.
 const UNTYPED_STORES_KEEP_VALUES: &str = r#"import time
 
 from pkg.model import Model
@@ -3704,18 +3706,45 @@ class Loader:
         time.sleep(1)
         return self.model
 
+    @classmethod
+    def reset(cls):
+        time.sleep(1)
 
-def make(options):
-    return options.get("load")
+    @property
+    def size(self):
+        time.sleep(1)
+        return 1
+
+
+class Records(dict):
+    def get(self, key, default=None) -> Model:
+        return self[key]
+
+
+def make(options, name):
+    return options.get(name)
 
 
 def install(obj, options):
-    obj.load = make(options)
+    obj.load = make(options, "load")
+    obj.get = make(options, "get")
+    cls = type(obj)
+    cls.reset = make(options, "reset")
+    cls.size = make(options, "size")
 
 
 async def refresh(loader: Loader):
     model = loader.load()  # EFF101 [heuristic]
     model.items.append(1)  # MUT201
+    reset = Loader.reset
+    reset()  # EFF101 [heuristic]
+    return loader.size  # EFF101 [heuristic]
+
+
+def update(records: Records):
+    match records:
+        case {"active": model}:
+            model.items.append(1)  # MUT201
 "#;
 
 /// [`UNTYPED_STORES`]'s neighbours where the project derives enumerations from a builtin type:

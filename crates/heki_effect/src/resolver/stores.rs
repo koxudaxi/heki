@@ -6930,8 +6930,9 @@ impl ProjectDecls {
     /// [`Self::callable_stored_untyped`] says of a named object
     /// ([`StoresElsewhere::untyped_any_callables`]): any value but one certainly no callable.
     /// Any instance may then hold it, so a call of the name may run it instead of what the
-    /// class binds: the call's targets are not all it may run, while what it returns stays
-    /// what the class's method returns.
+    /// class binds: the call's targets are not all it may run
+    /// ([`crate::TypeCtx::stored_callable_on`]), while what it returns stays what the class's
+    /// method returns.
     pub(crate) fn any_callable_stored_untyped(&self, attr: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_any_callable_key(attr)));
         (self.elsewhere.untyped_any_callables.get(attr)).is_some_and(|by| sees(*by, asker))

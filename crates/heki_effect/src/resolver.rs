@@ -20268,6 +20268,38 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
+    /// Whether a call or a property read of `name` on `recv` may find a value a module stores
+    /// under the name through a receiver of no project class, any value that may be a callable
+    /// ([`ProjectDecls::any_callable_stored_untyped`]): an instance (a member of a union too),
+    /// a class object (a module variable a class types too) and `super()` may hold one, a module
+    /// or a function read by name not. Such a store leaves the call's targets open
+    /// ([`Self::inst_targets_complete`]), while what the call returns stays what the class's
+    /// method returns: no value reads it.
+    pub(crate) fn stored_callable_on(&self, recv: Option<&Val>, name: &str) -> bool {
+        let holds = match recv {
+            Some(Val::Union(_)) => true,
+            Some(Val::Ref(owner)) => {
+                self.project.is_project_class(owner) || self.followed_class(owner, name).is_some()
+            }
+            recv => recv.and_then(Val::recv).is_some(),
+        };
+        holds && (self.project).any_callable_stored_untyped(name, self.asker())
+    }
+
+    /// Whether calling `value` runs every implementation [`Self::call_targets_complete`] finds,
+    /// and, for a method read on its project class by name (`fetch = Client.fetch`), no value a
+    /// module stores under its name ([`Self::stored_callable_on`]): the targets of a call site.
+    pub(crate) fn call_site_targets_complete(&self, value: Option<&Val>, callee: &Callee) -> bool {
+        let stored = || match value {
+            Some(Val::Ref(fqn)) => fqn.rsplit_once('.').is_some_and(|(owner, name)| {
+                self.project.is_project_class(owner)
+                    && (self.project).any_callable_stored_untyped(name, self.asker())
+            }),
+            _ => false,
+        };
+        self.call_targets_complete(value, callee) && !stored()
+    }
+
     /// Whether `callee`, what [`Self::resolve_method`] resolves `recv.method(...)` to, is every
     /// implementation the call can run (`CallSite::complete`): each member of a union resolves
     /// and is complete, a protocol receiver never is, a module member or a class object's own
@@ -20312,13 +20344,17 @@ impl<'a> TypeCtx<'a> {
     /// each class the value may be (R2) takes the name from one of them
     /// ([`ProjectDecls::getters_complete`]), on each member of a union too; through `super()`,
     /// each class finds one of them after the class `super()` is in
-    /// ([`ProjectDecls::super_getters_complete`]).
+    /// ([`ProjectDecls::super_getters_complete`]). The object may hold a value a module stores
+    /// under the name instead ([`Self::stored_callable_on`]).
     pub fn getter_targets_complete(
         &self,
         recv: Option<&Val>,
         attr: &str,
         keys: &[FuncKey],
     ) -> bool {
+        if self.stored_callable_on(recv, attr) {
+            return false;
+        }
         match recv {
             Some(Val::Union(classes)) => classes.iter().all(|c| {
                 self.project
@@ -20341,25 +20377,15 @@ impl<'a> TypeCtx<'a> {
     /// declares is ([`Self::call_targets_complete`]). A call of an attribute's value
     /// ([`Self::attribute_value`]) never is: the instance holds its own value of the name, which
     /// only the declaration ties to a class, and a class the receiver may be (R2) can define a
-    /// method of the name. Neither is a call of a name a module stores a value that may be a
-    /// callable under through a receiver of no project class
-    /// ([`ProjectDecls::any_callable_stored_untyped`]), on an instance, a class or `super()`. A
-    /// class or `super()` read by name runs what its last `class` statement's class does only
-    /// where every statement it may come from finds the method alike
-    /// ([`ProjectDecls::finds_on_every_path`]).
+    /// method of the name. A class or `super()` read by name runs what its last `class`
+    /// statement's class does only where every statement it may come from finds the method
+    /// alike ([`ProjectDecls::finds_on_every_path`]).
     fn targets_complete_on(&self, recv: Recv<'_>, method: &str, callee: &Callee) -> bool {
         if let Some(value) = self.property_value(recv, method) {
             return self.getter_alike_on_paths(recv, method)
                 && self.call_targets_complete(value.as_ref(), callee);
         }
         if self.attribute_value(recv, method).is_some() {
-            return false;
-        }
-        // An instance or a class object may hold a value a module stores under the name through
-        // a receiver of no project class, which the lookup finds first: the call may run it.
-        // What the call returns stays what the class's methods return.
-        let stored = || (self.project).any_callable_stored_untyped(method, self.asker());
-        if !matches!(recv, Recv::Ref(_)) && stored() {
             return false;
         }
         match recv {
@@ -20388,8 +20414,7 @@ impl<'a> TypeCtx<'a> {
             }
             // The class alias lookup resolved a name bound to named objects.
             Recv::Ref(owner) if self.project.is_project_class(owner) => {
-                !stored()
-                    && !self.project.binds_unnamed(owner, method, false, false)
+                !self.project.binds_unnamed(owner, method, false, false)
                     && !self.project.call_rebound(
                         &format!("{}.{method}", self.project.canonical(owner)),
                         self.asker(),
@@ -20402,17 +20427,14 @@ impl<'a> TypeCtx<'a> {
                     )
             }
             Recv::Ref(owner) => match self.followed_class(owner, method) {
-                Some(declared) => {
-                    !stored()
-                        && (self.project).instance_targets_complete(
-                            (&declared, LookupOn::Instance),
-                            method,
-                            Excluded::NONE,
-                            callee,
-                            self.kb,
-                            self.asker(),
-                        )
-                }
+                Some(declared) => (self.project).instance_targets_complete(
+                    (&declared, LookupOn::Instance),
+                    method,
+                    Excluded::NONE,
+                    callee,
+                    self.kb,
+                    self.asker(),
+                ),
                 None => {
                     let named = self
                         .project
@@ -20537,6 +20559,7 @@ impl<'a> TypeCtx<'a> {
                     _ => false,
                 };
                 self.method_targets_complete(recv, method, &callee)
+                    && !self.stored_callable_on(recv, method)
                     && getter != Some(false)
                     && !replaced
             }
@@ -20575,7 +20598,7 @@ impl<'a> TypeCtx<'a> {
             InstKind::Call { callee_var, .. } => {
                 let value = callee_var.and_then(&val);
                 let callee = self.resolve_call(value);
-                self.call_targets_complete(value, &callee)
+                self.call_site_targets_complete(value, &callee)
             }
             // A generator expression runs the code written there and no other.
             InstKind::MakeGenExpr {
@@ -20872,15 +20895,17 @@ impl<'a> TypeCtx<'a> {
 
     /// Whether `callee`, what calling the bound method `method` resolves to, is every
     /// implementation that call can run: as for the call of the method on its receiver `recv`
-    /// ([`Self::method_targets_complete`]), unless `getattr` gives a default where the object
-    /// lacks the method.
+    /// ([`Self::method_targets_complete`], [`Self::stored_callable_on`]), unless `getattr` gives
+    /// a default where the object lacks the method.
     pub fn held_targets_complete(
         &self,
         method: &HeldMethod,
         recv: Option<&Val>,
         callee: &Callee,
     ) -> bool {
-        !method.default && self.method_targets_complete(recv, &method.name, callee)
+        !method.default
+            && self.method_targets_complete(recv, &method.name, callee)
+            && !self.stored_callable_on(recv, &method.name)
     }
 
     /// Whether calling the name `fqn` runs only what [`Self::call_targets`] resolves it to: the
