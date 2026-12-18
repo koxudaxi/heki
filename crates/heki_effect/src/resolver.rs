@@ -1353,8 +1353,8 @@ pub struct ClassStore {
     /// every path through the module body past the `class` statement: in the module body,
     /// through the class object the statement made, in a block every path to the body's end
     /// runs outside a loop ([`LastBindings::always_runs`]) and outside a `try` body, with no
-    /// call or import of the module body between the statement and the store. Code running once
-    /// the module is loaded never reads what the class body bound under the name.
+    /// code the module body runs between the statement and the store ([`runs_code`]). Code
+    /// running once the module is loaded never reads what the class body bound under the name.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub every_path: bool,
     /// A store goes through `cls` in a class method of the class (`__init_subclass__`
@@ -18877,11 +18877,11 @@ fn class_attrs_rebound(
         let ix = FnIndex::new(f, &input.ir.constants);
         let shape = &ix.shape;
         let last = f.is_module_body.then(|| LastBindings::of(shape));
-        // Where the module body runs other code (a call or an import), which may read what the
-        // class holds before a store past its statement binds it.
+        // Where the module body runs other code ([`runs_code`]), which may read what a class
+        // holds before a store past its statement binds it.
         let runs: Vec<u32> = match f.is_module_body {
             true => insts()
-                .filter(|i| matches!(i.kind, InstKind::Call { .. } | InstKind::Import { .. }))
+                .filter(|i| runs_code(input, &i.kind))
                 .map(|i| i.span.start)
                 .collect(),
             false => Vec::new(),
@@ -19041,6 +19041,37 @@ fn class_attrs_rebound(
         rebound,
         class_stores,
         swaps,
+    }
+}
+
+/// Whether the instruction `kind` of a module or class body may run code it does not name
+/// (what a store past a `class` statement binds is read only past it): a call, an import,
+/// entering a `with` block, an iteration, a `def` or `class` statement whose decorators run
+/// (`property`, `staticmethod`, `classmethod` and a property's `setter` run none), and a
+/// `class` statement whose body runs code.
+fn runs_code(input: &ModuleInput<'_>, kind: &InstKind) -> bool {
+    let inert = |d: &String| {
+        ["property", "staticmethod", "classmethod"].contains(&d.as_str())
+            || [".setter", ".getter", ".deleter"]
+                .iter()
+                .any(|s| d.ends_with(s))
+    };
+    match kind {
+        InstKind::Call { .. }
+        | InstKind::MethodCall { .. }
+        | InstKind::Import { .. }
+        | InstKind::EnterWith { .. }
+        | InstKind::MakeIter { .. } => true,
+        InstKind::MakeClosure {
+            func_id: Some(id), ..
+        } => {
+            let made = input.ir.function(*id);
+            !made.decorators.iter().all(inert)
+                || (made.is_class_body
+                    && (made.blocks.iter().flat_map(|b| &b.insts))
+                        .any(|i| runs_code(input, &i.kind)))
+        }
+        _ => false,
     }
 }
 
