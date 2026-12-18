@@ -11873,18 +11873,19 @@ its population is the reports of a project with contracts of its own: one projec
 declares 84 contracts, checked without its baseline. Its owner contracts use
 `attribution = "lexical"`, and most of its contracts `unresolved = "report"`. Up to 50 reports per
 rule were drawn at random, and a rule with fewer reports was judged whole. A report is right about
-the code when the function makes the write, read, call, effect, or import the report states, on an
-object or module the contract names, and nothing the contract allows covers it. A report of
-`MUT205`, `MUT206`, `MUT207`, or `IMP202`, which says heki cannot tell the class or module, is right
-when some path of the code gives it one the contract names, and false when none can. Class C is such
-a crossing that changes what the program does, P a crossing the contract is there to stop with no
-defect shown, and B a crossing that changes nothing, such as a write into an object just built or
-the removal of a cache that is built again. The reviewers worked as in rounds 4 and 5: the second
-reviewer judged every sample the first called false and a 10% sample of the rest, found no false
-report in that sample, and agreed on every report called false. A third reviewer decided the three
-samples whose class alone differed. The figures say how often the analysis is right about the code
-under the contracts one project wrote. They say nothing about whether a contract states the right
-rule.
+the code when the function makes the write, read, call, effect, or import the report states, the
+contract forbids it, and nothing the contract allows covers it. A report of `MUT205`, `MUT206`,
+`MUT207`, or `IMP202`, which says heki cannot tell the class, the attribute, or the module, is right
+when some path of the code makes it one the contract forbids, and false when none can. For a
+contract report the harm the classes ask about is the crossing the contract exists to stop, so the
+real harm of a contract rule counts crossings of a project's own rules, not bugs. C is such a
+crossing that changes what the program does, P a crossing with no defect shown, and B a crossing
+that changes nothing, such as a write into an object just built or the removal of a cache that is
+built again. The reviewers worked as in rounds 4 and 5: the second reviewer judged every sample the
+first called false and a 10% sample of the rest, found no false report in that sample, and agreed on
+every report called false. A third reviewer decided the three samples whose class alone differed.
+The figures say how often the analysis is right about the code under the contracts one project
+wrote. They say nothing about whether a contract states the right rule.
 
 | Rule | Rule's tier | Measured | Sample | C / P / B / F | Right about the code | 95% interval | Real harm |
 | ---- | ----------- | -------- | -----: | ------------- | -------------------: | ------------ | --------: |
