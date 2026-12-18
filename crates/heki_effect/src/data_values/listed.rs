@@ -435,9 +435,7 @@ fn quotepath_off(setting: &str) -> bool {
 /// stands for one operand ([`Word::Opaque`]). Any number of unknown words decide nothing.
 pub fn listing(words: &[Word]) -> Option<Listing> {
     let mut rest = words.iter();
-    if !runs_git(rest.next()?) {
-        return None;
-    }
+    rest.next().filter(|p| runs_git(p))?;
     let command = loop {
         let Word::Lit(word) = rest.next()? else {
             return None;
