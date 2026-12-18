@@ -489,9 +489,9 @@ Modules named one function at a time:
   `unmatched-contract-entries` set, as `heki check` judges them. Another run shows `-` and
   prints the note `heki check` prints, and tells modules from other names only by the files it
   analyzes. A contract whose rules do not run shows `-` too.
-- An entry of a list of code that names a package by its dotted name (`shop.core`) names only
-  the code of the package's `__init__.py`. When it allows nothing and the package has modules,
-  the text says so: ``heki.toml:25  `shop.core` (module): allows nothing, names only the code of
+- An entry of a list of code that names a package by its dotted name (`shop.core`) names the
+  code of the package's `__init__.py`, not the modules below it. When it allows nothing, the
+  package has modules, and the entry names no other code, the text says so: ``heki.toml:25  `shop.core` (module): allows nothing, names only the code of
   the package's `__init__.py`: `shop.core.*` names the package and the modules below it``.
 - Under "Defaults tables", each [defaults table](advanced.md#defaults-for-the-tables-of-a-kind)
   is listed with each key it sets and, of the tables that would take the key from it, how many
