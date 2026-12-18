@@ -1,11 +1,12 @@
 //! The Agent Skill in `skills/heki/` against the binary and the documentation: its frontmatter
 //! follows the Agent Skills format, its body stays within a byte budget, every command and option
 //! it and the Coding Agents page name exists, its tables of output fields are the page's, and the
-//! skill, the page, and the Claude Code marketplace point at each other.
+//! skill, the page, and the Claude Code marketplace point at each other. The page's Stop hook
+//! script hands a failing run and a run that could not check back to the agent once.
 
 mod common;
 
-use common::{Project, repo_file, repo_root};
+use common::{Project, heki_command, heki_exe, repo_file, repo_root};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -500,4 +501,84 @@ fn the_long_help_links_the_documentation() {
         assert!(help.contains(&line), "{command}: {help}");
         assert!(help.contains("\nExit codes:\n  0  "), "{command}: {help}");
     }
+}
+
+/// The Stop hook script of the page, run as Claude Code runs it from a subdirectory: a run that
+/// fails or that could not check (exit code 1 or 2) goes back to the agent with heki's output,
+/// once, and a clean run, a hook that is already continuing, and a missing `heki` let the turn
+/// end.
+#[cfg(unix)]
+#[test]
+fn the_stop_hook_hands_a_failing_or_broken_run_back_once() {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    let page = repo_file(PAGE);
+    let after = page
+        .split_once("### A Stop hook for Claude Code")
+        .unwrap()
+        .1;
+    let script = after.split_once("```sh\n").unwrap().1;
+    let script = script.split_once("```").unwrap().0;
+    let p = Project::new("stop_hook");
+    p.write(".claude/hooks/heki-stop.sh", script)
+        .write("a.py", "x = 1\n")
+        .write("sub/b.py", "y = 2\n");
+    let bin = p.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let hook = |input: &str| -> (i32, String) {
+        let mut sh = Command::new("sh");
+        for (key, value) in heki_command().get_envs() {
+            match value {
+                Some(value) => sh.env(key, value),
+                None => sh.env_remove(key),
+            };
+        }
+        let mut child = (sh.arg(p.dir.join(".claude/hooks/heki-stop.sh")))
+            .current_dir(p.dir.join("sub"))
+            .env("CLAUDE_PROJECT_DIR", &p.dir)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let stop = r#"{"hook_event_name": "Stop", "stop_hook_active": false}"#;
+    let again = r#"{"hook_event_name": "Stop", "stop_hook_active": true}"#;
+    // No `heki` on the path.
+    assert_eq!(hook(stop), (0, String::new()));
+    std::os::unix::fs::symlink(heki_exe(), bin.join("heki")).unwrap();
+    assert_eq!(hook(stop), (0, String::new()));
+    // A report that fails the run (exit code 1).
+    p.write(
+        "a.py",
+        "import time\n\n\nasync def handler():\n    time.sleep(1)\n",
+    );
+    let (code, stderr) = hook(stop);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("a.py:5:5: EFF101"), "{stderr}");
+    assert_eq!(hook(again), (0, String::new()));
+    // A baseline that cannot be read (exit code 2), as after its deletion.
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"heki-baseline.toml\"\n",
+    );
+    let (code, stderr) = hook(stop);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("heki-baseline.toml: cannot read the baseline"),
+        "{stderr}"
+    );
+    assert_eq!(hook(again), (0, String::new()));
 }

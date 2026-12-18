@@ -18,11 +18,11 @@ use crate::witness;
 use crate::{
     ArgOrigin, AttrKeyPath, BoundCallee, CallCycle, CallDrop, CallHop, CallSite, CallTarget,
     CallTests, CellChange, ClassLine, Construction, Delivery, EffectSummary, EntryKey, Facts,
-    FuncKey, Keep, KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind,
-    Origins, PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ParamCall, ParamChange, Prior, ProjectIndex,
-    ProtectedReturn, ReturnsHolding, ReturnsNew, Runner, SharedChain, SharedState, SiteRole, Slot,
-    TypedFieldWrite, TypedFieldWriteSite, UnresolvedWriteSite, WayFact, WriteKind, cache_flow,
-    readonly,
+    FuncKey, GuardTest, InputGuard, Keep, KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond,
+    NewFrom, NewKind, Origins, PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ParamCall, ParamChange, Prior,
+    ProjectIndex, ProtectedReturn, ReturnsHolding, ReturnsNew, Runner, SharedChain, SharedState,
+    SiteRole, Slot, TypedFieldWrite, TypedFieldWriteSite, UnresolvedWriteSite, WayFact, WriteKind,
+    cache_flow, readonly,
 };
 use heki_ast::{Place, Span};
 use heki_ir::walk::{Answer, Budget, Join, Metered, Sparse, fixpoint};
@@ -820,6 +820,9 @@ fn recompute(
     }
     if index.opt_in.listed_paths {
         crate::data_values::listed::propagate(&|k| index.summary(k), &mut s);
+    }
+    if let Some(facts) = s.walks.as_deref_mut() {
+        crate::walks::propagate(&|k| index.summary(k), in_scc, facts);
     }
     if index.opt_in.must_effects {
         must_through_calls(
@@ -2613,11 +2616,14 @@ impl Resolver<'_> {
                 }
                 KeptBy::ReadBack(_) => MayGiven::default(),
                 // The holder is new at that call: it may have been kept where its function
-                // stores it, in the caller's terms already; otherwise it is old.
+                // stores it, and the value with it where the link into it ran too. Otherwise
+                // it is old.
                 KeptBy::Holder(from) if !(self.in_scc)(&from.callee) => {
                     let summary = self.index.summary(&from.callee)?;
                     if let Some((_, stored)) = summary.returns_new.at_call(from.empty_params) {
-                        kept.join(&given_at_call(stored, &from.at));
+                        let mut at = from.at.clone();
+                        at.known.extend(keep.at.known.iter().cloned());
+                        kept.join(&given_at_call(stored, &at));
                         continue;
                     }
                     MayGiven::given(Vec::new())
@@ -3975,7 +3981,7 @@ fn part_needs_at(
     bc: &BoundCallee,
 ) -> Option<Vec<Need>> {
     let mut out = match needs {
-        Some(needs) => needs_at_call(needs, bound_receiver(site, callee), bc)?,
+        Some(needs) => needs_at_call(needs, bound_receiver(site, callee), bc, &site.guards)?,
         None => Vec::new(),
     };
     out.extend(site.provider(bc));
@@ -4038,7 +4044,7 @@ pub(crate) fn arrival_of<'w, T: Copy>(
     let mut always: Option<T> = None;
     let mut forwarded = Vec::new();
     for (needs, by) in ways {
-        let Some(mut needs) = needs_at_call(needs, receiver, bc) else {
+        let Some(mut needs) = needs_at_call(needs, receiver, bc, &site.guards) else {
             continue;
         };
         if needs.is_empty() {
@@ -4068,14 +4074,15 @@ pub(crate) fn arrival_of<'w, T: Copy>(
 /// class and `P` derive not one from the other; when it is a parameter of the caller as itself,
 /// the caller's callers decide. For a parameter typed with a union ([`Need::of_union`]), an
 /// argument the caller types with a class unrelated to `P`, neither deriving from the other (a
-/// method's `self`, an annotated parameter: [`crate::ArgBinding::param_class`], another value:
-/// [`crate::ArgOrigin::class`]), is an instance of another class of the union, as a receiver of
-/// such a class is. A protocol types it with no such class: a class implementing the protocol
-/// need not derive from it.
+/// method's `self`, an annotated parameter: [`crate::ArgBinding::param_class`], also as a test
+/// on the path to the call narrows it, another value: [`crate::ArgOrigin::class`]), is an
+/// instance of another class of the union, as a receiver of such a class is. A protocol types it
+/// with no such class: a class implementing the protocol need not derive from it.
 pub(crate) fn needs_at_call(
     needs: &[Need],
     receiver: Option<&ClassLine>,
     bc: &BoundCallee,
+    known: &[InputGuard],
 ) -> Option<Vec<Need>> {
     let mut out: Vec<Need> = Vec::new();
     for need in needs {
@@ -4114,15 +4121,30 @@ pub(crate) fn needs_at_call(
         {
             return None;
         } else if let Some((param, field)) = arg.and_then(|a| a.param.as_ref()) {
+            let tested = field.is_none() && instance_tested(*param, known);
             out.push(Need {
                 param: *param,
                 field: field.as_deref().map(Box::from),
                 provider: Arc::clone(&need.provider),
-                of_union: need.of_union,
+                of_union: need.of_union && !tested,
             });
         }
     }
     Some(out)
+}
+
+/// Whether a true `isinstance` test of the caller's parameter `param` itself holds whenever the
+/// call runs (`known`: [`CallSite::guards`]). The caller's callers then pass a value of the
+/// class its annotation names, which the test may find an instance of a class of the union
+/// unrelated to it ([`crate::ArgBinding::param_class`]): a way such a parameter forwards needs the
+/// argument to be no instance of exactly a class without the provider, not of the union.
+fn instance_tested(param: u8, known: &[InputGuard]) -> bool {
+    known.iter().any(|g| {
+        g.holds
+            && g.subject.param == param
+            && g.subject.attr.is_none()
+            && matches!(g.test, GuardTest::IsInstance(_))
+    })
 }
 
 /// Record in `t` whether effect `e`, arriving as `arrival` (the caller `had` it already), runs

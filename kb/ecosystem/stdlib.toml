@@ -912,8 +912,9 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "shutil.rmtree"
-# Raises: https://docs.python.org/3/library/shutil.html#shutil.rmtree (an OSError, its subclass by errno).
-raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
+# Raises: https://docs.python.org/3/library/shutil.html#shutil.rmtree (an OSError, its subclass by errno;
+# none with `ignore_errors=True`).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment", unless = [{ name = "ignore_errors", index = 0 }] }, { class = "builtins.PermissionError", on = "environment", unless = [{ name = "ignore_errors", index = 0 }] }, { class = "builtins.OSError", on = "environment", unless = [{ name = "ignore_errors", index = 0 }] }]
 effects = ["blocking_fs"]
 changes_paths = { removes = [{ arg = 0, param = "path" }] }
 opaque_to_layer3 = true
@@ -1392,8 +1393,9 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.unlink"
-# Raises: https://docs.python.org/3/library/pathlib.html#pathlib.Path.unlink (an OSError, its subclass by errno).
-raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
+# Raises: https://docs.python.org/3/library/pathlib.html#pathlib.Path.unlink (an OSError, its subclass by errno;
+# no FileNotFoundError with `missing_ok=True`).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment", unless = [{ name = "missing_ok", index = 0 }] }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
 changes_paths = { removes = [{}] }
 opaque_to_layer3 = true
@@ -5766,6 +5768,8 @@ party = "process"
 argv = { arg = 0, param = "args" }
 cwd = { param = "cwd" }
 env = { param = "env" }
+# The argument limiting how long the call waits for the process (`heki inspect`'s `waits`).
+timeout = { param = "timeout" }
 waits = true
 stdout = "result-attribute"
 
@@ -5775,6 +5779,7 @@ party = "process"
 argv = { arg = 0, param = "args" }
 cwd = { param = "cwd" }
 env = { param = "env" }
+timeout = { param = "timeout" }
 waits = true
 
 [[starts]]
@@ -5783,6 +5788,7 @@ party = "process"
 argv = { arg = 0, param = "args" }
 cwd = { param = "cwd" }
 env = { param = "env" }
+timeout = { param = "timeout" }
 waits = true
 
 [[starts]]
@@ -5791,6 +5797,7 @@ party = "process"
 argv = { arg = 0, param = "args" }
 cwd = { param = "cwd" }
 env = { param = "env" }
+timeout = { param = "timeout" }
 waits = true
 stdout = "result"
 

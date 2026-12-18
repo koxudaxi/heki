@@ -78,6 +78,8 @@ mod stub_types;
 mod summary;
 pub mod task_scopes;
 pub mod types;
+pub mod waits;
+pub mod walks;
 mod witness;
 
 pub use cache_flow::{
@@ -110,11 +112,12 @@ pub use readonly::{container_call_receiver, container_mutator};
 pub use report::{BoundaryReport, boundary_reports, boundary_reports_in};
 pub use resolver::{
     ATTR_HOOKS, Asker, Callee, CapturedParams, ClassDecl, CopyMade, DeclKeys, DeclPasses,
-    FamilyMembers, FamilyOpen, ForwardedReturn, ForwardingCall, FunctionDecl, HeldSentinel,
-    HookSite, KeyKind, LazyListing, LazyModule, ModuleDecls, ModuleLayout, NamedAttr, ProjectDecls,
-    ReadOnlyAttr, ReadOnlyKind, RestoredBy, StrConstant, StrValue, TypeCtx, UnsetPath, Val,
-    WriteHook, aliases_of, detect_source_roots, func_qualname, is_source_dir, module_name_for_path,
-    module_prefix, resolve_relative_module, self_aliases,
+    FamilyMembers, FamilyOpen, FixtureCaller, FixtureCallers, ForwardedReturn, ForwardingCall,
+    FunctionDecl, HeldSentinel, HookSite, KeyKind, LazyListing, LazyModule, ModuleDecls,
+    ModuleLayout, NamedAttr, ProjectDecls, ReadOnlyAttr, ReadOnlyKind, RequestedBy, RestoredBy,
+    StrConstant, StrValue, TypeCtx, UnsetPath, Val, WriteHook, aliases_of, detect_source_roots,
+    func_qualname, is_source_dir, module_name_for_path, module_prefix, resolve_relative_module,
+    self_aliases,
 };
 pub use summary::BLOCKING_EFFECTS;
 
@@ -2140,6 +2143,11 @@ pub struct EffectSummary {
     /// [`OptInFacts::listed_paths`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed_paths: Option<Box<data_values::listed::ListedFacts>>,
+    /// What the function reads of the documents its parameters hold (`MUT209`; `None` while no
+    /// `walk-mirrors` contract is declared, [`Contracts::walks`], and for a function without
+    /// parameters that reads none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub walks: Option<Box<walks::WalkFacts>>,
     /// What the contracts whose function tables select methods with their overrides say of the
     /// function as an override ([`Contracts::override_roles`]), a local fact, `None` while they
     /// say nothing.
@@ -2160,6 +2168,12 @@ pub struct EffectSummary {
     /// [`ExecEffectKind::ProcessStart`] and [`ExecEffectKind::ThreadStart`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub party_starts: Vec<starts::PartyStart>,
+    /// Where the waits of the function's own body take their timeout from, and what its project
+    /// calls pass to their callees' parameters ([`waits::WaitFacts`]). `None` for none, and
+    /// while no reader asks for them ([`OptInFacts::waits`]). Never propagated: a caller reaches
+    /// them through the chains of the blocking effects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<Box<waits::WaitFacts>>,
     /// `EFF124`: what the function returns where its parameters are instances of some classes
     /// ([`attempts::ReturnsByClass`]); `None` when no value it returns tells anything, and while
     /// [`OptInFacts::raise_effects`] is off. Never propagated.
@@ -2911,6 +2925,8 @@ impl EffectSummary {
             }
         }
         out.param_inplace_sites.clear();
+        // Read only by `heki inspect`, never by a rule or a caller's summary.
+        out.waits = None;
         if let Some(r) = &mut out.raises {
             r.without_locations();
         }
@@ -2919,6 +2935,7 @@ impl EffectSummary {
         }
         out.data_values = (out.data_values).map(|d| Box::new(d.without_locations()));
         out.listed_paths = (out.listed_paths).map(|d| Box::new(d.without_locations()));
+        out.walks = (out.walks).map(|w| Box::new(w.without_locations()));
         out.set_order = (out.set_order).map(|o| Box::new(o.without_locations()));
         out.retyped_param_changes = None;
         // Which parameters a caller's report may enter is a fact, the lines are positions.
@@ -3027,6 +3044,7 @@ impl EffectSummary {
             unresolved_access_sites: BTreeSet::new(),
             computed_reads: None,
             dispatch: None,
+            waits: None,
             ..s.clone()
         };
         without_local(self) == without_local(other) && self.same_facts(other)
@@ -3965,6 +3983,11 @@ pub struct CallSite {
     /// them, and a must-fact of the call needs each one's ([`callgraph::site_must_chain`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub one_of: Option<OneOfTarget>,
+    /// For a library target of such a call: the call leaves it out where it is made, as the
+    /// receiver holds an instance of its classes only under tests the call's block neither
+    /// establishes nor rules out. Read through [`Self::left_out`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) left_out: bool,
 }
 
 /// Which target of a call running one of several a call site is the call of
@@ -4129,6 +4152,13 @@ pub enum Items {
 }
 
 impl CallSite {
+    /// Whether the call leaves this library target out where it is made ([`CallSite::one_of`]):
+    /// no report rests on it alone and it adds no effect the call may have, yet a claim of what
+    /// every target of the call does counts it, and so does the set of calls a claim names.
+    pub fn left_out(&self) -> bool {
+        self.left_out
+    }
+
     /// The call a site stands for, shared by the call's own site and every site of the object
     /// it returns: the call's span and target. Other calls of the same callees with the same
     /// arguments have the target too, but not the span.
@@ -4202,6 +4232,30 @@ impl CallSite {
     /// The method the protocol typing the receiver declares ([`Dispatch::declared`]).
     pub fn declared(&self) -> Option<&FuncKey> {
         self.dispatch.as_ref()?.declared.as_ref()
+    }
+
+    /// The methods of the type the receiver is typed with that the call runs through it: the
+    /// method a protocol declares ([`Self::declared`]), or, when some callees are overrides
+    /// in subclasses of the receiver's class that run only on instances of them
+    /// ([`Dispatch::providers`], [`Dispatch::item_overrides`]), the other callees, which the
+    /// class itself runs. None for a receiver of a union, and for one whose class no subclass
+    /// overrides the method of: the callees are what the call runs.
+    pub fn through_type(&self) -> impl Iterator<Item = &FuncKey> {
+        let dispatch = self.dispatch.as_deref();
+        let declared = dispatch.and_then(|d| d.declared.as_ref());
+        let overridden = dispatch.filter(|d| {
+            declared.is_none()
+                && !d.of_union
+                && (!d.providers.is_empty() || !d.item_overrides.is_empty())
+        });
+        let own = overridden.into_iter().flat_map(move |d| {
+            let callees = self.project_callees().iter();
+            (0u16..).zip(callees).filter_map(move |(i, bc)| {
+                let provided = d.providers.binary_search_by_key(&i, |(p, _)| *p).is_ok();
+                (!provided && d.item_overrides.binary_search(&i).is_err()).then_some(&bc.callee)
+            })
+        });
+        declared.into_iter().chain(own)
     }
 
     /// Parameters of the caller the receiver of a class method's or a static method's call may be
@@ -5096,6 +5150,8 @@ pub struct OptInFacts {
     /// `ExecEffectKind::ThreadStart`, [`EffectSummary::party_starts`]), which `heki inspect`
     /// shows. No rule reads them yet.
     pub starts: bool,
+    /// [`EffectSummary::waits`], which `heki inspect` shows. No rule reads them.
+    pub waits: bool,
     /// [`EffectSummary::holds_task_scope`], and the references handing a project function on
     /// ([`FileSummary::reference_sites`]) with the ones that hand a generator function to a call
     /// making it a context manager ([`CallSite::into_wrapper`]) (`EFF119`).
@@ -5161,6 +5217,7 @@ impl OptInFacts {
         checkpoints: true,
         output: true,
         starts: true,
+        waits: true,
         task_scopes: true,
         fresh_returns: true,
         imports: true,
@@ -5385,6 +5442,8 @@ impl ProjectIndex {
             reset_loops(None, &site.kept)
         };
         match &site.target {
+            // A target the call leaves out runs none of its effects there.
+            CallTarget::Layer2 { .. } if site.left_out => {}
             CallTarget::Layer2 {
                 symbol, effects, ..
             } => {
