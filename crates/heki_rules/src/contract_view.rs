@@ -400,9 +400,8 @@ fn defaults_report(config: &HekiConfig) -> Vec<DefaultsReport> {
             .map(|d| file_of(&defaults.sources, kind, d))
             .collect();
         // The keys each defaults table writes, also with the value a table without them holds.
-        let raw = (written_keys.get(kind).and_then(toml::Value::as_array).into_iter())
-            .flatten()
-            .filter_map(toml::Value::as_table);
+        let raw = written_keys.get(kind).and_then(toml::Value::as_array);
+        let raw = (raw.into_iter().flatten()).filter_map(toml::Value::as_table);
         let set: Vec<Vec<(&String, &serde_json::Value)>> = (written.iter().zip(raw))
             .map(|(d, raw)| d.iter().filter(|&(k, _)| raw.contains_key(k)).collect())
             .collect();
