@@ -186,6 +186,8 @@ struct Folder {
     included: Vec<PathBuf>,
     /// Files to re-analyze on the next save.
     pending: BTreeSet<PathBuf>,
+    /// Files whose checks only are made again on the next save (`EditOutcome::rechecked`).
+    rechecked: BTreeSet<PathBuf>,
     /// The error the checks of the loaded workspace fail on, as last logged
     /// ([`State::show_failures`]): while they fail, the folder shows no diagnostics.
     failed: Option<heki_env::Problem>,
@@ -206,6 +208,7 @@ impl Folder {
             baseline: None,
             included: Vec::new(),
             pending: BTreeSet::new(),
+            rechecked: BTreeSet::new(),
             failed: None,
         }
     }
@@ -380,6 +383,7 @@ impl State {
         folder.loaded_root = Some(loaded_root);
         folder.included = folder.included_config_files();
         folder.pending.clear();
+        folder.rechecked.clear();
         let (workspace, errors, reported) = match loaded {
             Ok((ws, errors)) => {
                 folder.baseline = ws.baseline_path().map(Path::to_path_buf);
@@ -523,7 +527,9 @@ impl State {
             self.last_edited = Some(i);
             // Analyzed against the current index: no queued re-analysis of it is left to do.
             folder.pending.remove(path);
+            folder.rechecked.remove(path);
             folder.pending.extend(outcome.affected);
+            folder.rechecked.extend(outcome.rechecked);
             if shows == Some(i) {
                 shown = Some(outcome.diagnostics);
             }
@@ -548,12 +554,14 @@ impl State {
         let texts = RunTexts::new(&read);
         for i in 0..self.folders.len() {
             let pending = std::mem::take(&mut self.folders[i].pending);
-            if pending.is_empty() {
+            let rechecked = std::mem::take(&mut self.folders[i].rechecked);
+            if pending.is_empty() && rechecked.is_empty() {
                 continue;
             }
             let ws = (self.folders[i].workspace.as_mut())
                 .expect("files are queued only by an analysis of the loaded folder");
-            let results = ws.refresh_all(pending, &|p| source_of(docs, deleted, p), &texts);
+            let results =
+                ws.refresh_edited(pending, rechecked, &|p| source_of(docs, deleted, p), &texts);
             for (path, outcome) in results {
                 if owner(&self.folders, &path).is_some_and(|o| o != i) {
                     continue;
@@ -661,6 +669,7 @@ impl State {
                         };
                         folder.pending.extend(affected);
                         folder.pending.remove(&path);
+                        folder.rechecked.remove(&path);
                     }
                     pubs.extend(if report.is_empty() {
                         clear(&mut self.diags, &self.docs, &path)
@@ -774,7 +783,9 @@ impl State {
                     Source::Text(on_disk) => {
                         let outcome = ws.edit(path, on_disk, &texts);
                         folder.pending.remove(path);
+                        folder.rechecked.remove(path);
                         folder.pending.extend(outcome.affected);
+                        folder.rechecked.extend(outcome.rechecked);
                     }
                     Source::Unreadable(_) => {
                         let affected = ws.unreadable(path, &texts);
@@ -784,6 +795,7 @@ impl State {
                         let affected = ws.remove(path, &texts);
                         folder.pending.extend(affected);
                         folder.pending.remove(path);
+                        folder.rechecked.remove(path);
                     }
                 }
             }

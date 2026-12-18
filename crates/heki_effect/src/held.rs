@@ -92,6 +92,8 @@ pub enum Change {
     Give(Vec<usize>),
     /// The function hands control to code it does not see, which may give back anything it
     /// holds (a generator's consumer, at a `yield`), then takes the acquisition given, if any.
+    /// With none, every acquisition is given back (`EFF125`: a change of the working directory
+    /// ends what each held path names).
     Suspend(Option<usize>),
 }
 

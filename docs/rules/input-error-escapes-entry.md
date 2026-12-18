@@ -19,10 +19,11 @@ point of the program. The rule is opt-in: enable it with `--extend-select EFF121
 
 The entry points are the functions `[project.scripts]` and `[project.gui-scripts]` name
 (`pkg = "pkg.cli:main"`), the code of the `if __name__ == "__main__":` blocks, and the
-functions `lint.exceptions.entries` lists (`entries = ["pkg.api:generate"]`, for a library
-whose public functions should raise its own errors). An entry that names a function its
-package imports from another module (`pkg:main`, with `from .cli import main` in `pkg/__init__.py`)
-is followed to the function where it is defined. heki follows each exception up through
+functions `lint.exceptions.entries` lists by their dotted names (`entries = ["pkg.api.generate"]`,
+for a library whose public functions should raise its own errors). An entry that names a
+function its package imports from another module (`"pkg:main"` in `[project.scripts]`, or
+`"pkg.main"` in `entries`, with `from .cli import main` in `pkg/__init__.py`) is followed to the
+function where it is defined. heki follows each exception up through
 the calls heki resolves, across modules, and drops it at the first `except` clause that takes
 its class by the class's MRO (`except OSError` takes `FileNotFoundError`, `except Exception`
 takes all of them). A `with` statement lets it through to the clauses around the statement,
@@ -116,4 +117,6 @@ No automatic fix.
 
 ## Options
 - `lint.exceptions.entries`: functions that count as entry points besides the scripts the
-  project declares and its `__main__` blocks.
+  project declares and its `__main__` blocks, by their dotted names, as contracts name them
+  (`"pkg.api.generate"`, `"pkg.cli.App.run"`). A name with a colon (`"pkg.api:generate"`) is a
+  configuration error that names its dotted spelling.

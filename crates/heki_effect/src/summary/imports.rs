@@ -644,15 +644,16 @@ impl Extractor<'_> {
     /// importing a module by name: a function or method named like a catalog entry with
     /// `loads_module` (`loader.import_module(...)` on an object of unknown class), or a value
     /// that is one of several named objects, some of them such an entry
-    /// (`load = importlib.import_module if flag else print`). Its modules are open: the call may
-    /// be another function.
+    /// (`load = importlib.import_module if flag else print`), also as one candidate
+    /// ([`Val::Open`]: `importlib` may be bound again). Its modules are open: the call may be
+    /// another function.
     pub(super) fn maybe_import_by_name(&mut self, bb: BlockId, name: &str, call: &Call<'_>) {
         let named = |fqn: &String| {
             self.cx
                 .catalog(fqn)
                 .is_some_and(|e| e.loads_module.is_some())
         };
-        let held = match call.value.and_then(|v| self.val(v)) {
+        let held = match call.value.and_then(|v| self.val(v)).map(Val::closed) {
             Some(Val::OneOf(fqns)) => fqns.iter().any(named),
             _ => false,
         };

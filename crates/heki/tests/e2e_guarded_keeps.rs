@@ -194,6 +194,21 @@ def attach_relayed(node: Node, keep: bool) -> None:
 
 def set_flag(node: Node) -> None:
     node.flag = True
+
+
+def make_holder(*, keep: bool = False) -> Node:
+    holder = Node()
+    if keep:
+        KEPT.append(holder)
+    return holder
+
+
+def copy_held(node: Node, *, keep: bool = False, link: bool = False) -> Node:
+    copied = copy_node(node)
+    holder = make_holder(keep=keep)
+    if link:
+        holder.parent = copied
+    return copied
 "#;
 
 /// The scope functions: those whose names end in `_kept` are reported at their `set_flag` call.
@@ -204,6 +219,7 @@ from pkg.model import (
     attach,
     attach_relayed,
     copy_after_changing_flags_here,
+    copy_held,
     copy_if_flags,
     copy_into,
     copy_kept_twice,
@@ -359,6 +375,24 @@ def attach_relayed_keeping_kept(node: Node, keep: bool) -> Node:
     attach_relayed(copied, keep)
     set_flag(copied)
     return copied
+
+
+def held_but_not_linked(node: Node) -> Node:
+    copied = copy_held(node, keep=True)
+    set_flag(copied)
+    return copied
+
+
+def linked_but_not_held(node: Node) -> Node:
+    copied = copy_held(node, link=True)
+    set_flag(copied)
+    return copied
+
+
+def held_and_linked_kept(node: Node) -> Node:
+    copied = copy_held(node, keep=True, link=True)
+    set_flag(copied)
+    return copied
 "#;
 
 const CONFIG: &str = r#"[project]
@@ -437,4 +471,378 @@ fn a_call_failing_the_tests_of_a_store_keeps_nothing() {
         .collect();
     expected.sort();
     assert_eq!(found, expected);
+}
+
+/// Helpers that store the node they are handed only when a flag is true, then write it: in the
+/// helper itself, and through a relay handing the flag on.
+const WRITING_HELPERS: &str = r#"from __future__ import annotations
+
+
+class Node:
+    def __init__(self) -> None:
+        self.parent: Node | None = None
+
+
+KEPT: list[Node] = []
+
+
+def add_child(parent: Node, child: Node, *, register: bool = True) -> None:
+    if register:
+        KEPT.append(child)
+    child.parent = parent
+
+
+def _add_child(parent: Node, child: Node, *, register: bool = True) -> None:
+    if register:
+        KEPT.append(child)
+    child.parent = parent
+
+
+def relay(parent: Node, child: Node, register: bool) -> None:
+    add_child(parent, child, register=register)
+
+
+def validate(child: Node, errors: list[str]) -> None:
+    if child.parent is None:
+        errors.append("no parent")
+
+
+def add_checked(parent: Node, child: Node, errors: list[str]) -> None:
+    validate(child, errors)
+    if errors:
+        KEPT.append(child)
+    child.parent = parent
+
+
+def add_checked_after(parent: Node, child: Node, errors: list[str]) -> None:
+    if errors:
+        KEPT.append(child)
+    child.parent = parent
+    validate(child, errors)
+
+
+def count(errors: list[str]) -> int:
+    return len(errors)
+
+
+def add_counted(parent: Node, child: Node, errors: list[str]) -> None:
+    count(errors)
+    if errors:
+        KEPT.append(child)
+    child.parent = parent
+
+
+def register_failed(child: Node, errors: list[str]) -> None:
+    if errors:
+        KEPT.append(child)
+
+
+def add_registered(parent: Node, child: Node, errors: list[str]) -> None:
+    validate(child, errors)
+    register_failed(child, errors)
+    child.parent = parent
+
+
+class Validator:
+    def __init__(self, errors: list[str]) -> None:
+        self.errors = errors
+
+    def check(self, child: Node) -> None:
+        if child.parent is None:
+            self.errors.append("no parent")
+
+
+def add_validated(parent: Node, child: Node, errors: list[str]) -> None:
+    Validator(errors).check(child)
+    if errors:
+        KEPT.append(child)
+    child.parent = parent
+
+
+def add_flagged(parent: Node, child: Node, *, errors: list[str]) -> None:
+    if errors:
+        KEPT.append(child)
+    child.parent = parent
+
+
+def checked_relay(parent: Node, child: Node, errors: list[str]) -> None:
+    validate(child, errors)
+    add_flagged(parent, child, errors=errors)
+
+
+def relay_checking_after(parent: Node, child: Node, errors: list[str]) -> None:
+    add_flagged(parent, child, errors=errors)
+    validate(child, errors)
+
+
+def relay_testing_first(parent: Node, child: Node, errors: list[str]) -> None:
+    if errors:
+        return
+    validate(child, errors)
+    add_flagged(parent, child, errors=errors)
+
+
+def recorded_before_the_fill(parent: Node, child: Node, errors: list[str]) -> None:
+    if errors:
+        return
+    register_failed(child, errors)
+    validate(child, errors)
+    child.parent = parent
+
+
+class Linker:
+    def check(self, child: Node) -> None:
+        if child.parent is None:
+            self.errors.append("no parent")
+
+    def link(self, parent: Node, child: Node, errors: list[str]) -> None:
+        if errors:
+            return
+        self.errors = errors
+        self.check(child)
+        add_flagged(parent, child, errors=errors)
+
+
+def pages(rows: list[str]) -> int:
+    return len(rows) // 50
+
+
+def wide(rows: list[str]) -> bool:
+    return len(rows) > 10
+
+
+def capped(rows: list[str]) -> bool:
+    return len(rows) >= 1000
+
+
+def register_empty(child: Node, rows: list[str]) -> None:
+    if not rows:
+        KEPT.append(child)
+
+
+def read_four_times(parent: Node, child: Node, rows: list[str]) -> None:
+    if rows:
+        count(rows)
+        pages(rows)
+        wide(rows)
+        capped(rows)
+        register_empty(child, rows)
+    child.parent = parent
+"#;
+
+/// The functions handing those helpers a node they make: those whose names end in `_kept` are
+/// reported at their call of the helper.
+const WRITING_PASSES: &str = r#"from pkg.model import (
+    Linker,
+    Node,
+    _add_child,
+    add_checked,
+    add_checked_after,
+    add_child,
+    add_counted,
+    add_flagged,
+    add_registered,
+    add_validated,
+    checked_relay,
+    read_four_times,
+    recorded_before_the_fill,
+    relay,
+    relay_checking_after,
+    relay_testing_first,
+    validate,
+)
+
+
+def registration_off(parent: Node) -> Node:
+    child = Node()
+    add_child(parent, child, register=False)
+    return child
+
+
+def registration_by_default_kept(parent: Node) -> Node:
+    child = Node()
+    add_child(parent, child)
+    return child
+
+
+def registration_on_kept(parent: Node) -> Node:
+    child = Node()
+    add_child(parent, child, register=True)
+    return child
+
+
+def relayed_off(parent: Node) -> Node:
+    child = Node()
+    relay(parent, child, False)
+    return child
+
+
+def relayed_on_kept(parent: Node) -> Node:
+    child = Node()
+    relay(parent, child, True)
+    return child
+
+
+def tested_first(parent: Node, register: bool) -> Node:
+    child = Node()
+    if not register:
+        add_child(parent, child, register=register)
+    return child
+
+
+def flag_of_the_caller_kept(parent: Node, register: bool) -> Node:
+    child = Node()
+    add_child(parent, child, register=register)
+    return child
+
+
+def private_off(parent: Node) -> Node:
+    child = Node()
+    _add_child(parent, child, register=False)
+    return child
+
+
+def private_by_default_kept(parent: Node) -> Node:
+    child = Node()
+    _add_child(parent, child)
+    return child
+
+
+def errors_filled_before_the_test_kept(parent: Node) -> Node:
+    child = Node()
+    add_checked(parent, child, [])
+    return child
+
+
+def errors_filled_after_the_write(parent: Node) -> Node:
+    child = Node()
+    add_checked_after(parent, child, [])
+    return child
+
+
+def errors_read_before_the_test(parent: Node) -> Node:
+    child = Node()
+    add_counted(parent, child, [])
+    return child
+
+
+def errors_filled_before_a_helper_testing_them_kept(parent: Node) -> Node:
+    child = Node()
+    add_registered(parent, child, [])
+    return child
+
+
+def errors_kept_by_a_validator_before_the_test_kept(parent: Node) -> Node:
+    child = Node()
+    add_validated(parent, child, [])
+    return child
+
+
+def errors_filled_before_a_relayed_call_kept(parent: Node) -> Node:
+    child = Node()
+    checked_relay(parent, child, [])
+    return child
+
+
+def errors_filled_after_a_relayed_call(parent: Node) -> Node:
+    child = Node()
+    relay_checking_after(parent, child, [])
+    return child
+
+
+def errors_tested_then_filled_before_a_relayed_call_kept(parent: Node) -> Node:
+    child = Node()
+    relay_testing_first(parent, child, [])
+    return child
+
+
+def errors_filled_after_a_helper_testing_them(parent: Node) -> Node:
+    child = Node()
+    recorded_before_the_fill(parent, child, [])
+    return child
+
+
+def errors_stored_then_filled_kept(parent: Node) -> Node:
+    child = Node()
+    Linker().link(parent, child, [])
+    return child
+
+
+def rows_read_by_four_helpers(parent: Node, rows: list[str]) -> Node:
+    child = Node()
+    read_four_times(parent, child, rows)
+    return child
+
+
+def made_here_filled_before_a_helper_testing_them_kept(
+    parent: Node, errors: list[str]
+) -> Node | None:
+    if errors:
+        return None
+    child = Node()
+    validate(child, errors)
+    add_flagged(parent, child, errors=errors)
+    return child
+
+
+def made_here_filled_after_a_helper_testing_them(
+    parent: Node, errors: list[str]
+) -> Node | None:
+    if errors:
+        return None
+    child = Node()
+    add_flagged(parent, child, errors=errors)
+    validate(child, errors)
+    return child
+"#;
+
+/// A helper storing its parameter only where a flag is true and writing it after the store: a
+/// call passing `False`, also through a relay or behind a test of the caller's own flag, hands
+/// over a node nothing kept before the write, under an effect boundary and under a
+/// `write-owners` contract judging the private helper's write at its calls. An empty list a call
+/// of the helper fills, or keeps where other code may fill it, before the write decides nothing,
+/// also for a test a helper it calls makes, or one a helper the relay calls after the fill makes,
+/// even where the relay tested the list before the fill, or kept it where a method fills it; a
+/// test made before a call that only reads the list, or before the fill, still decides it;
+/// one filled only after the write or the relayed call, or handed before the test to a call only
+/// reading it, still decides the test. A node the caller makes after testing its own list, which a
+/// call fills before the helper tests it, is kept there too.
+#[test]
+fn a_write_after_a_store_a_call_turns_off_constructs_what_the_call_hands_over() {
+    let p = Project::new("guarded_keeps_writing_helpers");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\", \"MUT201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-parent\"\nscopes = [\"pkg.passes\"]\nforbid-writes = [\"Node.parent\"]\n\n[[tool.heki.write-owners]]\nname = \"parent\"\ntargets = [\"pkg.model.Node.parent\"]\nallowed-writers = [\"pkg.model.add_child\", \"pkg.model.Node.*\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", WRITING_HELPERS)
+    .write("pkg/passes.py", WRITING_PASSES);
+    let diags = diagnostics(&p);
+    let of = |code: &str| -> Vec<(String, u64)> {
+        let mut out: Vec<(String, u64)> = (diags.iter())
+            .filter(|d| d["path"] == "pkg/passes.py" && d["rule_code"] == code)
+            .map(|d| {
+                let func = d["qualname"].as_str().unwrap().to_owned();
+                (func, d["line"].as_u64().unwrap())
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let at = |func: &str| {
+        (
+            func.to_owned(),
+            line_of(WRITING_PASSES, func, "(parent, child"),
+        )
+    };
+    let mut boundary: Vec<(String, u64)> = WRITING_PASSES
+        .lines()
+        .filter_map(|l| l.strip_prefix("def ")?.split_once('('))
+        .map(|(func, _)| func)
+        .filter(|func| func.ends_with("_kept"))
+        .map(at)
+        .collect();
+    boundary.sort();
+    assert_eq!(of("EFF201"), boundary);
+    assert_eq!(of("MUT201"), vec![at("private_by_default_kept")]);
 }

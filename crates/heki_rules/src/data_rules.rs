@@ -1,8 +1,9 @@
 //! Family 2 data rules: `DATA101`, the opt-in `DATA102` and `DATA103` on JSON values
-//! ([`json_values`]), and `DATA104`.
+//! ([`json_values`]), `DATA104`, and `DATA105` on git's pathname listings ([`listed_paths`]).
 
 mod invalid_pattern;
 mod json_values;
+mod listed_paths;
 
 use crate::eff_rules::{DataOrigins, ItemOrigins, shortest};
 use crate::mut_rules::{CallInst, site_call};
@@ -30,6 +31,11 @@ pub(crate) fn data102_103(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mu
 /// `DATA104` (opt-in, heuristic until certified): a regular expression literal its engine refuses.
 pub(crate) fn data104(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
     invalid_pattern::run(cx, unit, out);
+}
+
+/// `DATA105`: a line of git's output listing pathnames without `-z`, used as a file's name.
+pub(crate) fn data105(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+    listed_paths::run(cx, unit, out);
 }
 
 /// `DATA101`: a loop-carried variable rebuilt *from itself* through a `QuadraticRealloc` API

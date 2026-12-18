@@ -735,14 +735,14 @@ def f(h: Holder, c: Child, o: Other):
 "#,
     );
     let t = types(&src, "f");
-    for name in ["a", "b", "s", "inherited", "called"] {
+    // A getter without a return annotation gives what its returns give, as a method does.
+    for name in ["a", "b", "s", "u", "inherited", "called"] {
         assert_eq!(of(&t, name), one("m.Model"), "{name}");
     }
     assert_eq!(of(&t, "x"), one("m.Field"));
     assert_eq!(of(&t, "cm"), one("m.Sub"));
-    // A getter without a return annotation, a method read as an attribute, and a method of a
-    // name some property has give no type.
-    for name in ["u", "p", "bound", "value_called"] {
+    // A method read as an attribute and a method of a name some property has give no type.
+    for name in ["p", "bound", "value_called"] {
         assert!(of(&t, name).is_empty(), "{name}");
     }
     assert_eq!(of(&types(&src, "Child.use"), "up"), one("m.Model"));
