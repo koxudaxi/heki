@@ -11,8 +11,7 @@ use super::{
     DelegatedReport, Delegations, FunctionMatcher, InsideAllowed, MemberPattern, MergedReports,
     Named, Overrides, References, Sites, UnresolvedMode, allows_own_receiver, attribution,
     binds_receiver, counts_references, delegated_reports, escaping_for, implemented_within,
-    matched_name, named_protocols, owner_unresolved, placed_functions, project_classes,
-    targets_call_each_other,
+    matched_name, named_protocols, placed_functions, project_classes, targets_call_each_other,
 };
 use crate::allowance_uses::AllowanceUses;
 use crate::allowance_uses::par;
@@ -592,6 +591,13 @@ impl CallTargetPattern {
     pub(crate) fn family(&self) -> &FxHashSet<String> {
         &self.family
     }
+
+    /// Whether the target names methods of project classes, so that an object of unknown class
+    /// may be an instance of one: those of its family, or of any class for a text naming none
+    /// (`reset`). A function, or a method of a class outside the project, has none.
+    pub(crate) fn names_project_methods(&self) -> bool {
+        self.name.names_any_class() || !self.family.is_empty()
+    }
 }
 
 /// The last name of the call target `text` as a member of the classes the rest names.
@@ -825,6 +831,7 @@ fn add_call_report<'c>(
         rule.note,
         message,
         chain,
+        &r.entering,
     );
 }
 
@@ -885,7 +892,7 @@ pub(crate) fn mut204<'c>(
     let mut rules = Vec::new();
     let escaping = std::cell::OnceCell::new();
     for (index, rule) in cx.config.call_owners.iter().enumerate() {
-        let unresolved = owner_unresolved(rule.unresolved.as_deref());
+        let unresolved = UnresolvedMode::named(rule.unresolved.as_deref());
         let context = "call-owners.targets";
         let subclasses = Subclasses::of(rule.subclasses, flags::SUBCLASSES);
         let texts = super::call_owner_targets(cx, &rule.targets, context)?;

@@ -237,7 +237,7 @@ fn project(name: &str, scopes: &str, modules: &[(&str, &str)]) -> Project {
     p
 }
 
-/// `(path, qualname)` of every `EFF201` report, sorted, and the run's warnings.
+/// `(path, qualname)` of every `EFF201` report, sorted, and the run's warnings and errors.
 fn reports(p: &Project) -> (Vec<(String, String)>, Vec<String>) {
     let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
@@ -251,7 +251,7 @@ fn reports(p: &Project) -> (Vec<(String, String)>, Vec<String>) {
         .collect();
     out.sort();
     let warnings = (stderr.lines())
-        .filter(|l| l.starts_with("warning: "))
+        .filter(|l| l.starts_with("warning: ") || l.starts_with("error: "))
         .map(str::to_owned)
         .collect();
     (out, warnings)
@@ -606,6 +606,8 @@ fn a_wrapper_called_with_another_argument_shape_is_not_seen_through() {
     assert_eq!(found, Vec::new(), "{warnings:?}");
     let untied = "names no function heki can tie to the values passed there (2 untied) in the analyzed files";
     assert_eq!(warnings.len(), 2, "{warnings:?}");
+    // The `scopes` table selects nothing: an error.
+    assert!(warnings[0].starts_with("error: "), "{warnings:?}");
     assert!(warnings[0].ends_with(untied), "{warnings:?}");
     assert_eq!(warnings[1], no_lambda("pkg.model.PassSpec", "run", 13));
 }

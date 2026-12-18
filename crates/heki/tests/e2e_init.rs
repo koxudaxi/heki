@@ -310,7 +310,7 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
              # allowed-writers = [\"app.store\"]\n# message = \"only the functions of \
              `app.store` and methods through their own receiver change these attributes after \
              their object is constructed: change them there, or ask a maintainer to change this \
-             contract\"\n# unresolved = \"unique\"\n# own-receiver = \"allow\"\n# fail = true\n"
+             contract\"\n# own-receiver = \"allow\"\n# fail = true\n"
         ),
         "{text}"
     );
@@ -1594,7 +1594,7 @@ fn order_writers(prefix: &str) -> String {
          allowed-writers = [\"app.store\"]\nmessage = \"only the functions of `app.store` \
          and methods through their own receiver change these attributes after their object is \
          constructed: change them there, or ask a maintainer to change this contract\"\n\
-         unresolved = \"unique\"\nown-receiver = \"allow\"\nfail = true\n"
+         own-receiver = \"allow\"\nfail = true\n"
     )
 }
 

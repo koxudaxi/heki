@@ -28,7 +28,7 @@ unresolved = "report"
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers`, and `allowed-protocols` that allowed no write. See [Unused allowances](governance.md#unused-allowances). |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes is reported. |
-| `unresolved` | `"ignore"` | `"ignore"`, `"report"`, or `"unique"`: whether the writes the contract cannot tie to a class are reported under [`MUT205`](../rules/unresolved-guarded-write.md). `"unique"` reports a write of an attribute name on an object of unknown class only when no project class outside the targets' classes has the name, and a name no target names only when a class it would be new to has it ([below](#names-other-classes-have)). A target ending in a glob (`Context._*`) matches on an object of unknown class only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
+| `unresolved` | `"unique"` | `"unique"`, `"ignore"`, or `"report"`: whether the writes the contract cannot tie to a class are reported under [`MUT205`](../rules/unresolved-guarded-write.md). `"unique"` reports a write of an attribute name on an object of unknown class only when the name is one of the targets' project classes and no project class outside them has it, and a name no target names only when a class it would be new to has it ([below](#names-other-classes-have)). `"ignore"` reports none of them. A target ending in a glob (`Context._*`) matches on an object of unknown class only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`: which function a write is judged in. See [Where an access is judged](#where-an-access-is-judged). |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`: whether a write through the receiver of the method it is judged in (`self`, `cls`, `super()`) is allowed. See [How contracts report](#how-contracts-report). |
 | `allowed-protocols` | `[]` | Project protocols, as [selector tables](advanced.md#selector-tables) (`{ subclasses-of = ["typing.Protocol"], names = ["*Host"] }`) or class patterns (their subclasses included): a write through a value typed with one that declares the attribute, itself or through its protocol bases, is allowed. See [How contracts report](#how-contracts-report). |
@@ -70,14 +70,24 @@ These are allowed without an entry:
 - a write in a helper that only allowed code calls, private or not
   ([Where an access is judged](#where-an-access-is-judged)).
 
+These are reported under `MUT205` by default (`unresolved = "unique"`):
+
+- a write on an object of unknown class, such as an unannotated parameter no caller types, of a
+  name no project class outside the targets' classes has, and a write of a name computed at run
+  time (`setattr(order, name, v)`). `unresolved = "ignore"` leaves them out, and `"report"` also
+  reports a write of a name other classes have ([below](#names-other-classes-have)).
+
 These are not seen by default:
 
-- a write on an object of unknown class, such as an unannotated parameter no caller types, and a
-  write of a name computed at run time (`setattr(order, name, v)`). `unresolved = "report"`
-  reports them under `MUT205`.
 - a change in place of an item of a target that a property returns (`order.opts.append(1)` with
   `opts` returning `self.data["options"]`), which no setting reports. A property returning the
   target itself (`return self.data`) is followed.
+- a store or deletion the class refuses, which raises and writes nothing: a field of a
+  `NamedTuple` or a frozen dataclass (also through `setattr` and `delattr`), and an annotated
+  public field of a frozen pydantic model. A subclass that unfreezes the model or defines
+  `__setattr__` makes it a write again, and so does a second `class` statement of the same name
+  (`if TYPE_CHECKING:`) or a `model_config` replaced after the class body. `object.__setattr__`,
+  a `cached_property` and a change in place of what the field holds (also by `+=`) are writes.
 
 ### Removed keys
 
@@ -442,7 +452,7 @@ typed with it included (see [How contracts report](#how-contracts-report)).
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-readers`, and `allowed-protocols` that allowed no read. See [Unused allowances](governance.md#unused-allowances). |
-| `unresolved` | `"ignore"` | `"ignore"`, `"report"`, or `"unique"`: whether the reads of a target's attribute name on an object of unknown class are reported under [`MUT206`](../rules/unresolved-guarded-read.md). `"unique"` reports a read of a name another project class has too only where a caller binds the object to an instance of a target's class ([below](#names-other-classes-have)). A target ending in a glob (`Context._*`) matches only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
+| `unresolved` | `"unique"` | `"unique"`, `"ignore"`, or `"report"`: whether the reads of a target's attribute name on an object of unknown class are reported under [`MUT206`](../rules/unresolved-guarded-read.md). `"unique"` reports a read of a name another project class has too, or one no class of the targets has, only where a caller binds the object to an instance of a target's class ([below](#names-other-classes-have)). `"ignore"` reports none of them. A target ending in a glob (`Context._*`) matches only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`, as in `write-owners`. |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`, as in `write-owners`. |
 | `allowed-protocols` | `[]` | As in `write-owners`, for a read or a call through the protocol. |
@@ -468,11 +478,13 @@ These are allowed without an entry:
 - the class's own initialization through `self`, as for `write-owners`.
 - a read in a helper that only allowed code calls, private or not.
 
+A read through a parameter without a project-class annotation is reported under `MUT206` by
+default (`unresolved = "unique"`, [below](#names-other-classes-have)), unless every caller binds
+the parameter to an instance of a project class outside the targets' classes.
+`unresolved = "ignore"` leaves it out.
+
 These are not seen by default:
 
-- a read through a parameter without a project-class annotation. `unresolved = "report"` reports
-  it under `MUT206`, unless every caller binds the parameter to an instance of a project class
-  outside the targets' classes.
 - a name loaded only to be called (`api.run()`). That is a call, which `call-owners` judges.
 
 ## `call-owners`
@@ -499,7 +511,7 @@ The call side of `write-owners`.
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callers`, and `allowed-protocols` that allowed no call. See [Unused allowances](governance.md#unused-allowances). |
-| `unresolved` | `"ignore"` | `"ignore"`, `"report"`, or `"unique"`: whether the calls of a method named like a target (its last name) on an object of unknown class are reported under [`MUT207`](../rules/unresolved-guarded-call.md). `"unique"` reports a call of a name another project class has too only where a caller binds the receiver to an instance of a target's class ([below](#names-other-classes-have)). A target ending in a glob matches only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
+| `unresolved` | `"unique"` | `"unique"`, `"ignore"`, or `"report"`: whether the calls of a method named like a target (its last name) on an object of unknown class are reported under [`MUT207`](../rules/unresolved-guarded-call.md). `"unique"` reports a call of a name another project class has too, or of a target that is no method of a project class (a function, a method outside the project), only where a caller binds the receiver to an instance of a target's class ([below](#names-other-classes-have)). `"ignore"` reports none of them. A target ending in a glob matches only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"all"`: whether a reference handing a target on to be called later counts as a call of it (`[decide]`, `return decide`, `partial(decide)`, `field(default_factory=Rule)`, `obj.callback = self.decide`), with `"calls-and-bases"` a class statement naming a class target among its bases too (`class Derived(Base)`), and with `"all"` every other use of a target's value as well (`Keys.of(...)`, `Code.OK`, `isinstance(x, Keys)`, `case Keys():`, `tuple[Keys, int]`). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`, as in `write-owners`. |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`, as in `write-owners`. |
@@ -531,7 +543,10 @@ These are not seen by default:
   `field(default_factory=Rule)`). `references = "calls"` counts them.
 - a class statement naming a class target among its bases (`references = "calls-and-bases"`), and
   any other use of a target's value, such as `isinstance(x, Keys)` (`references = "all"`).
-- a call on an object of unknown class. `unresolved = "report"` reports it under `MUT207`.
+- a call on an object of unknown class of a name another project class has too, unless a caller
+  binds the receiver to an instance of a target's class. `unresolved = "report"` reports it under
+  `MUT207`, which reports the other calls on an object of unknown class by default
+  (`unresolved = "unique"`, [below](#names-other-classes-have)).
 - the values a call passes. A [project test](project-checks.md) checks them.
 
 ### Selector tables as targets
@@ -782,7 +797,9 @@ forbidden-readers = ["pkg.parser.*"]
 - Only a call or a read heki resolves counts: a name of unknown origin, or an attribute read by
   name (`getattr(sys, name)`), is not reported. With `unresolved = "report"`, an `<external>`
   entry matches nothing on an object of unknown class. A written last name (`sys._getframe`)
-  matches its name there, as any target's last name does.
+  matches its name there, as any target's last name does. With `"unique"`, the default, a target
+  outside the project matches nothing there: that no project class has the name says nothing of
+  the classes of other libraries.
 - The rest of the contract applies as for project targets: the allowed and forbidden functions,
   `attribution`, and the reports of private helpers at their callers. A
   class's own initialization and `own-receiver` allow none of these accesses: an outside symbol
@@ -826,14 +843,14 @@ is that base's API, which any object may have: with `targets = ["Context._*"]` a
 A name a target matches on an object of unknown class may also be the name of another project
 class's member: `_entries` of a `Cache` target and of an `Index`, or `reset` of many classes. With
 `unresolved = "report"`, such an access is reported whichever class the object is of. With
-`unresolved = "unique"`, it is reported only when no project class outside the classes of the
-targets it matches has the name, counting the names the classes have as globs count them above:
+`unresolved = "unique"`, the default, it is reported only when no project class outside the
+classes of the targets it matches has the name, counting the names the classes have as globs
+count them above:
 
 ```toml
 [[tool.heki.read-owners]]
 targets = ["app.cache.Cache._entries"]
 allowed-readers = ["app.cache.Cache.*"]
-unresolved = "unique"
 ```
 
 ```python
@@ -858,6 +875,11 @@ def cache_size(cache: Cache) -> int:
   reported.
 - A target naming no class (`reset` among the `call-owners` targets) names the method of every
   class, so no class is outside it, and its calls are reported as with `"report"`.
+- A target that no project class has, a member of a class outside the project
+  (`sqlite3.Connection.commit`), a name of a module (`pkg.api.run`), or a function, matches only
+  where a path of callers binds the object to an instance of a target's class: that no project
+  class has the name says nothing of the classes of other libraries, so an untyped
+  `session.commit()` is no call of `sqlite3.Connection.commit`. `"report"` matches it by name.
 - Protocols and `TypedDict` classes have no members here: a name they declare is the API of the
   classes that implement them.
 
@@ -1050,7 +1072,11 @@ def cancel(order: Order) -> None:
 
 Before `cancel` is written, nothing is reported. With `cancel`, code outside the owners calls
 `set_status`, so the write in `set_status` is reported, in `shop/core/store.py`, a file the change
-did not touch. A call of `_set` in `cancel` would be reported at that call. A `forbidden-*` list
+did not touch. The report names the caller ("called from `shop.web.views.cancel` (line 6), which
+is not an owner", or the first two such callers and how many more) and lists the calls from where
+each path of calls starts down to `set_status` as related locations, so
+`heki check --touched shop/web/views.py` shows it. A call of `_set` in `cancel` would be reported
+at that call. A `forbidden-*` list
 judges the same function, so `forbidden-writers = ["shop.web.*"]` does not report `cancel`, whose
 write is judged in `set_status`. An effect boundary takes no `attribution` and reports each
 scope function that reaches what it forbids through calls of code outside its scopes

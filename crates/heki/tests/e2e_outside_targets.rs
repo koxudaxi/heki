@@ -225,12 +225,12 @@ fn outside_targets_are_no_unmatched_entries() {
     let (_, warnings) = found(&p);
     let warned: Vec<&str> = warnings
         .lines()
-        .filter(|l| l.starts_with("warning:"))
+        .filter(|l| l.starts_with("warning:") || l.starts_with("error:"))
         .collect();
     assert_eq!(
         warned,
         vec![
-            "warning: `targets` entry `Feild.removed` of read-owners `reads` (from pyproject.toml:14; contract at pyproject.toml:12) names no class in the analyzed files"
+            "error: `targets` entry `Feild.removed` of read-owners `reads` (from pyproject.toml:14; contract at pyproject.toml:12) names no class in the analyzed files"
         ],
         "{warnings}"
     );

@@ -2,7 +2,7 @@
 
 # Rules
 
-heki has 64 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](../precision.md) says how a rule is certified and what each one measured. Each rule's page says what a report states.
+heki has 65 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](../precision.md) says how a rule is certified and what each one measured. Each rule's page says what a report states.
 
 - The default rules are exact. They run by default, and for a prefix such as `EFF` or `ALL`. A report of a default rule that did not establish every premise (an `OPT` report whose rewrite is not proven) is shown with `lint.heuristic = true` (`--heuristic`) or when `select` / `extend-select` names the rule's code or name.
 - The opt-in rules marked 🔌 run only when `select` / `extend-select` names their exact code or name, and then show every report. A prefix or `ALL` never selects them.
@@ -41,10 +41,11 @@ Shared state written behind its owner's back: stale caches, write-ownership cont
 | MUT202 | [readonly-return-mutation](readonly-return-mutation.md) | Mutating a shared object returned by a declared `readonly-returns` producer, directly or through the functions that return it. | ≈ 📜 |
 | MUT203 | [read-owner-violation](read-owner-violation.md) | Reading a guarded attribute (directly, via alias, `getattr`, or `__dict__`) outside declared `read-owners`. | ≈ 📜 |
 | MUT204 | [call-owner-violation](call-owner-violation.md) | Calling a guarded function or method, or constructing a guarded class (directly, via a bound method, `getattr`, or a helper), outside declared `call-owners`. | ≈ 📜 |
-| MUT205 | [unresolved-guarded-write](unresolved-guarded-write.md) | Strict mode of a `write-owners` contract (`unresolved = "report"` or `"unique"`): writing an attribute named like a target on an object of unknown class, or a computed attribute name on a guarded class. | ≈ 📜 |
-| MUT206 | [unresolved-guarded-read](unresolved-guarded-read.md) | Strict mode of a `read-owners` contract (`unresolved = "report"` or `"unique"`): reading an attribute named like a target on an object of unknown class. | ≈ 📜 |
-| MUT207 | [unresolved-guarded-call](unresolved-guarded-call.md) | Strict mode of a `call-owners` contract (`unresolved = "report"` or `"unique"`): calling a method named like a target on an object of unknown class. | ≈ 📜 |
+| MUT205 | [unresolved-guarded-write](unresolved-guarded-write.md) | Strict mode of a `write-owners` contract (`unresolved`, `"unique"` by default): writing an attribute named like a target on an object of unknown class, or a computed attribute name on a guarded class. | ≈ 📜 |
+| MUT206 | [unresolved-guarded-read](unresolved-guarded-read.md) | Strict mode of a `read-owners` contract (`unresolved`, `"unique"` by default): reading an attribute named like a target on an object of unknown class. | ≈ 📜 |
+| MUT207 | [unresolved-guarded-call](unresolved-guarded-call.md) | Strict mode of a `call-owners` contract (`unresolved`, `"unique"` by default): calling a method named like a target on an object of unknown class. | ≈ 📜 |
 | MUT208 | [write-without-invalidation](write-without-invalidation.md) | Writing a declared `invalidation` target (directly, via alias, or via helper) without reaching one of its invalidators on every path to the function's return. | ≈ 📜 |
+| MUT209 | [walk-mirror-misses-place](walk-mirror-misses-place.md) | A mirror of a `walk-mirrors` contract does not read a place of the document that the contract's home walk reaches. | ≈ 📜 |
 
 ## Execution Effects (EFF)
 
