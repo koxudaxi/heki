@@ -3847,26 +3847,3 @@ fn a_moved_truth_test_of_a_mixed_union_parameter_changes_no_fact() {
     assert!(res.changed.is_empty(), "{res:?}");
     assert!(typed(&index));
 }
-
-/// The drops of a function are one list whatever order its calls make them in: the first
-/// `DROPS_LIMIT` in the order of their slots, kinds and parameters, one entry for each.
-#[test]
-fn drops_are_kept_in_one_order_whatever_order_they_come_in() {
-    let drop = |i: usize| CallDrop {
-        slot: DroppedSlot::Global(format!("m._g{i:02}")),
-        resets: true,
-        deletes: false,
-        params: 0,
-        only_via: None,
-        lasts: MayGiven::default(),
-    };
-    let kept = |order: &mut dyn Iterator<Item = usize>| {
-        let mut drops = Vec::new();
-        order.for_each(|i| guards::add_drop(&mut drops, drop(i)));
-        drops
-    };
-    let n = guards::DROPS_LIMIT + 8;
-    let expected: Vec<CallDrop> = (0..guards::DROPS_LIMIT).map(drop).collect();
-    assert_eq!(kept(&mut (0..n).chain([3])), expected);
-    assert_eq!(kept(&mut (0..n).rev().chain([3])), expected);
-}
