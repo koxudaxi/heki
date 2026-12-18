@@ -1051,8 +1051,8 @@ fn a_queue_handed_from_an_attribute_also_stored_through_an_untyped_receiver_wait
             &[("m.py", HANDED_OPEN), ("install.py", HANDED_OPEN_STORE)]
         ),
         vec![
-            r("m.py", 14, "Worker.run"),
-            r("m.py", 17, "Worker.run_positional")
+            r("m.py", 13, "Worker.run"),
+            r("m.py", 16, "Worker.run_positional")
         ]
     );
 }
