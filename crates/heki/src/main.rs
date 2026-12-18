@@ -600,6 +600,13 @@ struct InspectArgs {
     /// How many caller levels `--callers` lists.
     #[arg(long, requires = "callers", default_value_t = 3, value_parser = clap::value_parser!(u16).range(1..=100))]
     depth: u16,
+    /// Preview: list the tests pytest collects whose run reaches the function, by node ID: those
+    /// whose calls reach it, and those for which pytest calls a fixture whose calls reach it.
+    /// A test is the function a test file defines or binds by import, or a method `test*` of a
+    /// class `Test*` (or a `unittest.TestCase`) it binds, its inherited methods included. A call
+    /// heki does not resolve reaches nothing.
+    #[arg(long, conflicts_with_all = ["callers", "imports", "project", "contracts"])]
+    tests: bool,
     /// Show the imports of the project modules SYMBOL names (a module name or a glob over
     /// module names): each import with when it runs and what it loads, and what loading the
     /// module loads while it loads.

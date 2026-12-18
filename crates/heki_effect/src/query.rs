@@ -515,6 +515,25 @@ impl ProjectIndex {
         out
     }
 
+    /// The functions whose calls reach `func`, transitively, `func` among them: each function
+    /// once. A call heki does not resolve reaches nothing.
+    pub fn reaching<'i>(&'i self, func: &FuncKey) -> FxHashSet<&'i FuncKey> {
+        let mut out = FxHashSet::default();
+        let Some((start, _)) = self.func_files.get_key_value(func) else {
+            return out;
+        };
+        let budget = Budget::unmetered("tests reach");
+        let next = |callee: &'i FuncKey, next: &mut Vec<&'i FuncKey>| {
+            next.extend(self.reverse_call_graph.get(callee).into_iter().flatten());
+        };
+        // An unmetered walk ends known: the functions are recorded on the way.
+        let _ = reach(&budget, [start], next, |caller| {
+            out.insert(caller);
+            Visit::<()>::Expand
+        });
+        out
+    }
+
     /// The chain from the method `start`, whose final summary changes `self.<attr>`, down to
     /// the function whose own body makes the change: breadth first over calls on `self` that
     /// change it, to a method that changes it itself or that hands `self.<attr>` to a call

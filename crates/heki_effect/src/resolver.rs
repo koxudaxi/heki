@@ -59,7 +59,9 @@ mod chained_methods;
 mod decorated;
 mod fields;
 pub(crate) mod fixtures;
-pub use fixtures::{FixtureCaller, FixtureCallers, RequestedBy};
+pub use fixtures::{
+    CalledFixture, CollectedTest, FixtureCaller, FixtureCallers, RequestedBy, TestRun,
+};
 mod forwarded;
 mod getattr_exports;
 mod handed;
