@@ -10739,7 +10739,7 @@ impl<'a> Extractor<'a> {
                 Some(InstKind::Copy { src, .. }) => cur = *src,
                 Some(InstKind::AttrLoad { obj, attr, .. }) => {
                     let class = self.instance_of(*obj)?;
-                    return self.cx.project.member_type(&class, attr, false);
+                    return self.cx.project.member_type(&class, attr, false, self.cx.asker());
                 }
                 _ => return None,
             }

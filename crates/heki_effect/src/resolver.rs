@@ -780,6 +780,9 @@ pub struct AttrRead {
     pub getattr: bool,
     /// The classes that bind the name (in the body or on `self`).
     pub binders: Vec<String>,
+    /// The classes whose module stores the name on their class object outside the body
+    /// (`ClassDecl::class_stores`).
+    pub stored_on: Vec<String>,
     /// The classes whose body binds the name to something that may run code when read on an
     /// instance (`ClassDecl::code_attrs`): a method, a property, a call.
     pub code_binders: Vec<String>,
@@ -837,6 +840,18 @@ impl ClassDecl {
         self.body_attrs
             .binary_search_by(|a| (**a).cmp(name))
             .is_ok()
+    }
+
+    /// Whether code outside the class body stores `name` on the class object or, in a method
+    /// of the class, on the instance it runs on ([`Self::class_stores`], [`Self::rebound_attrs`]).
+    pub fn rebinds(&self, name: &str) -> bool {
+        self.rebound_attrs.contains(name) || self.class_stores.contains_key(name)
+    }
+
+    /// The names [`Self::rebinds`] holds for, each once per set it is in.
+    pub fn rebound_names(&self) -> impl Iterator<Item = &str> {
+        let on_class = self.class_stores.keys().map(String::as_str);
+        self.rebound_attrs.iter().map(String::as_str).chain(on_class)
     }
 
     /// A value the class body always binds (a mixin's `is_searchable = True`) prevents a later
@@ -1321,6 +1336,33 @@ pub(crate) enum Constructor<'d> {
     Unknown,
 }
 
+/// What the stores of one name on the class object of a project class outside its body tell
+/// ([`ClassDecl::class_stores`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClassStore {
+    /// The fqn of the named object the store binds (a function or class the module defines and
+    /// binds once, an import, an attribute of an imported module: `Transaction.commit = noop`)
+    /// where it is the module's one store or deletion of the name on the class. A value made by
+    /// a call (`C.m = wrap(C.m)`) may still run what the body bound, and is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named: Option<Box<str>>,
+    /// A store of the name runs on every path through the module body past the `class`
+    /// statement: in the module body, through the class object the statement made, in a block
+    /// every path to the body's end runs outside a loop ([`LastBindings::always_runs`]). Code
+    /// running once the module is loaded never reads what the class body bound under the name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub every_path: bool,
+}
+
+impl ClassStore {
+    /// Whether the store binds the class's name to the named object [`Self::named`] for every
+    /// read once the module is loaded: what the class holds under the name instead of what its
+    /// body bound ([`ProjectDecls::own_binding`]).
+    pub fn replaced_by(&self) -> Option<&str> {
+        self.named.as_deref().filter(|_| self.every_path)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClassDecl {
     /// Base classes, resolved within the defining module (canonicalized on lookup), each the
@@ -1569,11 +1611,19 @@ pub struct ClassDecl {
     /// ([`ProjectDecls::is_readonly_view`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub only_getters: bool,
-    /// The attributes its module stores on the class object or deletes outside the class body
-    /// (`Keys.KEY = "x"`, `cls.KEY = "x"`, [`class_attrs_rebound`]): the class's own value of
-    /// the name from then on, which no string constant of the class or its bases fixes.
+    /// The attributes the methods of the class store on or delete from the instance they run on
+    /// (`self.KEY = "x"`, [`class_attrs_rebound`]): that instance's own value of the name from
+    /// then on, unless the class's data descriptor of the name (a property with a setter) takes
+    /// the store. [`Self::rebinds`] joins them with [`Self::class_stores`].
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub rebound_attrs: BTreeSet<String>,
+    /// The attributes its module stores on the class object or deletes from it outside the
+    /// class body (`Keys.KEY = "x"` in the module body or a function, `cls.KEY = "x"` in a class
+    /// method, `setattr(Keys, "KEY", "x")`, [`class_attrs_rebound`]), each with what the stores
+    /// tell ([`ClassStore`]): the class's own value of the name from then on, which no binding
+    /// of the class body or its bases fixes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub class_stores: BTreeMap<String, ClassStore>,
     /// The names bound by the namespaces of the stores in its methods that give the receiver a
     /// new subclass of its own class (`self.__class__ = type(name, (type(self),), {})`,
     /// [`own_class_swap`]), `__class__` included: empty when there is none. Such a subclass
@@ -6544,6 +6594,9 @@ impl ProjectDecls {
                 if m.test_module {
                     in_tests.insert(fqn.clone());
                 }
+                let replaced = (class.class_stores.iter())
+                    .filter(|(_, store)| store.replaced_by().is_some());
+                alias_names.extend(replaced.map(|(attr, _)| attr.clone()));
                 for (attr, named) in &class.named_attrs {
                     if named.names_objects() || named.body_member.is_some() {
                         alias_names.insert(attr.clone());
@@ -8857,7 +8910,7 @@ impl ProjectDecls {
         let mut out = Vec::new();
         for c in &family {
             let decl = self.class(c).expect("a project class has a declaration");
-            let defined = decl.members.contains(attr) || decl.rebound_attrs.contains(attr);
+            let defined = decl.members.contains(attr) || decl.rebinds(attr);
             // Built once for every reader of the declarations: asks as production code.
             let elsewhere = self.rebound_elsewhere(&format!("{c}.{attr}"), Asker::Production);
             match decl.attr_capacities.get(attr) {
@@ -8891,7 +8944,7 @@ impl ProjectDecls {
     ) -> Option<String> {
         let defines = |c: &str| {
             self.class(c)
-                .is_some_and(|d| d.members.contains(attr) || d.rebound_attrs.contains(attr))
+                .is_some_and(|d| d.members.contains(attr) || d.rebinds(attr))
                 || self.rebound_elsewhere(&format!("{c}.{attr}"), asker)
         };
         let class = self.canonical(class);
@@ -9228,7 +9281,7 @@ impl ProjectDecls {
             (c.members.iter().chain(&c.extra_members).map(String::as_str))
                 .chain(c.attr_types.keys().map(String::as_str))
                 .chain(c.attr_stores.iter().map(|(name, _)| &**name))
-                .chain(c.rebound_attrs.iter().map(String::as_str))
+                .chain(c.rebound_names())
         });
         names.collect()
     }
@@ -9290,7 +9343,7 @@ impl ProjectDecls {
         if !self.mro(&class).iter().any(declares) {
             return None;
         }
-        self.member_type(&class, &key, false)
+        self.member_type(&class, &key, false, Asker::Tests)
             .and_then(|t| self.declared_ty(&t))
     }
 
@@ -9405,7 +9458,7 @@ impl ProjectDecls {
         let defines = |c: &str| {
             self.read(|k| k.note(KeyKind::ClassFact, c));
             self.class(c)
-                .is_some_and(|d| d.members.contains(attr) || d.rebound_attrs.contains(attr))
+                .is_some_and(|d| d.members.contains(attr) || d.rebinds(attr))
                 || self.rebound_elsewhere(&format!("{c}.{attr}"), asker)
         };
         let owner = self.mro(&class).iter().find(|m| defines(m))?.clone();
@@ -9426,7 +9479,7 @@ impl ProjectDecls {
         }
         let stored = |c: &String| {
             self.class(c).is_none_or(|d| {
-                d.rebound_attrs.contains(attr)
+                d.rebinds(attr)
                     || self.attr_store(c, d, attr).is_some()
                     || d.attr_types
                         .get(attr)
@@ -9617,7 +9670,7 @@ impl ProjectDecls {
             !self.stored_outside_constructor(member, attr)
                 && mro.iter().all(|c| {
                     self.class(c).is_none_or(|d| {
-                        !d.rebound_attrs.contains(attr)
+                        !d.rebinds(attr)
                             && self.attr_store(c, d, attr).is_none()
                             && !self.stores_any_attr(c, d)
                     })
@@ -9739,7 +9792,7 @@ impl ProjectDecls {
             self.class(m).map_or(!plain, |d| {
                 d.custom_metaclass
                     || d.members.contains("__instancecheck__")
-                    || d.rebound_attrs.contains("__instancecheck__")
+                    || d.rebinds("__instancecheck__")
             })
         };
         let outside = |c: &str| outside_open(kb.stubs(), c);
@@ -10647,6 +10700,9 @@ impl ProjectDecls {
             read.getattr |= d.members.contains("__getattr__");
             if d.members.contains(attr) {
                 read.binders.push(c.clone());
+            }
+            if d.class_stores.contains_key(attr) {
+                read.stored_on.push(c.clone());
             }
             if d.code_attrs.contains(attr) {
                 read.code_binders.push(c);
@@ -11779,8 +11835,16 @@ impl ProjectDecls {
     /// object, or a base outside the project but `object`, `Generic` and `ABC`, leaves it an
     /// object heki does not name. A `classmethod` or a `staticmethod` found there is an object
     /// the class holds as it is ([`Self::member_objects`]), named for the class alias lookup;
-    /// beside a method of the name on other paths, it is one heki does not name.
+    /// beside a method of the name on other paths, it is one heki does not name. A named object
+    /// the module body stores on the class object past the `class` statement on every path
+    /// (`Transaction.commit = noop`, [`ClassStore::replaced_by`]) is what the class holds
+    /// instead, for the class alias lookup.
     fn own_binding(&self, class: &str, name: &str) -> Own {
+        self.read(|k| k.note(KeyKind::ClassFact, class));
+        let stores = self.class(class).map(|d| &d.class_stores);
+        if stores.is_some_and(|s| s.get(name).and_then(ClassStore::replaced_by).is_some()) {
+            return Own::Named;
+        }
         match self.body_binding(class, name) {
             Own::Member(of, attr) => match self.member_methods(&of, &attr) {
                 Some((partly, k)) if partly.iter().chain([&k]).all(|k| self.binds_instances(k)) => {
@@ -11808,7 +11872,7 @@ impl ProjectDecls {
             // A base outside the project may define the attribute.
             let replaced = match self.class(c) {
                 Some(d) => {
-                    d.rebound_attrs.contains(attr)
+                    d.rebinds(attr)
                         || (d.named_attrs.get(attr)).is_some_and(NamedAttr::names_objects)
                 }
                 None => !HOOKLESS_BASES.contains(&c.as_str()),
@@ -12073,25 +12137,51 @@ impl ProjectDecls {
     /// attribute only other methods store (`setUp`, `connect`) has the same join where a read
     /// before they run finds nothing ([`Self::found_before_stores`]). The getter's module is a
     /// declaration read like any other (`KeyKind::Module`).
-    pub(crate) fn member_type(&self, class: &str, attr: &str, skip_self: bool) -> Option<Ty> {
-        match self.member_read(class, attr, skip_self)? {
+    pub(crate) fn member_type(
+        &self,
+        class: &str,
+        attr: &str,
+        skip_self: bool,
+        asker: Asker,
+    ) -> Option<Ty> {
+        match self.member_read(class, attr, skip_self, asker)? {
             MemberRead::Declared(t) => t,
             MemberRead::Stored => self.stored_attr_type(class, attr),
         }
     }
 
-    /// Where [`Self::member_type`] takes the type of reading `attr` on an instance of `class`.
-    /// A read finds the first binding of the name along the MRO: a class body before a
-    /// getter's class binding it otherwise than with its own `def` ([`Self::own_binding`],
-    /// `client = Local()` in a subclass or a mixin) hides the getter as far as
-    /// [`Self::hiding_binding_value`] says.
-    fn member_read(&self, class: &str, attr: &str, skip_self: bool) -> Option<MemberRead> {
+    /// Where [`Self::member_type`] takes the type of reading `attr` on an instance of `class`,
+    /// for a read in the code `asker` names. A read finds the first binding of the name along
+    /// the MRO: a class body before a getter's class binding it otherwise than with its own
+    /// `def` ([`Self::own_binding`], `client = Local()` in a subclass or a mixin) hides the
+    /// getter as far as [`Self::hiding_binding_value`] says. Code binding the name on the class
+    /// object of the getter's class or of one before it past the body
+    /// ([`Self::class_object_bound`]: `Offline.client = Local()`, `setattr`, another module, a
+    /// class decorator) hides it too: on every path once the module ran where the class's own
+    /// module body stores it past the `class` statement ([`ClassStore::every_path`]), on some
+    /// paths otherwise, and so does a `__getattribute__` along the MRO, which runs on every read
+    /// but `super()`'s. On some paths the getter's value stays, opened ([`Ty::opened`]): what a
+    /// call on it runs may be another object.
+    fn member_read(
+        &self,
+        class: &str,
+        attr: &str,
+        skip_self: bool,
+        asker: Asker,
+    ) -> Option<MemberRead> {
         self.read(|k| k.note(KeyKind::PropertyName, attr));
         let property = self.property_names.contains(attr);
         let mut hiding: Option<&str> = None;
+        // Whether code binds the name on a class object on the way, and on every path.
+        let mut stored: Option<bool> = None;
         let mro = self.mro(class);
         for c in mro.iter().skip(usize::from(skip_self)) {
             if property {
+                if self.class_object_bound(c, attr, asker) {
+                    let every_path = (self.class(c).and_then(|d| d.class_stores.get(attr)))
+                        .is_some_and(|s| s.every_path);
+                    stored = Some(stored.unwrap_or(false) || every_path);
+                }
                 match self.own_binding(c, attr) {
                     Own::Method(key) | Own::Partly(key) | Own::Declared(key)
                         if self.own_method(c, attr).as_ref() == Some(&key) =>
@@ -12104,6 +12194,13 @@ impl ProjectDecls {
                                 Some(h) => self.hiding_binding_value(h, attr, &key, d, value),
                             }
                         });
+                        let hooked = || !skip_self && self.hooks_every_read(&mro, asker);
+                        let value = match stored {
+                            Some(true) => None,
+                            Some(false) => value.map(|t| t.opened()),
+                            None if hooked() => value.map(|t| t.opened()),
+                            None => value,
+                        };
                         return Some(MemberRead::Declared(value));
                     }
                     Own::Unbound => {}
@@ -12192,7 +12289,7 @@ impl ProjectDecls {
     /// implementation than that type's.
     pub(crate) fn read_may_find_unstored(&self, class: &str, attr: &str) -> bool {
         matches!(
-            self.member_read(class, attr, false),
+            self.member_read(class, attr, false, Asker::Tests),
             Some(MemberRead::Stored)
         ) && !self.reads_only_stored(class, attr)
     }
@@ -12277,8 +12374,9 @@ impl ProjectDecls {
     /// (past `class` itself with `skip_self`), gives: the getter's return annotation, else what
     /// every return gives ([`FunctionDecl::inferred_return`]), as a call of a method without an
     /// annotation does, while no class an instance of `class` may be binds the name off the
-    /// MRO of `class` ([`Self::attr_read`]): an override need not return what the getter
-    /// returns. A test module's rebinding of a global a return reads counts.
+    /// MRO of `class`, in its body or through its module's store on the class object
+    /// ([`Self::attr_read`]): an override need not return what the getter returns. A test
+    /// module's rebinding of a global a return reads counts.
     fn getter_value<'d>(
         &'d self,
         getter: &'d FunctionDecl,
@@ -12290,7 +12388,10 @@ impl ProjectDecls {
             return Some(t);
         }
         let mro = self.mro(class);
-        let overridden = || (self.attr_read(class, attr).binders.iter()).any(|b| !mro.contains(b));
+        let overridden = || {
+            let read = self.attr_read(class, attr);
+            (read.binders.iter().chain(&read.stored_on)).any(|b| !mro.contains(b))
+        };
         if !skip_self && overridden() {
             return None;
         }
@@ -12943,7 +13044,7 @@ impl ProjectDecls {
         let overrides = |c: &String| {
             self.read(|k| k.note(KeyKind::ClassFact, c));
             self.class(c).is_none_or(|d| {
-                (d.members.iter().chain(&d.rebound_attrs))
+                (d.members.iter().map(String::as_str).chain(d.rebound_names()))
                     .any(|m| m.starts_with('_') || stubs.declares(base, m))
             })
         };
@@ -13213,6 +13314,18 @@ impl ProjectDecls {
         (differs == Answer::Known(None)).then_some(found)
     }
 
+    /// Whether a project class along `mro` defines `__getattribute__` in its body or code binds
+    /// it on its class object past the body ([`Self::class_object_bound`]), for a read in the
+    /// code `asker` names: it runs on every read of an instance's attribute but `super()`'s.
+    fn hooks_every_read(&self, mro: &[String], asker: Asker) -> bool {
+        mro.iter().any(|c| {
+            self.read(|k| k.note(KeyKind::ClassFact, c));
+            self.class(c)
+                .is_some_and(|d| d.members.contains("__getattribute__"))
+                || self.class_object_bound(c, "__getattribute__", asker)
+        })
+    }
+
     /// Whether a project class along `mro` defines `__getattribute__`, which runs on every read,
     /// or has a metaclass heki does not know, which may install a descriptor.
     fn hooks_attribute_reads(&self, mro: &[String]) -> bool {
@@ -13237,7 +13350,7 @@ impl ProjectDecls {
         for c in mro.iter() {
             if let Some(d) = self.class(c) {
                 self.read(|k| k.note(KeyKind::ClassFact, c));
-                if d.members.contains(attr) || d.rebound_attrs.contains(attr) {
+                if d.members.contains(attr) || d.rebinds(attr) {
                     return None;
                 }
                 if let Some(found) = decorated(d) {
@@ -13528,13 +13641,28 @@ impl ProjectDecls {
         for c in self.mro(&class).iter() {
             self.read(|k| k.note(KeyKind::ClassFact, c));
             let decl = self.class(c)?;
+            let store = decl.class_stores.get(attr);
+            let replaced = store.and_then(ClassStore::replaced_by);
             if decl.rebound_attrs.contains(attr)
+                || (store.is_some() && replaced.is_none())
                 || self.attr_store(c, decl, attr).is_some()
                 || self.stores_any_attr(c, decl)
                 || self.attr_stored_elsewhere(c, attr)
                 || self.rebound_elsewhere(&format!("{c}.{attr}"), asker)
             {
                 return None;
+            }
+            // Stored on the class object past the body on every path, the name holds that object
+            // for every read once the module is loaded, whatever the body bound.
+            if let Some(object) = replaced {
+                let names = self.objects_named(object, false, asker);
+                let hooked = self.attr_read(&class, attr).runs_hook(false);
+                return (!hooked).then_some(ClassAlias {
+                    names,
+                    defined: None,
+                    partial: None,
+                    getter: None,
+                });
             }
             if !decl.members.contains(attr) {
                 continue;
@@ -13645,7 +13773,7 @@ impl ProjectDecls {
             self.read(|k| k.note(KeyKind::ClassFact, c));
             let decl = self.class(c).filter(|d| !d.custom_metaclass)?;
             out.extend(decl.members.iter().map(String::as_str));
-            out.extend(decl.rebound_attrs.iter().map(String::as_str));
+            out.extend(decl.rebound_names());
         }
         Some(out)
     }
@@ -14324,7 +14452,7 @@ impl ProjectDecls {
             || self.class(class).is_none_or(|d| {
                 !d.other_bases.is_empty()
                     || d.members.contains(name)
-                    || d.rebound_attrs.contains(name)
+                    || d.rebinds(name)
             })
             || self.holds_on_instances(class, name)
     }
@@ -16081,6 +16209,11 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             c.rebound_attrs.insert(attr);
         }
     }
+    for ((class, attr), store) in rebinding.class_stores {
+        if let Some(c) = decls.classes.get_mut(&class) {
+            c.class_stores.insert(attr, store);
+        }
+    }
     for (class, names) in rebinding.swaps {
         if let Some(c) = decls.classes.get_mut(&class) {
             c.own_class_swaps = names;
@@ -17375,7 +17508,7 @@ fn str_constants(
                     && !decls
                         .classes
                         .get(f.qualname.as_str())
-                        .is_some_and(|c| c.rebound_attrs.contains(name));
+                        .is_some_and(|c| c.rebinds(name));
                 (format!("{}.{name}", f.qualname), once, !q.is_final)
             };
             if !once {
@@ -18689,12 +18822,13 @@ fn code_replaced(input: &ModuleInput<'_>, f: &IrFunction, decls: &ModuleDecls) -
         .collect()
 }
 
-/// The class attributes the module stores into or deletes outside their class bodies, as
-/// `(class qualname, attribute)`: on the class object (`Keys.KEY = "x"` in a function, or in
-/// the module body after the `class` statement, where the name holds the class it made;
-/// `cls.KEY = "x"` in a class method) or on an instance in a method of the class
-/// (`self.KEY = "x"`, which shadows the class attribute for that instance), also through a call
-/// (`setattr(Keys, "KEY", "x")`, [`attr_calls`]).
+/// The class attributes the module stores into or deletes outside their class bodies: on the
+/// class object (`Keys.KEY = "x"` in a function, or in the module body after the `class`
+/// statement, where the name holds the class it made; `cls.KEY = "x"` in a class method), with
+/// what each store tells ([`ClassStore`]), or on an instance in a method of the class
+/// (`self.KEY = "x"`, which shadows the class attribute for that instance unless a data
+/// descriptor of the class takes it), also through a call (`setattr(Keys, "KEY", "x")`,
+/// [`attr_calls`]).
 fn class_attrs_rebound(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
@@ -18705,7 +18839,9 @@ fn class_attrs_rebound(
         globals: &decls.imports,
         statements: import_targets,
     };
+    let globals = GlobalStores::of(&input.ir.functions);
     let mut rebound = FxHashSet::default();
+    let mut on_class: FxHashMap<(String, String), Vec<ClassStore>> = FxHashMap::default();
     let mut swaps: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
     for f in &input.ir.functions {
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
@@ -18714,67 +18850,175 @@ fn class_attrs_rebound(
             .collect();
         let ix = FnIndex::new(f, &input.ir.constants);
         let shape = &ix.shape;
+        let last = f.is_module_body.then(|| LastBindings::of(shape));
+        // The first parameter of a method: the instance it runs on, or the class object in a
+        // class method (`__init_subclass__` and `__class_getitem__` are ones without the
+        // decorator, `__new__` gets the class too).
         let receiver = match (&f.owner_class_qualname, f.params.first()) {
             (Some(owner), Some(p))
                 if is_summarized_function(f)
                     && !f.has_decorator(&["staticmethod"], heki_ast::Branches::Any) =>
             {
-                Some((owner.as_str(), self_aliases(f, p.var)))
+                let name = f.qualname.rsplit('.').next().unwrap_or_default();
+                let class_receiver = f.has_decorator(&["classmethod"], heki_ast::Branches::Any)
+                    || ["__init_subclass__", "__class_getitem__", "__new__"].contains(&name);
+                Some((owner.as_str(), self_aliases(f, p.var), class_receiver))
             }
             _ => None,
         };
+        // The class `obj` is, or whose instance it is (`self`), and whether it is the class
+        // object a `class` statement of the module body made.
         let class_of = |obj: VarId| match defs.get(&shape.copy_root(obj)) {
             Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. })
                 if decls.classes.contains_key(name.as_str()) =>
             {
-                Some(name.clone())
+                Some((name.clone(), Through::Name))
             }
             Some(InstKind::MakeClosure {
                 func_id: Some(id), ..
             }) if input.ir.function(*id).is_class_body => {
-                Some(input.ir.function(*id).qualname.clone())
+                Some((input.ir.function(*id).qualname.clone(), Through::Statement))
             }
             _ => receiver
                 .as_ref()
-                .filter(|(_, selfs)| selfs.contains(&obj))
-                .map(|(owner, _)| (*owner).to_owned()),
+                .filter(|(_, selfs, _)| selfs.contains(&obj))
+                .map(|(owner, _, on_class)| {
+                    let through = match on_class {
+                        true => Through::Name,
+                        false => Through::Instance,
+                    };
+                    ((*owner).to_owned(), through)
+                }),
         };
-        for inst in insts() {
-            if let InstKind::AttrStore { obj, attr, .. } | InstKind::AttrDelete { obj, attr } =
-                &inst.kind
-                && let Some(class) = class_of(*obj)
-            {
-                let swap = match &inst.kind {
-                    InstKind::AttrStore { obj, value, .. }
-                        if receiver
-                            .as_ref()
-                            .is_some_and(|(_, selfs)| selfs.contains(obj)) =>
-                    {
-                        own_class_swap(decls, shape, *obj, attr, *value)
-                    }
-                    _ => None,
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                let (InstKind::AttrStore { obj, attr, .. } | InstKind::AttrDelete { obj, attr }) =
+                    &inst.kind
+                else {
+                    continue;
                 };
-                match swap {
-                    Some(keys) => {
+                let Some((class, through)) = class_of(*obj) else {
+                    continue;
+                };
+                let (value, swap) = match &inst.kind {
+                    InstKind::AttrStore { obj, value, .. } => {
+                        let swap = (through == Through::Instance)
+                            .then(|| own_class_swap(decls, shape, *obj, attr, *value))
+                            .flatten();
+                        (Some(*value), swap)
+                    }
+                    _ => (None, None),
+                };
+                match (through, swap) {
+                    (_, Some(keys)) => {
                         let names = swaps.entry(class).or_default();
                         names.insert("__class__".to_owned());
                         names.extend(keys);
                     }
-                    None => {
+                    (Through::Instance, None) => {
                         rebound.insert((class, attr.clone()));
+                    }
+                    (Through::Name | Through::Statement, None) => {
+                        let every_path = through == Through::Statement
+                            && last.is_some_and(|l| l.always_runs(shape, bb.id));
+                        let named = value.and_then(|v| {
+                            stored_object(input, shape, v, decls, &globals, import_targets)
+                        });
+                        let store = ClassStore {
+                            named: named.map(String::into_boxed_str),
+                            every_path,
+                        };
+                        on_class.entry((class, attr.clone())).or_default().push(store);
                     }
                 }
             }
         }
         for (holder, attr) in attr_calls(input, &ix, &imports, decls, kb) {
             if let CallHolder::Var(obj) = holder
-                && let Some(class) = class_of(obj)
+                && let Some((class, through)) = class_of(obj)
             {
-                rebound.insert((class, attr));
+                match through {
+                    Through::Instance => {
+                        rebound.insert((class, attr));
+                    }
+                    Through::Name | Through::Statement => {
+                        (on_class.entry((class, attr)).or_default()).push(ClassStore::default());
+                    }
+                }
             }
         }
     }
-    RebindingStores { rebound, swaps }
+    let class_stores = (on_class.into_iter())
+        .map(|(key, stores)| {
+            let every_path = stores.iter().any(|s| s.every_path);
+            // Of several stores, the one a read finds depends on which ran last.
+            let named = match <[ClassStore; 1]>::try_from(stores) {
+                Ok([store]) => store.named,
+                Err(_) => None,
+            };
+            (key, ClassStore { named, every_path })
+        })
+        .collect();
+    RebindingStores {
+        rebound,
+        class_stores,
+        swaps,
+    }
+}
+
+/// How a store outside a class body reaches the class ([`class_attrs_rebound`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Through {
+    /// The class object by its name, or `cls` in a class method.
+    Name,
+    /// In the module body, the class object its `class` statement made.
+    Statement,
+    /// `self` in a method of the class: the instance it runs on.
+    Instance,
+}
+
+/// The fqn of the named object the module's code stores when it stores `value` (through
+/// copies), read in `shape`: a function or class of the module's own statement whose name the
+/// module binds once (`Transaction.commit = noop` in the module body), a name an import binds,
+/// or an attribute of an imported module ([`sentinels::named_value`], which also reads a global
+/// in a function).
+fn stored_object(
+    input: &ModuleInput<'_>,
+    shape: &FnShape<'_>,
+    value: VarId,
+    decls: &ModuleDecls,
+    globals: &GlobalStores<'_>,
+    import_targets: &FxHashMap<Span, String>,
+) -> Option<String> {
+    let def = |v: VarId| shape.inst(shape.copy_root(v));
+    match def(value)? {
+        Inst {
+            kind: InstKind::MakeClosure {
+                func_id: Some(id), ..
+            },
+            ..
+        } => {
+            let made = &input.ir.function(*id).qualname;
+            let defined = decls.functions.contains_key(made) || decls.classes.contains_key(made);
+            (defined && !made.contains('.') && globals.once(made))
+                .then(|| format!("{}.{made}", decls.module_name))
+        }
+        Inst {
+            kind: InstKind::Import { .. },
+            span,
+        } => import_targets.get(span).cloned(),
+        Inst {
+            kind: InstKind::AttrLoad { obj, attr, .. },
+            ..
+        } if let Some(Inst {
+            kind: InstKind::Import { .. },
+            span,
+        }) = def(*obj) =>
+        {
+            Some(format!("{}.{attr}", import_targets.get(span)?))
+        }
+        _ => sentinels::named_value(shape, value, decls, globals),
+    }
 }
 
 /// The names the namespace binds when `value`, stored in the attribute `attr` of the receiver
@@ -18922,11 +19166,13 @@ fn read_only_by(shape: &FnShape<'_>, root: VarId, call: &Inst) -> bool {
     other == Answer::Known(None)
 }
 
-/// What [`class_attrs_rebound`] finds: the attributes a module's code binds on its classes or
-/// their instances, and the stores giving an instance a new subclass of its own class
+/// What [`class_attrs_rebound`] finds: the attributes a module's code binds on the instances of
+/// its classes through `self`, those it binds on their class objects with what the stores tell,
+/// and the stores giving an instance a new subclass of its own class
 /// ([`own_class_swap`]), with the names their namespaces bind, `__class__` included.
 struct RebindingStores {
     rebound: FxHashSet<(String, String)>,
+    class_stores: FxHashMap<(String, String), ClassStore>,
     swaps: FxHashMap<String, BTreeSet<String>>,
 }
 
@@ -23409,7 +23655,7 @@ impl<'a> TypeCtx<'a> {
             .then(|| Val::Class(class.to_owned()));
         }
         self.project
-            .member_type(class, attr, skip_self)
+            .member_type(class, attr, skip_self, self.asker())
             .and_then(|t| self.project.declared_ty(&t))
             .and_then(|t| t.bind_self(Some(&Ty::inst(class))))
             .and_then(|t| t.val())

@@ -5548,7 +5548,7 @@ impl TypeCtx<'_> {
         let t = match cx.store_read_member(class, attr, skip_self) {
             Some(Read::Pending) => return Err(Pending),
             Some(Read::Of(t)) => Some(t),
-            None => cx.project.member_type(class, attr, skip_self),
+            None => cx.project.member_type(class, attr, skip_self, cx.asker()),
         };
         if let Some(t) = t {
             return Ok(cx

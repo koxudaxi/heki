@@ -7466,9 +7466,19 @@ impl ProjectDecls {
             || self.elsewhere.on_classes_built.iter().any(built)
     }
 
+    /// Whether code heki reads may bind `name` on the project class `class` (canonical) or on an
+    /// instance of it through `self` in one of its methods once its body has run
+    /// (`ClassDecl::rebound_attrs`), or on its class object ([`Self::class_object_bound`]), for
+    /// a read in the code `asker` names.
+    pub(super) fn bound_on_class(&self, class: &str, name: &str, asker: Asker) -> bool {
+        self.read(|k| k.note(KeyKind::ClassFact, class));
+        let own = self.class(class).is_some_and(|d| d.rebound_attrs.contains(name));
+        own || self.class_object_bound(class, name, asker)
+    }
+
     /// Whether code heki reads may bind `name` on the class object of the project class `class`
     /// (canonical) once its body has run, for a read in the code `asker` names: its module
-    /// stores the name on it outside the body (`ClassDecl::rebound_attrs`), another module stores
+    /// stores the name on it outside the body (`ClassDecl::class_stores`), another module stores
     /// it by name or patches it ([`Self::rebound_elsewhere`]), a class decorator of it or a call
     /// it is handed to stores the name on the parameter it gets ([`Self::hooked_class`]), a
     /// class decorator hands it to project code heki does not follow
@@ -7478,10 +7488,10 @@ impl ProjectDecls {
     /// module stores into it under a name heki cannot read
     /// ([`StoresElsewhere::unnamed_on_classes`]), which binds no special method
     /// ([`is_special_name`], R1). A store on a subclass is asked of that subclass.
-    pub(super) fn bound_on_class(&self, class: &str, name: &str, asker: Asker) -> bool {
+    pub(crate) fn class_object_bound(&self, class: &str, name: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::ClassFact, class));
         let decl = self.class(class);
-        let own = decl.is_some_and(|d| d.rebound_attrs.contains(name));
+        let own = decl.is_some_and(|d| d.class_stores.contains_key(name));
         let elsewhere = self.rebound_owner(class)
             && self.rebound_elsewhere_canonical(&format!("{class}.{name}"), asker);
         let unfollowed = is_special_name(name)
@@ -7674,7 +7684,7 @@ impl ProjectDecls {
                 decl.members.contains(name)
                     || decl.attr_types.contains_key(name)
                     || decl.attr_stores.iter().any(|(n, _)| &**n == name)
-                    || decl.rebound_attrs.contains(name)
+                    || decl.rebinds(name)
             };
             let stored_elsewhere = |name: &str| {
                 self.read(|k| k.note(KeyKind::GrownGlobal, c));
