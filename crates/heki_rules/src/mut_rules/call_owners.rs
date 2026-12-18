@@ -11,21 +11,21 @@ use super::{
     DelegatedReport, Delegations, FunctionMatcher, InsideAllowed, MemberPattern, MergedReports,
     Named, Overrides, References, Sites, UnresolvedMode, allows_own_receiver, attribution,
     binds_receiver, counts_references, delegated_reports, escaping_for, implemented_within,
-    matched_name, named_protocols, owner_unresolved, placed_functions, project_classes,
-    targets_call_each_other,
+    matched_name, named_protocols, placed_functions, project_classes, targets_call_each_other,
 };
 use crate::allowance_uses::AllowanceUses;
 use crate::allowance_uses::par;
 use crate::patterns::{ModuleIndex, PartIndex};
 use crate::{
-    CheckContext, DottedPattern, RuleConfigError, SitesByCaller, def_spellings, last_name,
-    module_of, split_last_dot,
+    CheckContext, DottedPattern, RuleConfigError, def_spellings, last_name, module_of,
+    split_last_dot,
 };
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::Asker;
 use heki_effect::{
-    AccessKind, CallHop, CallSite, ContractClass, ExternalAccess, FuncKey, ProjectDecls, SiteRole,
+    AccessKind, BoundCallee, CallHop, CallSite, ContractClass, ExternalAccess, FuncKey,
+    ProjectDecls, SiteRole,
 };
 use heki_env::flags;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -137,12 +137,17 @@ impl CallTargets {
         }
         match &site.constructs {
             Some(class) => vec![class.clone()],
-            None => site
-                .project_callees()
-                .iter()
-                .filter(|bc| self.functions.matchers[i].matches(&bc.callee))
-                .map(|bc| bc.callee.fqn())
-                .collect(),
+            None => {
+                let matcher = &self.functions.matchers[i];
+                let calls = |bc: &BoundCallee| {
+                    matcher.matches(&bc.callee)
+                        || receiver_classes(bc).any(|c| matcher.looks_up(c, &bc.callee))
+                };
+                (site.project_callees().iter())
+                    .filter(|bc| calls(bc))
+                    .map(|bc| bc.callee.fqn())
+                    .collect()
+            }
         }
     }
 
@@ -228,6 +233,14 @@ impl<'k> Families<'k> {
                 });
         (*id, Rc::clone(family), inside)
     }
+}
+
+/// The project classes the object a call binds to the first parameter of the candidate `bc` is
+/// typed with ([`heki_effect::ArgOrigin::instance_classes`]): for a method running on an
+/// instance ([`FunctionMatcher::looks_up`] names no other), the receiver of `tx.commit()` and
+/// the argument of `Transaction.commit(tx)` alike.
+fn receiver_classes(bc: &BoundCallee) -> impl Iterator<Item = &str> {
+    (bc.params.first().into_iter()).flat_map(|r| r.instance_classes().map(String::as_str))
 }
 
 /// The functions a call contract judges `site` by: the method the protocol typing the
@@ -443,13 +456,27 @@ impl FunctionMatchers {
         found
     }
 
+    /// The matchers a call of the candidate `bc` satisfies, ascending: those naming the
+    /// function ([`Self::matching`]), and the `Class.method` matchers whose name the class of
+    /// the object it runs on finds on it ([`FunctionMatcher::looks_up`]).
+    fn calling(&self, bc: &BoundCallee) -> Vec<usize> {
+        let mut found = self.matching(&bc.callee);
+        for class in receiver_classes(bc) {
+            let family = self.methods.get(class).into_iter().flatten();
+            found.extend(family.filter(|&&i| self.matchers[i].looks_up(class, &bc.callee)));
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
     /// The matchers naming each function a call contract judges `site` by ([`judged_callees`]),
     /// ascending: those it satisfies, and for the method the protocol typing the receiver
     /// declares, also those of the classes implementing the protocol ([`Self::through_protocol`]).
     fn judging(&self, decls: &ProjectDecls, site: &CallSite) -> Vec<Vec<usize>> {
         let Some(declared) = site.declared() else {
             let callees = site.project_callees().iter();
-            return callees.map(|bc| self.matching(&bc.callee)).collect();
+            return callees.map(|bc| self.calling(bc)).collect();
         };
         let mut found = self.matching(declared);
         found.extend(self.through_protocol(decls, site));
@@ -591,6 +618,13 @@ impl CallTargetPattern {
     /// names.
     pub(crate) fn family(&self) -> &FxHashSet<String> {
         &self.family
+    }
+
+    /// Whether the target names methods of project classes, so that an object of unknown class
+    /// may be an instance of one: those of its family, or of any class for a text naming none
+    /// (`reset`). A function, or a method of a class outside the project, has none.
+    pub(crate) fn names_project_methods(&self) -> bool {
+        self.name.names_any_class() || !self.family.is_empty()
     }
 }
 
@@ -825,6 +859,7 @@ fn add_call_report<'c>(
         rule.note,
         message,
         chain,
+        &r.entering,
     );
 }
 
@@ -885,7 +920,7 @@ pub(crate) fn mut204<'c>(
     let mut rules = Vec::new();
     let escaping = std::cell::OnceCell::new();
     for (index, rule) in cx.config.call_owners.iter().enumerate() {
-        let unresolved = owner_unresolved(rule.unresolved.as_deref());
+        let unresolved = UnresolvedMode::named(rule.unresolved.as_deref());
         let context = "call-owners.targets";
         let subclasses = Subclasses::of(rule.subclasses, flags::SUBCLASSES);
         let texts = super::call_owner_targets(cx, &rule.targets, context)?;
@@ -936,7 +971,7 @@ pub(crate) fn mut204<'c>(
     let references = if rules.iter().any(|r| r.references != References::Ignored) {
         cx.reference_sites_by_caller()
     } else {
-        SitesByCaller::default()
+        Cow::default()
     };
     let mut callers: Vec<&FuncKey> = sites.keys().chain(references.keys()).copied().collect();
     callers.sort();

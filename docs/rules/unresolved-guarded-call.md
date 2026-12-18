@@ -4,15 +4,15 @@
 
 Family: Mutation & State (MUT) · Heuristic · Contract · Severity `error` (a bug) · No automatic fix
 
-Strict mode of a `call-owners` contract (`unresolved = "report"` or `"unique"`): calling a method named like a target on an object of unknown class.
+Strict mode of a `call-owners` contract (`unresolved`, `"unique"` by default): calling a method named like a target on an object of unknown class.
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. Of 9 sampled reports (round 6, 2026-12-17), 11% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
-The strict mode of a `[[tool.heki.call-owners]]` contract that sets `unresolved = "report"` or
-`"unique"`:
+The strict mode of a `[[tool.heki.call-owners]]` contract, on unless the contract sets
+`unresolved = "ignore"` (the default is `"unique"`, and `"report"` reports more):
 reports the calls outside the call owners that `MUT204` cannot tie to a target, so a clean
 `MUT204` run says how much it did not check. A call of a method named like a target (the last
 name of the target: `replace_reference` for `DataType.replace_reference`, also for a function or
@@ -48,9 +48,11 @@ instance of that class. With
 caller path through an allowed caller counts like any other: the call is the function's own, and
 its callers only tell the receiver's class.
 
-With `unresolved = "unique"`, a call of a name some project class outside the targets' classes
-has too is reported only where a caller path binds the receiver to an instance of a target's
-class ([configuration](../contracts/ownership.md#names-other-classes-have)). A target naming no
+With `unresolved = "unique"`, the default, a call of a name some project class outside the
+targets' classes has too, or of a target that is no method of a project class (a method of a
+class outside the project such as `sqlite3.Connection.commit`, a function), is reported only
+where a caller path binds the receiver to an instance of a target's class
+([configuration](../contracts/ownership.md#names-other-classes-have)). A target naming no
 class (`reset`) names the method of every class, so every class is among the targets' classes.
 
 The help names up to three allowed callers that call a target of the method's name
@@ -98,7 +100,7 @@ def rename(text: str) -> str:
     return text.replace("a", "b")  # not reported: a `str`
 ```
 
-With `unresolved = "unique"`, and another class having `replace_reference` too:
+With the default `unresolved = "unique"`, and another class having `replace_reference` too:
 
 ```python
 class Field:
@@ -124,6 +126,6 @@ No automatic fix.
 
 ## Options
 - `[[tool.heki.call-owners]]`:
-  - `unresolved`: `"ignore"` (default), `"report"`, or `"unique"`.
+  - `unresolved`: `"unique"` (default), `"ignore"`, or `"report"`.
   - `targets`, `allowed-callers`, `forbidden-callers`, `attribution`,
     `message`: as for `MUT204`.

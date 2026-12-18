@@ -12,9 +12,9 @@
 
 use super::call_owners::CallOwnerRule;
 use super::{
-    Accessed, Allowance, AllowedExamples, ClassMembers, ContractTarget, FamilyMembers, MemberNames,
-    Membership, MergedReports, Named, OwnerRule, ReadOwnerRule, UnresolvedMode, placed_functions,
-    project_classes, runs_inside_allowed, write_hits,
+    Accessed, Allowance, AllowedExamples, ClassMembers, ContractTarget, Entering, FamilyMembers,
+    MemberNames, Membership, MergedReports, Named, OwnerRule, ReadOwnerRule, UnresolvedMode,
+    placed_functions, project_classes, runs_inside_allowed, write_hits,
 };
 use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
@@ -62,11 +62,12 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                     && !hits.is_empty()
                     && !*unique.entry((r, attr.as_str())).or_insert_with(|| {
                         let in_family = |c: &str| hits.iter().any(|t| t.keeps(c, attr));
+                        let named = hits.iter().any(|t| t.names_project_members());
                         unique_to(
                             rule.unresolved,
                             &mut globs.borrow_mut(),
                             cx,
-                            (attr, true),
+                            (attr, named),
                             in_family,
                         )
                     })
@@ -278,8 +279,9 @@ pub(super) fn mut206(
                         })
                         .map(|(_, t)| t)
                         .collect();
+                    let classes = hits.iter().any(|t| t.names_project_members());
                     let named = named
-                        && unique_to(rule.unresolved, &mut globs, cx, (&a.name, true), |c| {
+                        && unique_to(rule.unresolved, &mut globs, cx, (&a.name, classes), |c| {
                             kept_by(&hits, c)
                         });
                     (hits, named)
@@ -404,8 +406,16 @@ pub(super) fn mut207(
                     let in_family = |c: &str| {
                         patterns().any(|p| p.name.names_any_class() || p.family().contains(c))
                     };
+                    let classes = (matching.1.iter())
+                        .any(|&i| rule.targets.patterns[i].names_project_methods());
                     if !matching.1.is_empty()
-                        && !unique_to(rule.unresolved, &mut globs, cx, (&a.name, true), in_family)
+                        && !unique_to(
+                            rule.unresolved,
+                            &mut globs,
+                            cx,
+                            (&a.name, classes),
+                            in_family,
+                        )
                     {
                         matching.1.clear();
                     }
@@ -532,18 +542,19 @@ impl<'a> GlobFamilies<'a> {
         let members = self
             .members
             .get_or_insert_with(|| ClassMembers::new(cx.index));
-        let names =
-            (self.names).get_or_insert_with(|| MemberNames::new(cx.index, cx.decls, members));
+        let names = (self.names)
+            .get_or_insert_with(|| MemberNames::new(cx.index, (cx.decls, cx.kb), members));
         names.only_family_has(name, named, in_family)
     }
 }
 
 /// Whether an access of `name` on an object of unknown class may be one of the targets whose
 /// families `in_family` takes, under a rule's `unresolved` mode: under `"unique"`, only when no
-/// project class outside them has the name too, and for a name no target names (`named` false,
-/// a member new to their classes), only when one of their classes has it. Else the object may be
-/// an instance of another class, or of no project class at all, and only a path of callers
-/// binding it to an instance of a target's class makes the access one of a target.
+/// project class outside them has the name too, and unless a target names it as a member of its
+/// project classes (`named`), only when one of their classes has it: a name no project class
+/// has, of a target outside the project or of a module, may be any other library's. Else the
+/// object may be an instance of another class, or of no project class at all, and only a path
+/// of callers binding it to an instance of a target's class makes the access one of a target.
 fn unique_to<'a>(
     mode: UnresolvedMode,
     globs: &mut GlobFamilies<'a>,
@@ -604,6 +615,7 @@ fn add<'u>(
         note,
         message,
         Vec::new,
+        &Entering::default(),
     );
 }
 
@@ -720,11 +732,15 @@ struct Ends<'f> {
 
 /// Whether the object of `func`'s parameters `obj` comes, on some path of project callers
 /// (outside the contract's allowed functions, unless it judges lexically), from an object heki
-/// cannot rule out (`ends`): one of
-/// unknown class (a caller passes one that is not its own parameter, typed with a protocol
-/// whose implementations heki cannot list, or the path ends in a function without project
-/// callers), or an instance of a class `ends.leave` accepts. Arguments of other project classes
-/// end a path.
+/// cannot rule out (`ends`): one of unknown class (a caller passes one that is not its own
+/// parameter, typed with a protocol whose implementations heki cannot list, or with a class
+/// outside the project an object of any class may be an instance of, `Any` or a protocol; or the
+/// path ends in a function without project callers), or an instance of a class `ends.leave`
+/// accepts. Arguments of other classes end a path: of other project classes, and of a class
+/// outside the project the caller types them with (`sqlite3.connect(...)`, [`outside_class`])
+/// unless `ends.leave` accepts it or a project class an instance of it may be
+/// ([`heki_effect::ProjectDecls::outside_instances`]), which without `ends.leave` leaves the
+/// object of unknown class.
 fn unknown_above(
     cx: &CheckContext<'_>,
     sites: &SitesByCaller<'_>,
@@ -738,6 +754,10 @@ fn unknown_above(
     visited.insert((func.clone(), obj));
     // The allowed callers paths end in, marked once no path ends in a finding.
     let mut allowed_on_paths: Vec<&FuncKey> = Vec::new();
+    // Whether a project class an argument of each class outside the project may be an instance
+    // of ([`heki_effect::ProjectDecls::outside_instances`]) ends a path (`None`: an object of
+    // too many classes or any class may be one), once per class however many callers pass one.
+    let mut outside: FxHashMap<&str, Option<bool>> = FxHashMap::default();
     while let Some((callee, obj)) = queue.pop_front() {
         let Some(callers) = cx
             .index
@@ -782,6 +802,21 @@ fn unknown_above(
                             }
                             continue;
                         }
+                        if let Some((class, exact)) = origin.and_then(|o| outside_class(cx, o))
+                            && let Some(derived) = *outside.entry(class).or_insert_with(|| {
+                                let classes = cx.decls.outside_instances(class, cx.kb)?;
+                                Some(classes.iter().any(|c| ends.leave.is_none_or(|l| l(c))))
+                            })
+                        {
+                            // A project class an instance of it may be may be a target's
+                            // (`derived`): `leave` judges it, and without one (a write, which
+                            // `MUT201` ties at the caller to the class heki knows) the object
+                            // stays of unknown class.
+                            if ends.leave.is_some_and(|l| l(class)) || (derived && !exact) {
+                                return true;
+                            }
+                            continue;
+                        }
                         match origin.and_then(|o| o.param.as_ref()) {
                             Some(&(p, None)) => {
                                 let up = 1u64 << p;
@@ -800,4 +835,16 @@ fn unknown_above(
     }
     allowed_on_paths.into_iter().for_each(|k| allowance.mark(k));
     false
+}
+
+/// The class outside the project the caller types an argument `o` with
+/// ([`heki_effect::ArgOrigin::class`]: `sqlite3.connect(...)`, `parser.parse_args()`), with
+/// whether the argument is an instance of exactly that class, which the caller constructs by
+/// naming it ([`heki_effect::ArgOrigin::exact`]). `None` for an argument of no such class.
+fn outside_class<'o>(
+    cx: &CheckContext<'_>,
+    o: &'o heki_effect::ArgOrigin,
+) -> Option<(&'o str, bool)> {
+    let class = o.class.as_deref()?.class();
+    (!cx.decls.is_project_class(class)).then_some((class, o.exact))
 }

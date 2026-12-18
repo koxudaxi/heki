@@ -180,7 +180,7 @@ fn module_patterns_and_paths_take_an_empty_alternative() {
         p.write(
             "pyproject.toml",
             &format!(
-                "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"b\"\nimporters = [\"pkg.app\"]\nallowed-imports = [{allowed}]\n"
+                "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"b\"\nimporters = [\"pkg.app\"]\nallow-imports = [{allowed}]\n"
             ),
         );
         let (_, out, err) = p.check(&["--output-format", "json"]);

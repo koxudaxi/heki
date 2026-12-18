@@ -30,13 +30,15 @@ use crate::ownership::Live;
 use crate::resolver::{BoundArg, Callee, TypeCtx, Val, bound_arg, const_literal};
 use crate::{CallHop, FuncKey, SharedChain};
 use heki_ast::Span;
-use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
+use heki_ir::walk::{Answer, Budget, FnShape, Use};
 use heki_ir::{
-    BinOpKind, BlockId, CompareOpKind, ConstLiteral, Inst, InstKind, Terminator, UnaryOpKind, VarId,
+    BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, Inst, InstKind, PhiNode,
+    Terminator, UnaryOpKind, VarId,
 };
-use heki_kb::{ArgSlot, ChangesPaths, HoldsPath};
+use heki_kb::{ArgSlot, ChangesPaths, HoldsPath, ProcessStateWrite};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -211,6 +213,17 @@ pub struct PathCx<'a, 't, 'f> {
     pub shape: &'a FnShape<'f>,
     pub key: &'a FuncKey,
     pub types: &'a FxHashMap<VarId, Val>,
+    /// [`Self::only_tested`] by display, decided once: every test of the platform against one
+    /// variable asks it of the same display.
+    tested: RefCell<FxHashMap<VarId, bool>>,
+}
+
+/// The blocks a run on Windows may reach, and the truth there of the values an `and` or an
+/// `or` merges ([`PathCx::windows_sweep`]).
+#[derive(Default)]
+struct WindowsSweep {
+    reached: FxHashSet<BlockId>,
+    merged: FxHashMap<VarId, Option<bool>>,
 }
 
 /// One step from a value toward its base ([`PathCx::term`]).
@@ -219,6 +232,23 @@ enum Step {
     Below(VarId, Vec<String>),
     Base(PathBase),
     NoPath,
+}
+
+impl<'a, 't, 'f> PathCx<'a, 't, 'f> {
+    pub fn new(
+        tcx: &'a TypeCtx<'t>,
+        shape: &'a FnShape<'f>,
+        key: &'a FuncKey,
+        types: &'a FxHashMap<VarId, Val>,
+    ) -> Self {
+        Self {
+            tcx,
+            shape,
+            key,
+            types,
+            tested: RefCell::default(),
+        }
+    }
 }
 
 impl<'f> PathCx<'_, '_, 'f> {
@@ -281,7 +311,11 @@ impl<'f> PathCx<'_, '_, 'f> {
                     Some(parts) => Step::Below(*recv, parts),
                     None => Step::Base(PathBase::Value(v)),
                 },
-                "fileno" if args.is_empty() => self.handle_path(*recv, v),
+                // An opener may open another file than the name the handle keeps.
+                "fileno" if args.is_empty() => match self.opened_by(*recv) {
+                    Some(holder) if self.opens_other(&holder) => Step::Base(PathBase::Value(v)),
+                    _ => self.handle_path(*recv, v),
+                },
                 // A function read on its module (`os.path.join(base, "x")`).
                 _ if matches!(self.types.get(recv), Some(Val::Ref(_))) => {
                     self.kept_path(v, &inst.kind, args)
@@ -393,8 +427,7 @@ impl<'f> PathCx<'_, '_, 'f> {
         let passed = |slot: &ArgSlot, default: bool| self.passed_bool(holder.inst, slot, default);
         let delayed =
             (holds.delayed_by.as_ref()).is_some_and(|delay| passed(delay, false) != Some(false));
-        let given =
-            (holds.unless_passed.iter()).any(|slot| self.passed_something(holder.inst, slot));
+        let given = self.opens_other(holder);
         let shares_delete = !holds.shares_delete_unless_false.is_empty()
             && !(holds.shares_delete_unless_false.iter())
                 .any(|slot| passed(slot, true) == Some(false));
@@ -408,6 +441,12 @@ impl<'f> PathCx<'_, '_, 'f> {
             });
         }
         self.term(self.slot_value(holder.inst, &holds.path)?)
+    }
+
+    /// Whether the call of `holder` may be given what to open in place of its path
+    /// (`HoldsPath::unless_passed`: an `opener`, a `fileobj`).
+    fn opens_other(&self, holder: &Holder<'_, '_>) -> bool {
+        (holder.holds.unless_passed.iter()).any(|slot| self.passed_something(holder.inst, slot))
     }
 
     /// Whether a call may pass something but `None` at `slot`.
@@ -445,6 +484,14 @@ impl<'f> PathCx<'_, '_, 'f> {
             BoundArg::Var(v) => Some(v),
             BoundArg::Unbound | BoundArg::Unpacked => None,
         }
+    }
+
+    /// Whether the call `inst` changes the working directory (`os.chdir`, `contextlib.chdir`):
+    /// a relative path names another file after it.
+    pub fn changes_cwd(&self, inst: &Inst) -> bool {
+        let symbol = call_operands(&inst.kind).and_then(|_| self.catalog_symbol(&inst.kind));
+        let entry = symbol.and_then(|symbol| self.tcx.catalog(&symbol));
+        entry.and_then(|e| e.process_state()) == Some(&ProcessStateWrite::Cwd)
     }
 
     /// The paths the call `inst` renames, replaces or deletes, by the catalog's
@@ -532,53 +579,155 @@ impl<'f> PathCx<'_, '_, 'f> {
         Some(PathTerm { base: base?, below })
     }
 
+    /// The blocks a run on Windows may reach ([`Self::windows_sweep`]).
+    pub fn windows_blocks(&self, budget: &Budget) -> Answer<FxHashSet<BlockId>> {
+        self.windows_sweep(budget).map(|sweep| sweep.reached)
+    }
+
     /// The blocks a run on Windows may reach: from the entry, taking at a test of
     /// `sys.platform`, `os.name` or `platform.system()` only the way it goes on Windows, and the
-    /// exception edges. Open past the function's budget.
-    pub fn windows_blocks(&self, budget: &Budget) -> Answer<FxHashSet<BlockId>> {
+    /// exception edges. One sweep in reverse postorder, so that the value an `and` or an `or`
+    /// merges (a phi) is known on Windows from the edges into it a run there takes before a
+    /// branch on it: the builder places no definition after its uses but a loop's, and a phi
+    /// with an edge back from a block not swept yet is unknown. Open past the function's budget.
+    fn windows_sweep(&self, budget: &Budget) -> Answer<WindowsSweep> {
         let f = self.shape.f;
-        let mut seen = FxHashSet::default();
-        let walked = reach(
-            budget,
-            f.blocks.first().map(|b| b.id),
-            |b, next| {
-                let bb = f.block(b);
-                match &bb.terminator {
-                    Terminator::Branch {
-                        cond,
-                        then_bb,
-                        else_bb,
-                    } => match self.on_windows(*cond) {
-                        Some(true) => next.push(*then_bb),
-                        Some(false) => next.push(*else_bb),
-                        None => next.extend([*then_bb, *else_bb]),
-                    },
-                    t => next.extend(t.successors()),
+        let rpo = self.shape.rpo();
+        // One step per block.
+        let swept = budget.take(rpo.len()).then(|| {
+            let mut sweep = WindowsSweep::default();
+            for (at, &b) in rpo.iter().enumerate() {
+                let entered = at == 0
+                    || (self.shape.preds(b).iter()).any(|p| {
+                        sweep.reached.contains(p) && self.windows_edge(*p, b, &sweep.merged)
+                    });
+                if !entered {
+                    continue;
                 }
-                next.extend(bb.exc_target);
+                sweep.reached.insert(b);
+                for phi in &f.block(b).phis {
+                    let value = self.merged_on_windows(b, at, phi, &sweep);
+                    sweep.merged.insert(phi.dst, value);
+                }
+            }
+            sweep
+        });
+        swept.map_or(Answer::Open, Answer::Known)
+    }
+
+    /// The truth on Windows of what the function returns there, when every `return` a run on
+    /// Windows reaches gives a value whose truth a test of the platform decides (`return
+    /// sys.platform in ("linux", "darwin")`) or a boolean literal; `None` when one does not, or
+    /// none is reached ([`crate::resolver::FunctionDecl::returns`]).
+    pub(crate) fn returned_on_windows(&self, budget: &Budget) -> Option<bool> {
+        let sweep = self
+            .windows_sweep(budget)
+            .open_means(WindowsSweep::default());
+        let mut truths = (self.shape.rpo().iter())
+            .filter(|b| sweep.reached.contains(b))
+            .filter_map(|b| match self.shape.f.block(*b).terminator {
+                Terminator::Return(v) => Some(v.and_then(|v| self.on_windows(v, &sweep.merged))),
+                _ => None,
+            });
+        let first = truths.next()??;
+        truths.all(|t| t == Some(first)).then_some(first)
+    }
+
+    /// Whether a run on Windows that reaches `from` may go on to `to`: an exception edge, or a
+    /// branch not decided against `to` on Windows.
+    fn windows_edge(
+        &self,
+        from: BlockId,
+        to: BlockId,
+        merged: &FxHashMap<VarId, Option<bool>>,
+    ) -> bool {
+        let bb = self.shape.f.block(from);
+        match &bb.terminator {
+            Terminator::Branch {
+                cond,
+                then_bb,
+                else_bb,
+            } if bb.exc_target != Some(to) => match self.on_windows(*cond, merged) {
+                Some(true) => *then_bb == to,
+                Some(false) => *else_bb == to,
+                None => true,
             },
-            |b| {
-                seen.insert(b);
-                Visit::<()>::Expand
-            },
-        );
-        walked.map(|_| seen)
+            _ => true,
+        }
+    }
+
+    /// The truthiness on Windows of the value `phi` (in block `b`, at position `at` of the
+    /// sweep) merges: the same on every edge a run there takes into it. Along the edge a branch
+    /// on the incoming value itself takes (`a` of `a and b`), the branch decides it.
+    fn merged_on_windows(
+        &self,
+        b: BlockId,
+        at: usize,
+        phi: &PhiNode,
+        sweep: &WindowsSweep,
+    ) -> Option<bool> {
+        let mut values = phi.incoming.iter().filter_map(|(from, v)| {
+            // A block no path from the entry reaches brings no value, and one not swept yet
+            // (an edge back into a loop) an unknown one.
+            if self.shape.rpo_index(*from)? as usize >= at {
+                return Some(None);
+            }
+            if !sweep.reached.contains(from) || !self.windows_edge(*from, b, &sweep.merged) {
+                return None;
+            }
+            let bb = self.shape.f.block(*from);
+            Some(match bb.terminator {
+                Terminator::Branch {
+                    cond,
+                    then_bb,
+                    else_bb,
+                } if then_bb != else_bb
+                    && bb.exc_target != Some(b)
+                    && self.shape.copy_root(cond) == self.shape.copy_root(*v) =>
+                {
+                    Some(then_bb == b)
+                }
+                _ => self.on_windows(*v, &sweep.merged),
+            })
+        });
+        let first = values.next()?;
+        values.all(|v| v == first).then_some(first).flatten()
     }
 
     /// The value of the condition `cond` on Windows, when it tests the platform:
     /// `sys.platform` against `"win32"`, `os.name` against `"nt"`, `platform.system()` against
-    /// `"Windows"`, or `sys.platform.startswith(...)`, through `not`.
-    fn on_windows(&self, cond: VarId) -> Option<bool> {
+    /// `"Windows"` (`==`, `!=`, `in` and `not in` a display of strings), or
+    /// `sys.platform.startswith(...)`, through `not`, an `and` or `or` of such tests (`merged`,
+    /// [`Self::windows_sweep`]), and a call of a project function returning one
+    /// ([`Self::called_on_windows`]).
+    fn on_windows(&self, cond: VarId, merged: &FxHashMap<VarId, Option<bool>>) -> Option<bool> {
         let mut negated = false;
         let mut cur = self.shape.copy_root(cond);
-        let on_windows = (0..MAX_DERIVATION).find_map(|_| match &self.shape.inst(cur)?.kind {
+        let on_windows = (0..MAX_DERIVATION).find_map(|_| {
+            let Some(inst) = self.shape.inst(cur) else {
+                return Some(merged.get(&cur).copied().flatten());
+            };
+            self.inst_on_windows(inst, &mut negated, &mut cur)
+        });
+        on_windows.flatten().map(|value| value != negated)
+    }
+
+    /// One step of [`Self::on_windows`] at `inst`: `None` to go on from `cur` (a `not`
+    /// flips `negated`), else the value of the test.
+    fn inst_on_windows(
+        &self,
+        inst: &Inst,
+        negated: &mut bool,
+        cur: &mut VarId,
+    ) -> Option<Option<bool>> {
+        match &inst.kind {
             InstKind::UnaryOp {
                 op: UnaryOpKind::Not,
                 operand,
                 ..
             } => {
-                negated = !negated;
-                cur = self.shape.copy_root(*operand);
+                *negated = !*negated;
+                *cur = self.shape.copy_root(*operand);
                 None
             }
             InstKind::Compare { op, lhs, rhs, .. } => {
@@ -601,22 +750,118 @@ impl<'f> PathCx<'_, '_, 'f> {
                         .map(|(w, p)| w.starts_with(p)),
                 )
             }
+            InstKind::Call { .. } | InstKind::MethodCall { .. } => {
+                Some(self.called_on_windows(&inst.kind))
+            }
+            InstKind::Const {
+                literal: ConstLiteral::Bool(value),
+                ..
+            } => Some(Some(*value)),
             _ => Some(None),
-        });
-        on_windows.flatten().map(|value| value != negated)
+        }
     }
 
-    /// The value on Windows of `lhs op rhs`, a comparison of a read of the platform with a
-    /// string by `==` or `!=`.
+    /// The truth on Windows of what the call `kind` returns, when its targets are every
+    /// implementation it can run ([`TypeCtx::inst_targets_complete`]: no store, `global`,
+    /// import or class body binds the name again), each a project function returning a test of
+    /// the platform as it is defined ([`Self::returned_on_windows`]), and they agree.
+    fn called_on_windows(&self, kind: &InstKind) -> Option<bool> {
+        let (keys, _) = resolve_inst(self.tcx, self.types, kind).into_project()?;
+        let complete = (self.tcx)
+            .inst_targets_complete(kind, (self.shape, self.types), |v| self.types.get(&v));
+        let mut truths = keys.iter().map(|key| {
+            let decl = self.tcx.project.function_decl(key)?;
+            let defined = complete && decl.called_as_defined && !decl.is_async;
+            decl.returns
+                .as_ref()
+                .and_then(|r| r.windows)
+                .filter(|_| defined)
+        });
+        let first = truths.next()??;
+        truths.all(|t| t == Some(first)).then_some(first)
+    }
+
+    /// The value on Windows of `lhs op rhs`, a test of a read of the platform: `==` or `!=` a
+    /// string, `in` or `not in` a tuple, list or set display of strings, or a string `in` it
+    /// (a part of its text).
     fn compared_on_windows(&self, op: CompareOpKind, lhs: VarId, rhs: VarId) -> Option<bool> {
-        let equal = matches!(op, CompareOpKind::Eq);
-        let (platform, other) = match self.platform_value(lhs) {
-            Some(_) => (lhs, rhs),
-            None => (rhs, lhs),
+        let text = |v: VarId| self.shape.str_const(self.shape.copy_root(v));
+        let holds = match op {
+            CompareOpKind::Eq | CompareOpKind::NotEq => match self.platform_value(lhs) {
+                Some(windows) => windows == text(rhs)?,
+                None => self.platform_value(rhs)? == text(lhs)?,
+            },
+            CompareOpKind::In | CompareOpKind::NotIn => match self.platform_value(rhs) {
+                Some(windows) => windows.contains(text(lhs)?),
+                None => {
+                    let windows = self.platform_value(lhs)?;
+                    self.strings(rhs)?.iter().any(|s| s == windows)
+                }
+            },
+            _ => return None,
         };
-        let windows = self.platform_value(platform)?;
-        let text = self.shape.str_const(self.shape.copy_root(other))?;
-        matches!(op, CompareOpKind::Eq | CompareOpKind::NotEq).then(|| (windows == text) == equal)
+        Some(holds == matches!(op, CompareOpKind::Eq | CompareOpKind::In))
+    }
+
+    /// The strings of a display of string literals: a tuple (`("linux", "darwin")`), also
+    /// through a variable or as a module constant, or a list or a set nothing can change before
+    /// the test: written in it, or bound to a variable only tests of membership read
+    /// ([`Self::only_tested`]).
+    fn strings(&self, v: VarId) -> Option<Vec<String>> {
+        let root = self.shape.copy_root(v);
+        match &self.shape.inst(root)?.kind {
+            InstKind::AllocBuiltin { kind, elems, .. }
+                if (*kind == BuiltinKind::Tuple
+                    || (matches!(kind, BuiltinKind::List | BuiltinKind::Set)
+                        && (root == v || self.only_tested(root))))
+                    && self.shape.first_starred(root).is_none() =>
+            {
+                (elems.iter())
+                    .map(|e| Some(self.shape.str_const(self.shape.copy_root(*e))?.to_owned()))
+                    .collect()
+            }
+            InstKind::LoadGlobal { name, .. } => {
+                let texts = self.tcx.global_str_tuple(name)?;
+                Some(texts.into_iter().map(str::to_owned).collect())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the display `root` is read only through the variables a function binds it to
+    /// (`unix = {"linux", "darwin"}`), and those only as what an `in` or `not in` tests: no
+    /// call, store, other operator or nested scope gets the object, so nothing changes it. A
+    /// module body's variable is a global another function may change.
+    fn only_tested(&self, root: VarId) -> bool {
+        if let Some(&tested) = self.tested.borrow().get(&root) {
+            return tested;
+        }
+        let tested = self.read_only_by_tests(root);
+        self.tested.borrow_mut().insert(root, tested);
+        tested
+    }
+
+    /// [`Self::only_tested`], decided.
+    fn read_only_by_tests(&self, root: VarId) -> bool {
+        let f = self.shape.f;
+        let kind = |b: BlockId, i: u32| &f.block(b).insts[i as usize].kind;
+        // A phi or a terminator reading the value neither tests it nor binds it.
+        let tested = |var: VarId, at: &Use| {
+            matches!(*at, Use::Inst(b, i) if matches!(kind(b, i),
+                InstKind::Compare { op: CompareOpKind::In | CompareOpKind::NotIn, rhs, .. }
+                    if *rhs == var))
+        };
+        let only_tests_read = |var: VarId| {
+            let captured =
+                (f.var_name(var)).is_some_and(|name| f.captured_vars.iter().any(|c| c == name));
+            !captured && self.shape.readers(var).iter().all(|u| tested(var, u))
+        };
+        let bound = |at: &Use| {
+            matches!(*at, Use::Inst(b, i) if matches!(kind(b, i),
+                InstKind::Copy { dst, .. } if only_tests_read(*dst)))
+        };
+        let readers = self.shape.readers(root);
+        !f.is_module_body && !readers.is_empty() && readers.iter().all(bound)
     }
 
     /// What `v` reads on Windows when it reads the platform: `sys.platform`, `os.name`, or the
@@ -711,7 +956,8 @@ impl HandleSteps {
     /// and what each instruction does to them: the `with` takes one, and gives it back at its
     /// exit. Every other use of the handle that may close it gives it back too ([`Self::keeps`]),
     /// and so does an instruction binding the name its path is reached by again (`rebound`,
-    /// [`locks::rebound_name`] and `ProjectIndex::site_rebinds`).
+    /// [`locks::rebound_name`] and `ProjectIndex::site_rebinds`), and a change of the working
+    /// directory, after which a relative path may name another file ([`PathCx::changes_cwd`]).
     pub fn of(
         px: &PathCx<'_, '_, '_>,
         live: &Live,
@@ -774,6 +1020,11 @@ impl HandleSteps {
                         |held| matches!(&held.term.base, PathBase::Obj(obj) if names.contains(obj)),
                     ));
                 }
+                if px.changes_cwd(inst) {
+                    // Every handle, in one step however many the function opens.
+                    steps.changes.insert((bb.id, i), Change::Suspend(None));
+                    continue;
+                }
                 if !given.is_empty() {
                     given.sort_unstable();
                     given.dedup();
@@ -803,11 +1054,14 @@ impl HandleSteps {
 
 /// The paths `px`'s function changes itself whenever it returns normally, in its own names:
 /// each change of a path reached by a name across calls at a call `every` says the function has
-/// made whenever it returns, that a run on Windows reaches and no retry loop runs again after a
-/// `PermissionError`. `path` is the function's file.
+/// made whenever it returns, in a block a run on Windows reaches (`windows`,
+/// [`PathCx::windows_blocks`]), that no retry loop runs again after a `PermissionError`. A
+/// function changing the working directory names no path of its caller: a relative one may name
+/// another file after the change. `path` is the function's file.
 pub fn own_changes(
     px: &PathCx<'_, '_, '_>,
     live: &Live,
+    windows: &FxHashSet<BlockId>,
     path: &Path,
     every: impl Fn((BlockId, usize)) -> bool,
 ) -> PathChanges {
@@ -815,6 +1069,9 @@ pub fn own_changes(
     let mut found: Vec<(BlockId, Span, ObjRef, ChangeAt)> = Vec::new();
     for bb in f.blocks.iter().filter(|b| live.block(b.id)) {
         for (i, inst) in bb.insts.iter().enumerate() {
+            if px.changes_cwd(inst) {
+                return PathChanges::default();
+            }
             if !every((bb.id, i)) {
                 continue;
             }
@@ -831,8 +1088,7 @@ pub fn own_changes(
     }
     let budget = Budget::of_function("heki_effect::fs_paths::own_changes", f);
     let spans: FxHashSet<Span> = found.iter().map(|(_, span, ..)| *span).collect();
-    // Past the budget, a change counts as one no run on Windows reaches, or one retried.
-    let windows = px.windows_blocks(&budget).open_means(FxHashSet::default());
+    // Past the budget, a change counts as one retried.
     let retried = px.retried(&budget, &spans).open_means(spans.clone());
     for (bb, span, obj, change) in found {
         if !windows.contains(&bb) || retried.contains(&span) {
@@ -911,7 +1167,8 @@ impl crate::ProjectIndex {
 }
 
 /// Add to `s` the paths it changes through the project calls it has made whenever it returns
-/// ([`crate::OnEveryReturn::returned`]): each path every implementation of such a call changes
+/// ([`crate::OnEveryReturn::returned`]), but those no run on Windows makes
+/// ([`crate::CallSite::off_windows`]): each path every implementation of such a call changes
 /// whenever it returns ([`crate::ProjectIndex::site_path_changes`]), in the function's names,
 /// through at most [`MAX_CHANGE_HOPS`] calls. A caller asks a name bound to two definitions
 /// nothing ([`crate::ProjectIndex::must_targets`]).
@@ -923,7 +1180,8 @@ pub(crate) fn must_changes_through_calls(
     let mut found = PathChanges::default();
     for (path, i) in sites {
         let site = &index.files[path].call_sites[*i];
-        if site.project_callees().is_empty() || !site.on_every_return.returned {
+        let returned = site.on_every_return.returned && !site.off_windows;
+        if site.project_callees().is_empty() || !returned {
             continue;
         }
         let in_caller = |bc: &crate::BoundCallee, name: &PathName| {

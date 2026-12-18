@@ -3266,7 +3266,8 @@ fn process_state_written_without_the_lock_is_reported_per_piece() {
 /// mapping to `os.environ`, which is the module attribute's write, a write to `sys.stdout`, a
 /// descriptor that is no constant or is unpacked, a call of `locale.setlocale` that passes no
 /// locale or `None` and so reads it) are not.
-const PROCESS_PIECES: &str = r#"import locale
+const PROCESS_PIECES: &str = r#"import contextlib
+import locale
 import os
 import sys
 import threading
@@ -3322,12 +3323,18 @@ def moved() -> None:
     chdir("/c")
 
 
+def entered() -> None:
+    with contextlib.chdir("/d"):
+        print(os.listdir("."))
+
+
 def start(log, fds, fd) -> None:
     threading.Thread(target=locked, args=(log, fds)).start()
     threading.Thread(target=unlocked, args=(log, fds, fd)).start()
     threading.Thread(target=updated).start()
     threading.Thread(target=deleted).start()
     threading.Thread(target=moved).start()
+    threading.Thread(target=entered).start()
 "#;
 
 #[test]
@@ -3359,6 +3366,11 @@ fn every_piece_of_process_state_is_its_own_shared_state() {
         ),
         row("os.chdir(\"/b\")", "the working directory"),
         in_fn("chdir(\"/c\")", "moved", "the working directory"),
+        in_fn(
+            "contextlib.chdir(\"/d\")",
+            "entered",
+            "the working directory",
+        ),
         row("sys.path.insert", "sys.path"),
         row("sys.modules.pop", "sys.modules"),
         row("warnings.filterwarnings", "the warning filters"),
@@ -4452,4 +4464,51 @@ fn a_lazy_initialization_past_a_nameless_base_or_of_a_value_kept_from_none_is_no
     ];
     expected.sort();
     assert_eq!(found(&diags), expected, "{diags:#?}");
+}
+
+/// A lock and a set a helper also stores through a receiver of no class (`target._jobs = ...`):
+/// a read of the attribute may then hold that store's value, and holds what `__init__` stores on
+/// every other path. The write without the lock is still reported.
+const OPEN_STATE: &str = r#"import threading
+
+
+class Supervisor:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._jobs = set()
+        threading.Thread(target=self._service).start()
+
+    def enqueue(self, job):
+        with self._lock:
+            self._jobs.add(job)
+
+    def _service(self):
+        self._jobs.difference_update({1})
+"#;
+
+const OPEN_STATE_STORE: &str = r#"import threading
+
+
+def install(target):
+    target._jobs = set()
+    target._lock = threading.Lock()
+"#;
+
+#[test]
+fn state_and_a_lock_also_stored_through_an_untyped_receiver_are_read() {
+    let p = Project::new("eff117_open_state");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/app.py", OPEN_STATE)
+        .write("pkg/install.py", OPEN_STATE_STORE);
+    let diags = diagnostics(&p, SELECT);
+    assert_eq!(
+        found(&diags),
+        vec![d(
+            "pkg/app.py",
+            line_of(OPEN_STATE, "self._jobs.difference_update"),
+            "Supervisor._service",
+            "self._jobs->self._lock"
+        )],
+        "{diags:#?}"
+    );
 }
