@@ -197,10 +197,10 @@ const STDOUT_USE: &str =
     "import sys\n\n\nasync def emit(text: str) -> None:\n    sys.stdout.write(text)\n";
 // A coroutine calls a method of what a property of a base in another file returns, on an instance
 // of a subclass in a third file: a class body binding the name there hides the getter.
-const GETTER_BASE: &str = "import requests\n\n\nclass Remote:\n    def send(self):\n        requests.get(\"https://example.com\")\n\n\nclass Local:\n    def send(self):\n        pass\n\n\nclass Service:\n    @property\n    def client(self) -> Remote:\n        return Remote()\n";
-const GETTER_SUB: &str = "from pkg.getter_base import Service\n\n\nclass Offline(Service):\n    pass\n";
-const GETTER_SUB_BOUND: &str = "from pkg.getter_base import Local, Service\n\n\nclass Offline(Service):\n    client = Local()\n";
-const GETTER_USE: &str = "from pkg.getter_sub import Offline\n\n\nasync def run() -> None:\n    Offline().client.send()\n";
+const PROP_BASE: &str = "import requests\n\n\nclass Remote:\n    def send(self):\n        requests.get(\"https://example.com\")\n\n\nclass Local:\n    def send(self):\n        pass\n\n\nclass Service:\n    @property\n    def client(self) -> Remote:\n        return Remote()\n";
+const PROP_SUB: &str = "from pkg.prop_base import Service\n\n\nclass Offline(Service):\n    pass\n";
+const PROP_SUB_BOUND: &str = "from pkg.prop_base import Local, Service\n\n\nclass Offline(Service):\n    client = Local()\n";
+const PROP_USE: &str = "from pkg.prop_sub import Offline\n\n\nasync def run() -> None:\n    Offline().client.send()\n";
 const STDOUT_TEE: &str = "import sys\n\n\nclass Tee:\n    def write(self, text: str) -> int:\n        return 0\n\n\nsys.stdout = Tee()\n";
 // A coroutine calls a method of its declared parameter's class only past an `isinstance` test of
 // that class: the call cannot run the method.
@@ -3665,7 +3665,7 @@ fn steps_declared_types() -> Vec<Step> {
         ("pkg/member_aio.py", "EFF101 [heuristic]"),
     ];
     const PREDICATE: &[(&str, &str)] = &[("pkg/predicate_use.py", "EFF101")];
-    const GETTER: &[(&str, &str)] = &[("pkg/getter_use.py", "EFF101")];
+    const PROP: &[(&str, &str)] = &[("pkg/prop_use.py", "EFF101")];
     vec![
         Step::new(
             "a coroutine writes to the standard output the stub declares a text stream",
@@ -3941,22 +3941,22 @@ fn steps_declared_types() -> Vec<Step> {
         Step::new(
             "a coroutine calls a method of what a base's property returns on an instance of a subclass",
             vec![
-                Action::Create("pkg/getter_base.py", GETTER_BASE.to_owned()),
-                Action::Create("pkg/getter_sub.py", GETTER_SUB.to_owned()),
-                Action::Create("pkg/getter_use.py", GETTER_USE.to_owned()),
+                Action::Create("pkg/prop_base.py", PROP_BASE.to_owned()),
+                Action::Create("pkg/prop_sub.py", PROP_SUB.to_owned()),
+                Action::Create("pkg/prop_use.py", PROP_USE.to_owned()),
             ],
         )
-        .present(GETTER),
+        .present(PROP),
         Step::new(
             "the subclass's body binds the property's name to another object",
-            vec![save("pkg/getter_sub.py", GETTER_SUB_BOUND)],
+            vec![save("pkg/prop_sub.py", PROP_SUB_BOUND)],
         )
-        .absent(GETTER),
+        .absent(PROP),
         Step::new(
             "the subclass binds nothing again",
-            vec![save("pkg/getter_sub.py", GETTER_SUB)],
+            vec![save("pkg/prop_sub.py", PROP_SUB)],
         )
-        .present(GETTER),
+        .present(PROP),
     ]
 }
 
