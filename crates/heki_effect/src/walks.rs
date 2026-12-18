@@ -529,6 +529,7 @@ pub(crate) fn local_facts(input: &LocalInput<'_, '_>) -> Option<Box<WalkFacts>> 
         conds: FxHashMap::default(),
         sets: FxHashMap::default(),
         changes: OnceCell::new(),
+        after: RefCell::default(),
         sites: FxHashSet::default(),
         keyed: FxHashMap::default(),
         at: BlockId(0),
@@ -681,6 +682,8 @@ struct Local<'i, 'f, 'c> {
     /// The changes in place the function makes ([`FnIndex::changes_in_place`]), read once a
     /// list or a set of literals is met: none past its budget.
     changes: OnceCell<Option<InPlaceChanges<'c>>>,
+    /// The blocks a path leaves each block for ([`Self::may_reach`]), as a test asks.
+    after: RefCell<FxHashMap<BlockId, FxHashSet<BlockId>>>,
     /// The blocks where the function reads a place, hands one on, yields or returns one, or keeps
     /// one in a container: what a filter's branch decides.
     sites: FxHashSet<BlockId>,
@@ -912,17 +915,27 @@ impl<'c> Local<'_, '_, 'c> {
         }
     }
 
-    /// Whether a path may lead from the instruction defining `from` to the one defining `to`:
-    /// it comes earlier in the order of the walk, or a loop holds both.
+    /// Whether a path may lead from the instruction defining `from` to the one defining `to`.
     fn may_reach(&self, from: VarId, to: VarId) -> bool {
         let shape = self.input.shape;
         let (Def::Inst(from_bb, i), Def::Inst(to_bb, j)) = (shape.def(from), shape.def(to)) else {
             return true;
         };
-        let order = |bb: BlockId, i: u32| shape.rpo_index(bb).map(|index| (index, i));
-        order(from_bb, i) < order(to_bb, j)
-            || (0..shape.f.loops.len())
-                .any(|l| shape.in_loop(l, from_bb) && shape.in_loop(l, to_bb))
+        if from_bb == to_bb && i < j {
+            return true;
+        }
+        let mut after = self.after.borrow_mut();
+        let after = after.entry(from_bb).or_insert_with(|| {
+            let mut seen = FxHashSet::default();
+            let mut stack: Vec<BlockId> = shape.succs(from_bb).collect();
+            while let Some(b) = stack.pop() {
+                if seen.insert(b) {
+                    stack.extend(shape.succs(b));
+                }
+            }
+            seen
+        });
+        after.contains(&to_bb)
     }
 
     /// The literals the function adds in place to the object `v` holds, through any value
