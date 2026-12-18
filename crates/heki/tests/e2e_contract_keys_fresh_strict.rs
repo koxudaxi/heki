@@ -1133,7 +1133,7 @@ fn fresh_objects_and_unresolved_take_known_values_only() {
     assert_eq!(code, 2);
     assert!(
         stderr.contains(
-            "unknown `unresolved` value `yes` in write-owners `s` (expected `ignore`, `report`, or `unique`)"
+            "unknown `unresolved` value `yes` in write-owners `s` (expected `unique`, `ignore`, or `report`)"
         ),
         "{stderr}"
     );
@@ -1207,13 +1207,11 @@ def construct(node: DataModel):
     return copied
 "#;
 
-fn strict_project(name: &str, strict: bool) -> Project {
+/// A project whose `write-owners` contract sets `unresolved = mode`, or leaves the key out with
+/// `None`.
+fn strict_project(name: &str, mode: Option<&str>) -> Project {
     let p = Project::new(name);
-    let mode = if strict {
-        "unresolved = \"report\"\n"
-    } else {
-        ""
-    };
+    let mode = mode.map_or(String::new(), |m| format!("unresolved = \"{m}\"\n"));
     p.write(
         "pyproject.toml",
         &format!(
@@ -1231,10 +1229,10 @@ fn strict_project(name: &str, strict: bool) -> Project {
 fn strict_mode_reports_the_writes_heki_cannot_tie_to_a_class() {
     let u = "pkg/use.py";
     let typed = d(u, 37, "MUT201", "typed_caller", "DataModel.name");
-    // Off by default: `MUT205` reports nothing until a contract opts in.
-    let p = strict_project("strict_off", false);
+    // `"ignore"`: `MUT205` reports nothing.
+    let p = strict_project("strict_off", Some("ignore"));
     assert_eq!(found(&diagnostics(&p, &[])), vec![typed.clone()]);
-    let p = strict_project("strict_on", true);
+    let p = strict_project("strict_on", Some("report"));
     let diags = diagnostics(&p, &[]);
     assert_eq!(
         found(&diags),
@@ -1279,6 +1277,9 @@ fn strict_mode_reports_the_writes_heki_cannot_tie_to_a_class() {
     let unique: Vec<_> = (found(&diags).into_iter())
         .filter(|x| x.4 != "fields")
         .collect();
+    assert_eq!(found(&diagnostics(&p, &[])), unique);
+    // `unique` is the default: an untyped writer of `name` is reported without the key.
+    let p = strict_project("strict_default", None);
     assert_eq!(found(&diagnostics(&p, &[])), unique);
 }
 
@@ -1342,7 +1343,7 @@ def control_named(target) -> None:
 /// class, and the allowed writers are no such write.
 #[test]
 fn strict_mode_reports_a_run_time_name_on_an_object_of_unknown_class() {
-    let p = strict_project("strict_run_time_names", true);
+    let p = strict_project("strict_run_time_names", Some("report"));
     p.write("pkg/names.py", RUN_TIME_NAMES).write(
         "pkg/store.py",
         "def save(model, name: str) -> None:\n    setattr(model, name, [])\n",
@@ -1366,8 +1367,8 @@ fn strict_mode_reports_a_run_time_name_on_an_object_of_unknown_class() {
         message_at(&diags, n, 12),
         "`store_by_key` writes an attribute named at run time (as a `__dict__` item) on an object of unknown class outside the write owners of `store`: heki cannot tell whether it writes `DataModel.fields` or `DataModel.name`"
     );
-    // Off by default.
-    let p = strict_project("strict_run_time_names_off", false);
+    // Off with `"ignore"`.
+    let p = strict_project("strict_run_time_names_off", Some("ignore"));
     p.write("pkg/names.py", RUN_TIME_NAMES);
     assert!(
         found(&diagnostics(&p, &[]))
@@ -1403,7 +1404,7 @@ class Configured(DataModel):
 /// is.
 #[test]
 fn strict_mode_leaves_a_run_time_name_to_the_initialization_running_it() {
-    let p = strict_project("strict_run_time_names_init", true);
+    let p = strict_project("strict_run_time_names_init", Some("report"));
     p.write("pkg/setup.py", INITIALIZING_HELPERS);
     let s = "pkg/setup.py";
     let found: Vec<_> = found(&diagnostics(&p, &[]))
@@ -1436,7 +1437,7 @@ def not_narrowed(default: object, name: str) -> None:
 
 #[test]
 fn strict_mode_knows_the_class_an_isinstance_test_narrows_to() {
-    let p = strict_project("strict_narrowed", true);
+    let p = strict_project("strict_narrowed", Some("report"));
     p.write("pkg/narrowed.py", NARROWED);
     let narrowed: Vec<_> = found(&diagnostics(&p, &[]))
         .into_iter()
@@ -1450,7 +1451,7 @@ fn strict_mode_knows_the_class_an_isinstance_test_narrows_to() {
 
 #[test]
 fn strict_findings_are_counted_by_the_ratchet_baseline() {
-    let p = strict_project("strict_baseline", true);
+    let p = strict_project("strict_baseline", Some("report"));
     let args = ["--baseline", "heki-baseline.toml"];
     let mut update = args.to_vec();
     update.push("--update-baseline");
@@ -2643,8 +2644,8 @@ fn strict_modes_report_the_reads_and_calls_heki_cannot_tie_to_a_class() {
         d(u, 56, "MUT204", "swap_typed", "DataType.replace_reference"),
         d(u, 69, "MUT204", "narrowed", "DataType.replace_reference"),
     ];
-    // Off by default: the typed rules alone.
-    let p = strict_access_project("strict_access_off", "");
+    // `"ignore"`: the typed rules alone.
+    let p = strict_access_project("strict_access_off", "unresolved = \"ignore\"\n");
     assert_eq!(found(&diagnostics(&p, &[])), typed);
     let p = strict_access_project("strict_access_on", "unresolved = \"report\"\n");
     let diags = diagnostics(&p, &[]);
@@ -2696,15 +2697,16 @@ fn strict_modes_report_the_reads_and_calls_heki_cannot_tie_to_a_class() {
     // `unique`: `Other` has `children` and `replace_reference` too, so an object of unknown
     // class may be an `Other`. Only the read whose caller binds a `Reference` stays reported.
     let p = strict_access_project("strict_access_unique", "unresolved = \"unique\"\n");
-    assert_eq!(
-        found(&diagnostics(&p, &[])),
-        vec![
-            typed[0].clone(),
-            d(u, 31, "MUT206", "kids_handed", "children"),
-            typed[1].clone(),
-            typed[2].clone(),
-        ]
-    );
+    let unique = vec![
+        typed[0].clone(),
+        d(u, 31, "MUT206", "kids_handed", "children"),
+        typed[1].clone(),
+        typed[2].clone(),
+    ];
+    assert_eq!(found(&diagnostics(&p, &[])), unique);
+    // `unique` is the default.
+    let p = strict_access_project("strict_access_default", "");
+    assert_eq!(found(&diagnostics(&p, &[])), unique);
 }
 
 const UNIQUE_MODEL: &str = r#"from typing import Protocol, TypedDict
@@ -2882,6 +2884,100 @@ fn unique_reports_only_the_names_no_class_outside_the_targets_has() {
     );
 }
 
+const OUTSIDE_DB: &str = r#"import argparse
+import logging
+import sqlite3
+
+
+def save(conn: sqlite3.Connection) -> None:
+    conn.commit()
+
+
+def configure(ns: argparse.Namespace, log: logging.Logger) -> object:
+    ns.verbose = True
+    return log.manager
+"#;
+
+const OUTSIDE_JOBS: &str = r#"def finish(session) -> None:
+    session.commit()
+
+
+def finish_all(sessions) -> None:
+    for s in sessions:
+        s.commit()
+
+
+def flag(ns) -> None:
+    ns.verbose = True
+
+
+def peek(log) -> object:
+    return log.manager
+
+
+def stash(x) -> None:
+    x.save()
+"#;
+
+/// A project whose contracts name members of classes outside the project and a function, with
+/// `unresolved = mode` (or the key left out with `None`).
+fn outside_project(name: &str, mode: Option<&str>) -> Project {
+    let mode = mode.map_or(String::new(), |m| format!("unresolved = \"{m}\"\n"));
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT201", "MUT203", "MUT204", "MUT205", "MUT206", "MUT207"]
+
+[[tool.heki.write-owners]]
+name = "verbosity"
+targets = ["argparse.Namespace.verbose"]
+allowed-writers = ["pkg.db"]
+{mode}
+[[tool.heki.read-owners]]
+name = "loggers"
+targets = ["logging.Logger.manager"]
+allowed-readers = ["pkg.db"]
+{mode}
+[[tool.heki.call-owners]]
+name = "commits"
+targets = ["sqlite3.Connection.commit", "pkg.db.save"]
+allowed-callers = ["pkg.db"]
+{mode}"#
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/db.py", OUTSIDE_DB)
+    .write("pkg/jobs.py", OUTSIDE_JOBS);
+    p
+}
+
+/// A target no project class has, a member of a class outside the project or a function,
+/// matches nothing on an object of unknown class under `"unique"`, the default: that no project
+/// class has the name says nothing of the classes of other libraries (an untyped
+/// `session.commit()` may be any database session's). `"report"` matches it by name.
+#[test]
+fn unique_leaves_out_the_names_of_targets_no_project_class_has() {
+    let j = "pkg/jobs.py";
+    let report = vec![
+        d(j, 2, "MUT207", "finish", "commit"),
+        d(j, 7, "MUT207", "finish_all", "commit"),
+        d(j, 11, "MUT205", "flag", "verbose"),
+        d(j, 15, "MUT206", "peek", "manager"),
+        d(j, 19, "MUT207", "stash", "save"),
+    ];
+    let p = outside_project("outside_report", Some("report"));
+    assert_eq!(found(&diagnostics(&p, &[])), report);
+    let p = outside_project("outside_unique", Some("unique"));
+    assert_eq!(found(&diagnostics(&p, &[])), []);
+    let p = outside_project("outside_default", None);
+    assert_eq!(found(&diagnostics(&p, &[])), []);
+}
+
 #[test]
 fn strict_reads_and_calls_honor_the_contract_scopes_and_values() {
     let p = strict_access_project("strict_access_scopes", "unresolved = \"report\"\n");
@@ -2917,7 +3013,7 @@ fn strict_reads_and_calls_honor_the_contract_scopes_and_values() {
         assert_eq!(code, 2, "{stdout}{stderr}");
         assert!(
             stderr.contains(&format!(
-                "unknown `unresolved` value `maybe` in {section} `{contract}` (expected `ignore`, `report`, or `unique`)"
+                "unknown `unresolved` value `maybe` in {section} `{contract}` (expected `unique`, `ignore`, or `report`)"
             )),
             "{stderr}"
         );
@@ -4867,7 +4963,8 @@ fn class_vars_project(name: &str, extra: &str) -> Project {
 }
 
 /// A store of a class variable through the class (`Node.LIMIT = 4`) is judged as a write by the
-/// targets that name it: outside their allowed writers it is reported.
+/// targets that name it: outside their allowed writers it is reported. On an object of unknown
+/// class, `LIMIT`, which only `Node` has, is reported by `MUT205`.
 #[test]
 fn a_class_variable_store_is_a_write_of_the_targets_naming_it() {
     let limits = "\n[[tool.heki.write-owners]]\n\
@@ -4880,13 +4977,16 @@ fn a_class_variable_store_is_a_write_of_the_targets_naming_it() {
         .collect();
     assert_eq!(
         limit,
-        vec![d(
-            "pkg/graph.py",
-            41,
-            "MUT201",
-            "outsider",
-            "pkg.graph.Node.LIMIT"
-        )]
+        vec![
+            d(
+                "pkg/graph.py",
+                41,
+                "MUT201",
+                "outsider",
+                "pkg.graph.Node.LIMIT"
+            ),
+            d("pkg/graph.py", 47, "MUT205", "untyped", "LIMIT"),
+        ]
     );
     assert_eq!(
         message_at(&diags, "pkg/graph.py", 41),
@@ -4930,5 +5030,126 @@ fn a_write_on_what_new_allocates_is_one_of_the_class() {
     assert_eq!(
         message_at(&diags, m, 18),
         "`Pair.__new__` writes `pkg.model.Pair.mark` (by attribute) outside the write owners of `codes`"
+    );
+}
+
+const NEW_AND_DECORATED: &str = r#"from __future__ import annotations
+
+import sys
+from typing import Iterator
+
+
+class A:
+    x = 0
+
+    def __new__(cls):
+        return super().__new__(cls)
+
+    def work(self) -> None:
+        pass
+
+    def __iter__(self) -> Iterator[A]:
+        yield self
+
+
+class B:
+    x = 0
+
+    def work(self) -> None:
+        pass
+
+
+if sys.platform == "win32":
+
+    class Box:
+        def get(self) -> B:
+            return B()
+
+else:
+
+    class Box:
+        def get(self) -> A:
+            return A()
+
+
+def offline(cls):
+    class Local(cls):
+        pass
+
+    return Local
+
+
+@offline
+class Writer:
+    def __init__(self) -> None:
+        self.path = ""
+"#;
+
+const NEW_AND_DECORATED_USE: &str = r#"from pkg.model import A, Box, Writer
+
+
+def change(a):
+    print(a.x)
+    a.work()
+    a.x = 1
+
+
+def made() -> None:
+    a = A()
+    change(a)
+
+
+def boxed() -> None:
+    b = Box().get()
+    b.x = 1
+    print(b.x)
+    b.work()
+
+
+def iterated() -> None:
+    for a in A():
+        a.x = 2
+    type(A())().x = 3
+
+
+def fresh() -> None:
+    w = Writer()
+    w.path = "x"
+"#;
+
+/// Calls of a class with a project `__new__` (`A`) or a project decorator returning a subclass
+/// (`Writer`) run its methods as one candidate only, and change nothing of what the contracts
+/// tie to the object: a helper handed it writes `A.x` at the caller and reads and calls on an
+/// object of unknown class inside, the items its iteration gives and an instance of its type
+/// are of the class, and the decorated class's construction is a new object (`fresh-objects`).
+/// What a method of a class with two `class` statements returns is tied to no class.
+#[test]
+fn a_class_call_heki_does_not_type_as_a_new_instance_keeps_its_contract_reports() {
+    let p = Project::new("new_keeps_contract_reports");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\n\
+         select = [\"MUT201\", \"MUT203\", \"MUT206\", \"MUT207\", \"EFF201\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"store\"\ntargets = [\"A.x\", \"Writer.path\"]\nfresh-objects = \"report\"\n\n\
+         [[tool.heki.read-owners]]\nname = \"look\"\ntargets = [\"A.x\"]\nunresolved = \"unique\"\n\n\
+         [[tool.heki.call-owners]]\nname = \"run\"\ntargets = [\"A.work\"]\nunresolved = \"unique\"\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.use\"]\nforbid-writes = [\"A.x\", \"Writer.path\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", NEW_AND_DECORATED)
+    .write("pkg/use.py", NEW_AND_DECORATED_USE);
+    let u = "pkg/use.py";
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            d(u, 5, "MUT206", "change", "x"),
+            d(u, 6, "MUT207", "change", "work"),
+            d(u, 12, "EFF201", "made", "pure:A.x"),
+            d(u, 12, "MUT201", "made", "A.x"),
+            d(u, 24, "EFF201", "iterated", "pure:A.x"),
+            d(u, 24, "MUT201", "iterated", "A.x"),
+            d(u, 25, "MUT201", "iterated", "A.x"),
+            d(u, 30, "MUT201", "fresh", "Writer.path"),
+        ]
     );
 }

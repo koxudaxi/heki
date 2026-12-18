@@ -42,6 +42,7 @@ fn stances_of(config: &HekiConfig, kind: &str) -> Vec<Stance> {
         "effect-boundaries" => of(&config.effect_boundaries, |r| r.fail, |r| r.baseline),
         "invalidation" => of(&config.invalidation, |r| r.fail, |r| r.baseline),
         "import-boundaries" => of(&config.import_boundaries, |r| r.fail, |r| r.baseline),
+        "walk-mirrors" => of(&config.walk_mirrors, |r| r.fail, |r| r.baseline),
         _ => of(&config.readonly_returns, |r| r.fail, |r| r.baseline),
     }
 }
@@ -55,9 +56,20 @@ fn name_of<'c>(config: &'c HekiConfig, kind: &str, index: usize) -> Option<&'c s
         "effect-boundaries" => &config.effect_boundaries.get(index)?.name,
         "invalidation" => &config.invalidation.get(index)?.name,
         "import-boundaries" => &config.import_boundaries.get(index)?.name,
+        "walk-mirrors" => &config.walk_mirrors.get(index)?.name,
         _ => &config.readonly_returns.get(index)?.name,
     };
     Some(name)
+}
+
+/// Whether a contract of `config`, of any kind, has the name `name`: the one it writes, or the
+/// one heki derives for it.
+pub fn names_contract(config: &HekiConfig, name: &str) -> bool {
+    (HekiConfig::CONTRACT_KEYS.iter()).any(|kind| {
+        (0..)
+            .map_while(|i| name_of(config, kind, i))
+            .any(|n| n == name)
+    })
 }
 
 /// The contracts of `config` a report is of, as a baseline entry names them: by `name`
@@ -316,8 +328,11 @@ pub(crate) fn take_twin_reports(diags: &mut Vec<Diagnostic>) {
 /// ([`take_twin_reports`]).
 fn stands_for(contract: &Diagnostic, other: &Diagnostic) -> bool {
     let twins = (TWINS.iter()).find(|(c, d, _)| *c == contract.rule_code && *d == other.rule_code);
+    // An exact claim that the call runs one of several calls establishes the contract's only
+    // where the contract forbids each of them.
+    let covered = (other.claim_sinks.iter()).all(|c| contract.claim_sinks.contains(c));
     let carried = |&(_, _, establishes): &(&str, &str, bool)| {
-        establishes || other.certainty == Certainty::Heuristic
+        establishes && covered || other.certainty == Certainty::Heuristic
     };
     let names = |finding: &String| match &contract.finding {
         Some(own) => own == finding,

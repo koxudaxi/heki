@@ -389,7 +389,7 @@ fn a_function_without_a_return_annotation_gives_the_class_every_returned_call_gi
         (
             path.to_owned(),
             line,
-            format!("`{f}` reaches blocking_fs (`{via}`), which effect boundary `fs` forbids"),
+            format!("`{f}` reaches blocking-fs (`{via}`), which effect boundary `fs` forbids"),
         )
     };
     let other_save = "pathlib.Path.write_text` via `pkg.models.Other.save";
@@ -486,7 +486,7 @@ fn a_rebinding_of_the_member_a_factory_calls_drops_the_class_it_returns() {
     assert_eq!(
         messages(&p),
         [
-            "`serve` reaches blocking_fs (`pathlib.Path.write_text` via `pkg.models.Other.save`), which effect boundary `fs` forbids"
+            "`serve` reaches blocking-fs (`pathlib.Path.write_text` via `pkg.models.Other.save`), which effect boundary `fs` forbids"
         ]
     );
     p.write("pkg/swapping.py", MEMBER_REBINDING);
@@ -872,7 +872,7 @@ fn a_method_gives_the_class_every_definition_the_call_may_run_returns() {
     let reaches = |line: u64, f: &str, via: &str| {
         (
             line,
-            format!("`{f}` reaches blocking_fs ({via}), which effect boundary `fs` forbids"),
+            format!("`{f}` reaches blocking-fs ({via}), which effect boundary `fs` forbids"),
         )
     };
     assert_eq!(
@@ -970,7 +970,7 @@ fn a_store_under_an_unknown_name_through_an_untyped_receiver_opens_the_getters()
             .collect()
     };
     let class_inferred = vec![
-        "`read` reaches blocking_fs (`pathlib.Path.read_text` via `pkg.models.Database.query`), \
+        "`read` reaches blocking-fs (`pathlib.Path.read_text` via `pkg.models.Database.query`), \
          which effect boundary `fs` forbids"
             .to_owned(),
     ];

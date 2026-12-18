@@ -275,6 +275,66 @@ class Store:
     assert_eq!(lines(&scoped("\"pkg.*\"")), [0; 0]);
 }
 
+/// A `scopes` entry that names nothing allows the comments nowhere. It is reported as a contract
+/// entry that names nothing is: a warning at the `scopes` of each table listing it, from a
+/// pattern or a table, which `unmatched-contract-entries` makes an error. An entry that holds
+/// some comment's code says nothing: a class body, or the functions nested in one.
+#[test]
+fn a_scope_that_names_nothing_is_reported() {
+    let source = "\
+class Store:
+    size: int = None  # type: ignore[assignment]
+
+    def put(self):
+        def inner():
+            return 1  # noqa: E501
+
+        return inner
+";
+    let allow = |scopes: &str| {
+        format!(
+            "\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"all\"]\nscopes = [{scopes}]\n"
+        )
+    };
+    let run = |lint: &str, tables: &str| {
+        let lint = format!("{lint}[tool.heki.lint.inline-suppressions]\ndeny = \"all\"\n{tables}");
+        let p = project("inline_scopes_unmatched", &lint, &[("pkg/repo.py", source)]);
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        let notes = (stderr.lines())
+            .filter(|l| l.contains("of `lint.inline-suppressions.allow`"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        (code, notes, format!("{stdout}{stderr}"))
+    };
+    // The first table's scopes hold the comments: a class body by a table, and the functions
+    // nested in a method by `<locals>`. The second's name nothing, each at its own table, and
+    // `repo`, in both, at both.
+    let used = allow("\"repo\", { names = [\"Store\"] }, \"pkg.repo.Store.put.<locals>\"");
+    let stale = allow("\"repo\", { modules = [\"pkg.gone\"] }, \"{gone,lost}\"");
+    let (code, notes, out) = run("", &format!("{used}{stale}"));
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        notes,
+        [
+            "warning: `scopes` entry `repo` of `lint.inline-suppressions.allow` (from pyproject.toml:11, pyproject.toml:15) names no function or method in the analyzed files",
+            "warning: `scopes` entry `{ modules = [\"pkg.gone\"] }` of `lint.inline-suppressions.allow` (from pyproject.toml:15) selects no function: `modules = pkg.gone` names none",
+            "warning: `scopes` entry `{gone,lost}` of `lint.inline-suppressions.allow` (from pyproject.toml:15) lists `gone` and `lost`, which name no function or method in the analyzed files",
+        ],
+        "{out}"
+    );
+    let (code, notes, out) = run(
+        "unmatched-contract-entries = \"error\"\n",
+        &allow("\"repo\", \"Store\""),
+    );
+    assert_eq!((code, notes.len()), (1, 1), "{out}");
+    assert!(
+        notes[0].starts_with("error: `scopes` entry `repo`"),
+        "{out}"
+    );
+    let (code, notes, out) = run("", &allow("\"pkg.repo\", \"Store\""));
+    assert_eq!((code, notes.len()), (0, 0), "{out}");
+}
+
 /// A function table in `scopes` holds what it selects with what is nested in it, as in a
 /// contract's `allowed-*` entries: every function of a module but its body, the code of the
 /// functions a glob names in several modules, and its `exclude` taken out again at any depth.
@@ -348,19 +408,25 @@ f = lambda: 4  # noqa: E731
         ),
         [at("core", 14), at("other", 1), at("other", 5)]
     );
-    // The error points at the key, as a table is no text of the file.
-    for table in [
-        "{ subclasses-of = [\"pkg.core.C\"] }",
-        "{ methods = \"meth\" }",
-        "{ decorated-with = [\"pkg.core.mark\"] }",
-        "{ modules = [\"pkg\"], exclude = [{ methods = \"meth\" }] }",
+    // The error points at the key, as a table is no text of the file. `<tests>` stands for a
+    // table selecting the test modules by the project's files.
+    for (table, written) in [
+        ("{ subclasses-of = [\"pkg.core.C\"] }", None),
+        ("{ methods = \"meth\" }", None),
+        ("{ decorated-with = [\"pkg.core.mark\"] }", None),
+        (
+            "{ modules = [\"pkg\"], exclude = [{ methods = \"meth\" }] }",
+            None,
+        ),
+        ("\"<tests>\"", Some("<tests>")),
     ] {
         let p = project("inline_scope_table_errors", &lint(table), &files);
         let (code, _, stderr) = p.heki(&["check"]);
         assert_eq!(code, 2, "{table}: {stderr}");
         assert!(
             stderr.contains(&format!(
-                "pyproject.toml:10:1: a table in the `scopes` of `lint.inline-suppressions.allow` takes `modules`, `names`, and `exclude`, not `subclasses-of`, `decorated-with`, or `methods`, as the comments of a file are judged without the declarations of the project: `{table}`"
+                "pyproject.toml:10:1: a table in the `scopes` of `lint.inline-suppressions.allow` takes `modules`, `names`, and `exclude`, not `subclasses-of`, `decorated-with`, `methods`, or `<tests>`, as the comments of a file are judged without the declarations of the project: `{}`",
+                written.unwrap_or(table)
             )),
             "{table}: {stderr}"
         );
