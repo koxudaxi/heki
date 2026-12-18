@@ -103,7 +103,9 @@ pub struct DefaultKey {
 #[derive(Debug, Serialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct OtherValue {
+    /// The value, as JSON.
     pub value: serde_json::Value,
+    /// The tables setting it.
     pub tables: u64,
 }
 

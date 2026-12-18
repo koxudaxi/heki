@@ -371,11 +371,14 @@
       "description": "A value of a key that tables set in place of their defaults table's.",
       "properties": {
         "tables": {
+          "description": "The tables setting it.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
-        "value": true
+        "value": {
+          "description": "The value, as JSON."
+        }
       },
       "required": [
         "value",
