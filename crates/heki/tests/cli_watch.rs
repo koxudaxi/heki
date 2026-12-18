@@ -162,7 +162,7 @@ fn watch_reads_no_walking_contract_its_rules_do_not_judge() {
     let p = Project::new("watch_unjudged_import_walks");
     p.write(
         "heki.toml",
-        "[lint]\nselect = [\"IMP101\"]\n\n[[import-boundaries]]\nreach = \"all\"\nforbidden-imports = [\"[\"]\n",
+        "[lint]\nselect = [\"IMP101\"]\n\n[[import-boundaries]]\nreach = \"all\"\nforbid-imports = [\"[\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/app.py", "def run():\n    return 1\n");

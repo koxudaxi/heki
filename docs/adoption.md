@@ -35,8 +35,8 @@ Run the default rules, then let `heki init` write the configuration with the wal
 and a baseline of today's findings:
 
 ```console
-$ uvx heki==0.32.0 check
-$ uvx heki==0.32.0 init --contracts high
+$ uvx heki==0.33.0 check
+$ uvx heki==0.33.0 init --contracts high
 ```
 
 Look over `heki.toml`, then commit the files `heki init` wrote with the hook and the CI step:
@@ -45,14 +45,14 @@ Look over `heki.toml`, then commit the files `heki init` wrote with the hook and
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.32.0
+    rev: v0.33.0
     hooks:
       - id: heki   # heki check --touched on the staged files
 ```
 
 ```yaml
 # A step of the CI job, with uv installed
-- run: uvx heki==0.32.0 check
+- run: uvx heki==0.33.0 check
 ```
 
 The hook shows the reports in and through the staged files, and every regression of the
@@ -86,13 +86,13 @@ extend-select = [
 | [`EFF117`](rules/unlocked-write-of-guarded-state.md) | heuristic | changes state its threads share without the lock its other writers hold |
 
 Their reports can be wrong about the code: they are printed, and fail the run only with
-`fail-on = "warning"`. A [contract](contracts/index.md) can make its own reports fail it with
-`fail = true`, and `fail = ["IMP101"]` in `[tool.heki.lint]` does so for the reports of the rules it lists. Before adding a rule, [`heki recommend`](recommend.md) counts the reports
+`fail-on = "warning"`. A [contract](contracts/index.md)'s own reports fail it unless the table
+sets `fail = false`, and `fail = ["IMP101"]` in `[tool.heki.lint]` makes the reports of the rules it lists fail it. Before adding a rule, [`heki recommend`](recommend.md) counts the reports
 it would add on your code ("Rules to turn on"). `relax-async-in-tests`, on by default,
 leaves `EFF101`, `EFF105`, and `EFF106` out of test code.
 
 Two contracts keep the rest of the service in line: handlers that never block, and database
-writes that only the repository layer makes. `fail = true` makes their reports fail the run.
+writes that only the repository layer makes. Their reports fail the run, as every contract's do.
 
 ```toml
 # heki.toml
@@ -101,14 +101,12 @@ name = "handlers-do-not-block"
 scopes = ["app.web.*"]
 forbid = ["blocking"]
 message = "await an async client, or move the call to app.repo and run it in a thread"
-fail = true
 
 [[call-owners]]
 name = "db-writes-in-repo"
 targets = ["app.db.Session.add", "app.db.Session.commit"]
 allowed-callers = ["app.repo.*"]
 message = "write through a function of app.repo"
-fail = true
 ```
 
 The first reports a `time.sleep` two calls below an `async def` in `app.web` (`EFF201`). The
@@ -126,15 +124,13 @@ from being changed in place:
 [[import-boundaries]]   # experimental
 name = "domain-is-a-leaf"
 importers = ["app.domain.*"]
-forbidden-imports = ["app.web.*", "app.infra.*"]
+forbid-imports = ["app.web.*", "app.infra.*"]
 message = "pass what the domain needs in as an argument"
-fail = true
 
 [[readonly-returns]]
 name = "shared-settings"
 producers = ["app.settings.get_settings"]
 deep = true
-fail = true
 ```
 
 A module of `app.domain` that imports `app.infra` is reported as `IMP201`, and a view that
@@ -145,8 +141,8 @@ assigns to `get_settings().debug` or appends to `get_settings().hosts` as `MUT20
 ### Walls for a team or a coding agent
 
 The walls the code already keeps come from `heki init --contracts high`. Declare the rest of the
-architecture as contracts, make their reports fail the run with `fail = true`, and give the file an
-owner, so that a wall moves only in a reviewed change:
+architecture as contracts, whose reports fail the run, and give the file an owner, so that a wall
+moves only in a reviewed change:
 
 ```toml
 # heki.toml
@@ -161,19 +157,16 @@ name = "order-store"
 targets = ["app.models.Order.items"]
 allowed-writers = ["app.store.*"]
 message = "change Order.items through app.store"
-fail = true   # the default: the contract's reports fail the run
 
 [[effect-boundaries]]
 name = "pure-domain"
 scopes = ["app.domain.*"]
 forbid = ["blocking"]
-fail = true
 
 [[import-boundaries]]   # experimental
 name = "domain-without-web"
 importers = ["app.domain.*"]
-forbidden-imports = ["app.web.*"]
-fail = true
+forbid-imports = ["app.web.*"]
 ```
 
 ```text
@@ -185,12 +178,13 @@ fail = true
 
 - heki reads the first of `heki.toml`, `.heki.toml`, and `pyproject.toml` it finds at the
   project root, without merging them: move every `[tool.heki]` setting into `heki.toml`.
-- `fail = true` makes the reports of that contract fail the run and leaves every other warning
+- A contract's reports fail the run unless it sets `fail = false`, and leave every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
-  that wants that can still set. Record today's findings in the baseline first
-  (`uvx heki==0.32.0 check --update-baseline`), so that only new ones fail. A baseline refuses
-  new findings once it exists, so delete the one `heki init` wrote, if any, before you record it
-  again.
+  that wants that can still set. Record today's findings in the baseline once the walls are in
+  (`uvx heki==0.33.0 check --update-baseline`, after `heki init --no-baseline`), so that only new
+  ones fail. A baseline refuses new findings once it exists: a wall added later records its old
+  violations with `--record-contract` and its name, as [Ratchet baselines](#ratchet-baselines)
+  shows.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]`, `# noqa`, or `# type: ignore` from hiding
   a report. The `lint.inline-suppressions` table makes a new suppression comment fail the run, a
@@ -223,27 +217,26 @@ baseline = "heki-baseline.toml"
 
 [[call-owners]]
 targets = ["app.legacy.fetch_user", "datetime.datetime.utcnow"]
-allowed-callers = []
 targets-call-each-other = "report"
 message = "call app.users.get_user instead, and datetime.now(timezone.utc) for the time"
-fail = true
 ```
 
 ```console
-$ uvx heki==0.32.0 check --update-baseline   # record the calls that exist today
+$ uvx heki==0.33.0 check --update-baseline   # record the calls that exist today
 ```
 
-- `allowed-callers = []` lets no function call the targets. A target can be a function of the project
-  or of a library.
+- Without `allowed-callers`, no function may call the targets. A target can be a function of the
+  project or of a library.
 - `targets-call-each-other = "report"` treats the targets as separate APIs, so a new call of one from
   inside another is reported too. By default the targets of one contract may call each other.
 - The `message` is the help of every report. Name the replacement, so that the agent writes it
   instead.
-- `fail = true`, the default, makes a new call fail the run. `fail = false` would keep the
-  contract advisory.
+- A new call fails the run. `fail = false` would keep the contract advisory.
 - The baseline records each function that calls a target today. A baseline refuses new findings
-  once it exists, so delete the one `heki init` wrote, if any, before you record it again. A new
-  call fails `heki check`, also one more call in a function the baseline holds. Removing an old
+  once it exists: when `heki init` wrote one, record the calls into it with
+  `--update-baseline --record-contract` and the contract's name, which `heki inspect --contracts`
+  shows for a contract without `name`. A new call fails `heki check`, also one more call in a
+  function the baseline holds. Removing an old
   call passes, and the next `--update-baseline` shrinks the entry. Set
   [`baseline-exact`](#exact-baselines) to make that update required.
 - A call in a module body counts. A function handed on without a call (`{"user": fetch_user}`)
@@ -321,12 +314,27 @@ The recorded set can only shrink:
 | --------- | ------------ | ------------------------------ |
 | No baseline file yet | an error (exit code 2) | records today's findings |
 | A finding was fixed | a note that the entry can shrink. With [`report-unused-suppressions`](configuration.md#unused-suppressions), an entry that matches nothing is an error (exit code 1). With [`baseline-exact`](#exact-baselines), every entry that can shrink is | records the smaller entry |
-| An entry grew, a recorded heuristic report is exact now, or a new finding appeared | reports it, with a note on the allowed and found counts (exit code 1 for an error, and for a warning with [`fail-on = "warning"`](configuration.md#rule-selection-toolhekilint)) | reports it the same way and leaves the file as it is (exit code 1) |
+| An entry grew, a recorded heuristic report is exact now, or a new finding appeared | reports it, with a note on the allowed and found counts (exit code 1 for an error, and for a warning with [`fail-on = "warning"`](configuration.md#rule-selection-toolhekilint)) | reports it the same way and leaves the file as it is (exit code 1), unless `--accept-moves` or `--record-contract` records it as the paragraphs below show |
 | A recorded exact report is heuristic now | a note that the entry can shrink. An error with [`baseline-exact`](#exact-baselines) | records it as heuristic |
 | A file does not parse or decode | reports it (`invalid-syntax`, exit code 1 unless an entry holds it) and the other files' findings | records its report in a new baseline. In an existing one, a report no entry holds is a new finding, reported the same way, and the baseline is left as it is (exit code 1). With an entry that holds the report, keeps the file's other entries and the groups of its module, which a run that reads the file decides again |
 | A file cannot be read | reports the error and the other files' findings (exit code 2). A run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
 
-To record new findings on purpose, delete the baseline and record it again.
+A change that only moves recorded sites, such as a renamed function or a module moved to another
+package, fails like a new finding in the new place. A maintainer who has reviewed the change
+records it with `heki check --update-baseline --accept-moves`. An entry that now matches fewer
+sites gives them to new findings of the same rule and target, one site for one. The entry's group
+and reason go with the sites, and a `moved:` line names each pair. A finding takes sites from the
+entries of one group only: that of the entry that already holds its function, if one does. A new
+finding that no entry can give a site to still refuses the update. A pair does not prove that a site is the same code:
+it keeps the count of each rule and target from growing, and the `moved:` lines are what to
+review.
+
+A new contract finds the old violations of the code it walls off. Record them with
+`heki check --update-baseline --record-contract <name>`, once for each new contract. The update
+records the findings of the named contracts and refuses every other new finding.
+
+Fix any other new finding. Deleting the baseline to record it again would record every finding
+the tree has at that moment, the regression among them, and drop the reasons of its groups.
 
 When heki resolves a call, read, write, or import it could not resolve before, the site moves from
 the strict-mode code of its contract to the code of a resolved violation (`MUT207` to `MUT204`,
@@ -397,7 +405,13 @@ Repair the file, then run the upgrade. It does three things:
   target in the same way, even beside other such entries of the function. These are an
   `EFF201` entry an older heki wrote for an effect boundary without a name
   ([Contracts without a name](contracts/migrating.md#contracts-without-a-name)), and the entry
-  of a target written `pkg.*:NAME`.
+  of a target written `pkg.*:NAME`. A contract entry naming members joined by `|` (a site that
+  may reach either) moves to every new report of its function and code that names one of its
+  members, and a new report that joins the members of several entries takes them all: a release
+  that joins the members of a site another way turns one entry into several, or several into
+  one, each with its group and reason. This holds when entries name every member of the new
+  reports, and for each member allow the sites of the new reports naming it beyond the sites
+  they still match.
 - The other new reports (a report with no entry, more sites than an entry allows, or an exact
   report where the entry recorded a heuristic one) are recorded in the group `heki-<version>`,
   with the reason `recorded by the upgrade from heki <old> to <new>` (`to heki <new>` when the
@@ -411,8 +425,8 @@ Repair the file, then run the upgrade. It does three things:
 `written-by` and the contracts of each entry. An entry of a file before version 8 moves to the
 keys version 8 gives the reports it held (`re-keyed`), with its group and reason. When the baseline was written by this heki or a newer one, the command refuses
 (exit code 2, `there is nothing to upgrade`): run it once per release, before the baseline is
-written again. To record new findings on purpose, delete the baseline and record it again with
-`--update-baseline`.
+written again. New findings after that are recorded as [above](#ratchet-baselines): moves with
+`--accept-moves`, a new contract with `--record-contract`.
 
 ### Counting the entries
 
@@ -673,7 +687,7 @@ file is left, and the run says how many were.
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.32.0
+    rev: v0.33.0
     hooks:
       - id: heki
 ```
@@ -694,7 +708,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
         hooks:
           - id: heki
             name: heki
-            entry: uvx heki==0.32.0 check --touched
+            entry: uvx heki==0.33.0 check --touched
             language: system   # needs uv on PATH
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
@@ -714,7 +728,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
             name: heki
             entry: heki check --touched
             language: python
-            additional_dependencies: [heki==0.32.0]
+            additional_dependencies: [heki==0.33.0]
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
             pass_filenames: true
@@ -759,14 +773,14 @@ the run now.
 === "GitHub Actions annotations"
 
     ```yaml
-    - run: uvx heki==0.32.0 check --output-format github
+    - run: uvx heki==0.33.0 check --output-format github
     ```
 
 === "Code scanning (SARIF)"
 
     ```yaml
     # The job needs `permissions: security-events: write`.
-    - run: uvx heki==0.32.0 check --output-format sarif > heki.sarif
+    - run: uvx heki==0.33.0 check --output-format sarif > heki.sarif
     - uses: github/codeql-action/upload-sarif@v4
       if: always()
       with:
@@ -801,7 +815,7 @@ On a pull request, a project with old findings can report only what the change t
 pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
 
 ```yaml
-- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.32.0 check --touched
+- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.33.0 check --touched
   env:
     BASE: ${{ github.base_ref }}
 ```
@@ -819,7 +833,7 @@ excluded, or it has none) is named and stopped the same way.
 
 A deleted path has nothing to touch: `--touched` names it in a warning and shows nothing for it,
 though deleting a configuration file, a stub, or a module can change reports elsewhere. A pull
-request that deletes one should run the whole project (`uvx heki==0.32.0 check`). With
+request that deletes one should run the whole project (`uvx heki==0.33.0 check`). With
 `--no-renames`, a renamed file counts as the deletion of its old path, and the list is kept in a
 variable before it is tested, so the test holds under `set -o pipefail` too:
 
@@ -827,9 +841,9 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 - run: |
     deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore')
     if [ -n "$deleted" ]; then
-      uvx heki==0.32.0 check
+      uvx heki==0.33.0 check
     else
-      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.32.0 check --touched
+      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.33.0 check --touched
     fi
   env:
     BASE: ${{ github.base_ref }}
@@ -1044,6 +1058,27 @@ missing-direct-dependency = "error"
 - A baseline entry with `rule_code = "IMP301"` matches no report, and each run notes that it can
   shrink. `heki baseline upgrade` removes it ([After upgrading heki](#after-upgrading-heki)).
 - `IMP302` still reports a distribution declared only in extras, which ty accepts.
+
+### From heki 0.33 and earlier
+
+Two contract defaults changed, so a configuration can report more than before:
+
+- A `write-owners`, `read-owners`, or `call-owners` table without `unresolved` takes `"unique"`:
+  an access on an object of unknown class of a name only the targets' project classes have is
+  reported (`MUT205`, `MUT206`, `MUT207`), and a function some code hands on as a value is
+  judged as if it had no callers ([Names other classes
+  have](contracts/ownership.md#names-other-classes-have)). `"unique"` no longer matches a target
+  that no project class has (a member of a class outside the project, a name of a module) by its
+  name: only `"report"` does. `heki baseline upgrade` records the new reports. To keep the old
+  behaviour, write `unresolved = "ignore"` in the table, or in its `<kind>-defaults` table
+  ([Defaults for the tables of a kind](contracts/advanced.md#defaults-for-the-tables-of-a-kind)).
+- In a run over the whole project, an entry of `targets`, `scopes`, `importers`, or `producers`
+  that names nothing is an error, which fails the run: rename it after the code it guards, or
+  remove it. `lint.unmatched-contract-entries = "warning"` keeps every such entry a warning
+  ([Entries that match nothing](contracts/governance.md#entries-that-match-nothing)).
+- An entry naming only a package whose `__init__.py` holds no code (`importers = ["pkg.plugins"]`
+  over an empty `pkg/plugins/__init__.py`) names nothing: it never named the modules below the
+  package. `pkg.plugins.*` names the package and those modules.
 
 ## Effect snapshots (`MUT103`)
 

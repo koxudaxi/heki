@@ -8,7 +8,7 @@ Reading a guarded attribute (directly, via alias, `getattr`, or `__dict__`) outs
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. Of 50 sampled reports (round 6, 2026-12-17), 100% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks reads of attributes that a `[[tool.heki.read-owners]]` contract reserves for a set of
@@ -113,7 +113,8 @@ information. Reading a `@property` or `functools.cached_property` attribute call
 so a private getter (`ref._kids` returning `self.children`) hands its read to the functions
 reading it. Reads in a class's own initializer on its own `self` are allowed, and so are reads
 in a function that only runs inside allowed contexts (every path of callers above it starts in
-an allowed reader), as for `MUT201`. One report stands for every read behind
+an allowed reader), as for `MUT201`. The report of one also called from elsewhere names those
+callers, as for `MUT201`. One report stands for every read behind
 its call (`sites` in JSON), as for `MUT201`, and a read matching several targets of one contract
 is one report, under the target configured first, naming the others. A read runs where the body holding it runs, as for
 `MUT201`: a generator's reads where it is iterated, a coroutine's where it is awaited.

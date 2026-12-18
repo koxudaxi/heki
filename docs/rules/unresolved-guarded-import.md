@@ -8,7 +8,7 @@ Strict mode of an `import-boundaries` contract (`unresolved = "report"`): an imp
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. Of 13 sampled reports (round 6, 2026-12-17), 15% were right about the code. See [Rule Precision](../precision.md).
 
 !!! warning "Experimental"
 
@@ -43,7 +43,7 @@ the module they load, when that module may be one the contract does not allow:
   import takes the submodule instead of while the package is still loading, or one that binds no
   `c` while the project has no module `a.c`, which Python then looks for outside the project's
   files (a compiled extension module). The package `a` loads either way, and `IMP201` judges it.
-  A forbidden name (`forbidden-imports = ["xml.etree"]`) is exact only where heki knows `c` is
+  A forbidden name (`forbid-imports = ["xml.etree"]`) is exact only where heki knows `c` is
   not a submodule. Otherwise `from xml import etree` is reported here, as it may be the submodule.
   A by-name import takes no forbidden name, but it is still reported for the rest of the contract
   (`relative-imports`).
@@ -66,7 +66,7 @@ module name out, without mixing them with the violations `IMP201` proves.
 [[tool.heki.import-boundaries]]
 name = "core-plugins"
 importers = ["pkg.core.*"]
-forbidden-imports = ["pkg.plugins.*"]
+forbid-imports = ["pkg.plugins.*"]
 unresolved = "report"
 ```
 

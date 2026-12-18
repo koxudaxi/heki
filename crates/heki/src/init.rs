@@ -79,8 +79,8 @@ const SECTION: &str = "<!-- heki:begin -->
 const PROPOSED: &str = "\
 # The keys `heki recommend` proposes, commented out. A contract candidate is an invariant the
 # code keeps today, not a decision: keep the contracts you intend to keep, and remove the `#` of
-# their lines. Each has a `message` for its reports and `fail = true`, so that a change breaking
-# it fails heki check. `heki recommend` shows the evidence of each.
+# their lines. Each has a `message` for its reports, and a change breaking it fails heki check.
+# `heki recommend` shows the evidence of each.
 ";
 
 /// What goes above the source roots written with the contracts enabled.
@@ -92,8 +92,8 @@ const SOURCE_ROOTS: &str = "\
 /// What goes above the contracts written enabled: for the people who keep them, never in a
 /// report's help, which an agent follows word for word.
 const ENABLED: &str = "\
-# The contracts the code keeps with high confidence, enabled with `fail = true`: a change that
-# breaks one fails heki check, and the report's help is the contract's `message`. Each is a
+# The contracts the code keeps with high confidence, enabled: a change that breaks one fails
+# heki check, and the report's help is the contract's `message`. Each is a
 # decision once you keep it, so move it in a reviewed change. A test that needs the state a
 # contract keeps to its owners reads it through their functions, or a person adds the test module
 # to the contract's allowed list. `heki recommend` shows the evidence of each.
@@ -1231,7 +1231,7 @@ fn advice_lines(shown_config: &str, proposed: Proposed<'_>, args: &InitArgs) -> 
         });
         lines.push(format!(
             "{shown_config} enables the {} contract(s) the code keeps with high confidence ({}), \
-             with `fail = true`: heki check fails on a change that breaks one.{src} Look over \
+             and heki check fails on a change that breaks one.{src} Look over \
              them before you commit {shown_config}.",
             ready.len(),
             by_kind(&ready)
