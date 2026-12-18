@@ -37,7 +37,7 @@ use crate::{
 };
 use heki_ir::walk::{Answer, Budget, Closure, Def, Facts, FnShape, Join, Or, Sparse, fixpoint};
 use heki_ir::{InstKind, VarId};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Position of an instruction: block, index in the block (`insts.len()` for the terminator).
 pub(crate) type Pos = (u32, u32);
@@ -64,6 +64,10 @@ pub(crate) enum Escape {
     /// own escape (the variable is the container's) is then nothing.
     Added(VarId, ContainerKind),
 }
+
+/// A store of the value of the attribute of the object a variable holds, with the tests of the
+/// function's inputs that hold there, or (`None`) a store rebinding the attribute.
+type PartStore = (Pos, VarId, Box<str>, Option<Vec<InputGuard>>);
 
 /// One allocation: a variable defined by a constructor call, a copy, or a project call
 /// (`returns`) whose callees must return a new object.
@@ -92,15 +96,21 @@ pub(crate) struct Recorder {
     escapes: Vec<(Pos, VarId, Escape, Vec<InputGuard>)>,
     /// The points asked about, by query id.
     queries: Vec<(Pos, VarId)>,
+    /// By query id, the attribute of the object asked about whose value the question's write
+    /// changes in place: only a part stored of that attribute ([`KeptBy::Part`]) matters, and
+    /// only to such a question.
+    changing: FxHashMap<usize, Box<str>>,
+    /// The stores of the value of an attribute of an object, and the stores rebinding one.
+    parts: Vec<PartStore>,
     /// The writes of an attribute (`None`: of any) of the object a variable holds: a store, a
     /// delete, `setattr`, a write through its `__dict__`.
     writes: Vec<(Pos, VarId, Option<Box<str>>)>,
-    /// The attribute reads a store into a container names ([`Escape::Added`]): the read, the
-    /// object read, and the attribute.
+    /// The attribute reads a store into a container ([`Escape::Added`]) or a question names:
+    /// the read, the object read, and the attribute.
     reads: Vec<(VarId, VarId, Box<str>)>,
-    /// The reads [`Recorder::resolve`] decides give a container the constructor of the object
-    /// read made: the container roots each gives, and their kind.
-    owned: FxHashMap<VarId, (u64, ContainerKind)>,
+    /// The reads [`Recorder::resolve`] decides give a part the constructor of the object read
+    /// made: the roots each gives, and the kind of a container (`None`: an instance).
+    owned: FxHashMap<VarId, (u64, Option<ContainerKind>)>,
 }
 
 /// The escape state before a point: allocation roots and parameters that may be kept, and the
@@ -121,10 +131,18 @@ pub(crate) type ReadsOf<'a> = dyn Fn(VarId, &mut Vec<VarId>) + 'a;
 /// call's tests.
 pub(crate) type HandedTo<'a> = dyn Fn(u32, u16, &[InputGuard]) -> (FuncKey, CallTests) + 'a;
 
-/// The kind of the builtin container an attribute of a new instance of a project class holds,
-/// one its constructor made and nothing else holds (`ProjectDecls::constructor`), for a call of
-/// the class by name or not.
-pub(crate) type MadeContainer<'a> = dyn Fn(&str, bool, &str) -> Option<ContainerKind> + 'a;
+/// What an attribute of a new instance of a project class holds that its constructor made and
+/// nothing else holds (`ProjectDecls::constructor`), for a call of the class by name or not.
+pub(crate) type MadeContainer<'a> = dyn Fn(&str, bool, &str) -> Option<Made> + 'a;
+
+/// A part of a new instance its constructor made ([`MadeContainer`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Made {
+    /// A builtin container of this kind.
+    Container(ContainerKind),
+    /// An instance of exactly this project class, whose construction keeps nothing of it.
+    Instance(Box<str>),
+}
 
 /// What may be kept on some path: the union of the states joined.
 impl Join for State {
@@ -183,6 +201,15 @@ enum Action {
         value: Vec<Kept>,
     },
     Kill(u64),
+    /// On the objects of these roots and parameters, the stores `moves` of an attribute's old
+    /// value ([`KeptBy::Part`]) keep it no more (`None`): a store rebinding the attribute, after
+    /// which a change in place of it reaches the new value; or keep it only until the callee
+    /// handed the object rebinds the attribute (`Some`, [`KeptBy::PartUntil`]).
+    Rebind {
+        moves: Vec<(usize, Option<usize>)>,
+        allocs: u64,
+        params: u64,
+    },
 }
 
 /// Allocation roots and parameters an escape may keep, by the id of the store that may keep them
@@ -299,8 +326,9 @@ impl Recorder {
     }
 
     /// The read `read` of the attribute `attr` of the object `obj` holds gives a container that
-    /// a store names ([`Escape::Added`]).
-    pub(crate) fn container_read(&mut self, read: VarId, obj: VarId, attr: &str) {
+    /// a store names ([`Escape::Added`]), or an object a question names, which may be a part the
+    /// constructor of a new object made.
+    pub(crate) fn part_read(&mut self, read: VarId, obj: VarId, attr: &str) {
         self.reads.push((read, obj, attr.into()));
     }
 
@@ -319,10 +347,26 @@ impl Recorder {
         }
     }
 
-    /// Ask about `var` just before the instruction at `pos`; returns the query id.
-    pub(crate) fn query(&mut self, pos: Pos, var: VarId) -> usize {
+    /// Ask about `var` just before the instruction at `pos`, for a write changing in place what
+    /// its attribute `changing` holds (`None`: any other question). The query id.
+    pub(crate) fn query(&mut self, pos: Pos, var: VarId, changing: Option<&str>) -> usize {
         self.queries.push((pos, var));
-        self.queries.len() - 1
+        let id = self.queries.len() - 1;
+        if let Some(attr) = changing {
+            self.changing.insert(id, attr.into());
+        }
+        id
+    }
+
+    /// A store at `pos`, where the tests `known` of the function's inputs hold, of the value of
+    /// the attribute `attr` of the object `obj` holds.
+    pub(crate) fn part_stored(&mut self, pos: Pos, obj: VarId, attr: &str, known: Vec<InputGuard>) {
+        self.parts.push((pos, obj, attr.into(), Some(known)));
+    }
+
+    /// A store at `pos` rebinding the attribute `attr` of the object `obj` holds.
+    pub(crate) fn part_rebound(&mut self, pos: Pos, obj: VarId, attr: &str) {
+        self.parts.push((pos, obj, attr.into(), None));
     }
 
     /// Answer every query, and the returns of the function of `shape` (`returns`: whether the
@@ -382,6 +426,7 @@ impl Recorder {
             .chain(self.escapes.iter().map(|(_, v, _, _)| *v))
             .chain(holders)
             .chain(read_objects)
+            .chain(self.parts.iter().map(|(_, obj, _, _)| *obj))
             .collect();
         let budget = Budget::of_function("construction::Recorder", f);
         let returned_vars: Vec<VarId> = returned.iter().map(|(_, v)| *v).collect();
@@ -425,7 +470,7 @@ impl Recorder {
         let owned = |c: VarId, kind: ContainerKind| {
             holds(c)
                 && roots.masks(c).0 & !containers == 0
-                && self.owned.get(&shape.copy_root(c)).map(|o| o.1) == Some(kind)
+                && self.owned.get(&shape.copy_root(c)).and_then(|o| o.1) == Some(kind)
         };
         let linking = |var: VarId, how: &Escape| match how {
             Escape::Into(h) => holds(*h),
@@ -464,6 +509,9 @@ impl Recorder {
         let mut actions: Vec<(Pos, u8, Action)> = Vec::with_capacity(
             self.queries.len() + returned.len() + self.escapes.len() + self.allocs.len(),
         );
+        // The hand-overs to a project callee's parameter: the object's roots and parameters,
+        // the callee and the parameter.
+        let mut handovers: Vec<(Pos, u64, u64, FuncKey, u8)> = Vec::new();
         for (pos, var, how, known) in &self.escapes {
             let mut out = Vec::new();
             match how {
@@ -515,6 +563,9 @@ impl Recorder {
                     let (allocs, params) = roots.masks(*var);
                     if allocs | params != 0 {
                         let (callee, at) = handed_to(*s, *c, known);
+                        if matches!(how, Escape::Handed(..)) {
+                            handovers.push((*pos, allocs, params, callee.clone(), p));
+                        }
                         let by = Some(keeps.id(Keep {
                             by: KeptBy::Callee(callee, p),
                             at,
@@ -549,6 +600,91 @@ impl Recorder {
                 1
             };
             actions.extend(out.into_iter().map(|k| (*pos, phase, Action::Escape(k))));
+        }
+        // A part of an object stored ends what a change in place of that part constructs, until
+        // the attribute is rebound.
+        let parts = (self.parts.iter()).filter_map(|(pos, obj, attr, known)| {
+            let (allocs, params) = roots.masks(*obj);
+            (allocs | params != 0).then_some((pos, attr, known, allocs, params))
+        });
+        let (stored, rebound): (Vec<_>, Vec<_>) = parts.partition(|p| p.2.is_some());
+        // The stores by id (stores of one attribute under the same tests share one), with the
+        // objects of each.
+        let mut by_id: FxHashMap<usize, (&str, CallTests, u64, u64)> = FxHashMap::default();
+        for (pos, attr, known, allocs, params) in stored {
+            let at = CallTests {
+                args: Vec::new(),
+                known: known.clone().unwrap_or_default(),
+            };
+            let id = keeps.id(Keep {
+                by: KeptBy::Part(attr.to_string()),
+                at: at.clone(),
+            });
+            let store = by_id.entry(id).or_insert_with(|| (attr, at, 0, 0));
+            (store.2, store.3) = (store.2 | allocs, store.3 | params);
+            let by = Some(id);
+            actions.push((*pos, 1, Action::Escape(Kept { allocs, params, by })));
+        }
+        let mut stores: Vec<_> = by_id.into_iter().collect();
+        stores.sort_unstable_by_key(|(id, _)| *id);
+        // A hand-over of an object a part of which was stored: from then on the store keeps it
+        // until a callee handed it rebinds the attribute, which only the callee's summary tells.
+        // Each store gets an id per set of such callees, of at most `MAX_UNTIL` of them, and
+        // about `MAX_SETS` sets: past those, the later hand-overs leave it kept.
+        const MAX_UNTIL: usize = 2;
+        const MAX_SETS: usize = 64;
+        let mut moves: Vec<Vec<(usize, usize)>> = vec![Vec::new(); handovers.len()];
+        for (id, (attr, at, allocs, params)) in stores {
+            let mut family: Vec<(usize, Vec<(FuncKey, u8)>)> = vec![(id, Vec::new())];
+            let mut next = 0;
+            while let Some((from, set)) = family.get(next).cloned() {
+                next += 1;
+                let room = set.len() < MAX_UNTIL && family.len() < MAX_SETS;
+                let handed = (handovers.iter().enumerate()).filter(|(_, (_, a, p, callee, at))| {
+                    room && a & allocs | p & params != 0 && !set.contains(&(callee.clone(), *at))
+                });
+                for (h, (_, _, _, callee, p)) in handed {
+                    let mut until = set.clone();
+                    until.push((callee.clone(), *p));
+                    until.sort();
+                    let to = keeps.id(Keep {
+                        by: KeptBy::PartUntil(attr.to_string(), until.clone()),
+                        at: at.clone(),
+                    });
+                    if family.iter().all(|(id, _)| *id != to) {
+                        family.push((to, until));
+                    }
+                    moves[h].push((from, to));
+                }
+            }
+        }
+        let handing = (handovers.iter().zip(moves)).filter(|(_, moves)| !moves.is_empty());
+        for ((pos, allocs, params, ..), moves) in handing {
+            let moves = moves
+                .into_iter()
+                .map(|(from, to)| (from, Some(to)))
+                .collect();
+            let rebind = Action::Rebind {
+                moves,
+                allocs: *allocs,
+                params: *params,
+            };
+            actions.push((*pos, 2, rebind));
+        }
+        // After every store of a part has its ids: a loop may store after the rebinding.
+        for (pos, attr, _, allocs, params) in rebound {
+            let moves = (keeps.keys.iter().enumerate())
+                .filter(|(_, k)| {
+                    matches!(&k.by, KeptBy::Part(a) | KeptBy::PartUntil(a, ..) if **a == **attr)
+                })
+                .map(|(id, _)| (id, None))
+                .collect();
+            let rebind = Action::Rebind {
+                moves,
+                allocs,
+                params,
+            };
+            actions.push((*pos, 2, rebind));
         }
         // A write of an attribute of an object that may be one holding a container keeps the
         // container: a later read of the attribute may give another value.
@@ -634,6 +770,20 @@ impl Recorder {
                     h.0 &= !bit;
                 }
             }
+            Action::Rebind {
+                moves,
+                allocs,
+                params,
+            } => {
+                for &(from, to) in moves {
+                    let (a, p) = state.handed[from];
+                    state.handed[from] = (a & !allocs, p & !params);
+                    if let Some(to) = to {
+                        state.handed[to].0 |= a & allocs;
+                        state.handed[to].1 |= p & params;
+                    }
+                }
+            }
             Action::Query(_) => {}
         };
         // The forward data flow over the blocks the entry reaches, in reverse postorder: the
@@ -686,6 +836,7 @@ impl Recorder {
         // Answer the queries with the state before each one (a block the entry does not reach
         // keeps nothing).
         let mut answers = vec![NewArg::Old; self.queries.len() + returned.len()];
+        let argument_queries: FxHashSet<usize> = arguments.iter().map(|a| a.3).collect();
         let mut state = empty.clone();
         for (bi, block) in f.blocks.iter().enumerate() {
             let list = of(bi);
@@ -703,8 +854,21 @@ impl Recorder {
                         Some((_, v)) => (*v, false),
                         None => (returned[*i - self.queries.len()].1, true),
                     };
-                    answers[*i] =
-                        self.answer(&roots, &state, &handed_keys, var, of_return, containers);
+                    let changing = self.changing.get(i).map(|a| &**a);
+                    let argument = argument_queries.contains(i);
+                    let question = Question {
+                        var,
+                        of_return,
+                        changing,
+                        argument,
+                    };
+                    answers[*i] = self.answer(&roots, &state, &handed_keys, question, containers);
+                    // An instance a constructor made owns only the containers its own
+                    // constructor made: a class attribute may be every instance's.
+                    if changing.is_some_and(|attr| !self.parts_own(roots.masks(var).0, attr, made))
+                    {
+                        answers[*i] = NewArg::Old;
+                    }
                 } else {
                     apply(&mut state, action);
                 }
@@ -797,18 +961,34 @@ impl Recorder {
         own
     }
 
-    /// The roots of the containers the constructors of the function's objects made.
+    /// Whether every instance among the roots `allocs` that the constructor of another root made
+    /// holds under `attr` a part its own constructor made (`made`).
+    fn parts_own(&self, allocs: u64, attr: &str, made: &MadeContainer<'_>) -> bool {
+        roots_in(allocs).all(|r| match &self.allocs[r] {
+            Alloc {
+                of: Some(_),
+                class: Some((class, exact)),
+                ..
+            } => made(class, *exact, attr).is_some(),
+            _ => true,
+        })
+    }
+
+    /// The roots of the containers the constructors of the function's objects made (not the
+    /// instances they made, which are new objects of their own).
     fn container_roots(&self) -> u64 {
         (self.allocs.iter().enumerate())
-            .filter(|(_, a)| a.of.is_some())
+            .filter(|(_, a)| a.of.is_some() && a.class.is_none())
             .fold(0, |mask, (r, _)| mask | (1u64 << r))
     }
 
-    /// Decide which attribute reads a store into a container names ([`Self::reads`]) give the
-    /// container the constructor of the object read made for it ([`Self::owned`]): every root
-    /// the object may hold, on every path, is an object the function made by calling a project
-    /// class whose constructor makes the attribute such a container (`made`), of one kind. Each
-    /// object root and attribute gets one container root, among the 64 roots. Whether any does.
+    /// Decide which attribute reads a store into a container or a question names
+    /// ([`Self::reads`]) give the part the constructor of the object read made for it
+    /// ([`Self::owned`]): every root the object may hold, on every path, is an object the function
+    /// made by calling a project class whose constructor makes the attribute such a part (`made`),
+    /// a container of one kind or an instance of one class. Each object root and attribute gets
+    /// one root, among the 64 roots: a container root, or for an instance an allocation of exactly
+    /// its class. Whether any does.
     fn decide_owned(&mut self, roots: &Roots<'_>, made: &MadeContainer<'_>) -> bool {
         let reads = std::mem::take(&mut self.reads);
         let mut made_for: FxHashMap<(usize, &str), usize> = FxHashMap::default();
@@ -821,7 +1001,7 @@ impl Recorder {
             {
                 continue;
             }
-            let kinds: Option<Vec<ContainerKind>> = roots_in(a)
+            let kinds: Option<Vec<Made>> = roots_in(a)
                 .map(|r| {
                     let alloc = &self.allocs[r];
                     (alloc.kind == NewKind::Own).then_some(()).and_then(|()| {
@@ -832,12 +1012,16 @@ impl Recorder {
                 .collect();
             let kind = (kinds.as_deref())
                 .and_then(|ks| ks.first().filter(|k| ks.iter().all(|x| x == *k)))
-                .copied();
+                .cloned();
             let missing = roots_in(a)
                 .filter(|r| !made_for.contains_key(&(*r, &**attr)))
                 .count();
             let (Some(kind), true) = (kind, self.allocs.len() + missing <= 64) else {
                 continue;
+            };
+            let (class, container) = match kind {
+                Made::Container(kind) => (None, Some(kind)),
+                Made::Instance(class) => (Some((class, true)), None),
             };
             let mut bits = 0u64;
             for r in roots_in(a) {
@@ -848,14 +1032,14 @@ impl Recorder {
                         dst: *t,
                         kind: NewKind::Own,
                         returns: Vec::new(),
-                        class: None,
+                        class: class.clone(),
                         of: Some((r, attr.clone())),
                     });
                     self.allocs.len() - 1
                 });
                 bits |= 1u64 << id;
             }
-            self.owned.insert(*t, (bits, kind));
+            self.owned.insert(*t, (bits, container));
         }
         !self.owned.is_empty()
     }
@@ -863,8 +1047,8 @@ impl Recorder {
     /// The links between the allocation roots ([`Links`]): each escape `linking` says is a
     /// link ([`Escape::Into`], [`Escape::Added`]) links into the holder's roots the roots its
     /// value may hold or have been read out of (a value read out of an object may be one it
-    /// holds), and an object holds the containers its constructor made, closed under links.
-    /// Without a link or a root from a project call, nothing is read out of a root that the
+    /// holds), and an object holds the parts its constructor made, closed under links. Without
+    /// a link, a root from a project call, or a part, nothing is read out of a root that the
     /// escapes do not keep already. Open past the budget.
     fn links(
         &self,
@@ -885,7 +1069,7 @@ impl Recorder {
             }
         }
         let any_link = (self.escapes.iter()).any(|(_, var, how, _)| linking(*var, how));
-        if !any_link && self.allocs.iter().all(|a| a.returns.is_empty()) {
+        if !any_link && (self.allocs.iter()).all(|a| a.returns.is_empty() && a.of.is_none()) {
             return Answer::Known(links);
         }
         let own = self.own_roots();
@@ -1077,16 +1261,25 @@ impl Recorder {
     /// that nothing kept, and under which conditions. A returned value (`of_return`) may also
     /// be an element of a parameter on the paths without an allocation
     /// ([`Roots::elements_of`]). A container root (`containers`) is no new object the answer
-    /// names: it is part of the object holding it.
+    /// names: it is part of the object holding it. A part stored ([`KeptBy::Part`]) is a
+    /// condition only of a write changing in place the value of that attribute (`changing`).
+    /// A question about a parameter, and a call argument, also name the parameters kept or
+    /// handed before ([`Prior`]): a callee may have filled one of them, so a test of its state
+    /// at the call is not one of what the caller was passed (`Resolver::filled`).
     fn answer(
         &self,
         roots: &Roots<'_>,
         state: &State,
         handed_keys: &[Keep],
-        var: VarId,
-        of_return: bool,
+        question: Question<'_>,
         containers: u64,
     ) -> NewArg {
+        let Question {
+            var,
+            of_return,
+            changing,
+            argument,
+        } = question;
         let (a, p) = roots.masks(var);
         let new = a != 0
             && a & containers == 0
@@ -1097,15 +1290,23 @@ impl Recorder {
         if (!new && param.is_none()) || state.allocs & a != 0 || state.params & p != 0 {
             return NewArg::Old;
         }
+        let priors = param.is_some() || argument;
         let mut keeps = Vec::new();
         let mut prior = Prior {
-            stored: state.params,
+            stored: if priors { state.params } else { 0 },
             ..Prior::default()
         };
         for (i, (ha, hp)) in state.handed.iter().enumerate() {
+            // Only a write changing in place the value of the attribute stored reaches it: an
+            // argument's callee decides its writes without telling which.
+            if let KeptBy::Part(part) | KeptBy::PartUntil(part, ..) = &handed_keys[i].by
+                && changing != Some(part.as_str())
+            {
+                continue;
+            }
             if ha & a != 0 || hp & p != 0 {
                 keeps.push(handed_keys[i].clone());
-            } else if param.is_some() && *hp != 0 {
+            } else if priors && *hp != 0 {
                 prior.store(*hp, &handed_keys[i]);
             }
         }
@@ -1123,7 +1324,18 @@ impl Recorder {
         }
         NewArg::New {
             kind,
-            cond: NewCond::new(returns, keeps),
+            cond: NewCond::new(returns, keeps).with_prior(prior),
         }
     }
+}
+
+/// A question [`Recorder::answer`] answers: about `var`, a returned value (`of_return`), for a
+/// write changing in place what its attribute `changing` holds, or as a call argument
+/// (`argument`).
+#[derive(Clone, Copy)]
+struct Question<'a> {
+    var: VarId,
+    of_return: bool,
+    changing: Option<&'a str>,
+    argument: bool,
 }

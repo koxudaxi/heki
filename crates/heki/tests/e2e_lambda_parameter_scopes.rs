@@ -312,7 +312,7 @@ fn a_passed_to_table_naming_no_field_is_unmatched() {
     );
     let (_, stdout, stderr) = p.heki(&["check"]);
     let warnings: Vec<&str> = (stderr.lines())
-        .filter(|l| l.starts_with("warning: "))
+        .filter(|l| l.starts_with("error: `scopes` entry"))
         .collect();
     assert_eq!(warnings.len(), 2, "{stdout}{stderr}");
     for (table, names_no) in [

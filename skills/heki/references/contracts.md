@@ -56,9 +56,9 @@ heki check --baseline heki-baseline.toml --update-baseline
 ```
 
 A baseline that exists already refuses the new findings: the command exits with code 1 and leaves
-the file as it is. Never delete the baseline to record it again yourself. Tell the maintainer how
-many old violations the wall finds: deleting the baseline `heki init` wrote and recording it again
-is their decision.
+the file as it is. Never delete the baseline to record it again, and never record the findings
+yourself. Tell the maintainer how many old violations the wall finds: recording them with
+`heki check --update-baseline --record-contract <name>` is their decision.
 
 Set `baseline = "heki-baseline.toml"` in `heki.toml`. The old violations can then only shrink, and
 a new one fails at once.

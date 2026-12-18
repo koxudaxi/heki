@@ -238,6 +238,11 @@ producers = ["load"]
 name = "shape-invalidation"
 targets = ["Base.cache"]
 invalidators = ["Base.reset"]
+
+[[walk-mirrors]]
+name = "shape-walks"
+home = "m.shape"
+mirrors = ["m.Shapes.shape", "m.g"]
 '''
 
 
@@ -1113,7 +1118,15 @@ FAMILIES = [
         size=CELL_BINDINGS,
     ),
     Family("read_only_value_handed_to_calls", read_only_value_handed_to_calls),
-    Family("calls_between_invalidators", calls_between_invalidators, placements=("method",)),
+    # At the default limit this family failed the gate by timing noise alone on the Ryzen: its heap
+    # grows linearly (1.99x), and its cached run took up to 1.10 times the scaled limit. The limit is
+    # that peak plus a quarter.
+    Family(
+        "calls_between_invalidators",
+        calls_between_invalidators,
+        placements=("method",),
+        limit_seconds=2.8,
+    ),
     Family("calls_under_branches", calls_under_branches),
     # Every call site is reported, standing for every access: the cost of the reports shows at a
     # size where the walks the family does not gate stay cheap.
@@ -1138,11 +1151,13 @@ FAMILIES = [
     # Grown like a family in one function: the IR budget of the module body bounds the functions
     # it defines, and those past it are not analyzed.
     # The `--watch` engine took 1.08 s for it on a CI runner, scaled to the machine of the limits.
+    # Its cached run took 86 % of the 2.3 s limit on average and 98 % at worst on the slowest host,
+    # so timing noise alone could fail it. The limit is that peak plus a quarter.
     Family(
         "functions_each_calling",
         project=functions_each_calling,
         placements=("project",),
-        limit_seconds=2.3,
+        limit_seconds=2.9,
     ),
     Family("self_helper_chain", project=self_helper_chain, placements=("project",), size=2000),
     Family("order_returned_up", project=order_returned_up, placements=("project",), size=2000),

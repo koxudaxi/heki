@@ -1,5 +1,5 @@
 //! Contract entries that match nothing in the analyzed files, end to end through the real
-//! binary: what `heki check` warns about (`lint.unmatched-contract-entries`), the names it
+//! binary: what `heki check` reports (`lint.unmatched-contract-entries`), the names it
 //! offers instead, and what counts as matching for each kind of entry.
 
 mod common;
@@ -61,7 +61,7 @@ const REPRO_ENTRIES: [&str; 3] = [
 const OLD_FORM: &str = "is written in a form that will be removed";
 
 /// The lines of `stderr` that start with `prefix`, without it and without the places of the
-/// entry and its contracts (`a_warning_names_where_the_entry_and_its_contracts_are`).
+/// entry and its contracts (`a_report_names_where_the_entry_and_its_contracts_are`).
 fn lines(stderr: &str, prefix: &str) -> Vec<String> {
     stderr
         .lines()
@@ -74,6 +74,18 @@ fn lines(stderr: &str, prefix: &str) -> Vec<String> {
         .collect()
 }
 
+/// The lines of `stderr` about entries, errors and warnings alike, in their order, as [`lines`]
+/// gives them.
+fn reported(stderr: &str) -> Vec<String> {
+    (stderr.lines())
+        .filter_map(|l| {
+            l.strip_prefix("error: ")
+                .or_else(|| l.strip_prefix("warning: "))
+        })
+        .flat_map(|l| lines(l, ""))
+        .collect()
+}
+
 /// The lines of `stderr` that start with `prefix`, without it, as written.
 fn lines_as_written<'s>(stderr: &'s str, prefix: &str) -> Vec<&'s str> {
     stderr
@@ -83,12 +95,12 @@ fn lines_as_written<'s>(stderr: &'s str, prefix: &str) -> Vec<&'s str> {
         .collect()
 }
 
-/// A warning names where the entry is written and where its contract is.
+/// A report names where the entry is written and where its contract is.
 #[test]
-fn a_warning_names_where_the_entry_and_its_contracts_are() {
+fn a_report_names_where_the_entry_and_its_contracts_are() {
     let p = repro("unmatched_places", "");
     let (_, stdout, stderr) = p.heki(&["check"]);
-    let warned = lines_as_written(&stderr, "warning: ");
+    let warned = lines_as_written(&stderr, "error: ");
     assert_eq!(
         warned[2],
         "`targets` entry `pkg.model.Field.removed_method` of call-owners `store-calls` (from pyproject.toml:14; contract at pyproject.toml:12) names no function, method, or class in the analyzed files",
@@ -96,23 +108,14 @@ fn a_warning_names_where_the_entry_and_its_contracts_are() {
     );
 }
 
-/// A run over the whole project warns about the entries that name nothing, which do not fail
-/// it; a `__dict__` key some code writes on an object of the class and a method that exists
-/// name something. `"error"` makes them errors that fail the run, and `"ignore"` drops them.
-/// The contracts whose rules do not run are not judged.
+/// A run over the whole project reports the entries that name nothing. A `__dict__` key some
+/// code writes on an object of the class and a method that exists name something. An entry of
+/// `targets`, a target renamed or removed, is an error that fails the run, and an entry of the
+/// other keys a warning. `"warning"` makes every entry a warning, `"error"` every entry an
+/// error, and `"ignore"` drops them. The contracts whose rules do not run are not judged.
 #[test]
-fn a_run_warns_about_the_entries_that_match_nothing() {
+fn a_run_reports_the_entries_that_match_nothing() {
     let p = repro("unmatched_default", "");
-    let (code, stdout, stderr) = p.heki(&["check"]);
-    assert_eq!(code, 0, "{stdout}{stderr}");
-    assert_eq!(lines(&stderr, "warning: "), REPRO_ENTRIES, "{stderr}");
-    assert!(stderr.contains(": no reports."), "{stderr}");
-    assert!(!stderr.contains("errors above"), "{stderr}");
-
-    let p = repro(
-        "unmatched_error",
-        "unmatched-contract-entries = \"error\"\n",
-    );
     let (code, stdout, stderr) = p.heki(&["check"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert_eq!(lines(&stderr, "error: "), REPRO_ENTRIES, "{stderr}");
@@ -122,6 +125,50 @@ fn a_run_warns_about_the_entries_that_match_nothing() {
         stderr.contains("; the errors above fail the run."),
         "{stderr}"
     );
+
+    let p = repro(
+        "unmatched_warning",
+        "unmatched-contract-entries = \"warning\"\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(lines(&stderr, "warning: "), REPRO_ENTRIES, "{stderr}");
+    assert!(stderr.contains(": no reports."), "{stderr}");
+    assert!(!stderr.contains("errors above"), "{stderr}");
+
+    // An entry of an allowing key that names nothing only warns.
+    let p = repro("unmatched_allowing", "");
+    let config = p.read("pyproject.toml");
+    p.write(
+        "pyproject.toml",
+        &config
+            .replace(
+                ", \"pkg.model.Field._gone_cache\", \"pkg.model.Field.renamed_attribute\"",
+                "",
+            )
+            .replace(", \"pkg.model.Field.removed_method\"", "")
+            .replace(
+                "allowed-writers = [\"pkg.store\"]",
+                "allowed-writers = [\"pkg.store\", \"pkg.gone\"]",
+            ),
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(lines(&stderr, "error: ").is_empty(), "{stderr}");
+    let warned = lines(&stderr, "warning: ");
+    assert_eq!(warned.len(), 1, "{stderr}");
+    assert!(
+        warned[0].starts_with("`allowed-writers` entry `pkg.gone` "),
+        "{stderr}"
+    );
+
+    let p = repro(
+        "unmatched_error",
+        "unmatched-contract-entries = \"error\"\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_eq!(lines(&stderr, "error: "), REPRO_ENTRIES, "{stderr}");
 
     let p = repro(
         "unmatched_ignore",
@@ -134,7 +181,7 @@ fn a_run_warns_about_the_entries_that_match_nothing() {
     // A contract whose rules do not run is not judged.
     let p = repro("unmatched_rules_off", "");
     let (_, _, stderr) = p.heki(&["check", "--ignore", "MUT201,MUT205"]);
-    assert_eq!(lines(&stderr, "warning: "), REPRO_ENTRIES[2..], "{stderr}");
+    assert_eq!(lines(&stderr, "error: "), REPRO_ENTRIES[2..], "{stderr}");
 
     let p = repro(
         "unmatched_bad_value",
@@ -318,21 +365,28 @@ fn stale(class: &str, suffix: &str) -> String {
     )
 }
 
-/// The entries of a [`stale_project`] naming nothing: under `"warning"` those of the classes
-/// outside `named_at_run_time` (the classes the code gives attributes named at run time), under
-/// `"error"` every one, those of `named_at_run_time` as ones that may name nothing.
+/// The entries of a [`stale_project`] naming nothing: under `"warning"` and without the key
+/// (as errors) those of the classes outside `named_at_run_time` (the classes the code gives
+/// attributes named at run time), under `"error"` every one, those of `named_at_run_time` as
+/// ones that may name nothing.
 fn assert_stale(
     name: &str,
     files: (&str, &str),
     (classes, extra): (&[&str], &[&str]),
     named_at_run_time: &[&str],
 ) {
-    let p = stale_project(&format!("{name}_warning"), "", files, classes, extra);
+    let lint = "unmatched-contract-entries = \"warning\"\n";
+    let p = stale_project(&format!("{name}_warning"), lint, files, classes, extra);
     let (code, stdout, stderr) = p.heki(&["check"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     let known = classes.iter().filter(|c| !named_at_run_time.contains(c));
     let expected: Vec<String> = known.map(|c| stale(c, "")).collect();
     assert_eq!(lines(&stderr, "warning: "), expected, "{stderr}");
+
+    let p = stale_project(&format!("{name}_default"), "", files, classes, extra);
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, i32::from(!expected.is_empty()), "{stdout}{stderr}");
+    assert_eq!(lines(&stderr, "error: "), expected, "{stderr}");
 
     let lint = "unmatched-contract-entries = \"error\"\n";
     let p = stale_project(&format!("{name}_error"), lint, files, classes, extra);
@@ -692,9 +746,10 @@ fn a_dict_of_a_namespace_gives_its_keys() {
     );
 }
 
-/// Without the key, a run over some files of the project judges nothing: an entry naming code
-/// in a file the paths leave out would look unmatched. With the key, the files given are the
-/// project. A file given alone is checked in its project, which the run analyzes whole.
+/// Without the key, a run over some files of the project judges nothing, and does not fail on
+/// the entries: an entry naming code in a file the paths leave out would look unmatched. With
+/// the key, the files given are the project. A file given alone is checked in its project,
+/// which the run analyzes whole.
 #[test]
 fn a_run_over_some_files_judges_only_with_the_key() {
     let p = repro("unmatched_some_files", "");
@@ -702,10 +757,17 @@ fn a_run_over_some_files_judges_only_with_the_key() {
         .write("pkg/stores/store.py", &p.read("pkg/store.py"));
     let (_, _, stderr) = p.heki(&["check", "pkg/stores"]);
     assert!(lines(&stderr, "warning: ").is_empty(), "{stderr}");
-    let (_, _, stderr) = p.heki(&["check", "."]);
-    assert_eq!(lines(&stderr, "warning: ").len(), 3, "{stderr}");
-    let (_, _, stderr) = p.heki(&["check", "pkg/store.py"]);
-    assert_eq!(lines(&stderr, "warning: ").len(), 3, "{stderr}");
+    assert!(lines(&stderr, "error: ").is_empty(), "{stderr}");
+    assert!(
+        !stderr.contains("the errors above fail the run"),
+        "{stderr}"
+    );
+    let (code, _, stderr) = p.heki(&["check", "."]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(lines(&stderr, "error: ").len(), 3, "{stderr}");
+    let (code, _, stderr) = p.heki(&["check", "pkg/store.py"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(lines(&stderr, "error: ").len(), 3, "{stderr}");
 
     let p = repro(
         "unmatched_some_files_set",
@@ -719,6 +781,131 @@ fn a_run_over_some_files_judges_only_with_the_key() {
         warned.iter().any(|w| w == "`targets` entry `pkg.model.Field.replace_type` of call-owners `store-calls` names no function, method, or class in the analyzed files"),
         "{stderr}"
     );
+}
+
+/// A project whose `plug/plugins/__init__.py` holds `init`, with a module below the package
+/// importing the loader the import boundary forbids.
+fn plugins(name: &str, init: &str, entry: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n\
+             [[tool.heki.import-boundaries]]\nname = \"plugins\"\nimporters = [\"{entry}\"]\n\
+             forbidden-imports = [\"plug.loader\"]\n\n\
+             [[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"{entry}\"]\n\
+             forbid = [\"reads-environment\"]\n\n\
+             [[tool.heki.call-owners]]\nname = \"load\"\ntargets = [\"plug.loader.load\"]\n\
+             allowed-callers = [\"{entry}\"]\n"
+        ),
+    )
+    .write("plug/__init__.py", "")
+    .write("plug/plugins/__init__.py", init)
+    .write(
+        "plug/loader.py",
+        "import os\n\n\ndef load() -> str:\n    return os.environ.get(\"X\", \"\")\n",
+    )
+    .write(
+        "plug/plugins/a.py",
+        "from plug.loader import load\n\n\ndef run() -> str:\n    return load()\n",
+    );
+    p
+}
+
+/// An entry naming only a package whose `__init__.py` holds no code (empty, or a docstring)
+/// names nothing: it leaves out the modules below the package. Of a contract's subject it is an
+/// error, of an allowed list a warning. `plug.plugins.*`, and a package whose `__init__.py`
+/// imports a module below it, name something. A run over part of the project judges nothing.
+#[test]
+fn an_entry_naming_only_an_empty_package_names_nothing() {
+    let only = "names only the package `plug.plugins`, whose `__init__.py` holds no code: \
+                `plug.plugins.*` names the package and the modules below it";
+    for (name, init) in [
+        ("unmatched_empty_package", ""),
+        ("unmatched_docstring_package", "\"\"\"Plugins.\"\"\"\n"),
+    ] {
+        let p = plugins(name, init, "plug.plugins");
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        assert_eq!(
+            lines(&stderr, "error: "),
+            [
+                format!("`scopes` entry `plug.plugins` of effect-boundaries `pure` {only}"),
+                format!("`importers` entry `plug.plugins` of import-boundaries `plugins` {only}"),
+            ],
+            "{stderr}"
+        );
+        assert_eq!(
+            lines(&stderr, "warning: "),
+            [format!(
+                "`allowed-callers` entry `plug.plugins` of call-owners `load` {only}"
+            )],
+            "{stderr}"
+        );
+        let (_, _, stderr) = p.heki(&["check", "plug/plugins"]);
+        assert!(reported(&stderr).is_empty(), "{stderr}");
+    }
+    // A package with no module below it: the report offers no other form.
+    let p = Project::new("unmatched_empty_package_alone");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"empty\"\n\
+         importers = [\"plug.empty\"]\nforbidden-imports = [\"plug.loader\"]\n",
+    )
+    .write("plug/__init__.py", "")
+    .write("plug/empty/__init__.py", "")
+    .write("plug/loader.py", "def load() -> None:\n    pass\n");
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_eq!(
+        lines(&stderr, "error: "),
+        [
+            "`importers` entry `plug.empty` of import-boundaries `empty` names only the package \
+          `plug.empty`, whose `__init__.py` holds no code"
+        ],
+        "{stderr}"
+    );
+    let p = plugins("unmatched_package_star", "", "plug.plugins.*");
+    let (_, _, stderr) = p.heki(&["check"]);
+    assert!(lines(&stderr, "error: ").is_empty(), "{stderr}");
+    assert!(lines(&stderr, "warning: ").is_empty(), "{stderr}");
+    let p = plugins(
+        "unmatched_package_imports",
+        "from plug.plugins.a import run\n\n__all__ = [\"run\"]\n",
+        "plug.plugins",
+    );
+    let (_, _, stderr) = p.heki(&["check"]);
+    assert!(lines(&stderr, "error: ").is_empty(), "{stderr}");
+    assert!(lines(&stderr, "warning: ").is_empty(), "{stderr}");
+}
+
+/// An entry naming an empty package names something still when it names other code too: a
+/// function of that name, which a short entry names in any module. A module of
+/// `relative-imports` is one the code imports, which an empty package is as much as any.
+#[test]
+fn an_empty_package_entry_naming_a_function_too_names_it() {
+    let p = Project::new("unmatched_empty_package_function");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"app\"]\n\
+         forbid = [\"reads-environment\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"debug\"\ntargets = [\"main.Settings.debug\"]\n\
+         allowed-writers = [\"app\"]\n\n\
+         [[tool.heki.import-boundaries]]\nname = \"local\"\nimporters = [\"main\"]\n\
+         allowed-imports = [\"os\"]\nrelative-imports = [\"app\"]\n",
+    )
+    .write("app/__init__.py", "")
+    .write(
+        "main.py",
+        "import os\n\n\nclass Settings:\n    debug = False\n\n\n\
+         def app(settings: Settings) -> None:\n    settings.debug = bool(os.environ.get(\"DEBUG\"))\n",
+    );
+    let (_, stdout, stderr) = p.heki(&["check", "--output-format", "concise"]);
+    assert!(reported(&stderr).is_empty(), "{stderr}");
+    // The scope holds `app`, which reads the environment.
+    assert!(stdout.contains("main.py:9:27: EFF201"), "{stdout}");
+    assert!(!stdout.contains("MUT201"), "{stdout}");
 }
 
 const SHAPES_MODEL: &str = "\
@@ -868,7 +1055,7 @@ fn each_kind_of_entry_is_judged_by_what_its_rule_matches() {
         .write("pkg/store.py", SHAPES_STORE);
     let (_, stdout, stderr) = p.heki(&["check"]);
     assert_eq!(
-        lines(&stderr, "warning: "),
+        reported(&stderr),
         [
             "`targets` entry `pkg.model.Field._peeked` of write-owners `writes` names no attribute, method, or `__dict__` key of `pkg.model.Field` in the analyzed files",
             "`targets` entry `pkg.model.Field.extras[\"k\"]` of write-owners `writes` names no attribute, method, or `__dict__` key of `pkg.model.Field` in the analyzed files",
@@ -1515,9 +1702,9 @@ forbid-writes = ["pkg.base.Parser.items"]
 /// The held spelling of a member or attribute that does not exist, or with another class's
 /// prefix, names nothing, and a `methods` table names a method by the name its class holds it
 /// under (`_Parser__postprocess`).
-/// A scope names what holds a function in every form: a module or package, a suffix, a module
-/// part (literal or a glob), a glob before a literal last part, a nested class, and a
-/// character class.
+/// A scope names what holds a function in every form: a module, a suffix, a module part
+/// (literal or a glob), a glob before a literal last part, a nested class, and a character
+/// class. A package whose `__init__.py` holds no code holds no function: its name names nothing.
 #[test]
 fn a_private_member_is_named_in_either_spelling() {
     let p = Project::new("unmatched_private_members");
@@ -1526,7 +1713,7 @@ fn a_private_member_is_named_in_either_spelling() {
         .write("pkg/base.py", PRIVATE_MODEL);
     let (_, stdout, stderr) = p.heki(&["check"]);
     assert_eq!(
-        lines(&stderr, "warning: "),
+        reported(&stderr),
         [
             "`targets` entry `pkg.base.Outer._Outer__Inner.gone` of write-owners `items` names no attribute, method, or `__dict__` key of `pkg.base.Outer._Outer__Inner` in the analyzed files",
             "`targets` entry `pkg.base.Parser._Parser__gone` of call-owners `private` names no function, method, or class in the analyzed files",
@@ -1538,8 +1725,9 @@ fn a_private_member_is_named_in_either_spelling() {
     p.write("pyproject.toml", SCOPE_FORMS_CONFIG);
     let (_, stdout, stderr) = p.heki(&["check"]);
     assert_eq!(
-        lines(&stderr, "warning: "),
+        reported(&stderr),
         [
+            "`scopes` entry `pkg` of effect-boundaries `forms` names only the package `pkg`, whose `__init__.py` holds no code: `pkg.*` names the package and the modules below it",
             "`scopes` entry `pkg.base.Parser.gone` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
             "`scopes` entry `pkg.*.Outer.__Inner.gone` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
             "`scopes` entry `pkg.*.Parser._Other__run` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
@@ -1699,9 +1887,9 @@ fn an_entry_declared_only_on_a_base_names_the_inherited_attribute() {
                    \"pkg.model.Leaf.name\", \"pkg.model.Child.na*\", \"pkg.model.Child.nothing\"";
     let p = inherited("inherited_off", targets);
     let (code, stdout, stderr) = p.heki(&["check"]);
-    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(code, 1, "{stdout}{stderr}");
     assert_eq!(
-        lines(&stderr, "warning: "),
+        lines(&stderr, "error: "),
         vec![
             "`targets` entry `pkg.model.Child.nothing` of write-owners `names` names no attribute, method, or `__dict__` key of `pkg.model.Child` in the analyzed files"
         ],
