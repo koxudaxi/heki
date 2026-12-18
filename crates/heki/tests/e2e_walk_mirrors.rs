@@ -1,0 +1,1022 @@
+//! `MUT209` (`walk-mirrors`) end to end: the places a home walk reaches that a mirror does not
+//! read, for documents handed down as values.
+//!
+//! - The docs page's worked example prints what the page shows, for `heki check` and `heki
+//!   inspect --walk`.
+//! - A parser with walk tables (`document`, `at`, `arguments`) and `ends-at`, its home reaching
+//!   places through methods, a generator, a recursive call and a `$ref` on the way: a mirror
+//!   that misses `headers`, `callbacks` and a parameter's `$ref` is reported once for each, at
+//!   the first key it does not read. A mirror that reaches every place through a shared step
+//!   module and a recursive walk, one that reads more, `ignore`, and the branches of another
+//!   `arguments` value are not reported.
+//! - Without `ends-at`, every place the home reads is compared.
+//! - A call handed a `$ref` value is not followed.
+//! - Configuration errors, for `heki check` and `heki inspect --walk`: no home, no mirrors, a
+//!   parameter the function does not have, a function without a parameter to hand the document
+//!   to, a home that is neither a name nor a table.
+//! - Constants of each kind (a boolean, an integer, a list) decide the branches they test.
+//! - An open walk (a variable holding more places than heki follows) compares nothing, and
+//!   `heki inspect --walk` says so, as it does for a home naming no function.
+//! - A mirror reading a container but not its items, or nothing at all.
+//! - A helper two calls reach, the awaited result of a coroutine, a recursive call that hands
+//!   nothing to `ends-at` (not compared), and `per-file-ignores` turning the rule off in a
+//!   mirror's file.
+//! - Every way of reading a place heki follows, listed by `heki inspect --walk`.
+
+mod common;
+
+use common::{Project, repo_file};
+use serde_json::Value;
+
+const PARSER: &str = r#""""The home walk: a model for each schema the parser acquires."""
+
+
+class Parser:
+    def __init__(self) -> None:
+        self.models: list[object] = []
+
+    def parse_specification(self, raw: dict) -> None:
+        self.walk_paths(raw.get("paths", {}), "paths")
+        for schema in raw.get("components", {}).get("schemas", {}).values():
+            self.acquire_schema(schema)
+
+    def walk_paths(self, items: dict, scope: str) -> None:
+        for item in items.values():
+            for operation in item.values():
+                self.walk_operation(operation)
+
+    def walk_operation(self, operation: dict) -> None:
+        for parameter in operation.get("parameters", []):
+            if "$ref" in parameter:
+                self.resolve(parameter["$ref"])
+                continue
+            self.acquire_schema(parameter["schema"])
+        for response in operation.get("responses", {}).values():
+            for media in response.get("content", {}).values():
+                self.acquire_schema(media["schema"])
+            for header in response.get("headers", {}).values():
+                self.acquire_schema(header["schema"])
+        for callback in operation.get("callbacks", {}).values():
+            self.walk_paths(callback, "callbacks")
+
+    def resolve(self, ref: str) -> None:
+        self.models.append(ref)
+
+    def acquire_schema(self, schema: dict) -> None:
+        self.models.append(schema)
+"#;
+
+const RECOMMEND: &str = r#""""The recommender: counts the schemas the parser writes a model for."""
+
+
+def measure_signals(document: dict, kind: str) -> dict[str, int]:
+    counts = {"schemas": 0}
+    if kind == "openapi":
+        for item in document.get("paths", {}).values():
+            for operation in item.values():
+                count_operation(operation, counts)
+        counts["schemas"] += len(document.get("components", {}).get("schemas", {}))
+    elif kind == "swagger":
+        for item in document.get("paths", {}).values():
+            for operation in item.values():
+                for response in operation.get("responses", {}).values():
+                    counts["schemas"] += len(response.get("headers", {}))
+    return counts
+
+
+def count_operation(operation: dict, counts: dict[str, int]) -> None:
+    for parameter in operation.get("parameters", []):
+        counts["schemas"] += "schema" in parameter
+    for response in operation.get("responses", {}).values():
+        counts["schemas"] += sum(1 for media in response.get("content", {}).values() if "schema" in media)
+"#;
+
+const STEPS: &str = r#""""Walk steps the parser's readers share."""
+
+from collections.abc import Iterator
+
+
+def operations(items: dict) -> Iterator[dict]:
+    for item in items.values():
+        yield from item.values()
+"#;
+
+const RECOMMEND_OK: &str = r#""""Readers that reach every schema the parser acquires."""
+
+from pkg.steps import operations
+
+
+def count_path_items(items: dict) -> int:
+    count = 0
+    for operation in operations(items):
+        count += count_operation(operation)
+    return count
+
+
+def count_operation(operation: dict) -> int:
+    count = 0
+    for parameter in operation.get("parameters", []):
+        if "$ref" in parameter:
+            continue
+        count += "schema" in parameter
+    for response in operation.get("responses", {}).values():
+        for media in response.get("content", {}).values():
+            count += "schema" in media and "example" in media
+        for header in response.get("headers", {}).values():
+            count += "schema" in header
+    for callback in operation.get("callbacks", {}).values():
+        count += count_path_items(callback)
+    return count
+"#;
+
+const PARSER_TABLES: &str = r#"
+[[tool.heki.walk-mirrors]]
+name = "recommend-api"
+home = "pkg.parser.Parser.parse_specification"
+mirrors = [{ function = "pkg.recommend.measure_signals", arguments = { kind = "openapi" } }]
+ends-at = ["pkg.parser.Parser.acquire_schema"]
+message = "Count every schema the parser writes a model for."
+
+[[tool.heki.walk-mirrors]]
+name = "recommend-paths"
+home = { function = "pkg.parser.Parser.walk_paths", document = "items", at = ["paths"], arguments = { scope = "paths" } }
+mirrors = [{ function = "pkg.recommend_ok.count_path_items", at = ["paths"] }]
+ends-at = ["pkg.parser.Parser.acquire_schema"]
+"#;
+
+fn parser_project(name: &str, tables: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!("[project]\nname = \"t\"\n{tables}"),
+    );
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/parser.py", PARSER);
+    p.write("pkg/recommend.py", RECOMMEND);
+    p.write("pkg/steps.py", STEPS);
+    p.write("pkg/recommend_ok.py", RECOMMEND_OK);
+    p
+}
+
+/// The `MUT209` reports of `heki check` on `p`: `(path, line, target, message)`.
+fn reports(p: &Project) -> Vec<(String, u64, String, String)> {
+    let (code, stdout, stderr) = p.check(&["--select", "MUT209", "--output-format", "json"]);
+    assert!(code == 0 || code == 1, "{code}: {stdout}{stderr}");
+    let all: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let mut found: Vec<_> = (all.iter())
+        .filter(|d| d["rule_code"] == "MUT209")
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap().to_owned(),
+                d["line"].as_u64().unwrap(),
+                d["target"].as_str().unwrap().to_owned(),
+                d["message"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// The targets of the `MUT209` reports on `p`, sorted.
+fn targets(p: &Project) -> Vec<String> {
+    let mut found: Vec<String> = (reports(p).into_iter())
+        .map(|(_, _, target, _)| target)
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn a_mirror_is_reported_once_for_each_place_it_misses_at_the_first_key_it_does_not_read() {
+    let p = parser_project("walk_parser", PARSER_TABLES);
+    let found = reports(&p);
+    let shown: Vec<(&str, u64, &str)> = (found.iter())
+        .map(|(path, line, target, _)| (path.as_str(), *line, target.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("pkg/recommend.py", 8, "recommend-api:paths/*/*/callbacks"),
+            (
+                "pkg/recommend.py",
+                20,
+                "recommend-api:paths/*/*/parameters/*/$ref"
+            ),
+            (
+                "pkg/recommend.py",
+                22,
+                "recommend-api:paths/*/*/responses/*/headers"
+            ),
+        ],
+        "{found:#?}"
+    );
+    let messages: Vec<&str> = found.iter().map(|(.., m)| m.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "`measure_signals` does not read `callbacks` of `paths/*/*`, which `Parser.parse_specification` reads (pkg/parser.py:29) (contract `recommend-api`)",
+            "`measure_signals` does not read `$ref` of `paths/*/*/parameters/*`, which `Parser.parse_specification` reads (pkg/parser.py:20) (contract `recommend-api`)",
+            "`measure_signals` does not read `headers` of `paths/*/*/responses/*`, which `Parser.parse_specification` reads (pkg/parser.py:27) (contract `recommend-api`)",
+        ]
+    );
+}
+
+#[test]
+fn the_report_carries_the_contracts_help_and_the_homes_line() {
+    let p = parser_project("walk_parser_help", PARSER_TABLES);
+    let (code, stdout, stderr) = p.check(&["--select", "MUT209"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("Count every schema the parser writes a model for."),
+        "{stdout}"
+    );
+    let (_, json, _) = p.check(&["--select", "MUT209", "--output-format", "json"]);
+    let all: Vec<Value> = serde_json::from_str(&json).unwrap();
+    let headers = (all.iter())
+        .find(|d| d["target"] == "recommend-api:paths/*/*/responses/*/headers")
+        .unwrap();
+    let related = headers["related"].as_array().unwrap();
+    assert_eq!(related.len(), 1, "{headers:#}");
+    assert_eq!(related[0]["path"], "pkg/parser.py");
+    assert_eq!(related[0]["line"], 27);
+}
+
+#[test]
+fn constants_of_arguments_decide_the_branches_and_without_them_every_branch_counts() {
+    // Without `kind`, the `swagger` branch reads the `headers` of each response, though not their
+    // schemas: the first key missing is deeper.
+    let tables = PARSER_TABLES.replace(
+        r#"mirrors = [{ function = "pkg.recommend.measure_signals", arguments = { kind = "openapi" } }]"#,
+        r#"mirrors = ["pkg.recommend.measure_signals"]"#,
+    );
+    let p = parser_project("walk_parser_all_kinds", &tables);
+    assert_eq!(
+        targets(&p),
+        [
+            "recommend-api:paths/*/*/callbacks",
+            "recommend-api:paths/*/*/parameters/*/$ref",
+            "recommend-api:paths/*/*/responses/*/headers/*/schema",
+        ]
+    );
+    // `kind = "swagger"` walks no schema of `paths/*/*/parameters` nor `components`.
+    let tables = PARSER_TABLES.replace(r#"kind = "openapi""#, r#"kind = "swagger""#);
+    let p = parser_project("walk_parser_swagger", &tables);
+    assert_eq!(
+        targets(&p),
+        [
+            "recommend-api:components",
+            "recommend-api:paths/*/*/callbacks",
+            "recommend-api:paths/*/*/parameters",
+            "recommend-api:paths/*/*/responses/*/content",
+            "recommend-api:paths/*/*/responses/*/headers/*/schema",
+        ]
+    );
+}
+
+#[test]
+fn ignore_leaves_out_a_place_and_everything_below_it() {
+    let tables = PARSER_TABLES.replace(
+        "message = \"Count every schema",
+        "ignore = [[\"paths\", \"*\", \"*\", \"callbacks\"], [\"paths\", \"*\", \"*\", \"parameters\", \"*\", \"$ref\"]]\nmessage = \"Count every schema",
+    );
+    let p = parser_project("walk_parser_ignore", &tables);
+    assert_eq!(targets(&p), ["recommend-api:paths/*/*/responses/*/headers"]);
+}
+
+#[test]
+fn without_ends_at_every_place_the_home_reads_is_compared() {
+    let tables = r#"
+[[tool.heki.walk-mirrors]]
+name = "all-reads"
+home = "pkg.parser.Parser.parse_specification"
+mirrors = [{ function = "pkg.recommend_ok.count_path_items", at = ["paths"] }]
+"#;
+    let p = parser_project("walk_parser_all_reads", tables);
+    // The home reads `components`, which the mirror, handed `paths`, never sees.
+    assert_eq!(targets(&p), ["all-reads:components"]);
+}
+
+#[test]
+fn a_call_handed_a_reference_is_not_followed() {
+    let p = Project::new("walk_reference");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.walk-mirrors]]
+name = "refs"
+home = "pkg.m.home"
+mirrors = ["pkg.m.mirror"]
+"#,
+    );
+    p.write("pkg/__init__.py", "");
+    p.write(
+        "pkg/m.py",
+        r#"def resolve(doc: dict, ref: str) -> dict:
+    return doc["components"][ref.rsplit("/", 1)[1]]
+
+
+def home(doc: dict) -> list:
+    out = []
+    for item in doc["items"]:
+        if "$ref" in item:
+            out.append(resolve(doc, item["$ref"])["type"])
+        else:
+            out.append(item["type"])
+    return out
+
+
+def mirror(doc: dict) -> list:
+    return [item.get("$ref") or item["type"] for item in doc["items"]]
+"#,
+    );
+    // `resolve` reads `components` of the document, but the place the reference names is its
+    // own: nothing below `items/*/$ref` is the home's.
+    assert_eq!(targets(&p), Vec::<String>::new());
+}
+
+#[test]
+fn a_recursive_mirror_reaches_everything_below_where_it_calls_itself() {
+    let p = Project::new("walk_recursive");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.walk-mirrors]]
+name = "tree"
+home = "pkg.m.home"
+mirrors = ["pkg.m.deep", "pkg.m.shallow"]
+"#,
+    );
+    p.write("pkg/__init__.py", "");
+    p.write(
+        "pkg/m.py",
+        r#"def home(node: dict) -> int:
+    total = node["size"]
+    for child in node["children"]:
+        total += child["size"] + len(child["children"][0]["name"])
+    return total
+
+
+def deep(node: dict) -> int:
+    return node["size"] + sum(deep(child) for child in node["children"])
+
+
+def shallow(node: dict) -> int:
+    return node["size"] + len(node["children"])
+"#,
+    );
+    // `shallow` counts the children but reads nothing of them: two places below `children/*`.
+    assert_eq!(
+        targets(&p),
+        ["tree:children/*/children", "tree:children/*/size"]
+    );
+}
+
+#[test]
+fn configuration_errors_name_the_contract() {
+    let cases = [
+        (
+            "[[tool.heki.walk-mirrors]]\nname = \"w\"\nmirrors = [\"pkg.m.f\"]\n",
+            "walk-mirrors `w` sets no `home`",
+        ),
+        (
+            "[[tool.heki.walk-mirrors]]\nname = \"w\"\nhome = \"pkg.m.f\"\n",
+            "walk-mirrors `w` sets no `mirrors`",
+        ),
+        (
+            "[[tool.heki.walk-mirrors]]\nname = \"w\"\nhome = { function = \"pkg.m.f\", document = \"raw\" }\nmirrors = [\"pkg.m.f\"]\n",
+            "walk-mirrors `w`: `pkg.m.f` has no parameter `raw`",
+        ),
+        // Without a name, the contract is named by its home's function.
+        (
+            "[[tool.heki.walk-mirrors]]\nhome = \"pkg.m.f\"\n",
+            "walk-mirrors `pkg.m.f` sets no `mirrors`",
+        ),
+        (
+            "[[tool.heki.walk-mirrors]]\nname = \"w\"\nhome = 3\nmirrors = [\"pkg.m.f\"]\n",
+            "expected a function's dotted name, or a walk table",
+        ),
+        (
+            "[[tool.heki.walk-mirrors]]\nname = \"w\"\nhome = \"pkg.m.f\"\nmirrors = [{ function = \"pkg.m.f\", document = \"raw\" }]\n",
+            "walk-mirrors `w`: `pkg.m.f` has no parameter `raw`",
+        ),
+        (
+            "[[tool.heki.walk-mirrors]]\nname = \"w\"\nhome = \"pkg.m.f\"\nmirrors = [\"pkg.m.g\"]\n",
+            "walk-mirrors `w`: `pkg.m.g` takes no parameter to hand the document to",
+        ),
+    ];
+    for (i, (config, error)) in cases.iter().enumerate() {
+        let p = Project::new(&format!("walk_config_{i}"));
+        p.write(
+            "pyproject.toml",
+            &format!("[project]\nname = \"t\"\n\n{config}"),
+        );
+        p.write("pkg/__init__.py", "");
+        p.write(
+            "pkg/m.py",
+            "def f(doc: dict) -> int:\n    return doc[\"a\"]\n\n\ndef g() -> int:\n    return 1\n",
+        );
+        let (code, stdout, stderr) = p.check(&[]);
+        assert_eq!(code, 2, "{config}: {stdout}{stderr}");
+        assert!(stderr.contains(error), "{config}: {stderr}");
+        let (code, stdout, stderr) = p.heki(&["inspect", "--walk", "w"]);
+        assert_eq!(code, 2, "{config}: {stdout}{stderr}");
+    }
+}
+
+#[test]
+fn inspect_walk_lists_the_places_and_what_each_mirror_misses() {
+    let p = parser_project("walk_parser_inspect", PARSER_TABLES);
+    let (code, stdout, stderr) = p.heki(&["inspect", "--walk", "recommend-api"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(
+        stdout,
+        "\
+walk-mirrors `recommend-api`: home `pkg.parser.Parser.parse_specification`
+6 place(s) compared:
+  components/schemas/*                    pkg/parser.py:11
+  paths/*/*/callbacks/*                   pkg/parser.py:30
+  paths/*/*/parameters/*/$ref             pkg/parser.py:20
+  paths/*/*/parameters/*/schema           pkg/parser.py:23
+  paths/*/*/responses/*/content/*/schema  pkg/parser.py:26
+  paths/*/*/responses/*/headers/*/schema  pkg/parser.py:28
+mirror `pkg.recommend.measure_signals`: 3 place(s) not read
+  paths/*/*/callbacks            pkg/parser.py:29
+  paths/*/*/parameters/*/$ref    pkg/parser.py:20
+  paths/*/*/responses/*/headers  pkg/parser.py:27
+"
+    );
+    let (code, _, stderr) = p.heki(&["inspect", "--walk", "nothing"]);
+    assert_eq!(code, 2);
+    assert!(
+        stderr.contains("no `walk-mirrors` contract is named `nothing`")
+            && stderr.contains("`recommend-api`, `recommend-paths`"),
+        "{stderr}"
+    );
+}
+
+/// The worked example of `docs/contracts/walk-mirrors.md`: its files, its table, and the output
+/// its console blocks show.
+#[test]
+fn the_docs_example_prints_what_the_page_shows() {
+    let page = repo_file("docs/contracts/walk-mirrors.md");
+    let example = &page[page.find("### Example").unwrap()..page.find("### Keys").unwrap()];
+    let listing = &page[page.find("### Listing the places").unwrap()..];
+    let p = Project::new("walk_docs_example");
+    let mut console = Vec::new();
+    for block in example
+        .split("```")
+        .skip(1)
+        .step_by(2)
+        .chain(listing.split("```").skip(1).step_by(2).take(1))
+    {
+        let (lang, body) = block.split_once('\n').unwrap();
+        match lang {
+            "python" => {
+                let first = body.lines().next().unwrap();
+                let path = first.trim_start_matches("# ").split(':').next().unwrap();
+                p.write(path, body);
+            }
+            "toml" => {
+                p.write(
+                    "pyproject.toml",
+                    &format!("[project]\nname = \"t\"\n\n{body}"),
+                );
+            }
+            "console" => console.push(body),
+            other => panic!("unexpected block {other}"),
+        }
+    }
+    p.write("pkg/__init__.py", "");
+    assert_eq!(console.len(), 2);
+    for shown in console {
+        let (command, expected) = shown.split_once('\n').unwrap();
+        let args: Vec<&str> = command.trim_start_matches("$ heki ").split(' ').collect();
+        let (_, stdout, stderr) = p.heki(&args);
+        assert_eq!(stdout, expected, "{command}: {stderr}");
+    }
+}
+
+#[test]
+fn constants_of_each_kind_decide_the_branches() {
+    let p = Project::new("walk_constants");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.walk-mirrors]]
+name = "narrow"
+home = { function = "pkg.m.home", arguments = { strict = false, version = 2, kinds = [] } }
+mirrors = ["pkg.m.mirror"]
+
+[[tool.heki.walk-mirrors]]
+name = "wide"
+home = { function = "pkg.m.home", arguments = { strict = true, version = 3, kinds = ["x"] } }
+mirrors = ["pkg.m.mirror"]
+"#,
+    );
+    p.write("pkg/__init__.py", "");
+    p.write(
+        "pkg/m.py",
+        r#"def home(doc: dict, strict: bool, version: int, kinds: frozenset) -> list:
+    out = [doc["a"]]
+    if strict:
+        out.append(doc["b"])
+    if version == 3:
+        out.append(doc["c"])
+    if kinds:
+        out.append(doc["d"])
+    return out
+
+
+def mirror(doc: dict) -> list:
+    return [doc["a"]]
+"#,
+    );
+    assert_eq!(targets(&p), ["wide:b", "wide:c", "wide:d"]);
+}
+
+/// A function holding more places in one variable than heki follows.
+fn wide_function() -> String {
+    let mut f = String::from("def wide(doc: dict, k: int) -> object:\n    v = doc\n");
+    for i in 0..70 {
+        f.push_str(&format!("    if k == {i}:\n        v = doc[\"k{i}\"]\n"));
+    }
+    f.push_str("    return v[\"x\"]\n");
+    f
+}
+
+#[test]
+fn an_open_walk_compares_nothing_and_inspect_says_why() {
+    let p = Project::new("walk_open");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.walk-mirrors]]
+name = "open-home"
+home = "pkg.m.wide"
+mirrors = ["pkg.m.narrow"]
+
+[[tool.heki.walk-mirrors]]
+name = "open-mirror"
+home = "pkg.m.narrow"
+mirrors = ["pkg.m.wide"]
+
+[[tool.heki.walk-mirrors]]
+name = "ghost"
+home = "pkg.m.nothing"
+mirrors = ["pkg.m.narrow"]
+"#,
+    );
+    p.write("pkg/__init__.py", "");
+    p.write(
+        "pkg/m.py",
+        &format!(
+            "{}\n\ndef narrow(doc: dict) -> object:\n    return doc[\"y\"]\n",
+            wide_function()
+        ),
+    );
+    assert_eq!(targets(&p), Vec::<String>::new());
+    let walk = |name: &str| {
+        let (code, stdout, stderr) = p.heki(&["inspect", "--walk", name]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        stdout
+    };
+    assert_eq!(
+        walk("open-home"),
+        "\
+walk-mirrors `open-home`: home `pkg.m.wide`
+  the home's walk reaches code heki does not follow to the end: nothing is compared
+0 place(s) compared:
+mirror `pkg.m.narrow`: 0 place(s) not read
+"
+    );
+    assert_eq!(
+        walk("open-mirror"),
+        "\
+walk-mirrors `open-mirror`: home `pkg.m.narrow`
+1 place(s) compared:
+  y  pkg/m.py:147
+mirror `pkg.m.wide`: reads code heki does not follow to the end: nothing is reported
+"
+    );
+    assert_eq!(
+        walk("ghost"),
+        "\
+walk-mirrors `ghost`: names no function
+0 place(s) compared:
+mirror `pkg.m.narrow`: 0 place(s) not read
+"
+    );
+    // A project without the contract kind names none.
+    let bare = Project::new("walk_open_bare");
+    bare.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    bare.write("pkg/__init__.py", "");
+    let (code, _, stderr) = bare.heki(&["inspect", "--walk", "open-home"]);
+    assert_eq!(code, 2);
+    assert!(
+        stderr.contains("the configuration declares no `walk-mirrors` contract"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_report_names_the_items_a_mirror_does_not_read_and_falls_back_to_its_name() {
+    let p = Project::new("walk_items");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.walk-mirrors]]
+name = "items"
+home = "pkg.m.home"
+mirrors = ["pkg.m.present", "pkg.m.blind"]
+"#,
+    );
+    p.write("pkg/__init__.py", "");
+    p.write(
+        "pkg/m.py",
+        r#"def home(doc: dict) -> list:
+    return [item["a"] for item in doc["items"]]
+
+
+def present(doc: dict) -> bool:
+    return doc["items"] is not None
+
+
+def blind(doc: dict) -> int:
+    return 0
+"#,
+    );
+    let shown: Vec<(String, u64, String)> = (reports(&p).into_iter())
+        .map(|(path, line, _, message)| (path, line, message))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (
+                "pkg/m.py".to_owned(),
+                6,
+                "`present` does not read the keys or items of `items`, which `home` reads (pkg/m.py:2) (contract `items`)".to_owned()
+            ),
+            (
+                "pkg/m.py".to_owned(),
+                9,
+                "`blind` does not read `items` of the document, which `home` reads (pkg/m.py:2) (contract `items`)".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn shared_helpers_awaited_results_and_recursion_without_an_end() {
+    let p = Project::new("walk_shared");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[tool.heki.lint]
+per-file-ignores = { "pkg/other.py" = ["MUT209"] }
+
+[[tool.heki.walk-mirrors]]
+name = "shared"
+home = "pkg.m.home"
+mirrors = ["pkg.m.mirror", "pkg.other.partial"]
+ends-at = ["pkg.m.emit"]
+"#,
+    );
+    p.write("pkg/__init__.py", "");
+    p.write(
+        "pkg/m.py",
+        r##"def emit(node: object) -> None:
+    print(node)
+
+
+def reset() -> None:
+    print("reset")
+
+
+def count(node: dict) -> int:
+    return 1 + sum(count(child) for child in node["children"])
+
+
+def shared(doc: dict) -> None:
+    emit(doc["components"]["schemas"])
+
+
+def via_a(doc: dict) -> None:
+    shared(doc)
+
+
+def via_b(doc: dict) -> None:
+    shared(doc)
+
+
+async def section(doc: dict) -> dict:
+    return doc["paths"]
+
+
+async def home(doc: dict) -> None:
+    via_a(doc)
+    via_b(doc)
+    count(doc["tree"])
+    paths = await section(doc)
+    emit(paths["items"])
+    emit({"info": doc["info"]})
+    if "#/definitions" in doc["refs"]:
+        reset()
+
+
+def mirror(doc: dict) -> int:
+    return len(doc["components"]["schemas"]) + len(doc["paths"]["items"])
+"##,
+    );
+    p.write(
+        "pkg/other.py",
+        "def partial(doc: dict) -> int:\n    return len(doc[\"components\"][\"schemas\"])\n",
+    );
+    // `count` never hands a place to `emit`: `tree` is not compared. The dict `emit` is handed
+    // holds no place heki follows.
+    let (code, stdout, stderr) = p.heki(&["inspect", "--walk", "shared"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(
+        stdout,
+        "\
+walk-mirrors `shared`: home `pkg.m.home`
+2 place(s) compared:
+  components/schemas  pkg/m.py:14
+  paths/items         pkg/m.py:34
+mirror `pkg.m.mirror`: 0 place(s) not read
+mirror `pkg.other.partial`: 1 place(s) not read
+  paths  pkg/m.py:26
+"
+    );
+    // `per-file-ignores` turns the rule off in `pkg/other.py`.
+    assert_eq!(targets(&p), Vec::<String>::new());
+}
+
+/// Each way a walk reads a place, from a function heki follows: subscripts with constant,
+/// iterated and unknown keys, slices and indexes, membership tests, the methods of dicts and
+/// strings, builtins and library calls taking or giving items, tuples, lists, generators,
+/// project calls and their results, a branch a default argument rules out, and the depth heki
+/// follows a place to.
+const CONSTRUCTS: &str = r##"import copy
+import itertools
+from typing import cast
+
+KEY = "named"
+
+
+def a_first(doc: dict) -> object:
+    return doc["shared"]
+
+
+def log(doc: dict) -> None:
+    print("walked")
+
+
+def make(doc: dict) -> dict:
+    return {}
+
+
+def pairs(doc: dict):
+    yield doc["yielded"]
+    yield from doc["yielded_from"]
+
+
+def describe(kind: str, version: int = 3) -> str:
+    return kind
+
+
+def take(items: list, pair: tuple, kind: str) -> object:
+    return items[0]["listed"], pair[1]["paired"]
+
+
+def walk(doc: dict, kind: str = "openapi", callback=None, *args, **kw) -> list:
+    if not doc:
+        return []
+    out = [doc["shared"], a_first(doc)]
+    if kind == "swagger":
+        node = doc["definitions"]
+    else:
+        node = doc["components"]
+    out.append(node["schemas"])
+    key = "picked" if kind else "other"
+    out.append(doc[key])
+    out.append(doc[KEY]["by_constant"])
+    index = 0 if kind else 1
+    out.append(doc[index])
+    for name in doc["paths"]:
+        out.append(doc["paths"][name]["summary"])
+    out.append(doc["defs"][doc["ref"]["$ref"]])
+    out.append(doc["items"][1:])
+    pair = (doc["left"], doc["right"])
+    out.append(pair[-1]["last"])
+    out.append(pair[0]["first"])
+    out.append(doc["list"][0]["head"])
+    if "servers" in doc:
+        out.append({"url": doc["servers"]})
+    out.append([1, 2])
+    for v in [doc["l1"], doc["l2"]]:
+        out.append(v["in_list"])
+    for v in (doc["t1"], doc["t2"]):
+        out.append(v["in_tuple"])
+    merged = doc["base"] | doc["extra"]
+    out.append(merged["merged"])
+    out.append(doc.get("got", doc["fallback"]))
+    out.append(doc.pop("popped"))
+    out.append(doc.setdefault("set", {}))
+    for k, v in doc["props"].items():
+        out.append(v["prop_type"])
+    for v in doc["vals"].values():
+        out.append(v["val_type"])
+    out.append(list(doc["keys"].keys()))
+    out.append(doc["title"].lower())
+    out.append(doc["tags"].count("x"))
+    out.append("x".upper())
+    out.append(len(doc["sized"]))
+    out.append(max(doc["versions"])["number"])
+    out.append(sorted(doc["sorted"]))
+    out.append(dict(doc["info"])["contact"])
+    out.append(cast(dict, doc["cast"])["license"])
+    out.append(copy.deepcopy(doc["copied"])["deep"])
+    for i, e in enumerate(doc["enumerated"]):
+        out.append(e["enum_item"])
+    for a, b in zip(doc["za"], doc["zb"]):
+        out.append(a["za_item"])
+    out.append(next(iter(doc["first_of"]))["next_item"])
+    for c in itertools.chain(doc["c1"], doc["c2"]):
+        out.append(c["chained"])
+    out.append(sum(1 for x in doc["counted"] if x["flag"]))
+    if callback:
+        callback(doc["called_back"])
+    log(doc["logged"])
+    out.append(make(doc)["made"])
+    for y in pairs(doc):
+        out.append(y["from_generator"])
+    describe(kind)
+    out.append(take([doc["to_list"]], (doc["p0"], doc["p1"]), "openapi"))
+    deep = doc["d1"]["d2"]["d3"]["d4"]["d5"]["d6"]["d7"]["d8"]["d9"]["d10"]["d11"]["d12"]["d13"]
+    out.append(deep["d14"]["d15"]["d16"]["d17"])
+    out.append(below(deep["d14"]["d15"]))
+    return out
+
+
+def below(node: dict) -> object:
+    return node["e16"]["e17"]
+
+
+def everything(node: object) -> None:
+    if isinstance(node, dict):
+        for value in node.values():
+            everything(value)
+"##;
+
+#[test]
+fn every_way_of_reading_a_place_is_listed() {
+    let p = Project::new("walk_constructs");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.walk-mirrors]]
+name = "constructs"
+home = "pkg.m.walk"
+mirrors = ["pkg.m.everything"]
+"#,
+    );
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/m.py", CONSTRUCTS);
+    let (code, stdout, stderr) = p.heki(&["inspect", "--walk", "constructs"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(
+        stdout,
+        "\
+walk-mirrors `constructs`: home `pkg.m.walk`
+111 place(s) compared:
+  base                                                    pkg/m.py:62
+  base/merged                                             pkg/m.py:63
+  c1                                                      pkg/m.py:86
+  c1/*                                                    pkg/m.py:86
+  c1/*/chained                                            pkg/m.py:87
+  c2                                                      pkg/m.py:86
+  c2/*                                                    pkg/m.py:86
+  c2/*/chained                                            pkg/m.py:87
+  cast                                                    pkg/m.py:79
+  cast/license                                            pkg/m.py:79
+  components                                              pkg/m.py:40
+  components/schemas                                      pkg/m.py:41
+  copied                                                  pkg/m.py:80
+  copied/deep                                             pkg/m.py:80
+  counted                                                 pkg/m.py:88
+  counted/*                                               pkg/m.py:88
+  counted/*/flag                                          pkg/m.py:88
+  d1                                                      pkg/m.py:97
+  d1/d2                                                   pkg/m.py:97
+  d1/d2/d3                                                pkg/m.py:97
+  d1/d2/d3/d4                                             pkg/m.py:97
+  d1/d2/d3/d4/d5                                          pkg/m.py:97
+  d1/d2/d3/d4/d5/d6                                       pkg/m.py:97
+  d1/d2/d3/d4/d5/d6/d7                                    pkg/m.py:97
+  d1/d2/d3/d4/d5/d6/d7/d8                                 pkg/m.py:97
+  d1/d2/d3/d4/d5/d6/d7/d8/d9                              pkg/m.py:97
+  d1/d2/d3/d4/d5/d6/d7/d8/d9/d10                          pkg/m.py:97
+  d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11                      pkg/m.py:97
+  d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12                  pkg/m.py:97
+  d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13              pkg/m.py:97
+  d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/d14          pkg/m.py:98
+  d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/d14/d15      pkg/m.py:98
+  d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/d14/d15/d16  pkg/m.py:98
+  d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/d14/d15/e16  pkg/m.py:104
+  definitions/schemas                                     pkg/m.py:41
+  defs                                                    pkg/m.py:49
+  enumerated                                              pkg/m.py:81
+  enumerated/*                                            pkg/m.py:81
+  enumerated/*/enum_item                                  pkg/m.py:82
+  extra                                                   pkg/m.py:62
+  extra/merged                                            pkg/m.py:63
+  fallback                                                pkg/m.py:64
+  first_of                                                pkg/m.py:85
+  first_of/*                                              pkg/m.py:85
+  first_of/*/next_item                                    pkg/m.py:85
+  got                                                     pkg/m.py:64
+  info                                                    pkg/m.py:78
+  info/contact                                            pkg/m.py:78
+  items                                                   pkg/m.py:50
+  keys                                                    pkg/m.py:71
+  keys/*                                                  pkg/m.py:71
+  l1                                                      pkg/m.py:58
+  l1/in_list                                              pkg/m.py:59
+  l2                                                      pkg/m.py:58
+  l2/in_list                                              pkg/m.py:59
+  left                                                    pkg/m.py:51
+  left/first                                              pkg/m.py:53
+  list                                                    pkg/m.py:54
+  list/*                                                  pkg/m.py:54
+  list/*/head                                             pkg/m.py:54
+  logged                                                  pkg/m.py:91
+  other                                                   pkg/m.py:43
+  p0                                                      pkg/m.py:30
+  p0/paired                                               pkg/m.py:30
+  p1                                                      pkg/m.py:30
+  p1/paired                                               pkg/m.py:30
+  paths                                                   pkg/m.py:47
+  paths/*                                                 pkg/m.py:47
+  paths/*/summary                                         pkg/m.py:48
+  picked                                                  pkg/m.py:43
+  popped                                                  pkg/m.py:65
+  props                                                   pkg/m.py:67
+  props/*                                                 pkg/m.py:67
+  props/*/prop_type                                       pkg/m.py:68
+  ref                                                     pkg/m.py:49
+  ref/$ref                                                pkg/m.py:49
+  right                                                   pkg/m.py:51
+  right/last                                              pkg/m.py:52
+  servers                                                 pkg/m.py:55
+  set                                                     pkg/m.py:66
+  shared                                                  pkg/m.py:9
+  sized                                                   pkg/m.py:75
+  sized/*                                                 pkg/m.py:75
+  sorted                                                  pkg/m.py:77
+  sorted/*                                                pkg/m.py:77
+  t1                                                      pkg/m.py:60
+  t1/in_tuple                                             pkg/m.py:61
+  t2                                                      pkg/m.py:60
+  t2/in_tuple                                             pkg/m.py:61
+  tags                                                    pkg/m.py:73
+  title                                                   pkg/m.py:72
+  to_list                                                 pkg/m.py:30
+  to_list/listed                                          pkg/m.py:30
+  vals                                                    pkg/m.py:69
+  vals/*                                                  pkg/m.py:69
+  vals/*/val_type                                         pkg/m.py:70
+  versions                                                pkg/m.py:76
+  versions/*                                              pkg/m.py:76
+  versions/*/number                                       pkg/m.py:76
+  yielded                                                 pkg/m.py:21
+  yielded/from_generator                                  pkg/m.py:94
+  yielded_from                                            pkg/m.py:22
+  yielded_from/*                                          pkg/m.py:22
+  yielded_from/*/from_generator                           pkg/m.py:94
+  za                                                      pkg/m.py:83
+  za/*                                                    pkg/m.py:83
+  za/*/za_item                                            pkg/m.py:84
+  zb                                                      pkg/m.py:83
+  zb/*                                                    pkg/m.py:83
+  *                                                       pkg/m.py:44
+  */by_constant                                           pkg/m.py:44
+mirror `pkg.m.everything`: 0 place(s) not read
+"
+    );
+    assert_eq!(targets(&p), Vec::<String>::new());
+}
