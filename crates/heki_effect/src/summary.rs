@@ -2893,10 +2893,10 @@ impl<'a> Extractor<'a> {
     }
 
     /// The project classes a value of `val` may be an instance of, with the classes
-    /// implementing a protocol among them.
+    /// implementing a protocol among them, also for a value of one candidate ([`Val::closed`]).
     fn classes_of(&self, val: Option<&Val>) -> Vec<String> {
         let project = self.cx.project;
-        let classes: &[String] = match val {
+        let classes: &[String] = match val.map(Val::closed) {
             Some(Val::Inst(c, _)) => std::slice::from_ref(c),
             Some(Val::Union(cs)) => cs,
             _ => &[],
