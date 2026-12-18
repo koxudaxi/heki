@@ -8,7 +8,7 @@ use super::{
     is_summarized_function, keyword_bool, literal_value, qualifiers,
 };
 use crate::ModuleInput;
-use crate::types::{Getter, HeldKeywords, Ty};
+use crate::types::{Getter, HeldKeywords};
 
 use heki_ast::Span;
 use heki_ir::walk::FnShape;
@@ -209,11 +209,12 @@ pub(super) fn named_attrs(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
 /// [`super::SparseDecls::taken_reads`]: the members the module's code reads off an object it
 /// names ([`named_path`]) to run them on an object of its choice, each with the class whose
 /// instances then run it as `self` ([`TakenRead::binder`]):
-/// - a read in a class body (`export = Store.export`, `dump = pkg.store.Store.export`), for that
-///   class;
+/// - a read a name of a class body holds (`export = Store.export`, `dump =
+///   pkg.store.Store.export`), also through a call taking it (`field(default=Store.export)`), for
+///   that class;
 /// - a read stored on an object (`Live.export = Store.export`, also by `setattr`), for the class
 ///   object the store names, or any object;
-/// - a read handed to `types.MethodType` or `functools.partial`, for any object;
+/// - a read wrapped in `staticmethod` or `classmethod`, for any object;
 /// - a call of a member read off a named object with the `self` of the method making it first
 ///   (`Store.export(self)`), for that method's class.
 pub(super) fn taken_reads(input: &ModuleInput<'_>, decls: &ModuleDecls) -> Box<[TakenRead]> {
@@ -240,51 +241,24 @@ pub(super) fn taken_reads(input: &ModuleInput<'_>, decls: &ModuleDecls) -> Box<[
                 .is_some_and(|s| s.contains(&shape.copy_root(*v)))
         };
         // A member read (`Store.export`), and whether a builtin `staticmethod` or `classmethod`
-        // wraps it, which hands it whatever the call passes first, or the class.
-        let taken = |v: VarId| match &shape.inst(shape.copy_root(v))?.kind {
+        // wraps it, which hands it whatever the call passes first, or the class. In a class body
+        // (`body`), also a read another call takes, whose result the name holds there
+        // (`field(default=Store.export)`, `property(Store.export)`).
+        let taken = |v: VarId, body: bool| match &shape.inst(shape.copy_root(v))?.kind {
             InstKind::Call { callee, args, .. }
                 if matches!(&**callee, "staticmethod" | "classmethod") && !decls.binds(callee) =>
             {
                 read(*args.first()?).map(|(holder, name)| (holder, name, true))
             }
+            InstKind::Call { args, kwargs, .. } | InstKind::MethodCall { args, kwargs, .. }
+                if body =>
+            {
+                let mut values = args.iter().chain(kwargs.iter().map(|(_, v)| v));
+                values
+                    .find_map(|a| read(*a))
+                    .map(|(holder, name)| (holder, name, false))
+            }
             _ => read(v).map(|(holder, name)| (holder, name, false)),
-        };
-        // The class of the object `v` holds where the code says it: the method's own `self`, an
-        // instance it constructs by a name (`Store()`, `pkg.Store()`), or a parameter annotated
-        // with one class (also `Optional`, quoted).
-        let class_of = |v: VarId| {
-            let root = shape.copy_root(v);
-            if is_self(&root) {
-                return receiver.map(|owner| format!("{module}.{owner}"));
-            }
-            match shape.inst(root).map(|i| &i.kind) {
-                Some(InstKind::Call {
-                    callee_var: Some(callee),
-                    ..
-                }) => path(*callee),
-                Some(InstKind::MethodCall { recv, method, .. }) => {
-                    Some(format!("{}.{method}", path(*recv)?))
-                }
-                _ => {
-                    let param = f.params.iter().find(|p| p.var == root)?;
-                    let annotation = param.annotation.as_deref()?;
-                    match decls.resolve_signature_ty(f, annotation)? {
-                        Ty::Inst(o) => Some(o.class),
-                        _ => None,
-                    }
-                }
-            }
-        };
-        // A call of one of [`BINDERS`] (spelled by its name or an import of it, then by what it
-        // resolves to) with a member read first, and the class of the receiver it binds.
-        let bound = |text: &str, callee: &dyn Fn() -> Option<String>, args: &[VarId]| {
-            let last = text.rsplit('.').next().unwrap_or(text);
-            let named = (BINDERS.iter())
-                .any(|b| b.rsplit_once('.').is_some_and(|(_, n)| n == last))
-                || (decls.imports.get(text)).is_some_and(|t| BINDERS.contains(&t.as_str()));
-            let binds = named && callee().is_some_and(|c| BINDERS.contains(&c.as_str()));
-            let (holder, name) = binds.then(|| read(*args.first()?)).flatten()?;
-            Some((holder, name, args.get(1).and_then(|r| class_of(*r))))
         };
         // A class body binds a name to what a statement gives it.
         let binds_name = |dst: Option<VarId>| {
@@ -301,27 +275,18 @@ pub(super) fn taken_reads(input: &ModuleInput<'_>, decls: &ModuleDecls) -> Box<[
                 }
                 kind if binds_name(kind.dst()) => {
                     let class = || format!("{module}.{}", f.qualname);
-                    (kind.dst().and_then(taken))
+                    (kind.dst().and_then(|d| taken(d, true)))
                         .map(|(holder, name, wrapped)| (holder, name, (!wrapped).then(class)))
                 }
-                InstKind::AttrStore { obj, value, .. } => taken(*value)
+                InstKind::AttrStore { obj, value, .. } => taken(*value, false)
                     .map(|(holder, name, wrapped)| (holder, name, path(*obj).filter(|_| !wrapped))),
                 InstKind::Call {
                     callee: text, args, ..
                 } if &**text == "setattr" && args.len() == 3 && !decls.binds("setattr") => {
-                    taken(args[2]).map(|(holder, name, wrapped)| {
+                    taken(args[2], false).map(|(holder, name, wrapped)| {
                         (holder, name, path(args[0]).filter(|_| !wrapped))
                     })
                 }
-                InstKind::Call {
-                    callee_var: Some(callee),
-                    callee: text,
-                    args,
-                    ..
-                } => bound(text, &|| path(*callee), args),
-                InstKind::MethodCall {
-                    recv, method, args, ..
-                } => bound(method, &|| Some(format!("{}.{method}", path(*recv)?)), args),
                 _ => None,
             };
             // A binding under `if TYPE_CHECKING:` never runs.
@@ -339,10 +304,6 @@ pub(super) fn taken_reads(input: &ModuleInput<'_>, decls: &ModuleDecls) -> Box<[
     out.dedup();
     out.into()
 }
-
-/// The calls whose first argument they bind to a receiver of the caller's choice
-/// ([`taken_reads`]).
-const BINDERS: [&str; 2] = ["types.MethodType", "functools.partial"];
 
 /// The object `var` of the function `shape` holds by a name the module reads (through copies,
 /// [`super::module_read`] with the targets of the module's imports): by the fqn of its import or

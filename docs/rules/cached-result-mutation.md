@@ -88,10 +88,8 @@ set that a cached function returned:
     the method's class and its subclasses: `export = Store.export` in `class Live:`,
     `Live.export = Store.export` or `setattr(Live, "export", Store.export)` anywhere, and
     `Store.export(self)` in a method of `Live` run it on a `Live`; stored on any other object or
-    wrapped in `staticmethod`, it runs on any object, and `types.MethodType` and
-    `functools.partial` run it on the object they bind (of the class the code constructs or a
-    parameter's annotation names, else any). A binding under `if TYPE_CHECKING:` takes nothing.
-    Read off its class, a class method stays bound to that class;
+    wrapped in `staticmethod`, it runs on any object. A binding under `if TYPE_CHECKING:` takes
+    nothing. Read off its class, a class method stays bound to that class;
   - a module, class or function the code names, or a name read from one (`Configs.cached(k)`,
     `settings.load(k)`);
   - an instance the function constructs by calling its class by name, and `super()`;

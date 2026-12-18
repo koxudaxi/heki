@@ -6681,7 +6681,8 @@ fn mut114_a_method_another_class_binds_has_an_open_receiver() {
         .collect();
     reports.sort_unstable_by_key(|r| (r.0, r.2));
     assert_eq!(reports, expected, "{diags:#?}");
-    let open = vec!["Every implementation: receiver-class-not-established".to_owned()];
+    // The receiver may be another object: a call through it may run code heki does not list.
+    let open = vec!["Every implementation: incomplete-targets".to_owned()];
     let premises: Vec<(String, String, Vec<String>)> = open_premise_reports(&p)
         .into_iter()
         .filter(|(_, certainty, _)| certainty == "heuristic")
@@ -6712,17 +6713,11 @@ const TAKEN_ELSEWHERE: &[(&str, &str, &str)] = &[
         "",
         "class Live:\n    def rows(self, key):\n        return [key]\n\n\nsetattr(Live, \"export\", Store.export)\n",
     ),
-    // A method object bound to any receiver.
+    // A dataclass field whose default the class keeps as its attribute.
     (
-        "pkg/bound_store.py",
-        "import types\n",
-        "def bind(live):\n    return types.MethodType(Store.export, live)\n",
-    ),
-    // A partial object holding any receiver first.
-    (
-        "pkg/partial_store.py",
-        "from functools import partial\n",
-        "def bind(live):\n    return partial(Store.export, live)\n",
+        "pkg/field_store.py",
+        "from dataclasses import dataclass, field\n",
+        "@dataclass\nclass Live:\n    export: object = field(default=Store.export, init=False)\n\n    def rows(self, key):\n        return [key]\n",
     ),
     // A class decorator storing it on the class it gets.
     (
@@ -6735,12 +6730,6 @@ const TAKEN_ELSEWHERE: &[(&str, &str, &str)] = &[
         "pkg/static_copy.py",
         "",
         "def borrow(cls):\n    cls.dump = staticmethod(Store.export)\n    return cls\n",
-    ),
-    // A partial object of an import under another name.
-    (
-        "pkg/aliased_partial.py",
-        "from functools import partial as bind\n",
-        "def bind_live(live):\n    return bind(Store.export, live)\n",
     ),
 ];
 
@@ -6759,16 +6748,11 @@ class Live:
         return [key]
 "#;
 
-/// The neighbours that keep the receiver: a subclass passing its own `self`, also to a partial
-/// object, a call on a new instance, a read of the method's name, bindings under
-/// `if TYPE_CHECKING:`, and partial objects binding an instance the code constructs (also through
-/// a module) or a parameter annotated with the class (also quoted or `Optional`).
+/// The neighbours that keep the receiver: a subclass passing its own `self`, a call on a new
+/// instance, a read of the method's name, and bindings under `if TYPE_CHECKING:`.
 const TAKEN_IN_FAMILY: &str = r#"class Sub(Store):
     def dump(self):
         Store.export(self)
-
-    def bound(self):
-        return partial(Store.export, self)
 
 
 class Commands:
@@ -6781,14 +6765,8 @@ if TYPE_CHECKING:
     Commands.dump = Store.export
 
 
-def go(store: Store, quoted: "Store", maybe: Optional[Store]):
+def go():
     Store().export()
-    partial(Store.export, Sub())()
-    partial(Store.export, kept.Sub())()
-    partial(Store.export, quoted)()
-    if maybe is not None:
-        partial(Store.export, maybe)()
-    return partial(Store.export, store)
 "#;
 
 #[test]
@@ -6805,19 +6783,16 @@ fn mut114_a_method_code_hands_a_receiver_of_another_class_has_an_open_receiver()
     p.write("pkg/patcher.py", PATCHER);
     p.write("pkg/dotted_store.py", BORROWED_STORE);
     p.write("pkg/dotted_live.py", DOTTED_LIVE);
-    let kept_imports = "from functools import partial\nfrom typing import TYPE_CHECKING, Optional\n\nimport pkg.kept as kept\n";
     p.write(
         "pkg/kept.py",
-        &format!("{kept_imports}{BORROWED_STORE}\n\n{TAKEN_IN_FAMILY}"),
+        &format!("from typing import TYPE_CHECKING\n{BORROWED_STORE}\n\n{TAKEN_IN_FAMILY}"),
     );
     let expected: &[(&str, u64, &str)] = &[
-        ("pkg/aliased_partial.py", 11, "heuristic"),
-        ("pkg/bound_store.py", 11, "heuristic"),
         ("pkg/decorated_store.py", 10, "heuristic"),
         ("pkg/dotted_store.py", 10, "heuristic"),
-        ("pkg/kept.py", 14, "exact"),
+        ("pkg/field_store.py", 11, "heuristic"),
+        ("pkg/kept.py", 11, "exact"),
         ("pkg/own_self.py", 10, "heuristic"),
-        ("pkg/partial_store.py", 11, "heuristic"),
         ("pkg/patched_store.py", 10, "heuristic"),
         ("pkg/set_store.py", 10, "heuristic"),
         ("pkg/static_copy.py", 10, "heuristic"),

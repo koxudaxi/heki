@@ -709,11 +709,11 @@ class Twin:
 
 
 async def a_copy_runs_on_the_class_holding_it():
-    Twin().flush()
+    Twin().flush()  # EFF101 [heuristic]
 
 
 async def the_defining_class_shares_its_code():
-    Defines().flush()
+    Defines().flush()  # EFF101 [heuristic]
 
 
 async def a_method_no_other_class_takes():
@@ -723,7 +723,7 @@ async def a_method_no_other_class_takes():
 /// A method a class outside its family takes (`flush = Defines.flush` in a class body of another
 /// module) runs on the instances of that class, whose own methods a call through `self` then
 /// runs (`Twin.close`, which does not wait): no exact claim on what `self.close()` runs, on
-/// either class. A method no other class takes keeps it.
+/// either class, whose instances run the same code. A method no other class takes keeps it.
 #[test]
 fn a_method_another_class_takes_leaves_its_receiver_open() {
     check_marks(
