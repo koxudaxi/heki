@@ -283,8 +283,8 @@ fn walk_units(index: &ProjectIndex) -> usize {
 }
 
 /// The members of the set a test of membership names: its literals, or those of the module's
-/// constant it names. `None` for another test, and for a constant whose members heki does not
-/// know.
+/// constant it names. `None` for another test, and for a set or a constant whose members heki
+/// does not know.
 fn members_of<'a>(index: &'a ProjectIndex, test: &'a FilterTest) -> Option<&'a [LiteralValue]> {
     match test {
         FilterTest::OneOf(items) => Some(items),
@@ -445,7 +445,7 @@ fn test_keys(test: &FilterTest) -> Vec<TestKey<'_>> {
         FilterTest::Prefix(texts) => texts.iter().map(|t| TestKey::Prefix(t)).collect(),
         FilterTest::Suffix(texts) => texts.iter().map(|t| TestKey::Suffix(t)).collect(),
         FilterTest::Call { callee, .. } => vec![TestKey::Call(callee)],
-        FilterTest::OneOf(_) | FilterTest::InConstant(_) => Vec::new(),
+        FilterTest::OneOf(_) | FilterTest::InConstant(_) | FilterTest::InUnknown => Vec::new(),
     }
 }
 
@@ -527,7 +527,10 @@ impl<'t> PlaceTests<'t> {
         for key in test_keys(test) {
             self.by_key.entry(key).or_default().push(at);
         }
-        if matches!(test, FilterTest::OneOf(_) | FilterTest::InConstant(_)) {
+        if matches!(
+            test,
+            FilterTest::OneOf(_) | FilterTest::InConstant(_) | FilterTest::InUnknown
+        ) {
             self.any_set = true;
             match members_of(index, test) {
                 None => self.unknown_set = true,
@@ -568,7 +571,10 @@ impl<'t> PlaceTests<'t> {
         if self.exact.contains(test) {
             return true;
         }
-        if matches!(test, FilterTest::OneOf(_) | FilterTest::InConstant(_)) {
+        if matches!(
+            test,
+            FilterTest::OneOf(_) | FilterTest::InConstant(_) | FilterTest::InUnknown
+        ) {
             let Some(members) = members.filter(|_| !self.unknown_set) else {
                 return self.any_set;
             };

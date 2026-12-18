@@ -2434,6 +2434,7 @@ impl<'a> Extractor<'a> {
             child: &child,
             global: &global,
             fixed_global: &fixed_global,
+            constants: &self.cx.ir().constants,
             captured: &captured,
             captures_of: &captures_of,
         })
