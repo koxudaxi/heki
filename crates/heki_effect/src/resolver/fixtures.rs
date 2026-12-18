@@ -1439,6 +1439,10 @@ impl TestClosure {
 /// A class by its module and its qualname there.
 pub type ClassPlace = (String, String);
 
+/// The functions defining fixtures in a module, by module, each read the first time a class
+/// collects a method of the module ([`TypeCtx::collected_tests`]).
+type FixtureFunctionsByModule = FxHashMap<String, FxHashSet<String>>;
+
 /// What the classes of a test's node give it ([`TypeCtx::class_marks`]).
 #[derive(Default)]
 struct ClassMarks {
@@ -1906,6 +1910,7 @@ impl TypeCtx<'_> {
             return Vec::new();
         }
         let mut out = Vec::new();
+        let mut fixtures = FixtureFunctionsByModule::default();
         let imported = !self.kb.skips_imported_tests;
         let names = self.module_level_names().into_iter();
         for (name, star) in names {
@@ -1926,7 +1931,7 @@ impl TypeCtx<'_> {
                 continue;
             }
             if self.project.is_project_class(&object) {
-                self.collect_classes((object, vec![name]), &bound, &mut out);
+                self.collect_classes((object, vec![name]), &bound, (&mut out, &mut fixtures));
                 continue;
             }
             let Some((source, decls)) = self.project_module_of(&object) else {
@@ -1997,12 +2002,12 @@ impl TypeCtx<'_> {
         &self,
         class: (String, Vec<String>),
         bound: &TestBinding,
-        out: &mut Vec<CollectedTest>,
+        (out, fixtures): (&mut Vec<CollectedTest>, &mut FixtureFunctionsByModule),
     ) {
         let mut classes = vec![class];
         let next = |k: usize, next: &mut Vec<usize>| {
             let (class, names) = classes[k].clone();
-            for inner in self.collect_class(&class, (&names, bound), out) {
+            for inner in self.collect_class(&class, (&names, bound), (out, fixtures)) {
                 next.push(classes.len());
                 classes.push(inner);
             }
@@ -2019,7 +2024,7 @@ impl TypeCtx<'_> {
         &self,
         class: &str,
         (names, bound): (&[String], &TestBinding),
-        out: &mut Vec<CollectedTest>,
+        (out, fixtures): (&mut Vec<CollectedTest>, &mut FixtureFunctionsByModule),
     ) -> Vec<(String, Vec<String>)> {
         let mro = self.project.mro_of(class);
         let unittest = mro.iter().any(|c| UNITTEST_CASES.contains(&c.as_str()));
@@ -2069,9 +2074,15 @@ impl TypeCtx<'_> {
             let Some(function) = self.project.mro_method(class, method) else {
                 continue;
             };
-            let defining =
-                (self.project.module(&function.module)).and_then(|d| d.pytest.as_deref());
-            if defining.is_some_and(|d| d.fixture_defined_by(&function.qualname).is_some()) {
+            let defining = fixtures.entry(function.module.clone()).or_insert_with(|| {
+                let pytest =
+                    (self.project.module(&function.module)).and_then(|d| d.pytest.as_deref());
+                let all = pytest
+                    .into_iter()
+                    .flat_map(|d| d.fixtures.values().flat_map(BTreeMap::values));
+                all.map(|f| f.function.clone()).collect()
+            });
+            if defining.contains(&function.qualname) {
                 continue;
             }
             let mut names = names.to_vec();
