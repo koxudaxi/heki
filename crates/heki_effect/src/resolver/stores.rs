@@ -4164,6 +4164,20 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// R1 takes a special method to be bound under its own name.
     fn on_class(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>, start: u32) {
         if !self.may_be_class(obj) {
+            // A parameter typed as any module (`module: ModuleType`) binds a name of each project
+            // module a call hands it ([`StoresElsewhere::handed_modules`]).
+            let module = |o: &Obj| super::is_any_module(&o.class);
+            if let AttrName::Named(n) = name
+                && (self.types.ty(obj)).is_some_and(|t| t.members().iter().any(module))
+                && let Some(param) = self.own_param_of(obj)
+            {
+                out.foreign.hook_sites.push(HookSite {
+                    name: n.to_string(),
+                    start,
+                    classes: Vec::new(),
+                    through_param: Some(param),
+                });
+            }
             return;
         }
         // A hook stored through the class object of known project classes is noted with those

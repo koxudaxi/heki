@@ -22378,7 +22378,8 @@ impl<'a> TypeCtx<'a> {
             .filter(|n| (n.split('.').next()).is_some_and(|h| self.module.imports.contains_key(h)))
             .any(|n| {
                 let read = format!("{}.{n}", self.module_name());
-                self.project.read_through_rebound_import(&read, self.asker())
+                self.project
+                    .read_through_rebound_import(&read, self.asker())
             })
     }
 

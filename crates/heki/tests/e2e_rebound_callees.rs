@@ -1200,6 +1200,7 @@ import pkg.models as by_default
 import pkg.models as handed_on
 import pkg.models as by_setattr
 import pkg.models as by_own_helper
+import pkg.models as typed
 import pkg.models as kept
 
 
@@ -1235,6 +1236,10 @@ async def through_by_own_helper(url):
     by_own_helper.Backend().get(url)  # EFF101 [heuristic]
 
 
+async def through_typed(url):
+    typed.Backend().get(url)  # EFF101 [heuristic]
+
+
 async def through_kept(url):
     kept.Backend().get(url)  # EFF101
 
@@ -1245,9 +1250,12 @@ async def through_fetch(url):
 
 /// The helpers storing through their parameter, by name and through `setattr`, one through a
 /// default naming [`HANDED_IMPORTS`], one reached through another function handing its own
-/// parameter on, and the calls handing them the module by position, by keyword, and not at all.
+/// parameter on, one typed as any module, and the calls handing them the module by position, by
+/// keyword, and not at all.
 /// One stores into another name, and one is handed another module.
-const HANDED_HELPERS: &str = r#"from pkg import handed, remote
+const HANDED_HELPERS: &str = r#"from types import ModuleType
+
+from pkg import handed, remote
 
 
 def install(module):
@@ -1274,6 +1282,10 @@ def set_by_name(module):
     setattr(module, "by_setattr", remote)
 
 
+def install_typed(module: ModuleType):
+    module.typed = remote
+
+
 def replace_fetch(module):
     module.fetch = print
 
@@ -1291,6 +1303,7 @@ install_by_keyword(module=handed)
 install_by_default()
 hand_on(handed)
 set_by_name(handed)
+install_typed(handed)
 replace_fetch(handed)
 store_other(handed)
 keep(remote)
@@ -1298,10 +1311,10 @@ handed.install_here(handed, remote)
 "#;
 
 /// A module's import name, or its function, holds what a helper of another module stores
-/// through its parameter once a call hands the helper the module by name, by keyword, as the
-/// parameter's default, or through a parameter of another function handed on to it, also a
-/// helper of the module itself: a call through the name is then no exact target. A store into
-/// another name, and a store into another module, keep it.
+/// through its parameter (untyped or typed as any module) once a call hands the helper the
+/// module by name, by keyword, as the parameter's default, or through a parameter of another
+/// function handed on to it, also a helper of the module itself: a call through the name is then
+/// no exact target. A store into another name, and a store into another module, keep it.
 #[test]
 fn a_name_a_helper_stores_into_through_its_parameter_is_no_exact_target() {
     check_marks(
@@ -1319,7 +1332,10 @@ fn a_name_a_helper_stores_into_through_its_parameter_is_no_exact_target() {
 #[test]
 fn names_no_helper_is_handed_are_exact_targets() {
     let exact = |text: &str| text.replace("# EFF101 [heuristic]", "# EFF101");
-    let helpers = HANDED_HELPERS.split("\n\n\ninstall(handed)").next().unwrap();
+    let helpers = HANDED_HELPERS
+        .split("\n\n\ninstall(handed)")
+        .next()
+        .unwrap();
     let helpers = helpers.replace("module=handed", "module=remote");
     check_marks(
         "import_names_not_handed",
@@ -1394,7 +1410,10 @@ fn a_submodule_its_package_holds_alone_is_an_exact_target() {
         &[
             ("pkg/models.py", IMPORTED_MODELS),
             ("pkg/remote.py", IMPORTED_REMOTE),
-            ("pkg/swap.py", &exact(SUBMODULE_SWAP).replace("pkg.models = remote\n", "")),
+            (
+                "pkg/swap.py",
+                &exact(SUBMODULE_SWAP).replace("pkg.models = remote\n", ""),
+            ),
             ("pkg/reader.py", &exact(SUBMODULE_READ)),
         ],
     );

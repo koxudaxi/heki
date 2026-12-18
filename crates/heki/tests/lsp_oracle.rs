@@ -5267,11 +5267,26 @@ const RH_USE: &str =
     "from pkg.rh_app import backend\n\n\nasync def fetch(url):\n    backend.Backend().get(url)\n";
 const RH_SWITCH: &str =
     "\n\ndef switch():\n    global backend\n    import pkg.rh_remote as backend\n";
+const RH_TYPED: &str = r#"from pkg.rh_app import backend
+
+
+class Adapter(backend.Backend):
+    pass
+
+
+async def load(url):
+    Adapter().get(url)
+
+
+async def fetch(client: backend.Backend, url):
+    client.get(url)
+"#;
 
 /// An import name its own module binds again in a function after `global`
 /// (`ModuleDecls::rebound_imports`, `ProjectDecls::import_rebound`): the call through it in the
-/// module and in a module importing the name from it turn heuristic once the module is saved with
-/// the function, exact again once the function is gone.
+/// module and in a module importing the name from it, and in that module the calls through a
+/// class whose base and a parameter whose annotation it reads through the name, turn heuristic
+/// once the module is saved with the function, exact again once the function is gone.
 fn steps_import_names_rebound_here() -> Vec<Step> {
     vec![
         Step::new(
@@ -5281,9 +5296,14 @@ fn steps_import_names_rebound_here() -> Vec<Step> {
                 Action::Create("pkg/rh_remote.py", IN_REMOTE.to_owned()),
                 Action::Create("pkg/rh_app.py", RH_APP.to_owned()),
                 Action::Create("pkg/rh_use.py", RH_USE.to_owned()),
+                Action::Create("pkg/rh_typed.py", RH_TYPED.to_owned()),
             ],
         )
-        .present(&[("pkg/rh_app.py", "EFF101"), ("pkg/rh_use.py", "EFF101")]),
+        .present(&[
+            ("pkg/rh_app.py", "EFF101"),
+            ("pkg/rh_use.py", "EFF101"),
+            ("pkg/rh_typed.py", "EFF101"),
+        ]),
         Step::new(
             "the module binds the import name again in a function",
             vec![save("pkg/rh_app.py", &format!("{RH_APP}{RH_SWITCH}"))],
@@ -5291,13 +5311,23 @@ fn steps_import_names_rebound_here() -> Vec<Step> {
         .present(&[
             ("pkg/rh_app.py", "EFF101 [heuristic]"),
             ("pkg/rh_use.py", "EFF101 [heuristic]"),
+            ("pkg/rh_typed.py", "EFF101 [heuristic]"),
         ])
-        .absent(&[("pkg/rh_app.py", "EFF101"), ("pkg/rh_use.py", "EFF101")]),
+        .absent(&[
+            ("pkg/rh_app.py", "EFF101"),
+            ("pkg/rh_use.py", "EFF101"),
+            ("pkg/rh_typed.py", "EFF101"),
+        ]),
         Step::new(
             "the function is removed",
             vec![save("pkg/rh_app.py", RH_APP)],
         )
-        .present(&[("pkg/rh_app.py", "EFF101"), ("pkg/rh_use.py", "EFF101")]),
+        .present(&[
+            ("pkg/rh_app.py", "EFF101"),
+            ("pkg/rh_use.py", "EFF101"),
+            ("pkg/rh_typed.py", "EFF101"),
+        ])
+        .absent(&[("pkg/rh_typed.py", "EFF101 [heuristic]")]),
     ]
 }
 
@@ -5352,7 +5382,8 @@ fn steps_import_names_handed() -> Vec<Step> {
 
 const SM_READ: &str =
     "import pkg.sm_models\n\n\nasync def fetch(url):\n    pkg.sm_models.Backend().get(url)\n";
-const SM_SWAP: &str = "import pkg.sm_models\nimport pkg.sm_remote\n\npkg.sm_models = pkg.sm_remote\n";
+const SM_SWAP: &str =
+    "import pkg.sm_models\nimport pkg.sm_remote\n\npkg.sm_models = pkg.sm_remote\n";
 
 /// A submodule read through its package, whose attribute another module stores another module
 /// into (`ProjectDecls::submodule_rebound`): the call turns heuristic once the storing module is
