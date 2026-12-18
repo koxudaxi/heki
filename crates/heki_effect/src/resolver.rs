@@ -12918,7 +12918,8 @@ impl ProjectDecls {
             known
                 && self.method_not_overridden_for(&class, name, false, kb, asker)
                 && self.every_instance_class(&class, Excluded::NONE, asker, |c| {
-                    !self.lookup_rebound(&self.mro(c), name, asker) && !self.decorated_away(c, false)
+                    !self.lookup_rebound(&self.mro(c), name, asker)
+                        && !self.decorated_away(c, false)
                 })
         })
     }
