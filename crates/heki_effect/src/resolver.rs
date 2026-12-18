@@ -2757,6 +2757,11 @@ pub struct ModuleDecls {
     /// [`ProjectDecls::metadata_type_name`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub metadata_type_names: BTreeSet<String>,
+    /// The type aliases of the module that allow only strings, a `Literal` of them (`Kind =
+    /// Literal["a", "b"]`), by name, with the strings ([`type_names`]): what a parameter
+    /// annotated with the name holds.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub literal_type_names: BTreeMap<String, Box<[String]>>,
     /// The module globals the module stores or deletes (in its body, or in a function after
     /// `global name`) that are no runtime import, class, or function of it: its own objects,
     /// of a value heki may not know ([`Symbol::Unknown`]), never a builtin of the same name.
@@ -19657,6 +19662,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     type_names: BTreeMap::new(),
     nullable_type_names: BTreeSet::new(),
     metadata_type_names: BTreeSet::new(),
+    literal_type_names: BTreeMap::new(),
     unknown_globals: BTreeSet::new(),
     rebound_imports: None,
     small_globals: BTreeMap::new(),
@@ -19862,11 +19868,6 @@ impl<'a> TypeCtx<'a> {
 
     pub fn ir(&self) -> &'a ModuleIr {
         self.ir
-    }
-
-    /// The text of the type the module-level `name` is an alias of ([`type_names::alias_text`]).
-    pub(crate) fn alias_text(&self, name: &str) -> Option<String> {
-        type_names::alias_text(self.ir, self.module, name)
     }
 
     /// Fqn of the class owning method `f` (`module.Outer.Inner`).

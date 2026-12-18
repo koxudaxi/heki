@@ -317,19 +317,18 @@ impl Extractor<'_> {
 
     /// The strings the function's parameter `param` may hold when its annotation allows only
     /// strings: a `Literal` of them, written there (`kind: Literal["a", "b"]`) or through a
-    /// type alias the module binds once (`Kind = Literal["a", "b"]`). A type checker keeps
-    /// every call to them.
+    /// type alias of the module (`Kind = Literal["a", "b"]`, `ModuleDecls::literal_type_names`).
+    /// A type checker keeps every call to them.
     fn literal_texts(&self, param: &ParamInfo) -> Option<Vec<Text>> {
         let annotation =
             (param.annotation.as_deref()).filter(|_| !param.is_vararg && !param.is_kwarg)?;
-        let strings = literal_strings(annotation)
-            .or_else(|| literal_strings(&self.cx.alias_text(annotation)?))?;
-        Some(
-            strings
-                .into_iter()
-                .map(|s| Text::Whole(Arc::from(s)))
+        let text = |s: &String| Text::Whole(Arc::from(s.as_str()));
+        Some(match literal_strings(annotation) {
+            Some(strings) => strings.iter().map(text).collect(),
+            None => (self.cx.module.literal_type_names.get(annotation)?.iter())
+                .map(text)
                 .collect(),
-        )
+        })
     }
 
     /// The texts reading an item of `container` gives, whatever the key: a value of a module's
