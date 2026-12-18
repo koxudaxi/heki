@@ -6438,20 +6438,36 @@ impl ProjectDecls {
     /// again ([`ModuleDecls::rebound_imports`]: a store or deletion besides the import, also
     /// under `global` in a function, or `exec` or `globals()`), a star import after the import
     /// may bind it to another object ([`Self::late_star_binding`]: one of a module outside the
-    /// project may bind it to any), or another module stores into it ([`Self::alias_rebound`]).
+    /// project may bind it to any, and one of the project what the name it reads holds then,
+    /// [`Self::origin_rebound`]), or another module stores into it ([`Self::alias_rebound`]).
     pub(crate) fn import_rebound(&self, m: &ModuleDecls, name: &str, asker: Asker) -> bool {
         let star_rebinds = || match self.late_star_binding(m, name) {
             StarBinding::Unbound => false,
             // A star import binding the object the import bound leaves it.
-            StarBinding::Bound { origin, .. } => m
-                .imports
-                .get(name)
-                .is_none_or(|import| self.canonical(&origin) != self.canonical(import)),
+            StarBinding::Bound { origin, .. } => {
+                (m.imports.get(name))
+                    .is_none_or(|import| self.canonical(&origin) != self.canonical(import))
+                    || self.origin_rebound(&origin, asker)
+            }
             StarBinding::BoundOrUnbound { .. } | StarBinding::Open => true,
         };
         (m.rebound_imports.as_deref()).is_some_and(|names| names.contains(name))
             || star_rebinds()
             || self.alias_rebound(&m.module_name, name, asker)
+    }
+
+    /// Whether the name `origin` a star import reads (`conf.backend` for `from conf import *`)
+    /// is an import name its module binds again ([`ModuleDecls::rebound_imports`]: also under
+    /// `global` in a function the module calls while it loads) or another module stores into
+    /// ([`Self::alias_rebound`]): the star import binds what the name holds when it runs, for a
+    /// read in the code `asker` names.
+    fn origin_rebound(&self, origin: &str, asker: Asker) -> bool {
+        origin.rsplit_once('.').is_some_and(|(module, name)| {
+            (self.module(module))
+                .and_then(|o| o.rebound_imports.as_deref())
+                .is_some_and(|names| names.contains(name))
+                || self.alias_rebound(module, name, asker)
+        })
     }
 
     /// Whether another project module may grow or rebinds the module global `fqn` (a display

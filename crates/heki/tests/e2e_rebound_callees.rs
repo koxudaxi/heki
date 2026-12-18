@@ -1021,6 +1021,7 @@ async def through_a_name_typed_apart(url):
 const STARRED: &str = r#"import pkg.models as backend
 import pkg.models as same
 import pkg.models as unlisted
+import pkg.models as configured
 from pkg.star_source import *
 
 
@@ -1034,10 +1035,25 @@ async def through_same(url):
 
 async def through_unlisted(url):
     unlisted.Backend().get(url)  # EFF101
+
+
+async def through_configured(url):
+    configured.Backend().get(url)  # EFF101 [heuristic]
 "#;
 
-/// The module [`STARRED`] star-imports.
-const STAR_SOURCE: &str = "import pkg.remote as backend\nimport pkg.models as same\n";
+/// The module [`STARRED`] star-imports. It binds `configured` again while it loads.
+const STAR_SOURCE: &str = r#"import pkg.remote as backend
+import pkg.models as same
+import pkg.models as configured
+
+
+def configure():
+    global configured
+    configured = backend
+
+
+configure()
+"#;
 
 /// A module binding its import name through `globals()`.
 const GLOBALS_HERE: &str = r#"import pkg.models as backend
