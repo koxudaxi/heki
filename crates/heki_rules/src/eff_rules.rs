@@ -5465,7 +5465,7 @@ impl<'a> Reach<'a> {
                 };
                 self.judge_write(cx, b, i, &site, Some(length), chain);
             }
-            Unresolved::Anything | Unresolved::ClassObject(_) if b.report_unresolved => {
+            Unresolved::Anything if b.report_unresolved => {
                 let named = UnresolvedWriteSite {
                     what: Unresolved::Receiver(name.to_owned()),
                     name_param: None,
@@ -6311,7 +6311,7 @@ impl<'a> Reach<'a> {
                 (Some(MemberHolder::Class(class)), None)
             }
             Unresolved::Module(module) => (Some(MemberHolder::Module(module)), None),
-            Unresolved::Anything | Unresolved::ClassObject(_) => (None, None),
+            Unresolved::Anything => (None, None),
             Unresolved::AnyModule(name) => (None, name.clone()),
             Unresolved::Items(_) => (None, Some(heki_effect::ITEMS_ATTR.to_owned())),
         };

@@ -882,7 +882,7 @@ impl<'a> ProjectNames<'a> {
                         computed.insert(class.as_str());
                     }
                     // Any attribute of any class: counting it would leave no entry judged.
-                    Unresolved::Anything | Unresolved::ClassObject(_) => {}
+                    Unresolved::Anything => {}
                     // A name the instance has already: it adds none; an item is no name, and a
                     // module's name no class's.
                     Unresolved::Existing(_)

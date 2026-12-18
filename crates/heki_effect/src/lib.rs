@@ -1246,6 +1246,21 @@ pub struct UnresolvedWriteSite {
     /// passes names it ([`BoundCallee::passed_key`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_param: Option<u8>,
+    /// For a computed name on an object of unknown class (`Anything`), the class object heki
+    /// knows the object is. Only the message names it: the rules judge the write as `Anything`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_object: Option<ClassObjectOf>,
+}
+
+/// The class object a computed name is written on ([`UnresolvedWriteSite::class_object`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClassObjectOf {
+    /// A project class (fqn) patched by name (`mock.patch.object(Parser, name, v)`).
+    Class(String),
+    /// A class heki cannot name: the function's own parameter annotated `type[T]`,
+    /// `type[Any]` or `type`.
+    Unnamed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1260,11 +1275,6 @@ pub enum Unresolved {
     /// A computed attribute name written on an object of unknown class: any attribute of any
     /// class.
     Anything,
-    /// A computed attribute name written on a class object: of this project class (fqn), patched
-    /// by name (`mock.patch.object(Parser, name, v)`), or `None` for a class heki cannot name (a
-    /// parameter annotated `type[T]`, `type[Any]` or `type`). The rules judge it as
-    /// [`Self::Anything`] and only name the class object in the message.
-    ClassObject(Option<String>),
     /// An attribute an instance of this project class (fqn) has already, or the class
     /// declares, written under a name heki cannot read: removed (`del obj.__dict__[name]`),
     /// copied from the namespace of an instance of the class or a subclass

@@ -1397,7 +1397,7 @@ impl ContractTarget {
             // when some class may hold it: a namespace target names any object's, and a target
             // whose classes are none (a table naming its member through a constant heki cannot
             // read, or a class pattern matching no class) is no project object's.
-            Unresolved::Anything | Unresolved::ClassObject(_) => {
+            Unresolved::Anything => {
                 !self.names_items() && (self.namespace.is_some() || !self.classes.is_empty())
             }
             // Any name of the module: a namespace target naming a name of it.
@@ -1799,7 +1799,6 @@ impl<'a> ClassMembers<'a> {
                         Unresolved::Receiver(_)
                         | Unresolved::Existing(_)
                         | Unresolved::Anything
-                        | Unresolved::ClassObject(_)
                         | Unresolved::Items(_)
                         | Unresolved::Module(_)
                         | Unresolved::AnyModule(_) => {}

@@ -19,7 +19,7 @@ use super::{
 use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
-use heki_effect::{Access, Construction, FuncKey, Unresolved};
+use heki_effect::{Access, ClassObjectOf, Construction, FuncKey, Unresolved};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::path::Path;
@@ -105,7 +105,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                     Unresolved::Module(_) => (&no_class, Callers::Ignored),
                     // No caller decides a name of a module: the write names it, or none.
                     Unresolved::AnyModule(_) => (&no_class, Callers::Ignored),
-                    Unresolved::Anything | Unresolved::ClassObject(_) => (
+                    Unresolved::Anything => (
                         every_family[r].get_or_insert_with(|| families(&hits)),
                         Callers::LeaveTargetClasses(&writes_target),
                     ),
@@ -126,7 +126,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                     Unresolved::Name(class) | Unresolved::Existing(class) => {
                         cx.decls.class_qualname(class).unwrap_or(class).to_owned()
                     }
-                    Unresolved::Anything | Unresolved::ClassObject(_) => "*".to_owned(),
+                    Unresolved::Anything => "*".to_owned(),
                     Unresolved::Items(_) => heki_effect::ITEMS_ATTR.to_owned(),
                     Unresolved::Module(module) => format!("{module}:*"),
                     Unresolved::AnyModule(name) => name.clone().unwrap_or_else(|| "*".to_owned()),
@@ -141,19 +141,22 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                         "writes an attribute named at run time ({}) on `{target}`",
                         w.kind.describe()
                     ),
-                    Unresolved::Anything => format!(
-                        "writes an attribute named at run time ({}) on an object of unknown class",
-                        w.kind.describe()
-                    ),
-                    Unresolved::ClassObject(Some(class)) => format!(
-                        "writes an attribute named at run time ({}) on the class object `{}`",
-                        w.kind.describe(),
-                        cx.decls.class_qualname(class).unwrap_or(class)
-                    ),
-                    Unresolved::ClassObject(None) => format!(
-                        "writes an attribute named at run time ({}) on a class object of unknown class",
-                        w.kind.describe()
-                    ),
+                    Unresolved::Anything => {
+                        let object = match &w.class_object {
+                            None => "an object of unknown class".to_owned(),
+                            Some(ClassObjectOf::Unnamed) => {
+                                "a class object of unknown class".to_owned()
+                            }
+                            Some(ClassObjectOf::Class(class)) => format!(
+                                "the class object `{}`",
+                                cx.decls.class_qualname(class).unwrap_or(class)
+                            ),
+                        };
+                        format!(
+                            "writes an attribute named at run time ({}) on {object}",
+                            w.kind.describe()
+                        )
+                    }
                     Unresolved::Items(_) => format!(
                         "changes an item ({}) of an object of unknown class",
                         w.kind.describe()

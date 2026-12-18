@@ -57,7 +57,7 @@ use crate::{
     SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite, TypedFieldWriteSite,
     UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
 };
-use crate::{ClassOwner, ConstArg, PassedFunctions, attempts};
+use crate::{ClassObjectOf, ClassOwner, ConstArg, PassedFunctions, attempts};
 use heki_ast::{Place, Span};
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use, Visit, reach};
 use heki_ir::{
@@ -9953,7 +9953,7 @@ impl<'a> Extractor<'a> {
     /// an object of an enclosing function, reached from a closure cell): the object counts as a
     /// parameter only when it is one on every path.
     fn unresolved(&mut self, what: Unresolved, obj: Option<VarId>, kind: WriteKind, span: Span) {
-        self.unresolved_named(what, obj, (kind, span), None, None);
+        self.unresolved_named(what, obj, (kind, span), None, None, None);
     }
 
     /// [`Self::unresolved`] of a computed name that is the parameter `name_param`.
@@ -9964,6 +9964,7 @@ impl<'a> Extractor<'a> {
         (kind, span): (WriteKind, Span),
         name_param: Option<u8>,
         entry: Option<(Option<String>, EntryKey)>,
+        class_object: Option<ClassObjectOf>,
     ) {
         if !self.ownership {
             return;
@@ -9982,6 +9983,7 @@ impl<'a> Extractor<'a> {
             protocol,
             name_param,
             entry: entry.map(Box::new),
+            class_object,
         };
         if let Some(obj) = obj.filter(|o| self.track && self.trackable(*o)) {
             let query = self.rec.query(self.at(), obj);
@@ -10031,16 +10033,23 @@ impl<'a> Extractor<'a> {
             } else {
                 Unresolved::Existing(class.clone())
             };
-            self.unresolved_named(what, owner.var, (kind, span), name_param, None);
+            self.unresolved_named(what, owner.var, (kind, span), name_param, None, None);
         }
         // On an object of unknown class, any attribute of any object, also when the function's
         // own parameter is declared a class object (`cls: type[T]`).
         if owner.typed_classes.is_empty() && owner.unknown_class {
-            let what = match self.class_object_param(owner) {
-                true => Unresolved::ClassObject(None),
-                false => Unresolved::Anything,
-            };
-            self.unresolved_named(what, owner.var, (kind, span), name_param, None);
+            let class_object = self
+                .class_object_param(owner)
+                .then_some(ClassObjectOf::Unnamed);
+            let what = Unresolved::Anything;
+            self.unresolved_named(
+                what,
+                owner.var,
+                (kind, span),
+                name_param,
+                None,
+                class_object,
+            );
         }
     }
 
@@ -10653,6 +10662,7 @@ impl<'a> Extractor<'a> {
                         (kind, span),
                         None,
                         entry,
+                        None,
                     );
                 }
                 AttrHolder::AnyModule => {
@@ -14579,11 +14589,12 @@ impl<'a> Extractor<'a> {
             _ => Named::Unknown,
         };
         let Some(name) = name else {
-            let what = match named {
-                Named::Class(class) => Unresolved::ClassObject(Some(class)),
-                _ => Unresolved::Anything,
+            let class_object = match named {
+                Named::Class(class) => Some(ClassObjectOf::Class(class)),
+                _ => None,
             };
-            return self.unresolved(what, None, kind, span);
+            let what = Unresolved::Anything;
+            return self.unresolved_named(what, None, (kind, span), None, None, class_object);
         };
         self.loads_dynamically |=
             self.opt_in.imports && imports::patch_reaches_imports(&named, name);
