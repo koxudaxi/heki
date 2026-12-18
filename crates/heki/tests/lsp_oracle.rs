@@ -6784,9 +6784,7 @@ const SB_RENDER: &str = "from pkg.sb_proc import Processor, clear\n\n\ndef rende
 fn steps_shared_boundary() -> Vec<Step> {
     // The boundary alone: the project's other contracts and rules re-check the scope function
     // on their own.
-    let contract = format!(
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"sb-render\"\nscopes = [{{ modules = [\"pkg.sb_render\"] }}]\nforbid-writes = [\"pkg.sb_ext.Ext.abbrs\"]\n"
-    );
+    let contract = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"sb-render\"\nscopes = [{ modules = [\"pkg.sb_render\"] }]\nforbid-writes = [\"pkg.sb_ext.Ext.abbrs\"]\n".to_owned();
     let copy_handed = SB_EXT.replace("Processor(ext.abbrs)", "Processor(dict(ext.abbrs))");
     let render = &[("pkg/sb_render.py", "EFF201")];
     vec![

@@ -189,7 +189,7 @@ impl SharedHolders {
     }
 
     /// The holder `id` with its links by name, to compare holders across tables.
-    fn view(&self, id: usize) -> (bool, bool, Vec<(&str, &str)>, Vec<(&str, &str)>) {
+    fn view(&self, id: usize) -> (bool, bool, Named<'_>, Named<'_>) {
         let h = &self.holders[id];
         let names = |ids: &[usize]| ids.iter().map(|&i| self.member(i)).collect();
         (h.typed, h.several, names(&h.from), names(&h.to))
@@ -207,6 +207,9 @@ impl SharedHolders {
         out.extend((h.to.iter()).map(|&m| self.holders[m].attr.clone()));
     }
 }
+
+/// Holders by class and attribute name.
+type Named<'a> = Vec<(&'a str, &'a str)>;
 
 /// What the construction of `made` running the `__init__` of `bound` hands on: each typed
 /// field an argument is, with the caller parameters its holder may be, bound as passed to an
