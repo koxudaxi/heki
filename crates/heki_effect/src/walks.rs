@@ -420,14 +420,16 @@ impl Cond {
     }
 }
 
+/// Where an instruction is: its block and its index there.
+type At = (BlockId, usize);
+
 /// The members of a display a value holds ([`FilterTest::Grown`]): the literals of the display
 /// of literals it starts as (none for another display), and the literals the function adds to it
-/// in place, each with the value the change defines, which says where it is (none when it may add
-/// another value).
+/// in place, each with where the change is (none when it may add another value).
 #[derive(Debug, Clone)]
 struct Members {
     start: Vec<LiteralValue>,
-    added: Option<Vec<(VarId, LiteralValue)>>,
+    added: Option<Vec<(At, LiteralValue)>>,
 }
 
 impl Members {
@@ -438,7 +440,7 @@ impl Members {
     };
 
     /// The members with the literals `added` keeps, sorted: none when another value may be added.
-    fn with_added(&self, mut keep: impl FnMut(VarId) -> bool) -> Option<Vec<LiteralValue>> {
+    fn with_added(&self, mut keep: impl FnMut(At) -> bool) -> Option<Vec<LiteralValue>> {
         let added = self.added.as_ref()?.iter().filter(|(at, _)| keep(*at));
         let mut all: Vec<LiteralValue> = self.start.clone();
         all.extend(added.map(|(_, literal)| literal.clone()));
@@ -866,10 +868,10 @@ impl<'c> Local<'_, '_, 'c> {
         Some(int.unwrap_or(LiteralValue::Float(f)))
     }
 
-    /// The items of the constant set `v` holds where the test defining `at` is: a display, with
-    /// the literals the function adds to it before, or a module's constant (`METHODS`,
+    /// The items of the constant set `v` holds where the test `at` is: a display, with the
+    /// literals the function adds to it before, or a module's constant (`METHODS`,
     /// `spec.METHODS`).
-    fn members(&self, v: VarId, at: VarId) -> Option<FilterTest> {
+    fn members(&self, v: VarId, at: At) -> Option<FilterTest> {
         if let Some(members) = self.set_of(v) {
             let all = members.with_added(|added| self.may_reach(added, at));
             return Some(match all {
@@ -911,13 +913,13 @@ impl<'c> Local<'_, '_, 'c> {
         self.sets.insert(dst, members);
     }
 
-    /// The members of a copy defining `dst` of the display `members` describe (`frozenset(s)`):
+    /// The members of a copy made at `at` of the display `members` describe (`frozenset(s)`):
     /// the literals added to the display before the copy is made.
-    fn copied(&self, members: &Members, dst: VarId) -> Members {
+    fn copied(&self, members: &Members, at: At) -> Members {
         let added = (members.added.as_ref()).map(|added| {
             (added.iter())
-                .filter(|(at, _)| self.may_reach(*at, dst))
-                .map(|(_, literal)| (dst, literal.clone()))
+                .filter(|(added, _)| self.may_reach(*added, at))
+                .map(|(_, literal)| (at, literal.clone()))
                 .collect()
         });
         Members {
@@ -926,12 +928,9 @@ impl<'c> Local<'_, '_, 'c> {
         }
     }
 
-    /// Whether a path may lead from the instruction defining `from` to the one defining `to`.
-    fn may_reach(&self, from: VarId, to: VarId) -> bool {
+    /// Whether a path may lead from the instruction at `from` to the one at `to`.
+    fn may_reach(&self, (from_bb, i): At, (to_bb, j): At) -> bool {
         let shape = self.input.shape;
-        let (Def::Inst(from_bb, i), Def::Inst(to_bb, j)) = (shape.def(from), shape.def(to)) else {
-            return true;
-        };
         if from_bb == to_bb && i < j {
             return true;
         }
@@ -953,7 +952,7 @@ impl<'c> Local<'_, '_, 'c> {
     /// holding it, each with the value the change defines: `add`, `append`, `insert`, and
     /// `extend`, `update`, `+=` or `|=` with a display of literals. None when it may add another
     /// value (a change that adds no item, such as `remove`, adds none).
-    fn added(&self, v: VarId) -> Option<Vec<(VarId, LiteralValue)>> {
+    fn added(&self, v: VarId) -> Option<Vec<(At, LiteralValue)>> {
         let input = self.input;
         let changes = (self.changes).get_or_init(|| {
             let changes = FnIndex::new(input.f, input.constants).changes_in_place();
@@ -965,7 +964,15 @@ impl<'c> Local<'_, '_, 'c> {
         let mut stack = vec![v];
         while let Some(v) = stack.pop() {
             for inst in changes.by_receiver.get(&v).into_iter().flatten() {
-                let at = inst.kind.dst()?;
+                // An item store (`s[0] = x`) defines no value: another value it may add.
+                let def = inst
+                    .kind
+                    .dst()
+                    .map_or(Def::None, |dst| input.shape.def(dst));
+                let Def::Inst(bb, i) = def else {
+                    return None;
+                };
+                let at = (bb, i as usize);
                 added.extend(self.added_by(inst)?.into_iter().map(|l| (at, l)));
             }
             let aliases = changes.aliased_by.get(&v).into_iter().flatten();
@@ -984,33 +991,35 @@ impl<'c> Local<'_, '_, 'c> {
                 ("extend" | "update", [items]) => self.display_literals(*items),
                 _ => None,
             },
-            InstKind::BinOp { op, rhs, .. } => match op {
-                BinOpKind::Add | BinOpKind::BitOr | BinOpKind::BitXor => {
-                    self.display_literals(*rhs)
-                }
-                BinOpKind::Sub | BinOpKind::BitAnd | BinOpKind::Mult => Some(Vec::new()),
-                _ => None,
-            },
+            InstKind::BinOp {
+                op: BinOpKind::Add | BinOpKind::BitOr | BinOpKind::BitXor,
+                rhs,
+                ..
+            } => self.display_literals(*rhs),
+            InstKind::BinOp {
+                op: BinOpKind::Sub | BinOpKind::BitAnd | BinOpKind::Mult,
+                ..
+            } => Some(Vec::new()),
             _ => None,
         }
     }
 
-    /// The members of `lhs op rhs` defining `dst` when an operand is a display: those of both
-    /// for `+`, `|` and `^` (`supported += [3]`, `BASE | {"x"}`), and those of the left one for
-    /// `-`, `&` and `*`, which add none. The home compares no members of it.
-    fn note_joined_set(&mut self, dst: VarId, op: BinOpKind, lhs: VarId, rhs: VarId) {
+    /// The members of `lhs op rhs` defining `dst` at `at` when an operand is a display: those of
+    /// both for `+`, `|` and `^` (`supported += [3]`, `BASE | {"x"}`), and those of the left one
+    /// for `-`, `&` and `*`, which add none. The home compares no members of it.
+    fn note_joined_set(&mut self, (dst, at): (VarId, At), op: BinOpKind, lhs: VarId, rhs: VarId) {
         let (l, r) = (self.set_of(lhs), self.set_of(rhs));
-        let at = |m: Option<&Members>| m?.with_added(|added| self.may_reach(added, dst));
+        let with = |m: Option<&Members>| m?.with_added(|added| self.may_reach(added, at));
         let all = match op {
             _ if l.is_none() && r.is_none() => return,
             BinOpKind::Add | BinOpKind::BitOr | BinOpKind::BitXor => {
-                at(l).zip(at(r)).map(|(l, r)| [l, r].concat())
+                with(l).zip(with(r)).map(|(l, r)| [l, r].concat())
             }
-            BinOpKind::Sub | BinOpKind::BitAnd | BinOpKind::Mult => at(l),
+            BinOpKind::Sub | BinOpKind::BitAnd | BinOpKind::Mult => with(l),
             // `"%s-%s" % (a, b)` makes a string.
             _ => return,
         };
-        let added = all.map(|all| all.into_iter().map(|literal| (dst, literal)).collect());
+        let added = all.map(|all| all.into_iter().map(|literal| (at, literal)).collect());
         let members = Members {
             start: Vec::new(),
             added,
@@ -1089,14 +1098,14 @@ impl<'c> Local<'_, '_, 'c> {
 
     /// What a call of the library function `symbol` adds: a test of a value's type is a
     /// condition of no tests, and `frozenset` of a display holds its members.
-    fn note_library_call(&mut self, symbol: &str, dst: VarId, args: &[VarId]) {
+    fn note_library_call(&mut self, symbol: &str, (dst, at): (VarId, At), args: &[VarId]) {
         if TYPE_TESTS.contains(&symbol) {
             self.conds.insert(dst, Cond::default());
         } else if let Some(&(_, changeable)) = SET_BUILTINS.iter().find(|(s, _)| *s == symbol)
             && let [arg] = args
             && let Some(members) = self.set_of(*arg)
         {
-            let members = self.copied(members, dst);
+            let members = self.copied(members, at);
             self.hold_set(dst, members, changeable);
         }
     }
@@ -1349,7 +1358,7 @@ impl<'c> Local<'_, '_, 'c> {
                 for k in keys.iter().flatten() {
                     self.stepped(bb, &places, k, span);
                 }
-                if let Some(members) = self.members(*rhs, *dst) {
+                if let Some(members) = self.members(*rhs, (bb, i)) {
                     self.atom(*dst, *lhs, members, span);
                 }
             }
@@ -1394,7 +1403,7 @@ impl<'c> Local<'_, '_, 'c> {
             InstKind::BinOp {
                 dst, op, lhs, rhs, ..
             } => {
-                self.note_joined_set(*dst, *op, *lhs, *rhs);
+                self.note_joined_set((*dst, (bb, i)), *op, *lhs, *rhs);
                 if *op != BinOpKind::BitOr {
                     return;
                 }
@@ -1470,7 +1479,7 @@ impl<'c> Local<'_, '_, 'c> {
                         }
                         None => match (self.input.external)((bb, i)) {
                             Some(symbol) => {
-                                self.note_library_call(symbol, *dst, args);
+                                self.note_library_call(symbol, (*dst, (bb, i)), args);
                                 self.builtin_values(bb, symbol, args, span)
                             }
                             None => Vec::new(),

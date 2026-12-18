@@ -2144,6 +2144,7 @@ def fewer(doc):
 def printed(doc):
     supported = (1.5, 2)
     print(supported)
+    print("%s %s" % supported)
     for item in doc["items"]:
         if item["version"] in supported:
             print(item["body"])
