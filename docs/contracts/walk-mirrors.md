@@ -221,7 +221,8 @@ mirrors = [{ function = "pkg.report.measure", arguments = { kind = "openapi", sc
   other. The home's is compared by the literals the display starts with, and is no filter
   when the display holds another value or joins another (`BASE | {"x"}`). A mirror's set counts
   the literals the function adds to it before the test (`add`, `append`, `extend` or `+=` with a
-  display), not what a function it is handed to adds.
+  display) and leaves out those `-` takes away with a display (`{1, 2, 3} - {3}`). What a
+  function the set is handed to adds, and what `discard` or `remove` takes away, is not seen.
 - Whether a filter keeps or skips the items it selects: `key == "get"` and `key != "get"`, `and`
   and `or`, are the same filter.
 - Which branch runs for a given document: conditions on anything but the constants of `arguments`
