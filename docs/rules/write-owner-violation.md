@@ -213,7 +213,11 @@ A function that only runs inside the owner's operations is not reported either: 
 callers, and every path of callers above it starts in an allowed writer or the
 class's own initialization (a mutator method that only the store and `__init__` call). A
 function without project callers, one that is also called from anywhere else, or one reached
-only through a cycle of other functions stays reported.
+only through a cycle of other functions stays reported. The report of a function called from
+elsewhere names its callers whose paths start outside the allowed writers ("called from
+`shop.web.views.cancel` (line 6), which is not an owner", the first two and how many more), and
+lists the calls of such a path as related information, so `--touched` on the caller's file shows
+it.
 
 With `attribution = "lexical"`, neither of the two rules above applies: a write is judged in the
 function whose code holds it, whoever calls that function. The write statement is its function's
