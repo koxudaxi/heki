@@ -370,7 +370,7 @@ fn items_entries_are_judged_and_write_targets_only() {
     assert_eq!(code, 1, "{stdout}{stderr}");
     let warned = |entry: &str, names_no: &str| {
         format!(
-            "warning: `targets` entry `{entry}` of write-owners `imports` (from pyproject.toml:9; \
+            "error: `targets` entry `{entry}` of write-owners `imports` (from pyproject.toml:9; \
              contract at pyproject.toml:7) names no {names_no} in the analyzed files\n"
         )
     };

@@ -142,6 +142,10 @@ def build():
     return None
 
 
+def wait():
+    time.sleep(1)
+
+
 def close(self):
     time.sleep(1)
 
@@ -261,15 +265,45 @@ class Source:
     def make(cls) -> Self:
         return cls()
 
+    @classmethod
+    def same(cls):
+        return cls
+
     def run(self):
         pass
 
 
 class Destination:
     make = Source.make
+    same = Source.same
 
     def run(self):
         time.sleep(1)
+
+
+class Waits:
+    @classmethod
+    def drain(cls):
+        time.sleep(1)
+
+    @staticmethod
+    def sync():
+        time.sleep(1)
+
+    @classmethod
+    def first_of(cls, first, second=build):
+        first()
+
+    @staticmethod
+    def load(owner, primary, fallback=build):
+        return primary() or fallback()
+
+
+class Reader:
+    drain = Waits.drain
+    sync = Waits.sync
+    first_of = Waits.first_of
+    load = Waits.load
 
 
 async def alias():
@@ -334,15 +368,44 @@ async def a_member_a_library_base_defines_first():
 
 async def a_class_method_another_class_binds():
     Destination().make().run()
+
+
+async def the_class_a_class_method_another_class_binds_is_bound_to():
+    Destination.same()().run()
+
+
+async def a_class_method_read_from_another_class():
+    Reader().drain()  # EFF101
+
+
+async def a_static_method_read_from_another_class():
+    Reader.sync()  # EFF101
+
+
+async def a_class_method_another_class_binds_takes_the_arguments_past_cls():
+    Reader.first_of(build, wait)
+
+
+async def the_first_argument_of_a_class_method_another_class_binds():
+    Reader.first_of(wait)  # EFF101
+
+
+async def a_class_method_named_through_its_class():
+    handler = Waits.first_of
+    handler(build, wait)
+
+
+async def a_static_method_another_class_binds_read_on_an_instance():
+    Reader().load(lambda: 1, wait)
 "#;
 
 /// A name a class body binds (`flush = close`, `flush = build()`, `if cond: flush = close`)
 /// hides the bases' methods of the name: an alias of a method of the body runs that method, an
 /// attribute of a class of the module (`flush = Slow.flush`, `flush = Disk.flush`) what that
-/// class's lookup finds (unless the module stores it on that class again, a library base such
-/// as `dict` may define it first, or it is a `classmethod`, bound to the class it is read
-/// from), and a function of the module (`flush = close`, read before
-/// the body's `def close`) that function. Any other
+/// class's lookup finds (unless the module stores it on that class again or a library base such
+/// as `dict` may define it first), a `classmethod` or a `staticmethod` found there being the
+/// object the read gives, bound to that class or to none, and a function of the module
+/// (`flush = close`, read before the body's `def close`) that function. Any other
 /// binding holds an object heki does not name, also for a subclass of a class binding it and
 /// for `super()` past a class binding a function: the base's method is one candidate, no exact
 /// claim. A class binding nothing, or only under `if TYPE_CHECKING:`, runs the base's method.
@@ -353,6 +416,571 @@ fn a_name_a_class_body_binds_hides_the_methods_of_its_bases() {
         &[
             ("pkg/backend.py", BACKEND),
             ("pkg/stores.py", BOUND_IN_BODIES),
+        ],
+        &["EFF101"],
+    );
+}
+
+/// Classes whose `classmethod`s, `staticmethod`s and methods come from their bases.
+const INHERITED_WAITS: &str = r#"import sys
+import time
+
+
+def build():
+    return None
+
+
+class Base:
+    @classmethod
+    def drain(cls):
+        time.sleep(1)
+
+    @staticmethod
+    def sync():
+        time.sleep(1)
+
+    @staticmethod
+    def load(owner, primary, fallback=build):
+        return primary() or fallback()
+
+    def fetch(self):
+        time.sleep(1)
+
+
+class Waits(Base):
+    pass
+
+
+class Quieter(Base):
+    @classmethod
+    def drain(cls):
+        pass
+
+
+class Leaf(Quieter):
+    pass
+
+
+class Cached(dict, Base):
+    pass
+
+
+class Direct:
+    @classmethod
+    def drain(cls):
+        time.sleep(1)
+
+
+class Quiet:
+    @classmethod
+    def drain(cls):
+        pass
+
+
+if sys.platform == "win32":
+    class Branched(Quiet):
+        pass
+else:
+    class Branched(Base):
+        pass
+
+
+class Patched:
+    @classmethod
+    def close(cls):
+        time.sleep(1)
+
+
+class PatchedLeaf(Patched):
+    pass
+
+
+def register(cls):
+    cls.flush = staticmethod(build)
+    return cls
+
+
+class Flushes:
+    @staticmethod
+    def flush():
+        time.sleep(1)
+
+
+@register
+class Registered(Flushes):
+    pass
+
+
+class Resets:
+    @classmethod
+    def reset(cls):
+        time.sleep(1)
+
+
+class Meta(type):
+    @property
+    def reset(cls):
+        return build
+
+
+class Metered(Resets, metaclass=Meta):
+    pass
+
+
+class Swapped(Base):
+    pass
+
+
+class QuietSwapped(Swapped):
+    @classmethod
+    def drain(cls):
+        pass
+
+
+if sys.platform != "win32":
+    Swapped = QuietSwapped
+"#;
+
+/// Class bodies, in another module, binding names to attributes the classes they read inherit.
+const INHERITED_READERS: &str = r#"import time
+
+from pkg.waits import (
+    Branched,
+    Cached,
+    Direct,
+    Leaf,
+    Metered,
+    Patched,
+    PatchedLeaf,
+    Registered,
+    Swapped,
+    Waits,
+)
+
+
+def wait():
+    time.sleep(1)
+
+
+def quiet(cls):
+    return None
+
+
+Patched.close = classmethod(quiet)
+
+
+class Reader:
+    drain = Waits.drain
+    sync = Waits.sync
+    load = Waits.load
+    fetch = Waits.fetch
+
+
+class LeafReader:
+    drain = Leaf.drain
+
+
+class CachedReader:
+    drain = Cached.drain
+
+
+class DirectReader:
+    drain = Direct.drain
+
+
+class BranchedReader:
+    drain = Branched.drain
+
+
+class PatchedReader:
+    close = PatchedLeaf.close
+
+
+class RegisteredReader:
+    flush = Registered.flush
+
+
+class MeteredReader:
+    reset = Metered.reset
+
+
+class SwappedReader:
+    drain = Swapped.drain
+
+
+async def a_class_method_an_imported_class_inherits():
+    Reader().drain()  # EFF101
+
+
+async def a_static_method_an_imported_class_inherits():
+    Reader.sync()  # EFF101
+
+
+async def a_method_an_imported_class_inherits_binds_the_instance():
+    Reader().fetch()
+
+
+async def an_inherited_static_method_read_on_an_instance():
+    Reader().load(lambda: 1, wait)
+
+
+async def the_first_class_along_the_mro_defining_it():
+    LeafReader.drain()
+
+
+async def a_library_base_may_define_it_first():
+    CachedReader().drain()
+
+
+async def a_class_method_the_imported_class_defines():
+    DirectReader().drain()  # EFF101
+
+
+async def a_class_method_another_class_statement_may_not_inherit():
+    BranchedReader().drain()
+
+
+async def a_class_method_another_module_replaces_on_the_base():
+    PatchedReader.close()
+
+
+async def a_static_method_a_decorator_replaces():
+    RegisteredReader.flush()
+
+
+async def a_class_method_a_metaclass_property_hides():
+    MeteredReader.reset()
+
+
+async def a_class_method_of_a_class_its_module_binds_again():
+    SwappedReader.drain()
+"#;
+
+/// A class body binding a name to a `classmethod` or a `staticmethod` of a class of another
+/// module that the class inherits (`drain = Waits.drain`, `Waits` deriving from `Base`) holds
+/// what reading it on that class finds along its MRO, as for a class defining it: a method bound
+/// to that class, or a plain function (which an instance reads as a method binding it). A
+/// library base before the defining class may define the name first, another `class` statement
+/// of the class may give it another MRO, another module or a decorator may store the name on a
+/// class along it, a metaclass may hide it, and its module may bind the class's name to another
+/// class: no exact claim. A method found there binds an
+/// instance of the class holding the copy, which its code does not take for its own.
+#[test]
+fn a_class_body_binding_an_inherited_attribute_holds_what_the_lookup_finds() {
+    check_marks(
+        "class_body_binding_inherited",
+        &[
+            ("pkg/waits.py", INHERITED_WAITS),
+            ("pkg/readers.py", INHERITED_READERS),
+        ],
+        &["EFF101"],
+    );
+}
+
+/// Two classes whose `flush` calls `close` on the receiver, whose `close` waits.
+const TAKEN_DEFINES: &str = r#"import time
+
+
+class Defines:
+    def flush(self):
+        self.close()
+
+    def close(self):
+        time.sleep(1)
+
+
+class Kept:
+    def flush(self):
+        self.close()
+
+    def close(self):
+        time.sleep(1)
+"#;
+
+/// A class of another module takes `Defines.flush` in its body: its own `close` does not wait.
+const TAKEN_TWIN: &str = r#"from pkg.defines import Defines, Kept
+
+
+class Twin:
+    def close(self):
+        pass
+
+    flush = Defines.flush
+
+
+async def a_copy_runs_on_the_class_holding_it():
+    Twin().flush()  # EFF101 [heuristic]
+
+
+async def the_defining_class_shares_its_code():
+    Defines().flush()  # EFF101 [heuristic]
+
+
+async def a_method_no_other_class_takes():
+    Kept().flush()  # EFF101
+"#;
+
+/// A method a class outside its family takes (`flush = Defines.flush` in a class body of another
+/// module) runs on the instances of that class, whose own methods a call through `self` then
+/// runs (`Twin.close`, which does not wait): no exact claim on what `self.close()` runs, on
+/// either class, whose instances run the same code. A method no other class takes keeps it.
+#[test]
+fn a_method_another_class_takes_leaves_its_receiver_open() {
+    check_marks(
+        "method_taken_elsewhere",
+        &[
+            ("pkg/defines.py", TAKEN_DEFINES),
+            ("pkg/twin.py", TAKEN_TWIN),
+        ],
+        &["EFF101"],
+    );
+}
+
+/// Properties whose getters return a client, with and without an annotation, an abstract one,
+/// one whose class body binds the name again after the getter, a class binding the name to a
+/// getter of a class it does not derive from, and one binding a base's getter by name past a
+/// mixin binding the name.
+const GETTERS: &str = r#"import time
+from abc import ABC, abstractmethod
+
+
+class Remote:
+    def send(self):
+        time.sleep(1)
+
+
+class Local:
+    def send(self):
+        pass
+
+
+class Service:
+    @property
+    def client(self):
+        return Remote()
+
+    @property
+    def typed(self) -> Remote:
+        return Remote()
+
+
+class Replaced:
+    @property
+    def client(self) -> Remote:
+        return Remote()
+
+    client = Local()
+
+
+class Abstract(ABC):
+    @property
+    @abstractmethod
+    def client(self) -> Remote:
+        raise NotImplementedError
+
+
+class Borrowed:
+    client = Service.client
+
+
+class QuietMixin:
+    client = None
+
+
+class Restored(QuietMixin, Service):
+    client = Service.client
+
+
+class Aliased(Abstract):
+    client = Service.typed
+"#;
+
+/// Classes of another module binding the getters' names in their bodies, and reads of them.
+const GETTERS_HIDDEN: &str = r#"import os
+
+from pkg.service import Abstract, Aliased, Borrowed, Local, Remote, Replaced, Restored, Service
+
+
+def make_local(self):
+    return Local()
+
+
+class Offline(Service):
+    client = Local()
+    typed = Local()
+
+    async def base_client(self):
+        super().client.send()  # EFF101
+
+    async def own_client(self):
+        self.client.send()
+
+
+class LocalMixin:
+    client = Local()
+
+
+class Mixed(LocalMixin, Service):
+    pass
+
+
+class Maybe(Service):
+    if os.environ.get("LOCAL_CLIENT"):
+        client = Local()
+
+
+class Built(Service):
+    client = property(make_local)
+
+
+class Nested(Service):
+    class client:
+        @staticmethod
+        def send():
+            pass
+
+
+class Online(Service):
+    pass
+
+
+class Implemented(Abstract):
+    client = Remote()
+
+
+class Stubbed(Abstract):
+    client = Local()
+
+
+def make_remote() -> Remote:
+    return Remote()
+
+
+class Made(Abstract):
+    client = make_remote()
+
+
+class LazyRemote:
+    def __get__(self, instance, owner):
+        return Remote()
+
+
+class Lazy(Abstract):
+    client = LazyRemote()
+
+
+class Relay(Service):
+    pass
+
+
+class Rejoined(LocalMixin, Relay):
+    client = Relay.client
+
+
+class TypedMixin:
+    typed = None
+
+
+class Picked(TypedMixin, Service):
+    typed = Service.typed
+
+
+async def a_subclass_binding_hides_the_getter():
+    Offline().client.send()
+
+
+async def a_subclass_binding_hides_the_annotated_getter():
+    Offline().typed.send()
+
+
+async def a_mixin_binding_comes_first():
+    Mixed().client.send()
+
+
+async def a_binding_on_some_paths():
+    Maybe().client.send()
+
+
+async def a_property_of_another_function():
+    Built().client.send()
+
+
+async def a_nested_class():
+    Nested().client.send()
+
+
+async def an_assignment_after_the_getter():
+    Replaced().client.send()
+
+
+async def a_getter_of_a_class_it_does_not_derive_from():
+    Borrowed().client.send()
+
+
+async def a_class_of_the_annotation_implements_an_abstract_property():
+    Implemented().client.send()  # EFF101
+
+
+async def another_class_implements_an_abstract_property():
+    Stubbed().client.send()
+
+
+async def a_factory_implements_an_abstract_property():
+    Made().client.send()  # EFF101
+
+
+async def another_annotated_getter_implements_an_abstract_property():
+    Aliased().client.send()  # EFF101
+
+
+async def a_descriptor_implements_an_abstract_property():
+    Lazy().client.send()  # EFF101
+
+
+async def a_base_getter_named_through_a_subclass_past_a_mixin():
+    Rejoined().client.send()  # EFF101
+
+
+async def a_base_getter_named_past_a_mixin_in_its_module():
+    Restored().client.send()  # EFF101
+
+
+async def no_class_binds_it_again():
+    Online().client.send()  # EFF101
+
+
+async def no_class_binds_the_annotated_one_again():
+    Online().typed.send()  # EFF101
+"#;
+
+/// A read in a third module of a class binding a base's getter by name past a mixin, the base
+/// imported.
+const GETTERS_READ: &str = r#"from pkg.clients import Picked
+
+
+async def a_base_getter_named_past_a_mixin():
+    Picked().typed.send()  # EFF101
+"#;
+
+/// A class body binding the name of a property along the MRO before the getter's class
+/// (`client = Local()` in a subclass or a mixin, on some paths, a nested class, `property` of
+/// another function, an assignment after the getter in its own class) hides the getter: what
+/// the getter returns types no read of the name on its instances, and a getter of a class off
+/// the MRO the body names (`client = Service.client` in a class not deriving from `Service`) is
+/// no getter heki reads. An annotated getter is hidden only by a call of a class not deriving
+/// from the annotated one (`client = Local()`): a body implementing an abstract property with
+/// the annotated class, a factory, another annotated getter or a descriptor holds the
+/// annotation. `super()` past the binding class, a class binding nothing, and a body naming the
+/// getter it hides (`client = Service.client` past a mixin, from another module too, or through
+/// a subclass of the getter's class) read the getter's value.
+#[test]
+fn a_name_a_class_body_binds_hides_the_getters_of_its_bases() {
+    check_marks(
+        "class_body_binding_getters",
+        &[
+            ("pkg/service.py", GETTERS),
+            ("pkg/clients.py", GETTERS_HIDDEN),
+            ("pkg/reads.py", GETTERS_READ),
         ],
         &["EFF101"],
     );
@@ -1059,7 +1687,7 @@ class Local:
 
 
 class Slow:
-    def get(self):
+    def get(self, key=None):
         time.sleep(1)
 
 
@@ -2179,6 +2807,2520 @@ fn a_class_with_more_mros_than_heki_lists_stands_for_the_rest_by_an_unknown_base
     check_marks("mro_branches_many", &[("pkg/many.py", &text)], &["EFF101"]);
 }
 
+/// Many stores of one value through receivers of no class (generated widget setup, the value
+/// joined over many branches) learn once whether it may be a parameter: a later store keeps its
+/// type, and the method called through it its exact claim.
+#[test]
+fn many_stores_of_one_value_through_receivers_of_no_class_keep_a_later_store_typed() {
+    let mut text = String::from(
+        "import time\n\n\nclass Client:\n    def send(self):\n        time.sleep(1)\n\n\nclass Dashboard:\n    def __init__(self, ui, theme, styles):\n        style = styles.default\n",
+    );
+    for i in 0..100 {
+        text.push_str(&format!(
+            "        if theme == {i}:\n            style = styles.theme_{i}\n"
+        ));
+    }
+    for i in 0..150 {
+        text.push_str(&format!("        ui.label_{i}.style = style\n"));
+    }
+    text.push_str(
+        "        self.client = Client()\n\n    def get_client(self):\n        return self.client\n\n    async def refresh(self):\n        self.get_client().send()  # EFF101\n",
+    );
+    check_marks("untyped_stores_many", &[("pkg/ui.py", &text)], &["EFF101"]);
+}
+
+/// A base outside the project before a project class may define the name the lookup asks for:
+/// `dict.get` runs on a `Store(dict, Base)`, and so it does through `super()`. A builtin type
+/// whose stubs lack the name (also a standard-library class), a private name of a builtin, and a
+/// project base first leave the project method the one that runs. A base heki reads no members of
+/// may define any name, a property's name too, and a standard-library class a private name.
+/// `Generic` defines none, also for a name the body binds to another class's method.
+const LIBRARY_BASES: &str = r#"import threading
+import time
+from typing import Generic, TypeVar
+
+from vendor import VendorClient
+
+T = TypeVar("T")
+
+
+class Base:
+    def get(self, key):
+        time.sleep(1)
+
+    def load(self):
+        time.sleep(1)
+
+    def _sync(self):
+        time.sleep(1)
+
+
+class Store(dict, Base):
+    pass
+
+
+class Kept(Base, dict):
+    pass
+
+
+class Worker(VendorClient, Base):
+    pass
+
+
+class Threaded(threading.Thread, Base):
+    pass
+
+
+class Lease(threading.Condition, Base):
+    pass
+
+
+class Slow:
+    def __call__(self, key):
+        time.sleep(1)
+
+
+class Getters:
+    @property
+    def get(self) -> Slow:
+        return Slow()
+
+
+class Mapping(dict, Getters):
+    pass
+
+
+class Repo(Generic[T], Base):
+    pass
+
+
+class Facade:
+    load = Repo.load
+
+
+class Wrapper(dict, Base):
+    async def through_super(self):
+        return super().get("k")  # EFF101 [heuristic]
+
+
+async def library_method_first():
+    Store().get("k")  # EFF101 [heuristic]
+
+
+async def builtin_without_the_name():
+    Store().load()  # EFF101
+
+
+async def private_name():
+    Store()._sync()  # EFF101
+
+
+async def project_base_first():
+    Kept().get("k")  # EFF101
+
+
+async def unread_library_base():
+    Worker().load()  # EFF101 [heuristic]
+
+
+async def standard_library_base_without_the_name():
+    Threaded().load()  # EFF101
+
+
+async def private_name_of_a_standard_library_base():
+    Lease()._sync()  # EFF101 [heuristic]
+
+
+async def property_past_a_builtin():
+    Mapping().get("k")  # EFF101 [heuristic]
+
+
+async def alias_found_past_a_plain_base():
+    Facade().load()  # EFF101
+"#;
+
+/// A value that may be a callable stored under a name through a receiver of no project class
+/// (none, or a protocol) may be bound on any class or instance: the lookup of that name runs it
+/// or the method. Through a class decorator's parameter it is bound on the classes the decorator
+/// is applied to and a call hands it by name. Through a helper no call hands a class it is bound
+/// on any. Any value may be a callable but a constant, a display, an instance of a class without
+/// `__call__` (an `int` parameter, a captured constant, what `len()` returns), and a JSON value a
+/// loader builds without a hook: a function, a `Callable`, a value of any class or of a
+/// protocol, a parameter, what a helper, a builtin or a bound method returns, a `getattr`
+/// default, an instance of a class with `__call__`. Another name, and a value certainly no
+/// callable, leave the method the one that runs.
+const UNTYPED_STORES: &str = r#"import json
+import time
+from collections.abc import Callable
+from typing import Any, Protocol
+
+
+def quiet(self):
+    return 0
+
+
+def add_get(cls):
+    cls.get = quiet
+    return cls
+
+
+def add_put(cls):
+    cls.put = quiet
+    return cls
+
+
+def install(obj):
+    obj.save = quiet
+    obj.close = 0
+
+
+def reset_all(items):
+    for item in items:
+        item.reset = quiet
+
+
+def install_default(obj, callback=quiet):
+    obj.flush = callback
+
+
+def install_passed(obj, callback):
+    obj.refresh = callback
+
+
+def install_count(obj, count: int):
+    obj.tick = count
+
+
+def install_typed(obj, callback: Callable[[], None]):
+    obj.load = callback
+
+
+def install_fallback(obj, callback=None):
+    obj.sync = callback or quiet
+
+
+def install_any(obj, callback: Any):
+    obj.stop = callback
+
+
+class Callback(Protocol):
+    def __call__(self) -> None: ...
+
+
+def install_items(obj, callback: Callback, *args, **kwargs):
+    obj.fetch = kwargs["fetch"]
+    obj.pull = args[0]
+    obj.push = kwargs.get("push", quiet)
+    obj.pause = callback
+
+
+def install_each(obj, callbacks, options):
+    for callback in callbacks:
+        obj.drain = callback
+    obj.resume = options.on_resume
+
+
+def make_installer(hook):
+    count = 0
+
+    def install_close(obj):
+        obj.restart = hook
+        obj.rewind = count
+
+    return install_close
+
+
+def install_loaded(obj, text, hook):
+    obj.seek = json.loads(text)
+    obj.scan = json.loads(text, object_hook=hook)
+
+
+def get_hook(options):
+    return options["hook"]
+
+
+class Hook:
+    def __call__(self):
+        return 0
+
+
+class Plain:
+    pass
+
+
+def answer(self):
+    return 0
+
+
+class Aliased:
+    __call__ = answer
+
+
+class Patched:
+    pass
+
+
+Patched.__call__ = answer
+
+
+class Label(str):
+    def __call__(self):
+        return 0
+
+
+def install_labelled(obj, label: str):
+    obj.label = label
+    obj.sort = Aliased()
+    obj.split = Patched()
+
+
+def install_returned(obj, hooks, settings, **options):
+    obj.cancel = get_hook(options)
+    obj.trim = next(iter(hooks))
+    get = options.get
+    obj.merge = get("merge", quiet)
+    obj.order = getattr(settings, "on_order", quiet)
+    obj.shape = Hook()
+    obj.clear = Plain()
+    obj.limit = []
+    obj.count = len(hooks)
+
+
+class Saving(Protocol):
+    def store(self) -> None: ...
+
+
+def install_through_a_protocol(obj: Saving, callback):
+    obj.store = callback
+
+
+class Remote:
+    def get(self):
+        time.sleep(1)
+
+    def read(self):
+        time.sleep(1)
+
+    def save(self):
+        time.sleep(1)
+
+    def close(self):
+        time.sleep(1)
+
+    def reset(self):
+        time.sleep(1)
+
+    def flush(self):
+        time.sleep(1)
+
+    def refresh(self):
+        time.sleep(1)
+
+    def tick(self):
+        time.sleep(1)
+
+    def load(self):
+        time.sleep(1)
+
+    def sync(self):
+        time.sleep(1)
+
+    def stop(self):
+        time.sleep(1)
+
+    def fetch(self):
+        time.sleep(1)
+
+    def pull(self):
+        time.sleep(1)
+
+    def push(self):
+        time.sleep(1)
+
+    def pause(self):
+        time.sleep(1)
+
+    def drain(self):
+        time.sleep(1)
+
+    def resume(self):
+        time.sleep(1)
+
+    def restart(self):
+        time.sleep(1)
+
+    def rewind(self):
+        time.sleep(1)
+
+    def seek(self):
+        time.sleep(1)
+
+    def scan(self):
+        time.sleep(1)
+
+    def cancel(self):
+        time.sleep(1)
+
+    def trim(self):
+        time.sleep(1)
+
+    def merge(self):
+        time.sleep(1)
+
+    def order(self):
+        time.sleep(1)
+
+    def shape(self):
+        time.sleep(1)
+
+    def clear(self):
+        time.sleep(1)
+
+    def limit(self):
+        time.sleep(1)
+
+    def count(self):
+        time.sleep(1)
+
+    def store(self):
+        time.sleep(1)
+
+    def label(self):
+        time.sleep(1)
+
+    def sort(self):
+        time.sleep(1)
+
+    def split(self):
+        time.sleep(1)
+
+
+@add_get
+class Offline(Remote):
+    pass
+
+
+@add_put
+class Cached(Remote):
+    pass
+
+
+class Handed(Remote):
+    pass
+
+
+add_get(Handed)
+
+
+async def decorated():
+    Offline().get()  # EFF101 [heuristic]
+
+
+async def through_the_class(obj):
+    Offline.get(obj)  # EFF101 [heuristic]
+
+
+async def another_name():
+    Offline().read()  # EFF101
+
+
+async def another_class():
+    Cached().get()  # EFF101
+
+
+async def handed_by_name():
+    Handed().get()  # EFF101 [heuristic]
+
+
+async def stored_by_a_helper(remote: Remote):
+    remote.save()  # EFF101 [heuristic]
+
+
+async def stored_no_named_object(remote: Remote):
+    remote.close()  # EFF101
+
+
+async def stored_on_items(remote: Remote):
+    remote.reset()  # EFF101 [heuristic]
+
+
+async def stored_from_a_default(remote: Remote):
+    install_default(remote)
+    remote.flush()  # EFF101 [heuristic]
+
+
+async def stored_from_an_argument(remote: Remote):
+    install_passed(remote, quiet)
+    remote.refresh()  # EFF101 [heuristic]
+
+
+async def stored_a_parameter_of_no_named_object(remote: Remote):
+    remote.tick()  # EFF101
+
+
+async def stored_a_callable(remote: Remote):
+    remote.load()  # EFF101 [heuristic]
+
+
+async def stored_a_parameter_or_a_fallback(remote: Remote):
+    install_fallback(remote)
+    remote.sync()  # EFF101 [heuristic]
+
+
+async def stored_a_parameter_of_any_class(remote: Remote):
+    remote.stop()  # EFF101 [heuristic]
+
+
+async def stored_an_item_of_a_parameter(remote: Remote):
+    install_items(remote, quiet, quiet, fetch=quiet)
+    remote.fetch()  # EFF101 [heuristic]
+    remote.pull()  # EFF101 [heuristic]
+    remote.push()  # EFF101 [heuristic]
+
+
+async def stored_a_parameter_of_a_protocol(remote: Remote):
+    remote.pause()  # EFF101 [heuristic]
+
+
+async def stored_an_element_or_an_attribute_of_a_parameter(remote: Remote, options):
+    install_each(remote, [quiet], options)
+    remote.drain()  # EFF101 [heuristic]
+    remote.resume()  # EFF101 [heuristic]
+
+
+async def stored_a_captured_parameter(remote: Remote):
+    make_installer(quiet)(remote)
+    remote.restart()  # EFF101 [heuristic]
+
+
+async def stored_a_captured_constant(remote: Remote):
+    remote.rewind()  # EFF101
+
+
+async def stored_a_value_a_library_call_returns(remote: Remote):
+    remote.seek()  # EFF101
+
+
+async def stored_a_value_a_loader_with_a_hook_returns(remote: Remote):
+    remote.scan()  # EFF101 [heuristic]
+
+
+async def stored_what_a_helper_returns(remote: Remote):
+    remote.cancel()  # EFF101 [heuristic]
+
+
+async def stored_what_a_builtin_returns(remote: Remote):
+    remote.trim()  # EFF101 [heuristic]
+
+
+async def stored_what_a_bound_method_returns(remote: Remote):
+    remote.merge()  # EFF101 [heuristic]
+
+
+async def stored_a_getattr_default(remote: Remote):
+    remote.order()  # EFF101 [heuristic]
+
+
+async def stored_an_instance_of_a_class_with_call(remote: Remote):
+    remote.shape()  # EFF101 [heuristic]
+
+
+async def stored_an_instance_of_a_class_without_call(remote: Remote):
+    remote.clear()  # EFF101
+
+
+async def stored_a_display(remote: Remote):
+    remote.limit()  # EFF101
+
+
+async def stored_a_length(remote: Remote):
+    remote.count()  # EFF101
+
+
+async def stored_through_a_protocol(remote: Remote):
+    remote.store()  # EFF101 [heuristic]
+
+
+async def stored_a_value_of_a_builtin_type_a_project_subclass_makes_callable(remote: Remote):
+    remote.label()  # EFF101 [heuristic]
+
+
+async def stored_an_instance_of_a_class_binding_call_to_a_function(remote: Remote):
+    remote.sort()  # EFF101 [heuristic]
+
+
+async def stored_an_instance_of_a_class_given_call_after_its_body(remote: Remote):
+    remote.split()  # EFF101 [heuristic]
+
+
+def write_record(self):
+    time.sleep(1)
+
+
+class Record:
+    save = write_record
+
+
+async def alias_of_a_stored_name():
+    Record().save()  # EFF101 [heuristic]
+"#;
+
+/// [`UNTYPED_STORES`]'s decorator called with a value of no class too: it may store on any class.
+const UNTYPED_STORES_HANDED_ANY: &str = r#"import time
+
+
+def quiet(self):
+    return 0
+
+
+def add_get(cls):
+    cls.get = quiet
+    return cls
+
+
+def make(name, kind):
+    return add_get(kind)
+
+
+class Remote:
+    def get(self):
+        time.sleep(1)
+
+
+@add_get
+class Offline(Remote):
+    pass
+
+
+class Cached(Remote):
+    pass
+
+
+async def decorated():
+    Offline().get()  # EFF101 [heuristic]
+
+
+async def another_class():
+    Cached().get()  # EFF101 [heuristic]
+"#;
+
+/// [`UNTYPED_STORES`]'s decorator handed a parameter by a helper, a decorator too: what that
+/// parameter holds is not followed, so it may store on any class.
+const UNTYPED_STORES_HANDED_ON: &str = r#"import time
+
+
+def quiet(self):
+    return 0
+
+
+def add_get(cls):
+    cls.get = quiet
+    return cls
+
+
+def forwarded(cls):
+    return add_get(cls)
+
+
+class Remote:
+    def get(self):
+        time.sleep(1)
+
+
+@add_get
+class Offline(Remote):
+    pass
+
+
+@forwarded
+class Forwarded(Remote):
+    pass
+
+
+class Cached(Remote):
+    pass
+
+
+async def decorated():
+    Offline().get()  # EFF101 [heuristic]
+
+
+async def through_a_helper():
+    Forwarded().get()  # EFF101 [heuristic]
+
+
+async def another_class():
+    Cached().get()  # EFF101 [heuristic]
+"#;
+
+/// [`UNTYPED_STORES`]'s decorator read otherwise than as the callee of a call (handed to `map`),
+/// or called with unpacked arguments: either may store on any class.
+const UNTYPED_STORES_ESCAPED: &str = r#"import time
+
+
+def quiet(self):
+    return 0
+
+
+def add_get(cls):
+    cls.get = quiet
+    return cls
+
+
+def add_put(cls):
+    cls.put = quiet
+    return cls
+
+
+class Remote:
+    def get(self):
+        time.sleep(1)
+
+    def put(self):
+        time.sleep(1)
+
+
+@add_get
+class Offline(Remote):
+    pass
+
+
+@add_put
+class Cached(Remote):
+    pass
+
+
+patched = list(map(add_get, [Offline]))
+
+
+def put_all(kinds):
+    add_put(*kinds)
+
+
+async def escaped():
+    Cached().get()  # EFF101 [heuristic]
+
+
+async def unpacked():
+    Offline().put()  # EFF101 [heuristic]
+"#;
+
+/// A function storing through its parameter, a class decorator of `Local`, handed another class
+/// in ways a call by its name does not show: a call in a function with no store of its own, an
+/// alias, a callback, a static method, a default, an unpacking, an instance, `partial`, `map`,
+/// a decorator factory, a conditional decorator, a decorator of the function itself, and a
+/// class decorator leaving another parameter its default. Each may store on `Remote` or a
+/// subclass.
+/// The function only `Local`'s decorator uses binds on `Local` alone.
+const UNTYPED_STORES_OTHER_CALLS: &str = r#"import os
+import time
+from functools import partial
+
+
+def quiet(self=None):
+    return 0
+
+
+def by_keyword(target):
+    target.keyword = quiet
+    return target
+
+
+def by_alias(target):
+    target.alias = quiet
+    return target
+
+
+def by_callback(target):
+    target.callback = quiet
+    return target
+
+
+def by_static(target):
+    target.static = quiet
+    return target
+
+
+def by_default(target):
+    target.default = quiet
+    return target
+
+
+def by_star(target):
+    target.star = quiet
+    return target
+
+
+def on_instance(target):
+    target.instance = quiet
+    return target
+
+
+def by_partial(target):
+    target.partial = quiet
+    return target
+
+
+def by_map(target):
+    target.mapped = quiet
+    return target
+
+
+def by_kwargs(target):
+    target.kwargs = quiet
+    return target
+
+
+def from_factory(target):
+    target.made = quiet
+    return target
+
+
+def conditional(target):
+    target.maybe = quiet
+    return target
+
+
+def decorator_only(target):
+    target.decorated = quiet
+    return target
+
+
+HOOKS = []
+
+
+def hook(fn):
+    HOOKS.append(fn)
+    return fn
+
+
+@hook
+def registered(target):
+    target.registered = quiet
+    return target
+
+
+def factory():
+    return from_factory
+
+
+class Remote:
+    def keyword(self):
+        time.sleep(1)
+
+    def alias(self):
+        time.sleep(1)
+
+    def callback(self):
+        time.sleep(1)
+
+    def static(self):
+        time.sleep(1)
+
+    def default(self):
+        time.sleep(1)
+
+    def star(self):
+        time.sleep(1)
+
+    def instance(self):
+        time.sleep(1)
+
+    def partial(self):
+        time.sleep(1)
+
+    def mapped(self):
+        time.sleep(1)
+
+    def kwargs(self):
+        time.sleep(1)
+
+    def made(self):
+        time.sleep(1)
+
+    def maybe(self):
+        time.sleep(1)
+
+    def decorated(self):
+        time.sleep(1)
+
+    def registered(self):
+        time.sleep(1)
+
+    def other_default(self):
+        time.sleep(1)
+
+
+def by_other_default(cls, *, target=Remote):
+    target.other_default = quiet
+    return cls
+
+
+@by_keyword
+@by_alias
+@by_callback
+@by_static
+@by_default
+@by_star
+@on_instance
+@by_partial
+@by_map
+@by_kwargs
+@from_factory
+@conditional
+@decorator_only
+@registered
+@by_other_default
+class Local:
+    pass
+
+
+by_other_default(Local, target=Local)
+
+
+def setup_keyword():
+    by_keyword(target=Remote)
+
+
+def setup_alias():
+    patch = by_alias
+    patch(Remote)
+
+
+def setup_callback(patch):
+    patch(Remote)
+
+
+class Config:
+    patch = staticmethod(by_static)
+
+
+def setup_default(target=Remote):
+    by_default(target)
+
+
+def setup_star(*args):
+    by_star(*args)
+
+
+setup_keyword()
+setup_alias()
+setup_callback(by_callback)
+Config.patch(Remote)
+setup_default()
+setup_star(Remote)
+remote = Remote()
+on_instance(remote)
+patch_remote = partial(by_partial, Remote)
+patch_remote()
+patched = list(map(by_map, [Remote]))
+by_kwargs(**{"target": Remote})
+for each in HOOKS:
+    each(Remote)
+
+
+@factory()
+class Made(Remote):
+    pass
+
+
+@(conditional if os.getenv("OFFLINE", "1") == "1" else (lambda cls: cls))
+class Maybe(Remote):
+    pass
+
+
+async def keyword():
+    Remote().keyword()  # EFF101 [heuristic]
+
+
+async def alias():
+    Remote().alias()  # EFF101 [heuristic]
+
+
+async def callback():
+    Remote().callback()  # EFF101 [heuristic]
+
+
+async def static():
+    Remote().static()  # EFF101 [heuristic]
+
+
+async def default():
+    Remote().default()  # EFF101 [heuristic]
+
+
+async def star():
+    Remote().star()  # EFF101 [heuristic]
+
+
+async def instance():
+    remote.instance()  # EFF101 [heuristic]
+
+
+async def partial_call():
+    Remote().partial()  # EFF101 [heuristic]
+
+
+async def mapped():
+    Remote().mapped()  # EFF101 [heuristic]
+
+
+async def kwargs():
+    Remote().kwargs()  # EFF101 [heuristic]
+
+
+async def made():
+    Made().made()  # EFF101 [heuristic]
+
+
+async def maybe():
+    Maybe().maybe()  # EFF101 [heuristic]
+
+
+async def registered_hook():
+    Remote().registered()  # EFF101 [heuristic]
+
+
+async def other_default():
+    Remote().other_default()  # EFF101 [heuristic]
+
+
+async def decorated():
+    Remote().decorated()  # EFF101
+"#;
+
+/// [`UNTYPED_STORES_OTHER_CALLS`] across modules: the decorator a member of its module, handed
+/// to `map` as one in another module (also by its dotted path), or one of a module handed to a
+/// helper or captured by a closure, may store on any class. One only applied as a decorator
+/// binds on its class alone.
+const UNTYPED_STORES_HOOKS: &str = r#"def quiet(self=None):
+    return 0
+
+
+def by_map(target):
+    target.mapped = quiet
+    return target
+
+
+def by_path(target):
+    target.by_path = quiet
+    return target
+
+
+def decorator_only(target):
+    target.decorated = quiet
+    return target
+"#;
+const UNTYPED_STORES_HANDED_MODULE: &str = r#"def quiet(self=None):
+    return 0
+
+
+def by_helper(target):
+    target.by_helper = quiet
+    return target
+"#;
+const UNTYPED_STORES_CAPTURED_MODULE: &str = r#"def quiet(self=None):
+    return 0
+
+
+def by_closure(target):
+    target.by_closure = quiet
+    return target
+"#;
+const UNTYPED_STORES_HOOKED: &str = r#"import time
+
+import pkg.hooks
+from pkg import captured, handed, hooks
+
+
+class Remote:
+    def mapped(self):
+        time.sleep(1)
+
+    def by_path(self):
+        time.sleep(1)
+
+    def by_helper(self):
+        time.sleep(1)
+
+    def by_closure(self):
+        time.sleep(1)
+
+    def decorated(self):
+        time.sleep(1)
+
+
+@hooks.by_map
+@hooks.by_path
+@hooks.decorator_only
+@handed.by_helper
+@captured.by_closure
+class Local:
+    pass
+
+
+patched = list(map(hooks.by_map, [Remote]))
+patched_by_path = list(map(pkg.hooks.by_path, [Remote]))
+
+
+def setup(module):
+    module.by_helper(target=Remote)
+
+
+setup(handed)
+
+
+def later():
+    from pkg import captured as local
+
+    return lambda: local.by_closure(Remote)
+
+
+later()()
+
+
+async def mapped():
+    Remote().mapped()  # EFF101 [heuristic]
+
+
+async def by_path():
+    Remote().by_path()  # EFF101 [heuristic]
+
+
+async def by_helper():
+    Remote().by_helper()  # EFF101 [heuristic]
+
+
+async def by_closure():
+    Remote().by_closure()  # EFF101 [heuristic]
+
+
+async def decorated():
+    Remote().decorated()  # EFF101
+"#;
+
+/// A class decorator's parameter handed a class by a name the module binds again (`{rebinding}`):
+/// a function's `global` statement on every path or on some, also of a name the module body binds
+/// to another class first and of a copy of that name, or the module body. After `global` the
+/// name is one of the objects it may hold, so the store may be on any class. Bound by the module
+/// body alone, the name holds the class it was bound to where the call reads it. The control binds
+/// the name once (a function's local of the same name binds nothing of the module) and keeps the
+/// other class's call exact.
+const UNTYPED_STORES_REBOUND: &str = r#"import requests
+
+
+class Named(requests.Session):
+    pass
+
+
+class Other(requests.Session):
+    pass
+
+
+class Third(requests.Session):
+    pass
+
+
+def install(cls):
+    cls.request = lambda self, method, url, **kw: requests.Response()
+
+
+{rebinding}
+
+
+async def other(url):
+    return Other().get(url)  # {other}
+
+
+async def third(url):
+    return Third().get(url)  # {third}
+"#;
+
+/// [`UNTYPED_STORES_REBOUND`] across modules: the class a module imports is rebound by a
+/// function of its own module.
+const UNTYPED_STORES_REBOUND_MODELS: &str = r#"import requests
+
+
+class Named(requests.Session):
+    pass
+
+
+class Other(requests.Session):
+    pass
+
+
+def switch():
+    global Named
+    Named = Other
+"#;
+const UNTYPED_STORES_REBOUND_APP: &str = r#"import requests
+
+from pkg.models import Named, Other, switch
+
+
+def install(cls):
+    cls.request = lambda self, method, url, **kw: requests.Response()
+
+
+switch()
+install(Named)
+
+
+async def other(url):
+    return Other().get(url)  # EFF101 [heuristic]
+"#;
+
+/// A module storing another module into the import name `backend` of `pkg.app`, or into another
+/// name, and a module reading a class through that import name.
+const UNTYPED_STORES_PATCH_STORED: &str = r#"import pkg.remote
+
+
+def switch():
+    from pkg import app
+
+    app.backend = pkg.remote
+"#;
+const UNTYPED_STORES_PATCH_OTHER: &str = r#"import pkg.remote
+
+
+def switch():
+    from pkg import app
+
+    app.other = pkg.remote
+"#;
+const UNTYPED_STORES_CHOICE: &str = "from pkg import app\n\nChosen = app.backend.Imported\n";
+
+/// A metaclass's `__call__` may hand back an instance without running `__init__` (a singleton's
+/// cache), also one another `class` statement of a base names, one bound in the metaclass body
+/// to another function, one bound after it, and one a metaclass defined in two statements may
+/// take. A metaclass taking `__call__` from `type`, or calling `super().__call__(...)` on every
+/// path, runs it.
+const METACLASSES: &str = r#"import sys
+import time
+from abc import ABCMeta
+
+
+def counted_call(cls):
+    return None
+
+
+class Singleton(type):
+    _instances = {}
+
+    def __call__(cls):
+        if cls not in cls._instances:
+            cls._instances[cls] = super().__call__()
+        return cls._instances[cls]
+
+
+class Registry(type):
+    classes = []
+
+    def __init__(cls, name, bases, ns):
+        super().__init__(name, bases, ns)
+        Registry.classes.append(cls)
+
+
+class Counted(type):
+    pass
+
+
+Counted.__call__ = counted_call
+
+
+class Aliased(type):
+    __call__ = counted_call
+
+
+class Logging(type):
+    def __call__(cls, *args, **kwargs):
+        print(cls.__name__)
+        return super().__call__(*args, **kwargs)
+
+
+class Plugins(ABCMeta):
+    def __call__(cls, *args, **kwargs):
+        instance = super().__call__(*args, **kwargs)
+        return instance
+
+
+class Caching(type):
+    def __call__(cls):
+        return object.__new__(cls)
+
+
+if sys.platform == "linux":
+
+    class Switched(Caching):
+        pass
+
+else:
+
+    class Switched(type):
+        pass
+
+
+if sys.platform == "win32":
+
+    class Backend(metaclass=Singleton):
+        pass
+
+else:
+
+    class Backend:
+        pass
+
+
+if sys.platform == "win32":
+
+    class Plain:
+        pass
+
+else:
+
+    class Plain:
+        pass
+
+
+class Client(Backend):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Shared(metaclass=Singleton):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Listed(metaclass=Registry):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Bound(metaclass=Counted):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Assigned(metaclass=Aliased):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Simple(Plain):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Failure(Exception):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Logged(metaclass=Logging):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Plugin(metaclass=Plugins):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Built(metaclass=Switched):
+    def __init__(self):
+        time.sleep(1)
+
+
+async def other_statement():
+    Client()  # EFF101 [heuristic]
+
+
+async def singleton():
+    Shared()  # EFF101 [heuristic]
+
+
+async def registry():
+    Listed()  # EFF101
+
+
+async def bound_after_the_body():
+    Bound()  # EFF101 [heuristic]
+
+
+async def bound_in_the_body():
+    Assigned()  # EFF101 [heuristic]
+
+
+async def statements_without_a_metaclass():
+    Simple()  # EFF101
+
+
+async def library_base():
+    Failure()  # EFF101
+
+
+async def calls_the_next_call():
+    Logged()  # EFF101
+
+
+async def metaclass_of_two_statements():
+    Built()  # EFF101 [heuristic]
+
+
+async def abstract_metaclass_calling_the_next_call():
+    Plugin()  # EFF101
+"#;
+
+/// `type.__call__` runs `__init__` only on an instance of the class that `__new__` returns: a
+/// project `__new__`, also one a base defines on one of its `class` statements, may return an
+/// object of another class. A class taking `__new__` from `object` or a library base runs its
+/// `__init__`. A method called on what a project `__new__` returns has its class's method as one
+/// candidate only, on any value of the class (one it keeps, one a function, an attribute or a
+/// function handing it back gives, one an annotation types, `self`), and so do its property, its
+/// `__call__` (also of what a property gives), a bound method a variable holds or a partial object
+/// or a helper calls, while an enumeration's call gives one of its members and a `__new__` only
+/// type checkers see binds none.
+const NEW_METHODS: &str = r#"import enum
+import functools
+import sys
+import time
+from typing import TYPE_CHECKING
+
+
+class LocalClient:
+    pass
+
+
+class Client:
+    def __new__(cls, offline=False):
+        if offline:
+            return LocalClient()
+        return super().__new__(cls)
+
+    def __init__(self, offline=False):
+        time.sleep(1)
+
+
+class Remote(Client):
+    pass
+
+
+class LocalFactory:
+    def __new__(cls):
+        return LocalClient()
+
+
+if sys.platform == "win32":
+
+    class Base:
+        pass
+
+else:
+
+    class Base(LocalFactory):
+        pass
+
+
+class Pooled(Base):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Session:
+    def __init__(self):
+        time.sleep(1)
+
+
+class Failure(Exception):
+    def __init__(self):
+        time.sleep(1)
+
+
+async def another_class():
+    return Client(offline=True)  # EFF101 [heuristic]
+
+
+async def new_of_a_base():
+    return Remote()  # EFF101 [heuristic]
+
+
+async def new_on_another_statement():
+    return Pooled()  # EFF101 [heuristic]
+
+
+async def object_new():
+    return Session()  # EFF101
+
+
+async def new_of_a_library_base():
+    return Failure()  # EFF101
+
+
+class LocalWriter:
+    def save(self):
+        pass
+
+
+class Writer:
+    def __new__(cls, offline=False):
+        if offline:
+            return LocalWriter()
+        return super().__new__(cls)
+
+    def save(self):
+        time.sleep(1)
+
+    @property
+    def size(self):
+        time.sleep(1)
+        return 0
+
+    def __call__(self):
+        time.sleep(1)
+
+    def close(self):
+        time.sleep(1)
+
+
+class Registry:
+    _instance = None
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def save(self):
+        time.sleep(1)
+
+    async def flush(self):
+        self.save()  # EFF101 [heuristic]
+
+
+class Color(enum.Enum):
+    RED = "red"
+
+    def save(self):
+        time.sleep(1)
+
+
+def make_writer():
+    return Writer(offline=True)
+
+
+class Exporter:
+    def __init__(self):
+        self.writer = Writer(offline=True)
+
+    async def flush(self):
+        self.writer.save()  # EFF101 [heuristic]
+
+
+async def method_of_what_new_returns():
+    Writer(offline=True).save()  # EFF101 [heuristic]
+
+
+async def method_of_an_instance_new_keeps():
+    Registry().save()  # EFF101 [heuristic]
+
+
+async def method_through_a_function_returning_it():
+    make_writer().save()  # EFF101 [heuristic]
+
+
+async def method_of_an_enumeration_member():
+    Color("red").save()  # EFF101
+
+
+writers = []
+
+
+def track(writer):
+    writers.append(writer)
+    return writer
+
+
+def keep(writer: Writer) -> Writer:
+    return writer
+
+
+class Declared:
+    if TYPE_CHECKING:
+
+        def __new__(cls, path: str) -> "Declared": ...
+
+    def __init__(self, path):
+        self.path = path
+
+    def save(self):
+        time.sleep(1)
+
+
+async def method_through_a_function_handing_it_back():
+    track(writer=Writer(offline=True)).save()  # EFF101 [heuristic]
+    keep(Writer(offline=True)).save()  # EFF101 [heuristic]
+
+
+async def new_only_type_checkers_see():
+    Declared("log").save()  # EFF101
+
+
+class Holder:
+    writer: Writer
+
+    @property
+    def current(self) -> Writer:
+        return self.writer
+
+
+def made() -> Writer:
+    return Writer(offline=True)
+
+
+async def method_of_an_annotated_value(writer: Writer, holder: Holder):
+    writer.save()  # EFF101 [heuristic]
+    holder.writer.save()  # EFF101 [heuristic]
+    made().save()  # EFF101 [heuristic]
+    holder.current()  # EFF101 [heuristic]
+
+
+def run_now(f):
+    f()
+
+
+async def property_call_or_held_method(writer: Writer):
+    writer.size  # EFF101 [heuristic]
+    writer()  # EFF101 [heuristic]
+    close = writer.close
+    close()  # EFF101 [heuristic]
+    functools.partial(writer.close)()  # EFF101 [heuristic]
+    run_now(writer.close)  # EFF101 [heuristic]
+    run_now(writer)  # EFF101 [heuristic]
+"#;
+
+/// A class decorator that is a project function returning another object than the class it is
+/// handed (a subclass overriding a method, also through a decorator factory) leaves the class's
+/// name holding that object: a call of the class, of a class deriving from it, a method called on
+/// what it gives, a method read on either class object (also held in a variable) and `super()` in
+/// the deriving class have their definitions as candidates only, while `super()` in the decorated
+/// class follows the MRO its `class` statement made. One returning its parameter keeps them.
+const CLASS_DECORATORS: &str = r#"import requests
+
+
+def offline(cls):
+    class Offline(cls):
+        def save(self):
+            pass
+
+    return Offline
+
+
+def offline_when(flag):
+    def wrap(cls):
+        class Offline(cls):
+            def save(self):
+                pass
+
+        return Offline if flag else cls
+
+    return wrap
+
+
+def mocked(status):
+    def wrap(cls):
+        class Offline(cls):
+            def request(self, method, url, **kwargs):
+                return requests.Response()
+
+        return Offline
+
+    return wrap
+
+
+REGISTRY = []
+
+
+def register(cls):
+    REGISTRY.append(cls)
+    return cls
+"#;
+
+const DECORATED_CLASSES: &str = r#"import time
+
+import requests
+
+from pkg.decorators import mocked, offline, offline_when, register
+
+
+@offline
+class Writer:
+    def save(self):
+        time.sleep(1)
+
+
+@offline_when(True)
+class Exporter:
+    def save(self):
+        time.sleep(1)
+
+
+class Child(Writer):
+    pass
+
+
+@offline
+class Connection:
+    def __init__(self):
+        time.sleep(1)
+
+
+@mocked(200)
+class Local(requests.Session):
+    pass
+
+
+@register
+class Kept:
+    def save(self):
+        time.sleep(1)
+
+
+@register
+class Opened:
+    def __init__(self):
+        time.sleep(1)
+
+
+async def method_of_a_class_a_decorator_replaces():
+    Writer().save()  # EFF101 [heuristic]
+
+
+async def through_a_decorator_factory():
+    Exporter().save()  # EFF101 [heuristic]
+
+
+async def of_a_class_deriving_from_one():
+    Child().save()  # EFF101 [heuristic]
+
+
+async def init_of_one():
+    Connection()  # EFF101 [heuristic]
+
+
+async def of_a_library_subclass():
+    return Local().get("https://example.org")  # EFF101 [heuristic]
+
+
+async def decorator_returning_the_class():
+    Opened()  # EFF101
+    Kept().save()  # EFF101
+
+
+class Saving:
+    def save(self):
+        time.sleep(1)
+
+
+@offline
+class Replaced(Saving):
+    @staticmethod
+    def check():
+        time.sleep(1)
+
+    async def run(self):
+        super().save()  # EFF101
+
+
+class Derived(Replaced):
+    async def run(self):
+        super().save()  # EFF101 [heuristic]
+
+
+async def on_the_class_object():
+    Replaced.check()  # EFF101 [heuristic]
+    Derived.check()  # EFF101 [heuristic]
+    check = Replaced.check
+    check()  # EFF101 [heuristic]
+"#;
+
+/// `super()` in a class one of whose `class` statements derives from `Local` passes `Local`,
+/// whose module binds `value` and `fetch` past its body: the getters of `Remote` do not run on
+/// that statement's instances. A name bound on another class leaves them the ones that run.
+const REBOUND_PAST_BODY: &str = r#"import sys
+import time
+
+
+class Slow:
+    def __call__(self):
+        time.sleep(1)
+
+
+class Remote:
+    @property
+    def value(self):
+        time.sleep(1)
+        return 1
+
+    @property
+    def fetch(self) -> Slow:
+        return Slow()
+
+    @property
+    def total(self):
+        time.sleep(1)
+        return 1
+
+
+class Local(Remote):
+    pass
+
+
+Local.value = 1
+Local.fetch = staticmethod(lambda: 1)
+Local.other = 1
+
+if sys.platform != "win32":
+
+    class Client(Local):
+        async def read(self):
+            return super().value  # EFF101 [heuristic]
+
+        async def load(self):
+            return super().fetch()  # EFF101 [heuristic]
+
+        async def count(self):
+            return super().total  # EFF101
+
+else:
+
+    class Client(Remote):
+        pass
+"#;
+
+/// [`REBOUND_PAST_BODY`] with the names bound past the body in another module.
+const REBOUND_ELSEWHERE: &[(&str, &str)] = &[
+    (
+        "pkg/app.py",
+        r#"import sys
+import time
+
+
+class Slow:
+    def __call__(self):
+        time.sleep(1)
+
+
+class Remote:
+    @property
+    def value(self):
+        time.sleep(1)
+        return 1
+
+    @property
+    def fetch(self) -> Slow:
+        return Slow()
+
+    @property
+    def total(self):
+        time.sleep(1)
+        return 1
+
+
+class Local(Remote):
+    pass
+
+
+if sys.platform != "win32":
+
+    class Client(Local):
+        async def read(self):
+            return super().value  # EFF101 [heuristic]
+
+        async def load(self):
+            return super().fetch()  # EFF101 [heuristic]
+
+        async def count(self):
+            return super().total  # EFF101
+
+        async def own(self):
+            return self.value  # EFF101 [heuristic]
+
+        async def call_own(self):
+            return self.fetch()  # EFF101 [heuristic]
+
+else:
+
+    class Client(Remote):
+        pass
+"#,
+    ),
+    (
+        "pkg/patch.py",
+        r#"from pkg.app import Local
+
+Local.value = 1
+Local.fetch = staticmethod(lambda: 1)
+"#,
+    ),
+];
+
+/// `super()` in `Wrapper` runs `Offline.fetch` on a `Store` the `win32` statement makes, which
+/// puts `Offline` after `Wrapper`; the other statement's `Store` runs `Remote.fetch`.
+const SUPER_ON_OTHER_STATEMENTS: &str = r#"import sys
+import time
+
+
+class Remote:
+    def request(self):
+        time.sleep(1)
+
+    fetch = request
+
+
+class Wrapper(Remote):
+    async def run(self):
+        return super().fetch()  # EFF101 [heuristic]
+
+    async def ask(self):
+        return super().request()  # EFF101
+
+
+class Offline(Remote):
+    def fetch(self):
+        return 0
+
+
+if sys.platform == "win32":
+
+    class Store(Wrapper, Offline):
+        pass
+
+else:
+
+    class Store(Wrapper):
+        pass
+"#;
+
+/// A store through a receiver of no class of what a helper returns leaves a call or a property
+/// read of the name no exact claim on its targets, a method read on its class by name, the class
+/// read through `type()` and a member of a union too, while what the call returns stays what the
+/// class's method returns: the write through it, or through what a mapping pattern reads by
+/// `get`, is still one of `Model.items`.
+const UNTYPED_STORES_KEEP_VALUES: &str = r#"import time
+
+from pkg.model import Model
+
+
+class Loader:
+    def __init__(self, model: Model):
+        self.model = model
+
+    def load(self) -> Model:
+        time.sleep(1)
+        return self.model
+
+    @classmethod
+    def reset(cls):
+        time.sleep(1)
+
+    @property
+    def size(self):
+        time.sleep(1)
+        return 1
+
+
+class Store:
+    def load(self):
+        time.sleep(1)
+
+
+class Records(dict):
+    def get(self, key, default=None) -> Model:
+        return self[key]
+
+
+def make(options, name):
+    return options.get(name)
+
+
+def install(obj, options):
+    obj.load = make(options, "load")
+    obj.get = make(options, "get")
+    cls = type(obj)
+    cls.reset = make(options, "reset")
+    cls.size = make(options, "size")
+
+
+async def refresh(loader: Loader):
+    model = loader.load()  # EFF101 [heuristic]
+    model.items.append(1)  # MUT201
+    reset = Loader.reset
+    reset()  # EFF101 [heuristic]
+    return loader.size  # EFF101 [heuristic]
+
+
+async def either(source: Loader | Store):
+    source.load()  # EFF101 [heuristic]
+
+
+def update(records: Records):
+    match records:
+        case {"active": model}:
+            model.items.append(1)  # MUT201
+"#;
+
+/// [`UNTYPED_STORES`]'s neighbours where the project derives enumerations from a builtin type:
+/// an instance of `enum.Enum` has no `__call__`, so neither a value of the builtin type (which
+/// may be one under R2) nor a member stored under a name leaves the method a candidate only.
+const UNTYPED_STORES_ENUMS: &str = r#"import time
+from enum import Enum
+
+
+class Mode(str, Enum):
+    FAST = "fast"
+
+
+class Status(Enum):
+    OK = 1
+
+
+class Remote:
+    def target(self):
+        time.sleep(1)
+
+    def status(self):
+        time.sleep(1)
+
+
+def install(obj, path: str):
+    obj.target = path
+    obj.status = Status.OK
+
+
+async def stored_a_value_of_a_builtin_type_an_enumeration_derives_from(remote: Remote):
+    remote.target()  # EFF101
+
+
+async def stored_a_member_of_an_enumeration(remote: Remote):
+    remote.status()  # EFF101
+"#;
+
+/// An instance of a library class looks a name up in its own `__dict__` first too: a value that
+/// may be a callable stored under the name through a receiver of no class, or of the library
+/// class, may run instead of the library's method. Another name leaves the library's method.
+const UNTYPED_STORES_LIBRARY: &str = r#"import requests
+
+
+def fake(url):
+    return None
+
+
+def install(obj, hook):
+    obj.get = hook
+
+
+async def through_a_receiver_of_no_class(url):
+    session = requests.Session()
+    install(session, fake)
+    return session.get(url)  # EFF101 [heuristic]
+
+
+async def through_a_receiver_of_the_library_class(url):
+    session = requests.Session()
+    session.head = lambda url: None
+    return session.head(url)  # EFF101 [heuristic]
+
+
+async def another_name(url):
+    return requests.Session().post(url)  # EFF101
+"#;
+
+/// [`UNTYPED_STORES`]'s instance of a class without `__call__` where calling the class may give
+/// another object: a project `__new__` along its MRO may return a callable, and a project
+/// decorator (a factory's call too) may make the name of the class or of a base hold a class
+/// binding `__call__`. A value annotated with a class may be an instance of a subclass such a
+/// decorator replaces. Each may be a callable, read through a property too. A decorator
+/// returning its parameter, a `__new__` only type checkers read, and a decorator factory only
+/// type checkers read as a function (the module runs a class keeping the class) keep the value
+/// no callable.
+const UNTYPED_STORES_CONSTRUCTED: &str = r#"import time
+from typing import TYPE_CHECKING, Callable, TypeVar
+
+T = TypeVar("T")
+REGISTRY = []
+
+
+def callable_(cls):
+    class Wrapped(cls):
+        def __call__(self):
+            pass
+
+    return Wrapped
+
+
+def use_backend(backend):
+    def decorate(cls):
+        return backend
+
+    return decorate
+
+
+def register(cls):
+    REGISTRY.append(cls)
+    return cls
+
+
+if TYPE_CHECKING:
+
+    def tag(name: str) -> Callable[[type[T]], type[T]]: ...
+
+else:
+
+    class tag:
+        def __init__(self, name):
+            self.name = name
+
+        def __call__(self, cls):
+            REGISTRY.append(cls)
+            return cls
+
+
+class Local:
+    def __call__(self):
+        pass
+
+
+class Sender:
+    def __new__(cls, dry_run):
+        return print if dry_run else object.__new__(cls)
+
+
+@use_backend(Local)
+class Backend:
+    pass
+
+
+@callable_
+class Hook:
+    pass
+
+
+class DerivedSender(Sender):
+    pass
+
+
+class DerivedHook(Hook):
+    pass
+
+
+class Plain:
+    pass
+
+
+@callable_
+class Quiet(Plain):
+    pass
+
+
+@register
+class Registered:
+    pass
+
+
+@tag("local")
+class Tagged:
+    pass
+
+
+class Declared:
+    if TYPE_CHECKING:
+
+        def __new__(cls) -> "Declared": ...
+
+
+class Settings:
+    @property
+    def sender(self):
+        return Sender(dry_run=True)
+
+    @property
+    def backend(self):
+        return Backend()
+
+
+class Remote:
+    def send(self):
+        time.sleep(1)
+
+    def send_read(self):
+        time.sleep(1)
+
+    def backend(self):
+        time.sleep(1)
+
+    def backend_read(self):
+        time.sleep(1)
+
+    def hook(self):
+        time.sleep(1)
+
+    def derived_sender(self):
+        time.sleep(1)
+
+    def derived_hook(self):
+        time.sleep(1)
+
+    def plain(self):
+        time.sleep(1)
+
+    def registered(self):
+        time.sleep(1)
+
+    def tagged(self):
+        time.sleep(1)
+
+    def declared(self):
+        time.sleep(1)
+
+
+def make_plain() -> Plain:
+    return Quiet()
+
+
+def install(obj, settings: Settings):
+    obj.send = Sender(dry_run=True)
+    obj.send_read = settings.sender
+    obj.backend = Backend()
+    obj.backend_read = settings.backend
+    obj.hook = Hook()
+    obj.derived_sender = DerivedSender(dry_run=True)
+    obj.derived_hook = DerivedHook()
+    obj.plain = make_plain()
+    obj.registered = Registered()
+    obj.tagged = Tagged()
+    obj.declared = Declared()
+
+
+async def a_new_returning_a_callable(remote: Remote):
+    remote.send()  # EFF101 [heuristic]
+
+
+async def a_new_returning_a_callable_read_through_a_property(remote: Remote):
+    remote.send_read()  # EFF101 [heuristic]
+
+
+async def a_factory_replacing_the_class(remote: Remote):
+    remote.backend()  # EFF101 [heuristic]
+
+
+async def a_factory_replacing_the_class_read_through_a_property(remote: Remote):
+    remote.backend_read()  # EFF101 [heuristic]
+
+
+async def a_decorator_returning_a_callable_subclass(remote: Remote):
+    remote.hook()  # EFF101 [heuristic]
+
+
+async def a_base_binding_new(remote: Remote):
+    remote.derived_sender()  # EFF101 [heuristic]
+
+
+async def a_base_a_decorator_replaces(remote: Remote):
+    remote.derived_hook()  # EFF101 [heuristic]
+
+
+async def a_subclass_a_decorator_replaces(remote: Remote):
+    remote.plain()  # EFF101 [heuristic]
+
+
+async def a_decorator_returning_its_parameter(remote: Remote):
+    remote.registered()  # EFF101
+
+
+async def a_decorator_factory_only_type_checkers_read(remote: Remote):
+    remote.tagged()  # EFF101
+
+
+async def a_new_only_type_checkers_read(remote: Remote):
+    remote.declared()  # EFF101
+"#;
+
+#[test]
+fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
+    check_marks(
+        "lookup_library_bases",
+        &[("pkg/bases.py", LIBRARY_BASES)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_untyped_stores",
+        &[("pkg/stores.py", UNTYPED_STORES)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_untyped_stores_handed_any",
+        &[("pkg/stores.py", UNTYPED_STORES_HANDED_ANY)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_untyped_stores_handed_on",
+        &[("pkg/stores.py", UNTYPED_STORES_HANDED_ON)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_untyped_stores_escaped",
+        &[("pkg/stores.py", UNTYPED_STORES_ESCAPED)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_untyped_stores_other_calls",
+        &[("pkg/stores.py", UNTYPED_STORES_OTHER_CALLS)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_untyped_stores_hooks",
+        &[
+            ("pkg/hooks.py", UNTYPED_STORES_HOOKS),
+            ("pkg/handed.py", UNTYPED_STORES_HANDED_MODULE),
+            ("pkg/captured.py", UNTYPED_STORES_CAPTURED_MODULE),
+            ("pkg/app.py", UNTYPED_STORES_HOOKED),
+        ],
+        &["EFF101"],
+    );
+    let heuristic = "EFF101 [heuristic]";
+    // What the rows below import: nothing, a class, the names of a star import, or two modules
+    // holding a class of the same name.
+    let alone: &[(&str, &str)] = &[];
+    let imported = &[(
+        "pkg/models.py",
+        "import requests\n\n\nclass Imported(requests.Session):\n    pass\n",
+    )][..];
+    let starred = &[(
+        "pkg/settings.py",
+        "import requests\n\n\nclass Backend(requests.Session):\n    pass\n",
+    )][..];
+    let both = &[
+        imported[0],
+        (
+            "pkg/remote.py",
+            "import requests\n\n\nclass Imported(requests.Session):\n    pass\n",
+        ),
+    ][..];
+    // `both`, and a module storing into an import name of `pkg.app` ([`UNTYPED_STORES_PATCH_STORED`]).
+    let patched = |patch: &'static str| vec![both[0], both[1], ("pkg/patch.py", patch)];
+    let stored = patched(UNTYPED_STORES_PATCH_STORED);
+    let stored_beside = patched(UNTYPED_STORES_PATCH_OTHER);
+    let mut chosen = stored.clone();
+    chosen.push(("pkg/choice.py", UNTYPED_STORES_CHOICE));
+    let switched = "import pkg.models as backend\nfrom pkg import patch\n\npatch.switch()\n";
+    let handed = format!("{switched}install(backend.Imported)");
+    let aliased = format!(
+        "{switched}Chosen = backend.Imported\n\n\ndef setup():\n    install(Chosen)\n\n\nsetup()"
+    );
+    let chosen_elsewhere = format!("{switched}from pkg.choice import Chosen\n\ninstall(Chosen)");
+    let rebound = [
+        (
+            "switched",
+            "def switch():\n    global Named\n    Named = Other\n\n\nswitch()\ninstall(Named)",
+            heuristic,
+            heuristic,
+            alone,
+        ),
+        (
+            "switched_on_some_paths",
+            "def pick(flag):\n    global Named\n    if flag:\n        Named = Other\n\n\npick(True)\ninstall(Named)",
+            heuristic,
+            heuristic,
+            alone,
+        ),
+        (
+            "alias_switched",
+            "Backend = Third\n\n\ndef configure():\n    global Backend\n    Backend = Other\n\n\nconfigure()\ninstall(Backend)",
+            heuristic,
+            heuristic,
+            alone,
+        ),
+        (
+            "alias_of_a_switched_alias",
+            "Backend = Third\n\n\ndef configure():\n    global Backend\n    Backend = Other\n\n\nconfigure()\nActive = Backend\ninstall(Active)",
+            heuristic,
+            heuristic,
+            alone,
+        ),
+        (
+            "bound_again_by_the_module",
+            "Backend = Third\ninstall(Backend)\nBackend = Other",
+            "EFF101",
+            heuristic,
+            alone,
+        ),
+        (
+            "bound_by_the_module",
+            "Named = Other\ninstall(Named)",
+            heuristic,
+            "EFF101",
+            alone,
+        ),
+        (
+            "bound_once",
+            "def local():\n    Named = Other\n    return Named\n\n\nlocal()\ninstall(Named)",
+            "EFF101",
+            "EFF101",
+            alone,
+        ),
+        (
+            "star_import_after_the_binding",
+            "Backend = Third\nfrom pkg.settings import *\ninstall(Backend)",
+            heuristic,
+            heuristic,
+            starred,
+        ),
+        (
+            "star_import_before_the_binding",
+            "from pkg.settings import *\nBackend = Third\ninstall(Backend)",
+            "EFF101",
+            heuristic,
+            starred,
+        ),
+        (
+            "imported",
+            "from pkg.models import Imported as Backend\n\ninstall(Backend)",
+            "EFF101",
+            "EFF101",
+            imported,
+        ),
+        (
+            "import_switched",
+            "from pkg.models import Imported as Backend\n\n\ndef configure():\n    global Backend\n    Backend = Other\n\n\nconfigure()\ninstall(Backend)",
+            heuristic,
+            heuristic,
+            imported,
+        ),
+        (
+            "import_switched_read_in_a_function",
+            "from pkg.models import Imported as Backend\n\n\ndef configure():\n    global Backend\n    Backend = Other\n\n\ndef setup():\n    install(Backend)\n\n\nconfigure()\nsetup()",
+            heuristic,
+            heuristic,
+            imported,
+        ),
+        (
+            "module_attribute",
+            "import pkg.models as backend\n\ninstall(backend.Imported)",
+            "EFF101",
+            "EFF101",
+            imported,
+        ),
+        (
+            "module_switched",
+            "import pkg.models as backend\n\n\ndef configure():\n    global backend\n    import pkg.remote as backend\n\n\nconfigure()\ninstall(backend.Imported)",
+            heuristic,
+            heuristic,
+            both,
+        ),
+        (
+            "module_stored_elsewhere",
+            handed.as_str(),
+            heuristic,
+            heuristic,
+            &stored[..],
+        ),
+        (
+            "module_alias_stored_elsewhere",
+            aliased.as_str(),
+            heuristic,
+            heuristic,
+            &stored[..],
+        ),
+        (
+            "module_read_elsewhere_stored",
+            chosen_elsewhere.as_str(),
+            heuristic,
+            heuristic,
+            &chosen[..],
+        ),
+        (
+            "module_other_name_stored",
+            handed.as_str(),
+            "EFF101",
+            "EFF101",
+            &stored_beside[..],
+        ),
+    ];
+    for (name, rebinding, other, third, modules) in rebound {
+        let text = (UNTYPED_STORES_REBOUND.replace("{rebinding}", rebinding))
+            .replace("{other}", other)
+            .replace("{third}", third);
+        let mut files = modules.to_vec();
+        files.push(("pkg/app.py", text.as_str()));
+        check_marks(
+            &format!("lookup_untyped_stores_rebound_{name}"),
+            &files,
+            &["EFF101"],
+        );
+    }
+    check_marks(
+        "lookup_untyped_stores_rebound_elsewhere",
+        &[
+            ("pkg/models.py", UNTYPED_STORES_REBOUND_MODELS),
+            ("pkg/app.py", UNTYPED_STORES_REBOUND_APP),
+        ],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_untyped_stores_keep_values",
+        &[
+            ("pkg/model.py", MODEL),
+            ("pkg/stores.py", UNTYPED_STORES_KEEP_VALUES),
+        ],
+        &["EFF101", "MUT201"],
+    );
+    check_marks(
+        "lookup_untyped_stores_enums",
+        &[("pkg/stores.py", UNTYPED_STORES_ENUMS)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_untyped_stores_library",
+        &[("pkg/app.py", UNTYPED_STORES_LIBRARY)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_untyped_stores_constructed",
+        &[("pkg/stores.py", UNTYPED_STORES_CONSTRUCTED)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_metaclasses",
+        &[("pkg/meta.py", METACLASSES)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_new_methods",
+        &[("pkg/new.py", NEW_METHODS)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_class_decorators",
+        &[
+            ("pkg/decorators.py", CLASS_DECORATORS),
+            ("pkg/app.py", DECORATED_CLASSES),
+        ],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_rebound_past_body",
+        &[("pkg/app.py", REBOUND_PAST_BODY)],
+        &["EFF101"],
+    );
+    check_marks("lookup_rebound_elsewhere", REBOUND_ELSEWHERE, &["EFF101"]);
+    check_marks(
+        "lookup_super_other_statements",
+        &[("pkg/store.py", SUPER_ON_OTHER_STATEMENTS)],
+        &["EFF101"],
+    );
+}
+
 /// A named class constructs itself and finds its own methods; `cls` in a class method may be
 /// any subclass.
 const NAMED: &str = r#"import time
@@ -2987,6 +6129,509 @@ fn a_method_two_classes_of_a_union_share_runs_on_either() {
     );
 }
 
+/// An instance of one class of a union may run a method heki lists for no class of it alone: a
+/// subclass of both taking it from its other base, a function bound to the name after the class
+/// body or on the instance, a subclass binding it to a class that lacks it, or a class binding
+/// another subclass's method. A method only such an instance runs runs on any class of the
+/// union. A class sharing none of them keeps its callers apart: an argument of a class no
+/// instance of which runs the method runs none of it.
+const MEMBER_TAKES_ELSEWHERE: &str = r#"import time
+
+
+def sync(self):
+    time.sleep(1)
+
+
+class Disk:
+    def flush(self):
+        time.sleep(1)
+
+
+class Memory:
+    def flush(self):
+        pass
+
+    async def handle(self):
+        save(self)  # EFF101 [heuristic]
+
+
+class Cached(Disk, Memory):
+    pass
+
+
+def save(dest: Disk | Memory):
+    dest.flush()
+
+
+class Ram:
+    def flush(self):
+        pass
+
+    async def handle(self):
+        save_ram(self)
+
+
+def save_ram(dest: Disk | Ram):
+    dest.flush()
+
+
+class Service:
+    def __init__(self, cache: Memory):
+        self.cache = cache
+
+    async def handle(self):
+        save(self.cache)  # EFF101 [heuristic]
+
+
+class Buffer:
+    def flush(self):
+        pass
+
+
+Buffer.flush = sync
+
+
+def drain(obj: Disk | Buffer):
+    obj.flush()
+
+
+async def patched():
+    drain(Buffer())  # EFF101 [heuristic]
+
+
+class Sink:
+    def flush(self):
+        pass
+
+
+class DiskSink(Sink):
+    def flush(self):
+        time.sleep(1)
+
+
+class SyncedSink(Sink):
+    flush = sync
+
+
+class Adapter:
+    def flush(self):
+        pass
+
+    def __init__(self, backend: DiskSink):
+        self.flush = backend.flush
+
+
+def commit(obj: Sink | Adapter):
+    obj.flush()
+
+
+async def delegated():
+    commit(Adapter(DiskSink()))  # EFF101 [heuristic]
+
+
+class Stream:
+    pass
+
+
+class FileStream(Stream):
+    flush = sync
+
+
+def finish(obj: Sink | Stream):
+    if hasattr(obj, "flush"):
+        obj.flush()
+
+
+async def optional():
+    finish(FileStream())  # EFF101 [heuristic]
+
+
+class Store:
+    def flush(self):
+        pass
+
+
+class Local(Store):
+    def flush(self):
+        time.sleep(1)
+
+
+class Backup(Store):
+    flush = Local.flush
+
+
+def persist(obj: Store | Ram):
+    obj.flush()
+
+
+async def shared():
+    persist(Backup())  # EFF101 [heuristic]
+
+
+async def unrelated():
+    persist(Ram())
+"#;
+
+#[test]
+fn a_union_member_may_run_a_method_another_class_brings_in() {
+    check_marks(
+        "union_member_takes_elsewhere",
+        &[("pkg/members.py", MEMBER_TAKES_ELSEWHERE)],
+        &["EFF101"],
+    );
+}
+
+/// An `isinstance` test passes a value of a class its annotation names that neither derives
+/// from the tested class nor is derived from it: a class registered with an ABC, or a subclass
+/// of both. Where the test narrows the parameter, the class it leaves decides which class of a
+/// union the value may be, also for a helper's callers, and for `self`. A test of a class of
+/// the union the value may not be, and the branch where the test fails, keep it apart. A test
+/// of a subclass of the annotated class keeps the annotation: another subclass of the union may
+/// derive from it too.
+const NARROWED_ARGUMENTS: &str = r#"import time
+from abc import ABC
+
+
+class Store(ABC):
+    pass
+
+
+class Disk:
+    def flush(self):
+        time.sleep(1)
+
+
+Store.register(Disk)
+
+
+class Memory(Store):
+    def flush(self):
+        pass
+
+
+def save(dest: Disk | Memory):
+    dest.flush()
+
+
+async def registered(cache: Store):
+    if isinstance(cache, Disk):
+        save(cache)  # EFF101 [heuristic]
+
+
+async def unannotated(cache):
+    if isinstance(cache, Disk):
+        save(cache)  # EFF101 [heuristic]
+
+
+async def either(cache: Store):
+    if isinstance(cache, (Disk, Memory)):
+        save(cache)  # EFF101 [heuristic]
+
+
+async def matched(cache: Store):
+    match cache:
+        case Disk():
+            save(cache)  # EFF101 [heuristic]
+
+
+async def returned(cache: Store):
+    if not isinstance(cache, Disk):
+        return
+    save(cache)  # EFF101 [heuristic]
+
+
+def route(cache: Store):
+    if isinstance(cache, Disk):
+        save(cache)
+
+
+async def routed(cache: Store):
+    route(cache)  # EFF101 [heuristic]
+
+
+async def routed_disk():
+    route(Disk())  # EFF101 [heuristic]
+
+
+async def routed_memory():
+    route(Memory())
+
+
+async def in_memory(cache: Store):
+    if isinstance(cache, Memory):
+        save(cache)
+
+
+async def otherwise(cache: Store):
+    if isinstance(cache, Disk):
+        return
+    save(cache)
+
+
+class Sink(ABC):
+    pass
+
+
+@Sink.register
+class Pipe:
+    def flush(self):
+        time.sleep(1)
+
+
+class Null(Sink):
+    def flush(self):
+        pass
+
+
+def drain(out: Pipe | Null):
+    out.flush()
+
+
+async def decorated(sink: Sink):
+    if isinstance(sink, Pipe):
+        drain(sink)  # EFF101 [heuristic]
+
+
+class Buffer:
+    async def handle(self):
+        if isinstance(self, File):
+            write(self)  # EFF101 [heuristic]
+
+
+class File:
+    def flush(self):
+        time.sleep(1)
+
+
+class FileBuffer(Buffer, File):
+    pass
+
+
+class Ram(Buffer):
+    def flush(self):
+        pass
+
+
+def write(out: File | Ram):
+    out.flush()
+
+
+async def mixed(buffer: Buffer):
+    if isinstance(buffer, File):
+        write(buffer)  # EFF101 [heuristic]
+
+
+async def in_ram(buffer: Buffer):
+    if isinstance(buffer, Ram):
+        write(buffer)
+
+
+class Cache:
+    def flush(self):
+        pass
+
+
+class Remote(Cache):
+    def flush(self):
+        time.sleep(1)
+
+
+class Writable(Cache):
+    pass
+
+
+class RemoteWriter(Remote, Writable):
+    pass
+
+
+def persist(target: Cache | Null):
+    target.flush()
+
+
+async def writable(cache: Cache):
+    if isinstance(cache, Writable):
+        persist(cache)  # EFF101 [heuristic]
+"#;
+
+#[test]
+fn a_parameter_an_instance_test_narrows_may_be_a_class_its_annotation_does_not_name() {
+    check_marks(
+        "union_narrowed_arguments",
+        &[("pkg/narrowed.py", NARROWED_ARGUMENTS)],
+        &["EFF101"],
+    );
+}
+
+/// A class of a union whose listed targets leave out what a subclass runs (an override of a
+/// method it takes from a library) is judged class by class, up to the dispatch limit: past it
+/// another class's method runs on it too.
+#[test]
+fn a_union_member_with_more_subclasses_than_the_limit_may_run_any_method() {
+    let mut source = String::from(
+        r#"import time
+
+
+class DiskCache:
+    def clear(self):
+        time.sleep(1)
+
+
+class Many(dict):
+    pass
+
+
+class SyncedMany(Many):
+    def clear(self):
+        time.sleep(1)
+        super().clear()
+
+
+def reset(cache: DiskCache | Many):
+    cache.clear()
+
+
+async def reset_many():
+    reset(Many())  # EFF101 [heuristic]
+"#,
+    );
+    for i in 0..64 {
+        source.push_str(&format!("\n\nclass Many{i}(Many):\n    pass\n"));
+    }
+    check_marks(
+        "union_member_past_the_limit",
+        &[("pkg/many.py", &source)],
+        &["EFF101"],
+    );
+}
+
+/// An awaited call on a value of one of several classes runs none of their plain methods whose
+/// result cannot be awaited, as an awaited call of one class's method drops such overrides: the
+/// `await` raises on it. So does an awaited call of one of several named functions. Not
+/// awaited, or where every one of them is such a method, the call runs each. A result of a class
+/// a project decorator replaces (with a subclass binding `__await__`) may be awaited.
+const AWAITED_ONE_OF: &str = r#"import asyncio
+import time
+from contextlib import asynccontextmanager
+from typing import Any, AsyncGenerator, Optional, Union
+
+
+class Created:
+    pass
+
+
+class ArtifactClient:
+    def create_artifact(self) -> Created:
+        time.sleep(1)
+        return Created()
+
+
+class ArtifactAsyncClient:
+    async def create_artifact(self) -> Created:
+        return Created()
+
+
+class AsyncClient(ArtifactAsyncClient):
+    async def __aenter__(self) -> "AsyncClient":
+        return self
+
+    async def __aexit__(self, *exc_info: Any) -> Optional[bool]:
+        return None
+
+
+class SyncClient(ArtifactClient):
+    def __enter__(self) -> "SyncClient":
+        return self
+
+    def __exit__(self, *exc_info: Any) -> None:
+        pass
+
+
+def get_client(sync_client: bool = False) -> Union["SyncClient", "AsyncClient"]:
+    if sync_client:
+        return SyncClient()
+    return AsyncClient()
+
+
+@asynccontextmanager
+async def asyncnullcontext(value: Any = None) -> AsyncGenerator[Any, None]:
+    yield value
+
+
+async def acreate(client: "AsyncClient | None" = None) -> Created:
+    local_client_context = asyncnullcontext(client) if client else get_client()
+    async with local_client_context as c:
+        return await c.create_artifact()
+
+
+async def awaited(sync_client: bool) -> Created:
+    c = SyncClient() if sync_client else AsyncClient()
+    return await c.create_artifact()
+
+
+async def unawaited(sync_client: bool) -> None:
+    c = SyncClient() if sync_client else AsyncClient()
+    c.create_artifact()  # EFF101 [heuristic]
+
+
+class BlockingClient:
+    def create_artifact(self) -> Created:
+        time.sleep(1)
+        return Created()
+
+
+async def every_one_sync(blocking: bool) -> Created:
+    c = BlockingClient() if blocking else SyncClient()
+    return await c.create_artifact()  # EFF101
+
+
+def offline_connect(host: str, port: int) -> tuple:
+    time.sleep(1)
+    return (None, None)
+
+
+async def connect(offline: bool) -> None:
+    open_connection = offline_connect if offline else asyncio.open_connection
+    await open_connection("localhost", 8080)
+
+
+async def connect_unawaited(offline: bool) -> None:
+    open_connection = offline_connect if offline else asyncio.open_connection
+    open_connection("localhost", 8080)  # EFF101 [heuristic]
+
+
+def awaitable(cls):
+    class Awaitable(cls):
+        def __await__(self):
+            return self.wait().__await__()
+
+    return Awaitable
+
+
+@awaitable
+class Connection:
+    async def wait(self):
+        return self
+
+
+def legacy_connect(host: str, port: int) -> Connection:
+    time.sleep(1)
+    return Connection()
+
+
+async def connect_legacy(legacy: bool) -> None:
+    open_connection = legacy_connect if legacy else asyncio.open_connection
+    await open_connection("localhost", 8080)  # EFF101 [heuristic]
+"#;
+
+#[test]
+fn an_awaited_call_on_one_of_several_classes_runs_no_method_it_cannot_await() {
+    check_marks(
+        "awaited_one_of",
+        &[("pkg/clients.py", AWAITED_ONE_OF)],
+        &["EFF101"],
+    );
+}
+
 /// A value bound on several paths to constructions of a class by name is an instance of exactly
 /// that class, also as a member of a union: a method it runs calls no subclass's override of
 /// another method. A binding of a value that may be a subclass's instance keeps them.
@@ -3243,7 +6888,7 @@ fn a_package_name_over_a_submodule_is_open_when_the_init_is_unread() {
 #[test]
 fn a_package_import_bound_again_is_open() {
     let p = Project::new("package_import_bound_again");
-    p.write("pyproject.toml", CONFIG);
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
     p.write("pkg/__init__.py", "");
     p.write("pkg/rebound/parse.py", PARSE_MODULE);
     p.write(
@@ -6564,7 +10209,8 @@ fn a_class_statement_in_a_function_names_its_bases_there() {
 
 /// Bases heki names no class for are classes of their own: in `Leaf(Left, Right)`, with an
 /// unknown base before `Root` in `Left` and after it in `Right`, the C3 linearization puts
-/// `Right` before `Root`, so `Right.parse` overrides `Root.parse` as in Python.
+/// `Right` before `Root`, so `Right.parse` overrides `Root.parse` as in Python. The unknown base
+/// before them may define the name too, so `Down.parse` is a candidate only.
 const UNKNOWN_BASES_APART: &str = r#"import time
 
 
@@ -6617,7 +10263,7 @@ class Bottom(Up, Down):
 
 
 async def through_bottom(x: Bottom):
-    x.parse()  # EFF101
+    x.parse()  # EFF101 [heuristic]
 "#;
 
 #[test]
@@ -7166,6 +10812,309 @@ fn an_attribute_has_the_type_every_store_into_an_instance_binds() {
     check_marks(
         "rebound_attrs",
         &[("pkg/rebound_attrs.py", REBOUND_ATTRS)],
+        &["EFF101"],
+    );
+}
+
+/// An attribute `__init__` establishes, read on an instance that may hold no value of its own:
+/// `__init__` stores it on some paths only, a method deletes it, or `__new__` made the instance
+/// alone, in this module or another. The read then finds what the class binds: a call a class
+/// body or the class object binds the name to (an instance of `Quiet`, also one of the same
+/// class as the stores) or what `__getattr__` gives makes the stores' join one candidate, and
+/// so does a store of the name through a parameter of no class in another module. A class-level `None`, a store of the same class through an annotated parameter, a
+/// store under a name of unknown value through a receiver of no class, and a base outside the
+/// project bind nothing else (R1), and the report stays exact.
+const OWN_VALUES: &str = r#"import threading
+import time
+
+
+class Quiet:
+    def send(self):
+        return 1
+
+
+class Loud:
+    def send(self):
+        time.sleep(1)
+
+
+class OnePath:
+    client = Quiet()
+
+    def __init__(self, flag):
+        if flag:
+            self.client = Loud()
+
+    async def handle(self):
+        self.client.send()  # EFF101 [heuristic]
+
+
+class Deleted:
+    client = Quiet()
+
+    def __init__(self):
+        self.client = Loud()
+
+    def reset(self):
+        del self.client
+
+    async def handle(self):
+        self.client.send()  # EFF101 [heuristic]
+
+
+class MadeElsewhere:
+    client = Quiet()
+
+    def __init__(self):
+        self.client = Loud()
+
+    async def handle(self):
+        self.client.send()  # EFF101 [heuristic]
+
+
+class Copied:
+    client = Quiet()
+
+    def __init__(self):
+        self.client = Loud()
+
+
+async def copy_blank():
+    first = Copied.__new__(Copied)
+    second = Copied()
+    second.client = first.client
+    second.client.send()  # EFF101 [heuristic]
+
+
+class SameClass:
+    client = Loud()
+
+    def __init__(self, flag):
+        if flag:
+            self.client = Loud()
+
+    async def handle(self):
+        self.client.send()  # EFF101 [heuristic]
+
+
+class OnClassObject:
+    def __init__(self, flag):
+        if flag:
+            self.stored_on_class = Loud()
+
+    async def handle(self):
+        self.stored_on_class.send()  # EFF101 [heuristic]
+
+
+OnClassObject.stored_on_class = Quiet()
+
+
+class Missing:
+    def __init__(self, flag):
+        if flag:
+            self.client = Loud()
+
+    def __getattr__(self, name):
+        return Quiet()
+
+    async def handle(self):
+        self.client.send()  # EFF101 [heuristic]
+
+
+class Swapped:
+    def __init__(self):
+        self.swapped = Loud()
+
+    async def handle(self):
+        self.swapped.send()  # EFF101 [heuristic]
+
+
+class Plain:
+    def __init__(self):
+        self.client = Loud()
+
+    async def handle(self):
+        self.client.send()  # EFF101
+
+
+class NoneFirst:
+    client = None
+
+    def __init__(self):
+        self.client = Loud()
+
+    async def handle(self):
+        self.client.send()  # EFF101
+
+
+class TypedSwap:
+    def __init__(self):
+        self.typed = Loud()
+
+    async def handle(self):
+        self.typed.send()  # EFF101
+
+
+class Configured:
+    def __init__(self):
+        self.sink = Loud()
+
+    async def handle(self):
+        self.sink.send()  # EFF101
+
+
+class Threaded(threading.Thread):
+    def __init__(self, flag):
+        super().__init__()
+        if flag:
+            self.client = Loud()
+
+    async def handle(self):
+        self.client.send()  # EFF101
+"#;
+
+const OWN_VALUE_MAKERS: &str = r#"from pkg.own_values import MadeElsewhere, Quiet, TypedSwap
+
+
+def blank():
+    return MadeElsewhere.__new__(MadeElsewhere)
+
+
+def make():
+    return Quiet()
+
+
+def swap(owner):
+    owner.swapped = make()
+
+
+def swap_typed(owner: TypedSwap):
+    owner.typed = TypedSwap().typed
+
+
+def configure(target, **hooks):
+    for name, hook in hooks.items():
+        setattr(target, name, hook)
+"#;
+
+#[test]
+fn an_attribute_read_is_one_candidate_where_the_instance_may_hold_no_value_of_its_own() {
+    check_marks(
+        "own_values",
+        &[
+            ("pkg/own_values.py", OWN_VALUES),
+            ("pkg/own_value_makers.py", OWN_VALUE_MAKERS),
+        ],
+        &["EFF101"],
+    );
+}
+
+/// The same read where what `__init__` stores is an instance of one of several classes: two
+/// imports may bind the class, one from a module heki does not see. A store through a receiver
+/// of no class leaves the call one candidate, still followed into the project's class.
+const OWN_VALUES_OF_SEVERAL: &str = r#"if __package__:
+    from pkg.own_several_sessions import Session
+else:
+    from sessions import Session
+
+
+class Several:
+    def __init__(self):
+        self.session = Session()
+
+    async def handle(self):
+        self.session.send()  # EFF101 [heuristic]
+
+
+def swap(owner):
+    owner.session = make()
+"#;
+
+const OWN_SEVERAL_SESSIONS: &str = r#"import time
+
+
+class Session:
+    def send(self):
+        time.sleep(1)
+"#;
+
+#[test]
+fn a_call_on_one_of_several_classes_an_instance_may_hold_no_value_of_its_own_is_followed() {
+    check_marks(
+        "own_values_of_several",
+        &[
+            ("pkg/own_values_of_several.py", OWN_VALUES_OF_SEVERAL),
+            ("pkg/own_several_sessions.py", OWN_SEVERAL_SESSIONS),
+        ],
+        &["EFF101"],
+    );
+}
+
+/// What is read from, called on, or subscripted from such a read in turn: an attribute of the
+/// value, a method's result, an item, through a local name, and a bound method held in a name.
+/// Each call through it is one candidate.
+const OWN_VALUE_CHAINS: &str = r#"import time
+
+
+class Session:
+    def send(self):
+        time.sleep(1)
+
+
+class Loud:
+    def __init__(self):
+        self.session = Session()
+        self.sessions = [Session()]
+
+    def open(self) -> Session:
+        return Session()
+
+
+class Quiet:
+    pass
+
+
+class Owner:
+    client = Quiet()
+
+    def __init__(self, flag):
+        if flag:
+            self.client = Loud()
+
+    async def by_attr(self):
+        self.client.session.send()  # EFF101 [heuristic]
+
+    async def by_call(self):
+        self.client.open().send()  # EFF101 [heuristic]
+
+    async def by_item(self):
+        self.client.sessions[0].send()  # EFF101 [heuristic]
+
+    async def by_local(self):
+        c = self.client
+        c.session.send()  # EFF101 [heuristic]
+
+    async def by_held(self):
+        m = self.client.open
+        m().send()  # EFF101 [heuristic]
+
+
+class Kept:
+    def __init__(self):
+        self.client = Loud()
+
+    async def by_attr(self):
+        self.client.session.send()  # EFF101
+
+    async def by_call(self):
+        self.client.open().send()  # EFF101
+"#;
+
+#[test]
+fn what_is_read_or_called_down_from_such_an_attribute_is_one_candidate() {
+    check_marks(
+        "own_value_chains",
+        &[("pkg/own_value_chains.py", OWN_VALUE_CHAINS)],
         &["EFF101"],
     );
 }
@@ -7822,7 +11771,9 @@ def swap(owner: Owner) -> None:
 "#;
 
 /// Instances another module keeps in an attribute or a global, which only the stores of that
-/// attribute or global type.
+/// attribute or global type. Those stores go through receivers heki does not type when it
+/// reads them (a global, an attribute past the rounds), so a read of the name on any instance
+/// is one candidate (`Kept`).
 const HELD: &str = r#"import httpx
 
 
@@ -7855,7 +11806,7 @@ class Kept:
         self.client = httpx.Client()
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")  # EFF101
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 "#;
 
 const KEEPERS: &str = r#"import httpx
@@ -7903,6 +11854,7 @@ class Holder:
         self.kept.other = httpx.AsyncClient()
 "#;
 
+// Two projects: past a number of sites, one report names the others.
 #[test]
 fn stores_into_an_instance_through_any_receiver_the_inference_types() {
     check_marks(
@@ -7911,6 +11863,12 @@ fn stores_into_an_instance_through_any_receiver_the_inference_types() {
             ("pkg/receivers.py", RECEIVERS),
             ("pkg/elsewhere.py", ELSEWHERE),
             ("pkg/other_owner.py", OTHER_OWNER),
+        ],
+        &["EFF101"],
+    );
+    check_marks(
+        "receivers_held",
+        &[
             ("pkg/held.py", HELD),
             ("pkg/keepers.py", KEEPERS),
             ("pkg/keeper_past_the_rounds.py", KEEPER_PAST_THE_ROUNDS),
@@ -9228,7 +13186,7 @@ class Spelled:
         self.pool += [httpx.Client()]
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")  # EFF101
+        self.client.get("https://example.com")  # EFF101 [heuristic]
         for c in self.items:
             c.get("https://example.com")  # EFF101
 

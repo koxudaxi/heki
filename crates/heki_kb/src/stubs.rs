@@ -415,6 +415,17 @@ pub trait StubLayers {
         })
     }
 
+    /// The row of the positional parameters of the method `name` on an instance of `class`, from
+    /// the first class along its MRO that declares it (`m\tpos\twhence\t/`: the kind, the
+    /// names without the receiver, `/` after the positional-only ones): `None` when that class
+    /// declares it without such a row (an attribute, a method whose definitions name a position
+    /// differently).
+    fn positions(&self, class: &str, name: &str) -> Option<StubMember<'_, &str>> {
+        along_mro(self, class, name, |key| {
+            self.layer(key).0.get(Tag::Signature, key)
+        })
+    }
+
     /// Where the rows of the module function or variable `fqn` come from, under any spelling
     /// that re-exports it.
     fn origin_of(&self, fqn: &str) -> TypeOrigin<'_> {
@@ -497,7 +508,9 @@ fn along_mro<'t, L: StubLayers + ?Sized, T>(
 }
 
 impl StubTable {
-    pub(crate) fn embedded() -> &'static StubTable {
+    /// The stubs of the standard library and of the bundled libraries, which every project
+    /// reads alike ([`crate::EffectiveEcosystemKb::stubs`]).
+    pub fn embedded() -> &'static StubTable {
         static PARSED: OnceLock<StubTable> = OnceLock::new();
         PARSED.get_or_init(|| StubTable::parse(TABLE, THIRD_PARTY))
     }

@@ -743,6 +743,10 @@ pub struct EcosystemEntry {
     /// class describes a call on an instance of the class, or of a project subclass, only while
     /// no code heki reads calls the method on one.
     pub sets_receiver_state: Option<Vec<ArgCase>>,
+    /// The method's parameters after the receiver, in order (`prefix`, `adapter` of
+    /// `requests.Session.mount`): a call whose receiver heki cannot type is taken for one of the
+    /// method's [`Self::sets_receiver_state`] only when its arguments bind to them.
+    pub params: Vec<String>,
     /// Other names an import gives the class by (a re-export: `django.db.models.QuerySet` of
     /// `django.db.models.query.QuerySet`): a project class deriving from one derives from this
     /// class ([`EffectiveEcosystemKb::class_aliases`]).
@@ -896,6 +900,11 @@ pub struct EcosystemEntry {
     /// What the call does to the file or directory a path names, and where it takes the path.
     /// Boxed: few entries have one.
     pub path_access: Option<Box<PathAccess>>,
+    /// The call opens a handle that holds the file or directory a path names until the handle
+    /// is closed. Boxed: few entries have one.
+    pub holds_path: Option<Box<HoldsPath>>,
+    /// The paths the call renames, replaces or deletes. Boxed: few entries have one.
+    pub changes_paths: Option<Box<ChangesPaths>>,
 }
 
 /// The operation of a call on the path it is given (`EcosystemEntry::path_access`).
@@ -919,6 +928,44 @@ pub struct PathAccess {
     pub op: PathOp,
     #[serde(default)]
     pub path: ArgSlot,
+}
+
+/// What the handle a call opens holds until it is closed (`EcosystemEntry::holds_path`): Windows
+/// refuses to rename, replace or delete a held file or directory, or a directory above it,
+/// unless the handle shares delete.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HoldsPath {
+    /// The argument naming the path. Unset: the receiver (`pathlib.Path.open`), or, with
+    /// [`Self::attr`], the handle itself.
+    pub path: ArgSlot,
+    /// The path is this attribute of the handle the call returns (`name` of a
+    /// `tempfile.NamedTemporaryFile`), not an argument.
+    pub attr: Option<String>,
+    /// The call opens the file only at its first use when this argument is true
+    /// (`logging.FileHandler(delay=True)`).
+    pub delayed_by: Option<ArgSlot>,
+    /// The handle shares delete on Windows (`O_TEMPORARY`: the file may be renamed or deleted
+    /// while it is open) unless one of these arguments is false. Each is true when left out.
+    pub shares_delete_unless_false: Vec<ArgSlot>,
+    /// The call opens no handle on the path when one of these arguments is passed as anything
+    /// but `None`: it works on the file object given (`tarfile.open(fileobj=...)`), or a
+    /// function of the caller opens the file (`open(opener=...)`).
+    pub unless_passed: Vec<ArgSlot>,
+    /// Iterating the handle to its end closes it (an `os.scandir` iterator).
+    pub closes_when_exhausted: bool,
+}
+
+/// The paths a call renames, replaces or deletes (`EcosystemEntry::changes_paths`). An unset
+/// argument names the receiver (`pathlib.Path.unlink`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChangesPaths {
+    /// The paths that no longer name what they named: the source of a rename, a move or a
+    /// replace, and what a deletion deletes, with everything below a directory among them.
+    pub removes: Vec<ArgSlot>,
+    /// The path a rename or a replace takes the place of.
+    pub replaces: Option<ArgSlot>,
 }
 
 /// Where a call opening a file as `io.open` does (`EcosystemEntry::file_object`) takes its
@@ -1191,6 +1238,10 @@ pub struct Starts {
     /// The call itself waits for the party to end (`subprocess.run`, `os.system`).
     #[serde(default)]
     pub waits: bool,
+    /// For a call that waits, the argument limiting how long it waits
+    /// ([`EcosystemEntry::timeout_slot`] where the entry has no case of it).
+    #[serde(default)]
+    pub timeout: Option<ArgSlot>,
     /// The call returns a coroutine that starts the party when it runs
     /// (`asyncio.create_subprocess_exec`): only an awaited call starts it where it is made.
     #[serde(default)]
@@ -1203,6 +1254,20 @@ pub struct Starts {
     /// for the end of a `with` statement over it.
     #[serde(default)]
     pub ends: Vec<String>,
+    /// Where the call gives what the party wrote to its standard output, when it waits for the
+    /// party and hands it back.
+    #[serde(default)]
+    pub stdout: Option<StdoutAt>,
+}
+
+/// Where a [`Starts`] call gives the party's standard output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StdoutAt {
+    /// The call returns it (`subprocess.check_output`).
+    Result,
+    /// The `stdout` attribute of what the call returns holds it (`subprocess.run`).
+    ResultAttribute,
 }
 
 impl Starts {
@@ -1589,7 +1654,20 @@ impl ArgCase {
     }
 }
 
+/// The keyword of the argument limiting how long a call waits, as the catalog's cases and
+/// `[[starts]]` rows name it.
+pub const TIMEOUT_PARAM: &str = "timeout";
+
 impl EcosystemEntry {
+    /// The argument limiting how long the call waits: the slot of its first case that tests the
+    /// `timeout` argument (`threading.Lock.acquire`, `queue.Queue.get`).
+    pub fn timeout_slot(&self) -> Option<(Option<u8>, Option<&str>)> {
+        (self.cases.iter())
+            .flat_map(|c| std::iter::once(c).chain(c.also.as_deref()))
+            .find(|c| c.param.as_deref() == Some(TIMEOUT_PARAM))
+            .map(|c| (c.arg, c.param.as_deref()))
+    }
+
     /// The entry as the analyses read it: an `async_safe` API never blocks the event loop, so
     /// it keeps only its loop-sensitive effects (`db_query`, `unpooled_client_alloc`).
     fn normalized(mut self) -> Self {
@@ -2357,6 +2435,9 @@ pub struct PytestSetup {
     /// (`python_files`, `python_classes`, `python_functions`, `addopts` with `-p`): heki cannot
     /// tell which functions pytest calls with fixtures.
     pub discovery_open: bool,
+    /// The settings turn off collecting the functions and classes a test file imports
+    /// (`collect_imported_tests = false`).
+    pub skips_imported_tests: bool,
 }
 
 /// A distribution whose catalog rows were checked against its releases
@@ -2465,6 +2546,11 @@ pub struct EffectiveEcosystemKb {
     /// when heki cannot tell which functions pytest calls with fixtures.
     #[serde(default)]
     pub fixtures: Option<BTreeMap<String, String>>,
+    /// Whether pytest leaves out the functions and classes a test file imports
+    /// ([`PytestSetup::skips_imported_tests`]). Only the test listing of `heki inspect` reads
+    /// it, so the digest does not key it.
+    #[serde(default)]
+    pub skips_imported_tests: bool,
     /// The library objects serving attribute names through `__getattr__`, by symbol, with
     /// their classes ([`GetattrObject`]).
     #[serde(default)]
@@ -2506,6 +2592,18 @@ pub struct EffectiveEcosystemKb {
     /// ([`Self::may_set_state`]).
     #[serde(default)]
     pub state_names: BTreeSet<String>,
+    /// A class some case keeping a receiver's state tests an argument for
+    /// ([`EcosystemEntry::sets_receiver_state`]: `requests.adapters.HTTPAdapter` of
+    /// `requests.Session.mount`), or a case of the constructor of a class with states
+    /// (`httpx.HTTPTransport` of `httpx.Client`) -> the classes whose state such an argument
+    /// keeps ([`Self::states_kept_by`]).
+    #[serde(default)]
+    pub kept_states: BTreeMap<String, BTreeSet<String>>,
+    /// A name a catalog row looks up on an instance of its class ([`Self::replaceable_names`])
+    /// -> the classes whose rows look it up ([`Self::classes_looking_up`]): the row's symbol and
+    /// the symbol's class, as [`Self::rows_of`] gives the row for both.
+    #[serde(default)]
+    pub looked_up_by: BTreeMap<String, BTreeSet<String>>,
     /// The classes and the flags some case tests an argument for ([`ArgCase::instance_of`],
     /// [`ArgCase::flag`]), with the catalog classes of [`Self::api_classes`]: what of an
     /// argument's class and flags can decide a case or a method ([`Self::decides_class`]).
@@ -2583,10 +2681,29 @@ impl EffectiveEcosystemKb {
                 method.into_iter().chain(params)
             })
             .collect();
-        Self {
+        let mut kept_states: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for e in entries.values() {
+            let class = (e.symbol.rsplit_once('.')).map_or(e.symbol.as_str(), |(class, _)| class);
+            let receiver = (e.sets_receiver_state.iter().flatten()).map(|c| (c, class));
+            // A constructor's case picking a state of its class keeps that state with the
+            // argument it tests (a client's transport).
+            let constructed = (e.cases.iter())
+                .filter(|c| c.return_type.is_some() && has_states(&e.symbol))
+                .map(|c| (c, e.symbol.as_str()));
+            for (case, class) in receiver.chain(constructed) {
+                let tested =
+                    (case.instance_of.iter()).chain(case.also.iter().flat_map(|a| &a.instance_of));
+                for arg in tested {
+                    (kept_states.entry(arg.clone()).or_default()).insert(class.to_owned());
+                }
+            }
+        }
+        let mut kb = Self {
             class_aliases,
             effect_method_names,
             state_names,
+            kept_states,
+            looked_up_by: BTreeMap::new(),
             entries,
             opaque_packages,
             user_symbols: BTreeSet::new(),
@@ -2601,6 +2718,7 @@ impl EffectiveEcosystemKb {
             held_classes: BTreeMap::new(),
             fixture_rows: Vec::new(),
             fixtures: None,
+            skips_imported_tests: false,
             getattr_objects: BTreeMap::new(),
             patches: BTreeMap::new(),
             starts: BTreeMap::new(),
@@ -2614,7 +2732,22 @@ impl EffectiveEcosystemKb {
             case_flags,
             digest,
             environment: None,
+        };
+        let mut looked_up_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for symbol in kb.entries.keys() {
+            // The row is one of its own symbol's and of its class's.
+            let class = symbol.rsplit_once('.').map(|(class, _)| class);
+            for name in kb.replaceable_names(symbol) {
+                let classes = looked_up_by.entry(name.to_owned()).or_default();
+                classes.extend(
+                    std::iter::once(symbol.as_str())
+                        .chain(class)
+                        .map(str::to_owned),
+                );
+            }
         }
+        kb.looked_up_by = looked_up_by;
+        kb
     }
 
     /// Embed `kb/ecosystem/*.toml` via `include_str!` and merge user `overrides`, in order:
@@ -2939,15 +3072,18 @@ impl EffectiveEcosystemKb {
         self.state_names.contains(name)
     }
 
-    /// The cases keeping the state of each method named `name` that sets its receiver's state
-    /// ([`EcosystemEntry::sets_receiver_state`]), whatever its class.
-    pub fn receiver_state_cases<'k>(
+    /// The class, the cases keeping the state, and the parameters of each method named `name`
+    /// that sets its receiver's state ([`EcosystemEntry::sets_receiver_state`],
+    /// [`EcosystemEntry::params`]), whatever its class.
+    pub fn receiver_state_rows<'k>(
         &'k self,
         name: &'k str,
-    ) -> impl Iterator<Item = &'k [ArgCase]> {
-        (self.entries.values())
-            .filter(move |e| e.symbol.rsplit('.').next() == Some(name))
-            .filter_map(|e| e.sets_receiver_state.as_deref())
+    ) -> impl Iterator<Item = (&'k str, &'k [ArgCase], &'k [String])> {
+        (self.entries.values()).filter_map(move |e| {
+            let (class, method) = e.symbol.rsplit_once('.')?;
+            let kept = e.sets_receiver_state.as_deref()?;
+            (method == name).then_some((class, kept, &e.params[..]))
+        })
     }
 
     /// Whether a call of a function or method named `name` may be one of an entry with a
@@ -2970,6 +3106,48 @@ impl EffectiveEcosystemKb {
             .iter()
             .filter(move |(_, l)| *l == library)
             .map(|(class, _)| class.as_str())
+    }
+
+    /// The classes whose state an argument of the class `class` keeps, by a case of their rows
+    /// that tests it ([`Self::kept_states`]): code replacing what such an instance's methods
+    /// look up after the library made it (an adapter's `send`) gives them a state the case does
+    /// not describe.
+    pub fn states_kept_by<'k>(&'k self, class: &str) -> impl Iterator<Item = &'k str> + 'k {
+        (self.kept_states.get(class).into_iter().flatten()).map(String::as_str)
+    }
+
+    /// The classes with an argument of which a case of the rows of `class` keeps its state
+    /// ([`Self::kept_states`]): those `class` is among the [`Self::states_kept_by`] of (a
+    /// `requests.Session`'s mounted `requests.adapters.HTTPAdapter`, an `httpx.Client`'s
+    /// `httpx.HTTPTransport`).
+    pub fn state_keepers<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
+        (self.kept_states.iter())
+            .filter(move |(_, kept)| kept.contains(class))
+            .map(|(keeper, _)| keeper.as_str())
+    }
+
+    /// The names the rows of the [`Self::state_keepers`] of `class` look up
+    /// ([`Self::replaceable_names`]): a session's mounted adapter's `send`, a client's
+    /// transport's `handle_request`.
+    pub fn keepers_looked_up<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
+        let rows = self
+            .state_keepers(class)
+            .flat_map(|keeper| self.rows_of(keeper));
+        rows.flat_map(|symbol| self.replaceable_names(symbol))
+    }
+
+    /// The symbols of the rows of the catalog class `class`: its own and its methods'
+    /// (`requests.Session`, `requests.Session.get`).
+    pub fn rows_of<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
+        let method = move |s: &str| {
+            (s.strip_prefix(class).and_then(|m| m.strip_prefix('.')))
+                .is_some_and(|m| !m.contains('.'))
+        };
+        let from = (std::ops::Bound::Included(class), std::ops::Bound::Unbounded);
+        (self.entries.range::<str, _>(from))
+            .map(|(s, _)| s.as_str())
+            .take_while(move |s| s.starts_with(class))
+            .filter(move |s| *s == class || method(s))
     }
 
     /// Whether an argument's class can select a case, or a method of a catalog class.
@@ -3025,6 +3203,28 @@ impl EffectiveEcosystemKb {
         names(class).iter().chain(names(symbol))
     }
 
+    /// The names a project class deriving from a library class replaces what the library method
+    /// `symbol` runs by binding: those the catalog says the method looks up on the instance
+    /// ([`Self::delegates_of`]), and, where the catalog tells states of the class apart (a
+    /// client's transport, [`Self::states_of`]), the constructor, which sets the state with
+    /// arguments heki does not read, and the method itself, whose override runs the library's
+    /// through `super()` on such an instance.
+    pub fn replaceable_names<'k>(&'k self, symbol: &'k str) -> Vec<&'k str> {
+        let mut names: Vec<&str> = self.delegates_of(symbol).map(String::as_str).collect();
+        if let Some((library, method)) = symbol.rsplit_once('.')
+            && self.states_of(library).next().is_some()
+        {
+            names.extend(["__init__", "__new__", method]);
+        }
+        names
+    }
+
+    /// The classes whose rows ([`Self::rows_of`]) look up `name` on an instance
+    /// ([`Self::replaceable_names`], [`Self::looked_up_by`]).
+    pub fn classes_looking_up<'k>(&'k self, name: &str) -> impl Iterator<Item = &'k str> + 'k {
+        (self.looked_up_by.get(name).into_iter().flatten()).map(String::as_str)
+    }
+
     /// The library base whose methods the call of `symbol` runs on an instance it makes, and
     /// those methods ([`EcosystemEntry::effect_through`], [`EcosystemEntry::effect_methods`]).
     pub fn effect_through(&self, symbol: &str) -> Option<(&str, &[String])> {
@@ -3062,6 +3262,7 @@ impl EffectiveEcosystemKb {
         );
         self.digest = blake3::hash(keyed.as_bytes()).to_hex().to_string();
         self.fixtures = reached;
+        self.skips_imported_tests = setup.skips_imported_tests;
         self
     }
 
@@ -4399,6 +4600,7 @@ mod tests {
             library_context_managers(),
             sync_clients_recall(),
             argument_and_api_leaves(),
+            path_holders(),
         ]
         .into_iter()
         .flatten()
@@ -5610,6 +5812,16 @@ mod tests {
                     ..returning(SELF_RETURN_TYPE, entry(&[]))
                 },
             ),
+            (
+                s(&[
+                    "pydantic.BaseModel.model_validate_json",
+                    "pydantic.BaseModel.model_validate_strings",
+                    "pydantic.BaseModel.parse_obj",
+                    "pydantic.BaseModel.parse_raw",
+                    "pydantic.BaseModel.parse_file",
+                ]),
+                returning(SELF_RETURN_TYPE, entry(&[])),
+            ),
         ]
     }
 
@@ -5851,7 +6063,10 @@ mod tests {
                 s(&["os.dup2"]),
                 tagged(ProcessStateWrite::Fd(slot(1, "fd2"))),
             ),
-            (s(&["os.chdir"]), tagged(ProcessStateWrite::Cwd)),
+            (
+                s(&["os.chdir", "contextlib.chdir"]),
+                tagged(ProcessStateWrite::Cwd),
+            ),
             (s(&["os.umask"]), tagged(ProcessStateWrite::Umask)),
             (
                 s(&["locale.setlocale"]),
@@ -6490,6 +6705,33 @@ mod tests {
                 .concat(),
                 entry(&[BlockingNet]),
             ),
+            // The names `HTTPAdapter.send` looks up on the adapter while a session sends through
+            // it: a store of one replaces what the session's requests run.
+            (
+                s(&["requests.adapters.HTTPAdapter"]),
+                EcosystemEntry {
+                    delegates_to: s(&[
+                        "add_headers",
+                        "build_connection_pool_key_attributes",
+                        "build_response",
+                        "cert_verify",
+                        "get_connection_with_tls_context",
+                        "proxy_headers",
+                        "proxy_manager_for",
+                        "request_url",
+                        "send",
+                    ]),
+                    ..entry(&[])
+                },
+            ),
+            // The names a client's requests look up on an `HTTPTransport` it sends through.
+            (
+                s(&["httpx.HTTPTransport"]),
+                EcosystemEntry {
+                    delegates_to: s(&["_pool", "handle_request"]),
+                    ..entry(&[])
+                },
+            ),
             // Mounting an adapter gives the session's requests of its prefix to it. The library's
             // own `HTTPAdapter` keeps what they wait on.
             (
@@ -6501,6 +6743,7 @@ mod tests {
                         instance_of: s(&["requests.adapters.HTTPAdapter"]),
                         ..ArgCase::default()
                     }]),
+                    params: s(&["prefix", "adapter"]),
                     ..entry(&[])
                 },
             ),
@@ -8749,6 +8992,104 @@ mod tests {
         ),
     ];
 
+    /// The calls returning a handle that holds a path until it is closed ([`HoldsPath`]).
+    fn holds_paths() -> Vec<(&'static str, HoldsPath)> {
+        let at = |arg: u8, param: &str| HoldsPath {
+            path: slot(arg, param),
+            ..HoldsPath::default()
+        };
+        let opener = |holds: HoldsPath| HoldsPath {
+            unless_passed: vec![slot(7, "opener")],
+            ..holds
+        };
+        let delayed = |delay: u8| HoldsPath {
+            delayed_by: Some(slot(delay, "delay")),
+            ..at(0, "filename")
+        };
+        vec![
+            ("builtins.open", opener(at(0, "file"))),
+            ("io.open", opener(at(0, "file"))),
+            ("pathlib.Path.open", HoldsPath::default()),
+            (
+                "os.scandir",
+                HoldsPath {
+                    closes_when_exhausted: true,
+                    ..at(0, "path")
+                },
+            ),
+            ("zipfile.ZipFile", at(0, "file")),
+            (
+                "tarfile.open",
+                HoldsPath {
+                    unless_passed: vec![slot(2, "fileobj")],
+                    ..at(0, "name")
+                },
+            ),
+            ("sqlite3.connect", at(0, "database")),
+            ("mmap.mmap", at(0, "fileno")),
+            ("logging.FileHandler", delayed(3)),
+            ("logging.handlers.RotatingFileHandler", delayed(5)),
+            ("logging.handlers.TimedRotatingFileHandler", delayed(5)),
+            ("logging.handlers.WatchedFileHandler", delayed(3)),
+            (
+                "tempfile.NamedTemporaryFile",
+                HoldsPath {
+                    attr: Some("name".into()),
+                    shares_delete_unless_false: vec![
+                        slot(7, "delete"),
+                        ArgSlot {
+                            param: Some("delete_on_close".into()),
+                            ..ArgSlot::default()
+                        },
+                    ],
+                    ..HoldsPath::default()
+                },
+            ),
+        ]
+    }
+
+    /// The calls renaming, replacing or deleting a path ([`ChangesPaths`]).
+    fn changes_paths() -> Vec<(&'static str, ChangesPaths)> {
+        // The receiver for `None`.
+        let at = |a: Option<(u8, &str)>| a.map_or_else(ArgSlot::default, |(a, p)| slot(a, p));
+        let removes = |a: Option<(u8, &str)>| ChangesPaths {
+            removes: vec![at(a)],
+            replaces: None,
+        };
+        let renames = |src: Option<(u8, &str)>, (a, p): (u8, &str)| ChangesPaths {
+            removes: vec![at(src)],
+            replaces: Some(slot(a, p)),
+        };
+        vec![
+            ("os.replace", renames(Some((0, "src")), (1, "dst"))),
+            ("os.rename", renames(Some((0, "src")), (1, "dst"))),
+            ("pathlib.Path.replace", renames(None, (0, "target"))),
+            ("pathlib.Path.rename", renames(None, (0, "target"))),
+            ("shutil.move", removes(Some((0, "src")))),
+            ("os.remove", removes(Some((0, "path")))),
+            ("os.unlink", removes(Some((0, "path")))),
+            ("pathlib.Path.unlink", removes(None)),
+            ("os.rmdir", removes(Some((0, "path")))),
+            ("pathlib.Path.rmdir", removes(None)),
+            ("shutil.rmtree", removes(Some((0, "path")))),
+        ]
+    }
+
+    /// The entries that only hold a path (`tarfile.open`, `logging.FileHandler`): no effect.
+    fn path_holders() -> Vec<(Vec<String>, EcosystemEntry)> {
+        vec![(
+            s(&[
+                "tarfile.open",
+                "mmap.mmap",
+                "logging.FileHandler",
+                "logging.handlers.RotatingFileHandler",
+                "logging.handlers.TimedRotatingFileHandler",
+                "logging.handlers.WatchedFileHandler",
+            ]),
+            entry(&[]),
+        )]
+    }
+
     const RESULTS_OF: &[(u8, bool, &[&str])] = &[
         (
             0,
@@ -9026,6 +9367,12 @@ mod tests {
                             }),
                         })
                     });
+                let holds_path = (holds_paths().into_iter())
+                    .find(|(row, _)| *row == symbol.as_str())
+                    .map(|(_, holds)| Box::new(holds));
+                let changes_paths = (changes_paths().into_iter())
+                    .find(|(row, _)| *row == symbol.as_str())
+                    .map(|(_, changes)| Box::new(changes));
                 let delegates_to = queryset_delegates(&symbol)
                     .or_else(|| client_delegates(&symbol))
                     .unwrap_or_else(|| expected.delegates_to.clone());
@@ -9045,6 +9392,8 @@ mod tests {
                     result_of,
                     returns_held,
                     path_access,
+                    holds_path,
+                    changes_paths,
                     raises,
                     ..expected.clone()
                 };

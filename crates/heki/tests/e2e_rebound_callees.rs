@@ -47,6 +47,14 @@ const MARKS: &[Mark] = &[
         &[("Every implementation", "incomplete-targets")],
     ),
     (
+        "# EFF101 [heuristic] and its import",
+        "EFF101 [heuristic]",
+        &[
+            ("Every implementation", "incomplete-targets"),
+            ("Every implementation", "incomplete-targets"),
+        ],
+    ),
+    (
         "# EFF101 [heuristic] either",
         "EFF101 [heuristic]",
         &[("Every implementation", "implementation-without-the-fact")],
@@ -347,7 +355,7 @@ async def built():
 
 
 async def swapped():
-    dynamic.swapped()  # EFF101 [heuristic]
+    dynamic.swapped()  # EFF101 [heuristic] and its import
 "#;
 
 #[test]
@@ -607,6 +615,544 @@ fn the_same_names_bound_once_are_exact_targets() {
             ("pkg/unnamed.py", UNNAMED),
             ("pkg/patches.py", "from pkg import lib, unnamed\n"),
             ("pkg/app.py", &calls),
+        ],
+    );
+}
+
+const IMPORTED_MODELS: &str = r#"import time
+
+
+class Backend:
+    def get(self, url):
+        time.sleep(1)
+
+    @property
+    def data(self):
+        time.sleep(1)
+        return 1
+
+
+def fetch(url):
+    time.sleep(1)
+
+
+class Helper:
+    pass
+
+
+class Other:
+    def get(self, url):
+        time.sleep(1)
+"#;
+
+const IMPORTED_REMOTE: &str = r#"class Backend:
+    def get(self, url):
+        return None
+
+
+class Helper:
+    def get(self, url):
+        return None
+"#;
+
+/// A module holding the same module under several import names, aliases read through two of
+/// them (one a class only a type checker reads elsewhere), and calls through each. A value an
+/// `isinstance` call or a class pattern tests against such a class keeps its report.
+const IMPORT_NAMES: &str = r#"from typing import TYPE_CHECKING
+
+import pkg.models as backend
+import pkg.models as by_setattr
+import pkg.models as deleted
+import pkg.models as kept
+import pkg.models as stored_back
+import pkg.models as beside
+import pkg.models as tested
+
+Chosen = backend.Backend
+KeptHere = kept.Backend
+client = backend.Backend()
+
+if TYPE_CHECKING:
+
+    class Typed:
+        def get(self, url): ...
+
+else:
+    Typed = backend.Backend
+
+
+async def stored(url):
+    backend.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def set_by_name(url):
+    by_setattr.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def deleted_by_del(url):
+    deleted.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_an_alias(url):
+    Chosen().get(url)  # EFF101 [heuristic]
+
+
+async def through_a_typed_alias(url):
+    Typed().get(url)  # EFF101 [heuristic]
+
+
+async def tested_by_isinstance(client, url):
+    if isinstance(client, backend.Backend):
+        client.get(url)  # EFF101 [heuristic]
+    else:
+        client.get(url)
+
+
+async def tested_by_a_class_pattern(client, url):
+    match client:
+        case Chosen():
+            client.get(url)  # EFF101 [heuristic]
+
+
+async def tested_on_a_known_instance(url):
+    client = kept.Backend()
+    if isinstance(client, backend.Backend):
+        client.get(url)  # EFF101
+
+
+async def tested_on_any_object(client: object, url):
+    if isinstance(client, backend.Backend):
+        client.get(url)  # EFF101 [heuristic]
+
+
+async def tested_again_on_the_class(client, url):
+    if isinstance(client, backend.Backend):
+        if isinstance(client, kept.Backend):
+            client.get(url)  # EFF101
+
+
+async def through_a_global(url):
+    client.get(url)  # EFF101 [heuristic]
+
+
+async def kept_module(url):
+    kept.Backend().get(url)  # EFF101
+
+
+async def kept_module_alias(url):
+    KeptHere().get(url)  # EFF101
+
+
+async def stored_back_module(url):
+    stored_back.Backend().get(url)  # EFF101
+
+
+async def beside_module(url):
+    beside.Backend().get(url)  # EFF101
+
+
+async def stored_by_a_test(url):
+    tested.Backend().get(url)  # EFF101
+"#;
+
+/// Another module reading the import names of [`IMPORT_NAMES`]: a class body binding a name to
+/// a class or a function read through one, and a class statement reading its base so. A value
+/// of a class such a statement may derive from is an instance of a subclass the statement makes
+/// only where its base is that class, which the lookup reads. A subclass whose other base was
+/// read so may find the method in that base first.
+const IMPORT_NAMES_READ: &str = r#"from pkg import app
+from pkg.app import backend, kept
+from pkg.models import Backend, Other
+
+KeptChosen = kept.Backend
+
+
+class Holder:
+    Client = backend.Backend
+    fetch = staticmethod(backend.fetch)
+    KeptClient = kept.Backend
+
+    async def on_instance(self, url):
+        self.Client().get(url)  # EFF101 [heuristic]
+
+    async def kept_on_instance(self, url):
+        self.KeptClient().get(url)  # EFF101
+
+
+class Derived(backend.Backend):
+    pass
+
+
+class KeptDerived(kept.Backend):
+    pass
+
+
+async def through_a_class_attribute(url):
+    Holder.Client().get(url)  # EFF101 [heuristic]
+
+
+async def through_a_class_attribute_read(url):
+    made = Holder.Client
+    made().get(url)  # EFF101 [heuristic]
+
+
+async def through_an_instance_alias(url):
+    Holder().Client().get(url)  # EFF101 [heuristic]
+    made = Holder().Client
+    made().get(url)  # EFF101 [heuristic]
+
+
+async def through_a_kept_instance_alias(url):
+    Holder().KeptClient().get(url)  # EFF101
+    made = Holder().KeptClient
+    made().get(url)  # EFF101
+
+
+async def through_a_class_attribute_function(url):
+    Holder.fetch(url)  # EFF101 [heuristic]
+
+
+async def through_a_base(url):
+    Derived().get(url)  # EFF101 [heuristic]
+
+
+async def through_a_kept_base(url):
+    KeptDerived().get(url)  # EFF101
+
+
+class Helped(backend.Helper, kept.Other):
+    pass
+
+
+class Shadowed:
+    backend = kept
+    Client = backend.Backend
+
+
+class Adapter(backend.Backend):
+    async def load(self, url):
+        super().get(url)  # EFF101 [heuristic]
+
+    async def read(self):
+        return super().data  # EFF101 [heuristic]
+
+
+class Mixed(kept.Backend, backend.Helper):
+    async def load(self, url):
+        super().get(url)  # EFF101
+
+
+async def through_a_first_base(url):
+    Mixed().get(url)  # EFF101
+
+
+class KeptAdapter(kept.Backend):
+    async def load(self, url):
+        super().get(url)  # EFF101
+
+    async def read(self):
+        return super().data  # EFF101
+
+
+async def a_property_through_a_base():
+    return Derived().data  # EFF101 [heuristic]
+
+
+async def through_a_class_body_name(url):
+    Shadowed.Client().get(url)  # EFF101
+
+
+async def on_a_base_instance(client: Backend, url):
+    client.get(url)  # EFF101
+
+
+async def on_an_instance_with_another_base(client: Other, url):
+    client.get(url)  # EFF101 [heuristic]
+
+
+async def through_the_module(url):
+    app.backend.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_the_name(url):
+    backend.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def kept_name(url):
+    kept.Backend().get(url)  # EFF101
+
+
+async def kept_alias(url):
+    KeptChosen().get(url)  # EFF101
+"#;
+
+/// Another module stores into import names of `pkg.app`: another module, by name, through
+/// `setattr` and by `del`; the module the import bound, back; another name.
+const IMPORT_NAMES_PATCHES: &str = r#"import pkg.models
+import pkg.remote
+
+
+def switch():
+    from pkg import app
+
+    app.backend = pkg.remote
+    setattr(app, "by_setattr", pkg.remote)
+    del app.deleted
+    app.stored_back = pkg.models
+    app.other = pkg.remote
+"#;
+
+/// A test module storing into an import name, which production code never runs.
+const IMPORT_NAMES_TEST: &str = r#"import pkg.remote
+from pkg import app
+
+
+def test_switch():
+    app.tested = pkg.remote
+"#;
+
+/// A name an import binds holds the module it imported, until another module stores another
+/// object into it: a call through the name, an alias or a global bound through it, and another
+/// module's read of it are then no exact target. A store of the imported module back, a store
+/// into another name, and a test module's store keep it.
+#[test]
+fn an_import_name_another_module_stores_into_is_no_exact_target() {
+    check_marks(
+        "import_names_stored",
+        &[
+            ("pkg/models.py", IMPORTED_MODELS),
+            ("pkg/remote.py", IMPORTED_REMOTE),
+            ("pkg/app.py", IMPORT_NAMES),
+            ("pkg/reader.py", IMPORT_NAMES_READ),
+            ("pkg/patches.py", IMPORT_NAMES_PATCHES),
+            ("tests/test_app.py", IMPORT_NAMES_TEST),
+        ],
+    );
+}
+
+/// Without the stores, every call through an import name keeps its exact report.
+#[test]
+fn import_names_nothing_stores_into_are_exact_targets() {
+    let exact = |text: &str| text.replace("# EFF101 [heuristic]", "# EFF101");
+    check_marks(
+        "import_names_kept",
+        &[
+            ("pkg/models.py", IMPORTED_MODELS),
+            ("pkg/remote.py", IMPORTED_REMOTE),
+            ("pkg/app.py", &exact(IMPORT_NAMES)),
+            ("pkg/reader.py", &exact(IMPORT_NAMES_READ)),
+            ("pkg/patches.py", "from pkg import app\n"),
+        ],
+    );
+}
+
+/// The import names of a module that binds some of them again itself (one only for a type
+/// checker).
+const REBOUND_HERE_IMPORTS: &str = r#"import importlib
+import os
+from typing import TYPE_CHECKING
+
+import pkg.models as assigned
+import pkg.models as switched
+import pkg.models as imported
+import pkg.models as from_imported
+import pkg.models as deleted
+import pkg.models as read_only
+import pkg.models as typed
+from pkg import remote
+
+if TYPE_CHECKING:
+    import pkg.remote as typed
+"#;
+
+/// [`REBOUND_HERE_IMPORTS`] bound again: on a path of the module body to what a call gives, in
+/// a function after `global` by an assignment, an import, a from-import, and `del` (the
+/// module's `__getattr__` then gives the name), and only read after `global`.
+const REBOUND_HERE_BINDINGS: &str = r#"
+if os.environ.get("BACKEND"):
+    assigned = importlib.import_module(os.environ["BACKEND"])
+
+
+def switch():
+    global switched, imported, from_imported, deleted
+    switched = remote
+    import pkg.remote as imported
+    from pkg import remote as from_imported
+
+    del deleted
+
+
+def __getattr__(name):
+    return remote
+
+
+def show():
+    global read_only
+    return read_only
+"#;
+
+/// Calls through each name of [`REBOUND_HERE_IMPORTS`].
+const REBOUND_HERE_CALLS: &str = r#"
+
+async def through_assigned(url):
+    assigned.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_switched(url):
+    switched.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_imported(url):
+    imported.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_from_imported(url):
+    from_imported.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_deleted(url):
+    deleted.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_read_only(url):
+    read_only.Backend().get(url)  # EFF101
+
+
+async def through_a_local_import(url):
+    import pkg.models as switched
+
+    switched.Backend().get(url)  # EFF101
+
+
+async def through_a_name_typed_apart(url):
+    typed.Backend().get(url)  # EFF101
+"#;
+
+/// A module whose star import binds one of its import names to another module, one to the
+/// module the import bound, and none to the third.
+const STARRED: &str = r#"import pkg.models as backend
+import pkg.models as same
+import pkg.models as unlisted
+import pkg.models as configured
+from pkg.star_source import *
+
+
+async def through_backend(url):
+    backend.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_same(url):
+    same.Backend().get(url)  # EFF101
+
+
+async def through_unlisted(url):
+    unlisted.Backend().get(url)  # EFF101
+
+
+async def through_configured(url):
+    configured.Backend().get(url)  # EFF101 [heuristic]
+"#;
+
+/// The module [`STARRED`] star-imports. It binds `configured` again while it loads.
+const STAR_SOURCE: &str = r#"import pkg.remote as backend
+import pkg.models as same
+import pkg.models as configured
+
+
+def configure():
+    global configured
+    configured = backend
+
+
+configure()
+"#;
+
+/// A module binding its import name through `globals()`.
+const GLOBALS_HERE: &str = r#"import pkg.models as backend
+from pkg import remote
+
+globals()["backend"] = remote
+
+
+async def fetch(url):
+    backend.Backend().get(url)  # EFF101 [heuristic]
+"#;
+
+/// A module star-importing a module outside the project after its import, which may bind any
+/// name, as it may a definition's.
+const STARRED_OUTSIDE: &str = r#"import pkg.models as backend
+from json import *
+
+
+async def fetch(url):
+    backend.Backend().get(url)  # EFF101 [heuristic]
+"#;
+
+/// Another module reading names of [`REBOUND_HERE_IMPORTS`] and [`STARRED`].
+const REBOUND_HERE_READ: &str = r#"from pkg.rebound_here import read_only, switched
+from pkg.starred import backend, same
+
+
+async def through_switched(url):
+    switched.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_read_only(url):
+    read_only.Backend().get(url)  # EFF101
+
+
+async def through_backend(url):
+    backend.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_same(url):
+    same.Backend().get(url)  # EFF101
+"#;
+
+/// A name a module's import binds holds the module it imported until the module binds the name
+/// again itself: on a path of its body, in a function after `global` (an assignment, an import,
+/// `del`), through `globals()`, or by a star import after the import that binds it to another
+/// object. A call through the name, in the module and in another module importing the name, is
+/// then no exact target. A name a function only reads after `global`, and one a star import
+/// binds to the same module or not at all, keep it.
+#[test]
+fn an_import_name_its_own_module_binds_again_is_no_exact_target() {
+    let rebound_here = format!("{REBOUND_HERE_IMPORTS}{REBOUND_HERE_BINDINGS}{REBOUND_HERE_CALLS}");
+    check_marks(
+        "import_names_rebound_here",
+        &[
+            ("pkg/models.py", IMPORTED_MODELS),
+            ("pkg/remote.py", IMPORTED_REMOTE),
+            ("pkg/rebound_here.py", &rebound_here),
+            ("pkg/starred.py", STARRED),
+            ("pkg/star_source.py", STAR_SOURCE),
+            ("pkg/globals_here.py", GLOBALS_HERE),
+            ("pkg/starred_outside.py", STARRED_OUTSIDE),
+            ("pkg/reader.py", REBOUND_HERE_READ),
+        ],
+    );
+}
+
+/// Without the bindings, every call through those import names keeps its exact report.
+#[test]
+fn import_names_their_module_binds_once_are_exact_targets() {
+    let exact = |text: &str| text.replace("# EFF101 [heuristic]", "# EFF101");
+    let kept = format!("{REBOUND_HERE_IMPORTS}{}", exact(REBOUND_HERE_CALLS));
+    let unstarred = |text: &str| exact(text).replace("from json import *\n", "");
+    check_marks(
+        "import_names_bound_once",
+        &[
+            ("pkg/models.py", IMPORTED_MODELS),
+            ("pkg/remote.py", IMPORTED_REMOTE),
+            ("pkg/rebound_here.py", &kept),
+            ("pkg/starred.py", &exact(STARRED)),
+            ("pkg/star_source.py", "import pkg.models as same\n"),
+            (
+                "pkg/globals_here.py",
+                &exact(GLOBALS_HERE).replace("globals()[\"backend\"] = remote\n", ""),
+            ),
+            ("pkg/starred_outside.py", &unstarred(STARRED_OUTSIDE)),
+            ("pkg/reader.py", &exact(REBOUND_HERE_READ)),
         ],
     );
 }

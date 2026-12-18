@@ -738,7 +738,7 @@ fn contracts_follow_getters_but_not_setters() {
     assert_eq!(
         eff201,
         vec![
-            "`Model.render` reaches blocking_net (`requests.get` via `pkg.model.Model.payload`), which effect boundary `pure` forbids",
+            "`Model.render` reaches blocking-net (`requests.get` via `pkg.model.Model.payload`), which effect boundary `pure` forbids",
             "`Model.render` writes `Model.fields` (by attribute via `pkg.model.Model.resolved`), which effect boundary `pure` forbids",
         ]
     );

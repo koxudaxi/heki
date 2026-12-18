@@ -29,7 +29,7 @@ fn run(p: &Project) -> (Vec<Report>, Vec<String>) {
     out.sort();
     let warnings = stderr
         .lines()
-        .filter(|l| l.starts_with("warning: `targets` entry"))
+        .filter(|l| l.starts_with("error: `targets` entry"))
         .map(str::to_owned)
         .collect();
     (out, warnings)
@@ -188,7 +188,7 @@ fn a_target_naming_a_definition_is_judged_at_the_definition() {
     assert_eq!(
         warnings,
         vec![
-            "warning: `targets` entry `pkg.missing.Kind` of call-owners `root-name` (from pyproject.toml:9; contract at pyproject.toml:7) names no function, method, or class in the analyzed files"
+            "error: `targets` entry `pkg.missing.Kind` of call-owners `root-name` (from pyproject.toml:9; contract at pyproject.toml:7) names no function, method, or class in the analyzed files"
                 .to_owned(),
         ]
     );
@@ -326,7 +326,7 @@ fn what_holds_a_last_segment_glob_is_anchored_at_its_top_level_module() {
             .map(|&(line, caller, called)| report("app.py", line, caller, "calls", called))
             .collect();
         assert_eq!(reports, expected, "{target}");
-        let unmatched = named.is_empty().then(|| format!("warning: `targets` entry `{target}` of call-owners `root-name` (from pyproject.toml:9; contract at pyproject.toml:7) names no function, method, or class in the analyzed files"));
+        let unmatched = named.is_empty().then(|| format!("error: `targets` entry `{target}` of call-owners `root-name` (from pyproject.toml:9; contract at pyproject.toml:7) names no function, method, or class in the analyzed files"));
         assert_eq!(warnings, Vec::from_iter(unmatched), "{target}");
     }
 }

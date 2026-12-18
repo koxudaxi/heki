@@ -290,10 +290,14 @@ resolve is not followed:
 A method name a class along the MRO binds in its body, before any class defining it, to an
 object heki does not name (`flush = build()`, a lambda, an import, a binding on some paths only)
 leaves the definition after it one candidate of the call, with no exact claim. A name bound to a
-method of a class of the module (`flush = close`, `fetch = Client.fetch`) runs that method, unless
-it is a `classmethod` or a `staticmethod` read from another class (`make = Factory.make`, bound to
-`Factory`): heki does not name that object. A binding under `if TYPE_CHECKING:` binds nothing. A
-`def` the class body runs on some paths only (under `if sys.platform == "win32":`, in a `try`
+method of a class of the module (`flush = close`, `fetch = Client.fetch`) runs that method. A
+`classmethod` or a `staticmethod` read from another class (`make = Factory.make`) is the object
+that read gives, as for a class of another module, also where `Factory` inherits it from a base
+(the first class along its MRO defining it): a method bound to `Factory`, which a call
+through the class or an instance runs, or a plain function, which a call through the class runs.
+An instance binds such a function to its first parameter, and heki leaves that call unresolved.
+A binding under `if TYPE_CHECKING:` binds nothing.
+A `def` the class body runs on some paths only (under `if sys.platform == "win32":`, in a `try`
 whose handler finishes the body) leaves the definition after it a candidate too: the call is
 exact only when every candidate gives the same fact. The `__init__` a `@dataclass` with init on
 generates, where the class body runs none, is the class's own: it does not run the base's
@@ -305,7 +309,26 @@ a subclass puts before the method, a mixin whose own MRO finds no method, more c
 call names, and more than 32 different such MROs (whose classes are then not looked at) leave the
 call with no exact claim. Where the class's own MRO reaches a library method
 (`requests.Session.get`) that a subclass's MRO replaces, the library method stays the target, with
-no exact claim.
+no exact claim. Each MRO a subclass may have counts, also one another `class` statement of it gives
+(`Store(Wrapper, Offline)` on one platform only).
+
+A call also keeps its method as a candidate only, with no exact claim, where the lookup meets a step
+heki does not follow. A base outside the project before the class defining the method may define
+it first: `dict.get` runs on a `class Store(dict, Base)`, while a name the standard library's stubs
+do not declare on a builtin base (`Store().load()`), or a public one on another standard-library
+base, finds `Base.load`. A function or a class stored
+under the name through a receiver of no class (`obj.save = fake` in a helper) may be bound on any
+class or instance. Through a function's parameter (`cls.get = quiet` in a class decorator) it is
+bound on the classes the project's class decorators and calls hand that parameter by name. It may
+be bound on any class where a call hands the parameter anything else, also a class by a name
+that may hold another object (bound again after `global` in a function, by a star import after
+it, or from another module), leaves it its default or fills it from an unpacking, a function
+hands it a parameter of its own, or code uses the function otherwise than as a callee or a class
+decorator (an alias, `partial`, `map`, a return). A name a module binds past a class body (`Local.value = 1`) holds
+that object on every MRO through the class, also one another `class` statement gives. Calling a class runs its `__init__` only where no class along its MROs
+names a metaclass that binds `__call__` (a singleton that hands back its cached instance) other
+than a `def` calling `super().__call__(...)` on every path, one heki cannot read, or one on another
+`class` statement.
 
 Two more cases stay quiet by design:
 
@@ -402,28 +425,31 @@ Missed findings close as heki learns more:
   (`return self.data["options"]`), and every class the object may be runs it. A
   `cached_property` hands out
   nothing: what the instance keeps can be replaced.
-- A `write-owners` contract with `unresolved = "report"` reports the writes heki cannot tie to a
-  class ([`MUT205`](rules/unresolved-guarded-write.md)). With `"unique"` it leaves out a write of
-  a name a project class outside the targets' classes has too, and of a name no target names
-  that no class it would be new to has
+- A `write-owners` contract reports the writes heki cannot tie to a class
+  ([`MUT205`](rules/unresolved-guarded-write.md)). With `unresolved = "unique"`, the default, it
+  leaves out a write of a name a project class outside the targets' classes has too, of a target
+  no project class has, and of a name no target names that no class it would be new to has
   ([Names other classes have](contracts/ownership.md#names-other-classes-have)).
+  `"report"` reports them too, and `"ignore"` none.
 - A private helper hands its accesses to the callers heki sees. A helper some code also hands on
   as a value (a table, a class attribute, an argument) has callers heki does not see: an owner
-  contract with `unresolved = "report"` or `"unique"` judges it as if it had no callers, and one
-  without lets its callers decide.
+  contract judges it as if it had no callers, and one with `unresolved = "ignore"` lets its
+  callers decide.
 - An effect boundary is silent where heki cannot see: a call it cannot resolve, or a write on an
   object of unknown class, in a scope's reach. With `unresolved = "report"` it reports them
   (`EFF201`).
 
 ### Objects without a known class
 
-- Reads and writes through `Any` or unannotated parameters are not tied to a class, so contracts
-  on that class do not see them. A contract with `unresolved = "report"` reports them by name:
+- Reads and writes through `Any` or unannotated parameters are not tied to a class, so the typed
+  rules of a contract on that class do not see them. An owner contract reports them by name:
   writes under [`MUT205`](rules/unresolved-guarded-write.md), reads under
   [`MUT206`](rules/unresolved-guarded-read.md), and method calls under
-  [`MUT207`](rules/unresolved-guarded-call.md). With `"unique"`, a read or call of a name a
-  project class outside the targets' classes has too is reported only where a caller passes an
-  instance of a target's class, and a write of one by `MUT201` at that caller.
+  [`MUT207`](rules/unresolved-guarded-call.md). With `unresolved = "unique"`, the default, a read
+  or call of a name a project class outside the targets' classes has too, or of a target no
+  project class has, is reported only where a caller passes an instance of a target's class, and
+  a write of one by `MUT201` at that caller. `"report"` reports each by name, and `"ignore"`
+  none.
 - A write in an unannotated helper is still found where a caller passes it an object of a known
   class. A read is not.
 - Typed: builtin classes, the builtin exception and warning classes among them
