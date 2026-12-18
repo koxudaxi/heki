@@ -85,7 +85,7 @@ pub struct Total {
 #[schemars(deny_unknown_fields)]
 pub struct Counts {
     /// The entries of the allowing keys (`allowed-writers`, `allowed-readers`,
-    /// `allowed-callers`, `allowed-protocols`, `allowed-imports`, the `exclude` of an import
+    /// `allowed-callers`, `allowed-protocols`, `allow-imports`, the `exclude` of an import
     /// boundary, `allow-calls`, `allow-writes`, `allow-reads`), with groups, included files, and
     /// defaults tables written out.
     pub allowing: u64,

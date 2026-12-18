@@ -66,7 +66,7 @@ fn configuration_errors_name_the_fix_and_the_section() {
             &[
                 "error: pyproject.toml:6:1: unknown key `targets` in [[tool.heki.import-boundaries]]",
                 "  = help: `targets` is a key of [[tool.heki.write-owners]], [[tool.heki.read-owners]], [[tool.heki.call-owners]], [[tool.heki.invalidation]]: move it there",
-                "  = help: [[tool.heki.import-boundaries]] takes `allowed-imports`, `baseline`, `entry-packages`, `exclude`, `fail`, `forbidden-imports`, `importers`, `message`, `module-reads`, `name`, `reach`, `relative-imports`, `type-checking`, `unresolved`, `unused-allowances`",
+                "  = help: [[tool.heki.import-boundaries]] takes `allow-imports`, `baseline`, `entry-packages`, `exclude`, `fail`, `forbid-imports`, `importers`, `message`, `module-reads`, `name`, `reach`, `relative-imports`, `type-checking`, `unresolved`, `unused-allowances`",
                 &docs("configuration/#write-owners"),
             ],
         ),
@@ -102,7 +102,7 @@ fn configuration_errors_name_the_fix_and_the_section() {
             "[tool.heki]\nnope = 1\n",
             &[
                 "error: pyproject.toml:5:1: unknown key `nope` in [tool.heki]",
-                "  = help: expected one of `baseline`, `cache-dir`, `call-owners`, `call-owners-defaults`, `ecosystem`, `effect-boundaries`, `effect-boundaries-defaults`, `exclude`, `extend-exclude`, `groups`, `import-boundaries`, `import-boundaries-defaults`, `imports`, `include`, `invalidation`, `invalidation-defaults`, `lambda-parameters`, `library-types`, `lint`, `read-owners`, `read-owners-defaults`, `readonly-returns`, `readonly-returns-defaults`, `required-version`, `src`, `target-version`, `write-owners`, `write-owners-defaults`",
+                "  = help: expected one of `baseline`, `cache-dir`, `call-owners`, `call-owners-defaults`, `ecosystem`, `effect-boundaries`, `effect-boundaries-defaults`, `exclude`, `extend-exclude`, `groups`, `import-boundaries`, `import-boundaries-defaults`, `imports`, `include`, `invalidation`, `invalidation-defaults`, `lambda-parameters`, `library-types`, `lint`, `read-owners`, `read-owners-defaults`, `readonly-returns`, `readonly-returns-defaults`, `required-version`, `src`, `target-version`, `walk-mirrors`, `walk-mirrors-defaults`, `write-owners`, `write-owners-defaults`",
                 &docs("configuration/#top-level-settings"),
             ],
         ),
@@ -778,7 +778,7 @@ fn every_contract_and_defaults_table_is_checked_whatever_rules_run() {
             "configuration/#write-owners",
         ),
         (
-            "[[tool.heki.import-boundaries]]\nimporters = [\"a\"]\nforbidden-imports = [\"os\"]\nreach = \"far\"\n".to_owned(),
+            "[[tool.heki.import-boundaries]]\nimporters = [\"a\"]\nforbid-imports = [\"os\"]\nreach = \"far\"\n".to_owned(),
             None,
             &["check", "--select", "MUT201"],
             vec![
@@ -862,7 +862,7 @@ fn every_contract_and_defaults_table_is_checked_whatever_rules_run() {
     // The same tables with words the keys take are no error, whatever rules run.
     let p = project(
         "every_table_correct",
-        "[tool.heki]\ninclude = [\"contracts.toml\"]\n\n[tool.heki.call-owners-defaults]\nreferences = \"all\"\nunresolved = \"unique\"\n\n[[tool.heki.call-owners]]\ntargets = [\"a.handler\"]\nreferences = \"calls\"\nattribution = \"lexical\"\n\n[[tool.heki.import-boundaries]]\nimporters = [\"a\"]\nforbidden-imports = [\"os\"]\nreach = \"import-time\"\n",
+        "[tool.heki]\ninclude = [\"contracts.toml\"]\n\n[tool.heki.call-owners-defaults]\nreferences = \"all\"\nunresolved = \"unique\"\n\n[[tool.heki.call-owners]]\ntargets = [\"a.handler\"]\nreferences = \"calls\"\nattribution = \"lexical\"\n\n[[tool.heki.import-boundaries]]\nimporters = [\"a\"]\nforbid-imports = [\"os\"]\nreach = \"import-time\"\n",
     );
     p.write(
         "contracts.toml",
@@ -1140,7 +1140,7 @@ fn removed_contract_keys_say_what_to_write() {
     // A group of pair tables still writes them into `exclude`.
     let p = project(
         "removed_contract_key_group_tables",
-        "[tool.heki.groups]\npairs = [{ importer = \"pkg.cli\", imported = \"pkg.db\" }]\n\n[[tool.heki.import-boundaries]]\nname = \"i\"\nimporters = [\"pkg.cli\"]\nforbidden-imports = [\"pkg.db\"]\nexclude = [\"@pairs\"]\n",
+        "[tool.heki.groups]\npairs = [{ importer = \"pkg.cli\", imported = \"pkg.db\" }]\n\n[[tool.heki.import-boundaries]]\nname = \"i\"\nimporters = [\"pkg.cli\"]\nforbid-imports = [\"pkg.db\"]\nexclude = [\"@pairs\"]\n",
     );
     p.write("pkg/__init__.py", "")
         .write("pkg/db.py", "")

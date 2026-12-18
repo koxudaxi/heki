@@ -233,7 +233,7 @@ const KINDS: [Kind; 7] = [
     Kind {
         kind: "import-boundaries",
         rule: "IMP201",
-        keys: &["allowed-imports", "exclude"],
+        keys: &["allow-imports", "exclude"],
     },
     Kind {
         kind: "invalidation",
@@ -270,7 +270,7 @@ pub(crate) enum Allowing<'c> {
     /// key as the rules compile it (`write-owners.allowed-writers`).
     Code(&'c [FunctionEntry], &'static str),
     Classes(&'c [heki_env::ClassEntry]),
-    /// Module patterns, which may name a name a module binds (`allowed-imports`).
+    /// Module patterns, which may name a name a module binds (`allow-imports`).
     Imports(&'c [String]),
     /// The `exclude` of an import boundary: module patterns and import pair tables.
     Exclusions(&'c [ImportExclusion]),
@@ -321,7 +321,7 @@ pub(crate) fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
         add(call, i, &r.name, r.unused_allowances, lists);
     }
     for (i, r) in config.import_boundaries.iter().enumerate() {
-        let lists = vec![Imports(&r.allowed_imports), Exclusions(&r.exclude)];
+        let lists = vec![Imports(&r.allow_imports), Exclusions(&r.exclude)];
         add(import, i, &r.name, r.unused_allowances, lists);
     }
     for (i, r) in config.invalidation.iter().enumerate() {
@@ -688,8 +688,8 @@ unused-allowances = "warning"
 [[tool.heki.import-boundaries]]
 name = "layers"
 importers = ["pkg.scope"]
-forbidden-imports = ["pkg.helpers", "pkg.users"]
-allowed-imports = ["pkg.helpers", "pkg.store"]
+forbid-imports = ["pkg.helpers", "pkg.users"]
+allow-imports = ["pkg.helpers", "pkg.store"]
 unused-allowances = "warning"
 "#;
 
@@ -753,7 +753,7 @@ unused-allowances = "warning"
         let files: BTreeSet<&Path> = by.files.keys().map(PathBuf::as_path).collect();
         // `pkg.store.Store.bump` is used by the judgments every check shares (`MUT201` is
         // judged over the whole index), `pkg.helpers` of `allow-calls` and `pkg.helpers` of
-        // `allowed-imports` by the check of the file in the scope and importing.
+        // `allow-imports` by the check of the file in the scope and importing.
         let scope = dir.join("pkg/scope.py");
         assert_eq!(files, BTreeSet::from([scope.as_path()]), "{by:?}");
         let writers = (uses.keys.iter())

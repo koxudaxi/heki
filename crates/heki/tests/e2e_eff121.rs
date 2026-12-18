@@ -262,24 +262,38 @@ def stop(text: str) -> object:
     let p = project("eff121_entries", bare, &files);
     let without = reports(&p);
     let configured = format!(
-        "{bare}\n[tool.heki.lint.exceptions]\nentries = [\"pkg.api:generate\", \"pkg.api:missing\", \"pkg.api:run\", \"pkg.api:stop\"]\n"
+        "{bare}\n[tool.heki.lint.exceptions]\nentries = [\"pkg.api.generate\", \"pkg.api.missing\", \"pkg.api.run\", \"pkg.api.stop\"]\n"
     );
     let p = project("eff121_configured", &configured, &files);
     let with = reports(&p);
     // The `__main__` block reaches `read` through its first call; `safe` takes `Exception`.
-    // `pkg.api:missing` names no function: it is no entry and reaches nothing.
+    // `pkg.api.missing` names no function: it is no entry and reaches nothing.
     let main_block = [
         "pkg/tool.py:6: `pathlib.Path.expanduser` can raise `RuntimeError` on input from outside, and no `except` on the way from the `__main__` block of `pkg.tool` takes it: the program ends in a traceback",
         "pkg/tool.py:6: `pathlib.Path.read_text` can raise `FileNotFoundError`, `IsADirectoryError`, `PermissionError`, `UnicodeDecodeError` on input from outside, and no `except` on the way from the `__main__` block of `pkg.tool` takes it: the program ends in a traceback",
     ];
     assert_eq!(without, main_block);
     let mut expected: Vec<&str> = vec![
-        "pkg/api.py:12: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the entry `pkg.api:run` takes it: the program ends in a traceback; the entry `pkg.api:run` also exits with 1 for a result, so a traceback reads as that result",
-        "pkg/api.py:18: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the entry `pkg.api:stop` takes it: the program ends in a traceback; the entry `pkg.api:stop` also exits with 1 for a result, so a traceback reads as that result",
-        "pkg/api.py:6: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the entry `pkg.api:generate` takes it: the program ends in a traceback",
+        "pkg/api.py:12: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the entry `pkg.api.run` takes it: the program ends in a traceback; the entry `pkg.api.run` also exits with 1 for a result, so a traceback reads as that result",
+        "pkg/api.py:18: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the entry `pkg.api.stop` takes it: the program ends in a traceback; the entry `pkg.api.stop` also exits with 1 for a result, so a traceback reads as that result",
+        "pkg/api.py:6: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the entry `pkg.api.generate` takes it: the program ends in a traceback",
     ];
     expected.extend(main_block);
     assert_eq!(with, expected);
+    // The colon form, which named the same functions, is an error naming the dotted name of each
+    // entry, a function nested in another too.
+    let colon = format!(
+        "{bare}\n[tool.heki.lint.exceptions]\nentries = [\"pkg.api:generate\", \"pkg.api:make.<locals>.handle\"]\n"
+    );
+    let p = project("eff121_colon", &colon, &files);
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 2, "{stderr}");
+    for written in [
+        "`pkg.api:generate` -> `pkg.api.generate`",
+        "`pkg.api:make.<locals>.handle` -> `pkg.api.make.<locals>.handle`",
+    ] {
+        assert!(stderr.contains(written), "{stderr}");
+    }
 }
 
 /// A `with` statement lets an exception through to the clauses of the `try` around it, nested
@@ -301,7 +315,7 @@ fn with_statements_between_the_call_and_the_clauses() {
     let pyproject = format!(
         "[project]\nname = \"pkg\"\nversion = \"0\"\n\n[tool.heki.lint.exceptions]\nentries = [{}]\n",
         (entries.iter())
-            .map(|e| format!("\"pkg.cli:{e}\""))
+            .map(|e| format!("\"pkg.cli.{e}\""))
             .collect::<Vec<_>>()
             .join(", ")
     );
@@ -410,10 +424,10 @@ def run_bare(path: str) -> str:
     assert_eq!(
         reports(&p),
         [
-            "pkg/cli.py:15: `pathlib.Path.read_text` can raise `UnicodeDecodeError` on input from outside, and no `except` on the way from the entry `pkg.cli:run_nested` takes it: the program ends in a traceback",
-            "pkg/cli.py:27: `pathlib.Path.read_text` can raise `UnicodeDecodeError` on input from outside, and no `except` on the way from the entry `pkg.cli:run_suppressed` takes it: the program ends in a traceback",
-            "pkg/cli.py:31: `pathlib.Path.read_text` can raise `FileNotFoundError`, `IsADirectoryError`, `PermissionError` on input from outside, and no `except` on the way from the entry `pkg.cli:run_by_module` takes it: the program ends in a traceback",
-            "pkg/cli.py:39: `pathlib.Path.read_text` can raise `FileNotFoundError`, `IsADirectoryError`, `PermissionError`, `UnicodeDecodeError` on input from outside, and no `except` on the way from the entry `pkg.cli:run_bare` takes it: the program ends in a traceback",
+            "pkg/cli.py:15: `pathlib.Path.read_text` can raise `UnicodeDecodeError` on input from outside, and no `except` on the way from the entry `pkg.cli.run_nested` takes it: the program ends in a traceback",
+            "pkg/cli.py:27: `pathlib.Path.read_text` can raise `UnicodeDecodeError` on input from outside, and no `except` on the way from the entry `pkg.cli.run_suppressed` takes it: the program ends in a traceback",
+            "pkg/cli.py:31: `pathlib.Path.read_text` can raise `FileNotFoundError`, `IsADirectoryError`, `PermissionError` on input from outside, and no `except` on the way from the entry `pkg.cli.run_by_module` takes it: the program ends in a traceback",
+            "pkg/cli.py:39: `pathlib.Path.read_text` can raise `FileNotFoundError`, `IsADirectoryError`, `PermissionError`, `UnicodeDecodeError` on input from outside, and no `except` on the way from the entry `pkg.cli.run_bare` takes it: the program ends in a traceback",
         ]
     );
 }
@@ -549,6 +563,58 @@ def main() -> int:
     ];
     expected.sort();
     assert_eq!(reports(&p), expected);
+}
+
+/// A flag the call is given as the constant `True` rules its class out (`ignore_errors` all three,
+/// `missing_ok` the `FileNotFoundError`); the call without the flag, with a flag that is `False` or
+/// no constant, and with a `**kwargs` that may carry it keeps its report. A function keeps four
+/// ways per class, so each group of calls is a project of its own: `main` holds them from line 7.
+#[test]
+fn constant_flags_rule_their_exceptions_out() {
+    let tail = " on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback";
+    let all = "`FileNotFoundError`, `OSError`, `PermissionError`";
+    let rmtree = format!("`shutil.rmtree` can raise {all}");
+    let unlink = format!("`pathlib.Path.unlink` can raise {all}");
+    let narrowed = "`pathlib.Path.unlink` can raise `OSError`, `PermissionError`".to_owned();
+    let run = |name: &str, calls: [&str; 3], expected: Vec<(u32, &String)>| {
+        let body: String = (calls.iter()).map(|c| format!("    {c}\n")).collect();
+        let src = format!(
+            "import shutil\nimport sys\nfrom pathlib import Path\n\n\ndef main() -> int:\n{body}    return 0\n"
+        );
+        let p = project(name, PYPROJECT, &[("pkg/cli.py", &src)]);
+        let mut want: Vec<String> = (expected.iter())
+            .map(|(n, what)| format!("pkg/cli.py:{n}: {what}{tail}"))
+            .collect();
+        want.sort();
+        assert_eq!(reports(&p), want, "{name}");
+    };
+    run(
+        "eff121_flag_true",
+        [
+            "shutil.rmtree(sys.argv[1], ignore_errors=True)",
+            "shutil.rmtree(sys.argv[1], True)",
+            "shutil.rmtree(sys.argv[1])",
+        ],
+        vec![(9, &rmtree)],
+    );
+    run(
+        "eff121_flag_other",
+        [
+            "shutil.rmtree(sys.argv[1], ignore_errors=False)",
+            "shutil.rmtree(sys.argv[1], ignore_errors=sys.argv[2] == 'x')",
+            "shutil.rmtree(sys.argv[1], **{})",
+        ],
+        vec![(7, &rmtree), (8, &rmtree), (9, &rmtree)],
+    );
+    run(
+        "eff121_flag_unlink",
+        [
+            "Path(sys.argv[1]).unlink(missing_ok=True)",
+            "Path(sys.argv[1]).unlink(missing_ok=False)",
+            "Path(sys.argv[1]).unlink()",
+        ],
+        vec![(7, &narrowed), (8, &unlink), (9, &unlink)],
+    );
 }
 
 /// A function keeps at most four ways per exception class and kind of origin, so the project's own

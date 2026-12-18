@@ -5426,3 +5426,124 @@ fn a_write_on_what_new_allocates_is_one_of_the_class() {
         "`Pair.__new__` writes `pkg.model.Pair.mark` (by attribute) outside the write owners of `codes`"
     );
 }
+
+const NEW_AND_DECORATED: &str = r#"from __future__ import annotations
+
+import sys
+from typing import Iterator
+
+
+class A:
+    x = 0
+
+    def __new__(cls):
+        return super().__new__(cls)
+
+    def work(self) -> None:
+        pass
+
+    def __iter__(self) -> Iterator[A]:
+        yield self
+
+
+class B:
+    x = 0
+
+    def work(self) -> None:
+        pass
+
+
+if sys.platform == "win32":
+
+    class Box:
+        def get(self) -> B:
+            return B()
+
+else:
+
+    class Box:
+        def get(self) -> A:
+            return A()
+
+
+def offline(cls):
+    class Local(cls):
+        pass
+
+    return Local
+
+
+@offline
+class Writer:
+    def __init__(self) -> None:
+        self.path = ""
+"#;
+
+const NEW_AND_DECORATED_USE: &str = r#"from pkg.model import A, Box, Writer
+
+
+def change(a):
+    print(a.x)
+    a.work()
+    a.x = 1
+
+
+def made() -> None:
+    a = A()
+    change(a)
+
+
+def boxed() -> None:
+    b = Box().get()
+    b.x = 1
+    print(b.x)
+    b.work()
+
+
+def iterated() -> None:
+    for a in A():
+        a.x = 2
+    type(A())().x = 3
+
+
+def fresh() -> None:
+    w = Writer()
+    w.path = "x"
+"#;
+
+/// Calls of a class with a project `__new__` (`A`) or a project decorator returning a subclass
+/// (`Writer`) run its methods as one candidate only, and change nothing of what the contracts
+/// tie to the object: a helper handed it writes `A.x` at the caller and reads and calls on an
+/// object of unknown class inside, the items its iteration gives and an instance of its type
+/// are of the class, and the decorated class's construction is a new object (`fresh-objects`).
+/// What a method of a class with two `class` statements returns is tied to no class.
+#[test]
+fn a_class_call_heki_does_not_type_as_a_new_instance_keeps_its_contract_reports() {
+    let p = Project::new("new_keeps_contract_reports");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\n\
+         select = [\"MUT201\", \"MUT203\", \"MUT206\", \"MUT207\", \"EFF201\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"store\"\ntargets = [\"A.x\", \"Writer.path\"]\nfresh-objects = \"report\"\n\n\
+         [[tool.heki.read-owners]]\nname = \"look\"\ntargets = [\"A.x\"]\nunresolved = \"unique\"\n\n\
+         [[tool.heki.call-owners]]\nname = \"run\"\ntargets = [\"A.work\"]\nunresolved = \"unique\"\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.use\"]\nforbid-writes = [\"A.x\", \"Writer.path\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", NEW_AND_DECORATED)
+    .write("pkg/use.py", NEW_AND_DECORATED_USE);
+    let u = "pkg/use.py";
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            d(u, 5, "MUT206", "change", "x"),
+            d(u, 6, "MUT207", "change", "work"),
+            d(u, 12, "EFF201", "made", "pure:A.x"),
+            d(u, 12, "MUT201", "made", "A.x"),
+            d(u, 24, "EFF201", "iterated", "pure:A.x"),
+            d(u, 24, "MUT201", "iterated", "A.x"),
+            d(u, 25, "MUT201", "iterated", "A.x"),
+            d(u, 30, "MUT201", "fresh", "Writer.path"),
+        ]
+    );
+}

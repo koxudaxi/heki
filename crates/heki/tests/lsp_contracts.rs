@@ -117,8 +117,9 @@ fn lsp_contract_diagnostics_follow_callee_and_helper_edits() {
     );
 
     // Edits that only move code change no fact (Early Cutoff). The `EFF201` chain of the
-    // scope function shows the moved call site, so its file is re-checked and shows the new
-    // position; the `MUT203` report shows only its own call site, so its file is not.
+    // scope function shows the moved call site, so its file is checked again, not
+    // analyzed again, and shows the new position;
+    // the `MUT203` report shows only its own call site, so its file is not.
     let before = lsp.settle();
     lsp.backlog.clear();
     save(
@@ -131,8 +132,7 @@ fn lsp_contract_diagnostics_follow_callee_and_helper_edits() {
     let stats = lsp.settle();
     assert_eq!(stats["last_summary_changed"], false, "{stats}");
     assert_eq!(
-        stats["dependent_reanalyses"],
-        before["dependent_reanalyses"].as_u64().unwrap() + 1,
+        stats["dependent_reanalyses"], before["dependent_reanalyses"],
         "{stats}"
     );
     let diags = lsp.diagnostics(&view, |_| true);

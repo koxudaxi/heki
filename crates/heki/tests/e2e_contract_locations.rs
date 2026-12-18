@@ -476,7 +476,7 @@ fn an_import_boundary_report_points_at_the_entry_it_matched() {
     let contract = "\
 name = \"layers\"
 importers = [\"pkg.m\"]
-forbidden-imports = [\"pkg.db\", \"pkg.st*\", \"pkg.store\"]
+forbid-imports = [\"pkg.db\", \"pkg.st*\", \"pkg.store\"]
 relative-imports = [\"pkg.near\"]
 ";
     let files = [
@@ -493,8 +493,8 @@ relative-imports = [\"pkg.near\"]
             vec![at(
                 "pyproject.toml",
                 7,
-                32,
-                "`forbidden-imports` entry `pkg.st*`"
+                29,
+                "`forbid-imports` entry `pkg.st*`"
             )],
             vec![at(
                 "pyproject.toml",
@@ -512,8 +512,8 @@ relative-imports = [\"pkg.near\"]
             vec![at(
                 "contracts/rules.toml",
                 4,
-                32,
-                "`forbidden-imports` entry `pkg.st*`"
+                29,
+                "`forbid-imports` entry `pkg.st*`"
             )],
             vec![at(
                 "contracts/rules.toml",
