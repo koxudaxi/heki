@@ -420,11 +420,11 @@ fn the_configuration_schema_names_the_default_of_every_key() {
     let schema = schema("config-1");
     // The path a project that reads the defaults of a kind takes.
     let defaults = &schema["properties"]["write-owners-defaults"]["properties"];
-    assert_eq!(defaults["unresolved"]["default"], json!("ignore"));
+    assert_eq!(defaults["unresolved"]["default"], json!("unique"));
     assert_eq!(defaults["fresh-objects"]["default"], json!("allow"));
     assert_eq!(
         defaults["unresolved"]["enum"],
-        json!(["ignore", "report", "unique"])
+        json!(["unique", "ignore", "report"])
     );
     // A defaults table does not take the keys that name one contract.
     for key in ["name", "targets"] {

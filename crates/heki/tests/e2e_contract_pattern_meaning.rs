@@ -1689,9 +1689,10 @@ fn scope_tables_select_by_every_key_of_a_function_table() {
 }
 
 /// A scope table that selects nothing, or whose `exclude` entry names nothing it selects, is
-/// named by `unmatched-contract-entries`. A table naming a class selects the methods in it.
+/// named by `unmatched-contract-entries`, as an error: `scopes` is what the boundary confines.
+/// A table naming a class selects the methods in it.
 #[test]
-fn a_scope_table_naming_nothing_is_warned() {
+fn a_scope_table_naming_nothing_is_reported() {
     let p = settings_shop("pattern_meaning_scope_unmatched");
     let (code, stderr, _) = check_config(&p, &boundary("{ names = [\"Store\"] }"), "concise");
     assert_eq!(code, 1);
@@ -1710,7 +1711,7 @@ fn a_scope_table_naming_nothing_is_warned() {
         assert_eq!(
             stderr.lines().next().unwrap_or_default(),
             format!(
-                "warning: `scopes` entry `{table}` of effect-boundaries `no-env` (from heki.toml:6; contract at heki.toml:4) {why}"
+                "error: `scopes` entry `{table}` of effect-boundaries `no-env` (from heki.toml:6; contract at heki.toml:4) {why}"
             )
         );
     }

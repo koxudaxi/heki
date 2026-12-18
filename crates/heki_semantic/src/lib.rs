@@ -1527,13 +1527,13 @@ impl<'a> Analyzer<'a> {
                 }
             }
             Pattern::MatchMapping(mm) => {
-                for k in &mm.keys {
+                for (k, _) in mm.key_pattern_pairs() {
                     self.visit_expr(k);
                 }
-                for p in &mm.patterns {
+                for (_, p) in mm.key_pattern_pairs() {
                     self.visit_pattern(p);
                 }
-                if let Some(rest) = &mm.rest {
+                if let Some(rest) = mm.rest() {
                     self.cur_scope_mut().add_binding(
                         rest.as_str(),
                         Span::from(rest.range),
@@ -1544,11 +1544,8 @@ impl<'a> Analyzer<'a> {
             }
             Pattern::MatchClass(mc) => {
                 self.visit_expr(&mc.cls);
-                for p in &mc.arguments.patterns {
-                    self.visit_pattern(p);
-                }
-                for kw in &mc.arguments.keywords {
-                    self.visit_pattern(&kw.pattern);
+                for item in &mc.arguments.items {
+                    self.visit_pattern(item.pattern());
                 }
             }
             Pattern::MatchStar(ms) => {

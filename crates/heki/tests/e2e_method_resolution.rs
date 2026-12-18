@@ -142,6 +142,10 @@ def build():
     return None
 
 
+def wait():
+    time.sleep(1)
+
+
 def close(self):
     time.sleep(1)
 
@@ -261,15 +265,45 @@ class Source:
     def make(cls) -> Self:
         return cls()
 
+    @classmethod
+    def same(cls):
+        return cls
+
     def run(self):
         pass
 
 
 class Destination:
     make = Source.make
+    same = Source.same
 
     def run(self):
         time.sleep(1)
+
+
+class Waits:
+    @classmethod
+    def drain(cls):
+        time.sleep(1)
+
+    @staticmethod
+    def sync():
+        time.sleep(1)
+
+    @classmethod
+    def first_of(cls, first, second=build):
+        first()
+
+    @staticmethod
+    def load(owner, primary, fallback=build):
+        return primary() or fallback()
+
+
+class Reader:
+    drain = Waits.drain
+    sync = Waits.sync
+    first_of = Waits.first_of
+    load = Waits.load
 
 
 async def alias():
@@ -334,15 +368,44 @@ async def a_member_a_library_base_defines_first():
 
 async def a_class_method_another_class_binds():
     Destination().make().run()
+
+
+async def the_class_a_class_method_another_class_binds_is_bound_to():
+    Destination.same()().run()
+
+
+async def a_class_method_read_from_another_class():
+    Reader().drain()  # EFF101
+
+
+async def a_static_method_read_from_another_class():
+    Reader.sync()  # EFF101
+
+
+async def a_class_method_another_class_binds_takes_the_arguments_past_cls():
+    Reader.first_of(build, wait)
+
+
+async def the_first_argument_of_a_class_method_another_class_binds():
+    Reader.first_of(wait)  # EFF101
+
+
+async def a_class_method_named_through_its_class():
+    handler = Waits.first_of
+    handler(build, wait)
+
+
+async def a_static_method_another_class_binds_read_on_an_instance():
+    Reader().load(lambda: 1, wait)
 "#;
 
 /// A name a class body binds (`flush = close`, `flush = build()`, `if cond: flush = close`)
 /// hides the bases' methods of the name: an alias of a method of the body runs that method, an
 /// attribute of a class of the module (`flush = Slow.flush`, `flush = Disk.flush`) what that
-/// class's lookup finds (unless the module stores it on that class again, a library base such
-/// as `dict` may define it first, or it is a `classmethod`, bound to the class it is read
-/// from), and a function of the module (`flush = close`, read before
-/// the body's `def close`) that function. Any other
+/// class's lookup finds (unless the module stores it on that class again or a library base such
+/// as `dict` may define it first), a `classmethod` or a `staticmethod` found there being the
+/// object the read gives, bound to that class or to none, and a function of the module
+/// (`flush = close`, read before the body's `def close`) that function. Any other
 /// binding holds an object heki does not name, also for a subclass of a class binding it and
 /// for `super()` past a class binding a function: the base's method is one candidate, no exact
 /// claim. A class binding nothing, or only under `if TYPE_CHECKING:`, runs the base's method.
@@ -353,6 +416,262 @@ fn a_name_a_class_body_binds_hides_the_methods_of_its_bases() {
         &[
             ("pkg/backend.py", BACKEND),
             ("pkg/stores.py", BOUND_IN_BODIES),
+        ],
+        &["EFF101"],
+    );
+}
+
+/// Classes whose `classmethod`s, `staticmethod`s and methods come from their bases.
+const INHERITED_WAITS: &str = r#"import sys
+import time
+
+
+def build():
+    return None
+
+
+class Base:
+    @classmethod
+    def drain(cls):
+        time.sleep(1)
+
+    @staticmethod
+    def sync():
+        time.sleep(1)
+
+    @staticmethod
+    def load(owner, primary, fallback=build):
+        return primary() or fallback()
+
+    def fetch(self):
+        time.sleep(1)
+
+
+class Waits(Base):
+    pass
+
+
+class Quieter(Base):
+    @classmethod
+    def drain(cls):
+        pass
+
+
+class Leaf(Quieter):
+    pass
+
+
+class Cached(dict, Base):
+    pass
+
+
+class Direct:
+    @classmethod
+    def drain(cls):
+        time.sleep(1)
+
+
+class Quiet:
+    @classmethod
+    def drain(cls):
+        pass
+
+
+if sys.platform == "win32":
+    class Branched(Quiet):
+        pass
+else:
+    class Branched(Base):
+        pass
+
+
+class Patched:
+    @classmethod
+    def close(cls):
+        time.sleep(1)
+
+
+class PatchedLeaf(Patched):
+    pass
+
+
+def register(cls):
+    cls.flush = staticmethod(build)
+    return cls
+
+
+class Flushes:
+    @staticmethod
+    def flush():
+        time.sleep(1)
+
+
+@register
+class Registered(Flushes):
+    pass
+
+
+class Resets:
+    @classmethod
+    def reset(cls):
+        time.sleep(1)
+
+
+class Meta(type):
+    @property
+    def reset(cls):
+        return build
+
+
+class Metered(Resets, metaclass=Meta):
+    pass
+
+
+class Swapped(Base):
+    pass
+
+
+class QuietSwapped(Swapped):
+    @classmethod
+    def drain(cls):
+        pass
+
+
+if sys.platform != "win32":
+    Swapped = QuietSwapped
+"#;
+
+/// Class bodies, in another module, binding names to attributes the classes they read inherit.
+const INHERITED_READERS: &str = r#"import time
+
+from pkg.waits import (
+    Branched,
+    Cached,
+    Direct,
+    Leaf,
+    Metered,
+    Patched,
+    PatchedLeaf,
+    Registered,
+    Swapped,
+    Waits,
+)
+
+
+def wait():
+    time.sleep(1)
+
+
+def quiet(cls):
+    return None
+
+
+Patched.close = classmethod(quiet)
+
+
+class Reader:
+    drain = Waits.drain
+    sync = Waits.sync
+    load = Waits.load
+    fetch = Waits.fetch
+
+
+class LeafReader:
+    drain = Leaf.drain
+
+
+class CachedReader:
+    drain = Cached.drain
+
+
+class DirectReader:
+    drain = Direct.drain
+
+
+class BranchedReader:
+    drain = Branched.drain
+
+
+class PatchedReader:
+    close = PatchedLeaf.close
+
+
+class RegisteredReader:
+    flush = Registered.flush
+
+
+class MeteredReader:
+    reset = Metered.reset
+
+
+class SwappedReader:
+    drain = Swapped.drain
+
+
+async def a_class_method_an_imported_class_inherits():
+    Reader().drain()  # EFF101
+
+
+async def a_static_method_an_imported_class_inherits():
+    Reader.sync()  # EFF101
+
+
+async def a_method_an_imported_class_inherits_binds_the_instance():
+    Reader().fetch()
+
+
+async def an_inherited_static_method_read_on_an_instance():
+    Reader().load(lambda: 1, wait)
+
+
+async def the_first_class_along_the_mro_defining_it():
+    LeafReader.drain()
+
+
+async def a_library_base_may_define_it_first():
+    CachedReader().drain()
+
+
+async def a_class_method_the_imported_class_defines():
+    DirectReader().drain()  # EFF101
+
+
+async def a_class_method_another_class_statement_may_not_inherit():
+    BranchedReader().drain()
+
+
+async def a_class_method_another_module_replaces_on_the_base():
+    PatchedReader.close()
+
+
+async def a_static_method_a_decorator_replaces():
+    RegisteredReader.flush()
+
+
+async def a_class_method_a_metaclass_property_hides():
+    MeteredReader.reset()
+
+
+async def a_class_method_of_a_class_its_module_binds_again():
+    SwappedReader.drain()
+"#;
+
+/// A class body binding a name to a `classmethod` or a `staticmethod` of a class of another
+/// module that the class inherits (`drain = Waits.drain`, `Waits` deriving from `Base`) holds
+/// what reading it on that class finds along its MRO, as for a class defining it: a method bound
+/// to that class, or a plain function (which an instance reads as a method binding it). A
+/// library base before the defining class may define the name first, another `class` statement
+/// of the class may give it another MRO, another module or a decorator may store the name on a
+/// class along it, a metaclass may hide it, and its module may bind the class's name to another
+/// class: no exact claim. A method found there binds an
+/// instance of the class holding the copy, which its code does not take for its own.
+#[test]
+fn a_class_body_binding_an_inherited_attribute_holds_what_the_lookup_finds() {
+    check_marks(
+        "class_body_binding_inherited",
+        &[
+            ("pkg/waits.py", INHERITED_WAITS),
+            ("pkg/readers.py", INHERITED_READERS),
         ],
         &["EFF101"],
     );
@@ -4575,7 +4894,7 @@ fn a_package_name_over_a_submodule_is_open_when_the_init_is_unread() {
 #[test]
 fn a_package_import_bound_again_is_open() {
     let p = Project::new("package_import_bound_again");
-    p.write("pyproject.toml", CONFIG);
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
     p.write("pkg/__init__.py", "");
     p.write("pkg/rebound/parse.py", PARSE_MODULE);
     p.write(
