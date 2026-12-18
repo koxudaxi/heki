@@ -1872,6 +1872,17 @@ impl ProjectShared {
             || differ(&self.boundaries, &before.boundaries)
     }
 
+    /// The attribute names whose holders of shared containers ([`mut_rules::SharedHolders`])
+    /// differ between `before` and this state (none when either was never built). A check
+    /// judging the writes an effect boundary forbids reads them at the changes in place of those
+    /// attributes.
+    pub fn shared_holders_moved_from(&self, before: &Self) -> std::collections::BTreeSet<String> {
+        match (self.shared_holders.get(), before.shared_holders.get()) {
+            (Some(now), Some(then)) => now.attrs_moved_from(then),
+            _ => Default::default(),
+        }
+    }
+
     /// Whether the targets of the project's imports resolved in `before` and in this state
     /// differ (not when either was never resolved: no rule over the import graph ran).
     pub fn import_targets_differ_from(&self, before: &Self) -> bool {
@@ -2025,6 +2036,12 @@ impl ProjectShared {
                 })
             });
             let readonly = recorded(cx.decls, kept, || mut_rules::ReadOnlyReturns::new(cx));
+            // The holders of shared containers are read from the whole index, which no check
+            // records: built here, so that a keeper can compare them across states
+            // ([`Self::shared_holders_moved_from`]).
+            if cx.selection.is_enabled("EFF201") {
+                mut_rules::shared_holders(cx);
+            }
             let reports = match given {
                 Some(reports) => reports,
                 None => par::each(PROJECT_RULES, judge)

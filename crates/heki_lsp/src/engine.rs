@@ -1630,7 +1630,31 @@ impl Workspace {
             self.project_shared.files_changed_from(&before)
         };
         changed.extend(self.note_guarded(&before));
+        // An effect boundary judges a change in place through an attribute against the other
+        // attributes holding the same container, which construction sites anywhere decide.
+        if self.selection.is_enabled("EFF201") {
+            let moved = self.project_shared.shared_holders_moved_from(&before);
+            if !moved.is_empty() {
+                changed.extend(self.changing_in_place(&moved));
+            }
+        }
         changed
+    }
+
+    /// The files of the functions changing in place an attribute named in `attrs`.
+    fn changing_in_place(&self, attrs: &std::collections::BTreeSet<String>) -> Vec<PathBuf> {
+        let changes = |s: &std::sync::Arc<heki_effect::EffectSummary>| {
+            (s.typed_field_write_sites.iter()).any(|w| !w.kind.rebinds() && attrs.contains(&w.attr))
+        };
+        (self.index.files.values())
+            .filter(|f| {
+                f.functions
+                    .values()
+                    .chain(f.local_functions.values())
+                    .any(changes)
+            })
+            .map(|f| f.path.clone())
+            .collect()
     }
 
     /// Diagnostics of `text` as `path` against the current index (the summaries are unchanged).

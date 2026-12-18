@@ -8,6 +8,10 @@
 use crate::CheckContext;
 use heki_effect::{BoundCallee, CallSite, CallTarget, ProjectDecls};
 use rustc_hash::FxHashMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// An attribute, as `(class, attr)`.
+type Member = (String, String);
 
 /// An attribute holding a container that another attribute may hold too.
 struct Holder {
@@ -16,7 +20,7 @@ struct Holder {
     attr: String,
     /// The objects typed with `class` hold the container (a field handed on), so one of a
     /// subclass or of a base may be the holder. Otherwise only the instances a construction
-    /// makes of exactly `class` hold it.
+    /// makes of `class` or a subclass hold it.
     typed: bool,
     /// Several objects of the class may hold one container: a construction that may run more
     /// than once for one object handing its field on binds it, or an object of the class hands
@@ -28,11 +32,25 @@ struct Holder {
     to: Vec<usize>,
 }
 
-/// The holders of shared containers ([`Holder`]), by class and attribute.
+/// What the construction sites say of one holder, by the names of the others.
+#[derive(Default)]
+struct Found {
+    typed: bool,
+    several: bool,
+    from: BTreeSet<Member>,
+    to: BTreeSet<Member>,
+}
+
+/// The holders of shared containers ([`Holder`]), indexed in the order of their class and
+/// attribute names, so that the table of a state does not depend on the order its summaries
+/// are read in.
 #[derive(Default)]
 pub(crate) struct SharedHolders {
     holders: Vec<Holder>,
-    index: FxHashMap<(String, String), usize>,
+    index: FxHashMap<Member, usize>,
+    /// The holders of each attribute by every class their objects are instances of: their class
+    /// and its project bases.
+    by_base: FxHashMap<Member, Vec<usize>>,
     /// The holders of each attribute name.
     by_attr: FxHashMap<String, Vec<usize>>,
 }
@@ -40,7 +58,8 @@ pub(crate) struct SharedHolders {
 impl SharedHolders {
     /// The table of the construction sites of every summary of the index.
     pub(crate) fn new(cx: &CheckContext<'_>) -> Self {
-        let mut table = Self::default();
+        let decls = cx.decls;
+        let mut found: BTreeMap<Member, Found> = BTreeMap::new();
         let sites = (cx.index.files.values()).flat_map(|f| &f.call_sites);
         for site in sites {
             let (Some(made), CallTarget::Project(callees)) = (&site.constructs, &site.target)
@@ -48,75 +67,86 @@ impl SharedHolders {
                 continue;
             };
             for bound in callees {
-                for (field, holder, made, attr) in handed(cx.decls, made, bound) {
-                    let from = table.holder(&field.0, &field.1, true);
-                    let to = table.holder(&made, attr, false);
-                    table.hand(from, to, !once_per_holder(site, holder));
+                for (field, holder, made, attr) in handed(decls, made, bound) {
+                    let from = (decls.canonical(&field.0), field.1.clone());
+                    let to = (decls.canonical(&made), attr.to_owned());
+                    found.entry(from.clone()).or_default().typed = true;
+                    let several = !once_per_holder(site, holder);
+                    let handed_to = found.entry(to.clone()).or_default();
+                    if from == to {
+                        handed_to.several = true;
+                        continue;
+                    }
+                    handed_to.several |= several;
+                    handed_to.from.insert(from.clone());
+                    found.entry(from).or_default().to.insert(to);
                 }
             }
         }
-        table
-    }
-
-    /// The index of the holder `attr` of `class`, added when new.
-    fn holder(&mut self, class: &str, attr: &str, typed: bool) -> usize {
-        let key = (class.to_owned(), attr.to_owned());
-        let next = self.holders.len();
-        let id = *self.index.entry(key).or_insert(next);
-        if id == next {
-            self.holders.push(Holder {
-                class: class.to_owned(),
-                attr: attr.to_owned(),
-                typed,
-                several: false,
-                from: Vec::new(),
-                to: Vec::new(),
-            });
-            self.by_attr.entry(attr.to_owned()).or_default().push(id);
+        let index: FxHashMap<Member, usize> = (found.keys().cloned().enumerate())
+            .map(|(i, member)| (member, i))
+            .collect();
+        let ids = |members: BTreeSet<Member>| members.iter().map(|m| index[m]).collect();
+        let holders: Vec<Holder> = (found.into_iter())
+            .map(|((class, attr), f)| Holder {
+                class,
+                attr,
+                typed: f.typed,
+                several: f.several,
+                from: ids(f.from),
+                to: ids(f.to),
+            })
+            .collect();
+        let mut by_base: FxHashMap<Member, Vec<usize>> = FxHashMap::default();
+        let mut by_attr: FxHashMap<String, Vec<usize>> = FxHashMap::default();
+        for (id, h) in holders.iter().enumerate() {
+            let bases = std::iter::once(h.class.clone()).chain(decls.ancestors_of(&h.class));
+            for base in bases {
+                by_base.entry((base, h.attr.clone())).or_default().push(id);
+            }
+            by_attr.entry(h.attr.clone()).or_default().push(id);
         }
-        self.holders[id].typed |= typed;
-        id
-    }
-
-    /// Record that a construction hands the container of `from` to `to`, `several` times for
-    /// one object holding `from`.
-    fn hand(&mut self, from: usize, to: usize, several: bool) {
-        if from == to {
-            self.holders[to].several = true;
-            return;
-        }
-        self.holders[to].several |= several;
-        if !self.holders[to].from.contains(&from) {
-            self.holders[to].from.push(from);
-            self.holders[from].to.push(to);
+        Self {
+            holders,
+            index,
+            by_base,
+            by_attr,
         }
     }
 
-    /// The other attributes, as `(class, attr)`, that may hold the container the attribute
-    /// `attr` of an object of class `class` holds: those whose container is handed to it, those
-    /// it hands its container to (unless the object is `setting_up` its container, before it
-    /// hands it on), and those handed the same container as it; the attribute itself when
-    /// several objects of its class may hold one container. A construction handing on a
-    /// container that was itself handed in is not followed further.
-    pub(crate) fn others<'s>(
-        &'s self,
+    /// The class and the attribute of the holder `id`.
+    pub(crate) fn member(&self, id: usize) -> (&str, &str) {
+        let h = &self.holders[id];
+        (&h.class, &h.attr)
+    }
+
+    /// The other holders (by index, in the order of their names, possibly more than once) that
+    /// may hold the container the attribute `attr` of an object of class `class` holds: those
+    /// whose container is handed to it, those it hands its container to (unless the object is
+    /// `setting_up` its container, before it hands it on), and those handed the same container
+    /// as it; the attribute itself when several objects of its class may hold one container. A
+    /// construction handing on a container that was itself handed in is not followed further.
+    pub(crate) fn others(
+        &self,
         decls: &ProjectDecls,
         class: &str,
         attr: &str,
         setting_up: impl Fn() -> bool,
-    ) -> Vec<(&'s str, &'s str)> {
-        let Some(ids) = self.by_attr.get(attr) else {
+    ) -> Vec<usize> {
+        if !self.by_attr.contains_key(attr) {
             return Vec::new();
-        };
+        }
+        let class = decls.canonical(class);
+        let below = (self.by_base.get(&(class.clone(), attr.to_owned())))
+            .into_iter()
+            .flatten()
+            .copied();
+        let above = (decls.ancestors_of(&class).into_iter())
+            .filter_map(|base| self.index.get(&(base, attr.to_owned())).copied())
+            .filter(|&id| self.holders[id].typed);
         let mut out: Vec<usize> = Vec::new();
-        let holding = ids
-            .iter()
-            .map(|&id| (id, &self.holders[id]))
-            .filter(|(_, h)| {
-                decls.derives_from(&h.class, class)
-                    || h.typed && decls.derives_from(class, &h.class)
-            });
-        for (id, h) in holding {
+        for id in below.chain(above) {
+            let h = &self.holders[id];
             if h.several {
                 out.push(id);
             }
@@ -128,16 +158,44 @@ impl SharedHolders {
                 out.extend(self.holders[from].to.iter().filter(|&&m| m != id));
             }
         }
-        out.sort_unstable();
-        out.dedup();
-        (out.into_iter())
-            .map(|i| {
-                (
-                    self.holders[i].class.as_str(),
-                    self.holders[i].attr.as_str(),
-                )
-            })
-            .collect()
+        out
+    }
+
+    /// The attribute names whose holders differ from those of `before`: of a holder in one table
+    /// only or linked otherwise, of the holders it is linked to in either table, and of those
+    /// handed the same container as it.
+    pub(crate) fn attrs_moved_from(&self, before: &Self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for (table, other) in [(self, before), (before, self)] {
+            for (id, h) in table.holders.iter().enumerate() {
+                let member = (h.class.clone(), h.attr.clone());
+                let kept =
+                    (other.index.get(&member)).is_some_and(|&o| table.view(id) == other.view(o));
+                if !kept {
+                    table.linked_attrs(id, &mut out);
+                }
+            }
+        }
+        out
+    }
+
+    /// The holder `id` with its links by name, to compare holders across tables.
+    fn view(&self, id: usize) -> (bool, bool, Vec<(&str, &str)>, Vec<(&str, &str)>) {
+        let h = &self.holders[id];
+        let names = |ids: &[usize]| ids.iter().map(|&i| self.member(i)).collect();
+        (h.typed, h.several, names(&h.from), names(&h.to))
+    }
+
+    /// The attribute names of the holder `id`, of those it is linked to, and of those handed the
+    /// same container as it.
+    fn linked_attrs(&self, id: usize, out: &mut BTreeSet<String>) {
+        let h = &self.holders[id];
+        out.insert(h.attr.clone());
+        for &from in &h.from {
+            out.insert(self.holders[from].attr.clone());
+            out.extend((self.holders[from].to.iter()).map(|&m| self.holders[m].attr.clone()));
+        }
+        out.extend((h.to.iter()).map(|&m| self.holders[m].attr.clone()));
     }
 }
 

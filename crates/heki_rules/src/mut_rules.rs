@@ -2027,20 +2027,34 @@ fn target_hits<'t, 'h>(
     targets: &'t [ContractTarget],
     site: &TypedFieldWriteSite,
 ) -> Vec<Hit<'t, 'h>> {
+    let holders = shared_holders(cx);
     let others = if site.kind.rebinds() {
         Vec::new()
     } else {
         let setting_up = || sets_up_holder(cx, function, site);
-        shared_holders(cx).others(cx.decls, &site.class_qualname, &site.attr, setting_up)
+        holders.others(cx.decls, &site.class_qualname, &site.attr, setting_up)
     };
     let key = site.key.as_deref();
-    let hits: Vec<Hit<'t, 'h>> = (targets.iter().enumerate())
+    // The holder named is the first by name the target matches, the same in every check.
+    let through = |t: &ContractTarget| {
+        (others.iter().copied())
+            .filter(|&id| {
+                let (class, attr) = holders.member(id);
+                t.matches_entry(class, attr, key)
+            })
+            .min()
+            .map(|id| holders.member(id))
+    };
+    let mut hits: Vec<Hit<'t, 'h>> = (targets.iter().enumerate())
         .filter(|(_, t)| t.key.is_some() || !site.passed)
         .filter_map(|(i, t)| {
-            let through = others.iter().find(|(c, a)| t.matches_entry(c, a, key));
-            (through.is_some() || t.matches_write(site)).then_some((i, t, through.copied()))
+            let through = through(t);
+            (through.is_some() || t.matches_write(site)).then_some((i, t, through))
         })
         .collect();
+    // The targets naming the attribute written first: a report takes the first hit, and two
+    // writes of other attributes keep their reports apart.
+    hits.sort_by_key(|(_, t, _)| !t.matches_write(site));
     if hits.iter().any(|(_, t, _)| t.key.is_some()) {
         hits.into_iter()
             .filter(|(_, t, _)| t.key.is_some())
@@ -2067,7 +2081,7 @@ fn sets_up_holder(cx: &CheckContext<'_>, function: &FuncKey, site: &TypedFieldWr
 }
 
 /// The holders of shared containers of the index ([`SharedHolders`]), built once per state.
-fn shared_holders<'h>(cx: &CheckContext<'h>) -> &'h SharedHolders {
+pub(crate) fn shared_holders<'h>(cx: &CheckContext<'h>) -> &'h SharedHolders {
     (cx.shared_tables().shared_holders).get_or_init(|| SharedHolders::new(cx))
 }
 
