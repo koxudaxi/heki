@@ -1239,6 +1239,10 @@ fn a_name_bound_where_the_annotation_is_read_is_not_written() {
             "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from .models import *\n",
         ),
         ("star_free", "from app.helpers import *\n"),
+        (
+            "dynamic",
+            "def setup(name, value):\n    globals()[name] = value\n",
+        ),
     ] {
         p.write(&format!("app/{module}.py"), &format!("{head}{has}"));
     }
@@ -1296,6 +1300,9 @@ fn a_name_bound_where_the_annotation_is_read_is_not_written() {
         withheld(&report)["app.star_reuse:has:rows"],
         "the facts of `<module>` would change: `kept`"
     );
+    // A module writing its globals through `globals()` may bind every import name again, the
+    // one the edit adds too: the trial leaves the added import's own entry out.
+    assert!(found.contains_key("app.dynamic:has:rows"), "{found:#?}");
     // One that binds neither leaves the import the edit adds in force.
     let free = &found["app.star_free:has:rows"];
     assert_eq!(free["certainty"], "exact", "{free:#}");
