@@ -161,6 +161,12 @@ Options:
       --update-baseline
           Generate or shrink-update the Ratchet baseline file, from directories: the entries of files the paths leave out stay as they are
 
+      --accept-moves
+          With `--update-baseline`: let an entry that now matches fewer sites give them to new reports of the same rule and target (a renamed function, a moved file), one site for one, and print a `moved:` line for each. A report no entry can give sites to still refuses the update
+
+      --record-contract <NAME>
+          With `--update-baseline`: record the reports of the contract NAME too, the old violations of a contract added to a project that has a baseline (repeat it for several). A report of any other contract or rule still refuses the update. A NAME no contract has is an error
+
       --no-baseline
           Compare with no Ratchet baseline, not the one the configuration names either: the run shows and judges every report, those the baseline records among them
 

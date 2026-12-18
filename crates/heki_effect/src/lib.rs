@@ -40,6 +40,7 @@ mod edited;
 pub use edited::{FactChange, OffsetMap, Restated};
 mod environment;
 pub mod fresh;
+pub mod fs_paths;
 pub mod guarded;
 pub mod guards;
 pub mod handlers;
@@ -926,6 +927,14 @@ pub enum KeptBy {
     /// A link into an object a call of a project function returned (`Escape::Into`): the value
     /// is as public as its holder, kept unless that call returns a new object there.
     Holder(NewFrom),
+    /// The value of the object's attribute `.0` is stored: the object is still new, but what
+    /// the attribute holds may be held elsewhere, so a change of it in place constructs nothing.
+    /// Only the questions of such changes carry it.
+    Part(String),
+    /// A [`KeptBy::Part`] of attribute `.0`, then the object handed to these parameters of
+    /// project functions (sorted): ended when one of those callees rebinds the attribute
+    /// ([`EffectSummary::rebinds_param_attr`]), as a rebinding in the function itself ends it.
+    PartUntil(String, Vec<(FuncKey, u8)>),
 }
 
 /// What a call tells of the tests its callee makes of its parameters ([`MayGiven`]): the
@@ -1084,6 +1093,12 @@ impl NewCond {
 
     pub(crate) fn prior(&self) -> Option<&Prior> {
         self.0.as_ref()?.prior.as_deref()
+    }
+
+    /// Whether stores under tests of the function's inputs may have kept a parameter's object
+    /// before the write: each call decides them by what it passes.
+    pub fn stores_under_tests(&self) -> bool {
+        self.prior().is_some_and(|p| !p.tested.is_empty())
     }
 
     pub(crate) fn share_with(&mut self, aliases: u64) {
@@ -1989,6 +2004,11 @@ pub struct EffectSummary {
     /// [`Self::lock_facts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locks: Option<Box<LockFacts>>,
+    /// The `EFF125` facts: the paths the function renames, replaces or deletes whenever it
+    /// returns normally, in its own names (`None` when it changes none, as most functions;
+    /// propagated).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_changes: Option<Box<fs_paths::PathChanges>>,
     /// The `EFF110` facts: the objects allowing one operation at a time the function uses when
     /// its body runs, itself or through the calls that run there on its task, in its own names,
     /// unless it holds a lock there (`None` when it uses none, as most functions; read through
@@ -2913,6 +2933,7 @@ impl EffectSummary {
         }
         out.iterations = out.iterations.map(|f| Box::new(f.without_locations()));
         out.locks = out.locks.map(|l| Box::new(l.without_locations()));
+        out.path_changes = (out.path_changes).map(|p| Box::new(p.without_locations()));
         out.exclusive =
             (out.exclusive).map(|uses| Box::new(one_at_a_time::without_locations(&uses)));
         out.iterated = out.iterated.map(|i| Box::new(i.without_locations()));
@@ -3040,6 +3061,13 @@ impl EffectSummary {
     /// [`Self::locks`], to add facts to.
     pub(crate) fn lock_facts_mut(&mut self) -> &mut LockFacts {
         self.locks.get_or_insert_with(Box::default)
+    }
+
+    /// Add the `EFF125` facts of `other`: a change of a path either definition makes.
+    pub(crate) fn absorb_path_changes(&mut self, other: Option<Box<fs_paths::PathChanges>>) {
+        for (name, change) in other.into_iter().flat_map(|o| o.0) {
+            (self.path_changes.get_or_insert_with(Box::default)).add(name, change);
+        }
     }
 
     /// Add the `EFF109` facts of `other` ([`LockFacts::absorb`]).
@@ -3931,6 +3959,11 @@ pub struct CallSite {
     /// them, and a must-fact of the call needs each one's ([`callgraph::site_must_chain`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub one_of: Option<OneOfTarget>,
+    /// For a library target of such a call: the call leaves it out where it is made, as the
+    /// receiver holds an instance of its classes only under tests the call's block neither
+    /// establishes nor rules out. Read through [`Self::left_out`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) left_out: bool,
 }
 
 /// Which target of a call running one of several a call site is the call of
@@ -4095,6 +4128,13 @@ pub enum Items {
 }
 
 impl CallSite {
+    /// Whether the call leaves this library target out where it is made ([`CallSite::one_of`]):
+    /// no report rests on it alone and it adds no effect the call may have, yet a claim of what
+    /// every target of the call does counts it, and so does the set of calls a claim names.
+    pub fn left_out(&self) -> bool {
+        self.left_out
+    }
+
     /// The call a site stands for, shared by the call's own site and every site of the object
     /// it returns: the call's span and target. Other calls of the same callees with the same
     /// arguments have the target too, but not the span.
@@ -5098,6 +5138,8 @@ pub struct OptInFacts {
     /// no contract names them: the facts `heki recommend`'s boundaries forbidding
     /// `reads-environment` are drawn from.
     pub environment: bool,
+    /// [`EffectSummary::path_changes`] (`EFF125`).
+    pub path_changes: bool,
 }
 
 impl OptInFacts {
@@ -5134,6 +5176,7 @@ impl OptInFacts {
         imported_modules: true,
         slot_classes: true,
         environment: false,
+        path_changes: true,
     };
 
     /// Whether the summaries keep the effect `e` of the catalog calls and declared functions:
@@ -5345,6 +5388,8 @@ impl ProjectIndex {
             reset_loops(None, &site.kept)
         };
         match &site.target {
+            // A target the call leaves out runs none of its effects there.
+            CallTarget::Layer2 { .. } if site.left_out => {}
             CallTarget::Layer2 {
                 symbol, effects, ..
             } => {
