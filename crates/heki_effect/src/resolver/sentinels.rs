@@ -8,7 +8,7 @@ use super::{
     is_summarized_function, keyword_bool, literal_value, qualifiers,
 };
 use crate::ModuleInput;
-use crate::types::{Getter, HeldKeywords};
+use crate::types::{Getter, HeldKeywords, Ty};
 
 use heki_ast::Span;
 use heki_ir::walk::FnShape;
@@ -250,7 +250,8 @@ pub(super) fn taken_reads(input: &ModuleInput<'_>, decls: &ModuleDecls) -> Box<[
             _ => read(v).map(|(holder, name)| (holder, name, false)),
         };
         // The class of the object `v` holds where the code says it: the method's own `self`, an
-        // instance it constructs by a name, or a parameter annotated with one class.
+        // instance it constructs by a name (`Store()`, `pkg.Store()`), or a parameter annotated
+        // with one class (also `Optional`, quoted).
         let class_of = |v: VarId| {
             let root = shape.copy_root(v);
             if is_self(&root) {
@@ -261,9 +262,16 @@ pub(super) fn taken_reads(input: &ModuleInput<'_>, decls: &ModuleDecls) -> Box<[
                     callee_var: Some(callee),
                     ..
                 }) => path(*callee),
+                Some(InstKind::MethodCall { recv, method, .. }) => {
+                    Some(format!("{}.{method}", path(*recv)?))
+                }
                 _ => {
                     let param = f.params.iter().find(|p| p.var == root)?;
-                    decls.resolve_dotted(param.annotation.as_deref()?, false)
+                    let annotation = param.annotation.as_deref()?;
+                    match decls.resolve_signature_ty(f, annotation)? {
+                        Ty::Inst(o) => Some(o.class),
+                        _ => None,
+                    }
                 }
             }
         };
