@@ -37,8 +37,9 @@
 //! constructors inject, handed down a long chain of helpers, and the
 //! re-exports and bases the declaration reader follows through library stubs, the classes many
 //! class decorators hand on to one helper, the namespaces of a Python environment library types
-//! read, the modules a function imports through many calls or down a long chain of helpers, and the
-//! files a run restoring a kept analysis analyzes again.
+//! read, the modules a function imports through many calls or down a long chain of helpers, the
+//! places a `walk-mirrors` home hands down a chain of helpers doubling them, and the files a run
+//! restoring a kept analysis analyzes again.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them, and `heki baseline upgrade
@@ -2970,6 +2971,77 @@ fn the_values_and_blocks_between_a_cached_call_and_its_removal_are_walked_once()
             "    rows.append(1)".to_owned(),
         ]);
         let name = format!("bounds_cache_removal_{n}");
+        module_project(&name, MUT112_CONFIG, &(lines.join("\n") + "\n"))
+    });
+    let reported: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT112")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, vec!["keep"]);
+}
+
+/// A module whose cache item a caller removes after the call, beside a function storing a value
+/// that `n` branches may replace with a read of the cache under a key of their own, `n`
+/// functions each returning a read of the cache under one key, `n` new lists stored under keys
+/// of their own, and one list stored under `n` other keys: what each function does with the
+/// cache is walked once per function, each stored object once however many stores hold it,
+/// and the reads of other keys, stored or returned, the new lists, and the list held under
+/// other keys leave the removal freeing the object. A caller changing the result without the
+/// removal is reported.
+#[test]
+fn what_the_functions_of_a_module_do_with_a_cache_is_walked_once() {
+    let found = check_linear(200, |n| {
+        let mut lines = vec![
+            "_cache = {}".to_owned(),
+            "_saved = []".to_owned(),
+            String::new(),
+            String::new(),
+            "def build(path):".to_owned(),
+            "    if not path:".to_owned(),
+            "        return []".to_owned(),
+            "    return _cache.get(\"k\", [])".to_owned(),
+            String::new(),
+            String::new(),
+            "def scan(flags):".to_owned(),
+            "    v = None".to_owned(),
+        ];
+        for i in 0..n {
+            lines.extend([
+                format!("    if flags[{i}]:"),
+                format!("        v = _cache.get(\"k{i}\")"),
+            ]);
+        }
+        lines.extend([
+            "    _saved.append(v)".to_owned(),
+            String::new(),
+            String::new(),
+            "def fill():".to_owned(),
+            "    shared = []".to_owned(),
+        ]);
+        lines.extend((0..n).map(|i| format!("    _cache[\"a{i}\"] = []")));
+        lines.extend((0..n).map(|i| format!("    _cache[\"s{i}\"] = shared")));
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("def read_{i}():"),
+                format!("    return _cache[\"b{i}\"]"),
+            ]);
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def use(path):".to_owned(),
+            "    rows = build(path)".to_owned(),
+            "    _cache.pop(\"k\", None)".to_owned(),
+            "    rows.append(1)".to_owned(),
+            String::new(),
+            String::new(),
+            "def keep(path):".to_owned(),
+            "    rows = build(path)".to_owned(),
+            "    rows.append(1)".to_owned(),
+        ]);
+        let name = format!("bounds_cache_module_{n}");
         module_project(&name, MUT112_CONFIG, &(lines.join("\n") + "\n"))
     });
     let reported: Vec<&str> = (found.iter())
@@ -6992,7 +7064,7 @@ fn names_like_entries_that_match_nothing_are_found_under_a_budget() {
         let (code, stdout, stderr) = p.heki(&["check", "."]);
         assert!(matches!(code, 0 | 1), "{stdout}{stderr}");
         let offers: Vec<bool> = (stderr.lines())
-            .filter(|l| l.starts_with("warning: `targets` entry"))
+            .filter(|l| l.starts_with("error: `targets` entry"))
             .map(|l| l.ends_with(" exist") || l.ends_with(" exists"))
             .collect();
         assert_eq!(offers.len(), lists - 1_000, "{stderr}");
@@ -9168,6 +9240,38 @@ fn module_project(name: &str, config: &str, source: &str) -> Project {
     p
 }
 
+/// Hundreds of classes holding a client of one of two classes in an attribute of one name, each
+/// storing the second under a test of its own token: the module's stores are indexed once by
+/// name and class, not read again for each class asking about its attribute.
+#[test]
+fn hundreds_of_classes_storing_one_attribute_name_read_the_stores_once() {
+    const N: usize = 1_000;
+    let source = |n: usize| {
+        let mut lines = vec!["import requests".to_owned()];
+        for i in 0..n {
+            lines.push(format!(
+                "\n\nclass Worker{i}:\n    def __init__(self, token: str | None):\n        self.token = token\n        self.client = requests.Session()\n\n    def configure(self):\n        if self.token is not None:\n            self.client = Client()\n\n    async def run(self, url):\n        return self.client.get(url)"
+            ));
+        }
+        lines.push(
+            "\n\nclass Client:\n    def get(self, url):\n        return requests.get(url)\n"
+                .to_owned(),
+        );
+        lines.join("\n")
+    };
+    // The index is no walk with a budget: it is timed.
+    let (small_found, found) = timed_linear(N / 10, N, |n| {
+        let name = format!("bounds_bound_attribute_stores_{n}");
+        let p = module_project(&name, "[project]\nname = \"t\"\n", &source(n));
+        let ((_, stdout, _), took) = common::timed(|| p.check(&["--output-format", "json"]));
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let found = diags.iter().filter(|d| d["rule_code"] == "EFF101").count();
+        (found, took)
+    });
+    // The reports of the classes share their blocking call: the output folds them into one.
+    assert_eq!((small_found, found), (1, 1));
+}
+
 /// `EFF112` selected on top of the default rules.
 const EFF112_CONFIG: &str =
     "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF112\"]\n";
@@ -10375,7 +10479,9 @@ fn parameters(params: usize) -> String {
 /// A function constructing an object and writing its attribute, then handing thousands of its
 /// parameters to a project helper: the construction walk takes a step per value it is asked
 /// about, each parameter too, and past its budget no object is known to be new, so the write is
-/// reported. With a few parameters the write constructs its object and is allowed.
+/// reported. With a few parameters the write constructs its object and is allowed. The contract
+/// judges the functions code hands on as values (`unresolved = "unique"`, its default), so the
+/// references of the call's thousands of arguments pass their budget too.
 #[test]
 fn objects_past_the_construction_budget_are_not_new() {
     let shape = |params: usize| {
@@ -10399,7 +10505,8 @@ fn objects_past_the_construction_budget_are_not_new() {
     };
     let writes = |found: &[Value]| found.iter().filter(|d| d["rule_code"] == "MUT201").count();
     assert_eq!(writes(&check(&shape(8))), 0);
-    let found = check_past_budgets(4_096, &["construction::Recorder"], shape);
+    let owners = ["construction::Recorder", "summary::reference_sites"];
+    let found = check_past_budgets(4_096, &owners, shape);
     assert_eq!(writes(&found), 1);
 }
 
@@ -18626,6 +18733,76 @@ fn eff124_counted(p: &Project) -> (Vec<Value>, StepsByOwner) {
     (diags, walk_steps(&path))
 }
 
+/// A `with` holding a file open, thousands of tests of `sys.platform` against other names, then a
+/// deletion of the file (`EFF125`): the walk of the blocks a run on Windows reaches visits each
+/// block once, so its steps grow with the function. The deletion is reported.
+#[test]
+fn platform_tests_before_a_change_take_linear_steps() {
+    let shape = |n: usize| {
+        let mut src = String::from(
+            "import os\nimport sys\n\n\ndef clean(path):\n    with open(path) as handle:\n        handle.read()\n",
+        );
+        for i in 0..n {
+            src.push_str(&format!(
+                "        if sys.platform == \"p{i}\":\n            handle.read()\n"
+            ));
+        }
+        src.push_str("        os.remove(path)\n");
+        let p = Project::new(&format!("bounds_path_held_platform_{n}"));
+        p.write("m.py", &src);
+        p
+    };
+    let n = 2_000;
+    let diags = past_budgets(n, &[], shape, |p| counted_for(p, "EFF125"));
+    let lines: Vec<&Value> = diags.iter().map(|d| &d["line"]).collect();
+    assert_eq!(lines, [&json!(8 + 2 * n)], "{diags:#?}");
+}
+
+/// A chain of thousands of helpers, each deleting a file of its own below the directory it is
+/// given and then calling the next, under a function holding the first file open (`EFF125`):
+/// each helper keeps a bounded number of the paths changed below it, so the facts grow with the
+/// chain. The call into the chain is reported.
+#[test]
+fn a_chain_of_cleanup_helpers_keeps_bounded_path_facts() {
+    let shape = |n: usize| {
+        let mut src = String::from(
+            "import os\n\n\ndef hold(root):\n    with open(os.path.join(root, \"0.tmp\")) as handle:\n        handle.read()\n        clean0(root)\n",
+        );
+        for i in 0..n {
+            src.push_str(&format!(
+                "\n\ndef clean{i}(root):\n    os.unlink(os.path.join(root, \"{i}.tmp\"))\n"
+            ));
+            if i + 1 < n {
+                src.push_str(&format!("    clean{}(root)\n", i + 1));
+            }
+        }
+        let p = Project::new(&format!("bounds_path_held_chain_{n}"));
+        p.write("m.py", &src);
+        p
+    };
+    let diags = past_budgets(2_000, &[], shape, |p| counted_for(p, "EFF125"));
+    let lines: Vec<&Value> = diags.iter().map(|d| &d["line"]).collect();
+    assert_eq!(lines, [&json!(7)], "{diags:#?}");
+}
+
+/// `heki check --select <code>` of `p`, with the steps of its walks.
+fn counted_for(p: &Project, code: &str) -> (Vec<Value>, StepsByOwner) {
+    let path = p.dir.join(".walk-steps.json");
+    let args = [
+        "check",
+        "--select",
+        code,
+        "--output-format",
+        "json",
+        "--walk-steps",
+        path.to_str().unwrap(),
+        ".",
+    ];
+    let out = run(p, &args, &[0, 1]);
+    let diags: Vec<Value> = serde_json::from_slice(&out).unwrap();
+    (diags, walk_steps(&path))
+}
+
 /// The head of a module whose `parse` prints and then may raise `Bad` (`EFF124`).
 const RETRIED_PARSE: &str = "class Bad(Exception):
     pass
@@ -19308,4 +19485,48 @@ fn imported_modules_around_a_long_cycle_leave_its_other_facts() {
         )
     );
     assert_eq!(large, small);
+}
+
+/// A chain of `levels` helpers, each handing two keys of its document to the next: the walk from
+/// the first, the home of a `walk-mirrors` contract, meets twice the places at each level.
+fn doubling_walk(levels: usize) -> String {
+    let mut lines = Vec::new();
+    for level in 0..levels {
+        lines.extend([
+            format!("def level{level}(doc: dict) -> None:"),
+            format!("    level{}(doc[\"a\"])", level + 1),
+            format!("    level{}(doc[\"b\"])", level + 1),
+            String::new(),
+            String::new(),
+        ]);
+    }
+    lines.extend([
+        format!("def level{levels}(doc: dict) -> object:"),
+        "    return doc[\"x\"]".to_owned(),
+        String::new(),
+        String::new(),
+        "def mirror(doc: dict) -> object:".to_owned(),
+        "    return doc[\"a\"]".to_owned(),
+    ]);
+    lines.join("\n") + "\n"
+}
+
+/// The walks of a `walk-mirrors` contract spend one budget for the contract, in proportion to the
+/// facts they read: past it the home's walk is open, and the contract compares nothing.
+#[test]
+fn a_walk_mirrors_home_doubling_its_places_stays_within_its_budget() {
+    let found = check_past_budgets(40, &["heki_effect::walks::Walks"], |levels| {
+        let p = Project::new(&format!("bounds_doubling_walk_{levels}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.walk-mirrors]]\nname = \"doubling\"\n\
+             home = \"m.level0\"\nmirrors = [\"m.mirror\"]\n",
+        )
+        .write("m.py", &doubling_walk(levels));
+        p
+    });
+    assert!(
+        found.iter().all(|d| d["rule_code"] != "MUT209"),
+        "{found:?}"
+    );
 }

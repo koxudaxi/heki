@@ -376,17 +376,18 @@ analysis, which has the facts of the contracts it declares.
 
 Medium candidates are in the block too, an ownership one with `unresolved = "ignore"`: heki may
 not see every access on objects of unknown class (in the files left out or not parsed, for one)
-that the rule of such accesses would report. A high one sets `unresolved = "unique"`, unless the
-configuration ignores that rule (`MUT205`, `MUT206`, `MUT207`): it stays ignored, so the entry
-sets `unresolved = "ignore"` and the block does not select the rule. A candidate on a subclass is
+that the rule of such accesses would report. A high one leaves `unresolved` out, so it takes the
+default, `"unique"` (written out when a `<kind>-defaults` table of the configuration sets another
+value), unless the configuration ignores that rule (`MUT205`, `MUT206`, `MUT207`): it stays
+ignored, so the entry sets `unresolved = "ignore"` and the block does not select the rule. A candidate on a subclass is
 left out when the one on its base class is kept: a target covers the subclasses of its class.
 Every candidate carries the caveat that accesses inside code heki cannot follow are not seen.
 
 ### Blocks and class patterns
 
 The kept candidates of one kind whose entries set the same keys but `name` and `targets` (or
-`scopes`) are one block, whatever their confidence (the block sets `unresolved = "unique"` only
-when every candidate in it does, and `"ignore"` otherwise): its targets are theirs, and its trial their reports, each once. A
+`scopes`) are one block, whatever their confidence (the block takes `unresolved = "unique"` only
+when every candidate in it does, and sets `"ignore"` otherwise): its targets are theirs, and its trial their reports, each once. A
 contract reports every access of one of its targets that it does not allow, whichever target it
 is, so the block reports what its candidates do. A block's confidence is the lowest of its
 candidates', and it is named after its one target or scope, or else after what accesses its
@@ -542,7 +543,7 @@ Rules to turn on
   MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes
   OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        no: slower code, not a bug
   see the 2 report(s): heki check app --extend-select MUT106,OPT110
-  No reports here: 37 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT111; heki recommend --all names the 29 heuristic one(s)
+  No reports here: 38 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT111; heki recommend --all names the 30 heuristic one(s)
 
 Rules the code already follows (contract candidates)
   None here.
