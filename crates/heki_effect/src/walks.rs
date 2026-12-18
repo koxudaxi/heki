@@ -43,7 +43,7 @@ use crate::guards::{fact_outcome, literal_fact};
 use crate::{EffectSummary, FuncKey, GuardTest, InputGuard};
 use heki_ast::Span;
 use heki_env::WalkArgument;
-use heki_ir::walk::{Answer, Budget, Closure, FnShape, Join, KeySet, Use};
+use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Use};
 use heki_ir::{BinOpKind, FnIndex, FunctionId, InPlaceChanges, ModuleConstants, Terminator};
 use heki_ir::{BlockId, BuiltinKind, CompareOpKind, ConstLiteral, InstKind, IrFunction};
 use heki_ir::{Inst, UnaryOpKind, VarId};
@@ -421,30 +421,30 @@ impl Cond {
 }
 
 /// The members of a display a value holds ([`FilterTest::Grown`]): the literals of the display
-/// of literals it starts as (none for another display), and those with the literals the function
-/// adds, sorted (none when it may add another value).
+/// of literals it starts as (none for another display), and the literals the function adds to it
+/// in place, each with the value the change defines, which says where it is (none when it may add
+/// another value).
 #[derive(Debug, Clone)]
 struct Members {
     start: Vec<LiteralValue>,
-    all: Option<Vec<LiteralValue>>,
+    added: Option<Vec<(VarId, LiteralValue)>>,
 }
 
 impl Members {
     /// A display, a value or a call result heki does not know every member of.
     const UNKNOWN: Self = Self {
         start: Vec::new(),
-        all: None,
+        added: None,
     };
 
-    /// The test of membership in these members.
-    fn test(&self) -> FilterTest {
-        match &self.all {
-            Some(all) if *all == self.start => FilterTest::OneOf(all.clone()),
-            all => FilterTest::Grown {
-                start: self.start.clone(),
-                all: all.clone(),
-            },
-        }
+    /// The members with the literals `added` keeps, sorted: none when another value may be added.
+    fn with_added(&self, mut keep: impl FnMut(VarId) -> bool) -> Option<Vec<LiteralValue>> {
+        let added = self.added.as_ref()?.iter().filter(|(at, _)| keep(*at));
+        let mut all: Vec<LiteralValue> = self.start.iter().cloned().collect();
+        all.extend(added.map(|(_, literal)| literal.clone()));
+        all.sort();
+        all.dedup();
+        Some(all)
     }
 }
 
@@ -654,7 +654,7 @@ fn module_constants(
         .flat_map(|b| &b.insts)
         .filter_map(|inst| match &inst.kind {
             InstKind::StoreGlobal { name, value } if (input.fixed_global)(name) => {
-                Some((name.clone(), sets.get(value)?.all.clone()?))
+                Some((name.clone(), sets.get(value)?.with_added(|_| true)?))
             }
             _ => None,
         })
@@ -852,11 +852,19 @@ impl<'c> Local<'_, '_, 'c> {
         Some(int.unwrap_or(LiteralValue::Float(f)))
     }
 
-    /// The items of the constant set `v` holds: a display, or a module's constant (`METHODS`,
+    /// The items of the constant set `v` holds where the test defining `at` is: a display, with
+    /// the literals the function adds to it before, or a module's constant (`METHODS`,
     /// `spec.METHODS`).
-    fn members(&self, v: VarId) -> Option<FilterTest> {
+    fn members(&self, v: VarId, at: VarId) -> Option<FilterTest> {
         if let Some(members) = self.set_of(v) {
-            return Some(members.test());
+            let all = members.with_added(|added| self.may_reach(added, at));
+            return Some(match all {
+                Some(all) if all == members.start => FilterTest::OneOf(all),
+                all => FilterTest::Grown {
+                    start: members.start.clone(),
+                    all,
+                },
+            });
         }
         let shape = self.input.shape;
         let global = |v: VarId| match &shape.inst(shape.copy_root(v))?.kind {
@@ -880,24 +888,48 @@ impl<'c> Local<'_, '_, 'c> {
     /// Keep `members` as those of the display `dst` holds, with the literals the function adds
     /// to it when it is a list or a set (`changeable`).
     fn hold_set(&mut self, dst: VarId, mut members: Members, changeable: bool) {
-        if changeable && let Some(all) = &mut members.all {
+        if changeable && let Some(added) = &mut members.added {
             match self.added(dst) {
-                Some(added) => {
-                    all.extend(added);
-                    all.sort();
-                    all.dedup();
-                }
-                None => members.all = None,
+                Some(more) => added.extend(more),
+                None => members.added = None,
             }
         }
         self.sets.insert(dst, members);
     }
 
+    /// The members of a copy defining `dst` of the display `members` describe (`frozenset(s)`):
+    /// the literals added to the display before the copy is made.
+    fn copied(&self, members: &Members, dst: VarId) -> Members {
+        let added = (members.added.as_ref()).map(|added| {
+            (added.iter())
+                .filter(|(at, _)| self.may_reach(*at, dst))
+                .map(|(_, literal)| (dst, literal.clone()))
+                .collect()
+        });
+        Members {
+            start: members.start.clone(),
+            added,
+        }
+    }
+
+    /// Whether a path may lead from the instruction defining `from` to the one defining `to`:
+    /// it comes earlier in the order of the walk, or a loop holds both.
+    fn may_reach(&self, from: VarId, to: VarId) -> bool {
+        let shape = self.input.shape;
+        let (Def::Inst(from_bb, i), Def::Inst(to_bb, j)) = (shape.def(from), shape.def(to)) else {
+            return true;
+        };
+        let order = |bb: BlockId, i: u32| shape.rpo_index(bb).map(|index| (index, i));
+        order(from_bb, i) < order(to_bb, j)
+            || (0..shape.f.loops.len())
+                .any(|l| shape.in_loop(l, from_bb) && shape.in_loop(l, to_bb))
+    }
+
     /// The literals the function adds in place to the object `v` holds, through any value
-    /// holding it: `add`, `append`, `insert`, and `extend`, `update`, `+=` or `|=` with a display
-    /// of literals. None when it may add another value (a change that adds no item, such as
-    /// `remove`, adds none).
-    fn added(&self, v: VarId) -> Option<Vec<LiteralValue>> {
+    /// holding it, each with the value the change defines: `add`, `append`, `insert`, and
+    /// `extend`, `update`, `+=` or `|=` with a display of literals. None when it may add another
+    /// value (a change that adds no item, such as `remove`, adds none).
+    fn added(&self, v: VarId) -> Option<Vec<(VarId, LiteralValue)>> {
         let input = self.input;
         let changes = (self.changes).get_or_init(|| {
             let changes = FnIndex::new(input.f, input.constants).changes_in_place();
@@ -909,7 +941,8 @@ impl<'c> Local<'_, '_, 'c> {
         let mut stack = vec![v];
         while let Some(v) = stack.pop() {
             for inst in changes.by_receiver.get(&v).into_iter().flatten() {
-                added.extend(self.added_by(inst)?);
+                let at = inst.kind.dst()?;
+                added.extend(self.added_by(inst)?.into_iter().map(|l| (at, l)));
             }
             let aliases = changes.aliased_by.get(&v).into_iter().flatten();
             stack.extend(aliases.filter(|a| seen.insert(**a)));
@@ -1008,8 +1041,9 @@ impl<'c> Local<'_, '_, 'c> {
             self.conds.insert(dst, Cond::default());
         } else if let Some(&(_, changeable)) = SET_BUILTINS.iter().find(|(s, _)| *s == symbol)
             && let [arg] = args
-            && let Some(members) = self.set_of(*arg).cloned()
+            && let Some(members) = self.set_of(*arg)
         {
+            let members = self.copied(members, dst);
             self.hold_set(dst, members, changeable);
         }
     }
@@ -1271,7 +1305,7 @@ impl<'c> Local<'_, '_, 'c> {
                 for k in keys.iter().flatten() {
                     self.stepped(bb, &places, k, span);
                 }
-                if let Some(members) = self.members(*rhs) {
+                if let Some(members) = self.members(*rhs, *dst) {
                     self.atom(*dst, *lhs, members, span);
                 }
             }
@@ -1293,9 +1327,9 @@ impl<'c> Local<'_, '_, 'c> {
                 // An empty display is a container the function fills, no set it tests against.
                 if set && !elems.is_empty() {
                     let members = match self.literals_of(elems) {
-                        Some(literals) => Members {
-                            start: literals.clone(),
-                            all: Some(literals),
+                        Some(start) => Members {
+                            start,
+                            added: Some(Vec::new()),
                         },
                         None => Members::UNKNOWN,
                     };
