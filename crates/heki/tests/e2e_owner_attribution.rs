@@ -1172,3 +1172,361 @@ fn the_code_of_a_class_statement_the_module_body_runs_is_the_classs() {
         outside_class(&[(34, "MUT203", "<module>")])
     );
 }
+
+const ABBR: &str = r#"class AbbrProcessor:
+    def __init__(self, abbrs: dict[str, str]) -> None:
+        self.abbrs = abbrs
+
+    def run(self, line: str) -> None:
+        key, _, title = line.partition("=")
+        self.abbrs[key] = title
+
+    def forget(self) -> None:
+        self.abbrs = {}
+
+    def clear(self) -> None:
+        self.abbrs.clear()
+
+
+class InlineProcessor(AbbrProcessor):
+    def expand(self, line: str) -> None:
+        self.abbrs.pop(line, None)
+
+
+class Copying:
+    def __init__(self, abbrs: dict[str, str]) -> None:
+        self.abbrs = dict(abbrs)
+
+    def run(self, line: str) -> None:
+        self.abbrs[line] = line
+
+
+class AbbrExtension:
+    def __init__(self) -> None:
+        self.abbrs: dict[str, str] = {}
+        self.processor = AbbrProcessor(self.abbrs)
+        self.inline = InlineProcessor(abbrs=self.abbrs)
+        self.copying = Copying(self.abbrs)
+
+    def reset(self) -> None:
+        self.abbrs.clear()
+        self.processor.clear()
+
+
+def direct(ext: AbbrExtension) -> None:
+    ext.processor.abbrs["x"] = "y"
+"#;
+
+const RENDER: &str = r#"from pkg.abbr import AbbrExtension
+
+
+class Renderer:
+    def __init__(self, abbrs: dict[str, str]) -> None:
+        self.abbrs = abbrs
+
+    def render(self, word: str) -> str:
+        return self.abbrs.setdefault(word, word)
+
+
+def renderer(ext: AbbrExtension) -> Renderer:
+    return Renderer(ext.abbrs)
+
+
+def label(ext: AbbrExtension) -> None:
+    ext.abbrs["x"] = "x"
+"#;
+
+/// The abbreviation project with `contract` (a TOML table of `tool.heki`) and the rules `select`.
+fn abbreviations(name: &str, select: &str, contract: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [{select}]\n\n{contract}"),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/abbr.py", ABBR)
+    .write("pkg/render.py", RENDER);
+    p
+}
+
+/// The message of a write of `target` by `func` changing in place the object the attribute `holder`
+/// holds, which `target` names through another attribute holding the same object.
+fn shared(func: &str, target: &str, holder: &str, contract: &str) -> String {
+    format!(
+        "`{func}` writes `{target}` (in place) through `{holder}`, which holds the same object, outside the write owners of `{contract}`"
+    )
+}
+
+#[test]
+fn a_change_of_a_container_another_attribute_holds_writes_that_attribute() {
+    let p = abbreviations(
+        "shared_container_holder",
+        "\"MUT201\"",
+        "[[tool.heki.write-owners]]\nname = \"abbreviations\"\ntargets = [\"pkg.abbr.AbbrExtension.abbrs\"]\nallowed-writers = [\"pkg.abbr.AbbrExtension.reset\"]\n",
+    );
+    // The processors a construction hands the dict to change it in place: by position, by
+    // keyword, through a subclass inheriting the `__init__`, through the attribute holding the
+    // processor, and in another module. Rebinding the processor's attribute, the copy, and the
+    // clear only the allowed writer runs stay silent. The extension's own write names no other
+    // holder.
+    let target = "pkg.abbr.AbbrExtension.abbrs";
+    let writes = |func: &str, holder: &str| shared(func, target, holder, "abbreviations");
+    assert_eq!(
+        reports(&p),
+        vec![
+            report(
+                "pkg/abbr.py",
+                7,
+                9,
+                "MUT201",
+                &writes("AbbrProcessor.run", "pkg.abbr.AbbrProcessor.abbrs")
+            ),
+            report(
+                "pkg/abbr.py",
+                18,
+                9,
+                "MUT201",
+                &writes("InlineProcessor.expand", "pkg.abbr.InlineProcessor.abbrs")
+            ),
+            report(
+                "pkg/abbr.py",
+                42,
+                5,
+                "MUT201",
+                &writes("direct", "pkg.abbr.AbbrProcessor.abbrs")
+            ),
+            report(
+                "pkg/render.py",
+                9,
+                16,
+                "MUT201",
+                &writes("Renderer.render", "pkg.render.Renderer.abbrs")
+            ),
+            report(
+                "pkg/render.py",
+                17,
+                5,
+                "MUT201",
+                "`label` writes `pkg.abbr.AbbrExtension.abbrs` (in place) outside the write owners of `abbreviations`",
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_change_through_the_holder_writes_the_attributes_handed_its_container() {
+    // The other way: the extension's own changes of its dict write the processors' attribute,
+    // and so does the renderer handed the same dict. A subclass instance holds it too, so the
+    // write through a processor changes what other processors hold.
+    let p = abbreviations(
+        "shared_container_handed",
+        "\"MUT201\"",
+        "[[tool.heki.write-owners]]\nname = \"processors\"\ntargets = [\"pkg.abbr.AbbrProcessor.abbrs\"]\nallowed-writers = [\"pkg.abbr.AbbrProcessor\", \"pkg.abbr.InlineProcessor\"]\n",
+    );
+    let target = "pkg.abbr.AbbrProcessor.abbrs";
+    let writes = |func: &str, holder: &str| shared(func, target, holder, "processors");
+    assert_eq!(
+        reports(&p),
+        vec![
+            report(
+                "pkg/abbr.py",
+                37,
+                9,
+                "MUT201",
+                &writes("AbbrExtension.reset", "pkg.abbr.AbbrExtension.abbrs")
+            ),
+            report(
+                "pkg/abbr.py",
+                42,
+                5,
+                "MUT201",
+                "`direct` writes `pkg.abbr.AbbrProcessor.abbrs` (in place), an object other `pkg.abbr.AbbrProcessor` instances hold too, outside the write owners of `processors`",
+            ),
+            report(
+                "pkg/render.py",
+                9,
+                16,
+                "MUT201",
+                &writes("Renderer.render", "pkg.render.Renderer.abbrs")
+            ),
+            report(
+                "pkg/render.py",
+                17,
+                5,
+                "MUT201",
+                &writes("label", "pkg.abbr.AbbrExtension.abbrs")
+            ),
+        ]
+    );
+    // An entry target: the write of the entry through the extension's attribute.
+    let p = abbreviations(
+        "shared_container_handed_entry",
+        "\"MUT201\"",
+        "[[tool.heki.write-owners]]\nname = \"processor\"\ntargets = ['pkg.abbr.AbbrProcessor.abbrs[\"x\"]']\nallowed-writers = [\"pkg.abbr.AbbrProcessor.clear\"]\n",
+    );
+    let entry = "pkg.abbr.AbbrProcessor.abbrs[\"x\"]";
+    assert_eq!(
+        reports(&p),
+        vec![
+            report(
+                "pkg/abbr.py",
+                42,
+                5,
+                "MUT201",
+                &format!(
+                    "`direct` writes `{entry}` (in place), an object other `pkg.abbr.AbbrProcessor` instances hold too, outside the write owners of `processor`"
+                ),
+            ),
+            report(
+                "pkg/render.py",
+                17,
+                5,
+                "MUT201",
+                &shared("label", entry, "pkg.abbr.AbbrExtension.abbrs", "processor")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_effect_boundary_forbids_a_change_through_another_holder() {
+    let p = abbreviations(
+        "shared_container_boundary",
+        "\"EFF201\"",
+        "[[tool.heki.effect-boundaries]]\nname = \"render\"\nscopes = [{ modules = [\"pkg.render\"] }]\nforbid-writes = [\"pkg.abbr.AbbrExtension.abbrs\"]\n",
+    );
+    let forbids = |func: &str| {
+        format!(
+            "`{func}` writes `pkg.abbr.AbbrExtension.abbrs` (in place), which effect boundary `render` forbids"
+        )
+    };
+    assert_eq!(
+        reports(&p),
+        vec![
+            report(
+                "pkg/render.py",
+                9,
+                16,
+                "EFF201",
+                &forbids("Renderer.render")
+            ),
+            report("pkg/render.py", 17, 5, "EFF201", &forbids("label")),
+        ]
+    );
+}
+
+const NODES: &str = r#"class Node:
+    def __init__(self, registry: dict[str, int]) -> None:
+        self.registry = registry
+
+    def child(self) -> "Node":
+        return Node(self.registry)
+
+    def register(self, name: str) -> None:
+        self.registry[name] = len(self.registry)
+
+
+class Leaf:
+    def __init__(self, registry: dict[str, int]) -> None:
+        self.registry = registry
+
+    def register(self, name: str) -> None:
+        self.registry[name] = 0
+"#;
+
+const MODELS: &str = r#"class Model:
+    def __init__(self, data: dict[str, int]) -> None:
+        self.data = data
+        self.data.setdefault("count", 0)
+
+
+class Parser:
+    def __init__(self) -> None:
+        self.data: dict[str, int] = {}
+
+    def build(self) -> Model:
+        return Model(self.data)
+
+
+class Config:
+    def __init__(self, values: dict[str, int]) -> None:
+        self.values = values
+        self.values.setdefault("count", 0)
+
+
+class App:
+    def __init__(self) -> None:
+        self.values: dict[str, int] = {}
+        self.config = Config(self.values)
+
+
+class Worker:
+    def __init__(self, values: dict[str, int]) -> None:
+        self.values = values
+
+    def run(self) -> None:
+        self.values["runs"] = 1
+
+
+class Pool:
+    def __init__(self) -> None:
+        self.values: dict[str, int] = {}
+        self.workers = []
+        for _ in range(2):
+            self.workers.append(Worker(self.values))
+"#;
+
+#[test]
+fn instances_sharing_one_container_change_it_for_each_other() {
+    let p = Project::new("shared_container_instances");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"graph\"\ntargets = [\"pkg.nodes.Node.registry\", \"pkg.nodes.Leaf.registry\", \"pkg.models.Model.data\", \"pkg.models.Config.values\", \"pkg.models.Worker.values\"]\nallowed-writers = [\"pkg.nodes.Node.child\"]\nown-receiver = \"allow\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/nodes.py", NODES)
+    .write("pkg/models.py", MODELS);
+    // A node hands its own registry to the node it makes, every model a parser builds holds the
+    // parser's dict, and the workers a pool makes in a loop hold the pool's: one instance's
+    // change, in its own method or its initialization, changes what the others hold. A leaf
+    // never shares its registry, and the app builds one config.
+    let other = |func: &str, target: &str, class: &str| {
+        format!(
+            "`{func}` writes `{target}` (in place), an object other `{class}` instances hold too, outside the write owners of `graph`"
+        )
+    };
+    assert_eq!(
+        reports(&p),
+        vec![
+            report(
+                "pkg/models.py",
+                4,
+                9,
+                "MUT201",
+                &other(
+                    "Model.__init__",
+                    "pkg.models.Model.data",
+                    "pkg.models.Model"
+                )
+            ),
+            report(
+                "pkg/models.py",
+                32,
+                9,
+                "MUT201",
+                &other(
+                    "Worker.run",
+                    "pkg.models.Worker.values",
+                    "pkg.models.Worker"
+                )
+            ),
+            report(
+                "pkg/nodes.py",
+                9,
+                9,
+                "MUT201",
+                &other("Node.register", "pkg.nodes.Node.registry", "pkg.nodes.Node")
+            ),
+        ]
+    );
+}

@@ -6716,6 +6716,54 @@ fn steps_property_writes() -> Vec<Step> {
     ]
 }
 
+const SC_PROC: &str = "class Processor:\n    def __init__(self, abbrs: dict[str, str]) -> None:\n        self.abbrs = abbrs\n\n    def run(self, key: str) -> None:\n        self.abbrs[key] = key\n";
+const SC_EXT: &str = "from pkg.sc_proc import Processor\n\n\nclass Ext:\n    def __init__(self) -> None:\n        self.abbrs: dict[str, str] = {}\n        self.processor = Processor(self.abbrs)\n";
+
+/// A construction in another module decides which attributes hold one container: the
+/// processor's change of the dict it is handed writes the extension's attribute while the
+/// extension hands it its own dict and the processor keeps it as passed.
+fn steps_shared_containers() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"sc\"\ntargets = [\"pkg.sc_ext.Ext.abbrs\"]\nallowed-writers = [\"pkg.sc_ext\"]\n"
+    );
+    let copy_handed = SC_EXT.replace("Processor(self.abbrs)", "Processor(dict(self.abbrs))");
+    let copy_kept = SC_PROC.replace("self.abbrs = abbrs", "self.abbrs = dict(abbrs)");
+    vec![
+        Step::new(
+            "the extension hands its dict to the processor",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/sc_proc.py", SC_PROC.to_owned()),
+                Action::Create("pkg/sc_ext.py", SC_EXT.to_owned()),
+            ],
+        )
+        .present(&[("pkg/sc_proc.py", "MUT201")]),
+        Step::new(
+            "the extension hands a copy",
+            vec![save("pkg/sc_ext.py", &copy_handed)],
+        )
+        .absent(&[("pkg/sc_proc.py", "MUT201")]),
+        Step::new(
+            "the extension hands its dict again",
+            vec![save("pkg/sc_ext.py", SC_EXT)],
+        )
+        .present(&[("pkg/sc_proc.py", "MUT201")]),
+        Step::new(
+            "the processor keeps a copy",
+            vec![save("pkg/sc_proc.py", &copy_kept)],
+        )
+        .absent(&[("pkg/sc_proc.py", "MUT201")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/sc_ext.py"),
+                Action::Delete("pkg/sc_proc.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 const FN_BASE: &str = "class FnBase:\n    def __init__(self) -> None:\n        self.count = 0\n";
 
 /// A method a function table allows, in a module of its own: the help of the reports names it
@@ -18162,6 +18210,7 @@ sessions!(editing, Session::start, {
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,
     property_writes: steps_property_writes,
+    shared_containers: steps_shared_containers,
     attribute_tables: steps_attribute_tables,
     contracts: steps_contracts,
     allowed_examples: steps_allowed_examples,

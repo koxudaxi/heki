@@ -1998,40 +1998,96 @@ impl<'d> MemberNames<'d> {
 /// The write is judged as the ownership attribution charges it ([`attributed`]) in the code of
 /// `function`, whose summary holds `site`: the site charged comes back with the hits, so a report
 /// names what was written.
-pub(crate) fn write_hits<'s, 't>(
-    decls: &ProjectDecls,
+pub(crate) fn write_hits<'s, 't, 'h>(
+    cx: &CheckContext<'h>,
     function: &FuncKey,
     targets: &'t [ContractTarget],
     site: &'s TypedFieldWriteSite,
-) -> (
-    Cow<'s, TypedFieldWriteSite>,
-    Vec<(usize, &'t ContractTarget)>,
-) {
-    match attributed(decls, function, site) {
+) -> (Cow<'s, TypedFieldWriteSite>, Vec<Hit<'t, 'h>>) {
+    match attributed(cx.decls, function, site) {
         Some(site) => {
-            let hits = target_hits(targets, &site);
+            let hits = target_hits(cx, targets, &site);
             (site, hits)
         }
         None => (Cow::Borrowed(site), Vec::new()),
     }
 }
 
+/// A target a write hits, by index, with the other attribute it hits the target through
+/// ([`target_hits`]): `None` when the write hits it in the attribute it names alone.
+pub(crate) type Hit<'t, 'h> = (usize, &'t ContractTarget, Option<(&'h str, &'h str)>);
+
 /// The targets a write the ownership attribution already charged ([`attributed`]) hits
-/// ([`write_hits`]).
-fn target_hits<'t>(
+/// ([`write_hits`]). A change in place of a container another attribute holds too
+/// ([`SharedHolders::others`]) changes that attribute's object: it hits the targets of that
+/// attribute, and the hit names it. A rebinding changes the attribute it names alone.
+fn target_hits<'t, 'h>(
+    cx: &CheckContext<'h>,
     targets: &'t [ContractTarget],
     site: &TypedFieldWriteSite,
-) -> Vec<(usize, &'t ContractTarget)> {
-    let hits: Vec<(usize, &ContractTarget)> = targets
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| t.matches_write(site) && (t.key.is_some() || !site.passed))
+) -> Vec<Hit<'t, 'h>> {
+    let others = if site.kind.rebinds() {
+        Vec::new()
+    } else {
+        shared_holders(cx).others(cx.decls, &site.class_qualname, &site.attr)
+    };
+    let key = site.key.as_deref();
+    let hits: Vec<Hit<'t, 'h>> = (targets.iter().enumerate())
+        .filter(|(_, t)| t.key.is_some() || !site.passed)
+        .filter_map(|(i, t)| {
+            let through = others.iter().find(|(c, a)| t.matches_entry(c, a, key));
+            (through.is_some() || t.matches_write(site)).then_some((i, t, through.copied()))
+        })
         .collect();
-    if hits.iter().any(|(_, t)| t.key.is_some()) {
-        hits.into_iter().filter(|(_, t)| t.key.is_some()).collect()
+    if hits.iter().any(|(_, t, _)| t.key.is_some()) {
+        hits.into_iter()
+            .filter(|(_, t, _)| t.key.is_some())
+            .collect()
     } else {
         hits
     }
+}
+
+mod shared_holders;
+pub(crate) use shared_holders::SharedHolders;
+
+/// The holders of shared containers of the index ([`SharedHolders`]), built once per state.
+fn shared_holders<'h>(cx: &CheckContext<'h>) -> &'h SharedHolders {
+    (cx.shared_tables().shared_holders).get_or_init(|| SharedHolders::new(cx))
+}
+
+/// The attribute, as `(class, attr)`, a hit of the target `t` names ([`Hit`]): the one the
+/// write `site` names when `t` covers it, else the other attribute holding the object it
+/// changes, `through`.
+pub(crate) fn hit_member<'a>(
+    t: &ContractTarget,
+    site: &'a TypedFieldWriteSite,
+    through: Option<(&'a str, &'a str)>,
+) -> (&'a str, &'a str) {
+    let named = (&*site.class_qualname, &*site.attr);
+    through.filter(|_| !t.matches_write(site)).unwrap_or(named)
+}
+
+/// How a report of a write of the target `t` through the attribute `site` writes names the
+/// object it changes when the attribute `holder` holds it too ([`Hit`]): that other
+/// instances of the class hold it, the other attribute holding it, or the attribute written
+/// through.
+fn shared_text(
+    t: &ContractTarget,
+    (class, attr): (&str, &str),
+    site: &TypedFieldWriteSite,
+) -> String {
+    if class == site.class_qualname && attr == site.attr {
+        return format!(", an object other `{class}` instances hold too,");
+    }
+    if t.matches_write(site) {
+        return format!(
+            ", an object `{}` holds too,",
+            member_text(class, attr, None)
+        );
+    }
+    let through = member_text(&site.class_qualname, &site.attr, None);
+    format!(" through `{through}`, which holds the same object,")
 }
 
 /// The write the ownership attribution charges `site` to. A property is no attribute. Where a
@@ -4879,29 +4935,30 @@ impl OwnerRule {
     /// write in the code of `function` ([`write_hits`]), and the site charged, which the report
     /// names. A copy of a callee's item write with the key a call passes is the callee's write
     /// of the attribute.
-    fn written<'s, 'w>(
+    fn written<'s, 'w, 'h>(
         &'s self,
-        decls: &ProjectDecls,
+        cx: &CheckContext<'h>,
         function: &FuncKey,
         site: &'w TypedFieldWriteSite,
-    ) -> (
-        Cow<'w, TypedFieldWriteSite>,
-        Vec<(usize, &'s ContractTarget)>,
-    ) {
-        let Some(site) = attributed(decls, function, site) else {
+    ) -> (Cow<'w, TypedFieldWriteSite>, Vec<Hit<'s, 'h>>) {
+        let Some(site) = attributed(cx.decls, function, site) else {
             return (Cow::Borrowed(site), Vec::new());
         };
-        let written = target_hits(&self.targets, &site);
+        let written = target_hits(cx, &self.targets, &site);
         (site, written)
     }
 }
 
 /// The name a report of the write `site` of the target `t` gives the target ([`matched_name`]):
-/// the configured text, or the member written, with the key of an entry target.
-fn written_member(t: &ContractTarget, site: &TypedFieldWriteSite) -> String {
-    matched_name(&t.text, || {
-        member_text(&site.class_qualname, &site.attr, t.key.as_deref())
-    })
+/// the configured text, or the member written (the other attribute holding the object it
+/// changes, `through`, [`Hit`]), with the key of an entry target.
+fn written_member(
+    t: &ContractTarget,
+    site: &TypedFieldWriteSite,
+    through: Option<(&str, &str)>,
+) -> String {
+    let (class, attr) = hit_member(t, site, through);
+    matched_name(&t.text, || member_text(class, attr, t.key.as_deref()))
 }
 
 /// How a report names the member `attr` of `class` a write changes, with the key of an entry:
@@ -5188,9 +5245,9 @@ fn write_examples<'a>(
                 if rule.allow_fresh && site.construction == Construction::Yes {
                     continue;
                 }
-                let (charged, hits) = write_hits(cx.decls, key, &rule.targets, site);
-                for (ti, t) in hits {
-                    let named = format!("`{}`", written_member(t, &charged));
+                let (charged, hits) = write_hits(cx, key, &rule.targets, site);
+                for (ti, t, through) in hits {
+                    let named = format!("`{}`", written_member(t, &charged, through));
                     let name = Named {
                         target: &t.text,
                         named: &named,
@@ -5309,6 +5366,10 @@ pub(crate) fn mut201(
                 .collect()
         })
         .collect();
+    // The same answers for the changes of containers other objects hold too, where an
+    // initializer of the target classes on its own object is no allowed context.
+    let mut inside_shared = inside.clone();
+    let no_family = FxHashSet::default();
     let names_protocols = rules.iter().any(|r| r.allowance.names_protocols());
     let held_locks = std::cell::OnceCell::new();
     let delegations = Delegations::default();
@@ -5337,10 +5398,14 @@ pub(crate) fn mut201(
                         rule.allowance
                             .judged_access(cx.decls, owner, site.obj_params);
                     // The write as the attribution charges it: what the report names.
-                    let (charged, written) = rule.written(cx.decls, key, site);
-                    for (ti, t) in written {
+                    let (charged, written) = rule.written(cx, key, site);
+                    for (ti, t, through) in written {
+                        // A change of a container another object holds too is that object's
+                        // write as well: what allows an object its own writes (constructing
+                        // it, its own receiver, its initialization) does not allow it.
+                        let shared = through.is_some();
                         // Constructing an object is no write of its owners' state.
-                        if rule.allow_fresh && site.construction == Construction::Yes {
+                        if !shared && rule.allow_fresh && site.construction == Construction::Yes {
                             continue;
                         }
                         // Asked for a written target only: it marks the protocol's entries.
@@ -5371,9 +5436,13 @@ pub(crate) fn mut201(
                                 || keeps_accesses(cx.index, sites, k, &delegations)
                         };
                         if !lexical && !judges_write_in(keys_by_fqn, (owner, site), keeps)
-                            || rule
-                                .allowance
-                                .owns(cx, &judged, family, (obj_params, obj_params))
+                            || !shared
+                                && rule.allowance.owns(
+                                    cx,
+                                    &judged,
+                                    family,
+                                    (obj_params, obj_params),
+                                )
                             || rule.allowance.allows_holding(
                                 cx,
                                 || held_locks.get_or_init(|| HeldLocks::new(cx)),
@@ -5401,6 +5470,11 @@ pub(crate) fn mut201(
                         }
                         // A function that only runs inside the owner's operations (every caller
                         // path starts in an allowed context) writes inside them.
+                        let (family, inside) = if shared {
+                            (&no_family, &mut inside_shared[r][ti])
+                        } else {
+                            (family, &mut inside[r][ti])
+                        };
                         if !rule.allowance.escapes(owner)
                             && judged_inside_allowed(
                                 cx,
@@ -5408,7 +5482,7 @@ pub(crate) fn mut201(
                                 &rule.allowance,
                                 family,
                                 (owner, site.obj_params),
-                                &mut inside[r][ti],
+                                inside,
                             )
                         {
                             continue;
@@ -5417,7 +5491,7 @@ pub(crate) fn mut201(
                             .via_chain
                             .last()
                             .map_or_else(|| key.fqn(), |h| h.callee.clone());
-                        let named = written_member(t, &charged);
+                        let named = written_member(t, &charged, through);
                         let member = member_text(
                             &charged.class_qualname,
                             &charged.attr,
@@ -5462,8 +5536,10 @@ pub(crate) fn mut201(
                                         &rule.label,
                                     )
                                 };
+                                let shares = (through.map(|h| shared_text(t, h, &charged)))
+                                    .unwrap_or_default();
                                 format!(
-                                    "`{}` writes `{named}` ({}){via} {place}",
+                                    "`{}` writes `{named}` ({}){via}{shares} {place}",
                                     judged.qualname,
                                     site.kind.describe(),
                                 )

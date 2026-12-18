@@ -7,9 +7,9 @@ use crate::mut_rules::{
     CallTargetText, CallTargets, ClassMembers, ContractTarget, FunctionMatcher, FunctionMatchers,
     GlobNames, MemberHolder, Membership, Overrides, References, SiteId, Subclasses, allows_fresh,
     call_verb, called_members, contract_places, counts_references, group_texts,
-    helper_changes_field, initializes_itself, member_text, parse_call_targets, parse_read_targets,
-    parse_targets, project_classes, read_name, reports_unresolved, site_callee, split_item,
-    write_attribute, write_hits,
+    helper_changes_field, hit_member, initializes_itself, member_text, parse_call_targets,
+    parse_read_targets, parse_targets, project_classes, read_name, reports_unresolved, site_callee,
+    split_item, write_attribute, write_hits,
 };
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, OpenCause};
@@ -5214,9 +5214,14 @@ impl<'a> Reach<'a> {
         let mut buckets: Vec<(WriteBucket, Option<(&'static str, usize)>)> = Vec::new();
         let function = &self.nodes[i].0;
         // Named as the attribution charges the write.
-        let (charged, forbidden) = write_hits(cx.decls, function, &b.forbid_writes, w);
-        if let Some((position, t)) = forbidden.into_iter().find(|(_, t)| !own_init(t)) {
-            let text = forbidden_text(t, &charged.class_qualname, &charged.attr);
+        let (charged, forbidden) = write_hits(cx, function, &b.forbid_writes, w);
+        // A change of a container another object holds too is no initialization of that object.
+        let mut forbidden = forbidden.into_iter();
+        if let Some((position, t, through)) =
+            forbidden.find(|(_, t, s)| s.is_some() || !own_init(t))
+        {
+            let (class, attr) = hit_member(t, &charged, through);
+            let text = forbidden_text(t, class, attr);
             buckets.push((
                 WriteBucket::Forbidden(text),
                 Some(("forbid-writes", position)),

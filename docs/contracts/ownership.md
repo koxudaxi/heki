@@ -60,6 +60,14 @@ count as writes:
 - a write through a value typed with a project protocol, which writes the attribute of the
   classes implementing it, and a write of a module's name (`pkg.api.run = f`,
   [below](#names-of-a-modules-namespace)).
+- a change in place of a container that another attribute holds too. A class whose `__init__`
+  binds an attribute to a parameter as passed (`self.abbrs = abbrs`) holds the container a
+  construction hands it from a typed attribute (`AbbrProcessor(self.abbrs)`), so
+  `self.abbrs[k] = v` in the processor writes `AbbrExtension.abbrs`, and the report names the
+  attribute written through. Instances of one class share the container when a construction
+  that may run more than once for one holder hands it (outside the holder's own `__init__`, or
+  in a loop), or when the class hands its own attribute to its constructor. The class's own
+  initialization, `own-receiver = "allow"`, and `fresh-objects` allow none of these changes.
 
 These are allowed without an entry:
 
@@ -78,6 +86,9 @@ These are not seen by default:
 - a change in place of an item of a target that a property returns (`order.opts.append(1)` with
   `opts` returning `self.data["options"]`), which no setting reports. A property returning the
   target itself (`return self.data`) is followed.
+- a container shared through the constructor a `@dataclass` generates, through an attribute bound
+  to an entry of a parameter (`self.data = data[key]`), or handed on by a second construction
+  (a processor handing its attribute on to a third class), which no setting reports.
 
 ### Removed keys
 
