@@ -1397,7 +1397,30 @@ fn a_table_naming_several_holders_names_the_other_one() {
         "\"MUT201\"",
         "[[tool.heki.write-owners]]\nname = \"abbr\"\ntargets = [{ classes = { modules = [\"pkg.abbr\"] }, attributes = \"abbrs\" }]\nallowed-writers = [\"pkg.abbr\"]\n",
     );
-    assert_eq!(reports(&p), vec![]);
+    assert_eq!(
+        reports(&p),
+        vec![
+            report(
+                "pkg/render.py",
+                9,
+                16,
+                "MUT201",
+                &shared(
+                    "Renderer.render",
+                    "pkg.abbr.AbbrExtension.abbrs",
+                    "pkg.render.Renderer.abbrs",
+                    "abbr"
+                )
+            ),
+            report(
+                "pkg/render.py",
+                17,
+                5,
+                "MUT201",
+                "`label` writes `pkg.abbr.AbbrExtension.abbrs` (in place), an object `pkg.abbr.AbbrProcessor.abbrs` holds too, outside the write owners of `abbr`",
+            ),
+        ]
+    );
 }
 
 #[test]

@@ -1877,10 +1877,9 @@ impl ProjectShared {
     /// judging the writes an effect boundary forbids reads them at the changes in place of those
     /// attributes.
     pub fn shared_holders_moved_from(&self, before: &Self) -> std::collections::BTreeSet<String> {
-        match (self.shared_holders.get(), before.shared_holders.get()) {
-            (Some(now), Some(then)) => now.attrs_moved_from(then),
-            _ => Default::default(),
-        }
+        (self.shared_holders.get().zip(before.shared_holders.get()))
+            .map(|(now, then)| now.attrs_moved_from(then))
+            .unwrap_or_default()
     }
 
     /// Whether the targets of the project's imports resolved in `before` and in this state
