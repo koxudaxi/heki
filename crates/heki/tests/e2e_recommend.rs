@@ -199,10 +199,9 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          \"warning\"` in the lint settings makes them fail it.\n\
          \x20 - the contract candidates are invariants the code keeps today, not architectural \
          intent: adopt only the boundaries you intend to keep. Each table sets a `message` that \
-         says what it keeps and how to fix a crossing, which you may reword, and `fail = true`, \
-         so that its reports fail `heki check`. Consider a CODEOWNERS-protected heki.toml, and \
-         put the legacy violations of a stricter wall in a Ratchet baseline, not in an \
-         `allowed-*` list.\n\
+         says what it keeps and how to fix a crossing, which you may reword, and its reports \
+         fail `heki check`. Consider a CODEOWNERS-protected heki.toml, and put the legacy \
+         violations of a stricter wall in a Ratchet baseline, not in an allowed list.\n\
          \n\
          pyproject.toml: keys to add or change\n\
          \x20 [tool.heki.lint]\n\
@@ -213,8 +212,7 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          \x20 scopes = [\"app.lists\"]\n\
          \x20 forbid = [\"blocking\"]\n\
          \x20 message = \"no function here reaches a blocking call: await an async client or move \
-         the call out of these modules, or ask a maintainer to change this contract\"\n\
-         \x20 fail = true\n"
+         the call out of these modules, or ask a maintainer to change this contract\"\n"
     );
     let (_, _, note) = p.heki(&["check"]);
     assert!(
@@ -324,12 +322,11 @@ fn the_json_object_names_the_project_and_its_run() {
             &json!({"lint": {"extend-select": ["EFF101"]},
                     "effect-boundaries": [{"name": "app.lists without blocking calls",
                                            "scopes": ["app.lists"], "forbid": ["blocking"],
-                                           "message": common::RECOMMEND_BLOCKING_MESSAGE, "fail": true}]}),
+                                           "message": common::RECOMMEND_BLOCKING_MESSAGE}]}),
             &json!(format!(
                 "[tool.heki.lint]\nextend-select = [\"EFF101\"]  # adds the heuristic reports of EFF101 (on already)\n\n\
                  [[tool.heki.effect-boundaries]]\nname = \"app.lists without blocking calls\"\n\
-                 scopes = [\"app.lists\"]\nforbid = [\"blocking\"]\nmessage = \"{}\"\n\
-                 fail = true\n",
+                 scopes = [\"app.lists\"]\nforbid = [\"blocking\"]\nmessage = \"{}\"\n",
                 common::RECOMMEND_BLOCKING_MESSAGE
             ))
         )
@@ -349,8 +346,8 @@ fn the_json_object_names_the_project_and_its_run() {
     );
 }
 
-/// With `fail-on = "warning"` set, the tables still set `fail = true`, which keeps their reports
-/// failing the run if the setting changes, and the note on the contract candidates says the same.
+/// With `fail-on = "warning"` set, the tables are the same, as a contract's reports fail the run
+/// at either setting, and the note on the contract candidates says the same.
 #[test]
 fn the_candidates_note_and_the_tables_are_the_same_at_any_fail_on() {
     let p = shop("recommend_candidates_note_fail_on");
@@ -361,10 +358,8 @@ fn the_candidates_note_and_the_tables_are_the_same_at_any_fail_on() {
         Some(1),
         "{report:#}"
     );
-    assert_eq!(
-        report["config"]["effect-boundaries"][0]["fail"],
-        json!(true)
-    );
+    // `fail` is left at its default, `true`.
+    assert_eq!(report["config"]["effect-boundaries"][0].get("fail"), None);
     let notes = report["notes"].as_array().unwrap();
     assert!(
         notes.contains(&json!(common::recommend_candidates_note())),
@@ -511,7 +506,7 @@ fn the_configuration_file_decides_where_the_keys_go() {
         out.ends_with(&format!(
             "\nheki.toml: keys to add or change\n  [[effect-boundaries]]\n  name = \"app.lists \
              without blocking calls\"\n  scopes = [\"app.lists\"]\n  forbid = [\"blocking\"]\n  \
-             message = \"{}\"\n  fail = true\n",
+             message = \"{}\"\n",
             common::RECOMMEND_BLOCKING_MESSAGE
         )),
         "{out}"
@@ -1185,7 +1180,8 @@ fn the_takeaways_come_first_one_of_each_kind() {
     );
     // `--all` lists more, and starts with the same takeaways.
     assert_eq!(takeaways(&p, &["--all"]), lines);
-    // The table sets `fail = true`, so the line is the same at `fail-on = "warning"`.
+    // A contract's reports fail the run at either setting, so the line is the same at
+    // `fail-on = "warning"`.
     p.write("heki.toml", "[lint]\nfail-on = \"warning\"\n");
     assert_eq!(takeaways(&p, &[]), lines);
 }

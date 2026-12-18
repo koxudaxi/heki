@@ -476,6 +476,14 @@ pub fn render_text(r: &InspectReport, styles: &Stylesheet) -> String {
         if e.roles != ["call"] {
             notes.push(e.roles.join(", "));
         }
+        if let Some(fixture) = &e.fixture {
+            let how = match fixture.by {
+                "autouse" => "autouse fixture",
+                "usefixtures" => "usefixtures",
+                _ => "fixture",
+            };
+            notes.push(format!("{how} {}", fixture.name));
+        }
         if e.candidates > 1 {
             notes.push(format!("1 of {} candidates", e.candidates));
         }

@@ -13,7 +13,8 @@ use crate::types::{Getter, HeldKeywords};
 use heki_ast::Span;
 use heki_ir::walk::FnShape;
 use heki_ir::{
-    BlockId, FunctionId, GlobalStores, InstKind, IrFunction, LastBindings, ModuleIr, VarId,
+    BlockId, FunctionId, GlobalStores, InstKind, IrFunction, LastBindings, ModuleConstants,
+    ModuleIr, VarId,
 };
 use heki_semantic::{NameResolution, ScopeKind};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -157,7 +158,14 @@ pub(super) fn named_attrs(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     let staticmethod_trusted = !constants.dynamic && !constants.shadowed.contains("staticmethod");
     let stores = GlobalStores::of(&input.ir.functions);
     for body in input.ir.functions.iter().filter(|f| f.is_class_body) {
-        class_body_names(body, decls, &stores, staticmethod_trusted, &mut found);
+        class_body_names(
+            body,
+            decls,
+            &stores,
+            staticmethod_trusted,
+            constants,
+            &mut found,
+        );
         method_defaults(input, body, decls, &stores, &mut defaults);
     }
     // The methods of the module's classes that run on an instance, with their receiver.
@@ -207,6 +215,21 @@ pub(super) fn named_attrs(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
 }
 
 impl NamedAttr {
+    /// The members the class body binds the attribute to by reading them off an object, each
+    /// as the fqn of what it reads it off and the name it reads (`export = Store.export` of a
+    /// class of `module`, [`Self::body_member`], or one of an import, [`Self::body`] and
+    /// [`Self::body_paths`], also wrapped in `staticmethod`).
+    pub(super) fn taken_members<'s>(
+        &'s self,
+        module: &'s str,
+    ) -> impl Iterator<Item = (String, &'s str)> + 's {
+        let member =
+            (self.body_member.iter()).map(move |(of, attr)| (format!("{module}.{of}"), &**attr));
+        let named = (self.body.iter()).chain(self.body_paths.iter().map(|(name, _)| name));
+        let read = named.filter_map(|name| name.rsplit_once('.'));
+        member.chain(read.map(|(holder, attr)| (holder.to_owned(), attr)))
+    }
+
     /// Whether the class body binds the attribute to named objects, which a read of it on the
     /// class or an instance finds ([`super::ProjectDecls::class_aliases`]): one name, names on
     /// different paths, a `functools.partial` object or a getter object, and no field.
@@ -298,6 +321,7 @@ fn class_body_names(
     decls: &ModuleDecls,
     stores: &GlobalStores<'_>,
     staticmethod_trusted: bool,
+    constants: &ModuleConstants,
     found: &mut Vec<(String, String, NamedAttr)>,
 ) {
     let resolve = |name: &str| decls.resolve_dotted(name, true);
@@ -344,7 +368,7 @@ fn class_body_names(
                 .push((bb.id, inst.span.start, binding));
         }
     }
-    let dataclass = (body.decorators.iter()).find_map(|d| dataclass_args(d, &resolve));
+    let dataclass = (body.decorators.iter()).find_map(|d| dataclass_args(d, &resolve, constants));
     // The `__init__` a stdlib `@dataclass` generates stores each field it takes: `init` left on,
     // and no `__init__` of the class's own, which it would keep.
     let generated_init = (dataclass.as_ref()).is_some_and(|a| a.flag("init", true) == Some(true))
@@ -672,11 +696,13 @@ pub(super) fn field_default(
 }
 
 /// Whether the arguments of a `@dataclass(...)` decorator leave `init` on: no `init=` other than
-/// `True`, and without one no `**` mapping, which may pass `init=False` (beside `init=True` it
-/// cannot pass it again).
-pub(super) fn init_left_on(args: &str) -> bool {
-    keyword_bool(args, "init")
-        .unwrap_or_else(|| PassedFlag::of_args(args, "init").or(Some(true)) == Some(true))
+/// `True`, and without one no `**` mapping that may pass `init=False` (beside `init=True` it
+/// cannot pass it again): a mapping the module binds to dict displays passes the keys of them
+/// alone ([`ModuleConstants::dict_keys`]).
+pub(super) fn init_left_on(args: &str, constants: &ModuleConstants) -> bool {
+    keyword_bool(args, "init").unwrap_or_else(|| {
+        PassedFlag::of_args(args, "init", constants).or(Some(true)) == Some(true)
+    })
 }
 
 /// [`ModuleDecls::copy_registrations`]: the classes `copyreg.pickle(C, ...)` and

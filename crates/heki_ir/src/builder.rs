@@ -6,7 +6,7 @@ use crate::{
     InstKind, IrFunction, LocalAnnotation, LoopBound, LoopCarriedInfo, ModuleIr, NaturalLoop,
     ParamInfo, PhiNode, ShapePattern, Terminator, TypeParamDecl, UnaryOpKind, VarId,
 };
-use heki_ast::raw_ast::{self as ast, Expr, Pattern, Stmt};
+use heki_ast::raw_ast::{self as ast, Expr, Pattern, PatternOrKeyword, Stmt};
 use heki_ast::{ParsedModule, Ranged, Span};
 use heki_env::RuntimeProfile;
 use heki_semantic::{ClassId, SemanticModel, mangling};
@@ -3166,7 +3166,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             }
             Pattern::MatchMapping(mm) => {
                 self.structural_test(subject, crate::PatternShape::Mapping, fail, span);
-                for (key, sub) in mm.keys.iter().zip(&mm.patterns) {
+                for (key, sub) in mm.key_pattern_pairs() {
                     let index = self.lower_expr(key);
                     let value = self.fresh_var(None);
                     self.emit(
@@ -3183,7 +3183,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     );
                     self.lower_pattern(sub, value, fail, captures);
                 }
-                if let Some(rest) = &mm.rest {
+                if let Some(rest) = mm.rest() {
                     // `**rest` is a new dict of the other items.
                     let dst = self.fresh_var(None);
                     self.emit(
@@ -3210,15 +3210,13 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 // the IR does not know.
                 let positional = mc
                     .arguments
-                    .patterns
-                    .iter()
+                    .iter_positionals()
                     .enumerate()
                     .map(|(i, p)| (format!("{MATCH_ARGS}[{i}]"), p));
-                let keywords = mc
-                    .arguments
-                    .keywords
-                    .iter()
-                    .map(|kw| (kw.attr.to_string(), &kw.pattern));
+                let keywords = mc.arguments.items.iter().filter_map(|item| match item {
+                    PatternOrKeyword::Keyword(kw) => Some((kw.attr.to_string(), &kw.pattern)),
+                    PatternOrKeyword::Pattern(_) => None,
+                });
                 for (attr, sub) in positional.chain(keywords).collect::<Vec<_>>() {
                     let value = self.fresh_var(None);
                     self.emit(
@@ -5509,19 +5507,16 @@ fn collect_pattern_bindings(pat: &Pattern, locals: &mut FxHashSet<String>) {
             }
         }
         Pattern::MatchMapping(mm) => {
-            for p in &mm.patterns {
+            for (_, p) in mm.key_pattern_pairs() {
                 collect_pattern_bindings(p, locals);
             }
-            if let Some(r) = &mm.rest {
+            if let Some(r) = mm.rest() {
                 locals.insert(r.to_string());
             }
         }
         Pattern::MatchClass(mc) => {
-            for p in &mc.arguments.patterns {
-                collect_pattern_bindings(p, locals);
-            }
-            for kw in &mc.arguments.keywords {
-                collect_pattern_bindings(&kw.pattern, locals);
+            for item in &mc.arguments.items {
+                collect_pattern_bindings(item.pattern(), locals);
             }
         }
         Pattern::MatchStar(ms) => {
