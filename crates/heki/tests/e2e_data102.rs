@@ -1192,6 +1192,30 @@ def two_scans(text):
     if any(parts[:index] for index in range(3)):
         return None
     return all(isinstance(p, str) for p in json.loads(text))
+
+
+class Picker(BaseModel):
+    field: str
+
+    def values(self, rows):
+        active = [r for r in rows if r["active"] is True]
+        return [r[self.field] for r in active]
+
+    def first(self, rows):
+        primary = next((r[self.field] for r in rows if r["primary"] is True), None)
+        if primary is None:
+            return next((r[self.field] for r in rows), None)
+        return primary
+
+
+def picked(config, payload):
+    picker = Picker.model_validate_json(config)
+    return set(picker.values(json.loads(payload)))  # DATA102
+
+
+def picked_first(config, payload):
+    picker = Picker.model_validate_json(config)
+    return picker.first(json.loads(payload)) == 1  # DATA102
 "#;
 
 #[test]

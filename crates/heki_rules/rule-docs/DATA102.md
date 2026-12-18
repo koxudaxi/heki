@@ -114,4 +114,5 @@ No fix is offered: keying by kind changes what the set or mapping holds, and its
 - Iterating a JSON object yields its `str` keys, which heki still follows as JSON values.
 - A value handed to a generator expression is not followed into it when the function makes
   another generator expression (or, before Python 3.12, another comprehension of the same kind):
-  heki keeps one summary for both.
+  heki keeps one summary for both. Such a scope is taken as a call heki cannot resolve: what it
+  gives back may hold the value, and no site inside it is reported.

@@ -1021,7 +1021,8 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     }
 
     /// Whether the function is a child scope sharing its summary with another of its qualname:
-    /// what it returns is not followed out of it.
+    /// what it returns is not followed out of it (its creator takes it as a call it cannot
+    /// resolve).
     fn shares_its_summary(&self) -> bool {
         let f = self.input.f;
         f.passed_from.is_some() && !self.handed_its_iterable(f)
@@ -1032,18 +1033,27 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         let span = inst.span;
         match &inst.kind {
             // A child scope the function makes (a generator expression, a comprehension before
-            // 3.12) runs the code written here on the iterable it is handed: its parameter 0.
+            // 3.12) runs the code written here on the iterable it is handed: its parameter 0. One
+            // sharing its summary with another is a call heki cannot resolve: what it gives back
+            // may hold the iterable.
             make if let Some((child, iterable)) = heki_ir::passed_iterable(make)
-                && iterable == v
-                && self.handed_its_iterable(self.input.cx.ir().function(child)) =>
+                && iterable == v =>
             {
-                out.push(Step::End(DataEnd::Arg {
-                    site: self.calls.get(&at).map_or(span, |c| c.span),
-                    callee: self.child_key(child),
-                    param: 0,
-                    holder: kind.holder,
-                    opened: kind.opened,
-                }));
+                if self.handed_its_iterable(self.input.cx.ir().function(child)) {
+                    out.push(Step::End(DataEnd::Arg {
+                        site: self.calls.get(&at).map_or(span, |c| c.span),
+                        callee: self.child_key(child),
+                        param: 0,
+                        holder: kind.holder,
+                        opened: kind.opened,
+                    }));
+                } else {
+                    let opened = ValueKind {
+                        opened: true,
+                        ..kind.value()
+                    };
+                    out.extend(make.dst().map(|dst| Step::To(dst, opened)));
+                }
             }
             InstKind::Copy { dst, .. } => out.push(Step::To(*dst, kind)),
             // A generator returns what it yields, held as a list holds its items, and what it
