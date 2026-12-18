@@ -728,8 +728,8 @@ async def stored_by_a_test(url):
 /// Another module reading the import names of [`IMPORT_NAMES`]: a class body binding a name to
 /// a class or a function read through one, and a class statement reading its base so. A value
 /// of a class such a statement may derive from is an instance of a subclass the statement makes
-/// only where its base is that class, which the lookup reads; one whose other base was read so
-/// may find the method in that base first.
+/// only where its base is that class, which the lookup reads. A subclass whose other base was
+/// read so may find the method in that base first.
 const IMPORT_NAMES_READ: &str = r#"from pkg import app
 from pkg.app import backend, kept
 from pkg.models import Backend, Other
