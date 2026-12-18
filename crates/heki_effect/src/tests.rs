@@ -726,6 +726,12 @@ def __getattr__(name):
 
 def __dir__():
     return sorted([*globals(), *_LAZY])
+
+
+def parse(flag: bool | int) -> int:
+    if flag:
+        return 1
+    return 0
 "#;
 
 /// Modules holding many shapes of facts and declarations: the semantic fixtures, the
@@ -826,6 +832,55 @@ fn a_line_above_a_module_moves_its_places_and_its_final_facts_alike() {
             assert_eq!(moved, &*new.functions[func], "{rel}: {func:?}");
         }
     }
+}
+
+/// A module handing a queue to a function that waits on it is solved again when it only moves,
+/// since the capacities of queues are computed with the calls they reach. The callers in other
+/// modules that copied its places take them where they went, and nothing changed.
+#[test]
+fn a_queue_module_that_only_moves_moves_the_places_its_callers_copied() {
+    const DRAIN: &str = "import queue\n\n\ndef drain(q: queue.Queue):\n    q.put(1)\n";
+    const RUN: &str = "import queue\nimport time\n\nfrom pkg.drain import drain\n\n\ndef run():\n    time.sleep(1)\n    drain(queue.Queue(5))\n";
+    const MAIN: &str = "from pkg.q import run\n\n\ndef main():\n    run()\n";
+    let moved = format!("# a note\n{RUN}");
+    let files = |q: &str| {
+        project(&[
+            ("pkg/__init__.py", ""),
+            ("pkg/drain.py", DRAIN),
+            ("pkg/q.py", q),
+            ("pkg/main.py", MAIN),
+        ])
+    };
+    let mut index = files(RUN);
+    let q = &index.files[Path::new("pkg/q.py")];
+    assert!(index.param_capacities.touched_by([q]));
+    let before = summary(&index, "pkg.main", "main").clone();
+    let update = reanalyze(&mut index, "pkg/q.py", &moved);
+    assert!(
+        update.relocated.is_some() && update.changed.is_empty(),
+        "{update:?}"
+    );
+    let main = summary(&index, "pkg.main", "main");
+    assert_ne!(main, &before);
+    assert_eq!(main, summary(&files(&moved), "pkg.main", "main"));
+}
+
+/// A coroutine only another module's sync function drives by hand keeps that fact, which its
+/// callers decide, when an edit of its own module changes its facts.
+#[test]
+fn a_coroutine_driven_from_another_module_stays_driven_after_an_edit_of_its_own() {
+    const DRIVE_A: &str = "from pkg.drive_b import _cb\n\n\nasync def _ca():\n    return 1\n\n\ndef drive_b():\n    _cb().send(None)\n";
+    const DRIVE_B: &str = "from pkg.drive_a import _ca\n\n\nasync def _cb():\n    return 1\n\n\ndef drive_a():\n    _ca().send(None)\n";
+    let mut index = project(&[
+        ("pkg/__init__.py", ""),
+        ("pkg/drive_a.py", DRIVE_A),
+        ("pkg/drive_b.py", DRIVE_B),
+    ]);
+    assert!(summary(&index, "pkg.drive_a", "_ca").sync_driven_only);
+    let edited = DRIVE_A.replace("    return 1", "    print()\n    return 1");
+    let update = reanalyze(&mut index, "pkg/drive_a.py", &edited);
+    assert!(update.summary_changed, "{update:?}");
+    assert!(summary(&index, "pkg.drive_a", "_ca").sync_driven_only);
 }
 
 /// Every place a final summary holds, moved: the facts are the same ones, for the callers too,

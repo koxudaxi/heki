@@ -5844,15 +5844,10 @@ impl ProjectIndex {
             let moved = (relocation.as_ref())
                 .filter(|_| !self.param_capacities.touched_by([old, &new_file]))
                 .and_then(|relocation| moved_final_facts(old, relocation));
-            if let (Some(relocation), Some((functions, moved))) = (&relocation, moved) {
-                let callers: Vec<FuncKey> = (self.callers_closure(&moved, &FxHashSet::default()))
-                    .into_iter()
-                    .filter(|k| self.func_files.get(k) != Some(&new_file.path))
-                    .collect();
-                let fresh = FxHashSet::default();
-                if (self.relocate_callers(&new_file.path, relocation, &callers, &fresh)).is_some() {
-                    return self.install_moved(new_file, functions, relocation.clone());
-                }
+            if let (Some(relocation), Some((functions, moved))) = (&relocation, moved)
+                && (self.relocate_callers_of(&new_file.path, relocation, &moved)).is_some()
+            {
+                return self.install_moved(new_file, functions, relocation.clone());
             }
         }
         let path = new_file.path.clone();
@@ -6048,6 +6043,21 @@ impl ProjectIndex {
             imports_changed,
             relocated: relocation,
         }
+    }
+
+    /// Move the places in the file at `path` that the final summaries of the callers of `moved`
+    /// in other files hold, as `relocation` says ([`Self::relocate_callers`]).
+    fn relocate_callers_of(
+        &mut self,
+        path: &Path,
+        relocation: &positions::Relocation,
+        moved: &BTreeSet<FuncKey>,
+    ) -> Option<()> {
+        let callers: Vec<FuncKey> = (self.callers_closure(moved, &FxHashSet::default()))
+            .into_iter()
+            .filter(|k| self.func_files.get(k).is_none_or(|p| p.as_path() != path))
+            .collect();
+        self.relocate_callers(path, relocation, &callers, &FxHashSet::default())
     }
 
     /// Install `new_file`, whose local facts are the ones the index held but for where they are
