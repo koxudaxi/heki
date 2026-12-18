@@ -1208,3 +1208,239 @@ fn entries_of_targets_written_with_a_colon_move_to_their_tables() {
     let (code, stderr) = check(&p);
     assert_eq!(code, 0, "{stderr}");
 }
+
+/// A project whose baseline is `base.toml`, with the `write-owners` contracts `contracts` over
+/// `pkg/store.py`, which holds `Local`, `Remote` and `Other` with `_items` and `Store` with `_a`
+/// and `_b`, and `pkg/api.py` holding `api`.
+fn members_project(name: &str, contracts: &str, api: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"base.toml\"\n\n\
+             [tool.heki.lint]\nselect = [\"MUT201\"]\n\n{contracts}"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/store.py",
+        "class Local:\n    _items: list[str]\n\n\nclass Remote:\n    _items: list[str]\n\n\n\
+         class Other:\n    _items: list[str]\n\n\nclass Store:\n    _a: list[str]\n    _b: list[str]\n",
+    )
+    .write("pkg/api.py", api);
+    p
+}
+
+/// A `write-owners` contract named `name` over `targets` that only `pkg.store` may write.
+fn owners(name: &str, targets: &str) -> String {
+    format!(
+        "[[tool.heki.write-owners]]\nname = \"{name}\"\ntargets = [{targets}]\n\
+         allowed-writers = [\"pkg.store.*\"]\n\n"
+    )
+}
+
+/// The `MUT201` entry of `qualname` in `pkg/api.py` for `target`, with `rest` (its counts,
+/// contracts, and group) before its closing brace.
+fn write_entry(qualname: &str, target: &str, rest: &str) -> String {
+    format!(
+        "  {{ rule_code = \"MUT201\", path = \"pkg/api.py\", qualname = \"{qualname}\", \
+         target = \"{target}\"{rest} }},\n"
+    )
+}
+
+/// The rows of the changes in `stderr` of `heki baseline upgrade`, spaces collapsed.
+fn change_rows(stderr: &str) -> Vec<String> {
+    (flat(stderr).lines())
+        .filter(|line| line.contains(": MUT"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A version 8 baseline keys the site that may reach either of several members once, naming
+/// them joined by `|`, and a release can join the members of a site another way: an entry of
+/// joined members moves to the key of each member the reports of its function name, and the
+/// entries of the members one report key joins all move to it, each with its group and its
+/// reason. What an entry allows beyond what it still matches moves too, and an entry one part
+/// apart from one report takes its key as before. A member whose new reports have more sites
+/// than its entries allow, also where another of its reports names a member no entry names,
+/// and a report of another function stay recorded in the group of the release.
+#[test]
+fn entries_of_joined_members_move_to_the_keys_naming_them() {
+    let update = "from pkg.store import Store\n\n\n\
+                  def run(s: Store) -> None:\n    vars(s).update(_a=[], _b=[])\n";
+    let fresh = format!("{update}\n\ndef fresh(s: Store) -> None:\n    vars(s).update(_a=[])\n");
+    let header = "from pkg.store import Local, Other, Remote\n\n\n";
+    let writes = |params: &str, body: &str| format!("{header}def clear({params}) -> None:\n{body}");
+    let union = writes("s: Local | Remote", "    s._items = []\n");
+    let twice = writes(
+        "s: Local | Remote, t: Local | Remote",
+        "    s._items = []\n    t._items = []\n",
+    );
+    let beside = writes(
+        "s: Local | Remote, l: Local",
+        "    s._items = []\n    l._items = []\n",
+    );
+    let other = writes(
+        "s: Local | Remote, t: Local | Other",
+        "    s._items = []\n    t._items = []\n",
+    );
+    let helper = format!(
+        "{header}def _touch(s: Local | Remote, l: Local) -> None:\n    s._items = []\n    \
+         l._items.append(\"x\")\n\n\ndef clear(s: Local | Remote, l: Local) -> None:\n    _touch(s, l)\n"
+    );
+    let (a, b) = ("pkg.store.Store._a", "pkg.store.Store._b");
+    let (local, remote) = ("pkg.store.Local._items", "pkg.store.Remote._items");
+    let local_remote = format!("{local}|{remote}");
+    let both = owners("private", &format!("\"{a}\", \"{b}\""));
+    let pair = owners("private", &format!("\"{local}\", \"{remote}\""));
+    let split = owners("local", &format!("\"{local}\""))
+        + &owners("remote", &format!("\"{remote}\""))
+        + &owners("other", "\"pkg.store.Other._items\"");
+    let (h1, h2) = (", heuristic = 1", ", count = 2, heuristic = 2");
+    let recorded = format!(", group = \"heki-{RUNNING}\"");
+    let private = |tally: &str, group: &str| format!("{tally}, contracts = [\"private\"]{group}");
+    let local_c = |tally: &str| format!("{tally}, contracts = [\"local\"]{LEGACY}");
+    let remote_c = format!("{h1}, contracts = [\"remote\"]{LEGACY}");
+    let of_two = |names: &str, tally: &str, group: &str| {
+        format!("{tally}, contracts = [\"{names}\"]{group}")
+    };
+    let joined = write_entry("run", &format!("{a}|{b}"), &private(h1, LEGACY));
+    let split_entries = format!(
+        "{}{}",
+        write_entry("run", a, &private(h1, LEGACY)),
+        write_entry("run", b, &private(h1, LEGACY))
+    );
+    let apart = vec![
+        write_entry("clear", local, &local_c(h1)),
+        write_entry("clear", remote, &remote_c),
+    ];
+    let rekeyed = |n: u32| format!("re-keyed, target changed: MUT201 {n}");
+    let recounted = || "count changed: MUT201 1".to_owned();
+    let new_reports = |n: u32| format!("recorded, new report: MUT201 {n}");
+    let removed = || "removed, matched no report: MUT201 2".to_owned();
+    for (name, contracts, api, entries, rows, expected) in [
+        // One entry of two members, now a key for each.
+        (
+            "up_members_split",
+            &both,
+            update,
+            vec![joined.clone()],
+            vec![rekeyed(2)],
+            split_entries.clone(),
+        ),
+        // Two entries of one member each, now one key joining both.
+        (
+            "up_members_joined",
+            &split,
+            union.as_str(),
+            apart.clone(),
+            vec![rekeyed(2)],
+            write_entry(
+                "clear",
+                &local_remote,
+                &of_two("local\", \"remote", h1, LEGACY),
+            ),
+        ),
+        // Of the two sites of an entry, one now has a key of one member.
+        (
+            "up_members_beyond",
+            &pair,
+            beside.as_str(),
+            vec![write_entry("clear", &local_remote, &private(h2, LEGACY))],
+            vec![rekeyed(1), recounted()],
+            format!(
+                "{}{}",
+                write_entry("clear", local, &private(h1, LEGACY)),
+                write_entry("clear", &local_remote, &private(h1, LEGACY))
+            ),
+        ),
+        // The entry one part apart from the one report left takes its key.
+        (
+            "up_members_one_part",
+            &split,
+            helper.as_str(),
+            vec![
+                write_entry("clear", local, &local_c(h2)),
+                write_entry("clear", remote, &remote_c),
+            ],
+            vec![rekeyed(1), recounted()],
+            format!(
+                "{}{}",
+                write_entry("clear", local, &local_c(h1)),
+                write_entry(
+                    "clear",
+                    &local_remote,
+                    &of_two("local\", \"remote", h1, LEGACY)
+                )
+            ),
+        ),
+        // The same in another function is new.
+        (
+            "up_members_fresh",
+            &both,
+            fresh.as_str(),
+            vec![joined.clone()],
+            vec![rekeyed(2), new_reports(1)],
+            format!(
+                "{}{split_entries}",
+                write_entry("fresh", a, &private(h1, &recorded))
+            ),
+        ),
+        // Two sites where the entries allow one.
+        (
+            "up_members_more_sites",
+            &split,
+            twice.as_str(),
+            apart.clone(),
+            vec![new_reports(1), removed()],
+            write_entry(
+                "clear",
+                &local_remote,
+                &of_two("local\", \"remote", h2, &recorded),
+            ),
+        ),
+        // Two sites of `Local` where the entries allow one, the second beside `Other`.
+        (
+            "up_members_unnamed",
+            &split,
+            other.as_str(),
+            apart.clone(),
+            vec![new_reports(2), removed()],
+            format!(
+                "{}{}",
+                write_entry(
+                    "clear",
+                    &format!("{local}|pkg.store.Other._items"),
+                    &of_two("local\", \"other", h1, &recorded)
+                ),
+                write_entry(
+                    "clear",
+                    &local_remote,
+                    &of_two("local\", \"remote", h1, &recorded)
+                )
+            ),
+        ),
+    ] {
+        let p = members_project(name, contracts, api);
+        p.write(
+            "base.toml",
+            &baseline("version = 8\nwritten-by = \"0.31.0\"", &entries),
+        );
+        let (code, stdout, stderr) = upgrade(&p, &[]);
+        assert_eq!(code, 0, "{name}: {stdout}{stderr}");
+        assert_eq!(change_rows(&stderr), rows, "{name}:\n{stderr}");
+        let written = p.read("base.toml");
+        assert!(
+            written.ends_with(&format!("{expected}]\n")),
+            "{name}:\n{written}"
+        );
+        let reason = "{ name = \"legacy\", reason = \"known calls\" }";
+        assert_eq!(
+            written.contains(reason),
+            expected.contains(LEGACY),
+            "{name}:\n{written}"
+        );
+        let (code, _, stderr) = p.heki(&["check"]);
+        assert_eq!(code, 0, "{name}: {stderr}");
+    }
+}

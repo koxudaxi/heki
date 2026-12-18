@@ -616,11 +616,7 @@ fn test_at_call(
             TestAtCall::Fails
         };
     }
-    let is_state_test = !matches!(
-        g.test,
-        GuardTest::IsNone | GuardTest::IsInstance(_) | GuardTest::HasAttr(_)
-    );
-    if changed && is_state_test && g.subject.attr.is_none() {
+    if changed && tests_state(g) {
         return TestAtCall::Open;
     }
     let subject = match (input, &g.subject.attr) {
@@ -640,6 +636,57 @@ fn test_at_call(
             holds: g.holds,
         }),
     }
+}
+
+/// Whether `g` tests the state of a parameter itself, which a change in place may turn: not
+/// `None`, its class, or the presence of an attribute.
+fn tests_state(g: &InputGuard) -> bool {
+    g.subject.attr.is_none()
+        && !matches!(
+            g.test,
+            GuardTest::IsNone | GuardTest::IsInstance(_) | GuardTest::HasAttr(_)
+        )
+}
+
+/// Whether `g` tests the state of one of the parameters `inputs` (bit `i`: parameter `i`).
+fn tests_state_of(g: &InputGuard, inputs: u64) -> bool {
+    tests_state(g) && 1u64.checked_shl(u32::from(g.subject.param)).unwrap_or(0) & inputs != 0
+}
+
+/// `given` without the tests of the state of the parameters `inputs`, which a callee may have
+/// filled before them ([`opened`]).
+pub(crate) fn without_state_tests(given: &MayGiven, inputs: u64) -> MayGiven {
+    if inputs == 0 {
+        return given.clone();
+    }
+    let mut out = MayGiven::default();
+    for tests in given.alternatives() {
+        out.add((tests.iter().filter(|g| !tests_state_of(g, inputs)).cloned()).collect());
+    }
+    out
+}
+
+/// `at` where the caller's inputs `filled` (bit `i`: parameter `i`) may have been filled before
+/// it: their state at a callee's test, or at one of the tests holding there, is not what the
+/// caller was passed. A test of their `None`-ness or class still is (`ArgView::ChangedInput`).
+pub(crate) fn opened(at: &CallTests, filled: u64) -> Cow<'_, CallTests> {
+    if filled == 0 {
+        return Cow::Borrowed(at);
+    }
+    let is_filled = |p: u8| 1u64.checked_shl(u32::from(p)).unwrap_or(0) & filled != 0;
+    let args = (at.args.iter())
+        .map(|(p, view)| match view {
+            ArgView::Input(s) if s.attr.is_none() && is_filled(s.param) => {
+                (*p, ArgView::ChangedInput(s.clone()))
+            }
+            view => (*p, view.clone()),
+        })
+        .collect();
+    let known = (at.known.iter())
+        .filter(|g| !tests_state_of(g, filled))
+        .cloned()
+        .collect();
+    Cow::Owned(CallTests { args, known })
 }
 
 impl CallTests {
