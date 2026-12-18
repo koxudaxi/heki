@@ -1946,6 +1946,10 @@ mirrors = [
     "pkg.m.fresh",
     "pkg.m.updated",
     "pkg.m.appended_source",
+    "pkg.m.subtracted",
+    "pkg.m.difference",
+    "pkg.m.intersected",
+    "pkg.m.repeated",
     "pkg.m.plus_list",
     "pkg.m.ored",
     "pkg.m.joined",
@@ -2111,6 +2115,35 @@ def appended_source(doc):
     more.append(3)
     supported = {1.5}
     supported.update(more)
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def subtracted(doc):
+    supported = {1.5, 2, 3}
+    supported -= {3}
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def difference(doc):
+    supported = {1.5, 2, 3, 4} - {4}
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def intersected(doc, other):
+    supported = {1.5, 2} & other
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def repeated(doc):
+    supported = 2 * [1.5, 2]
     for item in doc["items"]:
         if item["version"] in supported:
             print(item["body"])
@@ -2287,12 +2320,12 @@ fn a_set_heki_does_not_know_every_member_of_matches_any_test_of_membership() {
     // make any test of membership: no mirror testing one is reported. The literals added on a path
     // to the test (`add`, `extend`, `update`, `+=` and `|` with displays, and what those displays
     // gain by `append`) are members, and those (known or not) added after a snapshot, after the
-    // loop or before the display is made again are not, and a removal adds none: a mirror lacking
-    // a member is reported with it, as one testing a tuple handed to a call or formatted with `%`,
-    // a list only read, or a unary plus.
-    // A home's display holding another value is no filter, and its list is compared by the display
-    // it starts with. A predicate returning only a test of an unknown display is compared by its
-    // name.
+    // loop or before the display is made again are not, a removal adds none, and `-` with a
+    // display leaves out its literals: a mirror lacking a member is reported with it, as one
+    // testing a tuple handed to a call or formatted with `%`, a list only read, `&` with a set
+    // handed in, `2 * [...]`, or a unary plus. A home's display holding another value is no
+    // filter, and its list is compared by the display it starts with. A predicate returning only a
+    // test of an unknown display is compared by its name.
     let p = Project::new("walk_filters_unknown");
     p.write("pyproject.toml", UNKNOWN_TABLES);
     p.write("pkg/__init__.py", "");
@@ -2347,47 +2380,62 @@ fn a_set_heki_does_not_know_every_member_of_matches_any_test_of_membership() {
             (
                 139,
                 r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`subtracted` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                153,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`intersected` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                160,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`repeated` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                168,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
                 r#"`plus_list` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
             ),
             (
-                207,
+                236,
                 r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
                 r#"`fewer` tests `items/*/version` with `item["version"] in (1.5, 2)`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
             ),
             (
-                216,
+                245,
                 r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
                 r#"`printed` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
             ),
             (
-                224,
+                253,
                 r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
                 r#"`listed` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
             ),
             (
-                229,
+                258,
                 r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
                 r#"`untested` iterates `items` without the filter `versions` applies there: `item["version"] in (1.5, 2, 3)` (pkg/m.py:14) (contract `versions`)"#
             ),
             (
-                242,
+                271,
                 r#"offsets:rows/*/offset:row["offset"] in (-1, 1)"#,
-                r#"`offsets_less` tests `rows/*/offset` with `row["offset"] in (-1, +2)`, `offsets` with `row["offset"] in (-1, 1)` (pkg/m.py:234): `1` is missing (contract `offsets`)"#
+                r#"`offsets_less` tests `rows/*/offset` with `row["offset"] in (-1, +2)`, `offsets` with `row["offset"] in (-1, 1)` (pkg/m.py:263): `1` is missing (contract `offsets`)"#
             ),
             (
-                272,
+                301,
                 r#"grown:items/*/kind:item["kind"] in kinds"#,
-                r#"`grown_less` tests `items/*/kind` with `item["kind"] in ("a",)`, `grown` with `item["kind"] in kinds` (pkg/m.py:266): `b` is missing (contract `grown`)"#
+                r#"`grown_less` tests `items/*/kind` with `item["kind"] in ("a",)`, `grown` with `item["kind"] in kinds` (pkg/m.py:295): `b` is missing (contract `grown`)"#
             ),
             (
-                277,
+                306,
                 r#"grown:items/*/kind:item["kind"] in kinds"#,
-                r#"`grown_untested` iterates `items` without the filter `grown` applies there: `item["kind"] in kinds` (pkg/m.py:266) (contract `grown`)"#
+                r#"`grown_untested` iterates `items` without the filter `grown` applies there: `item["kind"] in kinds` (pkg/m.py:295) (contract `grown`)"#
             ),
             (
-                294,
+                323,
                 r#"checked:items/*/kind:valid_kind(item["kind"])"#,
-                r#"`checked_untested` iterates `items` without the filter `checked` applies there: `valid_kind(item["kind"])` (pkg/m.py:283) (contract `checked`)"#
+                r#"`checked_untested` iterates `items` without the filter `checked` applies there: `valid_kind(item["kind"])` (pkg/m.py:312) (contract `checked`)"#
             ),
         ],
         "{found:#?}"
