@@ -1494,7 +1494,7 @@ def use_numbers(text):
 "#;
 
 /// A value leaving a function (returned, passed on) where its type, or the declared return type,
-/// holds no boolean and no number is not followed to a hashing or equality site; a truthiness
+/// holds no boolean and no number is not followed to a hashing or equality site. A truthiness
 /// test still takes it (`""` reads as absent), and a value of a type admitting a number is still
 /// followed.
 #[test]

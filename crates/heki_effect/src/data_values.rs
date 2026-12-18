@@ -260,7 +260,7 @@ pub enum Taken {
 }
 
 impl Taken {
-    /// An item of what `self` takes; deeper than one item and one position, any data value.
+    /// An item of what `self` takes. Deeper than one item and one position, any data value.
     fn item(self) -> Taken {
         match self {
             Self::Source => Self::Item,
