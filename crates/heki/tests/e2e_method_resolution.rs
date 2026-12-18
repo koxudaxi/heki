@@ -730,12 +730,16 @@ class QuietMixin:
 
 class Restored(QuietMixin, Service):
     client = Service.client
+
+
+class Aliased(Abstract):
+    client = Service.typed
 "#;
 
 /// Classes of another module binding the getters' names in their bodies, and reads of them.
 const GETTERS_HIDDEN: &str = r#"import os
 
-from pkg.service import Abstract, Borrowed, Local, Remote, Replaced, Restored, Service
+from pkg.service import Abstract, Aliased, Borrowed, Local, Remote, Replaced, Restored, Service
 
 
 def make_local(self):
@@ -797,10 +801,6 @@ class Made(Abstract):
     client = make_remote()
 
 
-class Aliased(Abstract):
-    client = Service.typed
-
-
 class LazyRemote:
     def __get__(self, instance, owner):
         return Remote()
@@ -810,12 +810,20 @@ class Lazy(Abstract):
     client = LazyRemote()
 
 
-class Rejoined(LocalMixin, Online):
-    client = Online.client
+class Relay(Service):
+    pass
 
 
-class Chosen(LocalMixin, Service):
-    client = Service.client
+class Rejoined(LocalMixin, Relay):
+    client = Relay.client
+
+
+class TypedMixin:
+    typed = None
+
+
+class Picked(TypedMixin, Service):
+    typed = Service.typed
 
 
 async def a_subclass_binding_hides_the_getter():
@@ -874,10 +882,6 @@ async def a_base_getter_named_through_a_subclass_past_a_mixin():
     Rejoined().client.send()  # EFF101
 
 
-async def a_base_getter_named_past_a_mixin():
-    Chosen().client.send()  # EFF101
-
-
 async def a_base_getter_named_past_a_mixin_in_its_module():
     Restored().client.send()  # EFF101
 
@@ -888,6 +892,15 @@ async def no_class_binds_it_again():
 
 async def no_class_binds_the_annotated_one_again():
     Online().typed.send()  # EFF101
+"#;
+
+/// A read in a third module of a class binding a base's getter by name past a mixin, the base
+/// imported.
+const GETTERS_READ: &str = r#"from pkg.clients import Picked
+
+
+async def a_base_getter_named_past_a_mixin():
+    Picked().typed.send()  # EFF101
 "#;
 
 /// A class body binding the name of a property along the MRO before the getter's class
@@ -908,6 +921,7 @@ fn a_name_a_class_body_binds_hides_the_getters_of_its_bases() {
         &[
             ("pkg/service.py", GETTERS),
             ("pkg/clients.py", GETTERS_HIDDEN),
+            ("pkg/reads.py", GETTERS_READ),
         ],
         &["EFF101"],
     );
