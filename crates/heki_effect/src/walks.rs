@@ -43,7 +43,7 @@ use crate::guards::{fact_outcome, literal_fact};
 use crate::{EffectSummary, FuncKey, GuardTest, InputGuard};
 use heki_ast::Span;
 use heki_env::WalkArgument;
-use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Use};
+use heki_ir::walk::{Answer, BitSet, Budget, Closure, Def, FnShape, Join, KeySet, Use};
 use heki_ir::{BinOpKind, FnIndex, FunctionId, InPlaceChanges, ModuleConstants, Terminator};
 use heki_ir::{BlockId, BuiltinKind, CompareOpKind, ConstLiteral, InstKind, IrFunction};
 use heki_ir::{Inst, UnaryOpKind, VarId};
@@ -706,7 +706,7 @@ struct Local<'i, 'f, 'c> {
     changes: OnceCell<Option<InPlaceChanges<'c>>>,
     /// The blocks a path leaves each block for without passing another block
     /// ([`Self::may_reach`]), as a test asks.
-    after: RefCell<FxHashMap<(BlockId, BlockId), FxHashSet<BlockId>>>,
+    after: RefCell<FxHashMap<(BlockId, BlockId), BitSet>>,
     /// The blocks where the function reads a place, hands one on, yields or returns one, or keeps
     /// one in a container: what a filter's branch decides.
     sites: FxHashSet<BlockId>,
@@ -948,16 +948,16 @@ impl<'c> Local<'_, '_, 'c> {
         }
         let mut after = self.after.borrow_mut();
         let after = after.entry((from_bb, made_bb)).or_insert_with(|| {
-            let mut seen = FxHashSet::default();
+            let mut seen = BitSet::new();
             let mut stack: Vec<BlockId> = shape.succs(from_bb).collect();
             while let Some(b) = stack.pop() {
-                if b != made_bb && seen.insert(b) {
+                if b != made_bb && seen.insert(b.0 as usize) {
                     stack.extend(shape.succs(b));
                 }
             }
             seen
         });
-        after.contains(&to_bb)
+        after.contains(to_bb.0 as usize)
     }
 
     /// The changes in place the function makes to the object `v` holds, through any value
