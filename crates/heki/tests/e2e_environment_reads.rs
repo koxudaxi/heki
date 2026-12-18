@@ -912,7 +912,7 @@ def sibling() -> object:
 
 /// A by-name import of a value of the module's table of string constants, or of a parameter
 /// whose `Literal` annotation lists the names, imports the project's own module when every name
-/// is one; a table or a `Literal` naming a module outside the project, and a name a caller
+/// is one. A table or a `Literal` naming a module outside the project, and a name a caller
 /// passes as any `str`, read the environment.
 #[test]
 fn importing_a_table_value_or_a_literal_parameter_of_own_modules_reads_no_environment() {
