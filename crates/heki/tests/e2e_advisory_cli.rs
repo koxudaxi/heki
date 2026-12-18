@@ -637,10 +637,16 @@ fn ratchet_baseline_files_that_cannot_be_read_or_written() {
     );
 }
 
+/// A configuration enabling `MUT103`: `heki snapshot` writes the effect summaries for it.
+const MUT103_CONFIG: &str =
+    "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT103\"]\n";
+
 #[test]
 fn snapshots_record_keyed_self_writes_and_effect_kinds() {
     let p = Project::new("snapshot_kinds");
-    p.write("pkg/__init__.py", "").write(
+    p.write("pyproject.toml", MUT103_CONFIG)
+        .write("pkg/__init__.py", "")
+        .write(
         "pkg/conf.py",
         "import sqlite3\nimport subprocess\n\nimport pandas as pd\nimport requests\n\n\nclass Settings:\n    def __init__(self):\n        self.params = {}\n        self.name = \"\"\n        self.rows = []\n\n    def set_proxy(self, url):\n        self.params[\"proxy\"] = url\n        self.name = url\n\n    def stash(self, row):\n        _keep(self.rows, row)\n\n    def pick(self, flag, row):\n        if flag:\n            rows = self.rows\n        else:\n            rows = self.rows\n        rows.append(row)\n\n\ndef _keep(items, item):\n    items.append(item)\n\n\ndef _fetch(u):\n    return requests.get(u)\n\n\ndef _query(conn: sqlite3.Connection):\n    return conn.execute(\"select 1\")\n\n\ndef _build():\n    return subprocess.run([\"make\"])\n\n\ndef _grow(frames):\n    df = None\n    for f in frames:\n        df = pd.concat([df, f])\n    return df\n\n\ndef sync_all(u, conn, frames):\n    return _fetch(u), _query(conn), _build(), _grow(frames)\n",
     );
@@ -678,7 +684,7 @@ fn mut103_skips_new_functions_and_honors_per_file_ignores() {
     let p = Project::new("snapshot_scope");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nper-file-ignores = { \"pkg/legacy.py\" = [\"MUT103\"] }\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT103\"]\nper-file-ignores = { \"pkg/legacy.py\" = [\"MUT103\"] }\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/legacy.py", "def legacy(items):\n    return items\n")
@@ -701,7 +707,9 @@ fn mut103_skips_new_functions_and_honors_per_file_ignores() {
 fn mut103_reports_parameters_published_to_globals_and_closures() {
     let p = Project::new("snapshot_escapes");
     let before = "latest = None\n\n\ndef publish(x):\n    pass\n\n\ndef give(x):\n    pass\n";
-    p.write("pkg/__init__.py", "").write("pkg/pub.py", before);
+    p.write("pyproject.toml", MUT103_CONFIG)
+        .write("pkg/__init__.py", "")
+        .write("pkg/pub.py", before);
     assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
     p.write(
         "pkg/pub.py",

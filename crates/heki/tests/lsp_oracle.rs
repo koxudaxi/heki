@@ -17360,6 +17360,16 @@ impl Session {
         Self::start_with(name, EDGE_CONFIG, edge_files(), true)
     }
 
+    /// A project distributing the package `lib`, with the summary snapshot of its public
+    /// interface (`IMP107`).
+    fn start_interface(name: &str) -> Self {
+        let files = vec![
+            ("lib/__init__.py", INTERFACE_INIT.to_owned()),
+            ("lib/_impl.py", INTERFACE_IMPL.to_owned()),
+        ];
+        Self::start_with(name, "[project]\nname = \"lib\"\n", files, true)
+    }
+
     /// A session over `files` with the configuration `config`; `snapshot`: the effect summaries
     /// are saved (`heki snapshot --write`) before the server starts, for `MUT103`.
     fn start_with(
@@ -18741,6 +18751,49 @@ sessions!(layout, Session::start_layout, {
     forwarded_generator: steps_forwarded_generator,
     swapped_calls: steps_swapped_calls,
     baseline: steps_baseline,
+});
+
+// ------------------------------------------------ the public interface of a package (`IMP107`)
+
+const INTERFACE_INIT: &str = "from lib._impl import fetch as fetch, parse as parse\n";
+const INTERFACE_IMPL: &str =
+    "def fetch(url, timeout=None):\n    return url\n\n\ndef parse(text):\n    return text\n";
+
+/// `IMP107`: the server reports what the summary snapshot records and the package no longer
+/// gives, in the file that lost it, and drops the report once it is back.
+fn steps_public_api() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a parameter loses its default",
+            vec![save(
+                "lib/_impl.py",
+                &INTERFACE_IMPL.replace("timeout=None", "timeout"),
+            )],
+        )
+        .present(&[("lib/_impl.py", "IMP107")]),
+        Step::new(
+            "the default is back",
+            vec![save("lib/_impl.py", INTERFACE_IMPL)],
+        )
+        .absent(&[("lib/_impl.py", "IMP107")]),
+        Step::new(
+            "the package stops exporting a function",
+            vec![save(
+                "lib/__init__.py",
+                "from lib._impl import fetch as fetch\nfrom lib._impl import parse\n",
+            )],
+        )
+        .present(&[("lib/__init__.py", "IMP107")]),
+        Step::new(
+            "it exports the function again",
+            vec![save("lib/__init__.py", INTERFACE_INIT)],
+        )
+        .absent(&[("lib/__init__.py", "IMP107")]),
+    ]
+}
+
+sessions!(interface, Session::start_interface, {
+    public_api: steps_public_api,
 });
 
 // ------------------------------------------- a project below a Git working tree (session 3)

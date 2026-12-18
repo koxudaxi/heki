@@ -308,6 +308,7 @@ false ([Rule Precision](https://heki.koxudaxi.dev/precision/#certifications)). W
 - [`EFF109` (lock-reacquired-while-held)](https://heki.koxudaxi.dev/rules/lock-reacquired-while-held/)
 - [`EFF116` (generator-never-iterated)](https://heki.koxudaxi.dev/rules/generator-never-iterated/)
 - [`DATA101` (loop-carried-concat)](https://heki.koxudaxi.dev/rules/loop-carried-concat/)
+- [`IMP107` (public-api-removed)](https://heki.koxudaxi.dev/rules/public-api-removed/)
 - [`OPT101` (list-quadratic-concat)](https://heki.koxudaxi.dev/rules/list-quadratic-concat/)
 - [`OPT102` (set-dict-quadratic-merge)](https://heki.koxudaxi.dev/rules/set-dict-quadratic-merge/)
 - [`OPT113` (nested-loop-equijoin)](https://heki.koxudaxi.dev/rules/nested-loop-equijoin/)
@@ -1723,15 +1724,31 @@ missing-direct-dependency = "error"
 
 ## Effect snapshots (`MUT103`)
 
-For a library, a change in what a public function *does* is worth reviewing even when no rule
-fires: it starts mutating an argument, or doing network I/O. Save the effect summaries of the
-public functions and check against them:
+For a library, a change of its public interface is worth reviewing: a name, a method, or a
+parameter its users call that goes away breaks them on upgrade. So is a change in what a public
+function *does*, even when no rule fires: it starts mutating an argument, or doing network I/O.
+`heki snapshot --write` saves the public interface of the package, and, with `MUT103` enabled in
+the configuration, the effect summaries of its public functions. `heki check` compares with
+them:
+
+```toml
+[tool.heki.lint]
+extend-select = ["MUT103"]   # also record and compare the effects
+```
 
 ```console
 $ heki snapshot --write                        # writes .heki-summary-snapshot.json
-$ heki check --extend-select MUT103            # reports functions that gained effects
-$ heki check --select MUT103 --fail-on warning # fails the build on them
+$ heki check                                   # IMP107: what code outside the project can no longer use
+$ heki check --select MUT103 --fail-on warning # fails the build on functions that gained effects
 ```
+
+[`IMP107`](https://heki.koxudaxi.dev/rules/public-api-removed/) is a default rule, which runs once the project has a
+snapshot: it reports a public module that is gone, a name a module no longer exports, a public
+member a class no longer has, and a public function whose parameters no longer take every call
+they took. The snapshot records the modules of the packages the project distributes (see
+[`IMP104`](https://heki.koxudaxi.dev/rules/development-code-import/) for how heki tells them from tests and scripts),
+each class and function under the public paths that reach it, and the parameters as Python
+writes them, so its diff reads like the code.
 
 A function is public as the typing specification reads a library's interface. A public module
 is one whose dotted name has no part starting with an underscore and that is no test module. It
@@ -1747,8 +1764,8 @@ from a private base included. A name with a leading underscore is never exported
 of test modules is never public.
 
 1. Commit `.heki-summary-snapshot.json`.
-2. When a new effect is intended, refresh the snapshot in the same pull request: the diff of the
-   JSON file shows reviewers what changed.
+2. When a new effect or an interface change is intended, refresh the snapshot in the same pull
+   request: the diff of the JSON file shows reviewers what changed.
 
 A run that cannot analyze every file (a syntax error, an unreadable file) does not write the
 snapshot: it reports the errors and exits with code 2, so the entries of those files are not
@@ -1756,9 +1773,9 @@ lost. `heki snapshot` without `--write` prints the records of the files that par
 file that does not parse by its `invalid-syntax` report, as `heki check` does.
 
 `heki snapshot --write` with directories below the project root (`heki snapshot orders --write`)
-updates part of the snapshot. Each record is keyed by `module:qualname`: the run rewrites the
-records of the modules it analyzes, so a function removed from one of them loses its record, and
-keeps every other record as it is. A module deleted from those directories keeps its records
+updates part of the snapshot. Each effect record is keyed by `module:qualname`, and each entry
+of the interface by its public module: the run rewrites the records of the modules it analyzes,
+so a function removed from one of them loses its record, and keeps every other record as it is. A module deleted from those directories keeps its records
 until a write over the whole project (`heki snapshot --write` from the root, or with a file
 argument, which names its project), which rebuilds the file from the code alone. When the
 analyzed files import project modules the directories leave out (with an import statement, or
@@ -1777,16 +1794,16 @@ pull request, then check the whole project against it:
 $ git switch --detach origin/main
 $ heki snapshot > ../base.json
 $ git switch --detach "$PR_HEAD"
-$ heki check --select MUT103 --fail-on warning --no-baseline --snapshot ../base.json
+$ heki check --select MUT103,IMP107 --fail-on warning --no-baseline --snapshot ../base.json
 ```
 
 `--no-baseline` keeps the comparison out of the Ratchet baseline: an entry it already holds for a
-`MUT103` report would hide the function that gained that effect, and the step would pass.
+`MUT103` or `IMP107` report would hide the change, and the step would pass.
 
 `--snapshot PATH` replaces `.heki-summary-snapshot.json` at the project root. A path that does
 not exist, a file that is not a snapshot, a snapshot of an unsupported version, and a run in
-which `MUT103` is not enabled all exit with code 2: the check never passes without having
-compared. A snapshot at the root is ignored while `--snapshot` is given. Run the whole project,
+which neither `MUT103` nor `IMP107` is enabled all exit with code 2: the check never passes
+without having compared. A snapshot at the root is ignored while `--snapshot` is given. Run the whole project,
 not `--touched` on the files of the pull request: a public function gains an effect through a
 private helper in another module, and the report is on the public function.
 
@@ -2001,7 +2018,7 @@ When the client supports watching files, the server registers for
 
 - Python files (`**/*.{py,pyi}`).
 - the configuration: `pyproject.toml`, `heki.toml`, `.heki.toml`, and the summary snapshot of
-  `MUT103`.
+  `MUT103` and `IMP107`.
 - the ignore files: `.gitignore`, `.ignore`, `.hekiignore`.
 - TOML files, for the Ratchet baseline.
 - the baseline file `baseline` names in the configuration and the files it pulls in with
@@ -4019,6 +4036,7 @@ An import is not an effect: a function that only imports stays `pure`. The [fiel
 | [`IMP101`](https://heki.koxudaxi.dev/rules/import-cycle/) | project modules that import each other while they load, once per group | heuristic, experimental, opt-in |
 | [`IMP102`](https://heki.koxudaxi.dev/rules/circular-import-failure/) | a `from M import name` that raises `ImportError` when a module of its cycle is imported first | heuristic, experimental, opt-in |
 | [`IMP104`](https://heki.koxudaxi.dev/rules/development-code-import/) | a module of the distributed package that imports test code, or a module outside the source roots of a `src` layout | heuristic, experimental, opt-in |
+| [`IMP107`](https://heki.koxudaxi.dev/rules/public-api-removed/) | a public module, an exported name, a public member, or a call of a public function that the summary snapshot records and the package no longer gives or takes | exact, default (once a snapshot is written) |
 | [`IMP302`](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) | an import of a top-level package or a script's module that loads a module provided only by an extra | heuristic, experimental, opt-in |
 | [`IMP201`](https://heki.koxudaxi.dev/rules/import-boundary-violation/) | an import that an `import-boundaries` contract forbids or does not allow | heuristic, experimental, contract |
 | [`IMP202`](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/) | strict mode of `import-boundaries`: an import whose module heki cannot name | heuristic, experimental, contract |
@@ -9157,7 +9175,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 - The defaults, a prefix, and `ALL` select the default rules and the contract rules, and never
   an opt-in rule. `select = ["ALL"]` selects the same rules as no `select`. `heki check` warns
   about `ALL` in `select` or `extend-select`, and about a prefix that matches opt-in rules and
-  no default rule (`IMP`).
+  no default rule (`IMP3`).
 - An experimental rule's behavior may still change
   ([Experimental Features](https://heki.koxudaxi.dev/experimental/)). Its `experimental` field in
   `heki rule --output-format json` says why.
@@ -9746,7 +9764,7 @@ Source: https://heki.koxudaxi.dev/rules/
 
 # Rules
 
-heki has 63 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](https://heki.koxudaxi.dev/precision/) says how a rule is certified and what each one measured. Each rule's page says what a report states.
+heki has 64 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](https://heki.koxudaxi.dev/precision/) says how a rule is certified and what each one measured. Each rule's page says what a report states.
 
 - The default rules are exact. They run by default, and for a prefix such as `EFF` or `ALL`. A report of a default rule that did not establish every premise (an `OPT` report whose rewrite is not proven) is shown with `lint.heuristic = true` (`--heuristic`) or when `select` / `extend-select` names the rule's code or name.
 - The opt-in rules marked 🔌 run only when `select` / `extend-select` names their exact code or name, and then show every report. A prefix or `ALL` never selects them.
@@ -9854,6 +9872,7 @@ Imports a contract does not allow, modules importing each other, and code or dep
 | IMP104 | [development-code-import](https://heki.koxudaxi.dev/rules/development-code-import/) | A module of the package the project distributes imports test code, or a module outside the source roots of a src layout, by an import that runs. | ≈ 🔌 🧪 |
 | IMP105 | [lazy-name-listed-twice](https://heki.koxudaxi.dev/rules/lazy-name-listed-twice/) | A module with a `__getattr__` (PEP 562) whose `__dir__`, or another module function, returns its namespace and the table of lazy names joined as a list, while the hook or a submodule import binds a lazy name in the module: once read, the name is listed twice. | ≈ 🔌 |
 | IMP106 | [lazy-name-missing-from-dir](https://heki.koxudaxi.dev/rules/lazy-name-missing-from-dir/) | A literal `__all__` listing a name that only the module's `__getattr__` (PEP 562) serves, in a module with no `__dir__`: `dir()` of the module leaves the name out. | ≈ 🔌 |
+| IMP107 | [public-api-removed](https://heki.koxudaxi.dev/rules/public-api-removed/) | A public module, a name a module exports, a public member of an exported class, or a call of a public function that the summary snapshot records and the project no longer gives or takes: code outside the project that uses it fails. |  |
 | IMP201 | [import-boundary-violation](https://heki.koxudaxi.dev/rules/import-boundary-violation/) | An import that an `import-boundaries` contract does not allow: a forbidden module, or one outside the allowed imports. | ≈ 📜 🧪 |
 | IMP202 | [unresolved-guarded-import](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/) | Strict mode of an `import-boundaries` contract (`unresolved = "report"`): an import whose module heki cannot name, which may be one the contract does not allow. | ≈ 📜 🧪 |
 | IMP302 | [optional-dependency-at-import-time](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) | Importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only in extras, so the import fails without them. | ≈ 🔌 🧪 |
@@ -11714,7 +11733,11 @@ report, whose rewrite needed the set-order obligation, left the tier); the holdo
 every exact report of one run on the 100 packages of the frozen holdout corpus. `OPT113`'s
 census reports are those of its exact tier with the plain-key premise, all among the reports
 the census of the earlier tier checked by hand. The census of `EFF101` counts its boundaries
-before reports reaching one waiting call are folded together.
+before reports reaching one waiting call are folded together. `IMP107` compares two releases
+of a package, and the corpus holds one release of each: its census ran on seven pairs of
+releases of five libraries of the corpus, from a major release to patch releases, and its
+holdout run on three pairs of three other libraries, each report checked by reading both
+releases.
 
 | Rule | Certified | Census: reports / false | Holdout: reports / false | Real bugs |
 | ---- | --------- | ----------------------: | -----------------------: | --------: |
@@ -11739,6 +11762,7 @@ before reports reaching one waiting call are folded together.
 | `EFF116` | 0.10.0 | 10 / 0 | 0 / 0 | - |
 | `EFF105` | 0.12.0 | 1289 / 0 | 1514 / 0 | - |
 | `EFF102` | 0.12.0 | 54 / 0 | 30 / 0 | - |
+| `IMP107` | 0.34.0 | 61 / 0 | 14 / 0 | - |
 
 The exact tier of the size-dependent rewrites has since asked that the data decide the loop's trip
 count, which keeps a subset of the reports their census and holdout run checked.

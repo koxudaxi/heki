@@ -1043,12 +1043,25 @@ pub(super) fn record(
                     dynamic: false,
                     ..unfixed.clone()
                 };
-                let (whole, keys) =
-                    split_tables(tables(decls, body, &body_types, &fixed, &changed));
+                let (whole, keys) = split_tables(tables(
+                    decls,
+                    body,
+                    &body_types,
+                    &fixed,
+                    &changed,
+                    &constants.tables,
+                ));
                 whole.into_iter().chain(keys).collect()
             });
         let (tables, key_tables) = split_tables(body.map_or_else(BTreeMap::new, |body| {
-            tables(decls, body, &body_types, &unfixed, &changed)
+            tables(
+                decls,
+                body,
+                &body_types,
+                &unfixed,
+                &changed,
+                &constants.tables,
+            )
         }));
         let declaring: BTreeMap<String, Ty> = decided
             .globals
@@ -1227,13 +1240,16 @@ fn holds_named(t: &Option<Ty>) -> bool {
 /// (and `**` entries of tables of the module), or a `types.MappingProxyType` of one
 /// ([`table_entries`]), when no function of the module changes the global's object in place
 /// (`changed`, [`Classifier::changed_globals`], and the module body's changes of the display it
-/// holds) and nothing may rebind the name (`unfixed`).
+/// holds) and nothing may rebind the name (`unfixed`). A global the module fixes (`fixed`,
+/// [`heki_ir::ModuleConstants::tables`]) to a display of string literals is a table of those
+/// keys too ([`literal_keys`]).
 fn tables(
     decls: &ModuleDecls,
     body: &StoringFn<'_>,
     types: &Inferred,
     unfixed: &Unfixed<'_>,
     changed: &FxHashSet<&str>,
+    fixed: &BTreeSet<String>,
 ) -> BTreeMap<String, Table> {
     let mut out = BTreeMap::new();
     let mut known = Known::default();
@@ -1251,7 +1267,9 @@ fn tables(
             {
                 continue;
             }
-            let Some(table) = table_entries(shape, body, types, &known, *value) else {
+            let table = table_entries(shape, body, types, &known, *value)
+                .or_else(|| fixed.contains(name).then(|| literal_keys(shape, *value))?);
+            let Some(table) = table else {
                 continue;
             };
             if table.len() > TABLE_ENTRIES {
@@ -1311,6 +1329,38 @@ fn table_entries(
         }
         _ => known_table(shape, types, known, display),
     }
+}
+
+/// The string literals of the tuple, list, or set display `value` is, or of the `frozenset` of
+/// one, each a key with an unknown value, once: what `name in _LAZY` tests the name against
+/// (`_LAZY = frozenset({"Engine", "Loader"})`). For a global its module fixes to that display
+/// ([`heki_ir::ModuleConstants::tables`]). `None` when an item is no string literal.
+fn literal_keys(shape: &FnShape<'_>, value: VarId) -> Option<Vec<(Box<str>, Option<Ty>)>> {
+    let mut at = shape.copy_root(value);
+    if let InstKind::Call { args, .. } = &shape.inst(at)?.kind
+        && let [display] = args.as_slice()
+    {
+        at = shape.copy_root(*display);
+    }
+    let InstKind::AllocBuiltin {
+        kind: BuiltinKind::Tuple | BuiltinKind::List | BuiltinKind::Set,
+        elems,
+        ..
+    } = &shape.inst(at)?.kind
+    else {
+        return None;
+    };
+    if elems.len() > TABLE_ENTRIES {
+        return None;
+    }
+    let mut keys: Vec<(Box<str>, Option<Ty>)> = Vec::with_capacity(elems.len());
+    for e in elems {
+        let key = shape.str_const(shape.copy_root(*e))?;
+        if !keys.iter().any(|(k, _)| **k == *key) {
+            keys.push((Box::from(key), None));
+        }
+    }
+    Some(keys)
 }
 
 /// The tables the module body has stored so far ([`tables`]), by the global holding each and by the
@@ -6613,7 +6663,7 @@ impl ProjectDecls {
 
     /// Whether a module whose store the code `asker` names sees stores into the class object of
     /// `class` under a name heki cannot read ([`StoresElsewhere::unnamed_on_classes`]).
-    fn unnamed_on_class(&self, class: &str, asker: Asker) -> bool {
+    pub(super) fn unnamed_on_class(&self, class: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, &unnamed_on_class_key(class)));
         (self.elsewhere.unnamed_on_classes.get(class)).is_some_and(|by| sees(*by, asker))
     }

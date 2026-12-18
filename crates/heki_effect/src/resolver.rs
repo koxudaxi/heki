@@ -65,6 +65,7 @@ mod handed;
 mod init_containers;
 mod package_paths;
 pub(crate) mod public;
+pub use public::{PublicMembers, PublicModule};
 mod returns;
 mod sentinels;
 pub(crate) mod stores;
@@ -94,6 +95,7 @@ pub(crate) mod tables {
         pub(crate) GetattrOpen = "index ProjectDecls::getattr_open";
         pub(crate) ReboundOwners = "index ProjectDecls::rebound_owners";
         pub(crate) Public = "index ProjectDecls::public";
+        pub(crate) PublicModules = "index ProjectDecls::public_modules";
         pub(crate) FieldValues = "index ProjectDecls::field_values";
         pub(crate) HeldValues = "index ProjectDecls::held_values";
         pub(crate) ChangedPaths = "index ProjectDecls::changed_paths";
@@ -165,15 +167,21 @@ struct Indexes {
     public: PublicIndex,
 }
 
-/// [`ProjectDecls::public_paths`], built on the first question: only a summary snapshot asks
-/// it. It depends on the modules alone, so the indexes of the same modules are equal whether
-/// they have built it or not, and a cache keeps none. A change of the modules compares it with
-/// the one of the earlier modules when that one was built, and else counts every module as
-/// changed ([`DeclPasses::changed`]).
+/// [`ProjectDecls::public_paths`] and [`ProjectDecls::public_module`], built on the first
+/// question: only a summary snapshot asks them. They depend on the modules alone, so the indexes
+/// of the same modules are equal whether they have built them or not, and a cache keeps none. A
+/// change of the modules compares them with those of the earlier modules when those were built,
+/// and else counts every module as changed ([`DeclPasses::changed`]).
 #[derive(Debug, Clone, Default)]
-struct PublicIndex(std::sync::OnceLock<Arc<PublicTable>>);
+struct PublicIndex(std::sync::OnceLock<Arc<PublicTables>>);
 
-type PublicTable = Metered<FxHashMap<String, Vec<String>>, tables::Public>;
+/// The tables of a [`PublicIndex`].
+#[derive(Debug, Clone, PartialEq)]
+struct PublicTables {
+    paths: Metered<public::PublicPaths, tables::Public>,
+    /// What each public module exports, by name ([`public::exported`]).
+    modules: Metered<public::PublicModules, tables::PublicModules>,
+}
 
 impl PartialEq for PublicIndex {
     fn eq(&self, _: &Self) -> bool {
@@ -2772,6 +2780,21 @@ pub struct ModuleDecls {
     /// module's [`Self::exports`] is then `None`, as the names depend on the other modules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all_from: Option<Box<public::AllFrom>>,
+    /// The module's `__all__` lists the public names of its namespace, as a filter of
+    /// `globals()` or of what the module's `__dir__` lists builds it (`[n for n in globals() if
+    /// not n.startswith("_")]`), or as its `__getattr__` serves it for `"__all__"`: a star import
+    /// binds every public global, imports included ([`public::exported`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub namespace_all: bool,
+    /// The module's `__getattr__` serves `"__all__"`: unless it serves the public names of the
+    /// namespace ([`Self::namespace_all`]), heki does not read what `__all__` lists.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hook_all: bool,
+    /// The module may bind a global no statement names: through the dict `globals()` returns,
+    /// or `exec` (`heki_ir::ModuleConstants::dynamic`), other than its `__getattr__` caching a
+    /// name it serves.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub binds_unnamed: bool,
     /// The modules the module's runtime star imports name (`from ._utils import *`), in source
     /// order: they bind the names the module binds no other way (`ProjectDecls::star_binding`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2991,6 +3014,10 @@ pub struct LazyListing {
     /// function returns.
     #[serde(default, skip_serializing_if = "<[DirListing]>::is_empty")]
     pub listings: Box<[DirListing]>,
+    /// Only names the hook tests for reach a `return` of it: it raises for every other name, so
+    /// it serves no name past those it decides.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
 }
 
 /// A list a module function returns that joins the module's namespace (`globals()`) with a
@@ -4834,8 +4861,9 @@ pub enum KeyKind {
     /// along an MRO asks of each class it passes, and names a key per name only for a class
     /// some module binds a name on ([`ProjectDecls::lookup_rebound`]).
     ReboundOwner,
-    /// A module whose definitions were asked for the public paths that reach them (a module can
-    /// start or stop exporting any module's definitions, [`ProjectDecls::public_paths`]).
+    /// A module whose definitions were asked for the public paths that reach them, or whose
+    /// exports were asked for (a module can start or stop exporting any module's definitions,
+    /// [`ProjectDecls::public_paths`], [`ProjectDecls::public_module`]).
     Public,
 }
 
@@ -5211,7 +5239,8 @@ pub struct ProjectDecls {
     /// `pkg.mod.C.run.__code__`): another module rebinds no attribute of a class not among them.
     rebound_owners: Metered<FxHashSet<String>, tables::ReboundOwners>,
     /// The project functions and classes code outside the project reaches by a public dotted
-    /// path, by fqn, with those paths, sorted ([`public::public_paths`], [`PublicIndex`]).
+    /// path, by fqn, with those paths, sorted ([`public::public_paths`]), and what each public
+    /// module exports ([`PublicIndex`]).
     public: PublicIndex,
     /// What project modules store into the globals of other modules and into the instances of
     /// their classes, joined (`ModuleDecls::stores_elsewhere`), and the modules whose own types
@@ -7015,17 +7044,21 @@ impl ProjectDecls {
             .split_module(fqn)
             .map_or(fqn, |(m, _)| m.module_name.as_str());
         self.read(|k| k.note(KeyKind::Public, module));
-        self.public_index().get(fqn).map_or(&[], Vec::as_slice)
+        self.public_index()
+            .paths
+            .get(fqn)
+            .map_or(&[], Vec::as_slice)
     }
 
     /// The public index when an analysis has built it ([`PublicIndex`]).
-    fn public_built(&self) -> Option<Arc<PublicTable>> {
+    fn public_built(&self) -> Option<Arc<PublicTables>> {
         self.public.0.get().cloned()
     }
 
-    /// The modules whose definitions [`Self::public_paths`] answers for differently from
-    /// `before`, the index of earlier modules: every module when that one was not built.
-    fn public_changes(&self, before: Option<&PublicTable>, out: &mut DeclKeys) {
+    /// The modules whose definitions [`Self::public_paths`], or whose exports
+    /// [`Self::public_module`], answer for differently from `before`, the index of earlier
+    /// modules: every module when that one was not built.
+    fn public_changes(&self, before: Option<&PublicTables>, out: &mut DeclKeys) {
         let Some(before) = before else {
             for module in self.modules.keys() {
                 out.insert(KeyKind::Public, module);
@@ -7033,26 +7066,75 @@ impl ProjectDecls {
             return;
         };
         let now = self.public_index();
-        for definition in before.keys().chain(now.keys()) {
-            if before.get(definition) != now.get(definition) {
+        for definition in before.paths.keys().chain(now.paths.keys()) {
+            if before.paths.get(definition) != now.paths.get(definition) {
                 let module = (self.split_module(definition)).map(|(m, _)| m.module_name.as_str());
                 out.insert(KeyKind::Public, module.unwrap_or(definition));
             }
         }
+        for module in before.modules.keys().chain(now.modules.keys()) {
+            if before.modules.get(module) != now.modules.get(module) {
+                out.insert(KeyKind::Public, module);
+            }
+        }
     }
 
-    /// [`Self::public_paths`] of every definition, built once per version of the declarations
-    /// ([`PublicIndex`]). Every analysis asking shares it, so what building it reads is no read
-    /// of the analysis asking first.
-    fn public_index(&self) -> &PublicTable {
+    /// [`Self::public_paths`] of every definition and [`Self::public_module`] of every module,
+    /// built once per version of the declarations ([`PublicIndex`]). Every analysis asking shares
+    /// them, so what building them reads is no read of the analysis asking first.
+    fn public_index(&self) -> &PublicTables {
         self.public.0.get_or_init(|| {
             let recording = (self.recorder.on()).then(|| self.recorder.swap(Recorded::default()));
-            let index = Metered::new(public::public_paths(self));
+            let (paths, modules) = public::public_paths(self);
+            let tables = PublicTables {
+                paths: Metered::new(paths),
+                modules: Metered::new(modules),
+            };
             if let Some(recorded) = recording {
                 self.recorder.swap(recorded);
             }
-            Arc::new(index)
+            Arc::new(tables)
         })
+    }
+
+    /// What the public module `module` exports ([`public::exported`]); `None` for a module
+    /// that is not public, or no module of the project.
+    pub fn public_module(&self, module: &str) -> Option<&PublicModule> {
+        self.read(|k| k.note(KeyKind::Public, module));
+        self.public_index().modules.get(module)
+    }
+
+    /// The public members of the project class `class` ([`public::members`]).
+    pub fn public_members(&self, class: &str) -> PublicMembers {
+        public::members(self, &self.canonical(class))
+    }
+
+    /// Whether code heki reads may bind `name` on the project class `class`, or on a class along
+    /// its MRO, once its body has run, for production code ([`Self::bound_after_body`]): through
+    /// the class object of one of them, or through a receiver that may be any class object. A
+    /// member the `class` statements do not define, or another one than they define, that the
+    /// class may have.
+    pub fn bound_after_class_body(&self, class: &str, name: &str) -> bool {
+        let class = self.canonical(class);
+        self.bound_after_body(&self.mro(&class), name, Asker::Production)
+    }
+
+    /// Whether the member `name` of the project class `class` binds the instance to the first
+    /// parameter of the function its class body binds the name to (`read = _read`), which the
+    /// first class along its MRO that declares the name decides: `Some(false)` under
+    /// `staticmethod` (`read = staticmethod(_read)`, [`NamedAttr::body_static`]), `None` when
+    /// that class binds it to different objects on different paths, or to no one name
+    /// ([`Self::class_alias`]).
+    pub fn member_binds_instance(&self, class: &str, name: &str) -> Option<bool> {
+        let class = self.canonical(class);
+        let mro = self.mro(&class);
+        let declares = |c: &&String| {
+            (self.class(c))
+                .is_some_and(|d| d.members.contains(name) || d.named_attrs.contains_key(name))
+        };
+        let owner = mro.iter().find(declares)?;
+        let (_, is_static) = self.class_alias(owner, name, Asker::Production)?;
+        Some(!is_static)
     }
 
     /// Whether importing `name` (`pkg.config`) loads the project's module of that name: the
@@ -13472,15 +13554,15 @@ impl DeclPasses {
     /// without it: completion named the module's bases as before), and what the joins of the
     /// completed declarations give that differs from `before_stores`: what other modules'
     /// stores change (`ProjectDecls::elsewhere`), and what the modules bind to read-only
-    /// container fields (`ProjectDecls::field_values`), and the modules whose definitions
-    /// changed their public paths from `before_public` ([`ProjectDecls::public_changes`]).
+    /// container fields (`ProjectDecls::field_values`), and the modules whose public interface
+    /// changed from `before_public` ([`ProjectDecls::public_changes`]).
     fn changed(
         &self,
         module: &str,
         before: Option<&Indexes>,
         before_completed: Option<&Indexes>,
         before_stores: &CompletedJoins,
-        before_public: Option<&PublicTable>,
+        before_public: Option<&PublicTables>,
     ) -> DeclKeys {
         let mut out = before.map_or_else(DeclKeys::default, |b| self.structural.index_changes(b));
         if let Some(b) = before_completed {
@@ -14512,6 +14594,10 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     decls.calls_setstate = stores::calls_setstate(input);
     (decls.exports, decls.all_from) =
         public::exported_names(input).map_or((None, None), |l| l.split(&decls.imports));
+    decls.namespace_all =
+        decls.exports.is_none() && getattr_exports::body_lists_namespace(input.ir);
+    let constants = &input.ir.constants;
+    decls.binds_unnamed = constants.dynamic && !constants.getattr_rebinds;
     let star_imports: Box<[String]> = stars.into_iter().map(|(_, module)| module).collect();
     decls.star_imports = (!star_imports.is_empty()).then_some(star_imports);
     let names = ImportNames {
@@ -19377,6 +19463,9 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     exports: None,
     reexports: BTreeSet::new(),
     all_from: None,
+    namespace_all: false,
+    hook_all: false,
+    binds_unnamed: false,
     star_imports: None,
     late_stars: None,
     pytest: None,

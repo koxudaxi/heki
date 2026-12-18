@@ -589,7 +589,13 @@ fn a_run_notes_the_project_modules_a_by_name_import_loads() {
 #[test]
 fn other_commands_take_a_file_as_its_project() {
     let p = app("paths_commands");
-    // The summaries of every function of the project.
+    // The summaries of every function of the project, which a snapshot records with `MUT103`
+    // enabled.
+    let config = p.read("heki.toml");
+    p.write(
+        "heki.toml",
+        &format!("{config}extend-select = [\"MUT103\"]\n"),
+    );
     let (code, stdout, stderr) = p.heki(&["snapshot", "app/api.py"]);
     assert_eq!(code, 0, "{stderr}");
     let snapshot: serde_json::Value = serde_json::from_str(&stdout).unwrap();
@@ -597,6 +603,7 @@ fn other_commands_take_a_file_as_its_project() {
         snapshot["functions"]["app.users:fetch_name"].is_object(),
         "{stdout}"
     );
+    p.write("heki.toml", &config);
     let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json", "app/api.py"]);
     assert_eq!(code, 0, "{stderr}");
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();

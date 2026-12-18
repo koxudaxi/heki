@@ -2291,9 +2291,13 @@ impl Indexed {
             .collect();
         let text_of = |p: &Path| sources.get(p).map(|t| (*t).to_owned());
         let texts = crate::RunTexts::new(&text_of);
+        let scope = self.project.scope();
+        let run_covers = scope.covered();
+        let part = !run_covers("");
         let extras = CheckExtras {
             soundness_kb: &env.soundness_kb,
             snapshot: self.snapshot.as_ref(),
+            covered: part.then_some(&run_covers as &(dyn Fn(&str) -> bool + Sync)),
             decls: Some(&self.decls),
             project_patches_builtins: Some(
                 self.project.files.iter().any(ParsedFile::patches_builtins),

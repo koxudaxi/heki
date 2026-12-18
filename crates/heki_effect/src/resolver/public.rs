@@ -18,7 +18,7 @@ use std::rc::Rc;
 const MAX_EXPORTS: usize = 4096;
 
 /// The owner of the walk over the modules star imports reach ([`exported`]).
-const STAR_OWNER: &str = "heki_effect::resolver::public::exported";
+const STAR_OWNER: &str = "heki_effect::resolver::public::star_names";
 
 /// The owner of the walk over the classes an exported class reaches ([`class_paths`]).
 const CLASS_OWNER: &str = "heki_effect::resolver::public::class_paths";
@@ -380,22 +380,34 @@ fn public_member(name: &str) -> bool {
     !name.starts_with('_') || (name.len() > 4 && name.starts_with("__") && name.ends_with("__"))
 }
 
-/// The public names a module exports ([`exported`]).
-#[derive(Debug, Default)]
-pub(crate) struct Exports {
-    pub names: BTreeSet<String>,
+/// What a public module exports ([`ProjectDecls::public_module`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicModule {
+    /// The public names it exports, sorted.
+    pub names: Vec<String>,
+    /// heki knows every name the module may export: it reads the module's `__all__`, or the
+    /// module binds none, binds no global its statements do not name
+    /// ([`ModuleDecls::binds_unnamed`]), star-imports only project modules it knows the same of,
+    /// and has no `__getattr__` that may serve a name heki does not know
+    /// ([`super::LazyListing::closed`]).
+    pub decided: bool,
 }
 
 /// The public names the module `m` exports: those its `__all__` lists, when heki reads it
-/// ([`ModuleDecls::exports`], [`listed_from`] of every module it adds); else the module's own classes, functions, and
-/// other globals, the imports it re-exports ([`ModuleDecls::reexports`]), what its star imports
-/// bind, and the names its `__getattr__` serves. A plain import is the module's own business:
+/// ([`ModuleDecls::exports`], [`listed_from`] of every module it adds); else the module's own
+/// classes, functions, and other globals, the imports it re-exports
+/// ([`ModuleDecls::reexports`]), or every import when its `__all__` lists the namespace
+/// ([`ModuleDecls::namespace_all`]), what its star imports bind, and the names its
+/// `__getattr__` serves. A plain import is the module's own business:
 /// the typing specification makes it private.
-pub(crate) fn exported(project: &ProjectDecls, m: &ModuleDecls) -> Exports {
+pub(crate) fn exported(project: &ProjectDecls, m: &ModuleDecls) -> PublicModule {
     let mut names: BTreeSet<String> = BTreeSet::new();
     if let Some(listed) = m.exports.as_deref() {
         names.extend(listed.iter().filter(|n| public_name(n)).cloned());
-        return Exports { names };
+        return PublicModule {
+            names: names.into_iter().collect(),
+            decided: true,
+        };
     }
     if let Some(listed) = m
         .all_from
@@ -403,20 +415,45 @@ pub(crate) fn exported(project: &ProjectDecls, m: &ModuleDecls) -> Exports {
         .and_then(|all| listed_from(project, all))
     {
         names.extend(listed.into_iter().filter(|n| public_name(n)));
-        return Exports { names };
+        return PublicModule {
+            names: names.into_iter().collect(),
+            decided: !m.unread,
+        };
     }
-    let top = |q: &&String| !q.contains('.');
-    let own = (m.classes.keys().filter(top))
-        .chain(m.functions.keys().filter(top))
-        .chain(m.aliases.keys())
-        .chain(m.unknown_globals.iter().filter(|n| m.binds(n)))
-        .chain(&m.reexports);
-    names.extend(own.filter(|n| public_name(n)).cloned());
+    let imports = (m.imports.keys()).filter(|_| m.namespace_all);
+    names.extend(
+        own_globals(m)
+            .chain(&m.reexports)
+            .chain(imports)
+            .filter(|n| public_name(n))
+            .cloned(),
+    );
     let served = (m.getattr_exports.iter()).flat_map(|g| g.served.keys());
     let listed = (m.lazy_listing.iter()).flat_map(|l| l.served.iter());
     names.extend(served.chain(listed).filter(|n| public_name(n)).cloned());
-    star_names(project, m, &mut names);
-    Exports { names }
+    let stars_known = star_names(project, m, &mut names);
+    PublicModule {
+        names: names.into_iter().collect(),
+        decided: stars_known && names_known(m),
+    }
+}
+
+/// The names the module `m` binds itself, its imports left out.
+fn own_globals(m: &ModuleDecls) -> impl Iterator<Item = &String> {
+    let top = |q: &&String| !q.contains('.');
+    (m.classes.keys().filter(top))
+        .chain(m.functions.keys().filter(top))
+        .chain(m.aliases.keys())
+        .chain(m.unknown_globals.iter().filter(|n| m.binds(n)))
+}
+
+/// Whether heki knows every name the module `m` binds and its `__getattr__` serves, its star
+/// imports aside ([`PublicModule::decided`]).
+fn names_known(m: &ModuleDecls) -> bool {
+    let hook_closed = !m.binds("__getattr__") || m.lazy_listing.as_ref().is_some_and(|l| l.closed);
+    // An `__all__` its `__getattr__` serves is one heki reads only as the namespace's names.
+    let all_read = m.namespace_all || !(m.binds("__all__") || m.hook_all);
+    !m.unread && !m.binds_unnamed && all_read && hook_closed
 }
 
 /// The names an `__all__` built from other modules' `__all__` holds ([`ModuleDecls::all_from`]):
@@ -457,14 +494,16 @@ fn reads_all(project: &ProjectDecls, m: &ModuleDecls) -> bool {
         || (m.all_from.as_deref()).is_some_and(|a| listed_from(project, a).is_some())
 }
 
-/// The public names the star imports of `m` bind: a star import binds the names its module's
-/// `__all__` lists, or else every public global of it, its plain imports and what its own star
-/// imports bind included.
-fn star_names(project: &ProjectDecls, m: &ModuleDecls, names: &mut BTreeSet<String>) {
+/// Add the public names the star imports of `m` bind to `names`: a star import binds the names
+/// its module's `__all__` lists, or else every public global of it, its plain imports and what
+/// its own star imports bind included. `false` when a star import names a module that is no
+/// project module, or one whose names heki does not all know ([`names_known`]).
+fn star_names(project: &ProjectDecls, m: &ModuleDecls, names: &mut BTreeSet<String>) -> bool {
     let Some(stars) = m.star_imports.as_deref() else {
-        return;
+        return true;
     };
-    let _ = reach(
+    let mut known = true;
+    let walked = reach(
         &Budget::unmetered(STAR_OWNER),
         stars.iter().map(String::as_str),
         |source, out| {
@@ -477,6 +516,7 @@ fn star_names(project: &ProjectDecls, m: &ModuleDecls, names: &mut BTreeSet<Stri
         },
         |source| {
             let Some(s) = project.module(source) else {
+                known = false;
                 return Visit::<()>::Prune;
             };
             let added = (s.all_from.as_deref()).and_then(|all| listed_from(project, all));
@@ -488,18 +528,15 @@ fn star_names(project: &ProjectDecls, m: &ModuleDecls, names: &mut BTreeSet<Stri
                     names.extend(listed.into_iter().filter(|n| public_name(n)));
                 }
                 (None, None) => {
-                    let top = |q: &&String| !q.contains('.');
-                    let own = (s.imports.keys())
-                        .chain(s.aliases.keys())
-                        .chain(s.classes.keys().filter(top))
-                        .chain(s.functions.keys().filter(top))
-                        .chain(s.unknown_globals.iter().filter(|n| s.binds(n)));
+                    known &= names_known(s);
+                    let own = own_globals(s).chain(s.imports.keys());
                     names.extend(own.filter(|n| public_name(n)).cloned());
                 }
             }
             Visit::Expand
         },
     );
+    known && matches!(walked, Answer::Known(_))
 }
 
 /// [`ProjectDecls::public_paths`]: each project function and class that code outside the
@@ -507,17 +544,19 @@ fn star_names(project: &ProjectDecls, m: &ModuleDecls, names: &mut BTreeSet<Stri
 /// ([`public_module`], [`exported`]) and names, followed through imports and module aliases
 /// (`clean = normalize`) to its definition, and what an exported class reaches
 /// ([`class_paths`]).
-pub(super) fn public_paths(project: &ProjectDecls) -> FxHashMap<String, Vec<String>> {
+pub(super) fn public_paths(project: &ProjectDecls) -> (PublicPaths, PublicModules) {
     let mut paths: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
     let mut bodies: FxHashMap<&str, ClassBodies<'_>> = FxHashMap::default();
     let mut members: Members<'_> = FxHashMap::default();
+    let mut exports = FxHashMap::default();
     let mut modules: Vec<&ModuleDecls> = (project.modules.values())
         .map(|m| m.as_ref())
         .filter(|m| public_module(m))
         .collect();
     modules.sort_unstable_by(|a, b| a.module_name.cmp(&b.module_name));
     for m in modules {
-        for name in exported(project, m).names {
+        let public = exported(project, m);
+        for name in &public.names {
             let path = format!("{}.{name}", m.module_name);
             let named = project.object_named(&path, Asker::Production);
             match project.symbol(&named) {
@@ -532,10 +571,87 @@ pub(super) fn public_paths(project: &ProjectDecls) -> FxHashMap<String, Vec<Stri
                 _ => {}
             }
         }
+        exports.insert(m.module_name.clone(), public);
     }
-    (paths.into_iter())
+    let paths = (paths.into_iter())
         .map(|(definition, paths)| (definition, paths.into_iter().collect()))
-        .collect()
+        .collect();
+    (paths, exports)
+}
+
+/// By fqn, the project functions and classes code outside the project reaches by a public
+/// dotted path, with those paths, sorted ([`public_paths`]).
+pub(super) type PublicPaths = FxHashMap<String, Vec<String>>;
+
+/// By name, what each public module exports ([`public_paths`]).
+pub(super) type PublicModules = FxHashMap<String, PublicModule>;
+
+/// The public members of a project class ([`ProjectDecls::public_members`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PublicMembers {
+    /// The names, sorted: those the class and its project bases declare
+    /// ([`ProjectDecls::declared_names`]): methods, the attributes their methods set on `self`,
+    /// and those their modules store by name on the classes or their instances.
+    pub names: Vec<String>,
+    /// heki knows every member the class gives: each class along its MRO is a project class or
+    /// one of [`MEMBERLESS_BASES`], none has a metaclass but `type` and `abc.ABCMeta`, another
+    /// `class` statement, a decorator outside [`PLAIN_CLASS_DECORATORS`], an attribute set on an
+    /// instance or on the class object by a name heki does not know, or a `__getattr__` or
+    /// `__getattribute__`.
+    pub decided: bool,
+}
+
+/// The classes outside the project that give their subclasses no public member but special
+/// methods.
+const MEMBERLESS_BASES: &[&str] = &[
+    "object",
+    "builtins.object",
+    "abc.ABC",
+    "typing.Generic",
+    "typing.Protocol",
+    "typing_extensions.Generic",
+    "typing_extensions.Protocol",
+];
+
+/// The class decorators that add no member to a class but special methods.
+const PLAIN_CLASS_DECORATORS: &[&str] = &[
+    "dataclasses.dataclass",
+    "functools.total_ordering",
+    "enum.unique",
+    "typing.final",
+    "typing.runtime_checkable",
+    "typing_extensions.final",
+    "typing_extensions.runtime_checkable",
+];
+
+/// [`ProjectDecls::public_members`]: the public members ([`public_member`]) the project class
+/// `class` and the classes along its MRO declare ([`ProjectDecls::declared_names`]).
+pub(super) fn members(project: &ProjectDecls, class: &str) -> PublicMembers {
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    let mut decided = true;
+    for k in project.mro(class).iter() {
+        let Some(d) = project.class(k) else {
+            decided &= MEMBERLESS_BASES.contains(&k.as_str());
+            continue;
+        };
+        // What the class declares, the attributes its module stores by name on the class object
+        // or on its instances included, also through `setattr` or `object.__setattr__`.
+        let declared = project.declared_names(k).into_iter();
+        names.extend(declared.filter(|n| public_member(n)).map(str::to_owned));
+        let hooks = ["__getattr__", "__getattribute__"];
+        decided &= !d.custom_metaclass
+            && !project.unnamed_on_class(k, Asker::Production)
+            && !d.unpacks_keywords
+            && d.other_bases.is_empty()
+            && !d.stores_any_attr
+            && !d.adds_unnamed_attrs
+            && (d.decorators.iter()).all(|c| PLAIN_CLASS_DECORATORS.contains(&c.head.as_str()))
+            && !hooks.iter().any(|h| d.members.contains(*h));
+    }
+    PublicMembers {
+        names: names.into_iter().collect(),
+        decided,
+    }
 }
 
 /// The methods and the nested classes each class of a module defines, by the qualname of the

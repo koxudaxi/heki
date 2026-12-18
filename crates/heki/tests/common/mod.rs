@@ -164,6 +164,18 @@ impl Project {
         std::fs::read_to_string(self.dir.join(rel)).unwrap()
     }
 
+    /// Enables `MUT103` in the project's `pyproject.toml`: `heki snapshot` writes the effect
+    /// summaries for it.
+    pub fn enable_mut103(&self) -> &Self {
+        let config = self.read("pyproject.toml");
+        let select = "extend-select = [\"MUT103\"]\n";
+        let config = match config.split_once("[tool.heki.lint]\n") {
+            Some((head, tail)) => format!("{head}[tool.heki.lint]\n{select}{tail}"),
+            None => format!("{config}\n[tool.heki.lint]\n{select}"),
+        };
+        self.write("pyproject.toml", &config)
+    }
+
     /// Run `heki <args>` in the project directory: `(exit code, stdout, stderr)`. A run that
     /// takes the cache ([`takes_the_cache`]) runs twice with a fresh cache folder, cold and
     /// then warm: the warm run must take the pack the cold run wrote, leave it as it is, and print

@@ -446,7 +446,7 @@ fn eff101_merges_conditional_definitions_and_follows_python_311_comprehensions()
         found(&diags),
         vec![d("pkg/dup.py", 15, "EFF101 [heuristic]", "pkg.dup.pause")]
     );
-    let (_, stdout, _) = p.heki(&["snapshot", "pkg/dup.py"]);
+    let (_, stdout, _) = p.enable_mut103().heki(&["snapshot", "pkg/dup.py"]);
     let snap: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(
         snap["functions"]["pkg.dup:pause"]["mutates_params"],

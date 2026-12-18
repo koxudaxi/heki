@@ -30,7 +30,9 @@ or a special method such as `__init__`, inherited from a private base included. 
 are never public. [Effect snapshots](../adoption.md#effect-snapshots-mut103) gives the whole
 definition.
 
-This rule is opt-in: enable it with `--extend-select MUT103` or `extend-select = ["MUT103"]`.
+This rule is opt-in: enable it with `extend-select = ["MUT103"]` in the configuration, where
+`heki snapshot --write` reads it too: the snapshot records the effect summaries only with the rule
+enabled there. `heki check --extend-select MUT103` compares with a snapshot that holds them.
 
 ## What a report states
 
@@ -75,8 +77,9 @@ compared with the parameter names of its `.py` file.
 No automatic fix.
 
 ## Options
-- `lint.extend-select = ["MUT103"]` enables the rule.
+- `lint.extend-select = ["MUT103"]` enables the rule, and makes `heki snapshot` record the
+  effect summaries.
 - The snapshot lives at `.heki-summary-snapshot.json`. `heki snapshot` prints it without writing.
 - `heki check --snapshot PATH` compares with the snapshot at `PATH` instead, for example one
   generated on the protected base branch. The file must exist and be a snapshot of the supported
-  version, and the rule must be enabled, or the run exits with 2.
+  version, and this rule or `IMP107` must be enabled, or the run exits with 2.

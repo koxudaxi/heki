@@ -21,13 +21,24 @@ fn mut103(p: &Project) -> Vec<(String, String)> {
         .collect()
 }
 
+/// A project whose configuration enables `MUT103`: `heki snapshot` writes the effect summaries
+/// for it.
+fn project(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT103\"]\n",
+    );
+    p
+}
+
 fn snapshot(p: &Project) -> Value {
     serde_json::from_str(&p.read(".heki-summary-snapshot.json")).unwrap()
 }
 
 #[test]
 fn a_stub_naming_positional_only_parameters_differently_keeps_the_snapshot_valid() {
-    let p = Project::new("snapshot_stub_names");
+    let p = project("snapshot_stub_names");
     p.write("mod.py", "def fill(items, /):\n    items.append(1)\n")
         .write("mod.pyi", "def fill(buffer: list[int], /) -> None: ...\n");
     assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
@@ -53,14 +64,14 @@ fn a_stub_naming_positional_only_parameters_differently_keeps_the_snapshot_valid
 
 #[test]
 fn a_snapshot_is_not_rewritten_while_a_module_cannot_be_analyzed() {
-    let p = Project::new("snapshot_partial");
+    let p = project("snapshot_partial");
     p.write("a.py", "def fa(xs):\n    xs.append(1)\n")
         .write("b.py", "def fb(xs):\n    xs.append(1)\n");
     let (code, _, stderr) = p.heki(&["snapshot", "--write", "--color", "always"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
         stderr.starts_with("\x1b[1mWrote summary snapshot ")
-            && stderr.ends_with(" (2 function(s)).\x1b[0m\n"),
+            && stderr.ends_with(" (0 public module(s), 2 function(s)).\x1b[0m\n"),
         "{stderr}"
     );
     let before = p.read(".heki-summary-snapshot.json");
@@ -97,7 +108,7 @@ fn a_snapshot_is_not_rewritten_while_a_module_cannot_be_analyzed() {
 
 #[test]
 fn printing_a_snapshot_names_a_file_that_does_not_parse_by_its_report_and_exits_with_0() {
-    let p = Project::new("snapshot_print_invalid_syntax");
+    let p = project("snapshot_print_invalid_syntax");
     p.write("a.py", "def fa(xs):\n    xs.append(1)\n")
         .write("b.py", "def fb(xs:\n");
     let (code, stdout, stderr) = p.heki(&["snapshot"]);
@@ -115,7 +126,7 @@ fn printing_a_snapshot_names_a_file_that_does_not_parse_by_its_report_and_exits_
 
 #[test]
 fn a_refused_write_names_a_file_that_does_not_parse_by_its_report() {
-    let p = Project::new("snapshot_write_invalid_syntax");
+    let p = project("snapshot_write_invalid_syntax");
     p.write("a.py", "def fa(xs):\n    xs.append(1)\n")
         .write("b.py", "def fb(xs:\n");
     let (code, stdout, stderr) = p.heki(&["snapshot", "--write"]);
@@ -133,7 +144,7 @@ fn a_refused_write_names_a_file_that_does_not_parse_by_its_report() {
 #[test]
 fn a_file_that_cannot_be_read_still_fails_a_snapshot() {
     use std::os::unix::fs::PermissionsExt as _;
-    let p = Project::new("snapshot_unreadable");
+    let p = project("snapshot_unreadable");
     p.write("a.py", "def fa(xs):\n    xs.append(1)\n")
         .write("locked.py", "x = 1\n");
     let locked = p.dir.join("locked.py");
@@ -157,7 +168,7 @@ fn recorded(p: &Project) -> Vec<String> {
 
 /// Two packages, `orders` and `billing`, each with one public function.
 fn two_packages(name: &str) -> Project {
-    let p = Project::new(name);
+    let p = project(name);
     p.write("orders/__init__.py", "")
         .write(
             "orders/api.py",
@@ -185,7 +196,9 @@ fn a_write_over_one_package_keeps_the_records_of_the_others() {
     let (code, _, stderr) = p.heki(&["snapshot", "./orders/", "--write"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.contains("(2 function(s), 1 kept from modules the run did not analyze)"),
+        stderr.contains(
+            "(0 public module(s), 2 function(s), 1 kept from modules the run did not analyze)"
+        ),
         "{stderr}"
     );
     assert_eq!(recorded(&p), ["billing.charge:charge", "orders.api:place"]);
@@ -227,7 +240,10 @@ fn a_write_over_the_whole_project_drops_the_records_of_deleted_code() {
     // A file names what is shown: the run still analyzes the whole project.
     let (code, _, stderr) = p.heki(&["snapshot", "orders/api.py", "--write"]);
     assert_eq!(code, 0, "{stderr}");
-    assert!(stderr.contains("(3 function(s))."), "{stderr}");
+    assert!(
+        stderr.contains("(0 public module(s), 3 function(s))."),
+        "{stderr}"
+    );
     assert_eq!(
         recorded(&p),
         [
@@ -243,7 +259,10 @@ fn a_write_over_one_package_starts_the_snapshot_or_refuses_one_it_cannot_read() 
     let p = two_packages("snapshot_package_first");
     let (code, _, stderr) = p.heki(&["snapshot", "orders", "--write"]);
     assert_eq!(code, 0, "{stderr}");
-    assert!(stderr.contains("(2 function(s))."), "{stderr}");
+    assert!(
+        stderr.contains("(0 public module(s), 2 function(s))."),
+        "{stderr}"
+    );
     assert_eq!(recorded(&p), ["orders.api:cancel", "orders.api:place"]);
 
     let unreadable = "{\"version\": 0, \"functions\": {}}\n";
@@ -256,7 +275,7 @@ fn a_write_over_one_package_starts_the_snapshot_or_refuses_one_it_cannot_read() 
 
 #[test]
 fn a_write_over_one_package_is_refused_while_it_imports_another_left_out() {
-    let p = Project::new("snapshot_across_packages");
+    let p = project("snapshot_across_packages");
     p.write("billing/__init__.py", "")
         .write(
             "billing/charge.py",
@@ -292,7 +311,7 @@ fn a_write_over_one_package_is_refused_while_it_imports_another_left_out() {
 
 #[test]
 fn a_write_over_one_package_is_refused_while_it_imports_another_by_name() {
-    let p = Project::new("snapshot_across_packages_by_name");
+    let p = project("snapshot_across_packages_by_name");
     p.write("billing/__init__.py", "")
         .write(
             "billing/charge.py",
@@ -359,7 +378,7 @@ fn a_write_over_one_package_is_refused_while_it_imports_another_by_name() {
 #[cfg(unix)]
 #[test]
 fn a_partial_write_drops_the_records_of_a_removed_function_in_a_module_named_with_a_colon() {
-    let p = Project::new("snapshot_colon_module");
+    let p = project("snapshot_colon_module");
     p.write("orders/__init__.py", "")
         .write("orders/a:b.py", "def cancel(xs):\n    xs.append(1)\n");
     assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
@@ -377,7 +396,7 @@ fn a_partial_write_drops_the_records_of_a_removed_function_in_a_module_named_wit
 
 #[test]
 fn a_partial_write_is_refused_when_the_check_for_left_out_imports_cannot_finish() {
-    let p = Project::new("snapshot_census_stops");
+    let p = project("snapshot_census_stops");
     p.write("billing/__init__.py", "")
         .write(
             "billing/charge.py",
@@ -409,7 +428,7 @@ fn a_partial_write_is_refused_when_the_check_for_left_out_imports_cannot_finish(
 /// A package exporting a function and a class of a private module, whose private base and the
 /// helper they share are no interface, and a test module.
 fn exported_from_a_private_module(name: &str) -> Project {
-    let p = Project::new(name);
+    let p = project(name);
     p.write(
         "pkg/__init__.py",
         "from pkg._impl import run as run, Client as Client\n",
@@ -460,7 +479,7 @@ fn the_snapshot_records_what_the_package_exports_and_the_members_of_its_classes(
 
 #[test]
 fn the_snapshot_reads_the_names_all_lists_in_the_forms_the_typing_specification_gives() {
-    let p = Project::new("snapshot_dunder_all");
+    let p = project("snapshot_dunder_all");
     p.write("pkg/__init__.py", "")
         .write(
             "pkg/listed.py",
@@ -537,7 +556,7 @@ fn a_star_import_binds_every_public_name_of_a_module_whose_all_takes_a_list_chan
 
 #[test]
 fn the_snapshot_follows_classes_a_class_body_binds_and_all_of_other_modules() {
-    let p = Project::new("snapshot_public_reached");
+    let p = project("snapshot_public_reached");
     p.write(
         "api.py",
         "import sys\n\n__all__ = [\"Client\", \"Transport\"]\n\n\n\
@@ -576,7 +595,7 @@ fn the_snapshot_follows_classes_a_class_body_binds_and_all_of_other_modules() {
 
 #[test]
 fn star_imports_and_functions_a_class_body_binds_are_followed() {
-    let p = Project::new("snapshot_star_sources");
+    let p = project("snapshot_star_sources");
     p.write(
         "_listed.py",
         "__all__ = [\"run\"]\n\n\ndef run(x):\n    return x\n\n\ndef hidden(x):\n    return x\n",
@@ -624,7 +643,7 @@ class Client:
 
 #[test]
 fn an_all_adding_one_heki_does_not_read_leaves_the_module_read_as_one_without_all() {
-    let p = Project::new("snapshot_all_from_unread");
+    let p = project("snapshot_all_from_unread");
     p.write(
         "_core.py",
         "import sys\n\n__all__ = [\"normalize\"]\nif sys.version_info >= (3, 11):\n    \
@@ -671,7 +690,7 @@ fn a_cached_check_follows_a_function_its_package_stops_and_starts_listing() {
 
 #[test]
 fn the_snapshot_follows_aliases_nested_classes_of_bases_and_classes_of_each_branch() {
-    let p = Project::new("snapshot_public_shapes");
+    let p = project("snapshot_public_shapes");
     p.write(
         "pkg/__init__.py",
         "import sys\n\n__all__ = [\"clean\", \"Client\", \"Queue\"]\n\n\n\
@@ -696,7 +715,7 @@ fn the_snapshot_follows_aliases_nested_classes_of_bases_and_classes_of_each_bran
 
 #[test]
 fn a_star_import_of_a_private_module_exports_its_public_names() {
-    let p = Project::new("snapshot_star_export");
+    let p = project("snapshot_star_export");
     p.write("pkg/__init__.py", "from pkg._core import *\n")
         .write(
             "pkg/_core.py",

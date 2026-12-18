@@ -54,6 +54,12 @@ pub(super) fn record(input: &ModuleInput<'_>, decls: &mut ModuleDecls, kb: &Effe
     let functions = PlainFunctions::new(input.ir);
     let own = own_hook(input, decls, kb, &functions);
     decls.lazy_listing = lazy_listing(input, decls, &functions, own.as_ref()).map(Box::new);
+    if let Some(Ok((hook, _, decided))) = &own {
+        let served: Vec<String> = decided.served.keys().cloned().collect();
+        let listed = |v: VarId| hook_lists_namespace(input.ir, &functions, hook, &served, v);
+        decls.namespace_all |= decls.exports.is_none() && decided.all.is_some_and(listed);
+        decls.hook_all = decided.all.is_some() || decided.names.contains("__all__");
+    }
     if constants.dynamic {
         return;
     }
@@ -266,6 +272,10 @@ struct Decided {
     literals: BTreeSet<String>,
     /// The literal names that reach a `return` of a value, whatever it gives.
     names: BTreeSet<String>,
+    /// Only the literal names the hook tests reach a `return`: for any other name it raises.
+    closed: bool,
+    /// What the one `return` that only `"__all__"` among the names reaches gives.
+    all: Option<VarId>,
 }
 
 /// Reads hooks against the declarations of their module.
@@ -353,8 +363,18 @@ impl Decider<'_> {
                 *slot = std::mem::replace(slot, Served::Nothing).join(given);
             }
         }
+        let closed = (returns.iter()).all(|(_, reach)| matches!(reach, Reaching::Only(_)));
+        let mut all_returns = (returns.iter()).filter(|(_, reach)| {
+            matches!(reach, Reaching::Only(only) if only.iter().any(|n| *n == "__all__"))
+        });
+        let all = match (all_returns.next(), all_returns.next()) {
+            (Some((Some(v), Reaching::Only(only))), None) if only.iter().count() == 1 => Some(*v),
+            _ => None,
+        };
         let mut out = Decided {
             literals: reads.tested_literals(),
+            closed,
+            all,
             ..Decided::default()
         };
         for (key, served) in served {
@@ -1570,7 +1590,7 @@ fn lazy_listing(
     own: Option<&Result<(&IrFunction, VarId, Decided), MadeBy>>,
 ) -> Option<LazyListing> {
     let ir = input.ir;
-    let (served, binds_served, warns, globals) = match own? {
+    let (served, binds_served, warns, globals, closed) = match own? {
         Ok((hook, name, decided)) => {
             let unbound = |key: &&String| !decls.binds(key);
             let served: Box<[String]> = decided.names.iter().filter(unbound).cloned().collect();
@@ -1579,9 +1599,9 @@ fn lazy_listing(
             let binds = binds_every_served(ir, &served, decls, hook, *name);
             let mut globals = own_globals(&FnShape::new(hook), decls);
             globals.push(format!("{}.__getattr__", decls.module_name));
-            (served, binds, warns, globals.into())
+            (served, binds, warns, globals.into(), decided.closed)
         }
-        Err(_) => (Box::default(), false, false, Box::default()),
+        Err(_) => (Box::default(), false, false, Box::default(), false),
     };
     let body = ir.function(ir.module_fn);
     let all = (decls.exports.is_some())
@@ -1624,6 +1644,7 @@ fn lazy_listing(
         all,
         globals,
         listings: listings.into(),
+        closed,
     })
 }
 
@@ -1961,6 +1982,308 @@ fn comprehension_join<'f>(
         dropped.push(prefix.to_owned());
     }
     Some((span, table, dropped))
+}
+
+/// Whether `v`, what the hook `hook` returns for `"__all__"`, lists the public names of the
+/// module's namespace ([`lists_public_names`]), read from `globals()` or from what the module's
+/// `__dir__` lists ([`dir_lists_namespace`]).
+fn hook_lists_namespace(
+    ir: &ModuleIr,
+    functions: &PlainFunctions<'_>,
+    hook: &IrFunction,
+    served: &[String],
+    v: VarId,
+) -> bool {
+    let shape = FnShape::new(hook);
+    let walks = ListingWalks::new(ir, served, &shape);
+    let dir = functions.get("__dir__");
+    let of_dir = |source: VarId| match shape.inst(shape.copy_root(source)).map(|i| &i.kind) {
+        Some(InstKind::Call {
+            callee_var: Some(callee_var),
+            callee,
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        }) if callee == "__dir__" && args.is_empty() && kwargs.is_empty() => {
+            let loads_dir = matches!(
+                shape.inst(shape.copy_root(*callee_var)).map(|i| &i.kind),
+                Some(InstKind::LoadGlobal { name, .. }) if name == "__dir__"
+            );
+            loads_dir && dir.is_some_and(|d| dir_lists_namespace(ir, d))
+        }
+        _ => false,
+    };
+    lists_public_names(
+        &walks,
+        v,
+        |_| false,
+        |source| is_namespace(&walks, source) || of_dir(source),
+    )
+}
+
+/// Whether the module body `body` binds `__all__` to a list of the public names of its
+/// namespace ([`lists_public_names`] over `globals()` or `dir()`) after every other global it
+/// binds, and no function of the module binds a global: then the list holds every global the
+/// module binds.
+pub(super) fn body_lists_namespace(ir: &ModuleIr) -> bool {
+    let body = ir.function(ir.module_fn);
+    let shape = FnShape::new(body);
+    let elsewhere = (ir.functions.iter())
+        .filter(|f| f.id != ir.module_fn)
+        .flat_map(|f| f.blocks.iter().flat_map(|b| &b.insts))
+        .any(|i| {
+            matches!(
+                i.kind,
+                InstKind::StoreGlobal { .. } | InstKind::Delete { .. }
+            )
+        });
+    if elsewhere || ir.constants.dynamic {
+        return false;
+    }
+    let mut stores = (shape.rpo().iter()).flat_map(|b| {
+        (body.block(*b).insts.iter()).filter_map(|i| match &i.kind {
+            InstKind::StoreGlobal { name, value } => Some((name.as_str(), *value)),
+            _ => None,
+        })
+    });
+    let Some(value) = stores
+        .by_ref()
+        .find(|(name, _)| *name == "__all__")
+        .map(|(_, v)| v)
+    else {
+        return false;
+    };
+    if stores.next().is_some() {
+        return false;
+    }
+    let walks = ListingWalks::new(ir, &[], &shape);
+    let source = |x: VarId| {
+        is_namespace(&walks, x)
+            || matches!(
+                shape.inst(shape.copy_root(x)).map(|i| &i.kind),
+                Some(InstKind::Call { callee_var, callee, args, kwargs, star_from: None, .. })
+                    if callee == "dir" && args.is_empty() && kwargs.is_empty()
+                        && listing_builtin(ir, &shape, &[], *callee_var, callee)
+            )
+    };
+    let binds =
+        |kind: &InstKind| matches!(kind, InstKind::StoreGlobal { name, .. } if name == "__all__");
+    lists_public_names(&walks, value, binds, source)
+}
+
+/// The element the one `append` of the list `acc` adds, when the function reads the list for
+/// nothing else but in the instructions `kept` accepts (and copies).
+fn one_append(shape: &FnShape<'_>, acc: VarId, kept: impl Fn(&InstKind) -> bool) -> Option<VarId> {
+    let mut element = None;
+    for inst in shape.f.blocks.iter().flat_map(|b| &b.insts) {
+        let reads = |v: &VarId| shape.copy_root(*v) == acc;
+        match &inst.kind {
+            InstKind::Copy { .. } => {}
+            InstKind::MethodCall {
+                recv, method, args, ..
+            } if method == "append" && reads(recv) => match &args[..] {
+                [arg] if !reads(arg) && element.is_none() => element = Some(shape.copy_root(*arg)),
+                _ => return None,
+            },
+            kind if kind.operands().iter().any(reads) => {
+                if !kept(kind) {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    element
+}
+
+/// Whether `v` is a list comprehension appending each element of a source `source` accepts,
+/// whose only filter is `not n.startswith("_")` (or none), and that the function reads for
+/// nothing else but the instructions `kept` accepts: it lists the public names of the source,
+/// and private ones only without the filter. From Python 3.12 the function runs the
+/// comprehension's loop itself (PEP 709); before, the comprehension is a function of its own
+/// (`__comp_<id>`), called with the iterable of its loop.
+fn lists_public_names(
+    w: &ListingWalks<'_, '_>,
+    v: VarId,
+    kept: impl Fn(&InstKind) -> bool,
+    source: impl Fn(VarId) -> bool,
+) -> bool {
+    let shape = w.shape;
+    let root = shape.copy_root(v);
+    match shape.inst(root).map(|i| &i.kind) {
+        Some(InstKind::AllocBuiltin {
+            kind: BuiltinKind::List,
+            elems,
+            ..
+        }) if elems.is_empty() => {
+            let Some(element) = one_append(shape, root, kept) else {
+                return false;
+            };
+            let iterable = shape.iterated_by(element);
+            iterable.is_some_and(|i| source(shape.copy_root(i))) && keeps_public(shape, element)
+        }
+        Some(InstKind::Call {
+            callee_var,
+            callee,
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        }) if kwargs.is_empty() => {
+            let Some(id) = heki_ir::comprehension_id(*callee_var, callee) else {
+                return false;
+            };
+            let comprehension = w.ir.function(heki_ir::FunctionId(id));
+            let inner = FnShape::new(comprehension);
+            let reads_call = (shape.f.blocks.iter().flat_map(|b| &b.insts)).any(|i| {
+                !matches!(i.kind, InstKind::Copy { .. })
+                    && !kept(&i.kind)
+                    && i.kind
+                        .operands()
+                        .iter()
+                        .any(|o| shape.copy_root(*o) == root)
+            });
+            let Some(first) = args.first().filter(|_| !reads_call) else {
+                return false;
+            };
+            let Some(acc) = returned_list(&inner) else {
+                return false;
+            };
+            let Some(element) = one_append(&inner, acc, |_| false) else {
+                return false;
+            };
+            // The comprehension's first loop takes the iterable its call passes first.
+            let iterable = inner.iterated_by(element).map(|i| inner.copy_root(i));
+            iterable.is_some_and(|i| inner.inst(i).is_none() && i == VarId(0))
+                && source(shape.copy_root(*first))
+                && keeps_public(&inner, element)
+        }
+        _ => false,
+    }
+}
+
+/// The empty list every return of the comprehension function `shape` gives.
+fn returned_list(shape: &FnShape<'_>) -> Option<VarId> {
+    let mut returned = shape.f.blocks.iter().filter_map(|b| match b.terminator {
+        Terminator::Return(Some(v)) => Some(Some(shape.copy_root(v))),
+        Terminator::Return(None) => Some(None),
+        _ => None,
+    });
+    let first = returned.next()??;
+    if !returned.all(|v| v == Some(first)) {
+        return None;
+    }
+    matches!(
+        shape.inst(first).map(|i| &i.kind),
+        Some(InstKind::AllocBuiltin { kind: BuiltinKind::List, elems, .. }) if elems.is_empty()
+    )
+    .then_some(first)
+}
+
+/// Whether the only filter of the loop that takes `element` is `not element.startswith("_")`, or
+/// there is none.
+fn keeps_public(shape: &FnShape<'_>, element: VarId) -> bool {
+    let Some((at, _)) = shape.defining(element) else {
+        return false;
+    };
+    let Some(lp) = shape.innermost(at) else {
+        return false;
+    };
+    let kind = |x: VarId| shape.inst(shape.copy_root(x)).map(|i| &i.kind);
+    (shape.f.blocks.iter())
+        .filter(|b| shape.in_body(lp, b.id))
+        .all(|b| match b.terminator {
+            Terminator::Branch { cond, .. } if shape.copy_root(cond) != element => {
+                let Some(InstKind::UnaryOp {
+                    op: UnaryOpKind::Not,
+                    operand,
+                    ..
+                }) = kind(cond)
+                else {
+                    return false;
+                };
+                matches!(kind(*operand), Some(InstKind::MethodCall { recv, method, args, .. })
+                    if method == "startswith"
+                        && shape.copy_root(*recv) == element
+                        && matches!(&args[..], [a] if shape.str_const(shape.copy_root(*a)) == Some("_")))
+            }
+            _ => true,
+        })
+}
+
+/// Whether every value the module's `__dir__` (the plain function `dir`) returns lists the
+/// module's namespace and only adds names to it: `sorted` or `list` of `globals()` or its keys,
+/// less a set of names that start with `_`, joined with a module global (`sorted(globals().keys()
+/// - {"__dir__", "_TABLE"} | _TABLE)`). Names a filter of `_` drops are no public names, so the
+/// public names it lists are those of the namespace, and those of the global joined.
+fn dir_lists_namespace(ir: &ModuleIr, dir: &IrFunction) -> bool {
+    let shape = FnShape::new(dir);
+    let walks = ListingWalks::new(ir, &[], &shape);
+    let budget = Budget::of_function(
+        "heki_effect::resolver::getattr_exports::dir_lists_namespace",
+        dir,
+    );
+    let kind = |x: VarId| shape.inst(shape.copy_root(x)).map(|i| &i.kind);
+    let private_names = |x: VarId| match kind(x) {
+        Some(InstKind::AllocBuiltin {
+            kind: BuiltinKind::Set,
+            elems,
+            ..
+        }) => (elems.iter()).all(|e| {
+            shape
+                .str_const(shape.copy_root(*e))
+                .is_some_and(|n| n.starts_with('_'))
+        }),
+        _ => false,
+    };
+    let link_of = |x: VarId| {
+        let x = shape.copy_root(x);
+        if is_namespace(&walks, x) {
+            return Ok(true);
+        }
+        match kind(x) {
+            Some(InstKind::Call {
+                callee_var,
+                callee,
+                args,
+                kwargs,
+                star_from: None,
+                ..
+            }) if matches!(callee.as_str(), "sorted" | "list")
+                && kwargs.is_empty()
+                && listing_builtin(ir, &shape, &[], *callee_var, callee) =>
+            {
+                match &args[..] {
+                    [a] => Err(*a),
+                    _ => Ok(false),
+                }
+            }
+            Some(InstKind::BinOp {
+                op: BinOpKind::Sub,
+                lhs,
+                rhs,
+                ..
+            }) if private_names(*rhs) => Err(*lhs),
+            Some(InstKind::BinOp {
+                op: BinOpKind::BitOr,
+                lhs,
+                rhs,
+                ..
+            }) if matches!(kind(*rhs), Some(InstKind::LoadGlobal { .. })) => Err(*lhs),
+            _ => Ok(false),
+        }
+    };
+    let returns: Vec<Option<VarId>> = (dir.blocks.iter())
+        .filter_map(|b| match b.terminator {
+            Terminator::Return(v) => Some(v),
+            _ => None,
+        })
+        .collect();
+    !returns.is_empty()
+        && returns
+            .into_iter()
+            .all(|v| v.is_some_and(|v| chain_end(&budget, v, &link_of).unwrap_or(false)))
 }
 
 /// [`is_builtin_load`] for the listing reads: in a module whose only binding behind the IR is

@@ -1,15 +1,23 @@
-//! `heki snapshot` and `MUT103` (`summary-effect-regression`).
+//! `heki snapshot`, `MUT103` (`summary-effect-regression`), and `IMP107` (`public-api-removed`).
 //!
-//! The snapshot stores, for every public function, its normalized interprocedural summary:
-//! mutated parameters, escaping parameters, mutated `self` attributes, and transitive execution
-//! effects. `MUT103` reports a function whose current summary has an element its snapshot entry
-//! lacks. A function is public as the typing specification reads a library's interface: a
-//! public module exports it, or it is a public member of an exported class
-//! (`ProjectDecls::public_paths`), and it is no code of a test module.
+//! The snapshot stores the public interface of the project ([`api::ApiSnapshot`]), which
+//! `IMP107` compares with, and, when `MUT103` is enabled, the normalized interprocedural summary
+//! of every public function: mutated parameters, escaping parameters, mutated `self` attributes,
+//! and transitive execution effects. `MUT103` reports a function whose current summary has an
+//! element its snapshot entry lacks. A function is public as the typing specification reads a
+//! library's interface: a public module exports it, or it is a public member of an exported
+//! class (`ProjectDecls::public_paths`), and it is no code of a test module.
+
+mod api;
+mod signature;
+
+pub use api::ApiSnapshot;
+pub(crate) use api::imp107;
 
 use crate::eff_rules::effect_name;
 use crate::{CheckContext, ModuleUnit};
 use heki_diagnostics::Diagnostic;
+use heki_effect::code_kind::CodeKind;
 use heki_effect::{AttrKeyPath, EffectSummary, FuncKey, ProjectDecls, ProjectIndex, func_qualname};
 use heki_ir::IrFunction;
 use heki_kb::ExecEffectKind;
@@ -56,8 +64,12 @@ pub struct SummarySnapshot {
     /// The version of heki that wrote the file: another version may read the code differently,
     /// so a report may come from what heki sees and not from the code.
     pub heki: String,
-    /// The summary of every public function, by `module:qualname`.
-    pub functions: BTreeMap<String, SnapshotEntry>,
+    /// The public interface of the project, which `IMP107` compares with.
+    pub api: ApiSnapshot,
+    /// The summary of every public function, by `module:qualname`, which `MUT103` compares
+    /// with. Left out when `MUT103` was not enabled where the file was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub functions: Option<BTreeMap<String, SnapshotEntry>>,
 }
 
 /// The version field alone of a snapshot file, whatever its other fields.
@@ -198,19 +210,36 @@ fn public_functions<'u>(
 }
 
 impl SummarySnapshot {
-    pub fn build(units: &[ModuleUnit<'_>], index: &ProjectIndex) -> Self {
-        let mut functions = BTreeMap::new();
+    /// The snapshot of `units`: their public interface, and the summaries of their public
+    /// functions when `effects` (`MUT103` is enabled). `layout` and `config` decide which
+    /// modules the project distributes ([`api::ApiSnapshot::build`]).
+    pub fn build(
+        units: &[ModuleUnit<'_>],
+        index: &ProjectIndex,
+        layout: crate::ProjectLayout<'_>,
+        config: &heki_env::HekiConfig,
+        effects: bool,
+    ) -> Self {
         let decls = index.project_decls();
-        for unit in units {
-            for (name, (key, f)) in public_functions(index, &decls, unit) {
-                if let Some(s) = index.summary(&key) {
-                    functions.insert(name, entry(s, f));
+        let functions = effects.then(|| {
+            let mut functions = BTreeMap::new();
+            for unit in units {
+                for (name, (key, f)) in public_functions(index, &decls, unit) {
+                    if let Some(s) = index.summary(&key) {
+                        functions.insert(name, entry(s, f));
+                    }
                 }
             }
-        }
+            functions
+        });
+        let distributed = |unit: &ModuleUnit<'_>| {
+            let module = unit.input.module_name.as_str();
+            layout.code_kind(&unit.input.path, module, config, &decls) == CodeKind::Package
+        };
         Self {
             version: SNAPSHOT_VERSION,
             heki: heki_env::VERSION.to_owned(),
+            api: ApiSnapshot::build(units, index, &decls, distributed),
             functions,
         }
     }
@@ -220,13 +249,21 @@ impl SummarySnapshot {
     /// A record names its module before the last `:` of its key: a qualified name never holds
     /// one, a module name may (the file `a:b.py`).
     pub fn keeping(self, earlier: Self, decides: impl Fn(&str) -> bool) -> Self {
-        let mut functions: BTreeMap<String, SnapshotEntry> = (earlier.functions.into_iter())
-            .filter(|(name, _)| !decides(name.rsplit_once(':').map_or(name.as_str(), |(m, _)| m)))
-            .collect();
-        functions.extend(self.functions);
+        let functions = self.functions.map(|now| {
+            let mut functions: BTreeMap<String, SnapshotEntry> = (earlier.functions)
+                .into_iter()
+                .flatten()
+                .filter(|(name, _)| {
+                    !decides(name.rsplit_once(':').map_or(name.as_str(), |(m, _)| m))
+                })
+                .collect();
+            functions.extend(now);
+            functions
+        });
         Self {
             version: SNAPSHOT_VERSION,
             heki: self.heki,
+            api: self.api.keeping(earlier.api, &decides),
             functions,
         }
     }
@@ -278,8 +315,8 @@ pub(crate) fn mut103(cx: &CheckContext<'_>, snapshot: &SummarySnapshot, out: &mu
             continue;
         }
         for (name, (key, f)) in public_functions(cx.index, cx.decls, unit) {
-            let (Some(before), Some(now)) = (snapshot.functions.get(&name), cx.index.summary(&key))
-            else {
+            let before = snapshot.functions.as_ref().and_then(|f| f.get(&name));
+            let (Some(before), Some(now)) = (before, cx.index.summary(&key)) else {
                 continue;
             };
             let now = entry(now, f);

@@ -9,8 +9,8 @@
 //! - Family 3 (`OPT`): Complexity Rewrite (`OPT101`, `OPT102`, `OPT103`, `OPT110`, `OPT111`,
 //!   `OPT112`, `OPT113`, `OPT120`, `OPT121`, `OPT130`); `OPT112` / `OPT113` are Advisory-lane
 //!   reports without a rewrite.
-//! - Family 4 (`IMP`): Imports (`IMP101`, `IMP102`, `IMP104`, `IMP105`, `IMP106`, `IMP201`, `IMP202`,
-//!   `IMP302`)
+//! - Family 4 (`IMP`): Imports (`IMP101`, `IMP102`, `IMP104`, `IMP105`, `IMP106`, `IMP107`,
+//!   `IMP201`, `IMP202`, `IMP302`)
 
 pub mod allowance_uses;
 pub mod blind_spots;
@@ -64,7 +64,7 @@ pub use selection::{
     EffectiveSelectors, RECOMMEND_HINT, RuleSelection, SelectionError, Selectors, checked_line,
     heuristic_hint, not_failing_note, shows_next_steps,
 };
-pub use snapshot::{SNAPSHOT_FILE, SnapshotError, SummarySnapshot};
+pub use snapshot::{ApiSnapshot, SNAPSHOT_FILE, SnapshotError, SummarySnapshot};
 pub use unit::ModuleUnit;
 
 use allowance_uses::{AllowanceUses, Judging, par};
@@ -951,6 +951,20 @@ pub const CORE_RULES: &[RuleMeta] = &[
         doc: include_str!("../rule-docs/IMP106.md"),
     },
     RuleMeta {
+        code: "IMP107",
+        slug: "public-api-removed",
+        family: RuleFamily::Imp,
+        certainty: Certainty::Exact,
+        activation: Activation::Default,
+        consequence: Consequence::Bug,
+        size_dependent_fix: false,
+        unsafe_fix: false,
+        auto_fix_default: false,
+        resolved_code: None,
+        summary: "A public module, a name a module exports, a public member of an exported class, or a call of a public function that the summary snapshot records and the project no longer gives or takes: code outside the project that uses it fails.",
+        doc: include_str!("../rule-docs/IMP107.md"),
+    },
+    RuleMeta {
         code: "IMP201",
         slug: "import-boundary-violation",
         family: RuleFamily::Imp,
@@ -1581,11 +1595,15 @@ impl Explain for RuleConfigError {
 }
 
 /// Inputs beyond the Advisory lane: the Layer 1 KB for `OPT` (Soundness lane) and the saved
-/// summary snapshot for `MUT103`.
+/// summary snapshot for `MUT103` and `IMP107`.
 pub struct CheckExtras<'a> {
     pub soundness_kb: &'a EffectiveSoundnessKb,
-    /// `None`: no snapshot was loaded (`MUT103` reports nothing).
+    /// `None`: no snapshot was loaded (`MUT103` and `IMP107` report nothing).
     pub snapshot: Option<&'a SummarySnapshot>,
+    /// Whether the paths of a run over part of the project cover the file at a project-relative
+    /// path, one that exists or not (`project::RunScope::covered`); `None` for a run over the
+    /// whole project.
+    pub covered: Option<&'a (dyn Fn(&str) -> bool + Sync)>,
     /// Declarations of every indexed module, when the caller keeps them up to date (the LSP
     /// engine); otherwise they are built from the index.
     pub decls: Option<&'a ProjectDecls>,
@@ -1741,14 +1759,19 @@ pub(crate) struct CheckContext<'a> {
     /// declarations alone, which runs no rule.
     shared: Option<&'a ProjectShared>,
     pub(crate) table_selections: selector::TableSelections,
+    /// [`CheckExtras::covered`].
+    covered: Option<&'a (dyn Fn(&str) -> bool + Sync)>,
 }
 
 /// Whether [`check_project`] runs the rule `code` on the file at the project-relative `rel_path`:
-/// `selection` enables it there, and `MUT103` also needs the summary snapshot it compares with
-/// (`snapshot`).
+/// `selection` enables it there, and `MUT103` and `IMP107` also need the summary snapshot they
+/// compare with (`snapshot`).
 pub fn runs_on(selection: &RuleSelection, snapshot: bool, code: &str, rel_path: &str) -> bool {
-    selection.is_enabled_for(code, rel_path) && (code != "MUT103" || snapshot)
+    selection.is_enabled_for(code, rel_path) && (!SNAPSHOT_RULES.contains(&code) || snapshot)
 }
+
+/// The rules that compare with the summary snapshot: they run only when one is loaded.
+pub const SNAPSHOT_RULES: [&str; 2] = ["MUT103", "IMP107"];
 
 /// Whether `--fix` applies the fix of `d` without options, and the language server offers it as
 /// the preferred quick fix: a `safe` + `unconditional` rule's, or a suppression report's.
@@ -2155,6 +2178,7 @@ fn check_context<'a>(
         allowance_uses: extras.allowance_uses,
         shared: Some(shared),
         table_selections: Default::default(),
+        covered: extras.covered,
     }
 }
 
@@ -2231,6 +2255,7 @@ pub fn check_project(
     }
     if let Some(snap) = extras.snapshot {
         snapshot::mut103(&cx, snap, &mut out);
+        snapshot::imp107(&cx, &snap.api, &mut out);
     }
     let (readonly, reads) = &judged.readonly;
     ReadLog::replay(cx.decls, Arc::clone(reads));
@@ -2464,6 +2489,7 @@ impl<'a> CheckContext<'a> {
             allowance_uses: None,
             shared: None,
             table_selections: Default::default(),
+            covered: None,
         }
     }
 
@@ -2490,6 +2516,12 @@ impl<'a> CheckContext<'a> {
         }
         fixed.comprehensions.clear();
         Cow::Owned(fixed)
+    }
+
+    /// Whether the run covers the file at the project-relative path `rel`, one that exists or
+    /// not ([`CheckExtras::covered`]).
+    pub fn covers(&self, rel: &str) -> bool {
+        self.covered.is_none_or(|covered| covered(rel))
     }
 
     /// The kind of code of the project module `module`, defined in the file `path`.

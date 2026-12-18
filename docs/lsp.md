@@ -204,7 +204,7 @@ When the client supports watching files, the server registers for
 
 - Python files (`**/*.{py,pyi}`).
 - the configuration: `pyproject.toml`, `heki.toml`, `.heki.toml`, and the summary snapshot of
-  `MUT103`.
+  `MUT103` and `IMP107`.
 - the ignore files: `.gitignore`, `.ignore`, `.hekiignore`.
 - TOML files, for the Ratchet baseline.
 - the baseline file `baseline` names in the configuration and the files it pulls in with

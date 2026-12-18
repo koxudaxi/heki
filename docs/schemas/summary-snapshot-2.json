@@ -1,5 +1,44 @@
 {
   "$defs": {
+    "ApiSnapshot": {
+      "additionalProperties": false,
+      "description": "The public interface of the project, as `heki snapshot` writes it.",
+      "properties": {
+        "classes": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "By public path of a class, its public members, those of its project bases included.",
+          "type": "object"
+        },
+        "functions": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "By public path of a function or method, its parameters as Python writes them, the\nreceiver of a method left out and each default written `...`:\n`(source, /, mode=..., *, strict=...)`. Left out for a function whose parameters heki\ndoes not know: a decorator may change them, or the module defines it more than once.",
+          "type": "object"
+        },
+        "modules": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "By public module of a package the project distributes, the public names it exports.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "modules",
+        "classes",
+        "functions"
+      ],
+      "type": "object"
+    },
     "SnapshotEntry": {
       "additionalProperties": false,
       "description": "The normalized summary of one public function.",
@@ -41,12 +80,19 @@
   "additionalProperties": false,
   "description": "Normalized summaries keyed by `module:qualname`.",
   "properties": {
+    "api": {
+      "$ref": "#/$defs/ApiSnapshot",
+      "description": "The public interface of the project, which `IMP107` compares with."
+    },
     "functions": {
       "additionalProperties": {
         "$ref": "#/$defs/SnapshotEntry"
       },
-      "description": "The summary of every public function, by `module:qualname`.",
-      "type": "object"
+      "description": "The summary of every public function, by `module:qualname`, which `MUT103` compares\nwith. Left out when `MUT103` was not enabled where the file was written.",
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "heki": {
       "description": "The version of heki that wrote the file: another version may read the code differently,\nso a report may come from what heki sees and not from the code.",
@@ -63,7 +109,7 @@
   "required": [
     "version",
     "heki",
-    "functions"
+    "api"
   ],
   "title": "heki snapshot, the summary snapshot file",
   "type": "object"
