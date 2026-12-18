@@ -609,10 +609,11 @@ fn extract_module(
     file
 }
 
-/// The value a contract ties a read, write, or call through a value of `val` to: the one an
-/// open value holds when only a class call heki does not type as a new instance opened it
-/// ([`Open::Made`]), as for any instance of the class, any other as it is. A value open for
-/// another reason is tied to no class.
+/// The value the contracts and the helpers handed it tie a read, write, or call through a value
+/// of `val` to: the one an open value holds when only a class call heki does not type as a new
+/// instance opened it ([`Open::Made`]), as for any instance of the class, any other as it is.
+/// A value open for another reason is tied to no class. The calls through it stay one
+/// candidate ([`Extractor::targets_at`] reads its type).
 fn tied(val: &Val) -> &Val {
     match val {
         Val::Open(held, Open::Made) => held,
@@ -2872,7 +2873,7 @@ impl<'a> Extractor<'a> {
 
     /// The project class of `var`, when it is an instance of one class.
     fn project_class(&self, var: VarId) -> Option<String> {
-        match self.val(var)? {
+        match tied(self.val(var)?) {
             Val::Inst(c, _) if self.cx.project.is_project_class(c) => Some(c.clone()),
             _ => None,
         }
@@ -2883,7 +2884,7 @@ impl<'a> Extractor<'a> {
     /// every class it may be, as for a lone class ([`EffectSummary::typed_params`]).
     fn typed_by_project(&self, var: VarId) -> bool {
         let project = self.cx.project;
-        match self.val(var) {
+        match self.val(var).map(tied) {
             Some(Val::Inst(c, _)) => project.is_project_class(c),
             Some(Val::Union(cs)) => cs
                 .iter()
@@ -4211,7 +4212,7 @@ impl<'a> Extractor<'a> {
         if matches!(self.param_alias.get(&var), Some((_, None))) {
             return (None, false);
         }
-        match self.val(var) {
+        match self.val(var).map(tied) {
             Some(Val::Inst(class, reach)) => (
                 Some(self.cx.project.lineage(class, false)),
                 reach.is_exact(),
