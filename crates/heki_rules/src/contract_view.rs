@@ -1212,7 +1212,7 @@ fn defaults_tables(out: &mut String, styles: &Stylesheet, defaults: &[DefaultsRe
         let rows: Vec<Vec<(Cell, String)>> = (table.keys.iter())
             .map(|k| {
                 if k.take * 2 < k.tables {
-                    most_set_another.push(format!("{}-defaults `{}`", table.kind, k.key));
+                    most_set_another.push(format!("{}-defaults `{}`{at}", table.kind, k.key));
                 }
                 let setting = format!("{} = {}", k.key, shown_value(&k.value));
                 vec![(Cell::Plain, setting), (Cell::Plain, taken(k))]

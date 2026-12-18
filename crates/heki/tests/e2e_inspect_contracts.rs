@@ -878,7 +878,7 @@ Defaults tables (a table that leaves a key out takes its value from here):
     subclasses = true  1 of 1 take it
   readonly-returns-defaults (heki.toml:24), for 1 readonly-returns table(s):
     deep = false  0 of 1 take it, 1 set true
-  Keys most of their tables set another value for: call-owners-defaults `allowed-callers`, call-owners-defaults `subclasses`, readonly-returns-defaults `deep`.
+  Keys most of their tables set another value for: call-owners-defaults `allowed-callers` (heki.toml:3), call-owners-defaults `subclasses` (heki.toml:3), readonly-returns-defaults `deep` (heki.toml:24).
 "#
     );
     let (report, _) = json_of(&p, &[]);
@@ -982,6 +982,7 @@ fn an_entry_naming_a_package_whose_modules_hold_the_accesses_gets_the_glob() {
             glob("shop.core", json!("shop.core.*")),
             glob("shop.models.Order", Value::Null),
             glob("shop.models", Value::Null),
+            glob("shop", Value::Null),
             glob("shop.models", Value::Null),
             glob("shop.parts", Value::Null),
         ]

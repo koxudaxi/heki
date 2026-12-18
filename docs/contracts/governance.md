@@ -498,8 +498,8 @@ Modules named one function at a time:
   hold its value and which other values the others set:
   `subclasses = false  2 of 28 take it, 26 set true`. A table takes a key from the defaults table
   of its own file first, then from the main file's. The last line names the keys most of their
-  tables set another value for: with that value in the defaults table, those tables could leave
-  the key out.
+  tables set another value for, each with the place of its defaults table: with that value in
+  the defaults table, those tables could leave the key out.
 - The text shows the 20 contracts with the most entries, at most 10 entries of each, and the
   lists naming at least 3 functions or methods of one module one at a time. JSON output
   (`--output-format json`, [inspect-contracts-1](../schemas/inspect-contracts-1.json)) gives
