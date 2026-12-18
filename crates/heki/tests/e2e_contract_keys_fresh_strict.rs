@@ -5388,45 +5388,6 @@ fn a_class_variable_store_is_a_write_of_the_targets_naming_it() {
     );
 }
 
-/// Inside `__new__`, what `super().__new__(cls, ...)`, `object.__new__(cls)` and a library
-/// type's `Base.__new__(cls, ...)` give is an instance of the class: a write on it is the
-/// class's own, judged as a write of that class, not one on an object of unknown class
-/// (`Plain.__new__` writes in its own initializer, as `__init__` does on `self`). A write on an
-/// untyped parameter stays unresolved.
-#[test]
-fn a_write_on_what_new_allocates_is_one_of_the_class() {
-    let p = Project::new("new_allocation");
-    p.write(
-        "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n\
-         [[tool.heki.write-owners]]\nname = \"codes\"\n\
-         targets = [\"pkg.model.Code.text\", \"pkg.model.Plain.mark\", \"pkg.model.Plain.parent\", \"pkg.model.Pair.mark\"]\n\
-         allowed-writers = [\"pkg.store.*\"]\nunresolved = \"report\"\n",
-    )
-    .write("pkg/__init__.py", "")
-    .write(
-        "pkg/model.py",
-        "class Code(str):\n    def __new__(cls, text: str) -> \"Code\":\n        obj = super().__new__(cls, text)\n        obj.text = text\n        return obj\n\n\n\
-         class Plain:\n    def __new__(cls) -> \"Plain\":\n        obj = object.__new__(cls)\n        obj.mark = 1\n        return obj\n\n\n\
-         class Pair(tuple):\n    def __new__(cls, items: tuple) -> \"Pair\":\n        made = tuple.__new__(cls, items)\n        made.mark = 2\n        return made\n\n\n\
-         def link(child, node) -> None:\n    child.parent = node\n",
-    );
-    let m = "pkg/model.py";
-    let diags = diagnostics(&p, &[]);
-    assert_eq!(
-        found(&diags),
-        vec![
-            d(m, 4, "MUT201", "Code.__new__", "pkg.model.Code.text"),
-            d(m, 18, "MUT201", "Pair.__new__", "pkg.model.Pair.mark"),
-            d(m, 23, "MUT205", "link", "parent"),
-        ]
-    );
-    assert_eq!(
-        message_at(&diags, m, 18),
-        "`Pair.__new__` writes `pkg.model.Pair.mark` (by attribute) outside the write owners of `codes`"
-    );
-}
-
 const CLASS_OBJECT_PARSER: &str = r#"from typing import ClassVar
 
 
@@ -5588,4 +5549,43 @@ fn writes_through_a_class_object_are_writes_of_the_class_attribute() {
         .filter(|f| f.0 == m || f.3 == "typed_class")
         .collect();
     assert_eq!(own, vec![d(u, 10, "MUT201", "typed_class", mode)]);
+}
+
+/// Inside `__new__`, what `super().__new__(cls, ...)`, `object.__new__(cls)` and a library
+/// type's `Base.__new__(cls, ...)` give is an instance of the class: a write on it is the
+/// class's own, judged as a write of that class, not one on an object of unknown class
+/// (`Plain.__new__` writes in its own initializer, as `__init__` does on `self`). A write on an
+/// untyped parameter stays unresolved.
+#[test]
+fn a_write_on_what_new_allocates_is_one_of_the_class() {
+    let p = Project::new("new_allocation");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"codes\"\n\
+         targets = [\"pkg.model.Code.text\", \"pkg.model.Plain.mark\", \"pkg.model.Plain.parent\", \"pkg.model.Pair.mark\"]\n\
+         allowed-writers = [\"pkg.store.*\"]\nunresolved = \"report\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/model.py",
+        "class Code(str):\n    def __new__(cls, text: str) -> \"Code\":\n        obj = super().__new__(cls, text)\n        obj.text = text\n        return obj\n\n\n\
+         class Plain:\n    def __new__(cls) -> \"Plain\":\n        obj = object.__new__(cls)\n        obj.mark = 1\n        return obj\n\n\n\
+         class Pair(tuple):\n    def __new__(cls, items: tuple) -> \"Pair\":\n        made = tuple.__new__(cls, items)\n        made.mark = 2\n        return made\n\n\n\
+         def link(child, node) -> None:\n    child.parent = node\n",
+    );
+    let m = "pkg/model.py";
+    let diags = diagnostics(&p, &[]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(m, 4, "MUT201", "Code.__new__", "pkg.model.Code.text"),
+            d(m, 18, "MUT201", "Pair.__new__", "pkg.model.Pair.mark"),
+            d(m, 23, "MUT205", "link", "parent"),
+        ]
+    );
+    assert_eq!(
+        message_at(&diags, m, 18),
+        "`Pair.__new__` writes `pkg.model.Pair.mark` (by attribute) outside the write owners of `codes`"
+    );
 }
