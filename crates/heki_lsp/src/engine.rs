@@ -3303,7 +3303,19 @@ mod tests {
                 ("pkg/top.py", top),
             ],
         );
-        let mut ws = folder.load();
+        let load = || {
+            let paths = [folder.0.clone()];
+            let opts = ProjectOptions {
+                paths: &paths,
+                ..ProjectOptions::default()
+            };
+            let texts = RunTexts::new(&Source::read_text);
+            let (ws, errors) =
+                Workspace::load(&opts, &Selectors::default(), None, Facts::Inspect, &texts).unwrap();
+            assert!(errors.is_empty(), "{errors:?}");
+            ws
+        };
+        let mut ws = load();
         let texts = RunTexts::new(&Source::read_text);
         let edited = format!("# network helpers\n{low}");
         folder.write("pkg/low.py", &edited);
@@ -3315,7 +3327,7 @@ mod tests {
         let rechecked = outcome.rechecked.clone();
         let out = ws.refresh_edited(outcome.affected, outcome.rechecked, &Source::read, &texts);
         assert_eq!(ws.stats().dependent_reanalyses, 0);
-        let mut fresh = folder.load();
+        let mut fresh = load();
         for path in rechecked {
             let text = std::fs::read_to_string(&path).unwrap();
             let want = fresh.diagnose(&path, &text, &texts);
