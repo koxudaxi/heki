@@ -4555,8 +4555,8 @@ impl<'c, 'f> Classifier<'c, 'f> {
         let library = |c: &&str| !project.is_project_class(c) && !of_any_class(c);
         for class in classes.into_iter().filter(library) {
             if kb.rows_of(class).next().is_none() {
-                let package = |c: &str| c.split('.').next();
-                noted.extend(looking_up().filter(|c| package(c) == package(class)));
+                let package = class.split('.').next();
+                noted.extend(looking_up().filter(|c| c.split('.').next() == package));
             } else if kb.rows_of(class).any(looks_up) {
                 noted.push(class);
             }
