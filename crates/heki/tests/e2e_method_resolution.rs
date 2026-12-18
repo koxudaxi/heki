@@ -2445,8 +2445,9 @@ async def direct(lock: Lock):
 
 /// What heki reads of the last `class` statement only (its body, an instance store, a store after
 /// a base's body) gives no exact claim on a class defined in both branches of an `if`: an
-/// instance store, a rebinding after a base's body reached through `super()` and the class
-/// object, and constructing the class leave heuristic reports. An alias in the other
+/// instance store and constructing the class leave heuristic reports. A rebinding after a
+/// base's body on every path of the module, to a function the module defines, is what
+/// `super()` and the class object reach on either branch (`Backend.flush = noop`): no report. An alias in the other
 /// statement's body binds the name there, to a value heki does not follow: no report, as on a
 /// class defined once. A value of a class defined once keeps its claim where the other branch's
 /// class derives from another class (`client: Remote`). A class defined twice reaching a
@@ -2512,14 +2513,14 @@ else:
 class Child(Client):
     async def close(self):
         try:
-            super().flush()  # EFF101 [heuristic]
+            super().flush()
         except AttributeError:
             pass
 
 
 async def close(client: Client):
     try:
-        Client.flush(client)  # EFF101 [heuristic]
+        Client.flush(client)
     except AttributeError:
         pass
 "#,

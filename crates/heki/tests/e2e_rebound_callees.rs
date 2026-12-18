@@ -370,7 +370,9 @@ fn a_name_its_own_module_binds_again_is_no_exact_target() {
     );
 }
 
-/// The calls within the module defining the names see its stores too.
+/// The calls within the module defining the names see its stores too: a store on the class
+/// object past its body, on every path, binds the method to the function stored (`C.stored =
+/// fast`), which waits for nothing.
 const IN_MODULE: &str = r#"import time
 
 
@@ -407,7 +409,7 @@ async def calls_kept():
 
 
 async def calls_stored(c: C):
-    c.stored()  # EFF101 [heuristic]
+    c.stored()
 
 
 async def calls_method_kept(c: C):

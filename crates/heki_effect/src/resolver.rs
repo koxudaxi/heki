@@ -19043,13 +19043,31 @@ fn class_attrs_rebound(
     }
 }
 
-/// The starts of the instructions of the module or class body `f` that may run code, outside
-/// the annotations it evaluates ([`inst_runs_code`]), and of the tests of a value's truth that
-/// may.
+/// The starts of the instructions of the module body `f` that may run code ([`body_runs`]).
 fn code_runs(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
     f: &IrFunction,
+    base_runs: &mut FxHashMap<String, bool>,
+) -> Vec<u32> {
+    // Whether the body of each class of the module runs code, the innermost first: a body is
+    // made before the bodies of the class statements in it (their ids are greater).
+    let mut classes: FxHashMap<FunctionId, bool> = FxHashMap::default();
+    for g in (input.ir.functions.iter().rev()).filter(|g| g.is_class_body) {
+        let runs = !body_runs(input, decls, g, &classes, base_runs).is_empty();
+        classes.insert(g.id, runs);
+    }
+    body_runs(input, decls, f, &classes, base_runs)
+}
+
+/// The starts of the instructions of the module or class body `f` that may run code, outside
+/// the annotations it evaluates ([`inst_runs_code`]), and of the tests of a value's truth that
+/// may. `classes` tells, of each class body made in `f`, whether it runs code.
+fn body_runs(
+    input: &ModuleInput<'_>,
+    decls: &ModuleDecls,
+    f: &IrFunction,
+    classes: &FxHashMap<FunctionId, bool>,
     base_runs: &mut FxHashMap<String, bool>,
 ) -> Vec<u32> {
     // The annotations are sorted by function and span: the last of `f`'s starting at or before
@@ -19080,7 +19098,7 @@ fn code_runs(
         .collect::<Vec<u32>>();
     insts()
         .filter(|i| !annotated(i.span))
-        .filter(|i| inst_runs_code(input, decls, &defs, &i.kind, base_runs))
+        .filter(|i| inst_runs_code(input, decls, &defs, &i.kind, classes, base_runs))
         .map(|i| i.span.start)
         .chain(tests)
         .collect()
@@ -19092,12 +19110,13 @@ fn code_runs(
 /// a string, storing an attribute, reading one of a module or of a class the module defines,
 /// and making a function or a class whose statement runs no code: no decorator but `property`,
 /// `staticmethod`, `classmethod` and a property's `setter`, no metaclass heki does not know, no
-/// base that may run code ([`base_runs_code`]), and a body that runs none ([`code_runs`]).
+/// base that may run code ([`base_runs_code`]), and a body that runs none (`classes`).
 fn inst_runs_code(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
     defs: &FxHashMap<VarId, &InstKind>,
     kind: &InstKind,
+    classes: &FxHashMap<FunctionId, bool>,
     base_runs: &mut FxHashMap<String, bool>,
 ) -> bool {
     let inert = |d: &String| {
@@ -19136,7 +19155,7 @@ fn inst_runs_code(
                     && (decls.classes.get(&made.qualname).is_none_or(|c| {
                         c.custom_metaclass
                             || (c.bases.iter()).any(|b| base_runs_code(decls, b, base_runs))
-                    }) || !code_runs(input, decls, made, base_runs).is_empty())
+                    }) || classes.get(id).is_none_or(|&runs| runs))
         }
         _ => true,
     }

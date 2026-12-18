@@ -245,10 +245,7 @@ const KNOWN_READS: &[(&str, usize, &[&str], &str)] = &[
     (
         "members_inherited_from_a_stdlib_container_through_a_deep_hierarchy",
         200,
-        &[
-            "index ProjectDecls::modules",
-            "index ProjectDecls::subclasses",
-        ],
+        &["index ProjectDecls::subclasses"],
         "the MRO of each class of the chain walks its bases (`depth_first_bases`), as deep as the chain",
     ),
     (
