@@ -3307,10 +3307,12 @@ async def abstract_metaclass_calling_the_next_call():
 /// object of another class. A class taking `__new__` from `object` or a library base runs its
 /// `__init__`. A method called on what a project `__new__` returns has its class's method as one
 /// candidate only, also on an instance it keeps and through a function or an attribute holding
-/// it, while an enumeration's call gives one of its members.
+/// it or a function handing it back, while an enumeration's call gives one of its members and a
+/// `__new__` only type checkers see binds none.
 const NEW_METHODS: &str = r#"import enum
 import sys
 import time
+from typing import TYPE_CHECKING
 
 
 class LocalClient:
@@ -3442,6 +3444,39 @@ async def method_through_a_function_returning_it():
 
 async def method_of_an_enumeration_member():
     Color("red").save()  # EFF101
+
+
+writers = []
+
+
+def track(writer):
+    writers.append(writer)
+    return writer
+
+
+def keep(writer: Writer) -> Writer:
+    return writer
+
+
+class Declared:
+    if TYPE_CHECKING:
+
+        def __new__(cls, path: str) -> "Declared": ...
+
+    def __init__(self, path):
+        self.path = path
+
+    def save(self):
+        time.sleep(1)
+
+
+async def method_through_a_function_handing_it_back():
+    track(writer=Writer(offline=True)).save()  # EFF101 [heuristic]
+    keep(Writer(offline=True)).save()  # EFF101 [heuristic]
+
+
+async def new_only_type_checkers_see():
+    Declared("log").save()  # EFF101
 "#;
 
 /// A class decorator that is a project function returning another object than the class it is

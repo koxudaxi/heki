@@ -1425,6 +1425,11 @@ pub struct ArgFact {
     /// constant, a display or comprehension, or a buffer the code constructs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exact: bool,
+    /// `class` is one candidate of the value's class only: what typed the value may have given
+    /// an object of another class (a project `__new__`), so a call handing it back gives one
+    /// candidate too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
     /// Whether the value is true, when the analysis knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truthy: Option<bool>,

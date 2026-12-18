@@ -2292,8 +2292,9 @@ impl FunctionDecl {
     /// What a call gives when every return gives the argument the call binds to one parameter
     /// ([`Self::returns_param`]): an instance of the argument's class where it is narrower than
     /// `declared`, what the declarations say the call gives (`def stamped(error: E) -> E` with
-    /// `E` bound to a base class, or no annotation), else `declared`. A receiver handed back
-    /// (`return self`) is no argument `arg` tells of.
+    /// `E` bound to a base class, or no annotation), else `declared`, one candidate where the
+    /// argument is ([`ArgFact::open`]). A receiver handed back (`return self`) is no argument
+    /// `arg` tells of.
     pub(crate) fn handed_back_for(
         &self,
         project: &ProjectDecls,
@@ -2302,15 +2303,17 @@ impl FunctionDecl {
         declared: Option<Ty>,
         arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
     ) -> Option<Ty> {
-        let class = match self.returns_param {
-            Some((k, None)) if k >= first => self.passed_to(k, first, arg).and_then(|a| a.class),
+        let passed = match self.returns_param {
+            Some((k, None)) if k >= first => self.passed_to(k, first, arg),
             _ => None,
         };
-        let Some(handed) = class.map(Ty::inst) else {
+        let Some(handed) = passed.as_ref().and_then(passed_instance) else {
             return declared;
         };
-        match &declared {
-            Some(d) if !project.narrower(&handed, d, kb) => declared,
+        match declared {
+            Some(d) if !project.narrower(&handed, &d, kb) => {
+                Some(if handed.is_open() { d.opened() } else { d })
+            }
             _ => Some(handed),
         }
     }
@@ -2416,8 +2419,7 @@ impl FunctionDecl {
             match self.passed_to(k, first, &mut arg) {
                 None => {}
                 Some(ArgFact { class: Some(c), .. }) if c == "builtins.NoneType" => {}
-                Some(ArgFact { class: Some(c), .. }) => out = out.join(&Ty::inst(c))?,
-                Some(_) => return None,
+                Some(a) => out = out.join(&passed_instance(&a)?)?,
             }
         }
         Some(out)
@@ -10644,15 +10646,17 @@ impl ProjectDecls {
         mro.iter().any(|c| ENUMS.contains(&c.as_str())) || self.binds_new_along(mro, asker)
     }
 
-    /// Whether a project class along the MRO `mro` binds `__new__`, in its body or after it
+    /// Whether a project class along the MRO `mro` binds `__new__`, in its body (a `def` only
+    /// type checkers see binds nothing, [`Self::body_binding`]) or after it
     /// ([`Self::lookup_rebound`]; [`Self::bound_after_body`], also a class decorator's or an
     /// `__init_subclass__`'s store on the class it is handed): heki does not follow what it
     /// returns, an object of another class or an instance an earlier call made.
     fn binds_new_along(&self, mro: &[String], asker: Asker) -> bool {
-        mro.iter().any(|c| {
-            self.read(|k| k.note(KeyKind::ClassFact, c));
-            self.own_method(c, "__new__").is_some()
-                || (self.class(c)).is_some_and(|decl| decl.members.contains("__new__"))
+        (mro.iter()).any(|c| {
+            !matches!(
+                self.body_binding(c, "__new__"),
+                Own::Unbound | Own::Declared(_)
+            )
         }) || self.bound_after_body(mro, "__new__", asker)
             || self.lookup_rebound(mro, "__new__", asker)
     }
@@ -18411,6 +18415,13 @@ pub(crate) fn arg_fact<'i>(
         flags: set_flags(&def, &name_of, var),
         ..ArgFact::default()
     }
+}
+
+/// An instance of the class `arg` says a call passes, one candidate where the value is
+/// ([`ArgFact::open`]).
+fn passed_instance(arg: &ArgFact) -> Option<Ty> {
+    let t = Ty::inst(arg.class.as_deref()?);
+    Some(if arg.open { t.opened() } else { t })
 }
 
 /// The class of `var` when it is the constant `None`, so a catalog case can test for an

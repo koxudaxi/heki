@@ -3942,19 +3942,22 @@ impl<'e, 'a> Engine<'e, 'a> {
                     Ty::Ref(fqn) => Some(fqn.clone()),
                     _ => None,
                 };
-                resolver::arg_fact(
-                    |d| self.shape.inst(d),
-                    class,
-                    name_of,
-                    &|fqn| {
-                        (self.cx.project)
-                            .followed_module_variable(fqn, None, &self.cx.library)
-                            .map(|o| o.class)
-                    },
-                    &|inst| self.cx.module_constant(inst, &name_of),
-                    &|inst| self.cx.names_file_constant(inst, &name_of),
-                    v,
-                )
+                ArgFact {
+                    open: self.need(v).ok().flatten().is_some_and(Ty::is_open),
+                    ..resolver::arg_fact(
+                        |d| self.shape.inst(d),
+                        class,
+                        name_of,
+                        &|fqn| {
+                            (self.cx.project)
+                                .followed_module_variable(fqn, None, &self.cx.library)
+                                .map(|o| o.class)
+                        },
+                        &|inst| self.cx.module_constant(inst, &name_of),
+                        &|inst| self.cx.names_file_constant(inst, &name_of),
+                        v,
+                    )
+                }
             },
         )
     }
