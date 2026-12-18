@@ -536,7 +536,8 @@ fn the_snapshot_follows_classes_a_class_body_binds_and_all_of_other_modules() {
          class Builder:\n    def build(self, items):\n        return items\n\n\n\
          class Client:\n    Factory = Builder\n\n\n\
          class WindowsTransport:\n    def send(self, items):\n        return items\n\n\n\
-         class UnixTransport:\n    pass\n\n\n\
+         class UnixTransport:\n    def _send(self, items):\n        return items\n\n    \
+         send_now = _send\n\n\n\
          if sys.platform == \"win32\":\n    class Transport(WindowsTransport):\n        \
          class Options:\n            def apply(self, items):\n                return items\n\
          else:\n    class Transport(UnixTransport):\n        pass\n",
@@ -559,6 +560,7 @@ fn the_snapshot_follows_classes_a_class_body_binds_and_all_of_other_modules() {
             "_core:normalize",
             "api:Builder.build",
             "api:Transport.Options.apply",
+            "api:UnixTransport._send",
             "api:WindowsTransport.send"
         ]
     );

@@ -597,13 +597,14 @@ fn class_paths<'p>(
                     }
                     let member = format!("{path}.{name}");
                     let method = format!("{q}.{name}");
-                    if defined.is_some_and(|d| d.contains(name))
-                        && decls.functions.contains_key(&method)
-                    {
-                        paths
-                            .entry(format!("{m}.{method}"))
-                            .or_default()
-                            .insert(member);
+                    // A method this class statement defines, or one its MRO finds under the name
+                    // (`add = _add` in the body).
+                    let runs = (defined.is_some_and(|d| d.contains(name))
+                        && decls.functions.contains_key(&method))
+                    .then(|| format!("{m}.{method}"))
+                    .or_else(|| project.mro_method(base, name).map(|k| k.fqn()));
+                    if let Some(method) = runs {
+                        paths.entry(method).or_default().insert(member);
                         continue;
                     }
                     let named = project.object_named(&format!("{m}.{q}.{name}"), Asker::Production);
