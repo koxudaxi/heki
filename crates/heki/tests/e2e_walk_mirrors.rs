@@ -1945,6 +1945,7 @@ mirrors = [
     "pkg.m.late_unknown",
     "pkg.m.fresh",
     "pkg.m.updated",
+    "pkg.m.appended_source",
     "pkg.m.plus_list",
     "pkg.m.ored",
     "pkg.m.joined",
@@ -2100,6 +2101,16 @@ def fresh(doc):
 def updated(doc):
     supported = {1.5}
     supported.update({2}, [4])
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def appended_source(doc):
+    more = [2]
+    more.append(3)
+    supported = {1.5}
+    supported.update(more)
     for item in doc["items"]:
         if item["version"] in supported:
             print(item["body"])
@@ -2274,10 +2285,11 @@ fn a_set_heki_does_not_know_every_member_of_matches_any_test_of_membership() {
     // module, an unpacked name, a name bound in a branch or a loop, `*extra`), a list or a set the
     // function adds another value to (`+= extra`, an item store) and `frozenset` of such a display
     // make any test of membership: no mirror testing one is reported. The literals added on a path
-    // to the test (`add`, `extend`, `update`, `+=` and `|` with displays) are members, and those
-    // (known or not) added after a snapshot, after the loop or before the display is made again
-    // are not, and a removal adds none: a mirror lacking a member is reported with it, as one
-    // testing a tuple handed to a call or formatted with `%`, a list only read, or a unary plus.
+    // to the test (`add`, `extend`, `update`, `+=` and `|` with displays, and what those displays
+    // gain by `append`) are members, and those (known or not) added after a snapshot, after the
+    // loop or before the display is made again are not, and a removal adds none: a mirror lacking
+    // a member is reported with it, as one testing a tuple handed to a call or formatted with `%`,
+    // a list only read, or a unary plus.
     // A home's display holding another value is no filter, and its list is compared by the display
     // it starts with. A predicate returning only a test of an unknown display is compared by its
     // name.

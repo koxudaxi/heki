@@ -966,44 +966,60 @@ impl<'c> Local<'_, '_, 'c> {
     /// for another value). A change that adds no item, such as `remove`, adds none. None past the
     /// budget of the changes, and for an item store.
     fn added(&self, v: VarId) -> Option<Vec<(At, Option<LiteralValue>)>> {
+        let mut added = Vec::new();
+        for inst in self.changes_to(v)? {
+            // An item store (`s[0] = x`) defines no value: another value it may add.
+            let def = (inst.kind.dst()).map_or(Def::None, |dst| self.input.shape.def(dst));
+            let Def::Inst(bb, i) = def else {
+                return None;
+            };
+            let at = (bb, i as usize);
+            match self.added_by(inst) {
+                Some(literals) => added.extend(literals.into_iter().map(|l| (at, Some(l)))),
+                None => added.push((at, None)),
+            }
+        }
+        Some(added)
+    }
+
+    /// The changes in place the function makes to the object `v` holds, through any value
+    /// holding it: none past the budget of the changes.
+    fn changes_to(&self, v: VarId) -> Option<Vec<&'c Inst>> {
         let input = self.input;
         let changes = (self.changes).get_or_init(|| {
             let changes = FnIndex::new(input.f, input.constants).changes_in_place();
             changes.map(Some).open_means(None)
         });
         let changes = changes.as_ref()?;
-        let mut added = Vec::new();
+        let mut out = Vec::new();
         let mut seen: FxHashSet<VarId> = FxHashSet::from_iter([v]);
         let mut stack = vec![v];
         while let Some(v) = stack.pop() {
-            for inst in changes.by_receiver.get(&v).into_iter().flatten() {
-                // An item store (`s[0] = x`) defines no value: another value it may add.
-                let def = inst
-                    .kind
-                    .dst()
-                    .map_or(Def::None, |dst| input.shape.def(dst));
-                let Def::Inst(bb, i) = def else {
-                    return None;
-                };
-                let at = (bb, i as usize);
-                match self.added_by(inst) {
-                    Some(literals) => added.extend(literals.into_iter().map(|l| (at, Some(l)))),
-                    None => added.push((at, None)),
-                }
-            }
+            out.extend(changes.by_receiver.get(&v).into_iter().flatten());
             let aliases = changes.aliased_by.get(&v).into_iter().flatten();
             stack.extend(aliases.filter(|a| seen.insert(**a)));
         }
-        Some(added)
+        Some(out)
+    }
+
+    /// The item the change in place `inst` adds by itself (`add`, `append`, `insert`).
+    fn single_item(inst: &Inst) -> Option<VarId> {
+        match &inst.kind {
+            InstKind::MethodCall { method, args, .. } => match (method.as_str(), &args[..]) {
+                ("add" | "append" | "appendleft", [item]) | ("insert", [_, item]) => Some(*item),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// The literals the change in place `inst` adds, none when it may add another value.
     fn added_by(&self, inst: &Inst) -> Option<Vec<LiteralValue>> {
+        if let Some(item) = Self::single_item(inst) {
+            return Some(vec![self.literal(item)?]);
+        }
         match &inst.kind {
             InstKind::MethodCall { method, args, .. } => match (method.as_str(), &args[..]) {
-                ("add" | "append" | "appendleft", [item]) | ("insert", [_, item]) => {
-                    Some(vec![self.literal(*item)?])
-                }
                 ("extend", [items]) => self.display_literals(*items),
                 ("update", items) => (items.iter())
                     .map(|items| self.display_literals(*items))
@@ -1051,18 +1067,26 @@ impl<'c> Local<'_, '_, 'c> {
         self.hold_set(dst, members, true);
     }
 
-    /// The literals of the display of literals `v` holds, sorted.
+    /// The literals of the display of literals `v` holds, with the literals the function adds to
+    /// it one at a time (`positive.append(2)`), wherever: none when it changes it otherwise.
     fn display_literals(&self, v: VarId) -> Option<Vec<LiteralValue>> {
         let shape = self.input.shape;
+        let root = shape.copy_root(v);
         let InstKind::AllocBuiltin {
             kind: BuiltinKind::Tuple | BuiltinKind::List | BuiltinKind::Set,
             elems,
             ..
-        } = &shape.inst(shape.copy_root(v))?.kind
+        } = &shape.inst(root)?.kind
         else {
             return None;
         };
-        self.literals_of(elems)
+        let mut literals = self.literals_of(elems)?;
+        for inst in self.changes_to(root)? {
+            literals.push(self.literal(Self::single_item(inst)?)?);
+        }
+        literals.sort();
+        literals.dedup();
+        Some(literals)
     }
 
     /// The literals of a display of the items `elems`, sorted: none when one is a value heki
