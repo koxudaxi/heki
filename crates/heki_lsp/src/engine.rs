@@ -2280,12 +2280,6 @@ impl Workspace {
         !self.stale.contains(path) && self.took(path, text)
     }
 
-    /// Whether the facts of `path` in the index are known to come from a text other than
-    /// `text`.
-    fn read_other_text(&self, path: &Path, text: &str) -> bool {
-        (self.files.get(path).and_then(|m| m.text_digest)).is_some_and(|d| d != text_digest(text))
-    }
-
     /// Whether the latest analysis of `path` read `text`, the text its facts in the index come
     /// from.
     pub fn took(&self, path: &Path, text: &str) -> bool {
@@ -2501,13 +2495,6 @@ impl Workspace {
                         continue;
                     }
                     match source_of(&path) {
-                        // The facts in the index come from another text (an open document that
-                        // changed, whose own analysis waits): its summary is made again, as
-                        // for a queued file.
-                        Source::Text(text) if self.read_other_text(&path, &text) => {
-                            reached.insert(path.clone());
-                            queue.insert(path);
-                        }
                         Source::Text(text) => {
                             out.insert(path.clone(), Some(EditOutcome::default()));
                             self.stale.remove(&path);
