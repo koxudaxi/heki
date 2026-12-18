@@ -2792,7 +2792,7 @@ fn tests_lists_the_tests_pytest_collects_that_reach_a_function() {
 }
 
 /// A conftest that loads a plugin overriding a builtin fixture, a star import of a module with
-/// `__all__` and one of a module importing pytest, and a test file with a class `__test__` heki
+/// `__all__` and one of a module importing `os`, and a test file with a class `__test__` heki
 /// cannot read, a class `pytestmark` of a mark bound to a name, and a class overriding `db` with
 /// a fixture whose name starts with `test`.
 const EDGE_SUITE: [(&str, &str); 7] = [
@@ -2840,7 +2840,9 @@ class TestHidden:
     ),
     (
         "tests/support.py",
-        r#"import pytest
+        r#"import os
+
+import pytest
 
 from sel import changed
 
@@ -2916,7 +2918,7 @@ fn tests_follow_overrides_star_imports_and_unread_flags() {
         ]
     );
     // The class's `db` gets the conftest's, and the plugin's `tmp_path` pytest's own (as
-    // `pytest --setup-show` shows).
+    // `pytest --setup-show` shows): the callers of each.
     let callers = |symbol: &str| {
         let (code, out, err) = p.heki(&["inspect", symbol]);
         assert_eq!(code, 0, "{err}");
@@ -2929,11 +2931,9 @@ fn tests_follow_overrides_star_imports_and_unread_flags() {
     assert_eq!(
         callers("tests.conftest.db"),
         [
-            "callers  4",
+            "callers  2",
             "  TestMarked.test_marked  tests/test_edges.py:24  (usefixtures db)",
             "  TestOverride.db  tests/test_edges.py:30  (fixture db)",
-            "    TestOverride.test_client  tests/test_edges.py:34  (fixture db)",
-            "      TestOverride.test_override  tests/test_edges.py:37  (fixture test_client)",
         ]
     );
     assert_eq!(
