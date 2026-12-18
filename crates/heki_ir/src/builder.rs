@@ -1,5 +1,5 @@
 use crate::facts::{LoopHint, SMALL_MAX};
-use crate::walk::{Answer, Budget, FnShape, Join, Sparse, fixpoint};
+use crate::walk::{Budget, Facts, FnShape, Join, Sparse, fixpoint};
 use crate::{
     A1Hazard, BasicBlock, BinOpKind, BlockId, BuiltinKind, CaughtTypes, ClassPattern,
     CompareOpKind, ConstLiteral, Conversion, DictEntry, ExceptStar, FunctionId, FunctionKind, Inst,
@@ -1521,7 +1521,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             "heki_ir::builder::FnBuilder::replace_redundant_phis",
             phis.len() + operands,
         );
-        let merged = fixpoint(&budget, spec, |n, facts: &crate::walk::Facts<Merged>| {
+        let merged = fixpoint(&budget, spec, |n, facts: &Facts<Merged>| {
             let mut out: Option<Merged> = None;
             for (_, raw) in &phi(n).incoming {
                 let v = self.canonical_var(*raw);
@@ -1544,12 +1544,11 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             }
             out
         });
-        let Answer::Known(merged) = merged else {
-            return;
-        };
+        // Past the budget, no phi is replaced.
+        let merged = merged.map(Facts::into_vec).open_means(Vec::new());
         let replaced: FxHashMap<VarId, VarId> = (0..phis.len())
             .filter(|&n| reachable(n))
-            .filter_map(|n| Some((phi(n).dst, merged.get(n)?.0?)))
+            .filter_map(|n| Some((phi(n).dst, merged.get(n)?.as_ref()?.0?)))
             .collect();
         for bb in &mut self.blocks {
             bb.phis.retain(|p| !replaced.contains_key(&p.dst));

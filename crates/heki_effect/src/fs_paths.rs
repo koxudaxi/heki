@@ -844,18 +844,21 @@ impl<'f> PathCx<'_, '_, 'f> {
     /// [`Self::only_tested`], decided.
     fn read_only_by_tests(&self, root: VarId) -> bool {
         let f = self.shape.f;
-        let inst = |at: &Use| match at {
-            Use::Inst(b, i) => Some(&f.block(*b).insts[*i as usize].kind),
-            Use::Phi(..) | Use::Terminator(_) => None,
+        let kind = |b: BlockId, i: u32| &f.block(b).insts[i as usize].kind;
+        // A phi or a terminator reading the value neither tests it nor binds it.
+        let tested = |var: VarId, at: &Use| {
+            matches!(*at, Use::Inst(b, i) if matches!(kind(b, i),
+                InstKind::Compare { op: CompareOpKind::In | CompareOpKind::NotIn, rhs, .. }
+                    if *rhs == var))
         };
-        let tested = |var: VarId, at: &Use| matches!(inst(at), Some(InstKind::Compare { op: CompareOpKind::In | CompareOpKind::NotIn, rhs, .. }) if *rhs == var);
-        let bound = |at: &Use| match inst(at) {
-            Some(InstKind::Copy { dst, .. }) => {
-                let captured = (f.var_name(*dst))
-                    .is_some_and(|name| f.captured_vars.iter().any(|c| c == name));
-                !captured && self.shape.readers(*dst).iter().all(|u| tested(*dst, u))
-            }
-            _ => false,
+        let only_tests_read = |var: VarId| {
+            let captured =
+                (f.var_name(var)).is_some_and(|name| f.captured_vars.iter().any(|c| c == name));
+            !captured && self.shape.readers(var).iter().all(|u| tested(var, u))
+        };
+        let bound = |at: &Use| {
+            matches!(*at, Use::Inst(b, i) if matches!(kind(b, i),
+                InstKind::Copy { dst, .. } if only_tests_read(*dst)))
         };
         let readers = self.shape.readers(root);
         !f.is_module_body && !readers.is_empty() && readers.iter().all(bound)
