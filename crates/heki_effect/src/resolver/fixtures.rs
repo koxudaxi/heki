@@ -519,7 +519,8 @@ fn place_mark(
 /// The module-level names the module body `body` binds to one of pytest's marks, each with the
 /// fixture names a `usefixtures` mark among them requests ([`PytestDecls::named_marks`]). A name
 /// the module's code binds again or deletes (also in a function declaring it `global`), or binds
-/// by an import, a `def`, or a `class`, is none.
+/// by an import, a `def`, or a `class`, is none, and so is a `parametrize` mark: the names it
+/// gives values are read only from the decorator itself.
 fn named_marks(
     body: &IrFunction,
     decls: &ModuleDecls,
@@ -559,10 +560,8 @@ fn named_marks(
             },
             _ => continue,
         };
-        if !decls
-            .resolve_dotted(&read, false)
-            .is_some_and(|s| is_mark_object(&s))
-        {
+        let mark = decls.resolve_dotted(&read, false);
+        if !mark.is_some_and(|s| is_mark_object(&s) && !s.ends_with(".parametrize")) {
             continue;
         }
         let names = (uses.into_iter().flatten()).filter_map(|&a| string_literal_var(&defs, a));
@@ -1927,7 +1926,7 @@ impl TypeCtx<'_> {
                 continue;
             }
             if self.project.is_project_class(&object) {
-                self.collect_class(&object, (vec![name], &bound), &mut out);
+                self.collect_classes((object, vec![name]), &bound, &mut out);
                 continue;
             }
             let Some((source, decls)) = self.project_module_of(&object) else {
@@ -1992,14 +1991,36 @@ impl TypeCtx<'_> {
     }
 
     /// The tests of the class `class` (by fqn) a test file binds, as `bound` says, by the names
-    /// `names` (the class's, and those of the classes its node is nested in): see
-    /// [`Self::collected_tests`].
+    /// `names`, and of the classes nested in it, in turn: one walk down the nesting (`test
+    /// classes`).
+    fn collect_classes(
+        &self,
+        class: (String, Vec<String>),
+        bound: &TestBinding,
+        out: &mut Vec<CollectedTest>,
+    ) {
+        let mut classes = vec![class];
+        let next = |k: usize, next: &mut Vec<usize>| {
+            let (class, names) = classes[k].clone();
+            for inner in self.collect_class(&class, (&names, bound), out) {
+                next.push(classes.len());
+                classes.push(inner);
+            }
+        };
+        // An unmetered walk ends known: the tests are collected on the way.
+        let budget = Budget::unmetered("test classes");
+        let _ = walk::reach(&budget, [0], next, |_| Visit::<()>::Expand);
+    }
+
+    /// The tests of the class `class` (by fqn) a test file binds, as `bound` says, by the names
+    /// `names` (the class's, and those of the classes its node is nested in), and the classes
+    /// `Test*` its body defines, each by fqn with its names: see [`Self::collected_tests`].
     fn collect_class(
         &self,
         class: &str,
-        (names, bound): (Vec<String>, &TestBinding),
+        (names, bound): (&[String], &TestBinding),
         out: &mut Vec<CollectedTest>,
-    ) {
+    ) -> Vec<(String, Vec<String>)> {
         let mro = self.project.mro_of(class);
         let unittest = mro.iter().any(|c| UNITTEST_CASES.contains(&c.as_str()));
         let project: Vec<(&str, &str, &ModuleDecls)> = (mro.iter())
@@ -2014,13 +2035,13 @@ impl TypeCtx<'_> {
         });
         let named = names.last().is_some_and(|n| n.starts_with("Test"));
         if !flag.unwrap_or(named || unittest) || self.abstract_class(class, &mro, &project) {
-            return;
+            return Vec::new();
         }
         let constructed = ["__init__", "__new__"]
             .iter()
             .any(|m| self.project.mro_method(class, m).is_some());
         if constructed && !unittest {
-            return;
+            return Vec::new();
         }
         let outside = (mro.iter()).any(|c| {
             c != "builtins.object"
@@ -2033,7 +2054,7 @@ impl TypeCtx<'_> {
             (false, false) => TestKind::Pytest,
         };
         let Some(&(module, qualname, decls)) = project.first() else {
-            return;
+            return Vec::new();
         };
         let mut methods = BTreeSet::new();
         for (_, owner, decls) in &project {
@@ -2053,7 +2074,7 @@ impl TypeCtx<'_> {
             if defining.is_some_and(|d| d.fixture_defined_by(&function.qualname).is_some()) {
                 continue;
             }
-            let mut names = names.clone();
+            let mut names = names.to_vec();
             names.push(method.to_owned());
             out.push(CollectedTest {
                 module: self.module_name().to_owned(),
@@ -2065,18 +2086,19 @@ impl TypeCtx<'_> {
             });
         }
         if unittest {
-            return;
+            return Vec::new();
         }
         let prefix = format!("{qualname}.");
         let nested = (decls.classes.range(prefix.clone()..))
             .map(|(q, _)| q)
             .take_while(|q| q.starts_with(&prefix))
             .filter(|q| !q[prefix.len()..].contains('.'));
-        for inner in nested {
-            let mut names = names.clone();
+        let inner = nested.map(|inner| {
+            let mut names = names.to_vec();
             names.push(inner[prefix.len()..].to_owned());
-            self.collect_class(&format!("{module}.{inner}"), (names, bound), out);
-        }
+            (format!("{module}.{inner}"), names)
+        });
+        inner.collect()
     }
 
     /// Whether the class `class`, of the MRO `mro` and the project classes `project` on it, is

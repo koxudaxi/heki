@@ -19388,11 +19388,12 @@ fn fixture_callers_of_many_test_classes_take_linear_time() {
     assert_eq!(large, small);
 }
 
-/// `n` test files, the `i`th calling helper `i` of a chain of `n` helpers down to `changed` and
-/// importing the test class of the file before it, which inherits a test from a base: the
-/// functions reaching `changed` are found by one walk up the call graph (`tests reach`) and each
-/// file is collected once, so the tests reaching it are listed in time linear in the files
-/// (the imported classes give each file two tests).
+/// `n` test files, the `i`th calling helper `i` of a chain of `n` helpers down to `changed` from
+/// a test class and a class nested in it, and importing the test class of the file before it,
+/// which inherits a test from a base: the functions reaching `changed` are found by one walk up
+/// the call graph (`tests reach`) and each file's classes are collected once (`test classes`),
+/// so the tests reaching it are listed in time linear in the files (the imported classes give
+/// each file but the first two more tests).
 #[test]
 fn tests_reaching_a_function_of_many_files_take_linear_time() {
     let (small, large) = timed_linear(100, 1_000, |n| {
@@ -19418,7 +19419,9 @@ fn tests_reaching_a_function_of_many_files_take_linear_time() {
             };
             let text = format!(
                 "from sel import helper_{i}\nfrom tests.base import Base\n{imported}\n\n\
-                 class TestFile{i}(Base):\n    def test_file(self):\n        assert helper_{i}()\n"
+                 class TestFile{i}(Base):\n    def test_file(self):\n        assert helper_{i}()\n\n\
+                 \x20   class TestNested:\n        def test_nested(self):\n            \
+                 assert helper_{i}()\n"
             );
             p.write(&format!("tests/test_{i}.py"), &text);
         }
@@ -19437,7 +19440,7 @@ fn tests_reaching_a_function_of_many_files_take_linear_time() {
         });
         let v: Value = serde_json::from_slice(&out).unwrap();
         let count = |key: &str| v[key].as_array().unwrap().len();
-        ((count("tests") == 2 * n - 1, count("open")), took)
+        ((count("tests") == 4 * n - 2, count("open")), took)
     });
     assert_eq!(small, (true, 0));
     assert_eq!(large, small);
