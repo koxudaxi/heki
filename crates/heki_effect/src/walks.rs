@@ -773,7 +773,7 @@ impl Local<'_, '_, '_> {
             return None;
         };
         let f = sign * text.parse::<f64>().ok()?;
-        let int = (f.fract() == 0.0 && f.abs() < INTEGERS).then(|| LiteralValue::Int(f as i64));
+        let int = (f.fract() == 0.0 && f.abs() < INTEGERS).then_some(LiteralValue::Int(f as i64));
         Some(int.unwrap_or(LiteralValue::Float(f)))
     }
 
