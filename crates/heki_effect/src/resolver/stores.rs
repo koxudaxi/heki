@@ -4599,12 +4599,13 @@ impl<'c, 'f> Classifier<'c, 'f> {
 
     /// Whether `value` may be a callable at all: any value but one certainly no callable, the
     /// test of the stores that leave a call of the name no exact claim on its targets
-    /// ([`ProjectDecls::any_callable_stored_untyped`]). That is a value of a type whose every instance lacks `__call__`
-    /// ([`ProjectDecls::never_has`]: a constant, a display, what `len()` returns, an instance of
-    /// a project class without it), or a data value a loader builds ([`Self::loaded_data`]).
-    /// A value heki does not type, a named object, a `Callable`, or a value of any class, of a
-    /// protocol or of a library class may be one (`get_hook(options)`, `next(iter(hooks))`,
-    /// `getattr(settings, "on_save", quiet)`, a parameter).
+    /// ([`ProjectDecls::any_callable_stored_untyped`]). That is a value of a type whose every
+    /// instance lacks `__call__` ([`ProjectDecls::never_has`]: a constant, a display, what
+    /// `len()` returns, an instance of a project class without it), or a data value a loader
+    /// builds ([`Self::loaded_data`]). A value heki does not type, a named object, a `Callable`,
+    /// or a value of any class, of a protocol or of a library class may be one
+    /// (`get_hook(options)`, `next(iter(hooks))`, `getattr(settings, "on_save", quiet)`, a
+    /// parameter).
     fn may_hold_callable(&self, value: &StoredValue<'_>) -> bool {
         let (project, asker, kb) = (self.cx.project, self.cx.asker(), self.cx.kb);
         let no_callable = |t: &Ty| {
