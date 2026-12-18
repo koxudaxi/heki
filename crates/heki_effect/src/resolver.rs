@@ -11700,15 +11700,25 @@ impl ProjectDecls {
     }
 
     /// Where [`Self::member_type`] takes the type of reading `attr` on an instance of `class`.
+    /// A getter is what the read finds only where no class body before it along the MRO binds
+    /// the name to another object ([`Self::own_binding`]): `client = Local()` in a subclass
+    /// hides a base's `client` property.
     fn member_read(&self, class: &str, attr: &str, skip_self: bool) -> Option<MemberRead> {
         self.read(|k| k.note(KeyKind::PropertyName, attr));
         let property = self.property_names.contains(attr);
+        let mut hidden = false;
         for c in self.mro(class).iter().skip(usize::from(skip_self)) {
-            if property && let Some(key) = self.own_method(c, attr) {
-                let getter = self.function_decl(&key);
-                return Some(MemberRead::Declared(getter.and_then(|d| {
-                    self.getter_value(d, class, attr, skip_self).cloned()
-                })));
+            if property {
+                match self.own_binding(c, attr) {
+                    Own::Method(key) | Own::Partly(key) | Own::Declared(key) => {
+                        let getter = (!hidden).then(|| self.function_decl(&key)).flatten();
+                        return Some(MemberRead::Declared(getter.and_then(|d| {
+                            self.getter_value(d, class, attr, skip_self).cloned()
+                        })));
+                    }
+                    Own::Unbound => {}
+                    Own::Methods(..) | Own::Named | Own::Member(..) | Own::Other => hidden = true,
+                }
             }
             let Some(decl) = self.class(c) else {
                 continue;

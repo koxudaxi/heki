@@ -677,6 +677,151 @@ fn a_class_body_binding_an_inherited_attribute_holds_what_the_lookup_finds() {
     );
 }
 
+/// Properties whose getters return a client, with and without an annotation, one whose class
+/// body binds the name again after the getter, and a class binding the name to a getter of
+/// another class of the module.
+const GETTERS: &str = r#"import time
+
+
+class Remote:
+    def send(self):
+        time.sleep(1)
+
+
+class Local:
+    def send(self):
+        pass
+
+
+class Service:
+    @property
+    def client(self):
+        return Remote()
+
+    @property
+    def typed(self) -> Remote:
+        return Remote()
+
+
+class Replaced:
+    @property
+    def client(self) -> Remote:
+        return Remote()
+
+    client = Local()
+
+
+class Borrowed:
+    client = Service.client
+"#;
+
+/// Classes of another module binding the getters' names in their bodies, and reads of them.
+const GETTERS_HIDDEN: &str = r#"import os
+
+from pkg.service import Borrowed, Local, Replaced, Service
+
+
+def make_local(self):
+    return Local()
+
+
+class Offline(Service):
+    client = Local()
+    typed = Local()
+
+    async def base_client(self):
+        super().client.send()  # EFF101
+
+    async def own_client(self):
+        self.client.send()
+
+
+class LocalMixin:
+    client = Local()
+
+
+class Mixed(LocalMixin, Service):
+    pass
+
+
+class Maybe(Service):
+    if os.environ.get("LOCAL_CLIENT"):
+        client = Local()
+
+
+class Built(Service):
+    client = property(make_local)
+
+
+class Nested(Service):
+    class client:
+        @staticmethod
+        def send():
+            pass
+
+
+class Online(Service):
+    pass
+
+
+async def a_subclass_binding_hides_the_getter():
+    Offline().client.send()
+
+
+async def a_subclass_binding_hides_the_annotated_getter():
+    Offline().typed.send()
+
+
+async def a_mixin_binding_comes_first():
+    Mixed().client.send()
+
+
+async def a_binding_on_some_paths():
+    Maybe().client.send()
+
+
+async def a_property_of_another_function():
+    Built().client.send()
+
+
+async def a_nested_class():
+    Nested().client.send()
+
+
+async def an_assignment_after_the_getter():
+    Replaced().client.send()
+
+
+async def a_getter_of_another_class():
+    Borrowed().client.send()  # EFF101
+
+
+async def no_class_binds_it_again():
+    Online().client.send()  # EFF101
+
+
+async def no_class_binds_the_annotated_one_again():
+    Online().typed.send()  # EFF101
+"#;
+
+/// A class body binding the name of a property along the MRO before the getter's class
+/// (`client = Local()` in a subclass or a mixin, on some paths, a nested class, `property` of
+/// another function, an assignment after the getter in its own class) hides the getter: what
+/// the getter returns types no read of the name on its instances, annotated or not. `super()`
+/// past the binding class, a class binding nothing, and a body binding the name to a getter of
+/// another class of the module (`client = Service.client`) read the getter.
+#[test]
+fn a_name_a_class_body_binds_hides_the_getters_of_its_bases() {
+    check_marks(
+        "class_body_binding_getters",
+        &[
+            ("pkg/service.py", GETTERS),
+            ("pkg/clients.py", GETTERS_HIDDEN),
+        ],
+        &["EFF101"],
+    );
+}
+
 const QUIET: &str = r#"class Quiet:
     def flush(self):
         return None
