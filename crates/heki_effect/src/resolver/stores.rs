@@ -6714,13 +6714,23 @@ impl ProjectDecls {
                 && (t.binds() || t.deleted)
                 && !back()
             {
-                seen_by(out.param_stores.entry(submodule), Asker::of(test));
+                let stored = match from {
+                    Some(_) => out.package_attrs.entry(submodule),
+                    None => out.param_stores.entry(submodule),
+                };
+                seen_by(stored, Asker::of(test));
             }
         }
         if let Some((owner, name)) = self.import_name_stored(written, Some(t))
             && other(owner)
         {
-            seen_by(out.param_stores.entry(name), Asker::of(test));
+            match (from, test) {
+                // A store through a parameter is read by a call through the name alone
+                // ([`Elsewhere::param_stores`]).
+                (None, _) => seen_by(out.param_stores.entry(name), Asker::of(test)),
+                (Some(_), true) => out.globals_in_tests.entry(name).or_default().join(t),
+                (Some(_), false) => out.globals.entry(name).or_default().join(t),
+            }
         }
         // A store through a parameter binds the import names of the module handed over alone:
         // the readers of its other globals do not read a value they cannot join with the
