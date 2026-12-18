@@ -1820,8 +1820,6 @@ pub struct ProjectShared {
     pub(crate) write_examples: OnceLock<mut_rules::KeptWriteExamples>,
     /// `IMP101`'s groups of modules importing each other.
     pub(crate) cycle_groups: OnceLock<imp_rules::ClosedCycles>,
-    /// The attributes project code binds on class objects (`MUT205`, `EFF201`).
-    pub(crate) class_object_writes: OnceLock<mut_rules::ClassObjectWrites>,
 }
 
 impl ProjectShared {

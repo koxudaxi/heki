@@ -4,12 +4,12 @@
 use crate::allowance_uses::par;
 use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::mut_rules::{
-    CallTargetText, CallTargets, ClassMembers, ClassObjectWrites, ContractTarget, FunctionMatcher,
-    FunctionMatchers, GlobNames, MemberHolder, Membership, Overrides, References, SiteId,
-    Subclasses, allows_fresh, call_verb, called_members, contract_places, counts_references,
-    group_texts, helper_changes_field, initializes_itself, member_text, parse_call_targets,
-    parse_read_targets, parse_targets, project_classes, read_name, reports_unresolved, site_callee,
-    split_item, write_attribute, write_hits,
+    CallTargetText, CallTargets, ClassMembers, ContractTarget, FunctionMatcher, FunctionMatchers,
+    GlobNames, MemberHolder, Membership, Overrides, References, SiteId, Subclasses, allows_fresh,
+    call_verb, called_members, contract_places, counts_references, group_texts,
+    helper_changes_field, initializes_itself, member_text, parse_call_targets, parse_read_targets,
+    parse_targets, project_classes, read_name, reports_unresolved, site_callee, split_item,
+    write_attribute, write_hits,
 };
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, OpenCause};
@@ -1514,9 +1514,6 @@ struct Boundary {
     quiet: RefCell<FxHashMap<ReachNode, usize>>,
     /// What its searches ask of the class hierarchy, read once per class for the check.
     families: ClassFamilies,
-    /// Whether a class object of an entry's family may hold its member, by the entry's place
-    /// ([`ContractTarget::binds_on_class`]), found once per entry for the check.
-    held_on_class: RefCell<FxHashMap<EntryPlace, bool>>,
 }
 
 /// What the searches with one contract ask of the class hierarchy, each answer read once per
@@ -1916,25 +1913,6 @@ impl Boundary {
         }
     }
 
-    /// The write entries a write heki cannot tie to a class may write
-    /// ([`ContractTarget::may_write_unresolved`]): on an object of unknown class, a glob names
-    /// only the names its class family has from project code; on a class object, an entry whose
-    /// member a class object of its family may hold, found once per entry for the check.
-    fn writes_unresolved(&self, cx: &CheckContext<'_>, what: &Unresolved) -> Vec<&ContractTarget> {
-        let held = |place: EntryPlace, t: &ContractTarget| {
-            let bound = || t.binds_on_class(cx.decls, ClassObjectWrites::of(cx));
-            let mut held = self.held_on_class.borrow_mut();
-            *held.entry(place).or_insert_with(bound)
-        };
-        (self.write_entries())
-            .filter(|&(place, t)| {
-                let family = |attr: &str| self.membership(place, attr);
-                t.may_write_unresolved(what, family, || held(place, t))
-            })
-            .map(|(_, t)| t)
-            .collect()
-    }
-
     /// The contract with its allowing keys empty, marking nothing.
     fn new(contract: Arc<BoundaryContract>, (scopes_held, place): (Rc<ScopeIndex>, usize)) -> Self {
         Self {
@@ -1952,7 +1930,6 @@ impl Boundary {
             parameter_methods: ParameterMethods::default(),
             quiet: RefCell::default(),
             families: ClassFamilies::new(),
-            held_on_class: RefCell::default(),
         }
     }
 
@@ -2183,6 +2160,16 @@ impl Boundary {
             .filter(|&(place, t)| {
                 t.matches_on_unknown(attr, || self.membership(place, attr)) == Membership::Has
             })
+            .map(|(_, t)| t)
+            .collect()
+    }
+
+    /// The write entries a write heki cannot tie to a class may write
+    /// ([`ContractTarget::may_write_unresolved`]): on an object of unknown class, a glob names
+    /// only the names its class family has from project code.
+    fn writes_unresolved(&self, what: &Unresolved) -> Vec<&ContractTarget> {
+        (self.write_entries())
+            .filter(|&(place, t)| t.may_write_unresolved(what, |attr| self.membership(place, attr)))
             .map(|(_, t)| t)
             .collect()
     }
@@ -4211,9 +4198,6 @@ enum Unjudged {
     /// class (fqn) under a name computed at run time, or on an object of unknown class (`None`)
     /// of an attribute by name (`None`: a name computed at run time).
     Writes(Option<String>, Option<String>),
-    /// A write of a name computed at run time on a class object of a project class (fqn), or of
-    /// a class heki cannot name (`None`).
-    ClassObjectWrites(Option<String>),
     /// A write of a name computed at run time in the namespace of a project module (fqn).
     ModuleWrites(String),
     /// A write of a name (`None`: one computed at run time) in the namespace of a module heki
@@ -5459,11 +5443,7 @@ impl<'a> Reach<'a> {
             return;
         };
         match what {
-            Unresolved::Name(class)
-            | Unresolved::Existing(class)
-            | Unresolved::ClassObject(Some(class))
-                if b.checks_writes() =>
-            {
+            Unresolved::Name(class) | Unresolved::Existing(class) if b.checks_writes() => {
                 let path = cx
                     .index
                     .file_of(&func)
@@ -5485,7 +5465,7 @@ impl<'a> Reach<'a> {
                 };
                 self.judge_write(cx, b, i, &site, Some(length), chain);
             }
-            Unresolved::Anything | Unresolved::ClassObject(None) if b.report_unresolved => {
+            Unresolved::Anything | Unresolved::ClassObject(_) if b.report_unresolved => {
                 let named = UnresolvedWriteSite {
                     what: Unresolved::Receiver(name.to_owned()),
                     name_param: None,
@@ -5517,7 +5497,7 @@ impl<'a> Reach<'a> {
             let all = &s.unresolved_write_sites;
             let writes = (self.facts(i, |m| &m.unresolved_writes, all, |w| w.span))
                 .filter(|w| matches!(w.what, Unresolved::Receiver(_)) && w.name_param.is_none())
-                .filter(|w| !b.writes_unresolved(cx, &w.what).is_empty()
+                .filter(|w| !b.writes_unresolved(&w.what).is_empty()
                     || b.checks_writes() && w.entry.is_some()
                     && matches!(&w.what, Unresolved::Receiver(attr) if cx.decls.names_property(attr)))
                 .map(|w| (w.obj_params, match &w.construction {
@@ -6315,7 +6295,7 @@ impl<'a> Reach<'a> {
         if b.allow_fresh && w.construction == Construction::Yes {
             return;
         }
-        let named = b.writes_unresolved(cx, &w.what);
+        let named = b.writes_unresolved(&w.what);
         // A class's own initialization (constructing a fresh object) is not a write, as in
         // `collect_writes`, also through the helpers it hands `self` to. Which target the
         // write hits is not known, so the initialization of a class of any target it may hit
@@ -6327,11 +6307,11 @@ impl<'a> Reach<'a> {
         }
         let (holder, attr) = match &w.what {
             Unresolved::Receiver(attr) => (None, Some(attr.clone())),
-            Unresolved::Name(class)
-            | Unresolved::Existing(class)
-            | Unresolved::ClassObject(Some(class)) => (Some(MemberHolder::Class(class)), None),
+            Unresolved::Name(class) | Unresolved::Existing(class) => {
+                (Some(MemberHolder::Class(class)), None)
+            }
             Unresolved::Module(module) => (Some(MemberHolder::Module(module)), None),
-            Unresolved::Anything | Unresolved::ClassObject(None) => (None, None),
+            Unresolved::Anything | Unresolved::ClassObject(_) => (None, None),
             Unresolved::AnyModule(name) => (None, name.clone()),
             Unresolved::Items(_) => (None, Some(heki_effect::ITEMS_ATTR.to_owned())),
         };
@@ -6353,9 +6333,6 @@ impl<'a> Reach<'a> {
         let unjudged = match holder {
             _ if matches!(w.what, Unresolved::AnyModule(_)) => {
                 Unjudged::AnyModuleWrites(attr.clone())
-            }
-            _ if let Unresolved::ClassObject(class) = &w.what => {
-                Unjudged::ClassObjectWrites(class.clone())
             }
             Some(MemberHolder::Module(module)) => Unjudged::ModuleWrites(module.to_owned()),
             Some(MemberHolder::Class(class)) => {
@@ -6810,19 +6787,6 @@ impl<'a> Reach<'a> {
                     );
                     let target = format!("unresolved-writes:{}", attr.as_deref().unwrap_or("*"));
                     (target, message)
-                }
-                Unjudged::ClassObjectWrites(class) => {
-                    let object = class.as_deref().map_or_else(
-                        || "a class object of unknown class".to_owned(),
-                        |class| format!("the class object `{class}`"),
-                    );
-                    let message = format!(
-                        "`{}` writes an attribute named at run time on {object} ({}{}), so {cannot}",
-                        key.qualname,
-                        found.kind,
-                        via_callee(0)
-                    );
-                    ("unresolved-writes:*".to_owned(), message)
                 }
                 Unjudged::ModuleWrites(module) => {
                     let message = format!(

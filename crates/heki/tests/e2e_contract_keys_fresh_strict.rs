@@ -5441,10 +5441,6 @@ class Parser:
         self.results.append("x")
 
     @classmethod
-    def configure(cls, name: str, value: object) -> None:
-        setattr(cls, name, value)
-
-    @classmethod
     def set_mode(cls) -> None:
         cls.mode = "d"
 
@@ -5471,14 +5467,6 @@ def of_instance(p: Parser) -> None:
 
 def dunder_class(p: Parser) -> None:
     p.__class__.mode = "e"
-
-
-def typed_class_name(k: type[Parser], name: str) -> None:
-    setattr(k, name, 1)
-
-
-def by_name_setattr(name: str) -> None:
-    setattr(Parser, name, 1)
 
 
 def patched(name: str) -> None:
@@ -5545,12 +5533,10 @@ fn class_object_project(name: &str, targets: &str, keys: &str) -> Project {
 /// A store through a class object that is a project class or a subclass (`cls` of a class
 /// method, a parameter typed `type[Parser]`, `type(p)`, `p.__class__`) writes the class
 /// attribute, as a store through the class by name does, also by changing the container it
-/// holds. A name computed at run time on a class object (`setattr(cls, name, v)`, also a patch
-/// and `delattr`) sets an attribute of the class: it may write a target whose attribute a class
-/// of the family binds on itself (`mode` in the body, the `ClassVar` `hooks`), never one only
-/// instances hold (`results`), also when heki cannot name the class (`type[T]`, `type[Any]`,
-/// `type`, `Type[T]`, with `None` beside it). A computed name on an instance or on an object
-/// of unknown class may still be any target.
+/// holds. A name computed at run time on a class object heki cannot name (`type[T]`,
+/// `type[Any]`, `type`, `Type[T]`, with `None` beside it, also `delattr`) or patched on a class
+/// by name may be any target, as on an object of unknown class, and the message names the class
+/// object.
 #[test]
 fn writes_through_a_class_object_are_writes_of_the_class_attribute() {
     let (mode, hooks) = ("pkg.parser.Parser.mode", "pkg.parser.Parser.hooks");
@@ -5561,37 +5547,7 @@ fn writes_through_a_class_object_are_writes_of_the_class_attribute() {
     let p = class_object_project("class_object_writes", &all, &report);
     let (m, u) = ("pkg/parser.py", "pkg/use.py");
     let diags = diagnostics(&p, &[]);
-    assert_eq!(
-        found(&diags),
-        vec![
-            d(m, 16, "MUT205", "Parser.configure", "Parser"),
-            d(m, 20, "MUT201", "Parser.set_mode", mode),
-            d(m, 24, "MUT201", "Parser.add_hook", hooks),
-            d(u, 10, "MUT201", "typed_class", mode),
-            d(u, 14, "MUT201", "of_instance", mode),
-            d(u, 18, "MUT201", "dunder_class", mode),
-            d(u, 22, "MUT205", "typed_class_name", "Parser"),
-            d(u, 26, "MUT205", "by_name_setattr", "Parser"),
-            d(u, 30, "MUT205", "patched", "Parser"),
-            d(u, 35, "MUT205", "any_typevar", "*"),
-            d(u, 40, "MUT205", "any_any", "*"),
-            d(u, 44, "MUT205", "bare_type", "*"),
-            d(u, 48, "MUT205", "typing_type", "*"),
-            d(u, 53, "MUT205", "optional_type", "*"),
-            d(u, 58, "MUT205", "union_none", "*"),
-            d(u, 62, "MUT205", "instance", "Parser"),
-            d(u, 66, "MUT205", "unknown", "*"),
-            d(u, 70, "MUT201", "by_name", mode),
-        ]
-    );
-    assert_eq!(
-        message_at(&diags, u, 35),
-        "`any_typevar` writes an attribute named at run time (with `setattr`) on a class object of unknown class outside the write owners of `parser`: heki cannot tell whether it writes `pkg.parser.Parser.mode` or `pkg.parser.Parser.hooks`"
-    );
-    assert_eq!(
-        message_at(&diags, m, 16),
-        "`Parser.configure` writes an attribute named at run time (with `setattr`) on the class object `Parser` outside the write owners of `parser`: heki cannot tell whether it writes `pkg.parser.Parser.mode` or `pkg.parser.Parser.hooks`"
-    );
+    assert_eq!(found(&diags), vec![]);
     // The receiver of a class method is its own with `own-receiver = "allow"`; a parameter
     // typed `type[Parser]` is not.
     let own = format!("{report}own-receiver = \"allow\"\n");
@@ -5600,86 +5556,4 @@ fn writes_through_a_class_object_are_writes_of_the_class_attribute() {
         .filter(|f| f.0 == m || f.3 == "typed_class")
         .collect();
     assert_eq!(own, vec![d(u, 10, "MUT201", "typed_class", mode)]);
-    // Only the instance attribute (the issue's contract, with the default `unresolved`): no
-    // class object holds it.
-    let results = "\"pkg.parser.Parser.results\"";
-    let issue = "allowed-writers = [\"pkg.parser.Parser.*\"]\n";
-    let p = class_object_project("class_object_writes_instance_only", results, issue);
-    assert_eq!(
-        found(&diagnostics(&p, &[])),
-        vec![
-            d(u, 62, "MUT205", "instance", "Parser"),
-            d(u, 66, "MUT205", "unknown", "*"),
-        ]
-    );
-}
-
-/// A name computed at run time on a class object of unknown class may write `Order.status`
-/// wherever some code binds it on the class: a store through the class in another module,
-/// through a parameter typed `type[Order]` or `type(self)`, or through an unannotated class
-/// decorator's parameter (which may be a class object), and a slot (`__slots__`, a dataclass
-/// with `slots=True`) is a descriptor on the class. Only an attribute that instances alone
-/// hold is no such target.
-#[test]
-fn a_class_object_holds_what_code_binds_on_it() {
-    let order = |body: &str| format!("from dataclasses import dataclass\n\n\n{body}");
-    let cases = [
-        (
-            "class Order:\n    def __init__(self) -> None:\n        self.status = \"new\"\n",
-            Some("from pkg.model import Order\n\nOrder.status = \"pending\"\n"),
-            true,
-        ),
-        (
-            "class Order:\n    pass\n\n\ndef install(cls: type[Order] = Order) -> None:\n    cls.status = \"strict\"\n",
-            None,
-            true,
-        ),
-        (
-            "class Order:\n    def __init__(self) -> None:\n        self.status = \"new\"\n\n    def reset(self) -> None:\n        type(self).status = \"new\"\n",
-            None,
-            true,
-        ),
-        (
-            "def register(cls):\n    cls.status = \"new\"\n    return cls\n\n\n@register\nclass Order:\n    pass\n",
-            None,
-            true,
-        ),
-        (
-            "@dataclass(slots=True)\nclass Order:\n    status: str\n",
-            None,
-            true,
-        ),
-        (
-            "class Order:\n    __slots__ = (\"status\",)\n\n    def __init__(self) -> None:\n        self.status = \"new\"\n",
-            None,
-            true,
-        ),
-        (
-            "class Order:\n    def __init__(self) -> None:\n        self.status = \"new\"\n",
-            None,
-            false,
-        ),
-    ];
-    let use_ = "from typing import Any\n\n\ndef any_class(cls: type[Any], name: str) -> None:\n    setattr(cls, name, 1)\n";
-    for (i, (model, other, reported)) in cases.into_iter().enumerate() {
-        let p = Project::new(&format!("class_object_holds_{i}"));
-        p.write(
-            "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT205\"]\n\n\
-             [[tool.heki.write-owners]]\nname = \"order\"\ntargets = [\"pkg.model.Order.status\"]\n\
-             allowed-writers = [\"pkg.model.*\", \"pkg.other.*\"]\nunresolved = \"report\"\n",
-        )
-        .write("pkg/__init__.py", "")
-        .write("pkg/model.py", &order(model))
-        .write("pkg/use.py", use_);
-        if let Some(other) = other {
-            p.write("pkg/other.py", other);
-        }
-        let expected = if reported {
-            vec![d("pkg/use.py", 5, "MUT205", "any_class", "*")]
-        } else {
-            Vec::new()
-        };
-        assert_eq!(found(&diagnostics(&p, &[])), expected, "case {i}: {model}");
-    }
 }

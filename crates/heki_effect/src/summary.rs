@@ -1175,7 +1175,6 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     into.returns_by_class = None;
     into.unresolved_write_sites
         .extend(other.unresolved_write_sites);
-    into.class_object_writes.extend(other.class_object_writes);
     into.unresolved_access_sites
         .extend(other.unresolved_access_sites);
     if let Some(reads) = other.computed_reads {
@@ -6374,8 +6373,6 @@ impl<'a> Extractor<'a> {
         if let Some(class) = self.named_class(var) {
             let key = (None, EntryKey::Written);
             let written = self.class_written(Some(var));
-            let bound = (class.clone(), attr.to_owned());
-            self.summary.class_object_writes.insert(bound);
             return self.typed_site(class, attr, key, kind, span, written);
         }
         match self.named_holder(var) {
@@ -10036,23 +10033,14 @@ impl<'a> Extractor<'a> {
             };
             self.unresolved_named(what, owner.var, (kind, span), name_param, None);
         }
-        // On a class object, a class-level attribute of its class, or of a class heki cannot
-        // name when the function's own parameter is declared one (`cls: type[T]`).
-        let class_object = match owner.var.and_then(|v| self.named_class(v)) {
-            Some(class) => Some(Some(class)),
-            None => self.class_object_param(owner).then_some(None),
-        };
-        if let Some(class) = class_object {
-            let what = Unresolved::ClassObject(class);
+        // On an object of unknown class, any attribute of any object, also when the function's
+        // own parameter is declared a class object (`cls: type[T]`).
+        if owner.typed_classes.is_empty() && owner.unknown_class {
+            let what = match self.class_object_param(owner) {
+                true => Unresolved::ClassObject(None),
+                false => Unresolved::Anything,
+            };
             self.unresolved_named(what, owner.var, (kind, span), name_param, None);
-        } else if owner.typed_classes.is_empty() && owner.unknown_class {
-            self.unresolved_named(
-                Unresolved::Anything,
-                owner.var,
-                (kind, span),
-                name_param,
-                None,
-            );
         }
     }
 
@@ -10655,8 +10643,6 @@ impl<'a> Extractor<'a> {
             match held.holder {
                 AttrHolder::Class(class) => {
                     let written = self.class_written(obj);
-                    let bound = (class.clone(), held.attr.clone());
-                    self.summary.class_object_writes.insert(bound);
                     self.typed_site(class, &held.attr, key, kind, span, written);
                 }
                 AttrHolder::Untyped => {

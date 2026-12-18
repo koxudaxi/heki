@@ -45,16 +45,6 @@ write:
   `target` in `setattr(target, name, v)` or `target.__dict__[key] = v`), which may be any target
   naming an attribute. Writing an attribute stores no item, so neither computed name is a write
   of the items of a class (`Class[*]`).
-- an attribute name computed at run time written on a class object: of a target class or a
-  subclass (`setattr(cls, name, v)` in a class method, `setattr(Model, name, v)`, a parameter
-  typed `type[Model]`), or of a class heki cannot name (a parameter annotated `type[T]`,
-  `type[Any]` or `type`, as a class decorator's `cls`). It sets an attribute of the class, so it
-  may write only a target whose attribute a class of the family, or a class it inherits from,
-  may hold on itself: one its body binds (a method, a value, a `ClassVar` annotation), a slot
-  (`__slots__`, a dataclass with `slots=True`), or one some code stores through a class object
-  (`Model.fields = v` in any module, `cls.fields = v`, `type(self).fields = v`) or by name on an
-  object of unknown class, which may be one. An attribute only instances hold
-  (`self.results = []` in `__init__`) is no such target.
 - a name computed at run time written in the namespace of a project module a target names a
   name of (`pkg.api.LIMIT`): `setattr(api, name, v)`, `vars(api)[name] = v`,
   `vars(api).clear()`, `api.__dict__.popitem()`, `api.__dict__.update(other)` or `ns |= other`

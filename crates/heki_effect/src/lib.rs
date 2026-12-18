@@ -1260,11 +1260,10 @@ pub enum Unresolved {
     /// A computed attribute name written on an object of unknown class: any attribute of any
     /// class.
     Anything,
-    /// A computed attribute name written on a class object: of this project class (fqn) or a
-    /// subclass (`setattr(cls, name, v)` in a class method, `setattr(Parser, name, v)`), or
-    /// `None` for a class heki cannot name (a parameter annotated `type[T]`, `type[Any]` or
-    /// `type`). It writes an attribute of the class object, which a class binds on itself
-    /// (in its body or by a store on the class object), not one only instances set.
+    /// A computed attribute name written on a class object: of this project class (fqn), patched
+    /// by name (`mock.patch.object(Parser, name, v)`), or `None` for a class heki cannot name (a
+    /// parameter annotated `type[T]`, `type[Any]` or `type`). The rules judge it as
+    /// [`Self::Anything`] and only name the class object in the message.
     ClassObject(Option<String>),
     /// An attribute an instance of this project class (fqn) has already, or the class
     /// declares, written under a name heki cannot read: removed (`del obj.__dict__[name]`),
@@ -1982,14 +1981,6 @@ pub struct EffectSummary {
     pub return_origins: Option<Box<ReturnOrigins>>,
     /// The function's own writes heki cannot tie to a class (`MUT205`; never propagated).
     pub unresolved_write_sites: BTreeSet<UnresolvedWriteSite>,
-    /// The attributes the function binds on the class object of a project class, as `(class,
-    /// attribute)` with the class canonical: a store, a deletion, or a change in place of the
-    /// container the attribute holds, through the class by name or through a class object that
-    /// is the class or a subclass (`Parser.mode = v`, `cls.mode = v`, `type(p).hooks[n] = f`).
-    /// Such an attribute is one a name computed at run time on a class object may write
-    /// ([`Unresolved::ClassObject`]). Never propagated.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub class_object_writes: BTreeSet<(String, String)>,
     /// The function's own reads and calls heki cannot tie to a class (`MUT206`, `MUT207`; never
     /// propagated).
     pub unresolved_access_sites: BTreeSet<UnresolvedAccessSite>,
@@ -3011,7 +3002,6 @@ impl EffectSummary {
             narrowed_param_changes: None,
             iterations: s.iterations.as_ref().and_then(|f| f.propagated()),
             unresolved_write_sites: BTreeSet::new(),
-            class_object_writes: BTreeSet::new(),
             unresolved_access_sites: BTreeSet::new(),
             computed_reads: None,
             dispatch: None,
