@@ -13513,7 +13513,9 @@ pub(crate) fn update_module_decls(
 /// Whether two declarations of one module give each of its classes the same bases, and the same
 /// members from bases outside the project ([`SparseDecls::library_members`]).
 fn same_hierarchy(a: &ModuleDecls, b: &ModuleDecls) -> bool {
-    let library = |m: &ModuleDecls| (m.sparse.as_deref()).map_or(&[][..], |s| &s.library_members);
+    fn library(m: &ModuleDecls) -> &[(Box<str>, Box<[Box<str>]>)] {
+        (m.sparse.as_deref()).map_or(&[], |s| &s.library_members)
+    }
     a.classes.len() == b.classes.len()
         && (a.classes.iter())
             .all(|(name, c)| b.classes.get(name).is_some_and(|d| d.bases == c.bases))
