@@ -1012,19 +1012,44 @@ def options_seq(order: Order) -> Sequence[int]:
 
 def same_list(items: list[int]) -> list[int]:
     return items
+
+
+class Checkout:
+    def __init__(self) -> None:
+        self.order = Order()
 "#;
 
 const RECEIVED_HELPER: &str = r#"from pkg.model import Order
 
 DEFAULT_OPTIONS = (1, 2)
+PUBLISHED: list = []
 
 
 def reset(order: Order, key: str) -> None:
     order.data[key] = list(DEFAULT_OPTIONS)
+
+
+def clear(order: Order, key: str) -> None:
+    order.data[key] = []
+
+
+def clear_published(order: Order, key: str) -> None:
+    PUBLISHED.append(order.data)
+    order.data[key] = []
+
+
+def renew(order: Order) -> None:
+    order.data = {"options": []}
+
+
+def load_published(order: Order, record: dict[str, list[int]]) -> None:
+    PUBLISHED.append(order.data)
+    order.data = record
+    order.data["options"] = [1]
 "#;
 
-const RECEIVED_USES: &str = r#"from pkg.model import Order, options_of, options_seq, same_list
-from pkg.store import reset
+const RECEIVED_USES: &str = r#"from pkg.model import Checkout, Order, options_of, options_seq, same_list
+from pkg.store import clear, clear_published, load_published, renew, reset
 
 QUEUE: list[Order] = []
 
@@ -1112,6 +1137,108 @@ def handed_to_a_helper_kept_first() -> None:
 
 def handed_to_a_helper_param(o: Order) -> None:
     reset(o, "options")
+
+
+def handed_to_a_helper_making_nothing() -> None:
+    o = Order()
+    clear(o, "options")
+    QUEUE.append(o)
+
+
+def handed_to_a_helper_making_nothing_kept_first() -> None:
+    o = Order()
+    QUEUE.append(o)
+    clear(o, "options")
+
+
+def handed_to_a_helper_making_nothing_param(o: Order) -> None:
+    clear(o, "options")
+
+
+def handed_to_a_helper_publishing_the_dict_first() -> None:
+    o = Order()
+    clear_published(o, "options")
+    QUEUE.append(o)
+
+
+def dict_collected_in_a_local_list() -> list:
+    rows = []
+    o = Order()
+    rows.append(o.data)
+    o.data["options"] = []
+    QUEUE.append(o)
+    return rows
+
+
+def dict_rebound_after_publishing_it() -> None:
+    o = Order()
+    QUEUE.append(o.data)
+    o.data = {"options": []}
+    o.data["options"] = [1]
+    QUEUE.append(o)
+
+
+def dict_changed_after_publishing_it() -> None:
+    o = Order()
+    QUEUE.append(o.data)
+    o.data["options"] = [1]
+    QUEUE.append(o)
+
+
+def dict_changed_after_publishing_it_in_a_display() -> None:
+    o = Order()
+    QUEUE.append({"order": o.data})
+    o.data["options"] = [1]
+    QUEUE.append(o)
+
+
+def dict_of_a_part_changed_in_the_round_after_publishing_it(rows: list[int]) -> None:
+    checkout = Checkout()
+    o = checkout.order
+    for row in rows:
+        o.data["options"] = [row]
+        QUEUE.append(o.data)
+
+
+def dict_rebound_by_a_helper_after_publishing_it() -> None:
+    o = Order()
+    QUEUE.append(o.data)
+    renew(o)
+    o.data["options"] = [1]
+    QUEUE.append(o)
+
+
+def dict_rebound_by_a_helper_before_publishing_it() -> None:
+    o = Order()
+    renew(o)
+    QUEUE.append(o.data)
+    o.data["options"] = [1]
+    QUEUE.append(o)
+
+
+def dict_rebound_by_a_helper_between_readers() -> None:
+    o = Order()
+    QUEUE.append(o.data)
+    options_of(o)
+    renew(o)
+    options_of(o)
+    o.data["options"] = [1]
+    QUEUE.append(o)
+
+
+def dict_handed_to_readers_after_publishing_it() -> None:
+    o = Order()
+    QUEUE.append(o.data)
+    options_of(o)
+    o.options()
+    o.data["options"] = [1]
+    QUEUE.append(o)
+
+
+def dict_rebound_by_a_helper_to_one_it_is_handed(record: dict[str, list[int]]) -> None:
+    checkout = Checkout()
+    load_published(checkout.order, record)
+    QUEUE.append(checkout.order)
 "#;
 
 /// A change of an entry a getter hands out of an object the function makes, in any form the
@@ -1121,7 +1248,14 @@ def handed_to_a_helper_param(o: Order) -> None:
 /// constructs the object (`fresh-objects = "allow"`) while nothing else holds it, as a helper
 /// writing the entry the call names does, whether or not the function reads the entry first.
 /// It is reported on an object the function is handed (also under a second name for the
-/// getter's result) or one it kept before the change.
+/// getter's result) or one it kept before the change. A helper that makes no object of a class
+/// answers for its parameter too (`clear` storing a list display), and stores the dictionary it
+/// changes before the change (`clear_published`), as a function storing the dictionary of its new
+/// object does, unless it stores it in a list of its own or rebinds the attribute first, itself or
+/// by a helper (`renew`) it hands the object after the store, also between helpers only reading it.
+/// A helper storing the dictionary, then rebinding the attribute to a dictionary it is handed before
+/// changing it (`load_published`), is reported for changing its caller's dictionary, not at its
+/// call.
 #[test]
 fn a_change_the_visit_reads_through_a_getter_of_a_new_object_constructs_it() {
     let p = Project::new("getters_entry_new_object_forms");
@@ -1135,16 +1269,32 @@ fn a_change_the_visit_reads_through_a_getter_of_a_new_object_constructs_it() {
     .write("pkg/views.py", RECEIVED_USES);
     let v = "pkg/views.py";
     let entry = |line: u64| d(v, line, "MUT201", r#"pkg.model.Order.data["options"]"#);
+    // `load_published` changes the dictionary its caller hands it.
+    let helper = d(
+        "pkg/store.py",
+        27,
+        "MUT201",
+        r#"pkg.model.Order.data["options"]"#,
+    );
     assert_eq!(
         found(&diagnostics(&p, &[])),
         vec![
+            helper,
             entry(36),
             entry(40),
             entry(46),
             entry(52),
             entry(66),
             entry(85),
-            entry(89)
+            entry(89),
+            entry(101),
+            entry(105),
+            entry(110),
+            entry(134),
+            entry(141),
+            entry(149),
+            entry(165),
+            entry(184)
         ]
     );
 }

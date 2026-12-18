@@ -356,7 +356,7 @@ fn s(text: &str) -> String {
 fn ownership_candidates_follow_the_census_and_the_trial() {
     let p = owners("recommend_contract_owners");
     let report = recommend_json(&p, &["--ignore", "EFF201", "--all"]);
-    let report_unresolved = json!("unique");
+    let report_unresolved = Value::Null;
     let ignore_unresolved = json!("ignore");
     // Candidates with the same allowances are one block whatever their confidence, as medium as
     // the least of them; `Sub.x` is left out, the target on `Base` covers its subclasses. Every
@@ -468,7 +468,7 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
                "message": "only the functions of `app.models.Order.*` and methods through their \
                            own receiver read these attributes: read them there, or ask a \
                            maintainer to change this contract",
-               "unresolved": "unique", "own-receiver": "allow", "fail": true})
+               "own-receiver": "allow", "fail": true})
     );
     assert_eq!(
         level["evidence"]["functions"]["items"],
@@ -481,7 +481,7 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
                "message": "these attributes are set only while their object is constructed: \
                            pass the value when it is constructed, or ask a maintainer to change \
                            this contract",
-               "unresolved": "unique", "fail": true})
+               "fail": true})
     );
     // A table allowing no writer gathers names other code may set by design: it is not ready to
     // enable as it is, whatever its confidence. A high table of any other shape is.
@@ -952,21 +952,21 @@ fn a_private_name_other_classes_have_leaves_its_table_ready() {
                 json!(["app.cart.Cart._[!_]*"]),
                 json!("high"),
                 json!(true),
-                json!("unique"),
+                Value::Null,
                 json!(["_total"])
             ),
             (
                 json!(["app.meter.Meter._[!_]*"]),
                 json!("high"),
                 json!(true),
-                json!("unique"),
+                Value::Null,
                 json!([])
             ),
             (
                 json!(["app.order.Order._[!_]*"]),
                 json!("high"),
                 json!(true),
-                json!("unique"),
+                Value::Null,
                 json!(["_total"])
             ),
         ],
@@ -1674,9 +1674,14 @@ fn what_the_configuration_declares_or_ignores_is_not_proposed() {
             .all(|(kind, _, _, _)| kind == "write-owners"),
         "{ignoring:#}"
     );
+    // The `items` contract reports the write of `refill` on an object of unknown class
+    // (`unresolved = "unique"`, its default), which fails `heki check` now.
     assert_eq!(
         ignoring["notes"],
         json!([
+            "heki check fails on 1 report(s) shown now (exit code 1): a Ratchet baseline records \
+             them, so that it fails only on new ones (`heki check --baseline heki-baseline.toml \
+             --update-baseline`, then `baseline = \"heki-baseline.toml\"` in the configuration).",
             "the configuration ignores MUT203, so no read-owners contract is proposed",
             "the configuration ignores EFF201, so no effect-boundaries contract is proposed",
             common::recommend_candidates_note()
@@ -1720,7 +1725,7 @@ fn a_rule_of_unresolved_accesses_the_configuration_ignores_stays_off() {
     );
     assert_eq!(
         unresolved("read-owners", "app.models.Order._level"),
-        (json!("high"), json!("unique"))
+        (json!("high"), Value::Null)
     );
     let selected = &report["config"]["lint"]["extend-select"];
     assert!(
@@ -1738,6 +1743,27 @@ fn a_rule_of_unresolved_accesses_the_configuration_ignores_stays_off() {
         ),
         "{out}"
     );
+}
+
+/// A high ownership candidate takes `unresolved = "unique"`, the default, so its entry leaves the
+/// key out, unless a defaults table of its kind in the configuration sets another value: then
+/// the entry writes `"unique"` out, as the trial judged it.
+#[test]
+fn a_high_candidate_writes_the_default_unresolved_only_over_a_defaults_table() {
+    let p = owners("recommend_contract_unique_defaults");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nignore = [\"EFF201\"]\n\n\
+         [tool.heki.write-owners-defaults]\nunresolved = \"ignore\"\n",
+    );
+    let report = recommend_json(&p, &[]);
+    let entry = |kind: &str, target: &str| candidate(&report, kind, target)["entry"].clone();
+    let kind = entry("write-owners", "app.models.Order.kind");
+    assert_eq!(kind["unresolved"], json!("unique"), "{report:#}");
+    let level = entry("read-owners", "app.models.Order._level");
+    assert_eq!(level.get("unresolved"), None, "{report:#}");
+    let (_, out, _) = p.heki(&["recommend"]);
+    assert!(out.contains("unresolved = \"unique\"\n"), "{out}");
 }
 
 #[test]
@@ -2176,7 +2202,7 @@ fn a_subclass_writing_through_its_own_receiver_is_of_the_class_family() {
                                 their own receiver change these attributes after their object \
                                 is constructed: change them there, or ask a maintainer to change \
                                 this contract",
-                    "unresolved": "unique", "own-receiver": "allow", "fail": true}),
+                    "own-receiver": "allow", "fail": true}),
             &json!("high")
         )
     );
@@ -2193,7 +2219,7 @@ fn a_subclass_writing_through_its_own_receiver_is_of_the_class_family() {
                "message": "only methods through their own receiver change these attributes \
                            after their object is constructed: change them there, or ask a \
                            maintainer to change this contract",
-               "unresolved": "unique", "own-receiver": "allow", "fail": true})
+               "own-receiver": "allow", "fail": true})
     );
     // Every private attribute of `Base` is read only by its methods: one pattern names them. It
     // also names those of the subclasses and those added later, which their own methods read
@@ -2686,11 +2712,7 @@ fn candidates_with_the_same_allowances_are_one_table_whatever_their_confidence()
                 json!("ignore"),
                 json!("medium")
             ),
-            (
-                json!(["shop.models.Ledger.*"]),
-                json!("unique"),
-                json!("high")
-            ),
+            (json!(["shop.models.Ledger.*"]), Value::Null, json!("high")),
         ],
         "{report:#}"
     );
@@ -2807,7 +2829,7 @@ fn call_owners_candidates_are_the_methods_changing_their_object_their_module_cal
                     "targets": ["app.ledger.Index.put", "app.ledger.Ledger._recount",
                                 "app.ledger.Ledger.record"],
                     "allowed-callers": ["app.ledger"], "message": message,
-                    "unresolved": "unique", "fail": true}),
+                    "fail": true}),
             &json!("high"),
             &json!({"MUT204": 0, "MUT207": 0}),
         ),
@@ -2885,7 +2907,7 @@ fn a_shared_name_keeps_a_table_medium_when_it_or_a_method_beside_it_is_public() 
         json!([
             "medium",
             false,
-            "unique",
+            null,
             ["_recount"],
             "other classes of the project have _recount too, and the table names public methods \
              (put, record): such a method is often one other code is meant to call, so the table \
@@ -2898,7 +2920,7 @@ fn a_shared_name_keeps_a_table_medium_when_it_or_a_method_beside_it_is_public() 
         json!([
             "medium",
             false,
-            "unique",
+            null,
             ["put"],
             "put is public, and other classes of the project have it too: such a name is often \
              one of a protocol or of an API other code uses, so the table wants a review"
@@ -2912,7 +2934,7 @@ fn a_shared_name_keeps_a_table_medium_when_it_or_a_method_beside_it_is_public() 
         json!([
             "medium",
             false,
-            "unique",
+            null,
             ["put", "record"],
             "put, record are public, and other classes of the project have them too: such a name \
              is often one of a protocol or of an API other code uses, so the table wants a review"
@@ -2952,7 +2974,7 @@ fn a_subclass_calling_through_its_own_receiver_allows_the_receiver() {
                                 their own receiver call these methods, which change their \
                                 object: call them from there, or ask a maintainer to change \
                                 this contract",
-                    "unresolved": "unique", "own-receiver": "allow", "fail": true}),
+                    "own-receiver": "allow", "fail": true}),
             &json!("high")
         ),
         "{report:#}"
