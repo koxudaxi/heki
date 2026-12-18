@@ -477,19 +477,77 @@ fn the_snapshot_reads_the_names_all_lists_in_the_forms_the_typing_specification_
             "pkg/open.py",
             "import sys\n\n__all__ = [\"a\"]\nif sys.platform == \"win32\":\n    __all__.append(\"b\")\n\n\n\
              def a():\n    pass\n\n\ndef b():\n    pass\n",
+        )
+        .write(
+            "pkg/held.py",
+            "names = [\"a\"]\nnames.append(\"b\")\n__all__ = []\n__all__.extend(names)\n\n\n\
+             def a():\n    pass\n\n\ndef b():\n    pass\n",
         );
     assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
-    // An `__all__` changed on one branch may list any name: the module's own definitions
-    // count, as without one.
+    // An `__all__` changed on one branch, or extended by a list changed before, may list any
+    // name: the module's own definitions count, as without one.
     assert_eq!(
         recorded(&p),
         [
             "pkg.built:b",
             "pkg.built:c",
             "pkg.built:d",
+            "pkg.held:a",
+            "pkg.held:b",
             "pkg.listed:shown",
             "pkg.open:a",
             "pkg.open:b"
+        ]
+    );
+}
+
+#[test]
+fn a_star_import_binds_every_public_name_of_a_module_whose_all_takes_a_list_changed_before() {
+    let p = Project::new("snapshot_star_held_list");
+    p.write(
+        "slow.py",
+        "import time\n\n\ndef wait():\n    time.sleep(1)\n",
+    )
+    .write(
+        "quick.py",
+        "def wait():\n    pass\n\n\nnames = []\nnames.append(\"wait\")\n__all__ = []\n\
+         __all__.extend(names)\n",
+    )
+    .write(
+        "client.py",
+        "from slow import *\nfrom quick import *\n\n\nasync def handle():\n    wait()\n",
+    );
+    // `wait` is `quick.wait`, which does not block.
+    let (code, stdout, stderr) = p.check(&["--select", "EFF101", "--output-format", "concise"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    // With an `__all__` listing nothing, the star import of `quick` binds nothing.
+    p.write("quick.py", "def wait():\n    pass\n\n\n__all__ = []\n");
+    let (code, stdout, _) = p.check(&["--select", "EFF101", "--output-format", "concise"]);
+    assert_eq!(code, 1);
+    assert!(stdout.contains("client.py:6:5: EFF101"), "{stdout}");
+}
+
+#[test]
+fn the_snapshot_follows_aliases_nested_classes_of_bases_and_classes_of_each_branch() {
+    let p = Project::new("snapshot_public_shapes");
+    p.write(
+        "pkg/__init__.py",
+        "import sys\n\n__all__ = [\"clean\", \"Client\", \"Queue\"]\n\n\n\
+         def normalize(items):\n    return sorted(items)\n\n\nclean = normalize\n\n\n\
+         class Base:\n    class Builder:\n        def build(self, items):\n            return items\n\n\n\
+         class Client(Base):\n    pass\n\n\n\
+         if sys.platform != \"win32\":\n    class Queue:\n        def drain(self, items):\n            \
+         return items\nelse:\n    class Queue:\n        def flush(self):\n            pass\n\n\n\
+         def unlisted(items):\n    return items\n",
+    );
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    assert_eq!(
+        recorded(&p),
+        [
+            "pkg:Base.Builder.build",
+            "pkg:Queue.drain",
+            "pkg:Queue.flush",
+            "pkg:normalize"
         ]
     );
 }

@@ -4,10 +4,10 @@
 //! re-exports ([`exported`]), and the project functions and classes those names reach
 //! ([`public_paths`]).
 
-use super::{ModuleDecls, ProjectDecls, Symbol, aliases_of};
+use super::{Asker, ModuleDecls, ProjectDecls, Symbol, aliases_of};
 use crate::ModuleInput;
 use heki_ir::walk::{Budget, FnShape, Visit, reach};
-use heki_ir::{BinOpKind, BuiltinKind, Change, InstKind, IrFunction, LastBindings, VarId};
+use heki_ir::{BinOpKind, BuiltinKind, Change, Inst, InstKind, IrFunction, LastBindings, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 
@@ -17,6 +17,9 @@ const MAX_EXPORTS: usize = 4096;
 
 /// The owner of the walk over the modules star imports reach ([`exported`]).
 const STAR_OWNER: &str = "heki_effect::resolver::public::exported";
+
+/// The owner of the walk over the classes an exported class reaches ([`class_paths`]).
+const CLASS_OWNER: &str = "heki_effect::resolver::public::class_paths";
 
 /// [`ModuleDecls::exports`]: the module's `__all__`, when the module body binds it on every path
 /// that finishes it ([`LastBindings::always_runs`]: where it stays unbound, a star import binds
@@ -77,6 +80,22 @@ fn literal_display(shape: &FnShape<'_>, v: VarId) -> Option<Vec<String>> {
         .collect()
 }
 
+/// The string literals of the display `v` that only the statement `by` reads ([`literal_display`]):
+/// a list bound to a name may change before `by` reads it (`names.append(n)`).
+fn own_display(body: &IrFunction, shape: &FnShape<'_>, v: VarId, by: &Inst) -> Option<Vec<String>> {
+    let v = shape.copy_root(v);
+    let held = aliases_of(body, [v]);
+    let others = (body.blocks.iter().flat_map(|b| &b.insts)).any(|inst| {
+        !std::ptr::eq(inst, by)
+            && !matches!(inst.kind, InstKind::Copy { .. })
+            && inst.kind.operands().iter().any(|o| held.contains(o))
+    });
+    if others {
+        return None;
+    }
+    literal_display(shape, v)
+}
+
 /// Whether the module body `body` uses the list `list` only to bind the global `name`: no
 /// instruction but a copy and the store reads it or a copy of it (`__all__.append(n)` changes
 /// what the binding holds).
@@ -100,7 +119,7 @@ enum Building<'i> {
 /// The names `__all__` holds once the module body has run, when the body builds it in the forms
 /// the typing specification lists: bound to a list or tuple display of string literals, then
 /// changed by `+=` of such a display, `.extend` of one, and `.append` or `.remove` of a string
-/// literal. Each such statement runs on every path that finishes the body
+/// literal, each display read by nothing else ([`own_display`]). Each such statement runs on every path that finishes the body
 /// ([`LastBindings::always_runs`]), so they run in the order of the body; the body reads
 /// `__all__`, or the list it binds, for nothing else, and no other code of the module binds,
 /// deletes, or changes it. `None` for any other form, which may list any names.
@@ -185,7 +204,8 @@ fn built_names(input: &ModuleInput<'_>) -> Option<Vec<String>> {
                             ..
                         }) if reads_all(lhs) => {
                             let mut listed = names?;
-                            listed.extend(literal_display(&shape, shape.copy_root(*rhs))?);
+                            let by = shape.inst(value)?;
+                            listed.extend(own_display(body, &shape, *rhs, by)?);
                             Some(listed)
                         }
                         _ => Some(literal_display(&shape, value)?),
@@ -197,7 +217,7 @@ fn built_names(input: &ModuleInput<'_>) -> Option<Vec<String>> {
                     let arg = |i: usize| args.get(i).map(|a| shape.copy_root(*a));
                     match (method, args.len()) {
                         ("append", 1) => listed.push(shape.str_const(arg(0)?)?.to_owned()),
-                        ("extend", 1) => listed.extend(literal_display(&shape, arg(0)?)?),
+                        ("extend", 1) => listed.extend(own_display(body, &shape, args[0], inst)?),
                         ("remove", 1) => {
                             let name = shape.str_const(arg(0)?)?;
                             let at = listed.iter().position(|n| n == name)?;
@@ -304,12 +324,12 @@ fn star_names(project: &ProjectDecls, m: &ModuleDecls, names: &mut BTreeSet<Stri
 
 /// [`ProjectDecls::public_paths`]: each project function and class that code outside the
 /// project reaches by a public dotted path, with those paths: what a public module exports
-/// ([`public_module`], [`exported`]) and names, followed through imports to its definition; the
-/// classes nested in an exported class under public names; and each public member of an
-/// exported class ([`public_member`]) that a method along its MRO defines first, a method a
-/// private base defines included (`Client.fetch` of `_Base.fetch`).
+/// ([`public_module`], [`exported`]) and names, followed through imports and module aliases
+/// (`clean = normalize`) to its definition, and what an exported class reaches
+/// ([`class_paths`]).
 pub(super) fn public_paths(project: &ProjectDecls) -> FxHashMap<String, Vec<String>> {
     let mut paths: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
+    let mut bodies: FxHashMap<&str, ClassBodies<'_>> = FxHashMap::default();
     let mut modules: Vec<&ModuleDecls> = (project.modules.values())
         .map(|m| m.as_ref())
         .filter(|m| public_module(m))
@@ -318,13 +338,12 @@ pub(super) fn public_paths(project: &ProjectDecls) -> FxHashMap<String, Vec<Stri
     for m in modules {
         for name in exported(project, m).names {
             let path = format!("{}.{name}", m.module_name);
-            match project.symbol(&project.canonical(&path)) {
+            let named = project.object_named(&path, Asker::Production);
+            match project.symbol(&named) {
                 Symbol::Function(key, _) => {
                     paths.entry(key.fqn()).or_default().insert(path);
                 }
-                Symbol::Class(_) => {
-                    class_paths(project, &project.canonical(&path), &path, &mut paths)
-                }
+                Symbol::Class(_) => class_paths(project, &mut bodies, &named, &path, &mut paths),
                 _ => {}
             }
         }
@@ -334,42 +353,102 @@ pub(super) fn public_paths(project: &ProjectDecls) -> FxHashMap<String, Vec<Stri
         .collect()
 }
 
-/// The paths [`public_paths`] gives the project class `class`, exported as `path`, the classes
-/// nested in it, and their public members.
-fn class_paths(
-    project: &ProjectDecls,
+/// The methods and the nested classes each class of a module defines, by the qualname of the
+/// class. Every statement of a class counts: a class defined on two branches
+/// (`if sys.platform == "win32":`) has the methods of both.
+#[derive(Default)]
+struct ClassBodies<'p> {
+    methods: FxHashMap<&'p str, FxHashSet<&'p str>>,
+    /// The name and the qualname of each nested class.
+    nested: FxHashMap<&'p str, Vec<(&'p str, &'p str)>>,
+}
+
+impl<'p> ClassBodies<'p> {
+    fn of(m: &'p ModuleDecls) -> Self {
+        let mut bodies = Self::default();
+        for q in m.functions.keys() {
+            if let Some((class, name)) = q.rsplit_once('.')
+                && let Some((class, _)) = m.classes.get_key_value(class)
+            {
+                bodies.methods.entry(class).or_default().insert(name);
+            }
+        }
+        for q in m.classes.keys() {
+            if let Some((class, name)) = q.rsplit_once('.')
+                && let Some((class, _)) = m.classes.get_key_value(class)
+            {
+                bodies.nested.entry(class).or_default().push((name, q));
+            }
+        }
+        bodies
+    }
+}
+
+/// The paths [`public_paths`] gives the project class `class`, exported as `path`, and what it
+/// reaches: each public member ([`public_member`]) the MRO finds first, a method a private base
+/// defines included (`Client.fetch` of `_Base.fetch`), and each class a public name of it
+/// holds, its own nested classes and those of its bases (`Client.Builder` of `Base.Builder`).
+fn class_paths<'p>(
+    project: &'p ProjectDecls,
+    bodies: &mut FxHashMap<&'p str, ClassBodies<'p>>,
     class: &str,
     path: &str,
     paths: &mut FxHashMap<String, BTreeSet<String>>,
 ) {
-    let Some((m, qualname)) = project.split_module(class) else {
+    // A class as its module's name and its qualname, both held by the declarations.
+    let key = |fqn: &str| -> Option<(&'p str, &'p str)> {
+        let (m, qualname) = project.split_module(fqn)?;
+        let (qualname, _) = m.classes.get_key_value(qualname)?;
+        Some((m.module_name.as_str(), qualname.as_str()))
+    };
+    let Some(start) = key(class) else {
         return;
     };
-    let nested = (m.classes.keys()).filter_map(|q| {
-        let below = q.strip_prefix(qualname)?;
-        let public = below.is_empty()
-            || below
-                .strip_prefix('.')
-                .is_some_and(|rest| !rest.contains('<') && rest.split('.').all(public_name));
-        public.then(|| (format!("{}.{q}", m.module_name), format!("{path}{below}")))
-    });
-    for (class, path) in nested.collect::<Vec<_>>() {
-        paths.entry(class.clone()).or_default().insert(path.clone());
-        let mut members: BTreeSet<&str> = BTreeSet::new();
-        for k in project.mro(&class).iter() {
-            if let Some(d) = project.class(k) {
-                members.extend(
-                    d.members
-                        .iter()
-                        .map(String::as_str)
-                        .filter(|n| public_member(n)),
-                );
+    // The path each class is first reached by.
+    let mut reached: FxHashMap<(&'p str, &'p str), String> = FxHashMap::default();
+    reached.insert(start, path.to_owned());
+    let _ = reach(
+        &Budget::unmetered(CLASS_OWNER),
+        [start],
+        |(module, qualname), out| {
+            let class = format!("{module}.{qualname}");
+            let path = reached[&(module, qualname)].clone();
+            paths.entry(class.clone()).or_default().insert(path.clone());
+            let mut found: FxHashSet<&str> = FxHashSet::default();
+            for base in project.mro(&class).iter() {
+                let Some((m, q)) = key(base) else {
+                    continue;
+                };
+                let Some(decls) = project.module(m) else {
+                    continue;
+                };
+                let body = bodies.entry(m).or_insert_with(|| ClassBodies::of(decls));
+                let methods = body.methods.get(q);
+                let nested = body.nested.get(q).map_or(&[][..], Vec::as_slice);
+                let members = (project.class(base).into_iter())
+                    .flat_map(|d| d.members.iter().map(String::as_str))
+                    .chain(methods.into_iter().flatten().copied());
+                for name in members.filter(|n| public_member(n)) {
+                    if !found.insert(name) {
+                        continue;
+                    }
+                    let method = project
+                        .mro_method(&class, name)
+                        .map(|k| k.fqn())
+                        .or_else(|| {
+                            (methods.is_some_and(|ms| ms.contains(name)))
+                                .then(|| format!("{m}.{q}.{name}"))
+                        });
+                    let member = format!("{path}.{name}");
+                    if let Some(method) = method {
+                        paths.entry(method).or_default().insert(member);
+                    } else if let Some(&(_, inner)) = nested.iter().find(|(n, _)| *n == name) {
+                        reached.entry((m, inner)).or_insert(member);
+                        out.push((m, inner));
+                    }
+                }
             }
-        }
-        for name in members {
-            if let Some(method) = project.mro_method(&class, name) {
-                (paths.entry(method.fqn()).or_default()).insert(format!("{path}.{name}"));
-            }
-        }
-    }
+        },
+        |_| Visit::<()>::Expand,
+    );
 }
