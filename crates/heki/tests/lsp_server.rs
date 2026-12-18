@@ -1662,6 +1662,32 @@ fn lsp_logs_a_contract_entry_that_matches_nothing() {
     lsp.stop(true);
 }
 
+/// `lint.unmatched-contract-entries = "ignore"` keeps the server from logging entries that match
+/// nothing, as it keeps `heki check` from warning about them.
+#[test]
+fn lsp_does_not_log_unmatched_entries_when_the_setting_ignores_them() {
+    let p = Project::new("lsp_unmatched_ignored");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunmatched-contract-entries = \"ignore\"\n\n[[tool.heki.call-owners]]\nname = \"w\"\ntargets = [\"pkg.m.a\"]\nallowed-callers = [\"pkg.m.gone\"]\n",
+    );
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/m.py", "def a() -> int:\n    return 1\n");
+    let mut lsp = ready_server(&p, json!({}));
+    lsp.log("heki: indexed 2 file(s)");
+    lsp.settle();
+    lsp.request("heki/stats", Value::Null);
+    let logged: Vec<_> = (lsp.backlog.iter())
+        .filter(|m| {
+            m["params"]["message"]
+                .as_str()
+                .is_some_and(|t| t.contains("names no function"))
+        })
+        .collect();
+    assert!(logged.is_empty(), "{logged:#?}");
+    lsp.stop(true);
+}
+
 /// The editor's `python` option is taken for a project that reads library types, and the
 /// problems of the environment are logged as `heki check` warns about them.
 #[test]
