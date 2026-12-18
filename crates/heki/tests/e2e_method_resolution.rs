@@ -3409,6 +3409,9 @@ class Writer:
     def __call__(self):
         time.sleep(1)
 
+    def close(self):
+        time.sleep(1)
+
 
 class Registry:
     _instance = None
@@ -3519,10 +3522,10 @@ def run_now(f):
 async def property_call_or_held_method(writer: Writer):
     writer.size  # EFF101 [heuristic]
     writer()  # EFF101 [heuristic]
-    save = writer.save
-    save()  # EFF101 [heuristic]
-    functools.partial(writer.save)()  # EFF101 [heuristic]
-    run_now(writer.save)  # EFF101 [heuristic]
+    close = writer.close
+    close()  # EFF101 [heuristic]
+    functools.partial(writer.close)()  # EFF101 [heuristic]
+    run_now(writer.close)  # EFF101 [heuristic]
     run_now(writer)  # EFF101 [heuristic]
 "#;
 

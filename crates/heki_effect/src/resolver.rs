@@ -10677,11 +10677,16 @@ impl ProjectDecls {
     /// `__new__` ([`Self::binds_new_along`]), unless it is an enumeration, whose call gives one
     /// of its members, or its name or a base's holds what a project decorator returns
     /// ([`Self::decorated_away_along`]). A value of the class, however typed, may be what such
-    /// a call gave ([`TypeCtx::of_unknown_construction`]). For a call in the code `asker` names.
+    /// a call gave ([`TypeCtx::of_unknown_construction`]). The classes past a base naming only
+    /// what a type checker reads ([`Self::declared_only_base`]) are no project classes: what
+    /// they bind is a library's, as for a library base. For a call in the code `asker` names.
     pub(crate) fn construction_unknown(&self, class: &str, asker: Asker) -> bool {
         self.decorated_away(class, false)
             || (self.mros_on_paths(class, Chase::Reexports).all().iter()).any(|mro| {
-                !mro.iter().any(|c| ENUMS.contains(&c.as_str())) && self.binds_new_along(mro, asker)
+                let project = mro.iter().position(|c| self.declared_only_base(c));
+                let project = &mro[..project.unwrap_or(mro.len())];
+                !mro.iter().any(|c| ENUMS.contains(&c.as_str()))
+                    && self.binds_new_along(project, asker)
             })
     }
 
