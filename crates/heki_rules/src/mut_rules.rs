@@ -6050,6 +6050,9 @@ struct Decided {
 struct Outcomes {
     /// The outcomes, a condition and whether it is truthy, that only enter each block.
     of: FxHashMap<BlockId, Vec<(VarId, bool)>>,
+    /// The conditions a loop defines once per round, with the block defining them and whether
+    /// that block is a loop's header ([`Self::same_round`]).
+    per_round: FxHashMap<VarId, (BlockId, bool)>,
     /// Per block, the nearest block dominating it (itself included) that an outcome enters.
     nearest: Vec<Option<BlockId>>,
     /// Per block, the outermost block on the way to it that an outcome enters whose other
@@ -6068,7 +6071,12 @@ struct Outcomes {
 type UpTo = (Vec<((VarId, bool), BlockId)>, Option<BlockId>);
 
 impl Outcomes {
-    fn new(decided: Vec<Decided>, dominators: &DominatorTree, blocks: usize) -> Self {
+    fn new(
+        decided: Vec<Decided>,
+        per_round: FxHashMap<VarId, (BlockId, bool)>,
+        dominators: &DominatorTree,
+        blocks: usize,
+    ) -> Self {
         let steps = Budget::unmetered("heki_rules::mut_rules::Mut202Fn::origin_at");
         let mut of: FxHashMap<BlockId, Vec<(VarId, bool)>> = FxHashMap::default();
         let mut outermost: FxHashMap<(VarId, bool), Vec<(u32, BlockId)>> = FxHashMap::default();
@@ -6100,6 +6108,7 @@ impl Outcomes {
         order.sort_unstable();
         let mut out = Self {
             of,
+            per_round,
             nearest: vec![None; blocks],
             contradicted: vec![None; blocks],
             outermost,
@@ -6167,12 +6176,23 @@ impl Outcomes {
         (below, above)
     }
 
+    /// Whether the tests of `cond` on the way into `block`, a phi's block, and on the way from it
+    /// read one value. A condition a loop defines holds a value per round: the tests read the
+    /// same one when its definition runs before `block` in every round reaching it (dominates
+    /// it) and is not `block` itself at a loop's header, where the phi takes a value of the
+    /// round before. Every test then runs after the last definition before the use of the phi.
+    fn same_round(&self, cond: VarId, block: BlockId, dominators: &DominatorTree) -> bool {
+        self.per_round.get(&cond).is_none_or(|&(def, header)| {
+            dominators.dominates(def, block) && !(header && def == block)
+        })
+    }
+
     /// Whether an outcome on the way to `pred` and one on the way to `at` are the two outcomes of
     /// one condition, for the edge from `pred` into `block`, a phi's block. An outcome on the way
     /// to both has its other outcome on the way to `at` when the outermost block entered by such
-    /// a pair dominates `pred`. The outcomes on the way to `pred` alone are those of the edge up
-    /// to `block` whose innermost block does not dominate `at`, and, where `block` does not
-    /// dominate `at`, those above up to `at`.
+    /// a pair dominates `pred`: `at` runs in no round. The outcomes on the way to `pred` alone are
+    /// those of the edge up to `block` whose innermost block does not dominate `at`, and, where
+    /// `block` does not dominate `at`, those above up to `at`.
     fn contradict(
         &self,
         block: BlockId,
@@ -6185,6 +6205,7 @@ impl Outcomes {
         let other_on_the_way = |&((cond, truthy), b): &((VarId, bool), BlockId)| {
             self.steps.take(1);
             !dominators.dominates(b, at)
+                && self.same_round(cond, block, dominators)
                 && (self.entered_on_the_way((cond, !truthy), at, dominators)).is_some()
         };
         shared.is_some_and(|b| dominators.dominates(b, pred)) || {
@@ -7106,10 +7127,10 @@ impl<'a> Mut202Fn<'a> {
     }
 
     /// The blocks only one outcome of a test leads to, with the condition tested and the
-    /// outcome, for the conditions two tests read that keep one value for the whole call (a
-    /// parameter, or a value defined outside every loop) whose truth no change can turn: a
-    /// `bool`, a number, a string, or a tuple. A list or a dict can be filled between the tests
-    /// (built on the first need).
+    /// outcome, for the conditions two tests read whose truth no change can turn: a `bool`, a
+    /// number, a string, or a tuple, or a union of them, and a value of no class heki knows. A
+    /// list or a dict can be filled between the tests. A condition a loop defines keeps one
+    /// value per round ([`Outcomes::same_round`]) (built on the first need).
     fn decided(&self) -> &Outcomes {
         self.decided.get_or_init(|| {
             let shape = &self.ix.shape;
@@ -7125,14 +7146,31 @@ impl<'a> Mut202Fn<'a> {
                     _ => (root, true),
                 }
             };
+            // A test reading `v` itself, or its negation or a copy of it.
+            let branch_on = |u: &Use, v: VarId| {
+                matches!(u, Use::Terminator(b)
+                    if matches!(self.f.block(*b).terminator, Terminator::Branch { cond, .. } if cond == v))
+            };
+            let only_tested = |v: VarId| {
+                (shape.readers(v).iter()).all(|u| {
+                    branch_on(u, v)
+                        || matches!(u, Use::Inst(b, i) if matches!(
+                            &self.f.block(*b).insts[*i as usize].kind,
+                            InstKind::UnaryOp { op: UnaryOpKind::Not, dst, .. } | InstKind::Copy { dst, .. }
+                                if shape.readers(*dst).iter().all(|w| branch_on(w, *dst))
+                        ))
+                })
+            };
+            // A value of no class heki knows may be a list a change between the tests fills,
+            // unless the function only tests it.
             let fixed = |v: VarId| {
-                let def = shape.def(v);
-                let outside_loops = |b: BlockId| shape.innermost_index(b).is_none();
-                let immutable = matches!(self.types.get(&v), Some(Val::Inst(class, _))
-                    if FIXED_TRUTH_CLASSES.contains(&class.as_str()));
-                immutable
-                    && (def == Def::Param
-                        || matches!(def, Def::Inst(b, _) | Def::Phi(b, _) if outside_loops(b)))
+                let classes = self.types.get(&v).map_or(&[][..], Val::instance_classes);
+                let keeps_truth = if classes.is_empty() {
+                    only_tested(v)
+                } else {
+                    (classes.iter()).all(|c| FIXED_TRUTH_CLASSES.contains(&c.as_str()))
+                };
+                keeps_truth && matches!(shape.def(v), Def::Param | Def::Inst(..) | Def::Phi(..))
             };
             let mut decided = Vec::new();
             for bb in &self.f.blocks {
@@ -7163,7 +7201,16 @@ impl<'a> Mut202Fn<'a> {
                     .insert(shape.preds(d.target)[0]);
             }
             decided.retain(|d| tests[&d.cond].len() > 1 && fixed(d.cond));
-            Outcomes::new(decided, shape.dominators(), self.f.blocks.len())
+            let per_round = (decided.iter())
+                .filter_map(|d| match shape.def(d.cond) {
+                    Def::Inst(b, _) | Def::Phi(b, _) => {
+                        let header = shape.innermost(b)?.header == b;
+                        Some((d.cond, (b, header)))
+                    }
+                    _ => None,
+                })
+                .collect();
+            Outcomes::new(decided, per_round, shape.dominators(), self.f.blocks.len())
         })
     }
 
