@@ -17,11 +17,11 @@ const RULES: &str = "EFF101,EFF102,EFF103,DATA101";
 fn check(name: &str, rel: &str, source: &str, rules: &str) -> Vec<(u64, String, String, String)> {
     let p = Project::new(name);
     p.write(rel, source);
-    reported(&p, rel, rules)
+    check_in(&p, rel, rules)
 }
 
 /// [`check`] of the project `p`, whose diagnostics are all in the file `rel`.
-fn reported(p: &Project, rel: &str, rules: &str) -> Vec<(u64, String, String, String)> {
+fn check_in(p: &Project, rel: &str, rules: &str) -> Vec<(u64, String, String, String)> {
     let (code, stdout, stderr) = p.check(&["--output-format", "json", "--select", rules]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
     let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
@@ -3588,7 +3588,7 @@ async def fetch(url):
         "def cached(request, **kwargs):\n    return None\n\n\ndef offline(adapter):\n    adapter.send = cached\n",
     );
     assert_eq!(
-        reported(&p, "app.py", "EFF101"),
+        check_in(&p, "app.py", "EFF101"),
         vec![
             d(17, "EFF101", "load", "requests.Session.get"),
             d(23, "EFF101", "fetch", "httpx.Client.get"),
