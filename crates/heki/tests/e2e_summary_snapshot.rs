@@ -567,6 +567,46 @@ fn the_snapshot_follows_classes_a_class_body_binds_and_all_of_other_modules() {
 }
 
 #[test]
+fn star_imports_and_functions_a_class_body_binds_are_followed() {
+    let p = project("snapshot_star_sources");
+    p.write(
+        "_listed.py",
+        "__all__ = [\"run\"]\n\n\ndef run(x):\n    return x\n\n\ndef hidden(x):\n    return x\n",
+    )
+    .write(
+        "_added.py",
+        "import _listed\n\n__all__ = [\"stop\"]\n__all__ += _listed.__all__\n\n\n\
+         def stop(x):\n    return x\n",
+    )
+    .write("_helpers.py", "def fetch(self, key):\n    return key\n")
+    .write(
+        "api.py",
+        "\
+from os.path import *
+from _listed import *
+from _added import *
+from _helpers import fetch as _fetch
+
+
+def _get(self, key):
+    return key
+
+
+class Client:
+    get = _get
+    fetch = _fetch
+",
+    );
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    // A star import binds what the module's `__all__` lists, also one built from another
+    // module's `__all__`; a function a class body binds is a method of the class.
+    assert_eq!(
+        recorded(&p),
+        ["_added:stop", "_helpers:fetch", "_listed:run", "api:_get"]
+    );
+}
+
+#[test]
 fn an_all_adding_one_heki_does_not_read_leaves_the_module_read_as_one_without_all() {
     let p = Project::new("snapshot_all_from_unread");
     p.write(

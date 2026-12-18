@@ -525,14 +525,9 @@ pub(super) fn public_paths(project: &ProjectDecls) -> FxHashMap<String, Vec<Stri
                     paths.entry(key.fqn()).or_default().insert(path);
                 }
                 Symbol::Class(_) => {
-                    class_paths(
-                        project,
-                        &mut bodies,
-                        &mut members,
-                        &named,
-                        &path,
-                        &mut paths,
-                    );
+                    if let Some(start) = class_key(project, &named) {
+                        class_paths(project, &mut bodies, &mut members, start, &path, &mut paths);
+                    }
                 }
                 _ => {}
             }
@@ -580,9 +575,14 @@ enum Member<'p> {
 /// The project class `fqn` names, as its module's name and its qualname, both held by the
 /// declarations.
 fn class_key<'p>(project: &'p ProjectDecls, fqn: &str) -> Option<(&'p str, &'p str)> {
+    class_of(project, fqn).map(|(m, qualname)| (m.module_name.as_str(), qualname))
+}
+
+/// The project class `fqn` names, as the declarations of its module and its qualname.
+fn class_of<'p>(project: &'p ProjectDecls, fqn: &str) -> Option<(&'p ModuleDecls, &'p str)> {
     let (m, qualname) = project.split_module(fqn)?;
     let (qualname, _) = m.classes.get_key_value(qualname)?;
-    Some((m.module_name.as_str(), qualname.as_str()))
+    Some((m, qualname.as_str()))
 }
 
 /// The public member names ([`public_member`]) of the class `qualname` of `decls`, each once in
@@ -629,7 +629,7 @@ fn class_members<'p>(
     out.into()
 }
 
-/// The paths [`public_paths`] gives the project class `class`, exported as `path`, and what it
+/// The paths [`public_paths`] gives the project class `start`, exported as `path`, and what it
 /// reaches: each public member ([`class_members`]) of the classes along its MRO, and of their
 /// bases in another `class` statement of it (on another branch), that is a method, or a name
 /// bound to a project function or class: a method a private base defines (`Client.fetch` of
@@ -639,13 +639,10 @@ fn class_paths<'p>(
     project: &'p ProjectDecls,
     bodies: &mut FxHashMap<&'p str, ClassBodies<'p>>,
     members: &mut Members<'p>,
-    class: &str,
+    start: (&'p str, &'p str),
     path: &str,
     paths: &mut FxHashMap<String, BTreeSet<String>>,
 ) {
-    let Some(start) = class_key(project, class) else {
-        return;
-    };
     // The path each class is first reached by.
     let mut reached: FxHashMap<(&'p str, &'p str), String> = FxHashMap::default();
     reached.insert(start, path.to_owned());
@@ -662,26 +659,19 @@ fn class_paths<'p>(
                 .chain(other_bases.flat_map(|b| project.mro(b).to_vec()))
                 .collect();
             let mut found: FxHashSet<&str> = FxHashSet::default();
-            for base in &lineage {
-                let Some((m, q)) = class_key(project, base) else {
-                    continue;
-                };
+            for (decls, q) in lineage.iter().filter_map(|base| class_of(project, base)) {
+                let m = decls.module_name.as_str();
                 let given = match members.get(&(m, q)) {
                     Some(given) => Rc::clone(given),
                     None => {
-                        let Some(decls) = project.module(m) else {
-                            continue;
-                        };
                         let body = bodies.entry(m).or_insert_with(|| ClassBodies::of(decls));
                         let given = class_members(project, decls, body, q);
                         members.insert((m, q), Rc::clone(&given));
                         given
                     }
                 };
-                for (name, member) in given.iter() {
-                    if !found.insert(*name) {
-                        continue;
-                    }
+                // The first class along the lineage that has the name gives it.
+                for (name, member) in given.iter().filter(|(name, _)| found.insert(name)) {
                     match member {
                         Some(Member::Function(method)) => {
                             let member = format!("{path}.{name}");
