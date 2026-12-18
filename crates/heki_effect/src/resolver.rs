@@ -6674,10 +6674,27 @@ impl ProjectDecls {
     /// ([`Self::read_through_rebound_import`]), before a class binding the name. For a read or a
     /// call in the code `asker` names.
     pub(crate) fn lookup_rebound(&self, mro: &[String], name: &str, asker: Asker) -> bool {
+        self.lookup_rebound_below(mro, None, name, asker)
+    }
+
+    /// [`Self::lookup_rebound`] for an instance of `mro[0]` that is an instance of the class
+    /// `through` along `mro` (a subclass reached from `through`): a base read through an import
+    /// name that may hold another object, of a class before `through`, that leads to `through`
+    /// gives the class another MRO only where the class is no subclass of `through`, or one
+    /// through another subclass of it, which the walk reaches by itself.
+    fn lookup_rebound_below(
+        &self,
+        mro: &[String],
+        through: Option<&str>,
+        name: &str,
+        asker: Asker,
+    ) -> bool {
         let mut found = false;
+        let mut below = through;
         // Asked once for the whole MRO: a store through a receiver of no class names no class.
         let untyped = std::cell::OnceCell::new();
         for c in mro.iter() {
+            below = below.filter(|t| *t != c.as_str());
             let Some((m, qualname, decl)) = self
                 .split_module(c)
                 .and_then(|(m, q)| Some((m, q, m.classes.get(q)?)))
@@ -6711,7 +6728,17 @@ impl ProjectDecls {
             // object (`class Client(backend.Backend)`) may be another class: so may what the
             // lookup finds past the class.
             let bases = || decl.bases.iter().chain(decl.other_bases.iter().flatten());
-            if !found && bases().any(|base| self.read_through_rebound_import(base, asker)) {
+            let leads_below = |base: &str| {
+                below.is_some_and(|t| {
+                    self.mro(&self.canonical(base))
+                        .iter()
+                        .any(|k| k.as_str() == t)
+                })
+            };
+            if !found
+                && bases()
+                    .any(|base| self.read_through_rebound_import(base, asker) && !leads_below(base))
+            {
                 return true;
             }
         }
@@ -6778,29 +6805,36 @@ impl ProjectDecls {
     /// run another object than the class bodies bind ([`Self::instance_lookup_rebound`],
     /// [`Self::lookup_rebound`]): its targets are then not every implementation it can run,
     /// and what it returns is open ([`crate::types::Obj::open`]). The MRO is read from `class`,
-    /// or from past `class` itself with `skip_self` (`super()`). For a call in the code `asker`
-    /// names.
+    /// or from past `class` itself with `skip_self` (`super()`); `through` is the class a walk
+    /// of subclasses reached `class` from ([`Self::lookup_rebound_below`]). For a call in the
+    /// code `asker` names.
     pub(crate) fn rebound_on(
         &self,
         (class, on): (&str, LookupOn),
-        skip_self: bool,
+        (skip_self, through): (bool, Option<&str>),
         method: &str,
         asker: Asker,
     ) -> bool {
         let mro = self.mro(&self.canonical(class));
         let mro = &mro[usize::from(skip_self).min(mro.len())..];
         match on {
-            LookupOn::Instance => self.instance_lookup_rebound(mro, method, asker),
-            LookupOn::Class => self.lookup_rebound(mro, method, asker),
+            LookupOn::Instance => self.instance_lookup_rebound(mro, through, method, asker),
+            LookupOn::Class => self.lookup_rebound_below(mro, through, method, asker),
         }
     }
 
-    /// [`Self::lookup_rebound`] for a lookup on an instance: also when code binds the name on an
-    /// instance through a receiver typed with a class of `mro`, which may hold it, and the lookup
-    /// finds a plain method under it ([`Self::bound_on_instances`], [`Self::plain_method`]).
-    /// The method question is asked once, and only when such a store exists: a walk of the MRO
-    /// per class of it would be quadratic in its depth.
-    pub(crate) fn instance_lookup_rebound(&self, mro: &[String], name: &str, asker: Asker) -> bool {
+    /// [`Self::lookup_rebound_below`] for a lookup on an instance: also when code binds the name
+    /// on an instance through a receiver typed with a class of `mro`, which may hold it, and the
+    /// lookup finds a plain method under it ([`Self::bound_on_instances`],
+    /// [`Self::plain_method`]). The method question is asked once, and only when such a store
+    /// exists: a walk of the MRO per class of it would be quadratic in its depth.
+    pub(crate) fn instance_lookup_rebound(
+        &self,
+        mro: &[String],
+        through: Option<&str>,
+        name: &str,
+        asker: Asker,
+    ) -> bool {
         let bound_on_instances = || {
             mro.iter().any(|c| {
                 (self.split_module(c))
@@ -6808,7 +6842,7 @@ impl ProjectDecls {
                     .is_some_and(|decl| self.bound_on_instances(c, decl, name, asker))
             })
         };
-        self.lookup_rebound(mro, name, asker)
+        self.lookup_rebound_below(mro, through, name, asker)
             || (bound_on_instances() && mro.first().is_some_and(|m| self.plain_method(m, name)))
     }
 
@@ -13000,7 +13034,7 @@ impl ProjectDecls {
         if self.protocol(class).is_some() {
             return false;
         }
-        if self.rebound_on((class, on), false, method, asker)
+        if self.rebound_on((class, on), (false, Some(through)), method, asker)
             || !self.finds_on_every_path((class, through), (method, on), None, asker)
         {
             return false;
@@ -13106,7 +13140,9 @@ impl ProjectDecls {
                     || !(paths.iter()).any(|(order, from)| {
                         let along = &order[*from..];
                         match on {
-                            LookupOn::Instance => self.instance_lookup_rebound(along, name, asker),
+                            LookupOn::Instance => {
+                                self.instance_lookup_rebound(along, None, name, asker)
+                            }
                             LookupOn::Class => self.lookup_rebound(along, name, asker),
                         }
                     })
@@ -16674,14 +16710,29 @@ fn file_constants(
 }
 
 /// [`ModuleDecls::rebound_imports`]: the import's own store is one of the module's stores of
-/// the name (`stores`).
+/// the name (`stores`), and so is that of each other import of the module body binding the name
+/// to the same object (`import pkg.models`, then `import pkg.remote`: both bind `pkg`).
 fn rebound_imports(
     input: &ModuleInput<'_>,
     stores: &GlobalStores<'_>,
     decls: &ModuleDecls,
 ) -> BTreeSet<String> {
     let dynamic = input.ir.constants.dynamic;
-    let rebound = |name: &str| dynamic || (stores.binds(name) && !stores.once(name));
+    let module_scope = module_scope(input.semantic);
+    let mut imported: FxHashMap<&str, u32> = FxHashMap::default();
+    for imp in (input.semantic.imports.iter())
+        .filter(|imp| Some(imp.scope) == module_scope && !imp.in_type_checking)
+    {
+        let name = imp.bound_name.as_str();
+        if import_target(imp, input).is_some_and(|t| decls.imports.get(name) == Some(&t)) {
+            *imported.entry(name).or_default() += 1;
+        }
+    }
+    let rebound = |name: &str| {
+        dynamic
+            || (stores.binds(name)
+                && !stores.exactly(name, imported.get(name).copied().unwrap_or(1)))
+    };
     decls
         .imports
         .keys()

@@ -621,9 +621,23 @@ class Backend:
 
 def fetch(url):
     time.sleep(1)
+
+
+class Helper:
+    pass
+
+
+class Other:
+    def get(self, url):
+        time.sleep(1)
 "#;
 
 const IMPORTED_REMOTE: &str = r#"class Backend:
+    def get(self, url):
+        return None
+
+
+class Helper:
     def get(self, url):
         return None
 "#;
@@ -712,9 +726,13 @@ async def stored_by_a_test(url):
 "#;
 
 /// Another module reading the import names of [`IMPORT_NAMES`]: a class body binding a name to
-/// a class or a function read through one, and a class statement reading its base so.
+/// a class or a function read through one, and a class statement reading its base so. A value
+/// of a class such a statement may derive from is an instance of a subclass the statement makes
+/// only where its base is that class, which the lookup reads; one whose other base was read so
+/// may find the method in that base first.
 const IMPORT_NAMES_READ: &str = r#"from pkg import app
 from pkg.app import backend, kept
+from pkg.models import Backend, Other
 
 KeptChosen = kept.Backend
 
@@ -758,6 +776,27 @@ async def through_a_base(url):
 
 async def through_a_kept_base(url):
     KeptDerived().get(url)  # EFF101
+
+
+class Helped(backend.Helper, kept.Other):
+    pass
+
+
+class Shadowed:
+    backend = kept
+    Client = backend.Backend
+
+
+async def through_a_class_body_name(url):
+    Shadowed.Client().get(url)  # EFF101
+
+
+async def on_a_base_instance(client: Backend, url):
+    client.get(url)  # EFF101
+
+
+async def on_an_instance_with_another_base(client: Other, url):
+    client.get(url)  # EFF101 [heuristic]
 
 
 async def through_the_module(url):
@@ -900,6 +939,12 @@ async def through_deleted(url):
 
 async def through_read_only(url):
     read_only.Backend().get(url)  # EFF101
+
+
+async def through_a_local_import(url):
+    import pkg.models as switched
+
+    switched.Backend().get(url)  # EFF101
 "#;
 
 /// A module whose star import binds one of its import names to another module, one to the
