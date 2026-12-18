@@ -1317,3 +1317,81 @@ fn a_typed_callees_write_through_an_untyped_helper_is_not_the_callers() {
         ]
     );
 }
+
+const TYPED_CLASSES: &str = r#"class Record:
+    dirty: bool = False
+
+    def mark_dirty(self):
+        self.dirty = True
+
+
+class Invoice(Record):
+    total: int = 0
+
+
+class Rush(Invoice):
+    pass
+
+
+def _mark_base(record: Record):
+    record.mark_dirty()
+
+
+def _mark_target(invoice: Invoice):
+    invoice.mark_dirty()
+
+
+def _mark_sub(rush: Rush):
+    rush.mark_dirty()
+
+
+def _base_helper(obj):
+    _mark_base(obj)
+
+
+def _target_helper(obj):
+    _mark_target(obj)
+
+
+def _sub_helper(obj):
+    _mark_sub(obj)
+
+
+def base_typed(invoice: Invoice):
+    _base_helper(invoice)
+
+
+def target_typed(invoice: Invoice):
+    _target_helper(invoice)
+
+
+def sub_typed(rush: Rush):
+    _sub_helper(rush)
+"#;
+
+#[test]
+fn a_callee_typed_with_a_base_class_of_the_target_is_still_followed_through_a_helper() {
+    let run = |attribution: &str| {
+        let p = Project::new(&format!("attribution_typed_base_{}", attribution.len()));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"billing\"\ntargets = [\"pkg.m.Invoice.dirty\"]\nforbidden-writers = [\"pkg.m\"]\n{attribution}"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/m.py", TYPED_CLASSES);
+        reports(&p)
+    };
+    // Typed with the target's class or a subclass, the callee's own write is judged there; typed
+    // with `Record`, a base class, it is no write of `Invoice.dirty` that heki judges there.
+    let base = report(
+        "pkg/m.py",
+        41,
+        5,
+        "MUT201",
+        "`base_typed` writes `pkg.m.Invoice.dirty` (through a helper) via `pkg.m._base_helper` inside the forbidden writers of `billing`",
+    );
+    assert_eq!(run("attribution = \"lexical\"\n"), vec![base.clone()]);
+    assert_eq!(run(""), vec![base]);
+}

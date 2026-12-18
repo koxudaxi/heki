@@ -3893,7 +3893,15 @@ pub(crate) fn helper_changes_field<'s>(
         } else {
             return false;
         };
-        changes_param(cx, sites, &bc.callee, k, want, &count_attr, &delivers)
+        changes_param(
+            cx,
+            sites,
+            (&bc.callee, k),
+            want,
+            &w.class_qualname,
+            &count_attr,
+            &delivers,
+        )
     })
 }
 
@@ -3955,12 +3963,13 @@ enum ParamChange<'a> {
 /// Whether `func` changes its parameter `k` as `want` says, in its own body or through the
 /// callees it hands the parameter to. A callee whose facts arrive other than as its body (what
 /// iterating a plain function's result runs) counts as changing it: that is not followed.
+/// `target` is the class holding the attribute a change is judged against.
 fn changes_param<'s>(
     cx: &CheckContext<'_>,
     sites: &SitesByCaller<'s>,
-    func: &FuncKey,
-    k: usize,
+    (func, k): (&FuncKey, usize),
     want: ParamChange<'_>,
+    target: &str,
     count_attr: &impl Fn(&FuncKey, usize, &str) -> bool,
     delivers: &impl Fn(&'s CallSite, &FuncKey) -> Option<Delivery<'s>>,
 ) -> bool {
@@ -3998,17 +4007,20 @@ fn changes_param<'s>(
         }
         for (_, site) in sites.get(&func).into_iter().flatten() {
             for callee in site.project_callees() {
-                let typed = cx
-                    .index
-                    .summary(&callee.callee)
-                    .map_or(0, |s| s.typed_params);
+                let typed = cx.index.summary(&callee.callee);
                 let handed: Vec<(usize, ParamChange<'_>)> = callee
                     .params
                     .iter()
                     .enumerate()
                     .flat_map(|(j, o)| {
-                        let typed = j < 64 && typed >> j & 1 != 0;
-                        handed_changes(o, k, want, typed)
+                        let classes =
+                            typed.and_then(|s| s.typed_param_classes.get(&u8::try_from(j).ok()?));
+                        // Its typed write sites name the target when every class it may be
+                        // is the target's class or a subclass.
+                        let covers = classes.is_some_and(|cs| {
+                            !cs.is_empty() && cs.iter().all(|c| cx.decls.derives_from(c, target))
+                        });
+                        handed_changes(o, k, want, classes.is_some(), covers)
                             .into_iter()
                             .map(move |next| (j, next))
                     })
@@ -4046,22 +4058,23 @@ fn changes_param<'s>(
 }
 
 /// The changes of a callee's parameter, bound to the argument `o`, that change the caller's
-/// parameter `k` as `want` says; `typed`: the callee types its parameter with a project class.
+/// parameter `k` as `want` says; `typed`: the callee types its parameter with a project class,
+/// `covers`: every class it may be is the class of the attribute `want` names, or a subclass.
 /// For an entry, they mirror `heki_effect`'s propagation of `entry_change_params`.
 fn handed_changes<'a>(
     o: &ArgOrigin,
     k: usize,
     want: ParamChange<'a>,
     typed: bool,
+    covers: bool,
 ) -> Vec<ParamChange<'a>> {
     let is_k = |p: &u8| usize::from(*p) == k;
     match (&o.param, want) {
-        // A callee that types the handed parameter with a project class records its own
-        // attribute changes as typed write sites (`EffectSummary::typed_params`): they are
-        // judged there, as when the caller calls it directly, not charged to this caller.
-        (Some((p, None)), ParamChange::Attr(_) | ParamChange::Attrs) if is_k(p) && typed => {
-            Vec::new()
-        }
+        // A callee that types the handed parameter with the target's class records its own
+        // attribute changes as typed write sites (`EffectSummary::typed_param_classes`): they
+        // are judged there, as when the caller calls it directly, not charged to this caller.
+        // One typed with a base class does not cover the target.
+        (Some((p, None)), ParamChange::Attr(_)) if is_k(p) && covers => Vec::new(),
         (Some((p, None)), _) if is_k(p) => vec![want],
         // A shallow copy holding the parameter's entries, or an entry of it: changed in place,
         // its own entries so changed, or an attribute of it written that neither the callee nor

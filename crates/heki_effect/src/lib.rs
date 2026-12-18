@@ -1692,8 +1692,11 @@ pub struct EffectSummary {
     pub mutates_params: u64,
     /// Parameters the function itself types with a project class (`self` of a method, an
     /// annotated parameter): its typed write sites, and those of its callees, already cover
-    /// every change of them, so a caller passing an instance adds no `IndirectHelper` site.
-    pub typed_params: u64,
+    /// every change of them, so a caller passing an instance adds no `IndirectHelper` site. Each
+    /// is mapped to the project classes it may be an instance of (as its typed write sites name
+    /// them); a `None` member of a union adds none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub typed_param_classes: BTreeMap<u8, Vec<String>>,
     pub escapes_params: u64,
     /// Parameters the function returns a quadratic reallocation of on some path: the result of
     /// a `QuadraticRealloc` call taking the parameter (`return np.append(acc, x)`,
@@ -3277,7 +3280,7 @@ impl EffectSummary {
 
     /// The project classes of the object a call binds to the function's parameter `p` as
     /// `origin` ([`ArgOrigin::instance_classes`]) when the function does not type that parameter
-    /// itself ([`Self::typed_params`]): what the function does to the object there, it does to an
+    /// itself ([`Self::typed_param_classes`]): what the function does to the object there, it does to an
     /// instance of those classes. None for a parameter it types, whose own facts name its
     /// classes. The one home of that tie: a change of the object is the caller's
     /// `IndirectHelper` write (`callgraph::indirect_writes`), and an effect boundary judges the
@@ -3287,8 +3290,14 @@ impl EffectSummary {
         p: u8,
         origin: &'o ArgOrigin,
     ) -> impl Iterator<Item = &'o String> {
-        let untyped = (self.typed_params.checked_shr(p.into())).is_some_and(|rest| rest & 1 == 0);
+        let untyped = !self.types_param(p);
         origin.instance_classes().filter(move |_| untyped)
+    }
+
+    /// Whether the function types its parameter `p` with project classes
+    /// ([`Self::typed_param_classes`]).
+    pub fn types_param(&self, p: u8) -> bool {
+        self.typed_param_classes.contains_key(&p)
     }
 
     /// What the changes of argument `p` itself store or remove ([`Self::param_store_keys`]).
