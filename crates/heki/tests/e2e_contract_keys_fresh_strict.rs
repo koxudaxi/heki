@@ -3325,12 +3325,27 @@ def clone(obj):
     rv = object.__new__(obj.__class__)
     rv.cache = {}
     return rv
+
+
+class Proxy:
+    def fresh(self) -> "Proxy":
+        rv = self.__class__()
+        rv.is_async = True
+        return rv
+
+
+def _target_attribute(self, name):
+    return object.__getattribute__(self, name)
+
+
+Proxy.__getattribute__ = _target_attribute
 "#;
 
 /// Under `"unique"`, `self.__class__` is the class of `self` where reading it gives it, as
 /// `type(self)` is: a copy made with `object.__new__(self.__class__)` or `self.__class__()` is a
 /// new object of the class, which `fresh-objects = "allow"` lets its maker write. The class of
-/// an object of unknown class stays unknown.
+/// an object of unknown class stays unknown, and so does `__class__` of a class whose attribute
+/// reads a `__getattribute__` bound after its body runs.
 #[test]
 fn unique_reads_the_class_of_a_copy_from_its_receiver() {
     let p = Project::new("unique_own_class_copy");
@@ -3350,7 +3365,10 @@ fresh-objects = "allow"
     .write("pkg/env.py", OWN_CLASS_COPY);
     assert_eq!(
         found(&diagnostics(&p, &[])),
-        vec![d("pkg/env.py", 25, "MUT205", "clone", "cache")]
+        vec![
+            d("pkg/env.py", 25, "MUT205", "clone", "cache"),
+            d("pkg/env.py", 32, "MUT205", "Proxy.fresh", "is_async"),
+        ]
     );
 }
 

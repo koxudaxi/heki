@@ -5354,6 +5354,8 @@ pub struct ProjectDecls {
     attr_reads: KeptAnswers<(String, String, Asker), AttrRead>,
     /// [`Self::outside_instances`], by class.
     outside_instances: KeptAnswers<String, Option<Arc<[String]>>>,
+    /// [`Self::reads_own_class`], by class and asker.
+    own_class_reads: KeptAnswers<(String, Asker), bool>,
 }
 
 /// Why an attribute (or `TypedDict` key) of a project class is read-only (`MUT108`, `MUT120`).
@@ -5862,6 +5864,7 @@ impl ProjectDecls {
             object_attr_reads: Default::default(),
             attr_reads: Default::default(),
             outside_instances: Default::default(),
+            own_class_reads: Default::default(),
         }
     }
 
@@ -6128,6 +6131,7 @@ impl ProjectDecls {
         self.path_lookups.clear();
         self.attr_reads.clear();
         self.outside_instances.clear();
+        self.own_class_reads.clear();
     }
 
     fn build_indexes(&mut self) {
@@ -11921,26 +11925,32 @@ impl ProjectDecls {
 
     /// Whether reading `__class__` on a value of the project class `class` gives the class of
     /// the value, as `type(value)` does: no class it may be under R2 binds the name or hooks
-    /// attribute reads, no store gives its instances another class, and every base outside the
-    /// project along their MROs is a plain base or a library base keeping the fields its
-    /// subclasses declare (`heki_kb::DeclaredFields`: a model base, which defines no
-    /// `__class__`). For a read in the code `asker` names.
+    /// attribute reads, in its body or after it, no store gives its instances another class,
+    /// and every base outside the project along their MROs is a plain base or a library base
+    /// keeping the fields its subclasses declare (`heki_kb::DeclaredFields`: a model base,
+    /// which defines no `__class__`). For a read in the code `asker` names; kept per class, as
+    /// every read of `__class__` asks it over the classes a value may be.
     pub(crate) fn reads_own_class(
         &self,
         class: &str,
         kb: &EffectiveEcosystemKb,
         asker: Asker,
     ) -> bool {
-        let read = self.attr_read(class, "__class__");
         let known_base = |b: &String| {
             self.is_project_class(b) || PLAIN_BASES.contains(&b.as_str()) || kb.is_fields_base(b)
         };
-        read.binders.is_empty()
-            && !read.runs_hook(false)
-            && self.value_classes(class).iter().all(|c| {
-                let mro = self.mro(c);
-                !self.lookup_rebound(&mro, "__class__", asker) && mro.iter().all(known_base)
-            })
+        self.kept(&self.own_class_reads, (class.to_owned(), asker), || {
+            let read = self.attr_read(class, "__class__");
+            read.binders.is_empty()
+                && !read.runs_hook(false)
+                && self.value_classes(class).iter().all(|c| {
+                    let mro = self.mro(c);
+                    let rebound = |name| self.lookup_rebound(&mro, name, asker);
+                    !rebound("__class__")
+                        && !rebound("__getattribute__")
+                        && mro.iter().all(known_base)
+                })
+        })
     }
 
     /// The row `row_along` finds along the MRO of every class a value of the canonical `class`
