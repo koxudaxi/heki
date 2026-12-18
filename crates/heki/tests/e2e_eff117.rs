@@ -4453,3 +4453,50 @@ fn a_lazy_initialization_past_a_nameless_base_or_of_a_value_kept_from_none_is_no
     expected.sort();
     assert_eq!(found(&diags), expected, "{diags:#?}");
 }
+
+/// A lock and a set a helper also stores through a receiver of no class (`target._jobs = ...`):
+/// a read of the attribute may then hold that store's value, and holds what `__init__` stores on
+/// every other path. The write without the lock is still reported.
+const OPEN_STATE: &str = r#"import threading
+
+
+class Supervisor:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._jobs = set()
+        threading.Thread(target=self._service).start()
+
+    def enqueue(self, job):
+        with self._lock:
+            self._jobs.add(job)
+
+    def _service(self):
+        self._jobs.difference_update({1})
+"#;
+
+const OPEN_STATE_STORE: &str = r#"import threading
+
+
+def install(target):
+    target._jobs = set()
+    target._lock = threading.Lock()
+"#;
+
+#[test]
+fn state_and_a_lock_also_stored_through_an_untyped_receiver_are_read() {
+    let p = Project::new("eff117_open_state");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/app.py", OPEN_STATE)
+        .write("pkg/install.py", OPEN_STATE_STORE);
+    let diags = diagnostics(&p, &["--select", "EFF117", "--heuristic"]);
+    assert_eq!(
+        found(&diags),
+        vec![d(
+            "pkg/app.py",
+            line_of(OPEN_STATE, "self._jobs.difference_update"),
+            "Supervisor._service",
+            "self._jobs->self._lock"
+        )],
+        "{diags:#?}"
+    );
+}

@@ -5666,3 +5666,44 @@ async def caller(obj: Base):
         vec![(20, "exact", "socket.gethostbyname, urllib.request.urlopen")]
     );
 }
+
+/// A lock a helper also stores through a receiver of no class (`target.lock = ...`): a read of
+/// the attribute may then hold that store's value, and holds the lock `__init__` stores on every
+/// other path. The `with` still holds the lock.
+const OPEN_LOCK: &str = r#"import threading
+import urllib.request
+
+
+class Browser:
+    def __init__(self):
+        self.lock = threading.Lock()
+
+    def hard_restart(self):
+        urllib.request.urlopen("http://example.com")
+
+
+def heal(browser: Browser):
+    with browser.lock:
+        browser.hard_restart()  # EFF106
+"#;
+
+const OPEN_LOCK_STORE: &str = r#"import threading
+
+
+def install(target):
+    target.lock = threading.Lock()
+"#;
+
+#[test]
+fn a_lock_also_stored_through_an_untyped_receiver_is_held() {
+    check_marks(
+        "guards_open_lock",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/app.py", OPEN_LOCK),
+            ("pkg/install.py", OPEN_LOCK_STORE),
+        ],
+        &["--select", "EFF106", "--heuristic"],
+        &["EFF106"],
+    );
+}
