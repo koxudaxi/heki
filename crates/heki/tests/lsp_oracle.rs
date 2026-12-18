@@ -1128,6 +1128,8 @@ const HELD_ATTR_SUBCLASS: &str = "from pkg.held_attr import Holder\nfrom pkg.mad
 const HELD_ATTR_SWAP: &str = "from pkg.held_attr import Holder\nfrom pkg.made_models import Waiter\n\n\ndef renew(h: Holder) -> None:\n    h._waiter = Waiter()\n";
 const HELD_ATTR_UNTYPED: &str = "def clear(h) -> None:\n    h._waiter = None\n";
 const HELD_ATTR_UNNAMED: &str = "from pkg.made_models import Quiet\n\n\ndef replace(h, name) -> None:\n    setattr(h, name, Quiet())\n";
+const HELD_ATTR_ON_CLASS: &str = "from pkg.held_attr import Holder\nfrom pkg.made_models import Waiter\n\nHolder._waiter = Waiter()\n";
+const HELD_ATTR_BODY: &str = "from pkg.held_attr import Holder\nfrom pkg.made_models import Waiter\n\n\nclass BodyHolder(Holder):\n    _waiter = Waiter()\n";
 // An attribute a class's type parameter types (`ClassDecl::param_attrs`), read in another file
 // on an instance whose annotation gives the argument (`Site[Waiter]`), and a base another
 // module binds only under `if TYPE_CHECKING:` (`ModuleDecls::type_checking_only`): the class
@@ -3538,6 +3540,32 @@ fn steps_returned_types() -> Vec<Step> {
         Step::new(
             "that store is removed",
             vec![Action::Delete("pkg/held_attr_unnamed.py")],
+        )
+        .present(HELD),
+        Step::new(
+            "another file binds the same class on the class object",
+            vec![Action::Create(
+                "pkg/held_attr_on_class.py",
+                HELD_ATTR_ON_CLASS.to_owned(),
+            )],
+        )
+        .absent(HELD),
+        Step::new(
+            "that binding is removed",
+            vec![Action::Delete("pkg/held_attr_on_class.py")],
+        )
+        .present(HELD),
+        Step::new(
+            "a subclass in another file binds the same class in its body",
+            vec![Action::Create(
+                "pkg/held_attr_body.py",
+                HELD_ATTR_BODY.to_owned(),
+            )],
+        )
+        .absent(HELD),
+        Step::new(
+            "the subclass is removed",
+            vec![Action::Delete("pkg/held_attr_body.py")],
         )
         .present(HELD),
         Step::new(
