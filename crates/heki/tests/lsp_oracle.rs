@@ -5262,10 +5262,6 @@ const CB_INSTALL: &str =
     "def quiet(self):\n    return None\n\n\ndef install(obj):\n    obj.flush = quiet\n";
 const CB_DECORATED: &str =
     "from pkg.cb_install import install\n\n\n@install\nclass Other:\n    pass\n";
-const CB_SESSION: &str =
-    "import requests\n\n\nasync def fetch(url):\n    return requests.Session().get(url)\n";
-const CB_HOOKS: &str = "def install(obj, options):\n    obj.get = options[\"get\"]\n";
-const CB_HOOKS_DISPLAY: &str = "def install(obj, options):\n    obj.get = [options]\n";
 const CB_DECORATED_MAPPED: &str = "from pkg.cb_install import install\n\n\n@install\nclass Other:\n    pass\n\n\npatched = list(map(install, [Other]))\n";
 const CB_DECORATED_HANDING: &str = "from pkg.cb_install import install\n\n\n@install\nclass Other:\n    pass\n\n\ndef apply(kind):\n    return install(kind)\n";
 
@@ -5280,8 +5276,7 @@ const CB_DECORATED_HANDING: &str = "from pkg.cb_install import install\n\n\n@ins
 /// through a receiver of no class may be bound on any instance
 /// (`ProjectDecls::callable_stored_untyped`): the call keeps the method as a candidate only,
 /// unless the only project use of the function is a class decorator of another class (not one
-/// handing it to `map` too). So may any value but one certainly no callable, also on an instance
-/// of a library class.
+/// handing it to `map` too).
 fn steps_class_body_bindings() -> Vec<Step> {
     vec![
         Step::new(
@@ -5405,23 +5400,6 @@ fn steps_class_body_bindings() -> Vec<Step> {
             vec![Action::Delete("pkg/cb_install.py")],
         )
         .present(&[("pkg/cb_use.py", "EFF101"), ("pkg/cb_wrap.py", "EFF101")]),
-        Step::new(
-            "a call of a library class's method",
-            vec![Action::Create("pkg/cb_session.py", CB_SESSION.to_owned())],
-        )
-        .present(&[("pkg/cb_session.py", "EFF101")]),
-        Step::new(
-            "another module stores a value under its name through a receiver of no class",
-            vec![Action::Create("pkg/cb_hooks.py", CB_HOOKS.to_owned())],
-        )
-        .present(&[("pkg/cb_session.py", "EFF101 [heuristic]")])
-        .absent(&[("pkg/cb_session.py", "EFF101")]),
-        Step::new(
-            "the module storing it stores a display instead",
-            vec![save("pkg/cb_hooks.py", CB_HOOKS_DISPLAY)],
-        )
-        .present(&[("pkg/cb_session.py", "EFF101")])
-        .absent(&[("pkg/cb_session.py", "EFF101 [heuristic]")]),
     ]
 }
 
@@ -5823,6 +5801,10 @@ fn steps_library_state_handed() -> Vec<Step> {
 fn steps_library_subclass_state() -> Vec<Step> {
     const SUBS: &str = "import httpx\nimport requests\n\n\nclass Offline(httpx.Client):\n    def describe(self):\n        return \"offline\"\n\n\nclass Lenient(requests.Session):\n    def describe(self):\n        return \"lenient\"\n";
     const USE: &str = "import time\n\nimport requests\n\nfrom pkg.libsub_classes import Offline\n\n\ndef read(client: Offline, url):\n    return client.get(url)\n\n\ndef wait(session: requests.Session, disabled):\n    with session:\n        if disabled:\n            raise ValueError()\n        time.sleep(1)\n\n\nasync def fetch(url):\n    read(Offline(), url)\n\n\nasync def pause(disabled):\n    wait(requests.Session(), disabled)\n";
+    const FETCH: &str =
+        "import requests\n\n\nasync def fetch(url):\n    return requests.Session().get(url)\n";
+    const HOOKS: &str = "def install(obj, options):\n    obj.get = options[\"get\"]\n";
+    const HOOKS_DISPLAY: &str = "def install(obj, options):\n    obj.get = [options]\n";
     let init = SUBS.replace(
         "    def describe(self):\n        return \"offline\"",
         "    def __init__(self):\n        super().__init__(transport=httpx.MockTransport(print))",
@@ -5861,6 +5843,25 @@ fn steps_library_subclass_state() -> Vec<Step> {
             vec![save("pkg/libsub_classes.py", SUBS)],
         )
         .reported("pkg/libsub_use.py", &[(20, "EFF101"), (24, "EFF101")]),
+        // An instance of the library class looks a name up in its own `__dict__` first too:
+        // a store under it through a receiver of no class of a value that may be a callable
+        // leaves the library's method a candidate only (`ProjectDecls::lookup_rebound`), a
+        // display does not.
+        Step::new(
+            "a call of a library class's method",
+            vec![Action::Create("pkg/libsub_fetch.py", FETCH.to_owned())],
+        )
+        .reported("pkg/libsub_fetch.py", &[(5, "EFF101")]),
+        Step::new(
+            "another module stores a value under its name through a receiver of no class",
+            vec![Action::Create("pkg/libsub_hooks.py", HOOKS.to_owned())],
+        )
+        .reported("pkg/libsub_fetch.py", &[(5, "EFF101 [heuristic]")]),
+        Step::new(
+            "the module storing it stores a display instead",
+            vec![save("pkg/libsub_hooks.py", HOOKS_DISPLAY)],
+        )
+        .reported("pkg/libsub_fetch.py", &[(5, "EFF101")]),
     ]
 }
 
