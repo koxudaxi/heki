@@ -482,10 +482,16 @@ fn the_snapshot_reads_the_names_all_lists_in_the_forms_the_typing_specification_
             "pkg/held.py",
             "names = [\"a\"]\nnames.append(\"b\")\n__all__ = []\n__all__.extend(names)\n\n\n\
              def a():\n    pass\n\n\ndef b():\n    pass\n",
+        )
+        .write(
+            "pkg/inserted.py",
+            "__all__ = [\"a\"]\n__all__.insert(0, \"b\")\n\n\n\
+             def a():\n    pass\n\n\ndef b():\n    pass\n",
         );
     assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
-    // An `__all__` changed on one branch, or extended by a list changed before, may list any
-    // name: the module's own definitions count, as without one.
+    // An `__all__` changed on one branch, extended by a list changed before, or changed by a
+    // method other than those, may list any name: the module's own definitions count, as
+    // without one.
     assert_eq!(
         recorded(&p),
         [
@@ -494,6 +500,8 @@ fn the_snapshot_reads_the_names_all_lists_in_the_forms_the_typing_specification_
             "pkg.built:d",
             "pkg.held:a",
             "pkg.held:b",
+            "pkg.inserted:a",
+            "pkg.inserted:b",
             "pkg.listed:shown",
             "pkg.open:a",
             "pkg.open:b"
@@ -579,12 +587,10 @@ fn star_imports_and_functions_a_class_body_binds_are_followed() {
          def stop(x):\n    return x\n",
     )
     .write("_helpers.py", "def fetch(self, key):\n    return key\n")
+    .write("api.py", "from _listed import *\nfrom _added import *\n")
     .write(
-        "api.py",
+        "methods.py",
         "\
-from os.path import *
-from _listed import *
-from _added import *
 from _helpers import fetch as _fetch
 
 
@@ -596,13 +602,23 @@ class Client:
     get = _get
     fetch = _fetch
 ",
+    )
+    .write(
+        "paths.py",
+        "from os.path import *\n\n\ndef join_all(x):\n    return x\n",
     );
     assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
-    // A star import binds what the module's `__all__` lists, also one built from another
-    // module's `__all__`; a function a class body binds is a method of the class.
+    // A star import binds what the module's `__all__` lists, and a module outside the project
+    // leaves the module's own definitions public; a function a class body binds, defined in
+    // the module or imported, is a method of the class.
     assert_eq!(
         recorded(&p),
-        ["_added:stop", "_helpers:fetch", "_listed:run", "api:_get"]
+        [
+            "_helpers:fetch",
+            "_listed:run",
+            "methods:_get",
+            "paths:join_all"
+        ]
     );
 }
 
