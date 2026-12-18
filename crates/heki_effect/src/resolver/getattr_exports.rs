@@ -2087,11 +2087,7 @@ fn one_append(shape: &FnShape<'_>, acc: VarId, kept: impl Fn(&InstKind) -> bool)
                     (args.first()).filter(|a| args.len() == 1 && !reads(a) && element.is_none());
                 element = Some(shape.copy_root(*arg?));
             }
-            kind if kind.operands().iter().any(reads) => {
-                if !kept(kind) {
-                    return None;
-                }
-            }
+            kind if kind.operands().iter().any(reads) && !kept(kind) => return None,
             _ => {}
         }
     }
@@ -2215,9 +2211,10 @@ fn keeps_public(shape: &FnShape<'_>, element: VarId) -> bool {
 
 /// Whether every value the module's `__dir__` (the plain function `dir`) returns lists the
 /// module's namespace and only adds names to it: `sorted` or `list` of `globals()` or its keys,
-/// less a set of names that start with `_`, joined with a module global (`sorted(globals().keys()
-/// - {"__dir__", "_TABLE"} | _TABLE)`). Names a filter of `_` drops are no public names, so the
-/// public names it lists are those of the namespace, and those of the global joined.
+/// less a set of names that start with `_`, joined with a module global
+/// (`sorted(globals().keys() - {"__dir__", "_TABLE"} | _TABLE)`). Names a filter of `_` drops are
+/// no public names, so the public names it lists are those of the namespace, and those of the
+/// global joined.
 fn dir_lists_namespace(ir: &ModuleIr, dir: &IrFunction) -> bool {
     let shape = FnShape::new(dir);
     let walks = ListingWalks::new(ir, &[], &shape);

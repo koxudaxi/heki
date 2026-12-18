@@ -2631,8 +2631,9 @@ against them. Replace `app` with your package.
     settings on both sides: the base snapshot is made with the pull request's `heki.toml`
     (`--config`) and the same `--target-version` as the check, so a pull request that changes
     the settings does not make unchanged code look different. The settings change itself is a
-    change to a protected file. `MUT103` is opt-in, so the first audit does not see a
-    `# heki: ignore[MUT103]`. The last run ignores the baseline (`--no-baseline`): an entry the baseline already holds for
+    change to a protected file. That `heki.toml` enables `MUT103` (`extend-select =
+    ["MUT103"]`): a snapshot records the effect summaries only then. The first audit has no
+    snapshot to compare with, so it does not see a `# heki: ignore[MUT103]`. The last run ignores the baseline (`--no-baseline`): an entry the baseline already holds for
     `MUT103` would otherwise hide a function that gained an effect, and the step would pass. It writes its own audit file, and any entry in it fails the
     step, since the base compared with its own snapshot has no `MUT103` report to hide.
     The base checkout sits next to the project (`../base`), not inside it, so that heki does not
@@ -3754,7 +3755,12 @@ An `allow-calls`, `allow-writes`, or `allow-reads` entry can say why it is allow
 
 ## 📸 Public API effect changes across pull requests
 
-A change in what a public function does is worth a review even when no rule fires: it starts changing an argument, or doing network I/O. `heki snapshot` saves the effect summaries of the project's public functions (what its packages export and the methods of their exported classes, as [Effect snapshots](https://heki.koxudaxi.dev/adoption/#effect-snapshots-mut103) defines them), and `MUT103` ([`summary-effect-regression`](https://heki.koxudaxi.dev/rules/summary-effect-regression/), heuristic, opt-in) reports each function that gained an effect since.
+A change in what a public function does is worth a review even when no rule fires: it starts changing an argument, or doing network I/O. With `MUT103` ([`summary-effect-regression`](https://heki.koxudaxi.dev/rules/summary-effect-regression/), heuristic, opt-in) enabled in the configuration, `heki snapshot` saves the effect summaries of the project's public functions (what its packages export and the methods of their exported classes, as [Effect snapshots](https://heki.koxudaxi.dev/adoption/#effect-snapshots-mut103) defines them), and `MUT103` reports each function that gained an effect since.
+
+```toml
+[tool.heki.lint]
+extend-select = ["MUT103"]
+```
 
 ```console
 $ heki snapshot --write    # writes .heki-summary-snapshot.json
@@ -8357,7 +8363,8 @@ other rules are listed with the reason they stay out:
   published measurement covers only its heuristic reports;
 - experimental rules are listed apart, under "Optional", and never enabled;
 - a rule the configuration ignores stays ignored;
-- `MUT103` compares with a summary snapshot you save with `heki snapshot --write`;
+- `MUT103` compares with a summary snapshot you save with `heki snapshot --write` while the
+  configuration enables `MUT103`;
 - contract rules run when their contract is declared, so they are not listed here.
 
 ## Which contracts the block declares

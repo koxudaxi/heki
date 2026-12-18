@@ -561,8 +561,9 @@ against them. Replace `app` with your package.
     settings on both sides: the base snapshot is made with the pull request's `heki.toml`
     (`--config`) and the same `--target-version` as the check, so a pull request that changes
     the settings does not make unchanged code look different. The settings change itself is a
-    change to a protected file. `MUT103` is opt-in, so the first audit does not see a
-    `# heki: ignore[MUT103]`. The last run ignores the baseline (`--no-baseline`): an entry the baseline already holds for
+    change to a protected file. That `heki.toml` enables `MUT103` (`extend-select =
+    ["MUT103"]`): a snapshot records the effect summaries only then. The first audit has no
+    snapshot to compare with, so it does not see a `# heki: ignore[MUT103]`. The last run ignores the baseline (`--no-baseline`): an entry the baseline already holds for
     `MUT103` would otherwise hide a function that gained an effect, and the step would pass. It writes its own audit file, and any entry in it fails the
     step, since the base compared with its own snapshot has no `MUT103` report to hide.
     The base checkout sits next to the project (`../base`), not inside it, so that heki does not
