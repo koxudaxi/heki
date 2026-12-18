@@ -2392,8 +2392,8 @@ pub fn unmatched_entries(
 /// (`lint.unmatched-contract-entries`): always when the key is set, and by default in a run over
 /// the whole project only (`whole_project`), since an entry naming code in a file the paths leave
 /// out would look unmatched. `heki check` and the language server decide with this.
-pub fn judges_unmatched(env: &project::ProjectEnv, whole_project: bool) -> bool {
-    let configured = env.cfg.lint.unmatched_contract_entries;
+pub fn judges_unmatched(cfg: &heki_env::HekiConfig, whole_project: bool) -> bool {
+    let configured = cfg.lint.unmatched_contract_entries;
     let reported = configured.unwrap_or_default() != heki_env::UnmatchedEntries::Ignore;
     reported && (configured.is_some() || whole_project)
 }

@@ -261,7 +261,8 @@ fn analyze(
         on_disk: reported,
     } = read;
     let whole_project = analyzes_whole_project(&sources)?;
-    let judges_unmatched = reported && heki_rules::judges_unmatched(&sources.env, whole_project);
+    let judges_unmatched =
+        reported && heki_rules::judges_unmatched(&sources.env.cfg, whole_project);
     // The runs that write what their analysis did keep no cache.
     let cached_run = reported && args.report_suppressed.is_none() && args.walk_steps.is_none();
     let cache = (cached_run

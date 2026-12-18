@@ -1564,7 +1564,7 @@ fn unjudged_importers(ws: &Workspace) -> Vec<String> {
 /// `heki check` uses. The server judges the whole project, as a `heki check` run over it does.
 /// A contract that does not compile is logged by the checks.
 fn unmatched_entries(ws: &Workspace) -> Vec<String> {
-    if !heki_rules::judges_unmatched(&ws.env, true) {
+    if !heki_rules::judges_unmatched(&ws.env.cfg, true) {
         return Vec::new();
     }
     let found =
