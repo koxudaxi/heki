@@ -1924,3 +1924,229 @@ fn the_tests_of_one_place_count_together_and_a_type_test_keeps_the_others() {
         "{found:#?}"
     );
 }
+
+const UNKNOWN_TABLES: &str = r#"[project]
+name = "t"
+
+[[tool.heki.walk-mirrors]]
+name = "versions"
+home = "pkg.m.versions"
+mirrors = [
+    "pkg.m.module_constant",
+    "pkg.m.unpacked",
+    "pkg.m.extended",
+    "pkg.m.added_to",
+    "pkg.m.handed",
+    "pkg.m.branch",
+    "pkg.m.loop",
+    "pkg.m.frozen",
+    "pkg.m.starred",
+    "pkg.m.fewer",
+    "pkg.m.printed",
+    "pkg.m.listed",
+    "pkg.m.untested",
+]
+
+[[tool.heki.walk-mirrors]]
+name = "offsets"
+home = "pkg.m.offsets"
+mirrors = ["pkg.m.offsets_plus", "pkg.m.offsets_less"]
+
+[[tool.heki.walk-mirrors]]
+name = "kinds"
+home = "pkg.m.kinds"
+mirrors = ["pkg.m.kinds_any", "pkg.m.kinds_untested"]
+"#;
+
+const UNKNOWN: &str = r#"LEGACY = 1.5
+KIND = "b"
+
+
+def register(supported: list) -> None:
+    supported.append(3)
+
+
+def versions(doc):
+    for item in doc["items"]:
+        if item["version"] in (1.5, 2, 3):
+            print(item["body"])
+
+
+def module_constant(doc):
+    for item in doc["items"]:
+        if item["version"] in (LEGACY, 2, 3):
+            print(item["body"])
+
+
+def unpacked(doc):
+    legacy, current = 1.5, 2
+    for item in doc["items"]:
+        if item["version"] in (legacy, current, 3):
+            print(item["body"])
+
+
+def extended(doc):
+    supported = {1.5, 2}
+    supported.add(3)
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def added_to(doc, extra):
+    supported = [1.5, 2]
+    supported += extra
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def handed(doc):
+    supported = [1.5, 2]
+    register(supported)
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def branch(doc, preview=False):
+    latest = 3
+    if preview:
+        latest = 4
+    for item in doc["items"]:
+        if item["version"] in (1.5, 2, latest):
+            print(item["body"])
+
+
+def loop(doc, seen):
+    latest = 2.0
+    for version in seen:
+        latest = max(latest, version)
+    for item in doc["items"]:
+        if item["version"] in (1.5, 2, latest):
+            print(item["body"])
+
+
+def frozen(doc):
+    supported = frozenset((LEGACY, 2, 3))
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def starred(doc, extra):
+    for item in doc["items"]:
+        if item["version"] in (1.5, *extra):
+            print(item["body"])
+
+
+def fewer(doc):
+    for item in doc["items"]:
+        if item["version"] in (1.5, 2):
+            print(item["body"])
+
+
+def printed(doc):
+    supported = (1.5, 2)
+    print(supported)
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def listed(doc):
+    supported = [1.5, 2]
+    print(len(supported))
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def untested(doc):
+    for item in doc["items"]:
+        print(item["version"], item["body"])
+
+
+def offsets(doc):
+    return [row["id"] for row in doc["rows"] if row["offset"] in (-1, 1)]
+
+
+def offsets_plus(doc):
+    return [row["id"] for row in doc["rows"] if row["offset"] in (-1, +1)]
+
+
+def offsets_less(doc):
+    return [row["id"] for row in doc["rows"] if row["offset"] in (-1, +2)]
+
+
+def kinds(doc):
+    for item in doc["items"]:
+        if item["kind"] in (KIND, "c"):
+            print(item["body"])
+
+
+def kinds_any(doc):
+    for item in doc["items"]:
+        if item["kind"] == "x":
+            print(item["body"])
+
+
+def kinds_untested(doc):
+    for item in doc["items"]:
+        print(item["kind"], item["body"])
+"#;
+
+#[test]
+fn a_set_heki_does_not_know_every_member_of_matches_any_test_of_membership() {
+    // A display holding a value heki does not know as a literal (a constant of the module, an
+    // unpacked name, a name bound in a branch or a loop, `*extra`), a list or a set the function
+    // changes (`add`, `+=`, a call it is handed to) and `frozenset` of such a display make any
+    // test of membership: no mirror testing one is reported. A tuple handed to a call and a list
+    // only read keep their members, and a unary plus keeps its literal: those lacking a member
+    // are reported with it. As a home's test such a set is a filter any test of membership
+    // makes, and a mirror making none is reported.
+    let p = Project::new("walk_filters_unknown");
+    p.write("pyproject.toml", UNKNOWN_TABLES);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/m.py", UNKNOWN);
+    let found = reports(&p);
+    let shown: Vec<(u64, &str, &str)> = (found.iter())
+        .map(|(_, line, target, message)| (*line, target.as_str(), message.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (
+                85,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`fewer` tests `items/*/version` with `item["version"] in (1.5, 2)`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:11): `3` is missing (contract `versions`)"#
+            ),
+            (
+                93,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`printed` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:11): `3` is missing (contract `versions`)"#
+            ),
+            (
+                101,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`listed` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:11): `3` is missing (contract `versions`)"#
+            ),
+            (
+                106,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`untested` iterates `items` without the filter `versions` applies there: `item["version"] in (1.5, 2, 3)` (pkg/m.py:11) (contract `versions`)"#
+            ),
+            (
+                119,
+                r#"offsets:rows/*/offset:row["offset"] in (-1, 1)"#,
+                r#"`offsets_less` tests `rows/*/offset` with `row["offset"] in (-1, +2)`, `offsets` with `row["offset"] in (-1, 1)` (pkg/m.py:111): `1` is missing (contract `offsets`)"#
+            ),
+            (
+                135,
+                r#"kinds:items/*/kind:item["kind"] in (KIND, "c")"#,
+                r#"`kinds_untested` iterates `items` without the filter `kinds` applies there: `item["kind"] in (KIND, "c")` (pkg/m.py:124) (contract `kinds`)"#
+            ),
+        ],
+        "{found:#?}"
+    );
+}
