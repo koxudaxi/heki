@@ -568,7 +568,7 @@ fn the_snapshot_follows_classes_a_class_body_binds_and_all_of_other_modules() {
 
 #[test]
 fn star_imports_and_functions_a_class_body_binds_are_followed() {
-    let p = project("snapshot_star_sources");
+    let p = Project::new("snapshot_star_sources");
     p.write(
         "_listed.py",
         "__all__ = [\"run\"]\n\n\ndef run(x):\n    return x\n\n\ndef hidden(x):\n    return x\n",
