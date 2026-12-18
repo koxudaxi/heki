@@ -6774,6 +6774,54 @@ fn steps_shared_containers() -> Vec<Step> {
     ]
 }
 
+const SB_PROC: &str = "class Processor:\n    def __init__(self, abbrs: dict[str, str]) -> None:\n        self.abbrs = abbrs\n\n\ndef clear(processor: Processor) -> None:\n    processor.abbrs.clear()\n";
+const SB_EXT: &str = "from pkg.sb_proc import Processor\n\n\nclass Ext:\n    def __init__(self) -> None:\n        self.abbrs: dict[str, str] = {}\n\n\ndef make(ext: Ext) -> Processor:\n    return Processor(ext.abbrs)\n";
+const SB_RENDER: &str = "from pkg.sb_proc import Processor, clear\n\n\ndef render(processor: Processor) -> None:\n    clear(processor)\n";
+
+/// An effect boundary reaches the change of a container through a helper in another module:
+/// a function handing the processor the extension's dict decides that the change writes the
+/// extension's attribute, and a function the boundary scopes calls the helper.
+fn steps_shared_boundary() -> Vec<Step> {
+    // The boundary alone: the project's other contracts and rules re-check the scope function
+    // on their own.
+    let contract = format!(
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"sb-render\"\nscopes = [{{ modules = [\"pkg.sb_render\"] }}]\nforbid-writes = [\"pkg.sb_ext.Ext.abbrs\"]\n"
+    );
+    let copy_handed = SB_EXT.replace("Processor(ext.abbrs)", "Processor(dict(ext.abbrs))");
+    let render = &[("pkg/sb_render.py", "EFF201")];
+    vec![
+        Step::new(
+            "the extension hands its dict to the processor",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/sb_proc.py", SB_PROC.to_owned()),
+                Action::Create("pkg/sb_ext.py", SB_EXT.to_owned()),
+                Action::Create("pkg/sb_render.py", SB_RENDER.to_owned()),
+            ],
+        )
+        .present(render),
+        Step::new(
+            "the extension hands a copy",
+            vec![save("pkg/sb_ext.py", &copy_handed)],
+        )
+        .absent(render),
+        Step::new(
+            "the extension hands its dict again",
+            vec![save("pkg/sb_ext.py", SB_EXT)],
+        )
+        .present(render),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/sb_render.py"),
+                Action::Delete("pkg/sb_ext.py"),
+                Action::Delete("pkg/sb_proc.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 const FN_BASE: &str = "class FnBase:\n    def __init__(self) -> None:\n        self.count = 0\n";
 
 /// A method a function table allows, in a module of its own: the help of the reports names it
@@ -18221,6 +18269,7 @@ sessions!(editing, Session::start, {
     function_tables: steps_function_tables,
     property_writes: steps_property_writes,
     shared_containers: steps_shared_containers,
+    shared_boundary: steps_shared_boundary,
     attribute_tables: steps_attribute_tables,
     contracts: steps_contracts,
     allowed_examples: steps_allowed_examples,

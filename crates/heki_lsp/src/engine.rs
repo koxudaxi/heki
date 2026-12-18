@@ -1641,20 +1641,25 @@ impl Workspace {
         changed
     }
 
-    /// The files of the functions changing in place an attribute named in `attrs`.
+    /// The files of the functions changing in place an attribute named in `attrs`, and of every
+    /// function above them: an effect boundary reaches a change through the helpers its scope
+    /// calls.
     fn changing_in_place(&self, attrs: &std::collections::BTreeSet<String>) -> Vec<PathBuf> {
-        let changes = |s: &std::sync::Arc<heki_effect::EffectSummary>| {
+        let changes = |s: &heki_effect::EffectSummary| {
             (s.typed_field_write_sites.iter()).any(|w| !w.kind.rebinds() && attrs.contains(&w.attr))
         };
-        (self.index.files.values())
-            .filter(|f| {
-                f.functions
-                    .values()
-                    .chain(f.local_functions.values())
-                    .any(changes)
-            })
-            .map(|f| f.path.clone())
-            .collect()
+        let mut writers: Vec<&FuncKey> = Vec::new();
+        let mut out: FxHashSet<PathBuf> = FxHashSet::default();
+        for f in self.index.files.values() {
+            for (key, summary) in f.functions.iter().chain(&f.local_functions) {
+                if changes(summary) {
+                    writers.push(key);
+                    out.insert(f.path.clone());
+                }
+            }
+        }
+        out.extend(self.above_files(&writers));
+        out.into_iter().collect()
     }
 
     /// Diagnostics of `text` as `path` against the current index (the summaries are unchanged).
