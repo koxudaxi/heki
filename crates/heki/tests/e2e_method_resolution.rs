@@ -789,13 +789,16 @@ class Stubbed(Abstract):
     client = Local()
 
 
-class Cached(Remote):
-    def send(self):
-        pass
+def make_remote() -> Remote:
+    return Remote()
 
 
-class Prepared(Abstract):
-    client = Cached()
+class Made(Abstract):
+    client = make_remote()
+
+
+class Aliased(Abstract):
+    client = Service.typed
 
 
 class Chosen(LocalMixin, Service):
@@ -842,8 +845,12 @@ async def another_class_implements_an_abstract_property():
     Stubbed().client.send()
 
 
-async def a_subclass_of_the_annotation_implements_an_abstract_property():
-    Prepared().client.send()
+async def a_factory_implements_an_abstract_property():
+    Made().client.send()  # EFF101
+
+
+async def another_annotated_getter_implements_an_abstract_property():
+    Aliased().client.send()  # EFF101
 
 
 async def a_base_getter_named_past_a_mixin():
@@ -865,12 +872,13 @@ async def no_class_binds_the_annotated_one_again():
 /// A class body binding the name of a property along the MRO before the getter's class
 /// (`client = Local()` in a subclass or a mixin, on some paths, a nested class, `property` of
 /// another function, an assignment after the getter in its own class) hides the getter: what
-/// the getter returns types no read of the name on its instances, annotated or not, and a
-/// getter of a class off the MRO the body names (`client = Service.client` in a class not
-/// deriving from `Service`) is no getter heki reads. `super()` past the binding class, a class
-/// binding nothing, a body naming the getter it hides (`client = Service.client` past a mixin,
-/// from another module too) read the getter's value, and a call of the class an abstract
-/// property's annotation names or of a subclass reads an instance of the class it calls.
+/// the getter returns types no read of the name on its instances, and a getter of a class off
+/// the MRO the body names (`client = Service.client` in a class not deriving from `Service`) is
+/// no getter heki reads. An annotated getter is hidden only by a call of a class not deriving
+/// from the annotated one (`client = Local()`): a body implementing an abstract property with
+/// the annotated class, a factory or another annotated getter holds the annotation. `super()`
+/// past the binding class, a class binding nothing, and a body naming the getter it hides
+/// (`client = Service.client` past a mixin, from another module too) read the getter's value.
 #[test]
 fn a_name_a_class_body_binds_hides_the_getters_of_its_bases() {
     check_marks(

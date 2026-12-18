@@ -199,8 +199,10 @@ const STDOUT_USE: &str =
 // of a subclass in a third file: a class body binding the name there hides the getter.
 const PROP_BASE: &str = "import requests\n\n\nclass Remote:\n    def send(self):\n        requests.get(\"https://example.com\")\n\n\nclass Local:\n    def send(self):\n        pass\n\n\nclass Service:\n    @property\n    def client(self) -> Remote:\n        return Remote()\n";
 const PROP_SUB: &str = "from pkg.prop_base import Service\n\n\nclass Offline(Service):\n    pass\n";
-const PROP_SUB_BOUND: &str = "from pkg.prop_base import Local, Service\n\n\nclass Offline(Service):\n    client = Local()\n";
-const PROP_USE: &str = "from pkg.prop_sub import Offline\n\n\nasync def run() -> None:\n    Offline().client.send()\n";
+const PROP_SUB_BOUND: &str =
+    "from pkg.prop_base import Local, Service\n\n\nclass Offline(Service):\n    client = Local()\n";
+const PROP_USE: &str =
+    "from pkg.prop_sub import Offline\n\n\nasync def run() -> None:\n    Offline().client.send()\n";
 const STDOUT_TEE: &str = "import sys\n\n\nclass Tee:\n    def write(self, text: str) -> int:\n        return 0\n\n\nsys.stdout = Tee()\n";
 // A coroutine calls a method of its declared parameter's class only past an `isinstance` test of
 // that class: the call cannot run the method.

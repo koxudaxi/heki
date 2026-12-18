@@ -11702,8 +11702,8 @@ impl ProjectDecls {
     /// Where [`Self::member_type`] takes the type of reading `attr` on an instance of `class`.
     /// A read finds the first binding of the name along the MRO: a class body before a
     /// getter's class binding it otherwise than with its own `def` ([`Self::own_binding`],
-    /// `client = Local()` in a subclass or a mixin) hides the getter, unless that binding holds
-    /// what the getter gives ([`Self::hiding_binding_value`]).
+    /// `client = Local()` in a subclass or a mixin) hides the getter as far as
+    /// [`Self::hiding_binding_value`] says.
     fn member_read(&self, class: &str, attr: &str, skip_self: bool) -> Option<MemberRead> {
         self.read(|k| k.note(KeyKind::PropertyName, attr));
         let property = self.property_names.contains(attr);
@@ -11757,12 +11757,13 @@ impl ProjectDecls {
         None
     }
 
-    /// What the binding of `attr` in the body of the project class `binder` holds where a read
-    /// finds it before the getter `key` (`getter`, giving `value`) along an MRO: the getter's
-    /// value where it names that getter's property (`client = Base.client`, also of a class of
-    /// another module), and an instance of the class it calls where that class is the one the
-    /// getter's annotation names or a subclass (`client = Remote()` for an abstract property
-    /// `-> Remote`). Any other binding hides the getter.
+    /// What a read finds through the getter `key` (`getter`, giving `value`) where the body of
+    /// the project class `binder` binds `attr` before it along the MRO. A getter without a
+    /// return annotation gives its value only where that binding names it (`client =
+    /// Base.client`, also of a class of another module). An annotated one gives its annotation,
+    /// which type checkers hold a class attribute over the property to, unless the binding is
+    /// a call of a project class that does not derive from the annotated project class
+    /// (`client = Local()` over `-> Remote`): the read finds that instance instead.
     fn hiding_binding_value(
         &self,
         binder: &str,
@@ -11771,19 +11772,30 @@ impl ProjectDecls {
         getter: &FunctionDecl,
         value: &Ty,
     ) -> Option<Ty> {
-        let named = self.class(binder)?.named_attrs.get(attr)?;
-        let fqn = key.fqn();
-        let names_getter = (named.body.as_deref()).is_some_and(|n| self.canonical(n) == fqn)
-            || (named.body_member.as_ref()).is_some_and(|(of, member)| {
-                (self.split_module(binder))
-                    .is_some_and(|(m, _)| format!("{}.{of}.{member}", m.module_name) == fqn)
+        let named = self.class(binder).and_then(|d| d.named_attrs.get(attr));
+        let Some(declared) = &getter.property_type else {
+            let fqn = key.fqn();
+            let names_getter = named.is_some_and(|named| {
+                (named.body.as_deref()).is_some_and(|n| self.canonical(n) == fqn)
+                    || (named.body_member.as_ref()).is_some_and(|(of, member)| {
+                        (self.split_module(binder))
+                            .is_some_and(|(m, _)| format!("{}.{of}.{member}", m.module_name) == fqn)
+                    })
             });
-        if names_getter {
-            return Some(value.clone());
-        }
-        let declared = getter.property_type.as_ref().and_then(Ty::obj)?;
-        let callee = self.canonical(named.body_call.as_deref()?);
-        self.derives_from(&callee, &declared.class).then(|| Ty::inst(callee))
+            return names_getter.then(|| value.clone());
+        };
+        let callee = named.and_then(|n| n.body_call.as_deref());
+        let other = callee
+            .zip(declared.obj())
+            .is_some_and(|(callee, annotated)| {
+                let (callee, annotated) =
+                    (self.canonical(callee), self.canonical(&annotated.class));
+                self.class(&callee).is_some_and(|d| !d.custom_metaclass)
+                    && self.is_project_class(&annotated)
+                    && !self.is_protocol(&annotated)
+                    && !self.derives_from(&callee, &annotated)
+            });
+        (!other).then(|| value.clone())
     }
 
     /// Whether a read of `attr` on an instance of `class` has the type of what the project's
