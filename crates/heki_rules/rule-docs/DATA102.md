@@ -22,8 +22,9 @@ While the rule runs, a value of a declared union admitting `bool` and `int` or `
 (`Scalar: TypeAlias = bool | int | float | str | None`), or a sequence or set of one, counts too.
 heki follows the value through assignments, items, values, and subscripts of it (`.get()`,
 `.values()`, `.items()`, `next()`, iteration, also in a comprehension or a generator
-expression), sequences built of it (a list or tuple display, `list()`, `zip()`, `enumerate()`,
-`sorted()`, `append`, a generator yielding it), returns, and the calls of the project. A tuple
+expression), sequences and dicts built of it (a list, tuple, or dict display, `{**v}`, `list()`,
+`zip()`, `enumerate()`, `sorted()`, `append`, a generator yielding it), returns, and the calls of
+the project. A tuple
 keeps the position of the value apart from its other items: the index `enumerate()` pairs with
 an item, the key `.items()` pairs with a value, and the other item of `("chunk", v)` are no JSON
 values, also where a function returns, yields, or is handed the tuple. An attribute a row

@@ -1392,12 +1392,28 @@ def tail(pair):
 
 def tailed(text):
     return tail(("chunk", json.loads(text)))  # DATA103
+
+
+def counts(text):
+    rows = [{"name": name, **entry} for name, entry in json.loads(text).items()]
+    return [row.get("count") or 0 for row in rows]  # DATA103
+
+
+def fade(clip):
+    start = clip.get("fade_in", 0)
+    return 1 if start else 0
+
+
+def faded(text):
+    return fade({**json.loads(text), "at": 0})  # DATA103
 "#;
 
 /// A tuple keeps the position of a JSON value apart from its other items: the index
 /// `enumerate()` pairs with an item, the other item of a pair a function returns, yields, or is
 /// handed, and the key `.items()` pairs with a value are no JSON values, also through a
-/// comprehension's own scope before 3.12. The item at the value's own position still is one.
+/// comprehension's own scope before 3.12. The item at the value's own position still is one, and
+/// so is a value a dict display unpacks (`{"name": name, **entry}`), and `.get()` of such a
+/// display.
 #[test]
 fn a_tuple_keeps_the_position_of_a_json_value_apart() {
     reports_as_marked("data102_positions", &[("pkg/pos.py", POSITIONS)]);
