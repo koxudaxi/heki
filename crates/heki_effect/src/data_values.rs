@@ -383,6 +383,18 @@ impl ValueKind {
         ValueKind { built, ..self }
     }
 
+    /// A slice of the value (`v[1:]`): a sequence keeps what it holds, a tuple no longer knows
+    /// the position holding the data value.
+    fn sliced(self) -> ValueKind {
+        match self.built {
+            Built::Tuple(_) => ValueKind {
+                built: Built::Seq,
+                ..self
+            },
+            _ => self,
+        }
+    }
+
     /// A tuple holding the value at `position`. What the value holds itself counts as the data
     /// value there.
     fn in_tuple(self, position: u8) -> ValueKind {
@@ -1186,12 +1198,21 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     /// puts its items in the display.
     fn displayed(&self, elems: &[VarId], tuple: bool, v: VarId, kind: ValueKind) -> Vec<ValueKind> {
         let starred = |e: VarId| self.input.f.var_name(e) == Some(heki_ir::UNPACKED);
-        let first_star = elems.iter().position(|e| starred(*e));
+        // Only the positions a tuple keeps apart need the elements before them: one look at
+        // each element, as for a display of no tuple.
+        let kept = if tuple {
+            elems.len().min(usize::from(POSITIONS))
+        } else {
+            0
+        };
+        let first_star = (elems[..kept].iter())
+            .position(|e| starred(*e))
+            .unwrap_or(kept);
         (elems.iter().enumerate())
             .filter(|(_, e)| **e == v)
             .map(|(position, e)| match u8::try_from(position) {
                 _ if starred(*e) => kind.item().holding(),
-                Ok(at) if tuple && first_star.is_none_or(|s| position < s) => kind.in_tuple(at),
+                Ok(at) if position < first_star => kind.in_tuple(at),
                 _ => kind.holding(),
             })
             .collect()
@@ -1257,7 +1278,8 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 is_slice,
                 ..
             } if *obj == v => {
-                let item = match self.position(*index).filter(|_| !is_slice) {
+                let item = match self.position(*index) {
+                    _ if *is_slice => Some(kind.sliced()),
                     Some(position) => kind.at(position),
                     None => Some(kind.item()),
                 };
@@ -1417,10 +1439,13 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         let unpacked = star_from.is_some_and(|s| position >= usize::from(s));
                         let item = kind.item();
                         let held = match u8::try_from(position) {
-                            Ok(position) if !unpacked => item.in_tuple(position),
-                            _ => item,
+                            Ok(position) if !unpacked => item.in_tuple(position).holding(),
+                            // `zip(*rows)` gives the columns of the rows: of tuples holding the
+                            // value at one position, the column at that position holds it.
+                            _ if matches!(item.built, Built::Tuple(_)) => item,
+                            _ => item.holding(),
                         };
-                        out.push(Step::To(dst, held.holding()));
+                        out.push(Step::To(dst, held));
                     }
                 }
                 s if HOLDING_BUILTINS.contains(&s) && args.contains(&v) => {

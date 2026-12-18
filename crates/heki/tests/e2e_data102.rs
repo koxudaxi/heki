@@ -1411,6 +1411,23 @@ def faded(text):
 def recorded(text):
     result = {"ok": True, "data": json.loads(text)}
     return 1 if result.get("ok") else 0
+
+
+def sliced(text):
+    first = list(enumerate(json.loads(text)))[1:][0]
+    index = first[0] == 1
+    return index, first[1] == 1  # DATA102
+
+
+def rest(text):
+    pair = ("chunk", json.loads(text))
+    return pair[1:][0] == 1  # DATA102
+
+
+def columns(text):
+    keys, values = zip(*json.loads(text).items())
+    seen = {keys[0]}
+    return seen, values[0] == 1  # DATA102
 "#;
 
 /// A tuple keeps the position of a JSON value apart from its other items: the index
@@ -1418,7 +1435,8 @@ def recorded(text):
 /// handed, and the key `.items()` pairs with a value are no JSON values, also through a
 /// comprehension's own scope before 3.12. The item at the value's own position still is one, and
 /// so is a value read out of a copy a dict display unpacks (`{"name": name, **entry}`). A dict
-/// display keeps no keys apart: `.get()` of one holding a JSON value is none.
+/// display keeps no keys apart: `.get()` of one holding a JSON value is none. A slice keeps what
+/// a sequence holds, and `zip(*pairs)` gives the column at the value's position as its holder.
 #[test]
 fn a_tuple_keeps_the_position_of_a_json_value_apart() {
     reports_as_marked("data102_positions", &[("pkg/pos.py", POSITIONS)]);
