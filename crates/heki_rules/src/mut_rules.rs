@@ -2070,14 +2070,15 @@ pub(crate) fn hit_member<'a>(
 
 /// How a report of a write of the target `t` through the attribute `site` writes names the
 /// object it changes when the attribute `holder` holds it too ([`Hit`]): that other
-/// instances of the class hold it, the other attribute holding it, or the attribute written
-/// through.
+/// instances of the class hold it (the holder is the attribute itself, or the same attribute
+/// of a base), the other attribute holding it, or the attribute written through.
 fn shared_text(
+    decls: &ProjectDecls,
     t: &ContractTarget,
     (class, attr): (&str, &str),
     site: &TypedFieldWriteSite,
 ) -> String {
-    if class == site.class_qualname && attr == site.attr {
+    if attr == site.attr && decls.derives_from(&site.class_qualname, class) {
         return format!(", an object other `{class}` instances hold too,");
     }
     if t.matches_write(site) {
@@ -5536,8 +5537,9 @@ pub(crate) fn mut201(
                                         &rule.label,
                                     )
                                 };
-                                let shares = (through.map(|h| shared_text(t, h, &charged)))
-                                    .unwrap_or_default();
+                                let shares = (through
+                                    .map(|h| shared_text(cx.decls, t, h, &charged)))
+                                .unwrap_or_default();
                                 format!(
                                     "`{}` writes `{named}` ({}){via}{shares} {place}",
                                     judged.qualname,

@@ -1389,6 +1389,18 @@ fn a_change_through_the_holder_writes_the_attributes_handed_its_container() {
 }
 
 #[test]
+fn a_table_naming_several_holders_names_the_other_one() {
+    // The table selects the extension's and the processors' attributes: the direct write of
+    // the extension's names the processor holding the dict too.
+    let p = abbreviations(
+        "shared_container_table",
+        "\"MUT201\"",
+        "[[tool.heki.write-owners]]\nname = \"abbr\"\ntargets = [{ classes = { modules = [\"pkg.abbr\"] }, attributes = \"abbrs\" }]\nallowed-writers = [\"pkg.abbr\"]\n",
+    );
+    assert_eq!(reports(&p), vec![]);
+}
+
+#[test]
 fn an_effect_boundary_forbids_a_change_through_another_holder() {
     let p = abbreviations(
         "shared_container_boundary",
