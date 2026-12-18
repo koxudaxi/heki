@@ -1349,10 +1349,12 @@ pub struct ClassStore {
     /// a call (`C.m = wrap(C.m)`) may still run what the body bound, and is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub named: Option<Box<str>>,
-    /// A store of the name runs on every path through the module body past the `class`
-    /// statement: in the module body, through the class object the statement made, in a block
-    /// every path to the body's end runs outside a loop ([`LastBindings::always_runs`]). Code
-    /// running once the module is loaded never reads what the class body bound under the name.
+    /// The module's one store or deletion of the name on the class is a store that runs on
+    /// every path through the module body past the `class` statement: in the module body,
+    /// through the class object the statement made, in a block every path to the body's end
+    /// runs outside a loop ([`LastBindings::always_runs`]) and outside a `try` body, with no
+    /// call or import of the module body between the statement and the store. Code running once
+    /// the module is loaded never reads what the class body bound under the name.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub every_path: bool,
     /// A store goes through `cls` in a class method of the class (`__init_subclass__`
@@ -11868,14 +11870,11 @@ impl ProjectDecls {
 
     /// The named object the module of the project class `class` stores under `name` on its class
     /// object past the body on every path ([`ClassStore::replaced_by`]), which the class holds
-    /// instead of its body's binding, when no class along its MRO has a metaclass heki does not
-    /// know, whose `__setattr__` may run on the store instead.
+    /// instead of its body's binding, when no other code binds the name there, test code
+    /// included ([`Self::sole_class_store`]).
     fn replaced_on_class(&self, class: &str, name: &str) -> Option<&str> {
-        self.read(|k| k.note(KeyKind::ClassFact, class));
-        let store = self.class(class)?.class_stores.get(name)?;
-        store
+        self.sole_class_store(class, name, Asker::Tests)?
             .replaced_by()
-            .filter(|_| !self.has_custom_metaclass(class))
     }
 
     /// The methods reading `attr` on the project class `of` finds, which a class body binding a
@@ -12176,8 +12175,8 @@ impl ProjectDecls {
     /// object of the getter's class or of one before it past the body
     /// ([`Self::class_object_bound`]: `Offline.client = Local()`, `setattr`, another module, a
     /// class decorator) hides it too: on every path once the module ran where the class's own
-    /// module body stores it past the `class` statement ([`ClassStore::every_path`]) and no
-    /// metaclass heki does not know may take the store, on some paths otherwise. So does a store
+    /// module body stores it past the `class` statement and nothing else binds it there
+    /// ([`Self::sole_class_store`]), on some paths otherwise. So does a store
     /// through `cls` in a class method of a class along the MRO ([`ClassStore::on_subclasses`]),
     /// which may bind it on the instance's class, and a `__getattribute__` along the MRO, which
     /// runs on every read but `super()`'s. On some paths the getter's value stays, opened
@@ -12199,9 +12198,8 @@ impl ProjectDecls {
         for c in mro.iter().skip(usize::from(skip_self)) {
             if property {
                 if self.class_object_bound(c, attr, asker) {
-                    let every_path =
-                        store_of(c).is_some_and(|s| s.every_path) && !self.has_custom_metaclass(c);
-                    stored = Some(stored.unwrap_or(false) || every_path);
+                    let sole = self.sole_class_store(c, attr, asker).is_some();
+                    stored = Some(stored.unwrap_or(false) || sole);
                 }
                 match self.own_binding(c, attr) {
                     Own::Method(key) | Own::Partly(key) | Own::Declared(key)
@@ -18879,6 +18877,15 @@ fn class_attrs_rebound(
         let ix = FnIndex::new(f, &input.ir.constants);
         let shape = &ix.shape;
         let last = f.is_module_body.then(|| LastBindings::of(shape));
+        // Where the module body runs other code (a call or an import), which may read what the
+        // class holds before a store past its statement binds it.
+        let runs: Vec<u32> = match f.is_module_body {
+            true => insts()
+                .filter(|i| matches!(i.kind, InstKind::Call { .. } | InstKind::Import { .. }))
+                .map(|i| i.span.start)
+                .collect(),
+            false => Vec::new(),
+        };
         // The first parameter of a method: the instance it runs on, or the class object in a
         // class method (`__init_subclass__` and `__class_getitem__` are ones without the
         // decorator, `__new__` gets the class too).
@@ -18972,10 +18979,15 @@ fn class_attrs_rebound(
                         rebound.insert((class, attr.clone()));
                     }
                     (_, None) => {
-                        // A deletion leaves the next class's binding to a read.
+                        // A deletion leaves the next class's binding to a read. A store in a
+                        // `try` body may not run (its value raises), and code the module runs
+                        // between the `class` statement and the store reads the body's binding.
+                        let made = shape.inst(shape.copy_root(*obj)).map_or(0, |i| i.span.end);
                         let every_path = value.is_some()
                             && through == Through::Statement
-                            && last.is_some_and(|l| l.always_runs(shape, bb.id));
+                            && bb.exc_target.is_none()
+                            && last.is_some_and(|l| l.always_runs(shape, bb.id))
+                            && !runs.iter().any(|&at| made < at && at < inst.span.start);
                         let named = value.and_then(|v| {
                             stored_object(input, shape, v, decls, &globals, import_targets)
                         });
@@ -19013,17 +19025,14 @@ fn class_attrs_rebound(
     }
     let class_stores = (on_class.into_iter())
         .map(|(key, stores)| {
-            let every_path = stores.iter().any(|s| s.every_path);
             let on_subclasses = stores.iter().any(|s| s.on_subclasses);
-            // Of several stores, the one a read finds depends on which ran last.
-            let named = match <[ClassStore; 1]>::try_from(stores) {
-                Ok([store]) => store.named,
-                Err(_) => None,
-            };
-            let store = ClassStore {
-                named,
-                every_path,
-                on_subclasses,
+            // Of several stores and deletions, the one a read finds depends on which ran last.
+            let store = match <[ClassStore; 1]>::try_from(stores) {
+                Ok([store]) => store,
+                Err(_) => ClassStore {
+                    on_subclasses,
+                    ..ClassStore::default()
+                },
             };
             (key, store)
         })

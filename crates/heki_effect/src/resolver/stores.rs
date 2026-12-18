@@ -12,12 +12,12 @@
 
 use super::init_containers::Paths;
 use super::{
-    ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, ClassDecorator, ConstructionFacts,
-    ConstructionSite, HookSite, InitStep, KeyKind, ModuleDecls, ParamGlobal, ProjectDecls,
-    RestoreStores, RestoredBy, StateKeys, StoreDependency, StoreFallbacks, StoreTarget,
-    StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx, UnsetPath, aliases_of,
-    is_any_callable, is_any_module, is_summarized_function, kept_in_declarations, names_in_one,
-    of_any_class, own_class_swap, self_aliases, tables,
+    ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, ClassDecorator, ClassStore,
+    ConstructionFacts, ConstructionSite, HookSite, InitStep, KeyKind, ModuleDecls, ParamGlobal,
+    ProjectDecls, RestoreStores, RestoredBy, StateKeys, StoreDependency, StoreFallbacks,
+    StoreTarget, StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx, UnsetPath,
+    aliases_of, is_any_callable, is_any_module, is_summarized_function, kept_in_declarations,
+    names_in_one, of_any_class, own_class_swap, self_aliases, tables,
 };
 use crate::ModuleInput;
 use crate::infer::{Inferred, Keeping, KeptTypes};
@@ -7492,17 +7492,44 @@ impl ProjectDecls {
     /// ([`is_special_name`], R1). A store on a subclass is asked of that subclass.
     pub(crate) fn class_object_bound(&self, class: &str, name: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::ClassFact, class));
-        let decl = self.class(class);
-        let own = decl.is_some_and(|d| d.class_stores.contains_key(name));
+        let own = self
+            .class(class)
+            .is_some_and(|d| d.class_stores.contains_key(name));
+        own || self.bound_outside_module(class, name, asker)
+    }
+
+    /// [`Self::class_object_bound`] but for the stores of the class's own module.
+    fn bound_outside_module(&self, class: &str, name: &str, asker: Asker) -> bool {
         let elsewhere = self.rebound_owner(class)
             && self.rebound_elsewhere_canonical(&format!("{class}.{name}"), asker);
         let unfollowed = is_special_name(name)
-            && decl.is_some_and(|d| self.decorated_unfollowed(d))
+            && self
+                .class(class)
+                .is_some_and(|d| self.decorated_unfollowed(d))
             && self.bound_on_classes(name, asker);
-        own || elsewhere
+        elsewhere
             || self.hooked_class(class, name, asker)
             || unfollowed
             || (!is_special_name(name) && self.unnamed_on_class(class, asker))
+    }
+
+    /// The store of `name` on the class object of the project class `class` (canonical) its
+    /// module body makes on every path past the `class` statement ([`ClassStore::every_path`]),
+    /// when it is the only code heki reads binding the name there for a read in the code `asker`
+    /// names ([`Self::class_object_bound`]) and no class along the MRO has a metaclass heki does
+    /// not know, whose `__setattr__` may run on the store instead.
+    pub(crate) fn sole_class_store(
+        &self,
+        class: &str,
+        name: &str,
+        asker: Asker,
+    ) -> Option<&ClassStore> {
+        self.read(|k| k.note(KeyKind::ClassFact, class));
+        let store = self.class(class)?.class_stores.get(name)?;
+        let sole = store.every_path
+            && !self.has_custom_metaclass(class)
+            && !self.bound_outside_module(class, name, asker);
+        sole.then_some(store)
     }
 
     /// Whether a decorator of the class `decl` hands it to project code whose stores heki does

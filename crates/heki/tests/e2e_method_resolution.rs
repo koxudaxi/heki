@@ -990,13 +990,41 @@ fn a_name_a_class_body_binds_hides_the_getters_of_its_bases() {
 /// reads a `__getattribute__` answers, and reads of them.
 const GETTERS_STORED: &str = r#"from pkg.service import Local, Remote, Service
 
+LOCAL = Local()
+
 
 class Offline(Service):
     pass
 
 
-Offline.client = Local()
-Offline.typed = Local()
+Offline.client = LOCAL
+Offline.typed = LOCAL
+
+
+class Fallback(Service):
+    pass
+
+
+try:
+    Fallback.client = Local()
+except OSError:
+    pass
+
+
+class Restored(Service):
+    pass
+
+
+Restored.client = LOCAL
+del Restored.client
+
+
+class Early(Service):
+    pass
+
+
+print("loading")
+Early.client = LOCAL
 
 
 class Configured(Service):
@@ -1122,6 +1150,18 @@ async def a_store_in_a_function():
     Configured().client.send()  # EFF101 [heuristic]
 
 
+async def a_store_in_a_try_body():
+    Fallback().client.send()  # EFF101 [heuristic]
+
+
+async def a_store_and_a_deletion():
+    Restored().client.send()  # EFF101 [heuristic]
+
+
+async def a_store_past_a_call_of_the_module_body():
+    Early().client.send()  # EFF101 [heuristic]
+
+
 async def a_store_in_a_class_decorator():
     Decorated().client.send()  # EFF101 [heuristic]
 
@@ -1177,10 +1217,11 @@ async def a_store_through_the_setter():
 
 /// A store of a property's name on the class object of the getter's class or of a subclass
 /// past its body hides the getter: in the module body on every path past the `class` statement
-/// no read finds the getter, and in a function, a class decorator, `setattr`, through `cls`, in
-/// another module or through a `__getattribute__` a read may find another object, so a call on
-/// what the getter returns runs its methods only on some paths. A test module's store counts
-/// for test code only, and a store through `self` runs the property's setter.
+/// no read finds the getter, and in a function, a `try` body, past a call of the module body,
+/// beside a deletion, a class decorator, `setattr`, through `cls` or `type(self)`, in another
+/// module or through a `__getattribute__` a read may find another object, so a call on what the
+/// getter returns runs its methods only on some paths. A test module's store counts for test
+/// code only, and a store through `self` runs the property's setter.
 #[test]
 fn a_name_code_stores_on_the_class_object_hides_the_getters_of_its_bases() {
     check_marks(
@@ -1221,6 +1262,7 @@ class Transaction:
     rollback = flush
     retry = flush
     release = flush
+    early = flush
 
     def finish(self):
         self.flush()  # MUT204
@@ -1240,8 +1282,8 @@ def wrap(method):
 Transaction.commit = noop
 Transaction.close = done
 Transaction.release = helpers.done
-Transaction.abort = wrap(Transaction.abort)
 Transaction.finish = noop
+Transaction.abort = wrap(Transaction.abort)
 if os.environ.get("DRY_RUN"):
     Transaction.retry = noop
 
@@ -1280,13 +1322,21 @@ def rollback(tx: Transaction):
 
 def retry(tx: Transaction):
     tx.retry()  # MUT204
+
+
+def start(tx: Transaction):
+    tx.early()  # MUT204
+
+
+start(Transaction())
+Transaction.early = noop
 "#;
 
 /// #2310: a method the module body binds again on the class object past the class statement,
 /// on every path, to a function (`Transaction.commit = noop`) runs that function: a call of it
 /// does not call what the class body bound (`commit = flush`). A value a call makes
-/// (`wrap(Transaction.abort)`), a store in a function, or one on some paths leave the body's
-/// binding a target.
+/// (`wrap(Transaction.abort)`), a store in a function, one on some paths, and one past a call
+/// the module body makes, which may run the body's binding first, leave it a target.
 #[test]
 fn a_method_the_module_binds_again_past_the_class_runs_what_it_binds() {
     let config = "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"transactions\"\ntargets = [\"pkg.tx.Transaction.flush\"]\nallowed-callers = [\"pkg.tx.save\"]\n";
