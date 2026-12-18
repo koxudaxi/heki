@@ -41,7 +41,7 @@ use crate::types::{
     Added, Args, Change, Container, Elem, Excluded, Getter, Held, HeldKeywords, Obj, Operands, Ty,
 };
 use heki_ast::Span;
-use heki_ir::walk::{Answer, Budget, Facts, FnShape, Join, Sparse, fixpoint};
+use heki_ir::walk::{And, Answer, Budget, Def, Facts, FnShape, Join, Sparse, Use, fixpoint};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, FunctionId,
     FunctionKind, Inst, InstKind, IrFunction, ModuleIr, PatternShape, PatternTest, PhiNode,
@@ -443,6 +443,121 @@ fn joined_exact_classes<'f>(
     joined
 }
 
+/// Whether the annotated type `t` declares instances, or class objects (`type[C]`), of classes
+/// that only they and their subclasses pass to `isinstance` ([`ProjectDecls::instance_test_open`]):
+/// a parameter so annotated holds one of them (R2).
+fn declares_closed_classes(cx: &TypeCtx<'_>, t: &Ty) -> bool {
+    let closed = |class: &str| !cx.project.instance_test_open(class, cx.kb);
+    match t {
+        Ty::Class(class) => closed(class),
+        _ => {
+            matches!(t, Ty::Inst(_) | Ty::Union(_))
+                && (t.members().iter()).all(|o| !o.open && closed(&o.class))
+        }
+    }
+}
+
+/// The owner of the walk of [`established_values`].
+const ESTABLISHED_OWNER: &str = "heki_effect::infer::established_values";
+
+/// The variables of `f` whose class the code at hand states, never what the inference takes to
+/// have flowed into a value: the parameters of `stated` ([`Engine::stated_params`]), a module,
+/// class or function a name reads and a name read from one, an instance the function constructs
+/// by calling its class by name (`exact`, also an `operator` getter), `super()`, and a copy or a
+/// phi of such values alone. What decides the class of any other value (an item of a container,
+/// an attribute, what another call returns, a closure cell, a global holding an instance) is
+/// code that hands values on, which heki may not follow in full. The greatest such set: a loop
+/// passing a value around keeps it. Past the budget only the values decided at once are. Sorted.
+fn established_values(
+    shape: &FnShape<'_>,
+    facts: &[Fact],
+    exact: &FxHashSet<VarId>,
+    stated: &[VarId],
+) -> Box<[VarId]> {
+    let f = shape.f;
+    let named = |v: VarId| matches!(facts[v.0 as usize], Fact::Known(Ty::Ref(_) | Ty::Class(_)));
+    let made = |v: VarId| match &facts[v.0 as usize] {
+        Fact::Known(t @ Ty::Inst(_)) => exact.contains(&v) && !t.is_open(),
+        Fact::Known(Ty::Super(_) | Ty::Getter(_)) => true,
+        _ => false,
+    };
+    // A value is decided at once, or by the values it follows (a link).
+    let mut at_once: Vec<bool> = vec![false; facts.len()];
+    let mut link_of: FxHashMap<VarId, usize> = FxHashMap::default();
+    let mut links: Vec<(VarId, Vec<VarId>)> = Vec::new();
+    for v in (0u32..).take(facts.len()).map(VarId) {
+        let kind = match shape.def(v) {
+            Def::Param => {
+                at_once[v.0 as usize] = stated.contains(&v);
+                continue;
+            }
+            Def::Phi(bb, k) => {
+                let incoming = f.block(bb).phis[k as usize].incoming.iter();
+                link_of.insert(v, links.len());
+                links.push((v, incoming.map(|(_, x)| *x).filter(|x| *x != v).collect()));
+                continue;
+            }
+            _ => shape.inst(v).map(|i| &i.kind),
+        };
+        let inputs = match kind {
+            Some(InstKind::Copy { src, .. }) => vec![*src],
+            Some(InstKind::AttrLoad { obj, .. }) if named(v) && named(*obj) => vec![*obj],
+            Some(
+                InstKind::LoadGlobal { .. } | InstKind::LoadName { .. } | InstKind::Import { .. },
+            ) => {
+                at_once[v.0 as usize] = named(v);
+                continue;
+            }
+            Some(InstKind::Call { .. } | InstKind::MethodCall { .. }) => {
+                at_once[v.0 as usize] = made(v);
+                continue;
+            }
+            _ => continue,
+        };
+        link_of.insert(v, links.len());
+        links.push((v, inputs));
+    }
+    let readers = |i: usize, out: &mut Vec<usize>| {
+        for u in shape.readers(links[i].0) {
+            let dst = match *u {
+                Use::Inst(b, k) => f.block(b).insts[k as usize].kind.dst(),
+                Use::Phi(b, k) => Some(f.block(b).phis[k as usize].dst),
+                Use::Terminator(_) => None,
+            };
+            out.extend(dst.and_then(|d| link_of.get(&d).copied()));
+        }
+    };
+    // A link is visited once, then once per fact an input takes (its first and its loss).
+    let most_inputs = links
+        .iter()
+        .map(|(_, inputs)| inputs.len())
+        .max()
+        .unwrap_or(0);
+    let spec = Sparse {
+        nodes: links.len(),
+        readers: &readers,
+        max_visits: u32::try_from(1 + 2 * most_inputs).unwrap_or(u32::MAX),
+    };
+    // A must-question: a link not visited yet holds until it is.
+    let transfer = |i: usize, known: &Facts<And>| {
+        let holds = |v: &VarId| match link_of.get(v) {
+            Some(j) => known.get(*j).is_none_or(|a| a.0 == 1),
+            None => at_once[v.0 as usize],
+        };
+        Some(And(u64::from(links[i].1.iter().all(holds))))
+    };
+    let budget = Budget::of_function(ESTABLISHED_OWNER, f);
+    let found = fixpoint(&budget, spec, transfer).map(Facts::into_vec);
+    let held = found.open_means(Vec::new());
+    let by_link =
+        |v: VarId| (link_of.get(&v)).is_some_and(|i| matches!(held.get(*i), Some(Some(And(1)))));
+    (0u32..)
+        .take(facts.len())
+        .map(VarId)
+        .filter(|v| at_once[v.0 as usize] || by_link(*v))
+        .collect()
+}
+
 /// The types of one function's variables.
 pub(crate) struct Inferred {
     facts: Vec<Fact>,
@@ -475,6 +590,8 @@ pub(crate) struct Inferred {
     decided: Vec<VarMap<()>>,
     /// The variables holding an instance of exactly their class ([`exact_instances`]).
     exact: FxHashSet<VarId>,
+    /// The variables whose class the code states ([`established_values`]). Sorted.
+    established: Box<[VarId]>,
     /// The variables holding an instance of one of several classes ([`Ty::Union`]), each with
     /// the classes among them it holds an instance of exactly: those every path binding one
     /// constructs so ([`joined_exact_classes`]).
@@ -590,6 +707,7 @@ impl Inferred {
             opened,
             open_values: self.open_values.clone(),
             decided: self.decided.clone(),
+            established: self.established.clone(),
             scope_of,
             scopes,
             copies_narrowed: FxHashMap::default(),
@@ -680,6 +798,8 @@ pub struct NarrowedVals {
     open_values: FxHashSet<VarId>,
     /// [`Inferred::decided`].
     decided: Vec<VarMap<()>>,
+    /// [`Inferred::established`].
+    established: Box<[VarId]>,
     /// [`Self::scope`] of each block.
     scope_of: Vec<usize>,
     /// [`Self::scopes`].
@@ -712,38 +832,33 @@ impl NarrowedVals {
     }
 
     /// [`Self::val_at`] for a call that runs one implementation for certain only when the value
-    /// is of its class for certain: none where a true `isinstance` test, or a class pattern, of
-    /// a class another class may pass narrows the value on a path reaching block `bb`
-    /// ([`Narrowed`]), or where the value is one such a value flows into
-    /// ([`Inferred::open_values`]) and no true test decides its class there ([`Certainty`]), or
-    /// the tests decide only classes wider than the one it holds before them (`case A() | B()`):
-    /// that one rests on the open value. The value left is one candidate only, as it is before
-    /// the test.
+    /// is of its class for certain (`MUT114`'s "Every implementation"), `types` giving what each
+    /// variable holds before the checks. A true test of classes no other class passes decides the
+    /// class ([`Certainty::Decided`]) where the tested value's class before the test is unknown
+    /// or established: the narrowing joins the test with that class, which may rest on inference.
+    /// Any other value has a class only where the code establishes it
+    /// ([`Inferred::established`]), and none where a true `isinstance` test, or a class pattern,
+    /// of a class another class may pass narrows it on a path reaching block `bb` ([`Narrowed`]),
+    /// or where it is one such a value flows into ([`Inferred::open_values`]). The value left is
+    /// one candidate only, as it is before the test.
     pub fn certain_val_at<'v>(
         &'v self,
         bb: BlockId,
         var: VarId,
-        own: Option<&'v Val>,
+        types: &'v FxHashMap<VarId, Val>,
     ) -> Option<&'v Val> {
         let value = self.value_of.get(&var).copied().unwrap_or(var);
-        match self.get(bb, var) {
-            Some(_) if (self.opened.get(bb.0 as usize)).is_some_and(|m| m.get(value).is_some()) => {
-                None
-            }
-            _ if self.open_values.contains(&var)
-                && !(self.decided.get(bb.0 as usize)).is_some_and(|m| m.get(value).is_some()) =>
-            {
-                None
-            }
-            // What the value holds before the tests rests on the open value it was read from.
-            Some(Some(narrowed))
-                if (self.open_values.contains(&var) || self.open_values.contains(&value))
-                    && own.is_some_and(|own| own != narrowed && own.within(narrowed)) =>
-            {
-                None
-            }
-            _ => self.val_at(bb, var, own),
+        let established = |v: VarId| self.established.binary_search(&v).is_ok();
+        let own = types.get(&var);
+        let decided = (self.decided.get(bb.0 as usize)).is_some_and(|m| m.get(value).is_some());
+        if decided && (!types.contains_key(&value) || established(value)) {
+            return self.get(bb, var).unwrap_or(own);
         }
+        let open = (self.opened.get(bb.0 as usize)).is_some_and(|m| m.get(value).is_some())
+            || self.open_values.contains(&var);
+        (established(var) && !open)
+            .then(|| self.val_at(bb, var, own))
+            .flatten()
     }
 
     /// Whether the checks guarding block `bb` narrow the name `var` binds for a type checker too,
@@ -2417,6 +2532,10 @@ struct Engine<'e, 'a> {
     nested_read: bool,
     /// The parameters typed with heki's guess at their classes ([`TypeCtx::seeded_param`]).
     guessed_params: Vec<VarId>,
+    /// The parameters whose class the code states ([`established_values`]): the receiver a
+    /// method binds, and one whose annotation declares classes only they and their subclasses
+    /// pass to `isinstance` (R2).
+    stated_params: Vec<VarId>,
     changed: bool,
     /// A pass added items to a display.
     added_changed: bool,
@@ -2648,6 +2767,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             bound_at: FxHashMap::default(),
             nested_read: false,
             guessed_params: Vec::new(),
+            stated_params: Vec::new(),
             changed: false,
             added_changed: false,
             cells_deferred: Cell::new(false),
@@ -2702,11 +2822,23 @@ impl<'e, 'a> Engine<'e, 'a> {
             // only: `*args` and `**kwargs` keep their annotations.
             let seeded = (cx.seeded_param(f, i)).filter(|_| !p.is_vararg && !p.is_kwarg);
             let fact = match &self.owner {
-                Some(owner) if i == 0 && !is_static => Fact::Known(if is_classmethod {
-                    Ty::Class(owner.clone())
-                } else {
-                    Ty::inst(owner.as_str())
-                }),
+                Some(owner) if i == 0 && !is_static => {
+                    // A class outside the owner's family whose body binds the method runs it on
+                    // its own instances. Read off its class, a class method stays bound to it.
+                    let elsewhere = || {
+                        let module = cx.module_name();
+                        cx.project
+                            .bound_elsewhere(owner, module, &f.qualname, cx.asker())
+                    };
+                    if is_classmethod || !elsewhere() {
+                        self.stated_params.push(p.var);
+                    }
+                    Fact::Known(if is_classmethod {
+                        Ty::Class(owner.clone())
+                    } else {
+                        Ty::inst(owner.as_str())
+                    })
+                }
                 _ if seeded.is_some() => seeded.map_or(Fact::Unknown, |(ty, guessed)| {
                     if guessed {
                         self.guessed_params.push(p.var);
@@ -2731,7 +2863,12 @@ impl<'e, 'a> Engine<'e, 'a> {
                                 Box::new(Elem::Of(t)),
                             ),
                         ),
-                        t => t,
+                        t => {
+                            if declares_closed_classes(cx, &t) {
+                                self.stated_params.push(p.var);
+                            }
+                            t
+                        }
                     }),
                     // Each call collects the keyword arguments into a new dict, whatever its
                     // values are.
@@ -3176,6 +3313,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             vars: exact,
             members: exact_members,
         } = exact_instances(self.f, shape, &facts, self.cx);
+        let established = established_values(shape, &facts, &exact, &self.stated_params);
         let guessed = (0u32..)
             .zip(&facts)
             .map(|(i, _)| VarId(i))
@@ -3199,6 +3337,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             open_children: FxHashSet::default(),
             decided,
             exact,
+            established,
             exact_members,
             guessed,
         };

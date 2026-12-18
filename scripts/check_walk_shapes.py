@@ -170,9 +170,8 @@ KNOWN_STEPS: dict[tuple[str, str], str] = {
 # placement). The list only shrinks: a listed shape whose heap grows linearly fails the gate.
 KNOWN_HEAP: dict[tuple[str, str], str] = {
     **{
-        ("merged_flag_loop", p): "the heap grows about 2.8 times per doubling (2.6 in a module "
-        "body), cause not found"
-        for p in PLACED
+        ("merged_flag_loop", p): "the heap grows about 2.8 times per doubling, cause not found"
+        for p in ("function", "method")
     },
     ("initialization_steps", "project"): "n methods each run a helper of n statements, so the "
     "initializer's callees hold n^2 facts (3.3 times per doubling)",

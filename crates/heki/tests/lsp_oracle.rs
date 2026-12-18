@@ -6373,16 +6373,23 @@ fn steps_sentinel_identity() -> Vec<Step> {
 /// only while the class's metaclass is no `abc.ABCMeta`, which passes the classes registered
 /// with it: the report turns heuristic once the class, in another module, derives from `ABC`,
 /// and exact again once it does not, and so does it once the metaclass the class names, in a
-/// third module, derives from `ABCMeta`, unsaved and saved. A call on a value joined from the
-/// tested one and a new instance turns with it, and so does a call in a lambda on the value
-/// unpacked from a tuple holding the tested one, and a call in another module on what a helper
-/// returns of a value its own test of a class of its module left open. The server and the CLI are
+/// third module, derives from `ABCMeta`, unsaved and saved. So does a call on a parameter
+/// annotated with the class. A call on a value joined from the tested one and a new instance, in
+/// a lambda on the value unpacked from a tuple holding the tested one, and in another module on
+/// what a helper returns stays heuristic: the code does not establish the class of these
+/// receivers. A call on `self` turns heuristic once a class of another module binds the method
+/// in its body, and exact again once it does not, unsaved and saved. The server and the CLI are
 /// compared on certainty and message at each step.
 fn steps_abc_instance_test() -> Vec<Step> {
     const PLAIN: &str = "from functools import cache\n\nfrom pkg.catalog_meta import CatalogMeta\n\n\nclass Catalog:\n    @cache\n    def items(self, key: str) -> list[str]:\n        return [key]\n";
     const META: &str = "class CatalogMeta(type):\n    pass\n";
-    const USE: &str = "from pkg.catalog_base import Catalog\n\n\ndef collect(source):\n    if isinstance(source, Catalog):\n        source.items(\"new\").append(\"x\")\n\n\ndef pick(source):\n    if isinstance(source, Catalog):\n        chosen = source\n    else:\n        chosen = Catalog()\n    chosen.items(\"new\").append(\"x\")\n\n\ndef deferred(source):\n    if isinstance(source, Catalog):\n        chosen, key = source, \"new\"\n        return lambda: chosen.items(key).append(\"x\")\n";
-    const REPORTED: Reported = &[(6, "MUT114"), (14, "MUT114"), (20, "MUT114")];
+    const USE: &str = "from pkg.catalog_base import Catalog\n\n\ndef collect(source):\n    if isinstance(source, Catalog):\n        source.items(\"new\").append(\"x\")\n\n\ndef pick(source):\n    if isinstance(source, Catalog):\n        chosen = source\n    else:\n        chosen = Catalog()\n    chosen.items(\"new\").append(\"x\")\n\n\ndef deferred(source):\n    if isinstance(source, Catalog):\n        chosen, key = source, \"new\"\n        return lambda: chosen.items(key).append(\"x\")\n\n\ndef annotated(source: Catalog):\n    source.items(\"new\").append(\"x\")\n";
+    const REPORTED: Reported = &[
+        (6, "MUT114"),
+        (14, "MUT114"),
+        (20, "MUT114"),
+        (24, "MUT114"),
+    ];
     let abstract_base = PLAIN
         .replace("from functools", "from abc import ABC\nfrom functools")
         .replace("class Catalog:", "class Catalog(ABC):");
@@ -6393,6 +6400,12 @@ fn steps_abc_instance_test() -> Vec<Step> {
     let abstract_source = HELPER
         .replace("from functools", "from abc import ABC\nfrom functools")
         .replace("class Source:", "class Source(ABC):");
+    const BORROW_STORE: &str = "from functools import cache\n\n\nclass Store:\n    @cache\n    def rows(self, key):\n        return [key]\n\n    def export(self):\n        self.rows(1).append(2)\n";
+    const BORROW_LIVE: &str = "from pkg.borrow_store import Store\n\n\nclass Live:\n    def rows(self, key):\n        return [key]\n";
+    let borrowing = BORROW_LIVE.replace(
+        "class Live:\n",
+        "class Live:\n    export = Store.export\n\n",
+    );
     vec![
         Step::new(
             "a true isinstance test of a class another module defines leaves its instances",
@@ -6451,6 +6464,29 @@ fn steps_abc_instance_test() -> Vec<Step> {
             vec![save("pkg/catalog_helper.py", HELPER)],
         )
         .reported("pkg/catalog_caller.py", &[(5, "MUT114")]),
+        Step::new(
+            "a method changes what a cached method of its class returns",
+            vec![
+                Action::Create("pkg/borrow_store.py", BORROW_STORE.to_owned()),
+                Action::Create("pkg/borrow_live.py", BORROW_LIVE.to_owned()),
+            ],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "a class of another module binds the method in its body",
+            vec![save("pkg/borrow_live.py", &borrowing)],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "an unsaved edit takes the binding out",
+            vec![Action::Change("pkg/borrow_live.py", BORROW_LIVE.to_owned())],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "the edit is saved",
+            vec![save("pkg/borrow_live.py", BORROW_LIVE)],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
     ]
 }
 

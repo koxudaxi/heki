@@ -6294,52 +6294,69 @@ type FactsByCall<'a> =
 /// The passes of [`Mut202Fn::must_results`] before it gives up.
 const MUST_RESULT_PASSES: usize = 64;
 
+/// Whether the calls a value is the result of have as their targets every implementation they
+/// can run (`MUT114`'s "Every implementation", [`Mut202Fn::call_result`]): the worst of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Targets {
+    Every,
+    /// Every one with the classes heki infers the operands hold, but the code does not establish
+    /// the class of one ([`heki_effect::NarrowedVals::certain_val_at`]).
+    ReceiverNotEstablished,
+    Incomplete,
+}
+
+impl Targets {
+    /// The cause that leaves "Every implementation" open.
+    fn open_cause(self) -> Option<&'static OpenCause> {
+        match self {
+            Self::Every => None,
+            Self::ReceiverNotEstablished => Some(&premises::RECEIVER_CLASS_NOT_ESTABLISHED),
+            Self::Incomplete => Some(&premises::INCOMPLETE_TARGETS),
+        }
+    }
+}
+
 /// The cached function whose result a variable is on every path (`MUT114`'s "Same object"),
 /// and whether each call it is the result of runs that function ("Every implementation").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MustResult<'k> {
     /// No value reaches it yet.
     Unset,
-    /// On every path, the result of a direct call resolved to this one function; `complete`
-    /// when each such call has as its targets every implementation it can run
-    /// ([`Mut202Fn::call_result`]).
-    Of { callee: &'k FuncKey, complete: bool },
-    /// Something else on some path; `complete` is false when a path is the result of a call that
-    /// does not have every implementation as its targets, so a join with another value keeps
-    /// "Every implementation" open apart from "Same object".
-    Other { complete: bool },
+    /// On every path, the result of a direct call resolved to this one function, whose calls
+    /// have `targets`.
+    Of {
+        callee: &'k FuncKey,
+        targets: Targets,
+    },
+    /// Something else on some path; `targets` of the calls it is the result of on some paths,
+    /// so a join with another value keeps "Every implementation" open apart from "Same object".
+    Other { targets: Targets },
 }
 
 impl MustResult<'_> {
     /// A value that is no result of a call, so nothing about it is open but "Same object".
-    const OTHER: Self = Self::Other { complete: true };
-
-    /// Whether every call this value is the result of has every implementation as its targets.
-    fn complete(self) -> bool {
-        !matches!(
-            self,
-            Self::Of {
-                complete: false,
-                ..
-            } | Self::Other { complete: false }
-        )
-    }
+    const OTHER: Self = Self::Other {
+        targets: Targets::Every,
+    };
 
     fn join(self, other: Self) -> Self {
         match (self, other) {
             (Self::Unset, x) | (x, Self::Unset) => x,
             (
-                Self::Of { callee, complete },
+                Self::Of { callee, targets },
                 Self::Of {
                     callee: b,
-                    complete: c,
+                    targets: c,
                 },
             ) if callee == b => Self::Of {
                 callee,
-                complete: complete && c,
+                targets: targets.max(c),
             },
-            _ => Self::Other {
-                complete: self.complete() && other.complete(),
+            (
+                Self::Of { targets, .. } | Self::Other { targets },
+                Self::Of { targets: b, .. } | Self::Other { targets: b },
+            ) => Self::Other {
+                targets: targets.max(b),
             },
         }
     }
@@ -6484,7 +6501,7 @@ impl<'a> Mut202Fn<'a> {
     /// project call ([`TypeCtx::inst_targets_complete`]: no protocol receiver, base heki knows
     /// nothing of, unresolved member of a union, or name the project binds to another object, R1,
     /// R2, R5), with the values the checks guarding the block narrow, as the call's site is, but
-    /// one a true `isinstance` test of a class another class may pass narrows
+    /// only of the classes the code establishes
     /// ([`heki_effect::NarrowedVals::certain_val_at`]). An instruction that is no call with a
     /// project callee gives nothing open.
     fn call_result(&self, bb: BlockId, inst: &'a Inst) -> MustResult<'a> {
@@ -6493,15 +6510,28 @@ impl<'a> Mut202Fn<'a> {
             .filter(|call| call.result_step() == Some(ReturnStep::ITSELF))
             .and_then(|call| call.site)
             .map_or(&[][..], |site| site.project_callees());
-        let val = |v| self.narrowed.certain_val_at(bb, v, self.types.get(&v));
-        let complete = callees.is_empty()
-            || (self.tcx).inst_targets_complete(&inst.kind, (shape, &self.types), val);
+        let complete = |certain: bool| {
+            (self.tcx).inst_targets_complete(&inst.kind, (shape, &self.types), |v| {
+                if certain {
+                    self.narrowed.certain_val_at(bb, v, &self.types)
+                } else {
+                    self.narrowed.val_at(bb, v, self.types.get(&v))
+                }
+            })
+        };
+        let targets = if callees.is_empty() || complete(true) {
+            Targets::Every
+        } else if complete(false) {
+            Targets::ReceiverNotEstablished
+        } else {
+            Targets::Incomplete
+        };
         match callees {
             [bc] if self.cx.index.summary(&bc.callee).is_some() => MustResult::Of {
                 callee: &bc.callee,
-                complete,
+                targets,
             },
-            _ => MustResult::Other { complete },
+            _ => MustResult::Other { targets },
         }
     }
 
@@ -6522,12 +6552,10 @@ impl<'a> Mut202Fn<'a> {
         let mut told = Told::new(steps);
         let named = |key: &FuncKey| Some(format!("`{}`", key.fqn()));
         // "Same object": the result of a direct call of one function on every path.
-        let (result_of, complete) = match self.must_results().get(&changed).copied() {
-            Some(MustResult::Of { callee, complete }) if r.via.is_empty() => {
-                (Some(callee), complete)
-            }
-            Some(MustResult::Other { complete }) if r.via.is_empty() => (None, complete),
-            _ => (None, true),
+        let (result_of, targets) = match self.must_results().get(&changed).copied() {
+            Some(MustResult::Of { callee, targets }) if r.via.is_empty() => (Some(callee), targets),
+            Some(MustResult::Other { targets }) if r.via.is_empty() => (None, targets),
+            _ => (None, Targets::Every),
         };
         if let Some(wrapper) = r.via.first() {
             let about = Some(format!("`{}`", wrapper.callee));
@@ -6539,7 +6567,9 @@ impl<'a> Mut202Fn<'a> {
             return None;
         }
         // "Every implementation": each of those calls runs that function and no other.
-        if !complete && told.step((&premises::INCOMPLETE_TARGETS, result_of.and_then(named))) {
+        if let Some(cause) = targets.open_cause()
+            && told.step((cause, result_of.and_then(named)))
+        {
             return None;
         }
         // "Cached", "Keyed", and "Container kind": one fact of the cached function's summary.
