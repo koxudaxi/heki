@@ -2913,6 +2913,8 @@ impl EffectSummary {
             }
         }
         out.param_inplace_sites.clear();
+        // Read only by `heki inspect`, never by a rule or a caller's summary.
+        out.waits = None;
         if let Some(r) = &mut out.raises {
             r.without_locations();
         }
@@ -3028,6 +3030,7 @@ impl EffectSummary {
             unresolved_access_sites: BTreeSet::new(),
             computed_reads: None,
             dispatch: None,
+            waits: None,
             ..s.clone()
         };
         without_local(self) == without_local(other) && self.same_facts(other)

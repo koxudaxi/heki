@@ -11884,9 +11884,10 @@ impl<'a> Extractor<'a> {
                         }
                         if self.opt_in.waits
                             && let Ok(param) = u8::try_from(pos)
+                            && let Some(from) = timeout_of_fact(c)
                         {
                             let value = waits::Timeout {
-                                from: timeout_of_fact(c).unwrap_or(waits::TimeoutFrom::Other),
+                                from,
                                 text: fact_text(c),
                                 span: None,
                                 default: true,
@@ -14878,6 +14879,8 @@ impl<'a> Extractor<'a> {
                 },
             })
             .collect();
+        // A value of no source the walk up a chain reads is not kept: its call is "not
+        // followed" all the same, and the language server keeps these facts for every call.
         let handed: Vec<waits::Handed> = (handed.into_iter())
             .map(|(span, callee, param, v)| waits::Handed {
                 span,
@@ -14885,6 +14888,7 @@ impl<'a> Extractor<'a> {
                 param,
                 value: self.timeout_value(v),
             })
+            .filter(|h| h.value.from != waits::TimeoutFrom::Other)
             .collect();
         let facts = self.summary.waits.get_or_insert_with(Box::default);
         facts.calls.extend(calls);
@@ -14893,9 +14897,10 @@ impl<'a> Extractor<'a> {
 
     /// Where the value `v` given as a timeout comes from ([`waits::TimeoutFrom`]), in this
     /// order: a deadline it is computed from, the parameter it is on every path, the constant
-    /// it is (`None` for none), the parameters it is computed from or may be. The values it is computed from are
-    /// followed through copies, phis, operators, and the arguments and receivers of calls, at
-    /// most [`MAX_TIMEOUT_VALUES`] of them; an attribute's object is not followed.
+    /// it is (`None` for none), the parameters it is computed from or may be. The values it is
+    /// computed from are followed through copies, phis, operators, and the arguments and
+    /// receivers of calls, at most [`MAX_TIMEOUT_VALUES`] of them; an attribute's object is not
+    /// followed.
     fn timeout_value(&self, v: VarId) -> waits::Timeout {
         let root = self.shape.copy_root(v);
         let mut derived = 0u64;
