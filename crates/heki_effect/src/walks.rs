@@ -747,19 +747,34 @@ impl Local<'_, '_, '_> {
         }
     }
 
-    /// The literal a value holds, a float equal to an integer as that integer (`2.0 == 2`): two
-    /// tests select the same items when Python's `==` finds their literals equal.
+    /// The literal a value holds: a constant, or a float literal (`2.5`, `-1.5`), which only a
+    /// test of a key or an item reads (a float handed to a call decides nothing). A float holding
+    /// an integer is that integer, as Python's `==` compares them (`2.0 == 2`).
     fn literal(&self, v: VarId) -> Option<LiteralValue> {
-        const EXACT: f64 = 9_007_199_254_740_992.0;
-        match self.held(v) {
-            [Sym::Const(fact)] => match fact.literal.clone()? {
-                LiteralValue::Float(f) if f.fract() == 0.0 && f.abs() <= EXACT => {
-                    Some(LiteralValue::Int(f as i64))
-                }
-                literal => Some(literal),
-            },
-            _ => None,
+        // Every float below 2**63 that holds an integer converts to it exactly.
+        const INTEGERS: f64 = 9_223_372_036_854_775_808.0;
+        if let [Sym::Const(fact)] = self.held(v) {
+            return fact.literal.clone();
         }
+        let shape = self.input.shape;
+        let (sign, number) = match &shape.inst(v)?.kind {
+            InstKind::UnaryOp {
+                op: UnaryOpKind::USub,
+                operand,
+                ..
+            } => (-1.0, *operand),
+            _ => (1.0, v),
+        };
+        let InstKind::Const {
+            literal: ConstLiteral::Float(text),
+            ..
+        } = &shape.inst(number)?.kind
+        else {
+            return None;
+        };
+        let f = sign * text.parse::<f64>().ok()?;
+        let int = (f.fract() == 0.0 && f.abs() < INTEGERS).then(|| LiteralValue::Int(f as i64));
+        Some(int.unwrap_or(LiteralValue::Float(f)))
     }
 
     /// The items of the constant set `v` holds: a display of literals, or a module's constant
@@ -1009,7 +1024,6 @@ impl Local<'_, '_, '_> {
                     literal,
                     ConstLiteral::Str(_)
                         | ConstLiteral::Int(_)
-                        | ConstLiteral::Float(_)
                         | ConstLiteral::Bool(_)
                         | ConstLiteral::None
                 ))
