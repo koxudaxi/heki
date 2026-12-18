@@ -1383,8 +1383,16 @@ class Item(models.Model):
     pass
 
 
+class Order(models.Model):
+    objects = models.Manager()
+
+
 async def load(pk):
     return Item.objects.get(pk=pk)  # EFF101
+
+
+async def load_order(pk):
+    return Order.objects.get(pk=pk)  # EFF101
 "#;
 
 const HANDED_BASE_STORE: &str = r#"from django.contrib.gis.db import models
@@ -1421,7 +1429,8 @@ fn a_base_read_through_a_name_a_helper_stores_into_keeps_its_lookups() {
 }
 
 /// A module storing another module into the import name directly (`compat.models = models`):
-/// the base may be another class, so a manager the catalog gives past it is one candidate.
+/// the base, and a manager a class body reads through the name, may be another class, so the
+/// manager is one candidate.
 #[test]
 fn a_base_read_through_a_name_another_module_stores_into_gives_one_candidate_manager() {
     let service = HANDED_BASE_SERVICE.replace("# EFF101", "# EFF101 [heuristic]");
