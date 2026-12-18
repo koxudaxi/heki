@@ -3292,11 +3292,13 @@ impl ModuleDecls {
     }
 
     /// The fqn the runtime import of `name` binds, when nothing else in the module binds the
-    /// name ([`Self::rebound_imports`]) and the module has no star import, which may: reading
-    /// it gives what the import bound.
+    /// name once the module has run ([`Self::rebound_imports`], [`Self::alias_paths`]: another
+    /// binding on another path) and the module has no star import, which may: reading it gives
+    /// what the import bound.
     pub fn fixed_import(&self, name: &str) -> Option<&String> {
         self.imports.get(name).filter(|_| {
             self.star_imports.is_none()
+                && !self.alias_paths.contains_key(name)
                 && !(self.rebound_imports.as_ref()).is_some_and(|names| names.contains(name))
         })
     }
