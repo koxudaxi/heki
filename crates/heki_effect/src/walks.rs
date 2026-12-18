@@ -655,7 +655,8 @@ fn returned_test(conds: &[Cond]) -> Option<Vec<WalkFilter>> {
     Some(filters.collect())
 }
 
-/// [`WalkFacts::constants`] of a module's body, whose displays are `sets`.
+/// [`WalkFacts::constants`] of a module's body, whose displays are `sets`: the literals each
+/// starts with.
 fn module_constants(
     input: &LocalInput<'_, '_>,
     sets: &FxHashMap<VarId, Members>,
@@ -664,7 +665,8 @@ fn module_constants(
         .flat_map(|b| &b.insts)
         .filter_map(|inst| match &inst.kind {
             InstKind::StoreGlobal { name, value } if (input.fixed_global)(name) => {
-                Some((name.clone(), sets.get(value)?.with_added(|_| true)?))
+                let start = &sets.get(value)?.start;
+                (!start.is_empty()).then(|| (name.clone(), start.clone()))
             }
             _ => None,
         })
