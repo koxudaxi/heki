@@ -818,7 +818,7 @@ subclasses = true
 [[call-owners]]
 name = "touch"
 targets = ["shop.models.Order.touch"]
-allowed-callers = ["shop.models"]
+allowed-callers = ["shop.models", "shop.parts"]
 attribution = "call-graph"
 "#;
 
@@ -832,7 +832,8 @@ const REPO: &str = "from shop.models import Order\n\n\ndef pay(order: Order) -> 
                     order.reopen()\n    order.touch()\n";
 
 /// The shop of [`DEFAULTS_CONFIG`]: a package `shop.core` whose `__init__.py` holds a function,
-/// with the module `shop.core.repo` below it.
+/// with the module `shop.core.repo` below it, and `shop.parts`, a directory without an
+/// `__init__.py`.
 fn defaults_shop(name: &str) -> Project {
     let p = Project::new(name);
     p.write("heki.toml", DEFAULTS_CONFIG)
@@ -843,7 +844,8 @@ fn defaults_shop(name: &str) -> Project {
             "shop/core/__init__.py",
             "from shop.models import Order\n\n\ndef make() -> Order:\n    return Order()\n",
         )
-        .write("shop/core/repo.py", REPO);
+        .write("shop/core/repo.py", REPO)
+        .write("shop/parts/wheel.py", "def spin() -> int:\n    return 1\n");
     p
 }
 
@@ -883,7 +885,7 @@ Defaults tables (a table that leaves a key out takes its value from here):
                         "others": [
                             { "value": ["shop.core.repo"], "tables": 1 },
                             { "value": ["shop.core"], "tables": 1 },
-                            { "value": ["shop.models"], "tables": 1 },
+                            { "value": ["shop.models", "shop.parts"], "tables": 1 },
                         ],
                     },
                     {
@@ -908,8 +910,8 @@ Defaults tables (a table that leaves a key out takes its value from here):
 
 /// An entry naming the package `shop.core` by its dotted name names only the code of its
 /// `__init__.py`, not the module below it that calls the target: the summary says so and gives
-/// the glob. Entries of a module or a class that allow nothing (`shop.models`,
-/// `shop.models.Order`) get no such note.
+/// the glob. Entries of a module, a class, or a directory without an `__init__.py` that allow
+/// nothing (`shop.models`, `shop.models.Order`, `shop.parts`) get no such note.
 #[test]
 fn an_entry_naming_a_package_whose_modules_hold_the_accesses_gets_the_glob() {
     let p = defaults_shop("inspect_contracts_package");
@@ -922,6 +924,7 @@ fn an_entry_naming_a_package_whose_modules_hold_the_accesses_gets_the_glob() {
 ",
         "call-owners `touch` (more.toml:4):
   more.toml:7  `shop.models` (module): allows nothing
+  more.toml:7  `shop.parts` (module): names nothing, allows nothing
 ",
     ] {
         assert!(out.contains(section), "{section}\nin\n{out}");
@@ -945,6 +948,7 @@ fn an_entry_naming_a_package_whose_modules_hold_the_accesses_gets_the_glob() {
             glob("shop.models.Order", Value::Null),
             glob("shop.models", Value::Null),
             glob("shop.models", Value::Null),
+            glob("shop.parts", Value::Null),
         ]
     );
 }
