@@ -7214,7 +7214,8 @@ fn steps_recheck_split() -> Vec<Step> {
                 "pkg/low.py",
                 &format!(
                     "# network\n{}",
-                    LOW_BLOCKING.replace("return requests", "reply = requests")
+                    LOW_BLOCKING
+                        .replace("return requests", "reply = requests")
                         .replace("(url)\n", "(url)\n    return reply\n")
                 ),
             )],

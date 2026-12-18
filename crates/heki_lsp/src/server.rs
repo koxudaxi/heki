@@ -557,7 +557,8 @@ impl State {
             }
             let ws = (self.folders[i].workspace.as_mut())
                 .expect("files are queued only by an analysis of the loaded folder");
-            let results = ws.refresh_edited(pending, rechecked, &|p| source_of(docs, deleted, p), &texts);
+            let results =
+                ws.refresh_edited(pending, rechecked, &|p| source_of(docs, deleted, p), &texts);
             for (path, outcome) in results {
                 if owner(&self.folders, &path).is_some_and(|o| o != i) {
                     continue;
