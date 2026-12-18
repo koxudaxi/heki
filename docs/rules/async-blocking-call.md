@@ -307,7 +307,11 @@ Its premises:
   it constructs exactly (as above) by calling a class that does not have the subclass on its MRO
   (an instance of a class inheriting the override from the subclass runs it). An override that
   reaches another subclass's override on a second parameter counts only where both arguments
-  may be instances of their subclasses.
+  may be instances of their subclasses. A store under the method's name through a receiver of no
+  project class (a parameter without an annotation, `Any`, a protocol, an instance of a library
+  class) may bind its value on an instance of any class, so the call has no exact claim unless
+  the value is certainly no callable: a constant, a display, an instance of a class without
+  `__call__`, or a JSON value a loader builds without a hook.
 - **Waits**: the last call waits for the network, a database, a child process, or a sleep on
   every call, as the ecosystem catalog describes it (R3), for every argument heki cannot evaluate,
   the arguments that opened its connection included (R6, and a SQLite connection only when it was

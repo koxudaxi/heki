@@ -510,6 +510,158 @@ def copies(b: Branches, u: Unpacked, e: Explicit, g: Generated):
     );
 }
 
+/// A `**` mapping the module binds to dict displays passes the keys of them alone: without
+/// `init` in any branch the fields stay stored on each instance and the deep copy is reported,
+/// also through a branch naming another such mapping (`LAYERED`). A branch holding `init`, a
+/// mapping a call builds (also as a branch of another, `FROM_BUILT`), one a function changes,
+/// and one a statement of the module changes keep the reading of a mapping that may pass
+/// `init=False`.
+#[test]
+fn mapping_of_dict_displays_passes_its_keys() {
+    let p = Project::new("mut118_mapping_keys");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/options.py",
+        r#"import copy
+import sys
+from dataclasses import dataclass
+
+KEEP = object()
+CONDITIONAL = {"slots": True} if sys.version_info >= (3, 10) else {}
+SINGLE = {"repr": False}
+WITH_INIT = {"slots": True} if sys.version_info >= (3, 10) else {"init": False}
+BUILT = dict(slots=True)
+CHANGED = {"slots": True}
+LATER = {"slots": True}
+LATER["init"] = False
+ALIASED = {"slots": True}
+DEFAULTS = ALIASED
+UNPACKED = {**SINGLE}
+LAYERED = SINGLE if sys.version_info >= (3, 10) else {"slots": True}
+FROM_BUILT = BUILT if sys.version_info >= (3, 10) else {}
+
+
+def turn_off():
+    CHANGED["init"] = False
+
+
+def tune():
+    DEFAULTS.update(init=False)
+
+
+@dataclass(**CONDITIONAL)
+class Conditional:
+    mark: object = KEEP
+
+
+@dataclass(**SINGLE)
+class Single:
+    mark: object = KEEP
+
+
+@dataclass(**WITH_INIT)
+class WithInit:
+    mark: object = KEEP
+
+
+@dataclass(**BUILT)
+class Built:
+    mark: object = KEEP
+
+
+@dataclass(**CHANGED)
+class Changed:
+    mark: object = KEEP
+
+
+@dataclass(**LATER)
+class Later:
+    mark: object = KEEP
+
+
+@dataclass(**ALIASED)
+class Aliased:
+    mark: object = KEEP
+
+
+@dataclass(**UNPACKED)
+class Unpacked:
+    mark: object = KEEP
+
+
+@dataclass(**LAYERED)
+class Layered:
+    mark: object = KEEP
+
+
+@dataclass(**FROM_BUILT)
+class FromBuilt:
+    mark: object = KEEP
+
+
+def tests(
+    a: Conditional,
+    b: Single,
+    c: WithInit,
+    d: Built,
+    e: Changed,
+    f: Later,
+    g: Aliased,
+    h: Unpacked,
+    i: Layered,
+    j: FromBuilt,
+) -> bool:
+    return (
+        a.mark is KEEP
+        or b.mark is KEEP
+        or c.mark is KEEP
+        or d.mark is KEEP
+        or e.mark is KEEP
+        or f.mark is KEEP
+        or g.mark is KEEP
+        or h.mark is KEEP
+        or i.mark is KEEP
+        or j.mark is KEEP
+    )
+
+
+def copies(
+    a: Conditional,
+    b: Single,
+    c: WithInit,
+    d: Built,
+    e: Changed,
+    f: Later,
+    g: Aliased,
+    h: Unpacked,
+    i: Layered,
+    j: FromBuilt,
+):
+    return (
+        copy.deepcopy(a),
+        copy.deepcopy(b),
+        copy.deepcopy(c),
+        copy.deepcopy(d),
+        copy.deepcopy(e),
+        copy.deepcopy(f),
+        copy.deepcopy(g),
+        copy.deepcopy(h),
+        copy.deepcopy(i),
+        copy.deepcopy(j),
+    )
+"#,
+    );
+    let diags = diagnostics(&p, &[]);
+    assert_eq!(
+        reported(&diags),
+        vec![
+            ("options.py".to_owned(), 117),
+            ("options.py".to_owned(), 118),
+            ("options.py".to_owned(), 125)
+        ],
+        "{diags:#?}"
+    );
+}
+
 /// Open premises: an object that may be of a subclass holding the sentinel, a subclass that
 /// may decide the copy, a base outside the project, and a model the catalog describes but
 /// whose reads it does not.

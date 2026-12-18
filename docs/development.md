@@ -59,19 +59,32 @@ $ cargo nextest run --workspace --cargo-profile ci
   runs them once, in the coverage jobs. A test that holds a long
   sequence of steps, such as the language server's editing sessions, is split into independent
   tests, so the shards stay short.
-- `scripts/ci_test_shards.py` splits the tests over the shards by their measured time, from
-  `scripts/ci_test_durations.tsv`: the slow tests go to the shard with the least work so far, the
-  others by the length of their names, and the slowest of a shard start first. A binary a run
-  leaves out takes no part in the split. A test missing from the table still runs in exactly one
-  shard. A stale table only unbalances them. After a change that adds slow tests, write the table
-  again from the logs of a run (`ci_test_shards.py durations`, one comma-separated list of logs
-  per platform or coverage).
-- A pull request builds the workspace crates on Windows and macOS at `opt-level` 0 (the
-  dependencies stay optimized and cached) and leaves `lsp_oracle` out of the Windows and macOS
-  shards: it compares the language server with `heki check` on one machine, does not depend on the
-  platform, and would take several times as long at that level. Without it, macOS runs in 2 shards
-  instead of 4. The coverage shards run it on pull requests. Pushes to main, releases, and manual
-  runs build the optimized tests and run everything on every platform.
+- `scripts/ci_test_shards.py` splits the tests over the shards by their measured time, from the
+  table of the configuration in `scripts/ci_test_durations/`: `linux-coverage`, `macos-full`,
+  `macos-pull-request`, `windows-full` and `windows-pull-request` (the same test takes a different
+  time on each platform and at each optimization level). The slow tests go to the shard with the
+  least work so far, the others by the length of their names, and the slowest of a shard start
+  first. A binary a run leaves out takes no part in the split. A test missing from a table still
+  runs in exactly one shard. A stale table only unbalances them. Refresh the tables after a release
+  and after a change that adds slow tests, from the logs of the last green runs: fetch the log of
+  each shard job (`gh api repos/koxudaxi/heki/actions/jobs/ID/logs > shard-N.log`), then run one
+  command per table, with the shard logs of one run comma-separated (a second run of the same
+  configuration may follow as another argument; its times are scaled to the first and averaged):
+  `python scripts/ci_test_shards.py durations --table macos-pull-request LOGS`. The pull request
+  tables come from a pull request run, `macos-full` and `windows-full` from a push run, and
+  `linux-coverage` from either.
+- The test harnesses are built at `opt-level` 0 through a rustc wrapper
+  (`scripts/ci_test_opt0.rs`, set as `RUSTC_WORKSPACE_WRAPPER` by the build steps): the code that
+  drives `heki` and compares its output gains nothing from optimization, and the libraries and the
+  binary keep their level. Pushes, releases, manual runs, and the Linux coverage build lower the
+  integration tests only (`CI_TEST_OPT0=tests`). A pull request on macOS also lowers the unit-test
+  harnesses (`all`) and builds the `heki` binary at 0; on Windows it builds the whole workspace at
+  0 (the dependencies stay optimized and cached). A pull request leaves `lsp_oracle` out of the
+  Windows and macOS shards: it compares the language server with `heki check` on one machine, does
+  not depend on the platform, and would take several times as long at that level. Without it,
+  macOS runs in 2 shards instead of 4. The coverage shards run it on pull requests. Pushes to main,
+  releases, and manual runs run everything on every platform. Do not share one target directory
+  between modes locally: cargo does not see the mode.
 - On Linux the tests are built and run from the unpacked source distribution, which must
   therefore carry every file they embed or read (`include` in `pyproject.toml`).
 - Linux runs the tests instrumented for coverage, in the `ci-coverage` profile (the workspace
