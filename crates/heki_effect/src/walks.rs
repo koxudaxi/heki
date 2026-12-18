@@ -43,7 +43,9 @@ use crate::guards::{fact_outcome, literal_fact};
 use crate::{EffectSummary, FuncKey, GuardTest, InputGuard};
 use heki_ast::Span;
 use heki_env::WalkArgument;
-use heki_ir::walk::{Answer, BitSet, Budget, Closure, Def, FnShape, Join, KeySet, Use};
+use heki_ir::walk::{
+    Answer, BitSet, Budget, Closure, Def, FnShape, Join, KeySet, Use, Visit, reach,
+};
 use heki_ir::{BinOpKind, FnIndex, FunctionId, InPlaceChanges, ModuleConstants, Terminator};
 use heki_ir::{BlockId, BuiltinKind, CompareOpKind, ConstLiteral, InstKind, IrFunction};
 use heki_ir::{Inst, UnaryOpKind, VarId};
@@ -541,6 +543,7 @@ pub(crate) fn local_facts(input: &LocalInput<'_, '_>) -> Option<Box<WalkFacts>> 
         sets: FxHashMap::default(),
         changes: OnceCell::new(),
         after: RefCell::default(),
+        budget: OnceCell::new(),
         sites: FxHashSet::default(),
         keyed: FxHashMap::default(),
         at: BlockId(0),
@@ -706,7 +709,10 @@ struct Local<'i, 'f, 'c> {
     changes: OnceCell<Option<InPlaceChanges<'c>>>,
     /// The blocks a path leaves each block for without passing another block
     /// ([`Self::may_reach`]), as a test asks.
-    after: RefCell<FxHashMap<(BlockId, BlockId), BitSet>>,
+    after: RefCell<FxHashMap<(BlockId, BlockId), Option<BitSet>>>,
+    /// The budget of the walks over the blocks after an addition and over the values holding a
+    /// set, made once one is asked: past it, every addition may reach a test.
+    budget: OnceCell<Budget>,
     /// The blocks where the function reads a place, hands one on, yields or returns one, or keeps
     /// one in a container: what a filter's branch decides.
     sites: FxHashSet<BlockId>,
@@ -949,15 +955,28 @@ impl<'c> Local<'_, '_, 'c> {
         let mut after = self.after.borrow_mut();
         let after = after.entry((from_bb, made_bb)).or_insert_with(|| {
             let mut seen = BitSet::new();
-            let mut stack: Vec<BlockId> = shape.succs(from_bb).collect();
-            while let Some(b) = stack.pop() {
-                if b != made_bb && seen.insert(b.0 as usize) {
-                    stack.extend(shape.succs(b));
-                }
-            }
-            seen
+            let walked = reach(
+                self.budget(),
+                shape.succs(from_bb),
+                |b, next| next.extend(shape.succs(b)),
+                |b| {
+                    if b == made_bb {
+                        return Visit::<()>::Prune;
+                    }
+                    seen.insert(b.0 as usize);
+                    Visit::Expand
+                },
+            );
+            walked.map(|_| Some(seen)).open_means(None)
         });
-        after.contains(to_bb.0 as usize)
+        after
+            .as_ref()
+            .is_none_or(|after| after.contains(to_bb.0 as usize))
+    }
+
+    /// The budget of [`Self::may_reach`] and [`Self::changes_to`].
+    fn budget(&self) -> &Budget {
+        (self.budget).get_or_init(|| Budget::of_function("heki_effect::walks::Local", self.input.f))
     }
 
     /// The changes in place the function makes to the object `v` holds, through any value
@@ -968,13 +987,14 @@ impl<'c> Local<'_, '_, 'c> {
     fn added(&self, v: VarId) -> Option<Vec<(At, Option<LiteralValue>)>> {
         let mut added = Vec::new();
         for inst in self.changes_to(v)? {
+            let literals = self.added_by(inst);
             // An item store (`s[0] = x`) defines no value: another value it may add.
             let def = (inst.kind.dst()).map_or(Def::None, |dst| self.input.shape.def(dst));
             let Def::Inst(bb, i) = def else {
                 return None;
             };
             let at = (bb, i as usize);
-            match self.added_by(inst) {
+            match literals {
                 Some(literals) => added.extend(literals.into_iter().map(|l| (at, Some(l)))),
                 None => added.push((at, None)),
             }
@@ -992,14 +1012,16 @@ impl<'c> Local<'_, '_, 'c> {
         });
         let changes = changes.as_ref()?;
         let mut out = Vec::new();
-        let mut seen: FxHashSet<VarId> = FxHashSet::from_iter([v]);
-        let mut stack = vec![v];
-        while let Some(v) = stack.pop() {
-            out.extend(changes.by_receiver.get(&v).into_iter().flatten());
-            let aliases = changes.aliased_by.get(&v).into_iter().flatten();
-            stack.extend(aliases.filter(|a| seen.insert(**a)));
-        }
-        Some(out)
+        let walked = reach(
+            self.budget(),
+            [v],
+            |v, next| next.extend(changes.aliased_by.get(&v).into_iter().flatten()),
+            |v| {
+                out.extend(changes.by_receiver.get(&v).into_iter().flatten());
+                Visit::<()>::Expand
+            },
+        );
+        walked.map(|_| Some(out)).open_means(None)
     }
 
     /// The item the change in place `inst` adds by itself (`add`, `append`, `insert`).
@@ -1027,22 +1049,22 @@ impl<'c> Local<'_, '_, 'c> {
                     .map(|literals| literals.concat()),
                 _ => None,
             },
-            InstKind::BinOp {
-                op: BinOpKind::Add | BinOpKind::BitOr | BinOpKind::BitXor,
-                rhs,
-                ..
-            } => self.display_literals(*rhs),
-            InstKind::BinOp {
-                op: BinOpKind::Sub | BinOpKind::BitAnd | BinOpKind::Mult,
-                ..
-            } => Some(Vec::new()),
+            InstKind::BinOp { op, rhs, .. } => match op {
+                BinOpKind::Add | BinOpKind::BitOr | BinOpKind::BitXor => {
+                    self.display_literals(*rhs)
+                }
+                // `-=`, `&=` and `*=` keep or drop items.
+                _ => Some(Vec::new()),
+            },
             _ => None,
         }
     }
 
     /// The members of `lhs op rhs` defining `dst` at `at` when an operand is a display: those of
-    /// both for `+`, `|` and `^` (`supported += [3]`, `BASE | {"x"}`), and those of the left one
-    /// for `-`, `&` and `*`, which add none. The home compares no members of it.
+    /// both for `+`, `|` and `^` (`supported += [3]`, `BASE | {"x"}`), those of the left one but
+    /// the literals the right display starts with for `-` (`{1, 2, 3} - {3}`), those of either
+    /// for `&` (both when both are known), and those of the list for `*`. The home compares no
+    /// members of it.
     fn note_joined_set(&mut self, (dst, at): (VarId, At), op: BinOpKind, lhs: VarId, rhs: VarId) {
         let (l, r) = (self.set_of(lhs), self.set_of(rhs));
         let with = |m: Option<&Members>| {
@@ -1054,7 +1076,19 @@ impl<'c> Local<'_, '_, 'c> {
             BinOpKind::Add | BinOpKind::BitOr | BinOpKind::BitXor => {
                 with(l).zip(with(r)).map(|(l, r)| [l, r].concat())
             }
-            BinOpKind::Sub | BinOpKind::BitAnd | BinOpKind::Mult => with(l),
+            BinOpKind::Sub => with(l).map(|mut all| {
+                let gone = r.map_or(&[][..], |r| &r.start[..]);
+                all.retain(|m| !gone.contains(m));
+                all
+            }),
+            BinOpKind::BitAnd => match (with(l), with(r)) {
+                (Some(mut all), Some(r)) => {
+                    all.retain(|m| r.contains(m));
+                    Some(all)
+                }
+                (l, r) => l.or(r),
+            },
+            BinOpKind::Mult => with(l.or(r)),
             // `"%s-%s" % (a, b)` makes a string.
             _ => return,
         };
