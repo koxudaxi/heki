@@ -905,3 +905,136 @@ fn a_boundary_glob_entry_matches_on_an_object_of_unknown_class_the_names_its_cla
     );
     assert_eq!(placed_codes(&p), found);
 }
+
+const SLOT_MODEL: &str = r#"import os
+
+_SLOTS = ("label",)
+
+
+class Node:
+    __slots__ = ("parent",)
+
+
+class Single:
+    __slots__ = "owner"
+
+
+class Listed:
+    __slots__ = ["left", "right"]
+
+
+class Documented:
+    __slots__ = {"weight": "The edge weight."}
+
+
+class Computed:
+    __slots__ = _SLOTS
+
+
+if os.getenv("TRACK"):
+    class Switched:
+        tracked = None
+else:
+    class Switched:
+        kind = ""
+
+
+class Replaced:
+    stale = None
+
+
+class Replaced:
+    fresh = None
+"#;
+
+const SLOT_USE: &str = r#"from pkg.model import Listed
+
+
+def link(node, owner):
+    node.parent = owner
+
+
+def own(node, owner):
+    node.owner = owner
+
+
+def attach(node, right):
+    node.right = right
+
+
+def weigh(edge, weight):
+    edge.weight = weight
+
+
+def name(node, label):
+    node.label = label
+
+
+def track(node):
+    node.tracked = True
+
+
+def classify(node, kind):
+    node.kind = kind
+
+
+def refresh(node):
+    node.stale = False
+
+
+def renew(node):
+    node.fresh = True
+
+
+def mark(node):
+    node.zzz = 1
+
+
+def make(owner):
+    node = Listed()
+    node.left = owner
+    return node
+"#;
+
+/// A glob target matches on an object of unknown class the slots a class lists in `__slots__`
+/// (a string, a tuple, list or set display, the keys of a dict display), each a member of the
+/// class whether or not code stores it, and the names of every `class` statement of a class
+/// defined under `if` and again under `else`. A statement the module runs on every path replaces
+/// the ones before it, a `__slots__` bound to a value heki does not read lists no name, a name no
+/// class has is no target's, and a write into an object the function constructs stays allowed.
+#[test]
+fn a_glob_target_matches_the_slots_and_every_class_statements_names_of_its_classes() {
+    let targets = [
+        "Node",
+        "Single",
+        "Listed",
+        "Documented",
+        "Computed",
+        "Switched",
+        "Replaced",
+    ]
+    .map(|c| format!("\"pkg.model.{c}.*\""))
+    .join(", ");
+    let p = Project::new("unknown_objects_slots_and_statements");
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n[[tool.heki.write-owners]]\nname = \"graph\"\ntargets = [{targets}]\nallowed-writers = [\"pkg.model\"]\nunresolved = \"report\"\n"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", SLOT_MODEL)
+    .write("pkg/use.py", SLOT_USE);
+    assert_eq!(
+        placed_codes(&p),
+        placed(&[
+            ("pkg/use.py", 5, "MUT205"),
+            ("pkg/use.py", 9, "MUT205"),
+            ("pkg/use.py", 13, "MUT205"),
+            ("pkg/use.py", 17, "MUT205"),
+            ("pkg/use.py", 25, "MUT205"),
+            ("pkg/use.py", 29, "MUT205"),
+            ("pkg/use.py", 37, "MUT205"),
+        ])
+    );
+}

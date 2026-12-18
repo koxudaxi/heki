@@ -415,6 +415,8 @@ impl Report {
         // against the index as the files before it left it: what a later one changes for it
         // queues it again.
         let mut affected: BTreeSet<PathBuf> = BTreeSet::new();
+        // The others whose checks only may change: not summarized again.
+        let mut rechecked: BTreeSet<PathBuf> = BTreeSet::new();
         let texts = RunTexts::new(&Source::read_text);
         let changed: Vec<(&PathBuf, Source)> = now
             .iter()
@@ -439,18 +441,21 @@ impl Report {
             if let Source::Text(text) = source {
                 let out = ws.edit(p, &text, &texts);
                 affected.remove(p);
+                rechecked.remove(p);
                 affected.extend(out.affected.iter().cloned());
+                rechecked.extend(out.rechecked.iter().cloned());
                 self.record(p, Some(out));
             } else if let Source::Unreadable(e) = source {
                 // A file that cannot be read is a module heki knows nothing about, as for
                 // `heki check`: its facts leave the index, and what they affected is
                 // re-analyzed.
                 affected.remove(p);
+                rechecked.remove(p);
                 affected.extend(ws.unreadable(p, &texts));
                 self.record_unreadable(ws, p, &FileError::unreadable(p, &e));
             }
         }
-        for (p, out) in ws.refresh_all(affected, &Source::read, &texts) {
+        for (p, out) in ws.refresh_edited(affected, rechecked, &Source::read, &texts) {
             self.record(&p, out);
         }
     }

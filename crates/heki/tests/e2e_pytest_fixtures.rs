@@ -856,9 +856,9 @@ fn parametrize_aliases_in_class_bodies_and_other_modules() {
         ]
     );
 
-    // A mark bound in a class body, or bound twice in a module, parametrizes `db`: it is open,
-    // also for `client(db)`.
-    for marks in [CLASS_BODY_MARK, TWICE_BOUND_MARK] {
+    // A mark bound in a class body, or bound twice in a module, parametrizes `db`, and so does
+    // a parametrize mark bound to a name: it is open, also for `client(db)`.
+    for marks in [CLASS_BODY_MARK, TWICE_BOUND_MARK, NAMED_PARAMETRIZE_MARK] {
         let p = plugin_project("pytest_fixtures_body_alias", "[project]\nname = \"t\"\n");
         p.write("tests/test_marks.py", marks);
         assert_eq!(
@@ -981,6 +981,19 @@ params = pytest.mark.parametrize
 
 @params("db", [Db()])
 def test_twice(db, tmp_path):
+    db.save()
+    tmp_path.write_text("")
+"#;
+
+const NAMED_PARAMETRIZE_MARK: &str = r#"import pytest
+
+from pkg.db import Db
+
+with_db = pytest.mark.parametrize("db", [Db()])
+
+
+@with_db
+def test_named(db, tmp_path):
     db.save()
     tmp_path.write_text("")
 "#;

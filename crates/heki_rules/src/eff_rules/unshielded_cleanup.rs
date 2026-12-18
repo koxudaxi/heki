@@ -155,7 +155,7 @@ fn callers_shield<'a>(
 ) -> ShieldAt {
     // The function has call sites in the index: it is summarized. Each function asks once, so
     // reading every call of it stays linear in the calls of the project.
-    let found = cx.index.callers_within(calls, key, 1, usize::MAX);
+    let found = cx.index.callers_within(calls, key, 1, usize::MAX, None);
     let mut answer: Option<ShieldAt> = None;
     for at in &found.sites {
         let runs = at.sites.iter().filter_map(|s| match s.role {

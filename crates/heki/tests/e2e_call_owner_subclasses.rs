@@ -325,3 +325,113 @@ fn a_class_statement_names_its_bases_in_its_own_scope() {
     expected.sort();
     assert_eq!(found, expected);
 }
+
+const LOOKED_UP_TX: &str = r#"class Base:
+    def commit(self) -> None:
+        pass
+
+
+class Transaction(Base):
+    pass
+
+
+class Batch(Base):
+    pass
+
+
+class Session:
+    def flush(self) -> None:
+        pass
+
+    commit = flush
+
+
+class Nested(Transaction):
+    pass
+"#;
+
+const LOOKED_UP_USE: &str = r#"from pkg.tx import Base, Batch, Nested, Session, Transaction
+
+
+def save(tx: Transaction, s: Session) -> None:
+    tx.commit()
+    s.commit()
+
+
+def finish(tx: Transaction) -> None:
+    tx.commit()
+
+
+def finish_session(s: Session) -> None:
+    s.commit()
+
+
+def flush_session(s: Session) -> None:
+    s.flush()
+
+
+def finish_batch(b: Batch) -> None:
+    b.commit()
+
+
+def finish_base(b: Base) -> None:
+    b.commit()
+
+
+def finish_nested(n: Nested) -> None:
+    n.commit()
+
+
+def finish_unbound(tx: Transaction) -> None:
+    Transaction.commit(tx)
+"#;
+
+/// A `Class.method` target names what an instance of the class finds under the name, as a call
+/// resolves it: a method a base defines (`Base.commit` for `Transaction.commit`) and a function
+/// the class body binds under another name (`commit = flush`), so the entry matches a function
+/// and the calls outside the owners are reported, also through a subclass, through the class
+/// object (`Transaction.commit(tx)`), and under the other name of the same function. A call of
+/// the base's method on an instance of another subclass, or of the base, is no call of the
+/// target.
+#[test]
+fn a_class_method_target_names_what_the_class_finds_under_the_name() {
+    let p = Project::new("call_owner_looked_up");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\", \"MUT207\"]\n\n[[tool.heki.call-owners]]\nname = \"transactions\"\ntargets = [\"pkg.tx.Transaction.commit\", \"pkg.tx.Session.commit\"]\nallowed-callers = [\"pkg.use.save\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/tx.py", LOOKED_UP_TX)
+    .write("pkg/use.py", LOOKED_UP_USE);
+    let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(!stderr.contains("names no function"), "{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let found: Vec<(String, u64, String)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap().to_owned(),
+                d["line"].as_u64().unwrap(),
+                d["message"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let at = |line: u64, func: &str, called: &str| {
+        (
+            "pkg/use.py".to_owned(),
+            line,
+            format!("`{func}` calls `{called}` outside the call owners of `transactions`"),
+        )
+    };
+    assert_eq!(
+        found,
+        vec![
+            at(10, "finish", "pkg.tx.Transaction.commit"),
+            at(14, "finish_session", "pkg.tx.Session.commit"),
+            at(18, "flush_session", "pkg.tx.Session.commit"),
+            at(30, "finish_nested", "pkg.tx.Transaction.commit"),
+            at(34, "finish_unbound", "pkg.tx.Transaction.commit"),
+        ]
+    );
+}

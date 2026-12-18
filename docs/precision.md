@@ -199,22 +199,26 @@ cost estimate such as "(N+1)", and no advice (that goes into the help).
 
 Exact claims hold in every run consistent with ten assumptions:
 
-- **R1**: the functions and classes on a call chain are not replaced at run time. A special
-  method bound on a class after its body (`__setattr__`, `__delattr__`, `__getattribute__`,
-  `__getattr__`, a copy hook) is bound under its own name: a store under a constant name (a
-  string literal, or a module or class name bound once to one), or under a name the storing
-  function builds with constant text that can still spell it, may bind it, and a store under a
-  name of unknown value (a parameter, a loop variable over `dir()`, `vars()`, or a mapping's keys,
-  a value read from data, a module name bound to a built string) is taken to bind none. This
-  gives up `setattr(cls, name, hook)` binding `__setattr__` through such a `name`. Code heki
-  does not read is taken to bind none either: a class decorator outside the project, and a call
-  or a closure the class is handed to, bind on it only what the stores heki reads bind. A class
-  decorator in the project binds the class's name to what it returns, which is the class only
-  where every return of the decorator returns its parameter, and a project `__new__` along the
-  class's MRO may return an object of another class or one an earlier call made: a method,
-  property or `__call__` run on an instance of such a class, however it is typed, makes no
-  exact claim, nor does a method read on a class such a decorator replaces, on a class deriving
-  from it, or through `super()` in a class deriving from it.
+-  **R1**: the functions and classes on a call chain are not replaced at run time. A special method
+  bound on a class after its body (`__setattr__`, `__delattr__`, `__getattribute__`, `__getattr__`,
+  a copy hook) is bound under its own name: a store under a constant name (a string literal, or a
+  module or class name bound once to one), or under a name the storing function builds with constant
+  text that can still spell it, may bind it, and a store under a name of unknown value (a parameter,
+  a loop variable over `dir()`, `vars()`, or a mapping's keys, a value read from data, a module name
+  bound to a built string) is taken to bind none. So is a store of any other name under a name of
+  unknown value through a receiver heki cannot tie to a class (`setattr(obj, name, hook)` in a loop
+  over a mapping's items): it binds no method and no attribute a call chain reads. This gives up
+  `setattr(cls, name, hook)` binding `__setattr__`, and `setattr(obj, name, fake)` binding a method
+  or an attribute, through such a `name`. Code heki does not read is taken to bind none either: a
+  class decorator outside the project, and a call or a closure the class is handed to, bind on it
+  only what the stores heki reads bind, and a base class or a metaclass outside the project binds no
+  attribute that the project stores into the instances of a subclass. A class decorator in the
+  project binds the class's name to what it returns, which is the class only where every return of
+  the decorator returns its parameter, and a project `__new__` along the class's MRO may return an
+  object of another class or one an earlier call made: a method, property or `__call__` run on an
+  instance of such a class, however it is typed, makes no exact claim, nor does a method read on a
+  class such a decorator replaces, on a class deriving from it, or through `super()` in a class
+  deriving from it.
 - **R2**: a value annotated `C` is an instance of `C` or of a project subclass. For code outside
   test modules the subclass is one in a module that is no test module, as production code runs
   without the tests, and for test code it is any subclass. A premise that goes through a method
@@ -523,6 +527,26 @@ numbers are weighted. The other rules add under 4% new reports, except `EFF117`,
 of 99. Those five reports could move its share by less than 3 points in either direction, so
 they were not judged.
 
+Round 6 measured the contract rules `MUT201`, `MUT203` to `MUT207`, `EFF201`, `IMP201`, and `IMP202`
+on the build of `a416c4a2` (2026-12-17). A contract rule reports only what a project declares, so
+its population is the reports of a project with contracts of its own: one project of 451 files that
+declares 84 contracts, checked without its baseline. Its owner contracts use
+`attribution = "lexical"`, and most of its contracts `unresolved = "report"`. Up to 50 reports per
+rule were drawn at random, and a rule with fewer reports was judged whole. A report is right about
+the code when the function makes the write, read, call, effect, or import the report states, the
+contract forbids it, and nothing the contract allows covers it. A report of `MUT205`, `MUT206`,
+`MUT207`, or `IMP202`, which says heki cannot tell the class, the attribute, or the module, is right
+when some path of the code makes it one the contract forbids, and false when none can. For a
+contract report the harm the classes ask about is the crossing the contract exists to stop, so the
+real harm of a contract rule counts crossings of a project's own rules, not bugs. C is such a
+crossing that changes what the program does, P a crossing with no defect shown, and B a crossing
+that changes nothing, such as a write into an object just built or the removal of a cache that is
+built again. The reviewers worked as in rounds 4 and 5: the second reviewer judged every sample the
+first called false and a 10% sample of the rest, found no false report in that sample, and agreed on
+every report called false. A third reviewer decided the three samples whose class alone differed.
+The figures say how often the analysis is right about the code under the contracts one project
+wrote. They say nothing about whether a contract states the right rule.
+
 <!-- Generated by scripts/build_docs.py from crates/heki_rules/src/precision.rs: measurements. -->
 
 | Rule | Rule's tier | Measured | Sample | C / P / B / F | Right about the code | 95% interval | Real harm |
@@ -538,7 +562,10 @@ they were not judged.
 | `EFF114` | heuristic, experimental | round 5, 2026-12-04 | 47 | 3 / 1 / 15 / 28 | 40% | 28-55% | 9% |
 | `EFF117` | heuristic | round 5, 2026-12-04 | 36 | 9 / 9 / 3 / 15 | 58% | 42-73% | 50% |
 | `EFF118` | heuristic | round 5, 2026-12-04 | 11 | 3 / 5 / 2 / 1 | 91% | 62-98% | 73% |
+| `EFF201` | heuristic | round 6, 2026-12-17 | 43 | 1 / 4 / 37 / 1 | 98% | 88-100% | 12% |
 | `IMP101` | heuristic, experimental | round 5, 2026-12-04 | 50 | 14 / 4 / 31 / 1 | 98% | 90-100% | 36% |
+| `IMP201` | heuristic, experimental | round 6, 2026-12-17 | 9 | 0 / 6 / 3 / 0 | 100% | 70-100% | 67% |
+| `IMP202` | heuristic, experimental | round 6, 2026-12-17 | 13 | 0 / 0 / 2 / 11 | 15% | 4-42% | 0% |
 | `MUT101` | exact | round 5, 2026-12-04 | 50 | 7 / 3 / 35 / 5 | 90% | 79-96% | 20% |
 | `MUT106` | heuristic | round 5, 2026-12-04 | 15 | 4 / 0 / 9 / 2 | 87% | 62-96% | 27% |
 | `MUT107` | heuristic | round 5, 2026-12-04 | 50 | 10 / 8 / 31 / 1 | 98% | 90-100% | 36% |
@@ -548,6 +575,12 @@ they were not judged.
 | `MUT112` | heuristic, experimental | round 5, 2026-12-04 | 47 | 9 / 3 / 17 / 18 | 62% | 47-74% | 26% |
 | `MUT114` | exact | round 5, 2026-12-04 | 50 | 4 / 0 / 38 / 8 | 84% | 71-92% | 8% |
 | `MUT115` | heuristic | round 5, 2026-12-04 | 32 | 5 / 1 / 19 / 7 | 78% | 61-89% | 19% |
+| `MUT201` | heuristic | round 6, 2026-12-17 | 50 | 0 / 20 / 26 / 4 | 92% | 81-97% | 40% |
+| `MUT203` | heuristic | round 6, 2026-12-17 | 50 | 0 / 43 / 7 / 0 | 100% | 93-100% | 86% |
+| `MUT204` | heuristic | round 6, 2026-12-17 | 50 | 0 / 50 / 0 / 0 | 100% | 93-100% | 100% |
+| `MUT205` | heuristic | round 6, 2026-12-17 | 10 | 0 / 1 / 3 / 6 | 40% | 17-69% | 10% |
+| `MUT206` | heuristic | round 6, 2026-12-17 | 11 | 0 / 4 / 2 / 5 | 55% | 28-79% | 36% |
+| `MUT207` | heuristic | round 6, 2026-12-17 | 9 | 0 / 1 / 0 / 8 | 11% | 2-44% | 11% |
 | `OPT101` | exact | round 5, 2026-12-04 | 1 | 0 / 0 / 1 / 0 | 100% | 21-100% | 0% |
 | `OPT102` | exact | round 5, 2026-12-04 | 4 | 2 / 1 / 1 / 0 | 100% | 51-100% | 75% |
 | `OPT103` | exact | round 5, 2026-12-04 | 50 | 4 / 14 / 32 / 0 | 100% | 93-100% | 36% |
@@ -561,5 +594,5 @@ they were not judged.
 
 <!-- End of the generated measurements. -->
 
-The other rules (the contract rules and the opt-in rules) have not been measured on this
-protocol yet.
+The other rules (the contract rules `MUT202` and `MUT208`, which had no report in that project,
+and the other opt-in rules) have not been measured on this protocol yet.

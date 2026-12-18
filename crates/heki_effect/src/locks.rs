@@ -418,25 +418,14 @@ impl crate::ProjectIndex {
         site: &CallSite,
         lock: &ObjRef,
     ) -> Option<LockAcquire> {
-        if !site.runs_targets_here() || !site.complete {
-            return None;
-        }
         let mut first = None;
-        for bc in site.project_callees() {
-            let callee = self.summary(&bc.callee)?;
-            if callee.is_abstract() {
-                continue;
-            }
-            let as_written = callgraph::runs_at_call(callee, site)
-                && !callee.decorator_may_replace
-                && !callee.must_exec.as_ref().is_some_and(|m| m.bound_twice);
-            if !as_written {
-                return None;
-            }
-            let d = (self.delivery(site, callee)).filter(|d| d.into == crate::Facts::Body)?;
-            let facts = callee.facts(d.from)?;
-            let lead = callgraph::lead_hops(site, path, &bc.callee, d.via);
-            let rewrite = callgraph::rewrites(callee, d.from);
+        for target in self.must_targets(path, site)? {
+            let callgraph::MustTarget {
+                bc,
+                facts,
+                lead,
+                rewrite,
+            } = target;
             let taken = (facts.lock_facts().acquires.iter())
                 .filter(|(name, acq)| {
                     acq.on_every_return && !may_rebind(facts, name) && !may_give_back(facts, name)
@@ -772,14 +761,34 @@ pub fn obj_ref<'i>(
     def: &dyn Fn(VarId) -> Option<&'i Inst>,
     var: VarId,
 ) -> Option<ObjRef> {
-    let param = |v: VarId| {
-        let v = through_copies(def, v);
-        f.params
-            .iter()
-            .take(64)
-            .position(|p| p.var == v)
-            .and_then(|i| u8::try_from(i).ok())
-    };
+    obj_ref_in_scope(tcx, f, key, types, def, var).or_else(|| {
+        match &def(through_copies(def, var))?.kind {
+            InstKind::LoadDeref { name, .. } => Some(ObjRef::Cell {
+                owner: tcx.captured(f, name)?.0,
+                name: name.clone(),
+            }),
+            _ => None,
+        }
+    })
+}
+
+/// The parameter `var` is, through copies.
+fn param_of<'i>(f: &IrFunction, def: &dyn Fn(VarId) -> Option<&'i Inst>, var: VarId) -> Option<u8> {
+    let v = through_copies(def, var);
+    (f.params.iter().take(64).position(|p| p.var == v)).and_then(|i| u8::try_from(i).ok())
+}
+
+/// [`obj_ref`] but for a variable of an enclosing function read through its closure cell,
+/// which needs a lookup of the enclosing scopes: `None` for it.
+pub fn obj_ref_in_scope<'i>(
+    tcx: &TypeCtx<'_>,
+    f: &IrFunction,
+    key: &FuncKey,
+    types: &FxHashMap<VarId, Val>,
+    def: &dyn Fn(VarId) -> Option<&'i Inst>,
+    var: VarId,
+) -> Option<ObjRef> {
+    let param = |v: VarId| param_of(f, def, v);
     if let Some(p) = param(var) {
         return Some(ObjRef::Param {
             param: p,
@@ -821,10 +830,6 @@ pub fn obj_ref<'i>(
             }
         }
         InstKind::LoadGlobal { name, .. } => Some(ObjRef::Global(tcx.global_fqn(name))),
-        InstKind::LoadDeref { name, .. } => Some(ObjRef::Cell {
-            owner: tcx.captured(f, name)?.0,
-            name: name.clone(),
-        }),
         _ => None,
     }
 }

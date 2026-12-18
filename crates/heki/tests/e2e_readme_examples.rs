@@ -110,7 +110,7 @@ fn the_ownership_example_prints_what_the_page_shows() {
     let (command, expected) = console.split_once('\n').unwrap();
     assert_eq!(command, "$ heki check");
     let (code, stdout, stderr) = p.heki(&["check"]);
-    // The contract sets `fail = true`, so its report fails the run.
+    // A contract's report fails the run.
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert_excerpt(expected, &format!("{stdout}{stderr}"), command);
 }

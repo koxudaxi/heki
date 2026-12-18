@@ -8,7 +8,7 @@ Writing a guarded attribute/container (directly, via alias, or via helper) outsi
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. Of 50 sampled reports (round 6, 2026-12-17), 92% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks writes to attributes and containers that a `[[tool.heki.write-owners]]` contract
@@ -213,7 +213,11 @@ A function that only runs inside the owner's operations is not reported either: 
 callers, and every path of callers above it starts in an allowed writer or the
 class's own initialization (a mutator method that only the store and `__init__` call). A
 function without project callers, one that is also called from anywhere else, or one reached
-only through a cycle of other functions stays reported.
+only through a cycle of other functions stays reported. The report of a function called from
+elsewhere names its callers whose paths start outside the allowed writers ("called from
+`shop.web.views.cancel` (line 6), which is not an owner", the first two and how many more), and
+lists the calls of such a path as related information, so `--touched` on the caller's file shows
+it.
 
 With `attribution = "lexical"`, neither of the two rules above applies: a write is judged in the
 function whose code holds it, whoever calls that function. The write statement is its function's

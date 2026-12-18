@@ -9,7 +9,8 @@ opaque_packages = [
     "itertools", "collections", "threading", "multiprocessing", "concurrent", "dataclasses",
     "queue", "contextlib", "importlib", "platform", "sys", "sysconfig", "html", "json", "tomllib",
     "re", "pprint", "atexit", "signal", "weakref", "typing", "contextvars", "tempfile", "glob", "ftplib", "unittest",
-    "zipfile", "warnings", "locale", "traceback", "datetime", "random", "secrets", "uuid",
+    "zipfile", "warnings", "locale", "traceback", "datetime", "random", "secrets", "uuid", "tarfile",
+    "mmap",
 ]
 
 # --- Sleep ---
@@ -86,6 +87,18 @@ opaque_to_layer3 = true
 # `path_access` (`path-boundaries`): the entries that read, copy, or list what a path names, and
 # the argument naming it (none: the receiver). A listing is the call making it (`Path.glob`), and
 # a copy names its source.
+# `holds_path` (`EFF125`): the calls returning a handle that holds what a path names until it is
+# closed, and the argument naming it (none: the receiver). Windows opens a file without sharing
+# delete (CPython's `open` shares read and write only, SQLite's files likewise), and a directory
+# listing holds its directory, so a rename, a replace or a deletion of the path, or of a directory
+# above it, fails with `PermissionError` while the handle is open. `tempfile.NamedTemporaryFile`
+# holds its own `name`, and with `delete` and `delete_on_close` true it opens with `O_TEMPORARY`,
+# which shares delete. A handle the call gets from the caller (`fileobj`, `opener`) is no hold
+# heki can name (`unless_passed`), and a listing closes when its iteration ends
+# (`closes_when_exhausted`). `changes_paths`: the calls renaming, replacing or deleting a path, the
+# paths they take away (`removes`) and the one they take the place of (`replaces`). The
+# destination of `shutil.move` is left out: a directory takes the source inside it, and a file
+# held open is overwritten by a copy when the rename fails.
 
 [[entries]]
 symbol = "builtins.open"
@@ -96,6 +109,7 @@ effects = ["blocking_fs"]
 exit_suppresses = false
 items = "lines"
 file_object = { file = { arg = 0, param = "file" }, mode = { arg = 1, param = "mode" }, buffering = { arg = 2, param = "buffering" } }
+holds_path = { path = { arg = 0, param = "file" }, unless_passed = [{ arg = 7, param = "opener" }] }
 opaque_to_layer3 = true
 
 [[entries]]
@@ -104,6 +118,7 @@ path_access = { op = "read", path = { arg = 0, param = "file" } }
 effects = ["blocking_fs"]
 items = "lines"
 file_object = { file = { arg = 0, param = "file" }, mode = { arg = 1, param = "mode" }, buffering = { arg = 2, param = "buffering" } }
+holds_path = { path = { arg = 0, param = "file" }, unless_passed = [{ arg = 7, param = "opener" }] }
 opaque_to_layer3 = true
 
 [[entries]]
@@ -149,6 +164,7 @@ path_access = { op = "read" }
 effects = ["blocking_fs"]
 items = "lines"
 file_object = { mode = { arg = 0, param = "mode" }, buffering = { arg = 1, param = "buffering" } }
+holds_path = {}
 opaque_to_layer3 = true
 
 # --- File objects ---
@@ -845,6 +861,7 @@ symbol = "os.scandir"
 path_access = { op = "list", path = { arg = 0, param = "path" } }
 effects = ["blocking_fs"]
 items = "entries"
+holds_path = { path = { arg = 0, param = "path" }, closes_when_exhausted = true }
 opaque_to_layer3 = true
 
 [[entries]]
@@ -895,9 +912,11 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "shutil.rmtree"
-# Raises: https://docs.python.org/3/library/shutil.html#shutil.rmtree (an OSError, its subclass by errno).
-raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
+# Raises: https://docs.python.org/3/library/shutil.html#shutil.rmtree (an OSError, its subclass by errno;
+# none with `ignore_errors=True`).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment", unless = [{ name = "ignore_errors", index = 0 }] }, { class = "builtins.PermissionError", on = "environment", unless = [{ name = "ignore_errors", index = 0 }] }, { class = "builtins.OSError", on = "environment", unless = [{ name = "ignore_errors", index = 0 }] }]
 effects = ["blocking_fs"]
+changes_paths = { removes = [{ arg = 0, param = "path" }] }
 opaque_to_layer3 = true
 
 # File metadata: `stat` and the existence and type tests ask the file system; `realpath` and
@@ -1026,6 +1045,7 @@ cases = [
     { arg = 0, param = "file", instance_of = ["builtins.str", "pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], emits = "always", return_type = "zipfile.ZipFile(path)" },
 ]
 exit_suppresses = false
+holds_path = { path = { arg = 0, param = "file" } }
 opaque_to_layer3 = true
 
 [[entries]]
@@ -1164,6 +1184,7 @@ symbol = "os.replace"
 # Raises: https://docs.python.org/3/library/os.html#os.replace (an OSError, its subclass by errno).
 raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
+changes_paths = { removes = [{ arg = 0, param = "src" }], replaces = { arg = 1, param = "dst" } }
 opaque_to_layer3 = true
 
 [[entries]]
@@ -1171,6 +1192,7 @@ symbol = "os.rename"
 # Raises: https://docs.python.org/3/library/os.html#os.rename (an OSError, its subclass by errno).
 raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
+changes_paths = { removes = [{ arg = 0, param = "src" }], replaces = { arg = 1, param = "dst" } }
 opaque_to_layer3 = true
 
 [[entries]]
@@ -1183,6 +1205,7 @@ symbol = "os.remove"
 # Raises: https://docs.python.org/3/library/os.html#os.remove (an OSError, its subclass by errno).
 raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
+changes_paths = { removes = [{ arg = 0, param = "path" }] }
 opaque_to_layer3 = true
 
 [[entries]]
@@ -1190,6 +1213,7 @@ symbol = "os.unlink"
 # Raises: https://docs.python.org/3/library/os.html#os.unlink (an OSError, its subclass by errno).
 raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
+changes_paths = { removes = [{ arg = 0, param = "path" }] }
 opaque_to_layer3 = true
 
 [[entries]]
@@ -1197,6 +1221,7 @@ symbol = "os.rmdir"
 # Raises: https://docs.python.org/3/library/os.html#os.rmdir (an OSError, its subclass by errno).
 raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
+changes_paths = { removes = [{ arg = 0, param = "path" }] }
 opaque_to_layer3 = true
 
 [[entries]]
@@ -1368,9 +1393,11 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.unlink"
-# Raises: https://docs.python.org/3/library/pathlib.html#pathlib.Path.unlink (an OSError, its subclass by errno).
-raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
+# Raises: https://docs.python.org/3/library/pathlib.html#pathlib.Path.unlink (an OSError, its subclass by errno;
+# no FileNotFoundError with `missing_ok=True`).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment", unless = [{ name = "missing_ok", index = 0 }] }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
+changes_paths = { removes = [{}] }
 opaque_to_layer3 = true
 
 [[entries]]
@@ -1378,6 +1405,7 @@ symbol = "pathlib.Path.rmdir"
 # Raises: https://docs.python.org/3/library/pathlib.html#pathlib.Path.rmdir (an OSError, its subclass by errno).
 raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
+changes_paths = { removes = [{}] }
 opaque_to_layer3 = true
 
 [[entries]]
@@ -1385,6 +1413,7 @@ symbol = "pathlib.Path.rename"
 # Raises: https://docs.python.org/3/library/pathlib.html#pathlib.Path.rename (an OSError, its subclass by errno).
 raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
+changes_paths = { removes = [{}], replaces = { arg = 0, param = "target" } }
 opaque_to_layer3 = true
 
 [[entries]]
@@ -1392,6 +1421,7 @@ symbol = "pathlib.Path.replace"
 # Raises: https://docs.python.org/3/library/pathlib.html#pathlib.Path.replace (an OSError, its subclass by errno).
 raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
+changes_paths = { removes = [{}], replaces = { arg = 0, param = "target" } }
 opaque_to_layer3 = true
 
 [[entries]]
@@ -1572,6 +1602,7 @@ symbol = "shutil.move"
 # Raises: https://docs.python.org/3/library/shutil.html#shutil.move (an OSError, its subclass by errno).
 raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.OSError", on = "environment" }]
 effects = ["blocking_fs"]
+changes_paths = { removes = [{ arg = 0, param = "src" }] }
 opaque_to_layer3 = true
 
 [[entries]]
@@ -1637,12 +1668,47 @@ opaque_to_layer3 = true
 symbol = "tempfile.NamedTemporaryFile"
 effects = ["blocking_fs"]
 exit_suppresses = false
+holds_path = { attr = "name", shares_delete_unless_false = [{ arg = 7, param = "delete" }, { param = "delete_on_close" }] }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "tempfile.TemporaryDirectory"
 effects = ["blocking_fs"]
 exit_suppresses = false
+opaque_to_layer3 = true
+
+# --- Handles holding a path (`holds_path`, see the blocking file system above) ---
+# A memory map holds the file of the descriptor it is given (`mmap.mmap(f.fileno(), 0)`). A file
+# handler of `logging` opens its file when it is made, unless `delay` is true.
+
+[[entries]]
+symbol = "tarfile.open"
+holds_path = { path = { arg = 0, param = "name" }, unless_passed = [{ arg = 2, param = "fileobj" }] }
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mmap.mmap"
+holds_path = { path = { arg = 0, param = "fileno" } }
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logging.FileHandler"
+holds_path = { path = { arg = 0, param = "filename" }, delayed_by = { arg = 3, param = "delay" } }
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logging.handlers.RotatingFileHandler"
+holds_path = { path = { arg = 0, param = "filename" }, delayed_by = { arg = 5, param = "delay" } }
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logging.handlers.TimedRotatingFileHandler"
+holds_path = { path = { arg = 0, param = "filename" }, delayed_by = { arg = 5, param = "delay" } }
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logging.handlers.WatchedFileHandler"
+holds_path = { path = { arg = 0, param = "filename" }, delayed_by = { arg = 3, param = "delay" } }
 opaque_to_layer3 = true
 
 # --- Processes by module (`blocking-subprocess`) ---
@@ -3204,6 +3270,7 @@ cases = [
     { arg = 0, param = "database", sqlite_database = "disk", uri = "uri", return_type = "sqlite3.connect(file)", emits = "always" },
 ]
 exit_suppresses = false
+holds_path = { path = { arg = 0, param = "database" } }
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4035,6 +4102,11 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.chdir"
+process_state = "cwd"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "contextlib.chdir"
 process_state = "cwd"
 opaque_to_layer3 = true
 
@@ -5674,7 +5746,7 @@ symbol = "typing.MutableMapping.__setattr__"
 stores_on_instance = true
 opaque_to_layer3 = true
 
-# --- Process and thread starts (`heki inspect`) ---
+# --- Process and thread starts (`heki inspect`, `DATA105`) ---
 # A call that starts a party beside the code calling it: a child process, a program in place of
 # the running one (`os.exec*`), a thread, or the workers of a pool. `argv`, `env`, `cwd` and
 # `target` name the arguments handing the party its command line, environment, working
@@ -5682,7 +5754,9 @@ opaque_to_layer3 = true
 # handed: `[[calls_unawaited]]`). `waits` says the call waits for the party to end. Otherwise
 # `handle` names the object whose methods in `ends` end it (`__exit__`: the end of a `with`
 # over it). A process id (`os.fork`, `os.spawn*`) is no handle heki follows. `when_awaited` says
-# the call returns a coroutine that starts the party only once it runs.
+# the call returns a coroutine that starts the party only once it runs. `stdout` says where a
+# call that waits hands back the party's standard output: its result, or the result's `stdout`
+# attribute (`DATA105` follows the pathnames git lists there).
 
 [[starts]]
 symbol = "subprocess.Popen"
@@ -5699,7 +5773,10 @@ party = "process"
 argv = { arg = 0, param = "args" }
 cwd = { param = "cwd" }
 env = { param = "env" }
+# The argument limiting how long the call waits for the process (`heki inspect`'s `waits`).
+timeout = { param = "timeout" }
 waits = true
+stdout = "result-attribute"
 
 [[starts]]
 symbol = "subprocess.call"
@@ -5707,6 +5784,7 @@ party = "process"
 argv = { arg = 0, param = "args" }
 cwd = { param = "cwd" }
 env = { param = "env" }
+timeout = { param = "timeout" }
 waits = true
 
 [[starts]]
@@ -5715,6 +5793,7 @@ party = "process"
 argv = { arg = 0, param = "args" }
 cwd = { param = "cwd" }
 env = { param = "env" }
+timeout = { param = "timeout" }
 waits = true
 
 [[starts]]
@@ -5723,7 +5802,9 @@ party = "process"
 argv = { arg = 0, param = "args" }
 cwd = { param = "cwd" }
 env = { param = "env" }
+timeout = { param = "timeout" }
 waits = true
+stdout = "result"
 
 [[starts]]
 symbol = "subprocess.getoutput"
