@@ -19864,6 +19864,11 @@ impl<'a> TypeCtx<'a> {
         self.ir
     }
 
+    /// The text of the type the module-level `name` is an alias of ([`type_names::alias_text`]).
+    pub(crate) fn alias_text(&self, name: &str) -> Option<String> {
+        type_names::alias_text(self.ir, self.module, name)
+    }
+
     /// Fqn of the class owning method `f` (`module.Outer.Inner`).
     pub fn owner_fqn(&self, f: &IrFunction) -> Option<String> {
         f.owner_class_qualname

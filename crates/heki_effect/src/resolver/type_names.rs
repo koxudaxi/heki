@@ -8,7 +8,7 @@ use super::{LocalNames, ModuleDecls, unquote};
 use crate::ModuleInput;
 use crate::types::Ty;
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
-use heki_ir::{BinOpKind, BuiltinKind, ConstLiteral, GlobalStores, InstKind, VarId};
+use heki_ir::{BinOpKind, BuiltinKind, ConstLiteral, GlobalStores, InstKind, ModuleIr, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The most parts (names, attributes, subscripts, operands, constants) of a type expression
@@ -44,7 +44,7 @@ pub(super) fn type_names(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     };
     for (name, value) in bound_once() {
         let annotation = annotations.get(name.as_str()).copied();
-        let Some(alias) = alias_value(input, &shape, decls, annotation, value) else {
+        let Some(alias) = alias_value(input.ir, &shape, decls, annotation, value) else {
             continue;
         };
         if let Some(ty) = decls.resolve_annotation_ty(&alias.text) {
@@ -62,6 +62,30 @@ pub(super) fn type_names(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     }
 }
 
+/// The text of the type the module-level `name` is an alias of ([`alias_value`]), as
+/// [`type_names`] reads it: the module body binds the name once, in a module where no star
+/// import, `exec`, or `globals()` may bind it again.
+pub(crate) fn alias_text(ir: &ModuleIr, decls: &ModuleDecls, name: &str) -> Option<String> {
+    if ir.constants.dynamic || ir.has_star_import {
+        return None;
+    }
+    let body = ir.function(ir.module_fn);
+    let value = (body.blocks.iter().flat_map(|b| &b.insts)).find_map(|inst| match &inst.kind {
+        InstKind::StoreGlobal {
+            name: stored,
+            value,
+        } if stored == name => Some(*value),
+        _ => None,
+    })?;
+    if !GlobalStores::of(&ir.functions).once(name) {
+        return None;
+    }
+    let annotation = (body.local_annotations.iter())
+        .find(|a| a.target == name)
+        .map(|a| a.annotation.as_str());
+    alias_value(ir, &FnShape::new(body), decls, annotation, value).map(|alias| alias.text)
+}
+
 /// Records that the module-level `name` names the type `ty`, which may also be `None` when
 /// `nullable` ([`ModuleDecls::nullable_type_names`]).
 fn name_type(decls: &mut ModuleDecls, name: &str, ty: Ty, nullable: bool) {
@@ -77,7 +101,7 @@ fn name_type(decls: &mut ModuleDecls, name: &str, ty: Ty, nullable: bool) {
 /// without an annotation (`Names = frozenset[str]`, `Operation = Added | Removed`). `None` for
 /// any other store: one annotated otherwise binds a value of its annotation.
 fn alias_value(
-    input: &ModuleInput<'_>,
+    ir: &ModuleIr,
     shape: &FnShape<'_>,
     decls: &ModuleDecls,
     annotation: Option<&str>,
@@ -101,7 +125,7 @@ fn alias_value(
         // The text of a `type` statement is its source: an annotation reader reads what
         // `Annotated[...]` metadata it holds there ([`ModuleDecls::metadata_type_names`]).
         InstKind::MakeClosure { func_id: None, .. } => {
-            let text = input.ir.type_value(shape.f.id, root)?.to_owned();
+            let text = ir.type_value(shape.f.id, root)?.to_owned();
             let metadata = heki_ast::subscripts_with_values(&text).iter().any(|head| {
                 decls.typing_name(head, &LocalNames::default()).as_deref() == Some("Annotated")
             });

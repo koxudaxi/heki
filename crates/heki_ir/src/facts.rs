@@ -489,6 +489,11 @@ pub struct ModuleConstants {
     /// ...)`): a tuple is immutable too. Aliases and items share the texts.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub str_tuples: BTreeMap<String, Arc<[Arc<str>]>>,
+    /// The values of the [`Self::tables`] bound to a dict display, or a mapping proxy of one,
+    /// whose every value is a string constant, in the order of its entries (`_LOADERS = {"enum":
+    /// ".enum"}`): what reading an item of the table gives, whatever the key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub str_tables: BTreeMap<String, Arc<[Arc<str>]>>,
     /// Boolean constants (`_IS_SYNC = False`), and `typing.TYPE_CHECKING`, which is false
     /// whenever the code runs: a name bound to it by `from typing import TYPE_CHECKING`, and
     /// `t.TYPE_CHECKING` for a name `t` bound to `import typing` (the dotted key).
@@ -3835,6 +3840,24 @@ impl SharedTexts {
         self.tuples.insert(*dst, items.clone());
         Some(items)
     }
+
+    /// The values of the dict display of string constants `v` holds, also through a mapping
+    /// proxy of it, in the order of its entries.
+    fn dict_values(&mut self, ix: &FnIndex<'_>, v: VarId) -> Option<Arc<[Arc<str>]>> {
+        let shown = match table_wrapper(ix, v) {
+            Some((arg, TableWrapper::MappingProxy)) => arg,
+            _ => v,
+        };
+        let InstKind::DictLiteral { entries, .. } = &ix.source(shown)?.kind else {
+            return None;
+        };
+        (entries.iter())
+            .map(|entry| match entry {
+                DictEntry::KeyValue { value, .. } => self.text(ix, *value),
+                DictEntry::Unpack { .. } => None,
+            })
+            .collect()
+    }
 }
 
 /// The id of the comprehension function a call runs (`__comp_<id>`, a comprehension before
@@ -4284,6 +4307,7 @@ fn module_constants(
     // Tables by name, with the value stored and whether the display is a list or dict, which
     // the module may change.
     let mut tables: Vec<(String, VarId, bool)> = Vec::new();
+    let mut str_tables = BTreeMap::new();
     let bound_always = std::cell::OnceCell::new();
     for bb in &module.blocks {
         if ix.shape.loop_depth(bb.id) > 0 {
@@ -4337,6 +4361,9 @@ fn module_constants(
                     .always_runs(&ix.shape, bb.id)
             {
                 tables.push((name.clone(), *value, grows));
+                if let Some(values) = shared.dict_values(&ix, *value) {
+                    str_tables.insert(name.clone(), values);
+                }
             }
         }
     }
@@ -4379,9 +4406,11 @@ fn module_constants(
         .filter(|(_, value, _)| !changed_objects.contains(&rows_object(&ix, *value)))
         .map(|(name, _, _)| name.clone())
         .collect();
+    str_tables.retain(|name, _| out.tables.contains(name));
     out.ints = ints;
     out.strs = strs;
     out.str_tuples = str_tuples;
+    out.str_tables = str_tables;
     out.bools = bools;
     out.floats = floats;
     out.imported = imported;
