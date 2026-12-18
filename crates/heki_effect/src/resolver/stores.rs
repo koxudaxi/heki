@@ -6694,7 +6694,13 @@ impl ProjectDecls {
         if let Some((holder, name)) = written.rsplit_once('.') {
             let package = self.canonical(holder);
             let submodule = format!("{package}.{name}");
-            if from != Some(package.as_str()) && self.module(&submodule).is_some() {
+            // An import binds the submodule itself there (`import pkg.model`).
+            let back = || t.ty == Some(Some(Ty::Ref(submodule.clone())));
+            if from != Some(package.as_str())
+                && self.module(&submodule).is_some()
+                && (t.binds() || t.deleted)
+                && !back()
+            {
                 seen_by(out.package_attrs.entry(submodule), Asker::of(test));
             }
         }
