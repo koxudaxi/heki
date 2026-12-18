@@ -5547,7 +5547,39 @@ fn writes_through_a_class_object_are_writes_of_the_class_attribute() {
     let p = class_object_project("class_object_writes", &all, &report);
     let (m, u) = ("pkg/parser.py", "pkg/use.py");
     let diags = diagnostics(&p, &[]);
-    assert_eq!(found(&diags), vec![]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(m, 16, "MUT201", "Parser.set_mode", mode),
+            d(m, 20, "MUT201", "Parser.add_hook", hooks),
+            d(u, 10, "MUT201", "typed_class", mode),
+            d(u, 14, "MUT201", "of_instance", mode),
+            d(u, 18, "MUT201", "dunder_class", mode),
+            d(u, 22, "MUT205", "patched", "*"),
+            d(u, 27, "MUT205", "any_typevar", "*"),
+            d(u, 32, "MUT205", "any_any", "*"),
+            d(u, 36, "MUT205", "bare_type", "*"),
+            d(u, 40, "MUT205", "typing_type", "*"),
+            d(u, 45, "MUT205", "optional_type", "*"),
+            d(u, 50, "MUT205", "union_none", "*"),
+            d(u, 54, "MUT205", "instance", "Parser"),
+            d(u, 58, "MUT205", "unknown", "*"),
+            d(u, 62, "MUT201", "by_name", mode),
+        ]
+    );
+    let every = "heki cannot tell whether it writes `pkg.parser.Parser.results`, `pkg.parser.Parser.mode`, or 1 more";
+    assert_eq!(
+        message_at(&diags, u, 27),
+        format!(
+            "`any_typevar` writes an attribute named at run time (with `setattr`) on a class object of unknown class outside the write owners of `parser`: {every}"
+        )
+    );
+    assert_eq!(
+        message_at(&diags, u, 22),
+        format!(
+            "`patched` writes an attribute named at run time (with `setattr`) on the class object `Parser` outside the write owners of `parser`: {every}"
+        )
+    );
     // The receiver of a class method is its own with `own-receiver = "allow"`; a parameter
     // typed `type[Parser]` is not.
     let own = format!("{report}own-receiver = \"allow\"\n");
