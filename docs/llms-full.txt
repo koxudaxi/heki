@@ -88,13 +88,13 @@ Install heki with `uv tool install heki`, `pipx install heki`, or `pip install h
 Python dependencies, and the prebuilt wheels for Linux, macOS, and Windows need no Rust toolchain
 ([Installation](https://heki.koxudaxi.dev/installation/)). A run over unchanged files prints its
 [cached result](https://heki.koxudaxi.dev/configuration/#the-cache).
-heki is pre-release, so pin the version in CI with `uvx heki==0.32.0 check` and in the pre-commit hook.
+heki is pre-release, so pin the version in CI with `uvx heki==0.33.0 check` and in the pre-commit hook.
 
 ```yaml
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.32.0
+    rev: v0.33.0
     hooks:
       - id: heki
 ```
@@ -705,8 +705,8 @@ Run the default rules, then let `heki init` write the configuration with the wal
 and a baseline of today's findings:
 
 ```console
-$ uvx heki==0.32.0 check
-$ uvx heki==0.32.0 init --contracts high
+$ uvx heki==0.33.0 check
+$ uvx heki==0.33.0 init --contracts high
 ```
 
 Look over `heki.toml`, then commit the files `heki init` wrote with the hook and the CI step:
@@ -715,14 +715,14 @@ Look over `heki.toml`, then commit the files `heki init` wrote with the hook and
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.32.0
+    rev: v0.33.0
     hooks:
       - id: heki   # heki check --touched on the staged files
 ```
 
 ```yaml
 # A step of the CI job, with uv installed
-- run: uvx heki==0.32.0 check
+- run: uvx heki==0.33.0 check
 ```
 
 The hook shows the reports in and through the staged files, and every regression of the
@@ -857,10 +857,11 @@ fail = true
   project root, without merging them: move every `[tool.heki]` setting into `heki.toml`.
 - `fail = true` makes the reports of that contract fail the run and leaves every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
-  that wants that can still set. Record today's findings in the baseline first
-  (`uvx heki==0.32.0 check --update-baseline`), so that only new ones fail. A baseline refuses
-  new findings once it exists, so delete the one `heki init` wrote, if any, before you record it
-  again.
+  that wants that can still set. Record today's findings in the baseline once the walls are in
+  (`uvx heki==0.33.0 check --update-baseline`, after `heki init --no-baseline`), so that only new
+  ones fail. A baseline refuses new findings once it exists: a wall added later records its old
+  violations with `--record-contract` and its name, as [Ratchet baselines](https://heki.koxudaxi.dev/adoption/#ratchet-baselines)
+  shows.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]`, `# noqa`, or `# type: ignore` from hiding
   a report. The `lint.inline-suppressions` table makes a new suppression comment fail the run, a
@@ -900,7 +901,7 @@ fail = true
 ```
 
 ```console
-$ uvx heki==0.32.0 check --update-baseline   # record the calls that exist today
+$ uvx heki==0.33.0 check --update-baseline   # record the calls that exist today
 ```
 
 - `allowed-callers = []` lets no function call the targets. A target can be a function of the project
@@ -912,8 +913,10 @@ $ uvx heki==0.32.0 check --update-baseline   # record the calls that exist today
 - `fail = true`, the default, makes a new call fail the run. `fail = false` would keep the
   contract advisory.
 - The baseline records each function that calls a target today. A baseline refuses new findings
-  once it exists, so delete the one `heki init` wrote, if any, before you record it again. A new
-  call fails `heki check`, also one more call in a function the baseline holds. Removing an old
+  once it exists: when `heki init` wrote one, record the calls into it with
+  `--update-baseline --record-contract` and the contract's name, which `heki inspect --contracts`
+  shows for a contract without `name`. A new call fails `heki check`, also one more call in a
+  function the baseline holds. Removing an old
   call passes, and the next `--update-baseline` shrinks the entry. Set
   [`baseline-exact`](https://heki.koxudaxi.dev/adoption/#exact-baselines) to make that update required.
 - A call in a module body counts. A function handed on without a call (`{"user": fetch_user}`)
@@ -991,12 +994,27 @@ The recorded set can only shrink:
 | --------- | ------------ | ------------------------------ |
 | No baseline file yet | an error (exit code 2) | records today's findings |
 | A finding was fixed | a note that the entry can shrink. With [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), an entry that matches nothing is an error (exit code 1). With [`baseline-exact`](https://heki.koxudaxi.dev/adoption/#exact-baselines), every entry that can shrink is | records the smaller entry |
-| An entry grew, a recorded heuristic report is exact now, or a new finding appeared | reports it, with a note on the allowed and found counts (exit code 1 for an error, and for a warning with [`fail-on = "warning"`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint)) | reports it the same way and leaves the file as it is (exit code 1) |
+| An entry grew, a recorded heuristic report is exact now, or a new finding appeared | reports it, with a note on the allowed and found counts (exit code 1 for an error, and for a warning with [`fail-on = "warning"`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint)) | reports it the same way and leaves the file as it is (exit code 1), unless `--accept-moves` or `--record-contract` records it as the paragraphs below show |
 | A recorded exact report is heuristic now | a note that the entry can shrink. An error with [`baseline-exact`](https://heki.koxudaxi.dev/adoption/#exact-baselines) | records it as heuristic |
 | A file does not parse or decode | reports it (`invalid-syntax`, exit code 1 unless an entry holds it) and the other files' findings | records its report in a new baseline. In an existing one, a report no entry holds is a new finding, reported the same way, and the baseline is left as it is (exit code 1). With an entry that holds the report, keeps the file's other entries and the groups of its module, which a run that reads the file decides again |
 | A file cannot be read | reports the error and the other files' findings (exit code 2). A run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
 
-To record new findings on purpose, delete the baseline and record it again.
+A change that only moves recorded sites, such as a renamed function or a module moved to another
+package, fails like a new finding in the new place. A maintainer who has reviewed the change
+records it with `heki check --update-baseline --accept-moves`. An entry that now matches fewer
+sites gives them to new findings of the same rule and target, one site for one. The entry's group
+and reason go with the sites, and a `moved:` line names each pair. A finding takes sites from the
+entries of one group only: that of the entry that already holds its function, if one does. A new
+finding that no entry can give a site to still refuses the update. A pair does not prove that a site is the same code:
+it keeps the count of each rule and target from growing, and the `moved:` lines are what to
+review.
+
+A new contract finds the old violations of the code it walls off. Record them with
+`heki check --update-baseline --record-contract <name>`, once for each new contract. The update
+records the findings of the named contracts and refuses every other new finding.
+
+Fix any other new finding. Deleting the baseline to record it again would record every finding
+the tree has at that moment, the regression among them, and drop the reasons of its groups.
 
 When heki resolves a call, read, write, or import it could not resolve before, the site moves from
 the strict-mode code of its contract to the code of a resolved violation (`MUT207` to `MUT204`,
@@ -1067,7 +1085,13 @@ Repair the file, then run the upgrade. It does three things:
   target in the same way, even beside other such entries of the function. These are an
   `EFF201` entry an older heki wrote for an effect boundary without a name
   ([Contracts without a name](https://heki.koxudaxi.dev/contracts/migrating/#contracts-without-a-name)), and the entry
-  of a target written `pkg.*:NAME`.
+  of a target written `pkg.*:NAME`. A contract entry naming members joined by `|` (a site that
+  may reach either) moves to every new report of its function and code that names one of its
+  members, and a new report that joins the members of several entries takes them all: a release
+  that joins the members of a site another way turns one entry into several, or several into
+  one, each with its group and reason. This holds when entries name every member of the new
+  reports, and for each member allow the sites of the new reports naming it beyond the sites
+  they still match.
 - The other new reports (a report with no entry, more sites than an entry allows, or an exact
   report where the entry recorded a heuristic one) are recorded in the group `heki-<version>`,
   with the reason `recorded by the upgrade from heki <old> to <new>` (`to heki <new>` when the
@@ -1081,8 +1105,8 @@ Repair the file, then run the upgrade. It does three things:
 `written-by` and the contracts of each entry. An entry of a file before version 8 moves to the
 keys version 8 gives the reports it held (`re-keyed`), with its group and reason. When the baseline was written by this heki or a newer one, the command refuses
 (exit code 2, `there is nothing to upgrade`): run it once per release, before the baseline is
-written again. To record new findings on purpose, delete the baseline and record it again with
-`--update-baseline`.
+written again. New findings after that are recorded as [above](https://heki.koxudaxi.dev/adoption/#ratchet-baselines): moves with
+`--accept-moves`, a new contract with `--record-contract`.
 
 ### Counting the entries
 
@@ -1343,7 +1367,7 @@ file is left, and the run says how many were.
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.32.0
+    rev: v0.33.0
     hooks:
       - id: heki
 ```
@@ -1364,7 +1388,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
         hooks:
           - id: heki
             name: heki
-            entry: uvx heki==0.32.0 check --touched
+            entry: uvx heki==0.33.0 check --touched
             language: system   # needs uv on PATH
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
@@ -1384,7 +1408,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
             name: heki
             entry: heki check --touched
             language: python
-            additional_dependencies: [heki==0.32.0]
+            additional_dependencies: [heki==0.33.0]
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
             pass_filenames: true
@@ -1429,14 +1453,14 @@ the run now.
 === "GitHub Actions annotations"
 
     ```yaml
-    - run: uvx heki==0.32.0 check --output-format github
+    - run: uvx heki==0.33.0 check --output-format github
     ```
 
 === "Code scanning (SARIF)"
 
     ```yaml
     # The job needs `permissions: security-events: write`.
-    - run: uvx heki==0.32.0 check --output-format sarif > heki.sarif
+    - run: uvx heki==0.33.0 check --output-format sarif > heki.sarif
     - uses: github/codeql-action/upload-sarif@v4
       if: always()
       with:
@@ -1471,7 +1495,7 @@ On a pull request, a project with old findings can report only what the change t
 pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
 
 ```yaml
-- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.32.0 check --touched
+- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.33.0 check --touched
   env:
     BASE: ${{ github.base_ref }}
 ```
@@ -1489,7 +1513,7 @@ excluded, or it has none) is named and stopped the same way.
 
 A deleted path has nothing to touch: `--touched` names it in a warning and shows nothing for it,
 though deleting a configuration file, a stub, or a module can change reports elsewhere. A pull
-request that deletes one should run the whole project (`uvx heki==0.32.0 check`). With
+request that deletes one should run the whole project (`uvx heki==0.33.0 check`). With
 `--no-renames`, a renamed file counts as the deletion of its old path, and the list is kept in a
 variable before it is tested, so the test holds under `set -o pipefail` too:
 
@@ -1497,9 +1521,9 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 - run: |
     deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore')
     if [ -n "$deleted" ]; then
-      uvx heki==0.32.0 check
+      uvx heki==0.33.0 check
     else
-      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.32.0 check --touched
+      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.33.0 check --touched
     fi
   env:
     BASE: ${{ github.base_ref }}
@@ -2348,8 +2372,10 @@ nor reads the clock or a random value through the calls heki tags
 ([Values that change from run to run](https://heki.koxudaxi.dev/contracts/effects/#values-that-change-from-run-to-run)
 lists them and the forms left out, such as `time.localtime()`). Replace `app` and the names with
 yours, and record what already crosses the walls with `heki check --update-baseline`. A baseline
-that exists already refuses the new findings: delete it and record it again
-([Ratchet baselines](https://heki.koxudaxi.dev/adoption/#ratchet-baselines)).
+that exists already refuses the new findings: record them into it with `--record-contract` and
+each wall's name (`heki check --update-baseline --record-contract package-entries
+--record-contract process-and-sleep --record-contract core-is-pure`,
+[Ratchet baselines](https://heki.koxudaxi.dev/adoption/#ratchet-baselines)).
 
 ```toml
 # heki.toml
@@ -2440,10 +2466,11 @@ To stop agents from copying a legacy API into new code, see
    says what to write instead. The old and undesired writers, readers, callers, and imports stay
    out of `allowed-*`.
 3. The maintainer approves the change to `heki.toml`, which is protected by `CODEOWNERS`.
-4. The violations that exist today go to the baseline:
-   `heki check --baseline heki-baseline.toml --update-baseline`. A baseline refuses new findings
-   once it exists, so the maintainer deletes the one `heki init` wrote, if any, before it is
-   recorded again.
+4. The maintainer records the violations that exist today in the baseline with one command:
+   `heki check --baseline heki-baseline.toml --update-baseline --record-contract <name>` over a
+   baseline that exists, such as the one `heki init` wrote, adds only the new wall's findings and
+   refuses any other new finding. Without a baseline yet, the same command without
+   `--record-contract` writes the first one.
 
 The agent presents the change as a small diff: what each wall protects, why, and how many old
 violations enter the baseline. It never widens an `allowed-*` list, loosens `forbid`, grows the
@@ -2472,11 +2499,13 @@ Before approving a pull request that adds or changes contracts:
 
 A [Stop hook](https://code.claude.com/docs/en/hooks) runs when Claude Code is about to end its turn.
 With it, the agent needs no heki call while it works. The script below runs `heki check` and, when
-it exits with 1 (findings that fail the run), sends the text to the agent and keeps it working.
-Exit code 2 of the hook means "block, and read stderr". heki's own failure (exit code 2, or no
-`heki` on the path) lets the turn end, so a configuration error does not loop. The hook input has
+it does not pass, sends the text to the agent and keeps it working: exit code 1 (findings that
+fail the run) and exit code 2 (a run that could not check, such as a baseline that cannot be read
+or a configuration error) alike. Exit code 2 of the hook means "block, and read stderr". On the
+first stop, only a missing `heki` on the path lets the turn end without a check. The hook input has
 `stop_hook_active`, which is `true` while Claude Code is already continuing because of a stop hook.
-The script stops blocking then, so it hands a failing run back once per stop.
+The script stops blocking then, so it hands a failing or broken run back once per stop and never
+loops.
 
 ```sh
 #!/bin/sh
@@ -2485,9 +2514,8 @@ input=$(cat)
 case $input in
   *'"stop_hook_active":true'* | *'"stop_hook_active": true'*) exit 0 ;;
 esac
-report=$(heki check 2>&1)
-status=$?
-[ "$status" -eq 1 ] || exit 0
+command -v heki >/dev/null 2>&1 || exit 0
+report=$(heki check 2>&1) && exit 0
 printf '%s\n' "$report" >&2
 exit 2
 ```
@@ -2516,11 +2544,11 @@ One pull request adds the walls, and every later pull request, from a person or 
 against them. Replace `app` with your package.
 
 1. Run the default rules, then let `heki init` write `heki.toml` with the walls the code already
-   keeps and a baseline of today's findings:
+   keeps. The baseline waits for step 3, when every wall is in:
 
     ```console
     $ uvx heki check
-    $ uvx heki init --contracts high
+    $ uvx heki init --contracts high --no-baseline
     ```
 
     Look over `heki.toml` before you commit it. Each enabled table is a decision once you keep it.
@@ -2547,8 +2575,9 @@ against them. Replace `app` with your package.
     ```
 
 3. Record today's findings, the old crossings of the walls and the suppression comments there
-   are among them, so that only new ones fail. A baseline refuses new findings once it exists, so
-   delete the one `heki init` wrote, if any, before you record it again:
+   are among them, so that only new ones fail. A baseline refuses new findings once it exists: a
+   wall added later records its old violations with `--record-contract` and its name
+   ([Ratchet baselines](https://heki.koxudaxi.dev/adoption/#ratchet-baselines)).
 
     ```console
     $ uvx heki check --update-baseline
@@ -2590,7 +2619,7 @@ against them. Replace `app` with your package.
               fetch-depth: 0   # the base branch is compared below
           - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
           - name: Walls
-            run: uvx heki==0.32.0 check
+            run: uvx heki==0.33.0 check
           - name: Compare with the base branch
             shell: bash
             env:
@@ -2599,12 +2628,12 @@ against them. Replace `app` with your package.
             run: |
               git worktree add ../base "origin/$BASE"
               keys() { jq -r '.suppressed[] | [.file, .function, .code, .target] | @tsv' "$1" | sort; }
-              uvx heki==0.32.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
-              (cd ../base && uvx heki==0.32.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
+              uvx heki==0.33.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
+              (cd ../base && uvx heki==0.33.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
               new=$(diff <(keys "$RUNNER_TEMP/base.json") <(keys "$RUNNER_TEMP/head.json") | grep '^>' || true)
               test -z "$new" || { echo "New inline suppressions:"; echo "$new"; exit 1; }
-              (cd ../base && uvx heki==0.32.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
-              uvx heki==0.32.0 check --select MUT103 --fail-on warning --no-baseline --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
+              (cd ../base && uvx heki==0.33.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
+              uvx heki==0.33.0 check --select MUT103 --fail-on warning --no-baseline --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
                 --report-suppressed "$RUNNER_TEMP/mut103.json"
               hidden=$(keys "$RUNNER_TEMP/mut103.json")
               test -z "$hidden" || { echo "Effect changes hidden by inline suppressions:"; echo "$hidden"; exit 1; }
@@ -2677,7 +2706,7 @@ $ printf '%s\n' app.users.load_user 'app.orders.*' | heki inspect - --output-for
 | `patches` | the function's own calls of library rows that change state a test or a scope undoes later (`monkeypatch.setattr`, `delitem`, `setenv`, `syspath_prepend`, `chdir`, `context()`), each with the call, its place, what it changes (`target`, and `key` when the call spells it as a string), `undo` (`old-value`: the old value, or its absence, is recorded whatever it was; `if-present`: recorded only when the name is present, so a delete of an absent name with `raising=False` (`raising_false`) records nothing and what code adds under that name afterwards stays; `whole`: the whole container is restored; `scope`: every call on the object the block yields is undone when it exits). Absent for none |
 | `purity` | `pure`, `impure` with the reasons (`starts_processes` and `starts_threads` among them), or `unknown` with the reasons. Whatever the verdict, the functions below it whose calls heki cannot resolve, nearest first, each with the call chain to it, and what the verdict assumes |
 | `callees` | the project functions its calls run, in the order of the calls, each with the place of the call and `candidates`, how many functions the call may run (1: heki resolved it to that function alone. A call of a method subclasses override lists each of them). Calls heki cannot resolve and library calls are not in it (`purity.unknown_reach`, `effects`) |
-| `callers` | who calls it, whether in a loop. With `--callers`, transitively |
+| `callers` | who calls it, whether in a loop. For a pytest fixture, also the tests and fixtures pytest calls it for (`fixture`: the name they request, and `by` a `parameter`, a `usefixtures` mark, or an `autouse` fixture in their scope), as pytest looks the names up from each test, the fixtures' too. With `--callers`, transitively |
 | `reports` | what `heki check` reports in it. With `--callers`, also above it |
 | `contracts` | the contracts that name it, with its roles in them, and the contracts the reports above are of (role `reported`) |
 
@@ -2940,6 +2969,8 @@ Found 1 error(s) in 4 file(s) (1 heuristic).
 
 The files pass Ruff, and mypy, Pyright, Pyrefly, and ty in strict mode. The run exits with code 1. `read-owners` and `call-owners` take the same shape with `allowed-readers` and `allowed-callers`. A target covers the subclasses of its class too, and a read or call through a value typed with a project `Protocol` that only the class and its subclasses implement: with `Order` the one class implementing `HasItems`, `cart.items` with `cart: HasItems` reads `Order.items` ([`read-owners`](https://heki.koxudaxi.dev/contracts/ownership/#read-owners)). A class target of `call-owners` also covers the copies `dataclasses.replace(order, ...)` and `copy.replace(order, ...)` make of an instance of a stdlib dataclass (or a `NamedTuple`, for `copy.replace`), which call the class with the changed fields. Where a class along the MRO defines its own `__replace__`, that method decides what the copy is, and the call is not reported (`MUT204`, heuristic, contract).
 
+With the default `attribution = "call-graph"`, a function the owners call needs no entry of its own while every path of calls into it starts in an owner. Once a function outside the owners calls it too, its access is reported in its own file, and the report names that caller ("called from `app.views.cancel` (line 6), which is not an owner", or the first two such callers and how many more) and lists the calls as related locations, so `heki check --touched` on the caller's file shows it ([Where an access is judged](https://heki.koxudaxi.dev/contracts/ownership/#where-an-access-is-judged)).
+
 A value typed with a project `Protocol` is an instance of the protocol or of a project class that implements it, and which classes count depends on the code that uses the value. Code outside test modules counts the implementers in production modules only, because it runs without the tests, and test code counts every implementer. A write, a read, or a call through the value, and the value handed to a helper that does not type it, follow the classes the code counts. A contract target is matched once for both kinds of code and counts every implementer: it covers an access through the protocol only when each implementing class, those of test modules included, is of the target's class family, so a fake in `tests/` outside the family stops the match in production code too. Tier: unchanged. `MUT201`, `MUT203`, and `MUT204` stay heuristic, contract.
 
 The same holds for a project class and its subclasses. Code outside test modules sees the subclasses in production modules only, so a call or a read through the base class there does not run a method or a property a subclass in a test module overrides, and the same access in a test module may. Facts that need every class of a family to agree still count the subclasses of test modules, as one more class can only turn such a fact off. Tier: unchanged. The writes `MUT101` and `MUT107` report follow the same split: a method of a production module is reported only for what the cached properties and the `__hash__` of production classes read, and the tier of its `MUT101` report counts only those classes, while a read in test code after it (`MUT111`) still counts the cached property of a subclass in a test module. Tier: a production method's `MUT101` that only a subclass in a test module kept heuristic is exact.
@@ -3060,7 +3091,7 @@ What a helper changes is the object the call hands it: a container method called
 
 ### A cached result changed in place
 
-A function under `lru_cache` or `cache`, or one that keeps its results in a memo dict it fills itself, hands the same list, dict, or set to every caller with the same arguments. `MUT114` reports a change of that object. The cache is known by what the decorator's name is bound to, on every path the module may take: an `lru_cache` the module rebinds under an `if` is none. When only the return annotation names the container, the result may be a project subclass of it, and the report is heuristic when one overrides the change or derives from a library's class that may define it. The call that returns the object runs every implementation of the receiver the checks before it leave, so a call past a failed `isinstance` test, or an identity test with a sentinel, gives an exact report. Tier: exact, default ([`MUT114`](https://heki.koxudaxi.dev/rules/cached-result-mutation/)).
+A function under `lru_cache` or `cache`, or one that keeps its results in a memo dict it fills itself, hands the same list, dict, or set to every caller with the same arguments. `MUT114` reports a change of that object. The cache is known by what the decorator's name is bound to, on every path the module may take: an `lru_cache` the module rebinds under an `if` is none. When only the return annotation names the container, the result may be a project subclass of it, and the report is heuristic when one overrides the change or derives from a library's class that may define it. The call that returns the object runs every implementation of the receiver the checks before it leave, where the code at the call establishes the receiver's class (`self` of a method that no class outside its own class and subclasses binds in its body, a name, an instance the function constructs, a parameter annotated with a class that only it and its subclasses pass to `isinstance`), so a call past a failed `isinstance` test gives an exact report. A receiver read from a container, an attribute, or another call's result gives a heuristic one. Tier: exact, default ([`MUT114`](https://heki.koxudaxi.dev/rules/cached-result-mutation/)).
 
 If a thread runs `pool.submit(holder.get, row)` with `holder.get = itemgetter("id")`,
 the lookup runs on `row`. A change of a cached row by its `__getitem__` method gives
@@ -3134,7 +3165,7 @@ items are followed only as values below the getter's argument. An `itemgetter` a
 holds (`BOOKS = itemgetter("books")` in the class body, called as `self.BOOKS(catalog)`) runs the
 same subscript, with its tier.
 
-An exact `MUT114` report is an error, so it fails the run. A heuristic one fails it only under `fail-on = "warning"`, a contract with `fail = true`, or `MUT114` in the lint settings' `fail` list. A producer that is not cached, such as a function that returns a module-level dict it never fills itself, is covered by a `readonly-returns` contract, which also takes precedence over a cache or a memo where `MUT202` runs on the file. A change of what such a producer returns is then a `MUT202` report with the tier, the severity, and the failing of the run the `MUT114` report has where `MUT114` runs, also under `fail = false`. A comment that suppresses `MUT202` but not `MUT114` on the line leaves the `MUT114` report as with no contract. Where `MUT202` does not run on the file, and for a change below the result that a contract without `deep = true` leaves out, `MUT114` reports the change. A function that returns such a producer's value on some paths and a cached value on others hands out both, and a change of it is reported under each rule. A copy chosen by a test of a condition and changed under a test of the same condition (`data = settings(lang).copy() if preview else settings(lang)`, then `if preview: data["title"] = ...`) is not reported under either rule, for a condition that keeps one value for the call (a parameter or a value set outside every loop) and is a `bool`, a number, a string, or a tuple, whose truth no change can turn. Tier: unchanged. A function returning a tuple hands out at each position what it holds there, and an item of a slice with constant bounds (`pair()[1:][0]`) is the element at a position the slice holds for the tuple's length. A call whose constant arguments decide the tests of the function's parameters that a return is behind (`bundle(key, return_down=True)` past `if return_down: return up, dict(down)`) gets nothing from the returns they rule out, also through a function that hands its own parameter on. A default argument, or one heki cannot evaluate, keeps every return.
+An exact `MUT114` report is an error, so it fails the run. A heuristic one fails it only under `fail-on = "warning"`, a contract with `fail = true`, or `MUT114` in the lint settings' `fail` list. A producer that is not cached, such as a function that returns a module-level dict it never fills itself, is covered by a `readonly-returns` contract, which also takes precedence over a cache or a memo where `MUT202` runs on the file. A change of what such a producer returns is then a `MUT202` report with the tier, the severity, and the failing of the run the `MUT114` report has where `MUT114` runs, also under `fail = false`. A comment that suppresses `MUT202` but not `MUT114` on the line leaves the `MUT114` report as with no contract. Where `MUT202` does not run on the file, and for a change below the result that a contract without `deep = true` leaves out, `MUT114` reports the change. A function that returns such a producer's value on some paths and a cached value on others hands out both, and a change of it is reported under each rule. A copy chosen by a test of a condition and changed under a test of the same condition (`data = settings(lang).copy() if preview else settings(lang)`, then `if preview: data["title"] = ...`) is not reported under either rule, for a condition not set again between the tests that is a `bool`, a number, a string, or a tuple, or a union of them, whose truth no change can turn, or a value of no class heki knows that the function only tests. A condition a loop sets before the choice keeps one value for the round. Tier: unchanged. A function returning a tuple hands out at each position what it holds there, and an item of a slice with constant bounds (`pair()[1:][0]`) is the element at a position the slice holds for the tuple's length. A call whose constant arguments decide the tests of the function's parameters that a return is behind (`bundle(key, return_down=True)` past `if return_down: return up, dict(down)`) gets nothing from the returns they rule out, also through a function that hands its own parameter on. A default argument, or one heki cannot evaluate, keeps every return.
 
 ### A shared return value changed
 
@@ -3221,7 +3252,7 @@ heki reports: `Subscriptions._cycle` suspends at a `yield` while iterating `self
 | [`MUT101`](https://heki.koxudaxi.dev/rules/cached-property-stale-mutation/) | an attribute that a `@cached_property` reads, changed without invalidating the cache | exact, opt-in |
 | [`MUT111`](https://heki.koxudaxi.dev/rules/cached-property-stale-read/) | a read of a `@cached_property` that such a change leaves stale | exact, experimental, opt-in |
 
-`MUT112` takes a parameter the caller hands on as itself to be of the class its annotation names, unless the annotation allows `None` (also through a nullable type alias or a renamed `Optional`), and an `isinstance` test of a container ABC to hold for a container of its family (`isinstance(x, Mapping)` for a `dict`): a callee that copies a `Mapping` and returns anything else as it is returns a new object for a `dict` parameter. A return under more than four tests of parameters keeps the tests of the outermost branches around it, at most four, so a call that decides only the inner tests of such a return (the last `elif` of a long chain) still gets its value. A subscript `rows[key]` of an object whose class defines `__getitem__` is what that method returns, as `rows.__getitem__(key)` and `itemgetter(key)(rows)` are. An attribute of a parameter that a function returns (`return x.data`) is part of the caller's argument: borrowed state where the caller passes such state, and the caller's own object where it passes one it made (`unwrap(Wrapper([1, 2]))`); an attribute of a method's own receiver, of a parameter whose default is an object, or of a parameter the function also stores in an object it did not make (`SAVED.append(x)`) stays borrowed. It does not report a value whose only borrowed state is a parameter the function has already changed in place itself on every path to the change, as the function changes the caller's object on purpose, nor a call's result whose callee keeps it in an item of a module global at a constant key (`_cache["hosts"]`) when the caller removes that item (`_cache.pop("hosts", None)`, `del _cache["hosts"]`) after the call, before the change, and before any store of the result on every path, with no call of a project function between the call and the removal (it may keep the result or rebind the global). `MUT120` reports a change of the container a property returns only when the property is annotated with a read-only container type (`Sequence`, `Mapping`, `AbstractSet`) and a helper that does not see the view's type makes the change: a property annotated with a mutable container type hands out a container meant to be changed. Tier: heuristic, experimental, opt-in.
+`MUT112` takes a parameter the caller hands on as itself to be of the class its annotation names, unless the annotation allows `None` (also through a nullable type alias or a renamed `Optional`), and an `isinstance` test of a container ABC to hold for a container of its family (`isinstance(x, Mapping)` for a `dict`): a callee that copies a `Mapping` and returns anything else as it is returns a new object for a `dict` parameter. A return under more than four tests of parameters keeps the tests of the outermost branches around it, at most four, so a call that decides only the inner tests of such a return (the last `elif` of a long chain) still gets its value. A subscript `rows[key]` of an object whose class defines `__getitem__` is what that method returns, as `rows.__getitem__(key)` and `itemgetter(key)(rows)` are. An attribute of a parameter that a function returns (`return x.data`) is part of the caller's argument: borrowed state where the caller passes such state, and the caller's own object where it passes one it made (`unwrap(Wrapper([1, 2]))`); an attribute of a method's own receiver, of a parameter whose default is an object, or of a parameter the function also stores in an object it did not make (`SAVED.append(x)`) stays borrowed. It does not report a value whose only borrowed state is a parameter the function has already changed in place itself on every path to the change, as the function changes the caller's object on purpose, nor a call's result whose callee keeps it in an item of a module global at a constant key (`_cache["hosts"]`) when the caller removes that item (`_cache.pop("hosts", None)`, `del _cache["hosts"]`) after the call, before the change, and before any store of the result on every path, with no call of a project function between the call and the removal (it may keep the result or rebind the global), and where no function of the module may leave the item's object held elsewhere as well (storing in the item an object it did not make, copying the global's items, filling it with `update`, returning the global's dict to callers that may fill it) and no other module may add items to the global. `MUT120` reports a change of the container a property returns only when the property is annotated with a read-only container type (`Sequence`, `Mapping`, `AbstractSet`) and a helper that does not see the view's type makes the change: a property annotated with a mutable container type hands out a container meant to be changed. Tier: heuristic, experimental, opt-in.
 
 A store of a key that a `not in` test found missing (or `setdefault`) adds a key that no successful item read of a plain dict found. This also holds for each key of a fresh list filled only with such keys (`wanted = [p for p in paths if p not in self._blobs]`, then `for p in wanted: self._blobs[p] = v`). `MUT101` and `MUT107` skip the store only when the `@cached_property` or `__hash__` reads the attribute by item alone (`self._blobs[path]`, in its own body or in the `self` helpers it calls, outside a `try` or `with` block), and the lookup requires the key to be present. For example, `itemgetter("id")(self.counts)` on a `Counter` returns zero for a missing key, so adding it can change the result.
 
@@ -3371,7 +3402,7 @@ A class the module defines in more than one `class` statement it runs (both bran
 
 A loop that calls a method on each of its items (the target, or a part of it the target unpacks: `for _, hook in hooks.items()`) runs on each iteration the implementation of that item's class. A heuristic `EFF102` or `EFF103` report through such a call needs the implementation of the class the item is typed with to make the client or send the query, or every override of it in a subclass to. A list of capabilities of which one subclass writes to a database is not reported as writing on every iteration. A call on an object that stays the same across the loop keeps counting one override that leads on. Tier: unchanged, only which heuristic reports exist changes.
 
-An `isinstance` test narrows the value it tests. Where a test of a class the value is not declared with holds, the value is of both classes. A test of a subclass of the declared class narrows it to that subclass. A test of a protocol (`storage: Storage`, `if isinstance(storage, StatsProvider):`) keeps the classes implementing the protocol that the declared class or one of its project subclasses derives from, so a call through it runs no implementation that can never be a `Storage`. A value declared with a union (`Storage | Pool`) keeps, for each member, its class or the implementations below it, and a call runs those. A test of another project class keeps the project subclasses of a declared project class that derive from it, and narrows the value to the tested class when no project class is both, since a class outside the project may be. When no class the value may be implements a tested protocol, the value is of unknown class there, and no report names a method as what a call through it runs. The test narrows the value to the tested class as before when the value is declared with `Any`, `object` or a protocol, when the classes it would keep are more than three, when the tested class is outside the project or has a custom metaclass, and for a test of a project class that is no protocol on a value declared with a class outside the project. Past a failed test of every class the value is declared with (`if isinstance(service, AssistantService): return`, a tuple of classes, a union with every member tested, a base of the declared class, a class pattern), the value is of unknown class, so no report names a method of those classes as what a call through it runs. Every other call on that branch is reported as before. Past a failed test of a project subclass of the declared class (`service: Base`, `if isinstance(service, CachedService): return`), the value keeps its class, and a call through it runs no override of that subclass or of a class deriving from it, while a sibling's override still counts. Where a path that does not rule the subclass out joins, or after a store, its overrides count again. A value declared with a union keeps its members' overrides, and a failed test of a class outside the project (`isinstance(error, ValueError)` for `error: Exception`) rules out no project subclass of it. A metaclass other than `type` or `abc.ABCMeta` may reject an instance of its class in `__instancecheck__`, so a failed test of such a class rules nothing out. A metaclass that defines `__instancecheck__`, or one heki cannot read, may also pass a value of any class (one that only makes the instances, as a singleton's does, or only checks subclasses, leaves the test to `type`), and `abc.ABCMeta` passes the classes registered with the tested class and those a `__subclasshook__` accepts. Any code may register one, a library, a plugin or a test heki does not read included, so heki does not look for the registrations. Where a true test or a class pattern of a class whose metaclass is `abc.ABCMeta` or derives from it holds (an ABC, also through a project base, a base of the `abc`, `collections.abc`, `numbers` or `typing` modules other than `Generic` and `NamedTuple`, or a standard library base the stubs heki bundles derive from one or define with such a metaclass or as a protocol), or may hold (a library base those stubs do not hold), or of a class with a metaclass that may decide the test itself, `MUT114` takes the class it leaves, and what later tests on the same path narrow it to, as one candidate only: a call through the value may run another class's method, so a report resting on that call is heuristic. So is a call through a value the tested one flows into: a join of it with another value, what a method call, an attribute or item read, iteration, an operator, `await`, or `with` gives from it, a display holding it (an unpacking takes the item at its position, also of what `zip` yields), a list it is appended to (as a comprehension's elements are), what a builtin or library function or method gives when handed it by position or by keyword (`next(iter(...))`, `enumerate`, `zip`, `found.get(key, default)`, also as a method a `dict` subclass inherits) unless it fixes a builtin scalar class for it (`str(...)`, `len(...)`), a display handed beside it to a function of the project that stores what it is handed or hands it on (`found.append(item)`), a closure cell a lambda or nested function reads, what a generator expression iterates of it, and what a function returns of a value its own test left open, whatever the declarations say, since a class the test lets through need not define those members as the tested class declares them. A true test of ordinary classes that leaves only instances of those classes decides the class of such a value again, also on the edge into a join (`if not isinstance(p, Provider): p = Provider()`), and class patterns of several classes (`case Fast() | Live():`, also bound with `as`) decide only that it is one of them. A value of a builtin scalar class (`str`, `int`), or holding only such values, passes nothing on: no call through what it gives runs code of the project. A failed test, a function declared `-> TypeIs[C]`, and a test of an ordinary class on a path no such test reaches keep it exact. Other rules read the narrowed value as before. A test of an attribute of `self` in a method (`if isinstance(self.svc, Svc): return`) narrows the next read of it in the same way, on both branches, up to anything that may change the attribute: a store of any attribute, a call other than the test, an `await`, or a loop going round again. An attribute that a property, a descriptor, `__getattr__` or `__getattribute__` may supply, on the class or a subclass, is not narrowed, since each read may give a new value.
+An `isinstance` test narrows the value it tests. Where a test of a class the value is not declared with holds, the value is of both classes. A test of a subclass of the declared class narrows it to that subclass. A test of a protocol (`storage: Storage`, `if isinstance(storage, StatsProvider):`) keeps the classes implementing the protocol that the declared class or one of its project subclasses derives from, so a call through it runs no implementation that can never be a `Storage`. A value declared with a union (`Storage | Pool`) keeps, for each member, its class or the implementations below it, and a call runs those. A test of another project class keeps the project subclasses of a declared project class that derive from it, and narrows the value to the tested class when no project class is both, since a class outside the project may be. When no class the value may be implements a tested protocol, the value is of unknown class there, and no report names a method as what a call through it runs. The test narrows the value to the tested class as before when the value is declared with `Any`, `object` or a protocol, when the classes it would keep are more than three, when the tested class is outside the project or has a custom metaclass, and for a test of a project class that is no protocol on a value declared with a class outside the project. Past a failed test of every class the value is declared with (`if isinstance(service, AssistantService): return`, a tuple of classes, a union with every member tested, a base of the declared class, a class pattern), the value is of unknown class, so no report names a method of those classes as what a call through it runs. Every other call on that branch is reported as before. Past a failed test of a project subclass of the declared class (`service: Base`, `if isinstance(service, CachedService): return`), the value keeps its class, and a call through it runs no override of that subclass or of a class deriving from it, while a sibling's override still counts. Where a path that does not rule the subclass out joins, or after a store, its overrides count again. A value declared with a union keeps its members' overrides, and a failed test of a class outside the project (`isinstance(error, ValueError)` for `error: Exception`) rules out no project subclass of it. A metaclass other than `type` or `abc.ABCMeta` may reject an instance of its class in `__instancecheck__`, so a failed test of such a class rules nothing out. A metaclass that defines `__instancecheck__`, or one heki cannot read, may also pass a value of any class (one that only makes the instances, as a singleton's does, or only checks subclasses, leaves the test to `type`), and `abc.ABCMeta` passes the classes registered with the tested class and those a `__subclasshook__` accepts. Any code may register one, a library, a plugin or a test heki does not read included, so heki does not look for the registrations. `MUT114` takes a call through a value as running one implementation only where the code at the call establishes the value's class ([`MUT114`](https://heki.koxudaxi.dev/rules/cached-result-mutation/)), never where it rests on what heki infers has flowed into the value. Where a true test or a class pattern of a class whose metaclass is `abc.ABCMeta` or derives from it holds (an ABC, also through a project base, a base of the `abc`, `collections.abc`, `numbers` or `typing` modules other than `Generic` and `NamedTuple`, or a standard library base the stubs heki bundles derive from one or define with such a metaclass or as a protocol), or may hold (a library base those stubs do not hold), or of a class with a metaclass that may decide the test itself, the class it leaves is one candidate only, and a report resting on a call through the value is heuristic, since a class the test lets through need not define those members as the tested class declares them. A true test of ordinary classes that leaves only instances of those classes decides the class of a value whose class before the test is unknown or established, also on the edge into a join (`if not isinstance(p, Provider): p = Provider()`), and class patterns of several classes (`case Fast() | Live():`, also bound with `as`) decide only that it is one of them. Other rules read the narrowed value as before. A test of an attribute of `self` in a method (`if isinstance(self.svc, Svc): return`) narrows the next read of it in the same way, on both branches, up to anything that may change the attribute: a store of any attribute, a call other than the test, an `await`, or a loop going round again. An attribute that a property, a descriptor, `__getattr__` or `__getattribute__` may supply, on the class or a subclass, is not narrowed, since each read may give a new value.
 
 An identity test with an `object()` sentinel narrows a value that a call given the sentinel returns (`rows.get(key, MISSING)`, `getattr(obj, name, MISSING)`, `next(items, MISSING)`) where the test fails (`if value is MISSING: return`, `if value is not MISSING:`): the value is no longer the sentinel, so of the classes it may be, `object` itself leaves, and what is left is the stored value. A sentinel is a name a module binds once, outside a loop, to a call of the builtin `object()`, which no module binds again, read by its name, imported, or as a member of its module (`marks.MISSING`). Only such a value is narrowed, and only where the call gives no instance of `object` other than the sentinel: a value declared `object`, such as a parameter passed on as the default, a stored value declared `object`, or what a helper declared `-> Row | object` returns, is an instance of `object` too, which the test does not rule out. A test with `==` runs the value's `__eq__` and narrows nothing.
 
@@ -3486,6 +3517,7 @@ extend-select = ["EFF105", "EFF107"]
 | [`EFF114`](https://heki.koxudaxi.dev/rules/recursion-error-as-value/) | an `except` around a recursion that takes the `RecursionError` and goes on, so the result depends on the stack depth | heuristic, experimental, opt-in |
 | [`EFF115`](https://heki.koxudaxi.dev/rules/async-def-as-sync-callback/) | an `async def` handed to a library call that does not await it (a thread target, an executor function, a signal handler), so the body never runs | heuristic, experimental, opt-in |
 | [`EFF124`](https://heki.koxudaxi.dev/rules/retry-repeats-effects/) | a second attempt of a call over the same input that repeats what the first attempt did to the output, module globals, or an object both attempts share: a retry in an `except` clause, in a retry loop, or after a raise into an enclosing `try` whose handler retries, for the classes the clause's `isinstance` and type-guard checks let on, also through the project functions it passes the exception to | heuristic, opt-in |
+| [`EFF125`](https://heki.koxudaxi.dev/rules/path-changed-while-open/) | a path renamed, replaced or deleted (`os.replace`, `Path.unlink`, `shutil.rmtree`), directly or through calls that make the change whenever they return, while a `with` of the same function holds a handle on it or on a path below it open (`open`, `os.scandir`, `zipfile.ZipFile`, a `NamedTemporaryFile` kept on disk): Windows refuses the change with `PermissionError`. A change gated off Windows (a test of `sys.platform` or `os.name`, also with `in` a tuple of names or joined to other conditions by `and`) or retried on `PermissionError` is no report | heuristic, opt-in |
 | [`DATA104`](https://heki.koxudaxi.dev/rules/invalid-regex-pattern/) | the `pattern` of a pydantic model's field that the Rust `regex` engine the model's configuration chooses refuses (look-around, backreferences), so building the model raises `SchemaError` | heuristic, opt-in |
 
 `EFF112` follows the order through formatting, string concatenation, the iteration of an ordered value, the calls of the project, the places of a tuple (`text, count = parse(source)` takes the order only in the item holding it), and attributes of objects: an attribute keeps the order stored in it for every function reading it on an instance of the class, of a class derived from it, or of a class it derives from, in any module. It also follows template strings: a template holds the values of its replacement fields in order, and `string.templatelib.convert` formats one as `repr()` does.
@@ -3677,7 +3709,7 @@ fail = true
 
 `exclude` beside `scopes` leaves part of a package out, the functions added to it later included: `scopes = ["app.*"]` with `exclude = ["app.settings"]` keeps the code of `app.settings` out of the boundary, and a call of it from the scope is still reported. A function table in `scopes` has an `exclude` that takes code out of that table only (`{ modules = ["app.*"], exclude = ["app.settings"] }`, [Leaving part of a scope out](https://heki.koxudaxi.dev/contracts/effects/#leaving-part-of-a-scope-out)).
 
-With `fresh-objects = "allow"`, a call can finish building a new object through a parameter. If `node.publish(node)` stores its argument before writing `self.flag`, the boundary counts the write. If it stores the argument only after the write, the write still constructs the object.
+With `fresh-objects = "allow"`, a call can finish building a new object through a parameter. If `node.publish(node)` stores its argument before writing `self.flag`, the boundary counts the write. If it stores the argument only after the write, the write still constructs the object. A store under a test of the helper's flag (`if register: KEPT.append(child)`) counts only at a call that may pass the test: `add_child(parent, child, register=False)` hands over a `child` nothing kept.
 
 The same distinction applies to a copy. For a plain class, setting `copy.copy(node).flag` can be part of constructing the copy. Restoring state can read the copy's `__dict__`. If a descriptor for `__dict__` can save the copy in a shared list, `EFF201` counts the later write to `flag` even with `fresh-objects = "allow"`. This can happen with either `copy.copy` or `copy.deepcopy`.
 
@@ -3712,7 +3744,7 @@ A blocking call in an `async def` that the boundary forbids and that `EFF101` or
 
 `forbid-calls` entries name callees, also functions outside the project (`os.getenv`), and `allow-calls` lists the callees the boundary allows. An entry with an argument list (`'os.getenv("HOME")'`) is a configuration error: an entry names a callee, and heki matches no argument values. A [project test](https://heki.koxudaxi.dev/contracts/project-checks/) that reads the calls with Python's `ast` checks the values instead, and [`heki inspect`](https://heki.koxudaxi.dev/coding-agents/#what-a-function-does-heki-inspect-experimental) tells which project function a call runs (`EFF201`, heuristic, contract).
 
-A value that an annotation declares as a union of up to eight classes is each of them, so a call on it reaches the method of each class; a union that different assignments join keeps three. On a parameter, the method of one class runs only where the caller may pass an instance of that class: a caller passing an instance it constructs of another class, or its own `self`, a parameter it annotates or another value it types with a class neither deriving from that class nor derived from it, runs none of it (`_Stream(self)` in the async class of a library whose shared helper takes the sync class or the async one). A member of a union that assignments join keeps the class its construction gives exactly (`stream = io.StringIO()` on one path, `stream = Truncating()` on the other), so a method it runs calls no subclass's override. A loop over a `TypedDict`'s keys or items that calls `setattr(obj, name, value)` writes the keys the class declares only for a closed `TypedDict` (`closed=True` or `extra_items=Never`, or a base that is closed). For an open one the write stays an attribute named at run time (`unresolved-writes`), because a subclass value may carry more keys.
+A value that an annotation declares as a union of up to eight classes is each of them, so a call on it reaches the method of each class; a union that different assignments join keeps three. On a parameter, the method of one class runs only where the caller may pass an instance of that class: a caller passing an instance it constructs of another class, or its own `self`, a parameter it annotates or another value it types with a class neither deriving from that class nor derived from it, runs none of it (`_Stream(self)` in the async class of a library whose shared helper takes the sync class or the async one). A parameter an `isinstance` test or a class pattern on the path to the call narrows to a class outside the annotated class's family (`cache: Store`, `if isinstance(cache, Disk):`) may be that class, one registered with an ABC or deriving from both, so the method of any class of the union related to it may run, and the caller's callers decide, as for an unannotated parameter. A member of a union that assignments join keeps the class its construction gives exactly (`stream = io.StringIO()` on one path, `stream = Truncating()` on the other), so a method it runs calls no subclass's override. A loop over a `TypedDict`'s keys or items that calls `setattr(obj, name, value)` writes the keys the class declares only for a closed `TypedDict` (`closed=True` or `extra_items=Never`, or a base that is closed). For an open one the write stays an attribute named at run time (`unresolved-writes`), because a subclass value may carry more keys.
 
 A `forbid-calls` entry may name a class outside the project. With `references = "calls-and-bases"` or `"all"` in the boundary, a class statement in scope naming it among its bases (`class T(unittest.TestCase)`) reaches it, and so does one naming a project class deriving from it in any module, as for `call-owners` (`EFF201`, heuristic, contract, opt-in through `references`).
 
@@ -4042,7 +4074,7 @@ Source: https://heki.koxudaxi.dev/contracts/
 
 A contract is a rule about the project's own code that no type can state, such as which functions
 may change an attribute or which modules a package may import. On every run, `heki check` reports
-the code that breaks a contract. There are seven kinds, each an array of tables with a rule of its
+the code that breaks a contract. There are eight kinds, each an array of tables with a rule of its
 own:
 
 | Contract | Declares | Rule |
@@ -4054,15 +4086,15 @@ own:
 | [`import-boundaries`](https://heki.koxudaxi.dev/contracts/imports/#import-boundaries) | which modules a module may import (experimental) | `IMP201` |
 | [`readonly-returns`](https://heki.koxudaxi.dev/contracts/ownership/#readonly-returns) | results every caller shares | `MUT202` |
 | [`invalidation`](https://heki.koxudaxi.dev/contracts/ownership/#invalidation) | writes that must be announced | `MUT208` |
+| [`walk-mirrors`](https://heki.koxudaxi.dev/contracts/walk-mirrors/#walk-mirrors) | functions that must read the places of a document another function reads | `MUT209` |
 
-A rule runs as soon as the configuration has a table of its kind, an experimental one too. The
-page of each kind ([Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/), [Effect boundaries](https://heki.koxudaxi.dev/contracts/effects/),
-[Import contracts](https://heki.koxudaxi.dev/contracts/imports/)) gives all of its keys and says what the kind reports and what
-it does not see. [Advanced keys](https://heki.koxudaxi.dev/contracts/advanced/) lists the keys that change how a contract matches,
-and [Project checks over heki facts](https://heki.koxudaxi.dev/contracts/project-checks/) shows how to write a check that no
-contract kind covers as a test. For a configuration that an earlier heki reads,
-[Migrating contracts](https://heki.koxudaxi.dev/contracts/migrating/) says what to write in place of each form and key heki no
-longer reads.
+A rule runs as soon as the configuration has a table of its kind, an experimental one too. The page
+of each kind ([Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/), [Effect boundaries](https://heki.koxudaxi.dev/contracts/effects/), [Import
+contracts](https://heki.koxudaxi.dev/contracts/imports/), [Walk mirrors](https://heki.koxudaxi.dev/contracts/walk-mirrors/)) gives all of its keys and says what the
+kind reports and what it does not see. [Advanced keys](https://heki.koxudaxi.dev/contracts/advanced/) lists the keys that change how a
+contract matches, and [Project checks over heki facts](https://heki.koxudaxi.dev/contracts/project-checks/) shows how to write a check
+that no contract kind covers as a test. For a configuration that an earlier heki reads, [Migrating
+contracts](https://heki.koxudaxi.dev/contracts/migrating/) says what to write in place of each form and key heki no longer reads.
 
 ## An example project
 
@@ -4183,8 +4215,8 @@ def currency() -> str:
 
 The packages `shop`, `shop.core`, and `shop.web` each have an empty `__init__.py`. The tables
 below go in `pyproject.toml`. A `heki.toml` takes the same tables without the `tool.heki.` prefix
-(`[[write-owners]]`). With all seven tables, `heki check` reports seven functions, one for each
-table, and exits with 1.
+(`[[write-owners]]`). With the seven tables below, `heki check` reports seven functions, one for
+each table, and exits with 1.
 
 ### `write-owners`
 
@@ -4285,6 +4317,9 @@ message = "After changing a price, call PriceCache.invalidate()."
 Code that changes `Product.price` must call `PriceCache.invalidate()` before it returns. heki
 reports `discount`. `Store.reprice` calls it and is not reported. `allowed-writers` lists the
 functions that may change the target without the call.
+
+The eighth kind, `walk-mirrors`, compares two walks of a loaded document: [Walk
+mirrors](https://heki.koxudaxi.dev/contracts/walk-mirrors/) shows it on an example of its own.
 
 ## How names are read
 
@@ -4465,6 +4500,12 @@ These are not seen by default:
 - a change in place of an item of a target that a property returns (`order.opts.append(1)` with
   `opts` returning `self.data["options"]`), which no setting reports. A property returning the
   target itself (`return self.data`) is followed.
+- a store or deletion the class refuses, which raises and writes nothing: a field of a
+  `NamedTuple` or a frozen dataclass (also through `setattr` and `delattr`), and an annotated
+  public field of a frozen pydantic model. A subclass that unfreezes the model or defines
+  `__setattr__` makes it a write again, and so does a second `class` statement of the same name
+  (`if TYPE_CHECKING:`) or a `model_config` replaced after the class body. `object.__setattr__`,
+  a `cached_property` and a change in place of what the field holds (also by `+=`) are writes.
 
 ### Removed keys
 
@@ -4699,6 +4740,15 @@ on some path, `setattr(copied, name, v)`, a write through `copied.__dict__`, `va
 `copied`), or keeping the list, ends the freshness of what is stored into it. A project function
 returning such an object does not carry the fact to its callers.
 
+An instance a class's constructor makes for each instance by calling a project class by name
+without arguments (`self.reg = Registry()`, bound once on every path as for containers) is new
+while the object holding it is, when its own construction runs only plain initializers (no
+dataclass-generated initializer, which may call `__post_init__`, and no class decorator):
+`h = Holder(); h.reg.entries.append(1)` constructs it. A change in place of what one of its
+attributes holds constructs it only when its own constructor made that container (a class
+attribute is every instance's). Keeping the holder, the instance, or a value read out of either,
+or rebinding the attribute first, ends it.
+
 A shallow copy's containers are the original's: only rebinding its attributes constructs it.
 
 A project function returns a new object at a call when every value it returns is one, or, on
@@ -4720,13 +4770,27 @@ a new object, and `attach(copied, keep=False)` of a helper storing its parameter
 leaves `copied` new. `copy_tree(node)` does not. A test of the caller's own parameter is decided at
 the calls of the caller. A function records at most four sets of at most four tests for each such
 store. Past them it keeps the object whatever it is passed. A write a helper makes to its own
-parameter after such a store still counts the store.
+parameter after such a store is decided at each call the same way:
+`add_child(parent, child, register=False)` hands over a `child` nothing kept. An empty list,
+dict, or set the call passes decides no truthiness test of a parameter the helper fills itself, or
+hands before the write to a call that fills it or keeps it (`validate(child, errors)` before
+`if errors:`). A call filling it only after the write leaves the test decided.
 
 In an effect boundary, a write a reached function makes to the object one of its parameters
 holds constructs that object when every call reaching the function hands it a new object that
 nothing kept yet, as the same write in the caller would: `set_flag(copy.copy(node))` with
 `def set_flag(node): node.flag = True`. A call handing it the scope function's input, or any
-other object, is reported, at that call.
+other object, is reported, at that call. A `write-owners` contract judges the same way the
+writes it charges to the call: those of a private helper, and those of an entry the call names
+(`reset(order, "options")` writing `order.data[key]`), whether or not the helper makes objects.
+
+Storing the value of an attribute of a new object or of a parameter (in an attribute, a global,
+an item, a builtin container by `append` and the like, also inside a display) outside the
+function's own objects ends what a change in place of that attribute's value constructs, until the
+attribute is rebound: `QUEUE.append(order.data)` before `order.data["k"] = 1` makes the write
+reported, `QUEUE.append(order.name)` or `rows.append(order.data)` into a list the function made
+does not. A helper handed the object rebinds it as well when it may rebind the attribute
+(`reset(order)` doing `order.data = {}`).
 
 A property is no attribute. A change in place of what a property returns is a write of
 the attribute its getter returns (`self.kids.append(n)` where `kids` returns `self.children`
@@ -5165,9 +5229,10 @@ With `unresolved = "report"`, a `write-owners`, `read-owners`, or `call-owners` 
 writes, reads, or calls of its last name on objects of unknown class (`MUT205`, `MUT206`,
 `MUT207`), and an effect boundary's entry its writes and reads (`EFF201`). A last name that is a
 glob (`Context._*`) matches there only the names a class the target names, or a project subclass
-of one, has from project code: the names the class or a project base declares (in its body, set
-on its instances by its methods or its module, or stored on the class object), and the names the
-code writes on objects typed with one of them. A name written on an object of unknown class gives
+of one, has from project code: the names the class or a project base declares (in its body or
+its `__slots__`, set on its instances by its methods or its module, or stored on the class
+object), and the names the code writes on objects typed with one of them. A class defined in
+several `class` statements (under `if` and again under `else`) has the names of each. A name written on an object of unknown class gives
 no class a member, as that object may be a mock, a fake, or another library's object: with
 `targets = ["Live._*"]`, `obj._zzz = 1` in one function leaves an untyped read of `obj._zzz`
 elsewhere unreported while `Live` never has `_zzz`. A name only a base outside the project gives the class
@@ -5458,7 +5523,11 @@ def cancel(order: Order) -> None:
 
 Before `cancel` is written, nothing is reported. With `cancel`, code outside the owners calls
 `set_status`, so the write in `set_status` is reported, in `shop/core/store.py`, a file the change
-did not touch. A call of `_set` in `cancel` would be reported at that call. A `forbidden-*` list
+did not touch. The report names the caller ("called from `shop.web.views.cancel` (line 6), which
+is not an owner", or the first two such callers and how many more) and lists the calls from where
+each path of calls starts down to `set_status` as related locations, so
+`heki check --touched shop/web/views.py` shows it. A call of `_set` in `cancel` would be reported
+at that call. A `forbidden-*` list
 judges the same function, so `forbidden-writers = ["shop.web.*"]` does not report `cancel`, whose
 write is judged in `set_status`. An effect boundary takes no `attribution` and reports each
 scope function that reaches what it forbids through calls of code outside its scopes
@@ -6440,6 +6509,163 @@ from pkg._runtime import c  # IMP201: allowed only through a relative import
   run while it loads): how the modules on a chain import each other is theirs, and a module of the
   key that a chain reaches is allowed.
 - A report's target is the module imported, as for the other reports of the contract.
+
+
+---
+
+Source: https://heki.koxudaxi.dev/contracts/walk-mirrors/
+
+# Walk mirrors
+
+`walk-mirrors` compares two walks of one loaded document. [Contracts](https://heki.koxudaxi.dev/contracts/) lists every kind
+and the keys they share.
+
+## `walk-mirrors`
+
+A `walk-mirrors` table names a function that walks a loaded document (the dicts and lists
+`json.load`, `yaml.safe_load` or `tomllib.load` return), the **home** walk, and the functions that
+must reach the same places of that document, its **mirrors**. `heki check` reports each place the
+home reaches that a mirror does not reach, checked by
+[`MUT209`](https://heki.koxudaxi.dev/rules/walk-mirror-misses-place/).
+
+Use it when two walks of one document live apart, for example a generator and a report that
+counts what the generator writes, and a new place in the home must reach the mirror too.
+
+### Example
+
+```python
+# pkg/generate.py: the home walk, one model for each schema it writes
+def write_model(schema):
+    print(schema)
+
+
+def generate(doc):
+    for item in doc.get("paths", {}).values():
+        for operation in item.values():
+            for response in operation.get("responses", {}).values():
+                for media in response.get("content", {}).values():
+                    write_model(media["schema"])
+                for header in response.get("headers", {}).values():
+                    write_model(header["schema"])
+```
+
+```python
+# pkg/stats.py: must yield every schema generate() writes a model for
+def schemas(doc):
+    for item in doc.get("paths", {}).values():
+        for operation in item.values():
+            for response in operation.get("responses", {}).values():
+                for media in response.get("content", {}).values():
+                    yield media["schema"]
+```
+
+```toml
+[[tool.heki.walk-mirrors]]
+name = "model-schemas"
+home = "pkg.generate.generate"
+mirrors = ["pkg.stats.schemas"]
+ends-at = ["pkg.generate.write_model"]
+message = "Read every schema generate() writes a model for."
+```
+
+Plain reading: `schemas` must read every place of the document that `generate` hands to
+`write_model`.
+
+```console
+$ heki check --output-format concise
+pkg/stats.py:5:29: MUT209 [error, heuristic] `schemas` does not read `headers` of `paths/*/*/responses/*`, which `generate` reads (pkg/generate.py:12) (contract `model-schemas`)
+```
+
+A place is written as the keys from the document's root, `*` standing for any key of a map or
+any item of a list: `paths/*/*/responses/*` is a response of any status of any method of any
+path. The report is at the line where the mirror reads the place above the key it misses.
+
+### Keys
+
+| Key | Default | Meaning |
+| --- | ------- | ------- |
+| `name` | the home | The contract's name in reports. |
+| `home` | required | The home walk: a function, or a [walk table](https://heki.koxudaxi.dev/contracts/walk-mirrors/#walk-tables). |
+| `mirrors` | required | The functions (or walk tables) that must each reach what the home reaches. |
+| `ends-at` | `[]` | Functions where the home's walk ends, as function patterns or [function tables](https://heki.koxudaxi.dev/contracts/advanced/#function-tables). heki does not follow into them. Only the places the home hands to them, directly or through the functions between, are compared, with the references on the way. Without `ends-at`, every place the home reads is compared. See [Choosing `ends-at`](https://heki.koxudaxi.dev/contracts/walk-mirrors/#choosing-ends-at). |
+| `ignore` | `[]` | Places a mirror leaves out on purpose, each a list of keys (`["paths", "*", "*", "servers"]`). A place ignores everything below it. |
+| `message` | none | The help of every report. |
+| `fail` | `true` | As for every contract. |
+
+### Choosing `ends-at`
+
+List every function the home hands a place to that you want compared: in a generator, each
+function that receives a schema to write a model for. heki follows the home into every function
+you leave out, and a place is compared only where it reaches a function you list. Read the home
+from the top and note each call that receives a part of the document and does the work you care
+about (parsing, writing, counting) rather than walking further: those are the ends. A function
+the home reaches only through other calls is an end all the same. End where the thing your rule
+names is handed over: for "every schema", the functions that receive a schema, not the one that
+receives the operation holding it.
+
+### Listing the places (`heki inspect --walk`)
+
+`heki inspect --walk NAME` lists the places a table compares, each with the home's line that
+reaches it, and the places each mirror does not read. Check that they are the places your rule is
+about before you rely on the table. On the example:
+
+```console
+$ heki inspect --walk model-schemas
+walk-mirrors `model-schemas`: home `pkg.generate.generate`
+2 place(s) compared:
+  paths/*/*/responses/*/content/*/schema  pkg/generate.py:11
+  paths/*/*/responses/*/headers/*/schema  pkg/generate.py:13
+mirror `pkg.stats.schemas`: 1 place(s) not read
+  paths/*/*/responses/*/headers  pkg/generate.py:12
+```
+
+### What counts as reaching a place
+
+A function reaches a place when it reads it: `d["k"]`, `d.get("k")`, `"k" in d`, a `for` loop or
+`.items()`, `.values()`, `.keys()`, `len(d)`. It also reaches what every project function it calls
+reads with the values it hands it, in any module, a generator it iterates among them.
+
+A mirror that iterates a map (`*`) reaches every key of it. A mirror walk that calls itself at a
+place (a recursive walk) reaches everything below that place.
+
+### References
+
+A `$ref` the home follows on the way to a place it reaches is part of the walk: the mirror must
+read `$ref` there too. The object a reference names is the object at its own place, not a place
+below the reference: heki does not follow a call that is handed the value of a `$ref`.
+
+### Walk tables
+
+A string names a function whose first parameter (after `self`) holds the root of the document. A
+function without one is a configuration error. A walk table says more:
+
+```toml
+home = { function = "pkg.parser.Parser.walk_paths", document = "items", at = ["paths"], arguments = { scope = "paths" } }
+mirrors = [{ function = "pkg.report.measure", arguments = { kind = "openapi", scopes = ["api"] } }]
+```
+
+| Key | Meaning |
+| --- | ------- |
+| `function` | The function. |
+| `document` | The parameter that holds the document (default: the first one). |
+| `at` | The place of the document that parameter holds, as a list of keys (default: the root). |
+| `arguments` | Constants the function is called with, when one function walks in several ways and one of them is meant (`kind = "openapi"`). A list stands for a set. A parameter left out has its default when it has one. One without a default may hold any value, so heki takes every branch it decides. |
+
+### What it does not see
+
+- A document held in an attribute (`self.raw`) rather than handed down as a value.
+- A model validated from a place (`Operation.model_validate(raw).responses`), a list or a set
+  filled with places, and a function handed in as a value (a bound method, `functools.partial`,
+  a nested function).
+- Which key a constant of the module or a table holds (`node[PATHS]`, `node[MEMBERS[role]]`): such
+  a walk reaches every key there.
+- Which branch runs for a given document: conditions on anything but the constants of `arguments`
+  are taken both ways.
+- What a walk does at a place (convert it, count it, copy it): only whether it reads it.
+- A mirror that reaches more places than the home (an index that also reads examples): write that
+  table the other way round, the over-reaching walk as the home.
+- A walk that reaches code heki does not follow to the end (a variable holding more values than
+  heki tracks): heki compares nothing for its table, and `heki inspect --walk` says so.
 
 
 ---
@@ -8730,7 +8956,7 @@ Rules to turn on
   MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes
   OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        no: slower code, not a bug
   see the 2 report(s): heki check app --extend-select MUT106,OPT110
-  No reports here: 37 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT111; heki recommend --all names the 29 heuristic one(s)
+  No reports here: 38 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT111; heki recommend --all names the 30 heuristic one(s)
 
 Rules the code already follows (contract candidates)
   None here.
@@ -9266,7 +9492,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   output that leaves heuristic reports out says how many. `heki recommend` counts them on any
   project.
 - A prefix or `ALL` never enables the opt-in rules (`DATA102`, `DATA103`, `DATA104`, `EFF105`, `EFF106`,
-  `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `IMP101`, `IMP102`,
+  `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `EFF125`, `IMP101`, `IMP102`,
   `IMP104`, `IMP105`, `IMP106`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
   `MUT111`, `MUT112`, `MUT113`, `MUT115`, `MUT118`, `MUT120`, `MUT121`, `OPT103`, `OPT110`, `OPT111`, `OPT112`, `OPT120`,
   `OPT121`, `OPT130`): they need their exact code or name. In `ignore`, a prefix covers every rule it matches.
@@ -9309,6 +9535,7 @@ section's new place.
 | <a id="readonly-returns"></a>[`readonly-returns`](https://heki.koxudaxi.dev/contracts/ownership/#readonly-returns) | [Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/) |
 | <a id="invalidation"></a>[`invalidation`](https://heki.koxudaxi.dev/contracts/ownership/#invalidation) | [Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/) |
 | <a id="import-boundaries"></a>[`import-boundaries`](https://heki.koxudaxi.dev/contracts/imports/#import-boundaries) | [Import contracts](https://heki.koxudaxi.dev/contracts/imports/) |
+| <a id="walk-mirrors"></a>[`walk-mirrors`](https://heki.koxudaxi.dev/contracts/walk-mirrors/#walk-mirrors) | [Walk mirrors](https://heki.koxudaxi.dev/contracts/walk-mirrors/) |
 | <a id="modules-reached-by-value"></a>[Modules reached by value](https://heki.koxudaxi.dev/contracts/imports/#modules-reached-by-value) | [Import contracts](https://heki.koxudaxi.dev/contracts/imports/) |
 | <a id="relative-imports-only"></a>[Relative imports only](https://heki.koxudaxi.dev/contracts/imports/#relative-imports-only) | [Import contracts](https://heki.koxudaxi.dev/contracts/imports/) |
 | <a id="path-boundaries"></a>[`path-boundaries`](https://heki.koxudaxi.dev/contracts/effects/#path-boundaries) | [Effect boundaries](https://heki.koxudaxi.dev/contracts/effects/) |
@@ -9844,7 +10071,7 @@ Source: https://heki.koxudaxi.dev/rules/
 
 # Rules
 
-heki has 63 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](https://heki.koxudaxi.dev/precision/) says how a rule is certified and what each one measured. Each rule's page says what a report states.
+heki has 65 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](https://heki.koxudaxi.dev/precision/) says how a rule is certified and what each one measured. Each rule's page says what a report states.
 
 - The default rules are exact. They run by default, and for a prefix such as `EFF` or `ALL`. A report of a default rule that did not establish every premise (an `OPT` report whose rewrite is not proven) is shown with `lint.heuristic = true` (`--heuristic`) or when `select` / `extend-select` names the rule's code or name.
 - The opt-in rules marked 🔌 run only when `select` / `extend-select` names their exact code or name, and then show every report. A prefix or `ALL` never selects them.
@@ -9887,6 +10114,7 @@ Shared state written behind its owner's back: stale caches, write-ownership cont
 | MUT206 | [unresolved-guarded-read](https://heki.koxudaxi.dev/rules/unresolved-guarded-read/) | Strict mode of a `read-owners` contract (`unresolved`, `"unique"` by default): reading an attribute named like a target on an object of unknown class. | ≈ 📜 |
 | MUT207 | [unresolved-guarded-call](https://heki.koxudaxi.dev/rules/unresolved-guarded-call/) | Strict mode of a `call-owners` contract (`unresolved`, `"unique"` by default): calling a method named like a target on an object of unknown class. | ≈ 📜 |
 | MUT208 | [write-without-invalidation](https://heki.koxudaxi.dev/rules/write-without-invalidation/) | Writing a declared `invalidation` target (directly, via alias, or via helper) without reaching one of its invalidators on every path to the function's return. | ≈ 📜 |
+| MUT209 | [walk-mirror-misses-place](https://heki.koxudaxi.dev/rules/walk-mirror-misses-place/) | A mirror of a `walk-mirrors` contract does not read a place of the document that the contract's home walk reaches. | ≈ 📜 |
 
 ## Execution Effects (EFF)
 
@@ -9911,6 +10139,7 @@ Work that runs where it should not: blocking calls on the event loop, clients an
 | EFF119 | [yield-in-cancel-scope](https://heki.koxudaxi.dev/rules/yield-in-cancel-scope/) | A `yield` of a plain generator while a cancel scope of the running task is open (a task group, a nursery, a timeout, a cancel scope, or a project context manager holding one across its own `yield`): a cancellation of the scope while the generator is suspended lands in the code iterating it, and the scope exits wherever the generator is resumed or closed. | ≈ 🔌 |
 | EFF121 | [input-error-escapes-entry](https://heki.koxudaxi.dev/rules/input-error-escapes-entry/) | A call the catalog says raises on bad input (`tomllib.loads`, `Path.read_text`, `str.encode`), given a value that is no constant, whose exception no `except` takes on the way up to an entry point (a `[project.scripts]` function, a `__main__` block, a `lint.exceptions.entries` function): bad input ends the program in a traceback instead of a message. | ≈ 🔌 |
 | EFF124 | [retry-repeats-effects](https://heki.koxudaxi.dev/rules/retry-repeats-effects/) | A second attempt of a call over the same input that may repeat what the first attempt changed (the output, module globals, a shared receiver or argument): a retry after a raise (a call in an `except` clause after the same call in the `try` body, or a retry loop) repeats what the first call changed before it raised, and a redo, whose first call returned normally and whose result only a test read, repeats everything the first call changed. | ≈ 🔌 |
+| EFF125 | [path-changed-while-open](https://heki.koxudaxi.dev/rules/path-changed-while-open/) | A path renamed, replaced or deleted (`os.replace`, `Path.unlink`, `shutil.rmtree`), directly or through a call, while a `with` of the same function holds a handle on it or on a path below it open (`open`, `os.scandir`, `zipfile.ZipFile`): Windows refuses the change with `PermissionError`, which POSIX allows. | ≈ 🔌 |
 | EFF201 | [effect-boundary-violation](https://heki.koxudaxi.dev/rules/effect-boundary-violation/) | Reaching a forbidden effect (directly or through calls) from a declared `effect-boundaries` scope. | ≈ 📜 |
 
 ## Data Pipelines (DATA)
@@ -10121,6 +10350,12 @@ Options:
 
       --update-baseline
           Generate or shrink-update the Ratchet baseline file, from directories: the entries of files the paths leave out stay as they are
+
+      --accept-moves
+          With `--update-baseline`: let an entry that now matches fewer sites give them to new reports of the same rule and target (a renamed function, a moved file), one site for one, and print a `moved:` line for each. A report no entry can give sites to still refuses the update
+
+      --record-contract <NAME>
+          With `--update-baseline`: record the reports of the contract NAME too, the old violations of a contract added to a project that has a baseline (repeat it for several). A report of any other contract or rule still refuses the update. A NAME no contract has is an error
 
       --no-baseline
           Compare with no Ratchet baseline, not the one the configuration names either: the run shows and judges every report, those the baseline records among them
@@ -10454,6 +10689,9 @@ Options:
 
       --contracts
           Summarize the contracts of the configuration: for each, the entries of its allowing keys by what they name (a module, one function, method, class, or attribute, or a pattern), the entries that allowed nothing in this run, that name nothing, and that another entry of their list covers, each at its place, and the violations the baseline records of it. Changes no file
+
+      --walk <NAME>
+          List the places the `walk-mirrors` contract NAME compares, each with the line of its home that reaches it, and the places each mirror does not read. Changes no file
 
       --color <WHEN>
           When to color the text output, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output is never colored
@@ -12384,10 +12622,14 @@ resolve is not followed:
 A method name a class along the MRO binds in its body, before any class defining it, to an
 object heki does not name (`flush = build()`, a lambda, an import, a binding on some paths only)
 leaves the definition after it one candidate of the call, with no exact claim. A name bound to a
-method of a class of the module (`flush = close`, `fetch = Client.fetch`) runs that method, unless
-it is a `classmethod` or a `staticmethod` read from another class (`make = Factory.make`, bound to
-`Factory`): heki does not name that object. A binding under `if TYPE_CHECKING:` binds nothing. A
-`def` the class body runs on some paths only (under `if sys.platform == "win32":`, in a `try`
+method of a class of the module (`flush = close`, `fetch = Client.fetch`) runs that method. A
+`classmethod` or a `staticmethod` read from another class (`make = Factory.make`) is the object
+that read gives, as for a class of another module, also where `Factory` inherits it from a base
+(the first class along its MRO defining it): a method bound to `Factory`, which a call
+through the class or an instance runs, or a plain function, which a call through the class runs.
+An instance binds such a function to its first parameter, and heki leaves that call unresolved.
+A binding under `if TYPE_CHECKING:` binds nothing.
+A `def` the class body runs on some paths only (under `if sys.platform == "win32":`, in a `try`
 whose handler finishes the body) leaves the definition after it a candidate too: the call is
 exact only when every candidate gives the same fact. The `__init__` a `@dataclass` with init on
 generates, where the class body runs none, is the class's own: it does not run the base's
@@ -12410,11 +12652,12 @@ base, finds `Base.load`. A function or a class stored
 under the name through a receiver of no class (`obj.save = fake` in a helper) may be bound on any
 class or instance. Through a function's parameter (`cls.get = quiet` in a class decorator) it is
 bound on the classes the project's class decorators and calls hand that parameter by name. It may
-be bound on any class where a call hands the parameter anything else, leaves it its default or
-fills it from an unpacking, a function hands it a parameter of its own, or code uses the function
-otherwise than as a callee or a class decorator (an alias, `partial`, `map`, a return). A name a
-module binds past a class body (`Local.value = 1`) holds that object on every MRO through the
-class, also one another `class` statement gives. Calling a class runs its `__init__` only where no class along its MROs
+be bound on any class where a call hands the parameter anything else, also a class by a name
+that may hold another object (bound again after `global` in a function, by a star import after
+it, or from another module), leaves it its default or fills it from an unpacking, a function
+hands it a parameter of its own, or code uses the function otherwise than as a callee or a class
+decorator (an alias, `partial`, `map`, a return). A name a module binds past a class body (`Local.value = 1`) holds
+that object on every MRO through the class, also one another `class` statement gives. Calling a class runs its `__init__` only where no class along its MROs
 names a metaclass that binds `__call__` (a singleton that hands back its cached instance) other
 than a `def` calling `super().__call__(...)` on every path, one heki cannot read, or one on another
 `class` statement.

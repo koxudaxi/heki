@@ -2501,6 +2501,46 @@ unmatched-contract-entries = "warning"
 }
 
 #[test]
+fn an_exclude_entry_of_an_attributes_list_is_judged_over_the_whole_list() {
+    // `Base.parent` is excluded for the `parent` entry only; it still excludes something of the
+    // table. `Base.gone` removes nothing for any entry of the list and is reported once.
+    let module = "class Base:\n    def __init__(self) -> None:\n        self.parent = None\n        self.name = ''\n";
+    let warned = |name: &str, exclude: &str| {
+        let p = Project::new(name);
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"w\"\nallowed-writers = [\"pkg.model.Base.__init__\"]\ntargets = [{{ classes = \"pkg.model.Base\", attributes = [\"parent\", \"name\"], exclude = [{exclude}] }}]\n\n[tool.heki.lint]\nunmatched-contract-entries = \"warning\"\n"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/model.py", module);
+        let (_, _, stderr) = p.check(&["--select", "MUT201"]);
+        (stderr.lines())
+            .filter(|l| l.starts_with("warning: `targets` entry"))
+            .map(|l| l.split(") ").nth(1).unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        warned("selectors_exclude_list_used", r#""pkg.model.Base.parent""#),
+        // The `parent` entry selects nothing once `parent` is excluded; the `name` entry has no
+        // second warning for the exclusion that is `parent`'s.
+        ["selects nothing after `exclude`"]
+    );
+    assert_eq!(
+        warned(
+            "selectors_exclude_list_unused",
+            r#""pkg.model.Base.parent", "pkg.model.Base.gone""#
+        ),
+        // Once for each entry of the list, as for any unused `exclude` entry.
+        [
+            "has an `exclude` entry, `pkg.model.Base.gone`, that excludes nothing of this table's selection",
+            "has an `exclude` entry, `pkg.model.Base.gone`, that excludes nothing of this table's selection"
+        ]
+    );
+}
+
+#[test]
 fn a_list_of_attributes_in_an_array_of_tables_guards_every_attribute() {
     // The same targets written inline and as `[[...targets]]` tables report the writes to both
     // attributes of the list.

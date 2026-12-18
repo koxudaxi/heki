@@ -70,6 +70,7 @@ docs_pages! {
     ReadonlyReturns => "configuration/#readonly-returns",
     Invalidation => "configuration/#invalidation",
     ImportBoundaries => "configuration/#import-boundaries",
+    WalkMirrors => "configuration/#walk-mirrors",
     Groups => "configuration/#named-groups",
     AllowanceReasons => "configuration/#reasons-for-allowances",
     Include => "configuration/#several-configuration-files",
@@ -94,6 +95,7 @@ docs_pages! {
     CliVersion => "cli-reference/#heki-version",
     Inspect => "coding-agents/#what-a-function-does-heki-inspect-experimental",
     InspectProject => "coding-agents/#facts-of-every-function-for-project-tests-experimental",
+    InspectWalk => "contracts/walk-mirrors/#listing-the-places-heki-inspect-walk",
     Init => "getting-started/#set-up-a-repository-heki-init",
 }
 
@@ -119,6 +121,7 @@ impl Docs {
             "readonly-returns" => Self::ReadonlyReturns,
             "invalidation" => Self::Invalidation,
             "import-boundaries" => Self::ImportBoundaries,
+            "walk-mirrors" => Self::WalkMirrors,
             "imports" => Self::Imports,
             "library-types" => Self::LibraryTypes,
             "ecosystem" => Self::Ecosystem,

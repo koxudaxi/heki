@@ -656,6 +656,11 @@ pub struct RaisesRow {
     /// which is one. Empty: every value the call is given counts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arguments: Vec<RaisesArgument>,
+    /// The flags that rule the class out: the call does not raise it where one of these is given
+    /// the constant `True` (`Path.unlink(missing_ok=True)` raises no `FileNotFoundError`). A
+    /// `*args` or `**kwargs` may carry the flag, so the row stays.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unless: Vec<RaisesArgument>,
 }
 
 /// A parameter of a call, as it is passed: by keyword `name`, or by position `index` among the
@@ -738,6 +743,10 @@ pub struct EcosystemEntry {
     /// class describes a call on an instance of the class, or of a project subclass, only while
     /// no code heki reads calls the method on one.
     pub sets_receiver_state: Option<Vec<ArgCase>>,
+    /// The method's parameters after the receiver, in order (`prefix`, `adapter` of
+    /// `requests.Session.mount`): a call whose receiver heki cannot type is taken for one of the
+    /// method's [`Self::sets_receiver_state`] only when its arguments bind to them.
+    pub params: Vec<String>,
     /// Other names an import gives the class by (a re-export: `django.db.models.QuerySet` of
     /// `django.db.models.query.QuerySet`): a project class deriving from one derives from this
     /// class ([`EffectiveEcosystemKb::class_aliases`]).
@@ -891,6 +900,11 @@ pub struct EcosystemEntry {
     /// What the call does to the file or directory a path names, and where it takes the path.
     /// Boxed: few entries have one.
     pub path_access: Option<Box<PathAccess>>,
+    /// The call opens a handle that holds the file or directory a path names until the handle
+    /// is closed. Boxed: few entries have one.
+    pub holds_path: Option<Box<HoldsPath>>,
+    /// The paths the call renames, replaces or deletes. Boxed: few entries have one.
+    pub changes_paths: Option<Box<ChangesPaths>>,
 }
 
 /// The operation of a call on the path it is given (`EcosystemEntry::path_access`).
@@ -914,6 +928,44 @@ pub struct PathAccess {
     pub op: PathOp,
     #[serde(default)]
     pub path: ArgSlot,
+}
+
+/// What the handle a call opens holds until it is closed (`EcosystemEntry::holds_path`): Windows
+/// refuses to rename, replace or delete a held file or directory, or a directory above it,
+/// unless the handle shares delete.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HoldsPath {
+    /// The argument naming the path. Unset: the receiver (`pathlib.Path.open`), or, with
+    /// [`Self::attr`], the handle itself.
+    pub path: ArgSlot,
+    /// The path is this attribute of the handle the call returns (`name` of a
+    /// `tempfile.NamedTemporaryFile`), not an argument.
+    pub attr: Option<String>,
+    /// The call opens the file only at its first use when this argument is true
+    /// (`logging.FileHandler(delay=True)`).
+    pub delayed_by: Option<ArgSlot>,
+    /// The handle shares delete on Windows (`O_TEMPORARY`: the file may be renamed or deleted
+    /// while it is open) unless one of these arguments is false. Each is true when left out.
+    pub shares_delete_unless_false: Vec<ArgSlot>,
+    /// The call opens no handle on the path when one of these arguments is passed as anything
+    /// but `None`: it works on the file object given (`tarfile.open(fileobj=...)`), or a
+    /// function of the caller opens the file (`open(opener=...)`).
+    pub unless_passed: Vec<ArgSlot>,
+    /// Iterating the handle to its end closes it (an `os.scandir` iterator).
+    pub closes_when_exhausted: bool,
+}
+
+/// The paths a call renames, replaces or deletes (`EcosystemEntry::changes_paths`). An unset
+/// argument names the receiver (`pathlib.Path.unlink`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChangesPaths {
+    /// The paths that no longer name what they named: the source of a rename, a move or a
+    /// replace, and what a deletion deletes, with everything below a directory among them.
+    pub removes: Vec<ArgSlot>,
+    /// The path a rename or a replace takes the place of.
+    pub replaces: Option<ArgSlot>,
 }
 
 /// Where a call opening a file as `io.open` does (`EcosystemEntry::file_object`) takes its
@@ -2501,6 +2553,12 @@ pub struct EffectiveEcosystemKb {
     /// ([`Self::may_set_state`]).
     #[serde(default)]
     pub state_names: BTreeSet<String>,
+    /// A class some case keeping a receiver's state tests an argument for
+    /// ([`EcosystemEntry::sets_receiver_state`]: `requests.adapters.HTTPAdapter` of
+    /// `requests.Session.mount`) -> the classes whose state such an argument keeps
+    /// ([`Self::states_kept_by`]).
+    #[serde(default)]
+    pub kept_states: BTreeMap<String, BTreeSet<String>>,
     /// The classes and the flags some case tests an argument for ([`ArgCase::instance_of`],
     /// [`ArgCase::flag`]), with the catalog classes of [`Self::api_classes`]: what of an
     /// argument's class and flags can decide a case or a method ([`Self::decides_class`]).
@@ -2578,10 +2636,24 @@ impl EffectiveEcosystemKb {
                 method.into_iter().chain(params)
             })
             .collect();
+        let mut kept_states: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for e in entries.values() {
+            let class = (e.symbol.rsplit_once('.')).map_or(e.symbol.as_str(), |(class, _)| class);
+            let cases = e.sets_receiver_state.iter().flatten();
+            let tested = cases.flat_map(|c| {
+                c.instance_of
+                    .iter()
+                    .chain(c.also.iter().flat_map(|a| &a.instance_of))
+            });
+            for arg in tested {
+                (kept_states.entry(arg.clone()).or_default()).insert(class.to_owned());
+            }
+        }
         Self {
             class_aliases,
             effect_method_names,
             state_names,
+            kept_states,
             entries,
             opaque_packages,
             user_symbols: BTreeSet::new(),
@@ -2934,15 +3006,18 @@ impl EffectiveEcosystemKb {
         self.state_names.contains(name)
     }
 
-    /// The cases keeping the state of each method named `name` that sets its receiver's state
-    /// ([`EcosystemEntry::sets_receiver_state`]), whatever its class.
-    pub fn receiver_state_cases<'k>(
+    /// The class, the cases keeping the state, and the parameters of each method named `name`
+    /// that sets its receiver's state ([`EcosystemEntry::sets_receiver_state`],
+    /// [`EcosystemEntry::params`]), whatever its class.
+    pub fn receiver_state_rows<'k>(
         &'k self,
         name: &'k str,
-    ) -> impl Iterator<Item = &'k [ArgCase]> {
-        (self.entries.values())
-            .filter(move |e| e.symbol.rsplit('.').next() == Some(name))
-            .filter_map(|e| e.sets_receiver_state.as_deref())
+    ) -> impl Iterator<Item = (&'k str, &'k [ArgCase], &'k [String])> {
+        (self.entries.values()).filter_map(move |e| {
+            let (class, method) = e.symbol.rsplit_once('.')?;
+            let kept = e.sets_receiver_state.as_deref()?;
+            (method == name).then_some((class, kept, &e.params[..]))
+        })
     }
 
     /// Whether a call of a function or method named `name` may be one of an entry with a
@@ -2965,6 +3040,28 @@ impl EffectiveEcosystemKb {
             .iter()
             .filter(move |(_, l)| *l == library)
             .map(|(class, _)| class.as_str())
+    }
+
+    /// The classes whose state an argument of the class `class` keeps, by a case of their rows
+    /// that tests it ([`Self::kept_states`]): code replacing what such an instance's methods
+    /// look up after the library made it (an adapter's `send`) gives them a state the case does
+    /// not describe.
+    pub fn states_kept_by<'k>(&'k self, class: &str) -> impl Iterator<Item = &'k str> + 'k {
+        (self.kept_states.get(class).into_iter().flatten()).map(String::as_str)
+    }
+
+    /// The symbols of the rows of the catalog class `class`: its own and its methods'
+    /// (`requests.Session`, `requests.Session.get`).
+    pub fn rows_of<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
+        let method = move |s: &str| {
+            (s.strip_prefix(class).and_then(|m| m.strip_prefix('.')))
+                .is_some_and(|m| !m.contains('.'))
+        };
+        let from = (std::ops::Bound::Included(class), std::ops::Bound::Unbounded);
+        (self.entries.range::<str, _>(from))
+            .map(|(s, _)| s.as_str())
+            .take_while(move |s| s.starts_with(class))
+            .filter(move |s| *s == class || method(s))
     }
 
     /// Whether an argument's class can select a case, or a method of a catalog class.
@@ -4394,6 +4491,7 @@ mod tests {
             library_context_managers(),
             sync_clients_recall(),
             argument_and_api_leaves(),
+            path_holders(),
         ]
         .into_iter()
         .flatten()
@@ -6485,6 +6583,25 @@ mod tests {
                 .concat(),
                 entry(&[BlockingNet]),
             ),
+            // The names `HTTPAdapter.send` looks up on the adapter while a session sends through
+            // it: a store of one replaces what the session's requests run.
+            (
+                s(&["requests.adapters.HTTPAdapter"]),
+                EcosystemEntry {
+                    delegates_to: s(&[
+                        "add_headers",
+                        "build_connection_pool_key_attributes",
+                        "build_response",
+                        "cert_verify",
+                        "get_connection_with_tls_context",
+                        "proxy_headers",
+                        "proxy_manager_for",
+                        "request_url",
+                        "send",
+                    ]),
+                    ..entry(&[])
+                },
+            ),
             // Mounting an adapter gives the session's requests of its prefix to it. The library's
             // own `HTTPAdapter` keeps what they wait on.
             (
@@ -6496,6 +6613,7 @@ mod tests {
                         instance_of: s(&["requests.adapters.HTTPAdapter"]),
                         ..ArgCase::default()
                     }]),
+                    params: s(&["prefix", "adapter"]),
                     ..entry(&[])
                 },
             ),
@@ -8476,6 +8594,29 @@ mod tests {
         ),
     ];
 
+    /// `(call, class, (name, index) of the flag that rules it out)` of the [`RaisesRow`]s with
+    /// `unless`: `shutil.rmtree(ignore_errors=True)` raises nothing, `Path.unlink(missing_ok=True)`
+    /// no `FileNotFoundError` (`os.unlink` has no such flag). The index counts after the receiver,
+    /// or after the first argument of a module function: `rmtree(path, ignore_errors)` is 0.
+    const RAISES_UNLESS: &[(&str, &str, RaisesParam)] = &[
+        (
+            "shutil.rmtree",
+            "builtins.FileNotFoundError",
+            ("ignore_errors", 0),
+        ),
+        (
+            "shutil.rmtree",
+            "builtins.PermissionError",
+            ("ignore_errors", 0),
+        ),
+        ("shutil.rmtree", "builtins.OSError", ("ignore_errors", 0)),
+        (
+            "pathlib.Path.unlink",
+            "builtins.FileNotFoundError",
+            ("missing_ok", 0),
+        ),
+    ];
+
     /// The calls with a `raises` column, as the documentation of each says.
     const RAISES: &[(&str, RaisesRows)] = &[
         (
@@ -8720,6 +8861,104 @@ mod tests {
             &["pathlib.Path.copy", "pathlib.Path.copy_into"],
         ),
     ];
+
+    /// The calls returning a handle that holds a path until it is closed ([`HoldsPath`]).
+    fn holds_paths() -> Vec<(&'static str, HoldsPath)> {
+        let at = |arg: u8, param: &str| HoldsPath {
+            path: slot(arg, param),
+            ..HoldsPath::default()
+        };
+        let opener = |holds: HoldsPath| HoldsPath {
+            unless_passed: vec![slot(7, "opener")],
+            ..holds
+        };
+        let delayed = |delay: u8| HoldsPath {
+            delayed_by: Some(slot(delay, "delay")),
+            ..at(0, "filename")
+        };
+        vec![
+            ("builtins.open", opener(at(0, "file"))),
+            ("io.open", opener(at(0, "file"))),
+            ("pathlib.Path.open", HoldsPath::default()),
+            (
+                "os.scandir",
+                HoldsPath {
+                    closes_when_exhausted: true,
+                    ..at(0, "path")
+                },
+            ),
+            ("zipfile.ZipFile", at(0, "file")),
+            (
+                "tarfile.open",
+                HoldsPath {
+                    unless_passed: vec![slot(2, "fileobj")],
+                    ..at(0, "name")
+                },
+            ),
+            ("sqlite3.connect", at(0, "database")),
+            ("mmap.mmap", at(0, "fileno")),
+            ("logging.FileHandler", delayed(3)),
+            ("logging.handlers.RotatingFileHandler", delayed(5)),
+            ("logging.handlers.TimedRotatingFileHandler", delayed(5)),
+            ("logging.handlers.WatchedFileHandler", delayed(3)),
+            (
+                "tempfile.NamedTemporaryFile",
+                HoldsPath {
+                    attr: Some("name".into()),
+                    shares_delete_unless_false: vec![
+                        slot(7, "delete"),
+                        ArgSlot {
+                            param: Some("delete_on_close".into()),
+                            ..ArgSlot::default()
+                        },
+                    ],
+                    ..HoldsPath::default()
+                },
+            ),
+        ]
+    }
+
+    /// The calls renaming, replacing or deleting a path ([`ChangesPaths`]).
+    fn changes_paths() -> Vec<(&'static str, ChangesPaths)> {
+        // The receiver for `None`.
+        let at = |a: Option<(u8, &str)>| a.map_or_else(ArgSlot::default, |(a, p)| slot(a, p));
+        let removes = |a: Option<(u8, &str)>| ChangesPaths {
+            removes: vec![at(a)],
+            replaces: None,
+        };
+        let renames = |src: Option<(u8, &str)>, (a, p): (u8, &str)| ChangesPaths {
+            removes: vec![at(src)],
+            replaces: Some(slot(a, p)),
+        };
+        vec![
+            ("os.replace", renames(Some((0, "src")), (1, "dst"))),
+            ("os.rename", renames(Some((0, "src")), (1, "dst"))),
+            ("pathlib.Path.replace", renames(None, (0, "target"))),
+            ("pathlib.Path.rename", renames(None, (0, "target"))),
+            ("shutil.move", removes(Some((0, "src")))),
+            ("os.remove", removes(Some((0, "path")))),
+            ("os.unlink", removes(Some((0, "path")))),
+            ("pathlib.Path.unlink", removes(None)),
+            ("os.rmdir", removes(Some((0, "path")))),
+            ("pathlib.Path.rmdir", removes(None)),
+            ("shutil.rmtree", removes(Some((0, "path")))),
+        ]
+    }
+
+    /// The entries that only hold a path (`tarfile.open`, `logging.FileHandler`): no effect.
+    fn path_holders() -> Vec<(Vec<String>, EcosystemEntry)> {
+        vec![(
+            s(&[
+                "tarfile.open",
+                "mmap.mmap",
+                "logging.FileHandler",
+                "logging.handlers.RotatingFileHandler",
+                "logging.handlers.TimedRotatingFileHandler",
+                "logging.handlers.WatchedFileHandler",
+            ]),
+            entry(&[]),
+        )]
+    }
 
     const RESULTS_OF: &[(u8, bool, &[&str])] = &[
         (
@@ -8975,6 +9214,14 @@ mod tests {
                                         index: *index,
                                     })
                                     .collect(),
+                                unless: RAISES_UNLESS
+                                    .iter()
+                                    .filter(|(row, c, _)| *row == symbol.as_str() && c == class)
+                                    .map(|(.., (name, index))| RaisesArgument {
+                                        name: (*name).to_owned(),
+                                        index: *index,
+                                    })
+                                    .collect(),
                             })
                             .collect()
                     });
@@ -8990,6 +9237,12 @@ mod tests {
                             }),
                         })
                     });
+                let holds_path = (holds_paths().into_iter())
+                    .find(|(row, _)| *row == symbol.as_str())
+                    .map(|(_, holds)| Box::new(holds));
+                let changes_paths = (changes_paths().into_iter())
+                    .find(|(row, _)| *row == symbol.as_str())
+                    .map(|(_, changes)| Box::new(changes));
                 let delegates_to = queryset_delegates(&symbol)
                     .or_else(|| client_delegates(&symbol))
                     .unwrap_or_else(|| expected.delegates_to.clone());
@@ -9009,6 +9262,8 @@ mod tests {
                     result_of,
                     returns_held,
                     path_access,
+                    holds_path,
+                    changes_paths,
                     raises,
                     ..expected.clone()
                 };
@@ -9265,6 +9520,7 @@ mod tests {
                 on: RaisesOn::Environment,
                 before: Some("3.13".to_owned()),
                 arguments: Vec::new(),
+                unless: Vec::new(),
             }]
         );
         let wrong = "[[entries]]\nsymbol = \"m.f\"\nraises = [{ class = \"builtins.ValueError\", on = \"user\" }]\n";
