@@ -725,6 +725,12 @@ async def tested_on_any_object(client: object, url):
         client.get(url)  # EFF101 [heuristic]
 
 
+async def tested_again_on_the_class(client, url):
+    if isinstance(client, backend.Backend):
+        if isinstance(client, kept.Backend):
+            client.get(url)  # EFF101
+
+
 async def through_a_global(url):
     client.get(url)  # EFF101 [heuristic]
 

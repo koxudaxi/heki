@@ -1275,7 +1275,7 @@ fn a_name_bound_where_the_annotation_is_read_is_not_written() {
     assert_eq!(nested["certainty"], "exact", "{nested:#}");
     assert_eq!(nested["items"][0]["proposed"], "Sequence[int]");
     assert_eq!(nested["edits"].as_array().unwrap().len(), 1, "{nested:#}");
-    // A star import of the module binds what its module exports, there the simple name; one of
+    // A star import of the module binds what its module exports, there the simple name. One of
     // a module outside the project may bind any name, and one under `if TYPE_CHECKING:` binds
     // for the type checker.
     for (module, source) in [

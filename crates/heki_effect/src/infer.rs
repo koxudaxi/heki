@@ -3740,7 +3740,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// The type of a value of type `t` once `isinstance(value, classes)` is `truth`, `None` when
     /// the test narrows nothing: true keeps the instances of those classes among what it may be,
     /// and meets each other instance with each tested class ([`Self::also_instance_of`]); a value
-    /// of no known type is an instance of them. When the instances met are more classes than
+    /// of no known type is an instance of them, and so is one that may be another object than
+    /// an instance it names ([`Obj::open`]). When the instances met are more classes than
     /// one type holds, the tested classes stand for them whole. False drops them unless a class
     /// has a custom metaclass. A value left with no instance is of unknown class ([`Narrowed`]).
     /// An instance false keeps excludes the tested project subclasses of its class
@@ -3754,7 +3755,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         };
         let members = t.map_or(&[][..], Ty::members);
         if truth {
-            if members.is_empty() {
+            if members.is_empty() || members.iter().any(|o| o.open) {
                 return Ty::of_members(classes.iter().map(|k| instance_of(k))).map(Some);
             }
             let passed: Vec<Obj> = members.iter().filter(|o| is_a(&o.class)).cloned().collect();
