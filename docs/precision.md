@@ -211,8 +211,8 @@ Exact claims hold in every run consistent with ten assumptions:
   or a closure the class is handed to, bind on it only what the stores heki reads bind. A class
   decorator in the project binds the class's name to what it returns, which is the class only
   where every return of the decorator returns its parameter, and a project `__new__` along the
-  class's MRO may return an object of another class or one an earlier call made: a call of such
-  a class makes no exact claim through what it gives.
+  class's MRO may return an object of another class or one an earlier call made: a method
+  called on an instance of such a class, however it is typed, makes no exact claim.
 - **R2**: a value annotated `C` is an instance of `C` or of a project subclass. For code outside
   test modules the subclass is one in a module that is no test module, as production code runs
   without the tests, and for test code it is any subclass. A premise that goes through a method
