@@ -1549,6 +1549,32 @@ fn a_submodule_its_package_holds_another_object_for_is_no_exact_target() {
     );
 }
 
+/// A helper storing into the attribute through its parameter, handed the package
+/// (`def swap_models(package): package.models = remote`, then `swap_models(pkg)`), binds it
+/// the same way.
+#[test]
+fn a_submodule_a_helper_swaps_through_its_parameter_is_no_exact_target() {
+    let swap = r#"import pkg
+from pkg import remote
+
+
+def swap_models(package):
+    package.models = remote
+
+
+swap_models(pkg)
+"#;
+    check_marks(
+        "submodule_swapped_through_a_parameter",
+        &[
+            ("pkg/models.py", IMPORTED_MODELS),
+            ("pkg/remote.py", IMPORTED_REMOTE),
+            ("pkg/swap.py", swap),
+            ("pkg/reader.py", SUBMODULE_READ),
+        ],
+    );
+}
+
 /// Without the store, every read of the submodule keeps its exact report.
 #[test]
 fn a_submodule_its_package_holds_alone_is_an_exact_target() {

@@ -7062,10 +7062,12 @@ impl ProjectDecls {
 
     /// Whether a store through a parameter binds the import name or the submodule `fqn` of a
     /// module a call hands it ([`Elsewhere::param_stores`]), for a call in the code `asker`
-    /// names.
+    /// names. Every chase of a call asks it at each import it passes, so a project with no such
+    /// store looks nothing up.
     pub(super) fn param_stored(&self, fqn: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, fqn));
-        (self.elsewhere.param_stores.get(fqn)).is_some_and(|&by| sees(by, asker))
+        let stores = &self.elsewhere.param_stores;
+        stores.len() > 0 && (stores.get(fqn)).is_some_and(|&by| sees(by, asker))
     }
 
     /// Whether another project module stores into the global `fqn` of `m`, by name in any
