@@ -5027,7 +5027,8 @@ impl<'e, 'a> Engine<'e, 'a> {
                 .project
                 .class_object_attribute(fqn, attr, subclasses, cx.kb, cx.asker())
             {
-                Some(class) => Ty::inst(class),
+                Some((class, false)) => Ty::inst(class),
+                Some((class, true)) => Ty::inst(class).opened(),
                 None => cx.named(&format!("{fqn}.{attr}")),
             },
         )

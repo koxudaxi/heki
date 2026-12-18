@@ -5409,7 +5409,8 @@ pub struct ProjectDecls {
     catalog_attributes: SharedMemo<(String, String), Option<String>, DeclKeys>,
     /// The answers of [`Self::class_object_attribute`] so far, by class, name, and whether a
     /// subclass may be read; cleared with the indexes.
-    class_object_attributes: SharedMemo<(String, String, bool, Asker), Option<String>, DeclKeys>,
+    class_object_attributes:
+        SharedMemo<(String, String, bool, Asker), Option<(String, bool)>, DeclKeys>,
     /// The answers of [`Self::effect_methods_replaced`] so far, by library base; cleared with
     /// the indexes.
     effect_methods_replaced: SharedMemo<(String, Asker), bool, DeclKeys>,
@@ -5709,6 +5710,20 @@ impl Chase {
     fn reads_annotations(self) -> bool {
         matches!(self, Chase::Types | Chase::Declared)
     }
+}
+
+/// Whether what looking a name up along an MRO finds may be another object than the class
+/// bodies bind ([`ProjectDecls::lookup_rebound`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LookupRebound {
+    /// It is what the class bodies bind.
+    No,
+    /// Only because the lookup passes a base a class statement read through an import name that
+    /// may hold another object ([`ProjectDecls::passes_rebound_base`]): what it finds along the
+    /// classes is one candidate.
+    PastBase,
+    /// The name may be bound otherwise.
+    Yes,
 }
 
 /// What [`ProjectDecls::follow`] finds.
@@ -6754,7 +6769,7 @@ impl ProjectDecls {
     /// ([`Self::read_through_rebound_import`]), before a class binding the name. For a read or a
     /// call in the code `asker` names.
     pub(crate) fn lookup_rebound(&self, mro: &[String], name: &str, asker: Asker) -> bool {
-        self.lookup_rebound_below(mro, None, name, asker)
+        self.lookup_rebound_below(mro, None, name, asker) != LookupRebound::No
     }
 
     /// [`Self::lookup_rebound`] for an instance of `mro[0]` that is an instance of the class
@@ -6768,8 +6783,9 @@ impl ProjectDecls {
         through: Option<&str>,
         name: &str,
         asker: Asker,
-    ) -> bool {
+    ) -> LookupRebound {
         let mut found = false;
+        let mut past_base = false;
         let mut below = through;
         // Asked once for the whole MRO: a store through a receiver of no class names no class.
         let untyped = std::cell::OnceCell::new();
@@ -6780,7 +6796,7 @@ impl ProjectDecls {
                 .and_then(|(m, q)| Some((m, q, m.classes.get(q)?)))
             else {
                 if !found && self.declared_only_base(c) {
-                    return true;
+                    return LookupRebound::Yes;
                 }
                 continue;
             };
@@ -6800,18 +6816,20 @@ impl ProjectDecls {
                 || stored("__class__")
                 || self.swap_rebinds(c, decl, name, asker)
             {
-                return true;
+                return LookupRebound::Yes;
             }
             // A `def` some paths through the body pass none of leaves the next class's binding.
             found |= decl.members.contains(name) && decl.defined_on(name) == DefinedOn::Every;
             // A base the class statement read through an import name that may hold another
             // object (`class Client(backend.Backend)`) may be another class: so may what the
-            // lookup finds past the class.
-            if !found && self.passes_rebound_base(decl, name, below, asker) {
-                return true;
-            }
+            // lookup finds past the class. The classes after it are still asked for the other
+            // reasons.
+            past_base |= !found && self.passes_rebound_base(decl, name, below, asker);
         }
-        false
+        match past_base {
+            true => LookupRebound::PastBase,
+            false => LookupRebound::No,
+        }
     }
 
     /// Whether looking `name` up past the project class `decl` may reach a base its statement
@@ -6940,7 +6958,9 @@ impl ProjectDecls {
         let mro = &mro[usize::from(skip_self).min(mro.len())..];
         match on {
             LookupOn::Instance => self.instance_lookup_rebound(mro, through, method, asker),
-            LookupOn::Class => self.lookup_rebound_below(mro, through, method, asker),
+            LookupOn::Class => {
+                self.lookup_rebound_below(mro, through, method, asker) != LookupRebound::No
+            }
         }
     }
 
@@ -6963,7 +6983,7 @@ impl ProjectDecls {
                     .is_some_and(|decl| self.bound_on_instances(c, decl, name, asker))
             })
         };
-        self.lookup_rebound_below(mro, through, name, asker)
+        self.lookup_rebound_below(mro, through, name, asker) != LookupRebound::No
             || (bound_on_instances() && mro.first().is_some_and(|m| self.plain_method(m, name)))
     }
 
@@ -12120,7 +12140,10 @@ impl ProjectDecls {
     /// another name ([`Self::may_bind_instance_of`]: the base then gives no such attribute).
     /// `None` when a class on the way binds the name otherwise or stores it outside its body,
     /// in its module or another ([`Self::lookup_rebound`]), has a metaclass heki does not know,
-    /// a project class follows the base, or no row applies.
+    /// a project class follows the base, or no row applies. With `true` beside the class when
+    /// the lookup passes a base a class statement read through an import name that may hold
+    /// another object ([`Self::passes_rebound_base`]): the base may be another class, so the
+    /// row is one candidate ([`Ty::opened`]).
     ///
     /// The answer is kept per class, name and asker (the code of the read, [`Asker`]) for the
     /// life of the indexes, as [`Self::catalog_attribute`]'s.
@@ -12131,7 +12154,7 @@ impl ProjectDecls {
         subclasses: bool,
         kb: &EffectiveEcosystemKb,
         asker: Asker,
-    ) -> Option<String> {
+    ) -> Option<(String, bool)> {
         let class = self.canonical(class);
         if !self.is_project_class(&class) {
             return None;
@@ -12144,12 +12167,11 @@ impl ProjectDecls {
             (class.clone(), attr.to_owned(), subclasses, asker),
             || {
                 let along = |mro: &[String]| self.class_row_along(mro, attr, kb, asker);
-                match subclasses {
-                    true => self
-                        .row_of_every_value(&class, asker, along)
-                        .map(str::to_owned),
-                    false => along(&mro).map(str::to_owned),
-                }
+                let row = match subclasses {
+                    true => self.row_of_every_value(&class, asker, along),
+                    false => along(&mro),
+                };
+                row.map(|(class, open)| (class.to_owned(), open))
             },
         )
     }
@@ -12161,15 +12183,19 @@ impl ProjectDecls {
         attr: &str,
         kb: &'s EffectiveEcosystemKb,
         asker: Asker,
-    ) -> Option<&'s str> {
+    ) -> Option<(&'s str, bool)> {
         let at = mro.iter().position(|c| !self.is_project_class(c))?;
         let base = &mro[at];
-        // A store of the name on a class along the MRO, in any module, replaces the manager.
-        if mro[at..].iter().any(|c| self.is_project_class(c))
-            || self.lookup_rebound(mro, attr, asker)
-        {
+        if mro[at..].iter().any(|c| self.is_project_class(c)) {
             return None;
         }
+        // A store of the name on a class along the MRO, in any module, replaces the manager. A
+        // base read through an import name that may hold another object leaves the row one
+        // candidate.
+        let open = match self.lookup_rebound_below(mro, None, attr, asker) {
+            LookupRebound::Yes => return None,
+            rebound => rebound == LookupRebound::PastBase,
+        };
         let kept: Vec<&str> = kb
             .class_attributes_of(base)
             .map(|r| r.class.as_str())
@@ -12183,7 +12209,8 @@ impl ProjectDecls {
             }
             if d.members.contains(attr) {
                 let callee = d.named_attrs.get(attr)?.body_call.as_deref()?;
-                return (kept.iter().any(|t| self.derives_from(callee, t))).then_some(callee);
+                return (kept.iter().any(|t| self.derives_from(callee, t)))
+                    .then_some((callee, open));
             }
             may_bind |= self.may_bind_instance_of(c, d, &kept);
         }
@@ -12192,7 +12219,7 @@ impl ProjectDecls {
         }
         (kb.class_attributes_of(base))
             .find(|r| r.attribute == attr)
-            .map(|r| r.class.as_str())
+            .map(|r| (r.class.as_str(), open))
     }
 
     /// Whether the body of the project class `class` (`decl`) may bind a name to an instance of
