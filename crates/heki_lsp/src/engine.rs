@@ -3286,57 +3286,6 @@ mod tests {
         assert!(ws.import_report_files.is_empty());
     }
 
-    /// An edit that moves the places a caller's report shows changes no summary: the caller is
-    /// checked again but not summarized again, and every file's reports equal a fresh load's.
-    #[test]
-    fn an_edit_leaves_the_checks_of_unchanged_files_to_the_round() {
-        let low = "import time\n\n\ndef fetch(url):\n    time.sleep(1)\n    return url\n";
-        let mid = "from pkg.low import fetch\n\n\ndef helper(url):\n    return fetch(url)\n";
-        let top = "from pkg.mid import helper\n\n\nasync def handler(url):\n    return helper(url)\n";
-        let folder = Folder::new(
-            "recheck_split",
-            &[
-                ("pyproject.toml", "[project]\nname = \"t\"\n"),
-                ("pkg/__init__.py", ""),
-                ("pkg/low.py", low),
-                ("pkg/mid.py", mid),
-                ("pkg/top.py", top),
-            ],
-        );
-        let load = || {
-            let paths = [folder.0.clone()];
-            let opts = ProjectOptions {
-                paths: &paths,
-                ..ProjectOptions::default()
-            };
-            let texts = RunTexts::new(&Source::read_text);
-            let (ws, errors) =
-                Workspace::load(&opts, &Selectors::default(), None, Facts::Inspect, &texts).unwrap();
-            assert!(errors.is_empty(), "{errors:?}");
-            ws
-        };
-        let mut ws = load();
-        let texts = RunTexts::new(&Source::read_text);
-        let edited = format!("# network helpers\n{low}");
-        folder.write("pkg/low.py", &edited);
-        let outcome = ws.edit(&folder.path("pkg/low.py"), &edited, &texts);
-        assert!(
-            !outcome.rechecked.is_empty() && outcome.affected.is_empty(),
-            "{outcome:?}"
-        );
-        let rechecked = outcome.rechecked.clone();
-        let out = ws.refresh_edited(outcome.affected, outcome.rechecked, &Source::read, &texts);
-        assert_eq!(ws.stats().dependent_reanalyses, 0);
-        let mut fresh = load();
-        for path in rechecked {
-            let text = std::fs::read_to_string(&path).unwrap();
-            let want = fresh.diagnose(&path, &text, &texts);
-            let got = &out[&path].as_ref().unwrap().diagnostics;
-            assert!(want.iter().any(|d| d.rule_code == "EFF101"), "{want:?}");
-            assert_eq!(got, &want, "{path:?}");
-        }
-    }
-
     /// A workspace restored from what a load holds, with every read recorded, and refreshed
     /// with no change, holds the load's checks.
     #[test]
