@@ -423,8 +423,9 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
 ## A summary of the contracts
 
 `heki inspect --contracts` (experimental) prints every contract of the configuration with the
-entries of its allowing keys, counted by what they name, and lists the entries that allow
-nothing, that name nothing, and that another entry of their list covers. It takes the
+entries of its allowing keys, counted by what they name, lists the entries that allow
+nothing, that name nothing, and that another entry of their list covers, and shows the
+`<kind>-defaults` tables with how many tables take each key. It takes the
 options of `heki check` that choose the files, the configuration, the rules, and the baseline,
 changes no file, and exits with 0, or 2 when the configuration has an error or a file could not
 be read. For a `write-owners` contract that names each method of `Store` beside `Store.*`, and a
@@ -488,12 +489,23 @@ Modules named one function at a time:
   `unmatched-contract-entries` set, as `heki check` judges them. Another run shows `-` and
   prints the note `heki check` prints, and tells modules from other names only by the files it
   analyzes. A contract whose rules do not run shows `-` too.
+- An entry of a list of code that names a package by its dotted name (`shop.core`) names only
+  the code of the package's `__init__.py`. When it allows nothing and the package has modules,
+  the text says so: ``heki.toml:25  `shop.core` (module): allows nothing, names only the code of
+  the package's `__init__.py`: `shop.core.*` names the package and the modules below it``.
+- Under "Defaults tables", each [defaults table](advanced.md#defaults-for-the-tables-of-a-kind)
+  is listed with each key it sets and, of the tables that take the key from it when they leave it
+  out, how many have its value and which other values the others set:
+  `subclasses = false  2 of 28 take it, 26 set true`. A table takes a key from the defaults table
+  of its own file first, then from the main file's. The last line names the keys most of their
+  tables set another value for, which the defaults table could say instead.
 - The text shows the 20 contracts with the most entries, at most 10 entries of each, and the
   lists naming at least 3 functions or methods of one module one at a time. JSON output
   (`--output-format json`, [inspect-contracts-1](../schemas/inspect-contracts-1.json)) gives
-  every contract with its counts and `named_by_module`, and every entry with its `key`,
-  `entry`, `at` (file, line, group, and reason), `granularity`, `used`, `matches`, and
-  `covered_by`.
+  every contract with its counts and `named_by_module`, every entry with its `key`,
+  `entry`, `at` (file, line, group, and reason), `granularity`, `used`, `matches`,
+  `covered_by`, and `package_glob`, and every defaults table with its `kind`, `at`, `tables`,
+  and `keys` (each with its `value`, `tables`, `take`, and `others`).
 
 A test over the JSON output can hold the configuration to a rule of the project: each allowance
 has a reason (see [Reasons for allowances](#reasons-for-allowances)), or the entries naming one

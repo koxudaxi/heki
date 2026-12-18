@@ -129,6 +129,18 @@ impl ContractKind {
         }
     }
 
+    /// What one access of the kind's contracts does, as a verb (`writes`, `write`, `writing`),
+    /// whose second form is also the noun.
+    fn verbs(self) -> [&'static str; 3] {
+        const VERBS: [[&str; 3]; 4] = [
+            ["writes", "write", "writing"],
+            ["reads", "read", "reading"],
+            ["calls", "call", "calling"],
+            ["reaches", "reach", "reaching"],
+        ];
+        VERBS[self as usize]
+    }
+
     /// The kind whose contracts `code` reports for.
     fn of_rule(code: &str) -> Option<Self> {
         let table = crate::contracts::contract_table_of_rule(code)?;
@@ -681,6 +693,9 @@ struct Seen {
     audience: BTreeSet<String>,
     in_place: bool,
     unseen: BTreeSet<String>,
+    /// The functions accessing the targets only through their own receiver outside the functions
+    /// the entry allows: they make it set `own-receiver = "allow"`.
+    through_self: BTreeSet<String>,
 }
 
 impl Seen {
@@ -700,6 +715,7 @@ impl Seen {
         self.audience.extend(other.audience.iter().cloned());
         self.in_place |= other.in_place;
         self.unseen.extend(other.unseen.iter().cloned());
+        self.through_self.extend(other.through_self.iter().cloned());
     }
 }
 
@@ -1176,9 +1192,9 @@ struct Owners<'i> {
     /// accessing the attribute; `None` when it allows none: only construction and, with
     /// `own_receiver`, methods through their own receiver access it.
     module: Option<(&'i str, Vec<&'i str>)>,
-    /// A method accessing it only through its own receiver lies outside `module`: the entry
-    /// sets `own-receiver = "allow"`.
-    own_receiver: bool,
+    /// The methods accessing it only through their own receiver outside `module`: with one, the
+    /// entry sets `own-receiver = "allow"`.
+    through_self: BTreeSet<&'i FuncKey>,
     /// The function standing for each access, sorted: the outermost on its chain that `module`
     /// holds, else the accessing function.
     functions: BTreeSet<&'i FuncKey>,
@@ -1196,7 +1212,12 @@ impl Owners<'_> {
     }
 
     fn own_receiver(&self) -> Option<String> {
-        self.own_receiver.then(|| "allow".to_owned())
+        (!self.through_self.is_empty()).then(|| "allow".to_owned())
+    }
+
+    /// [`Seen::through_self`].
+    fn through_self(&self) -> BTreeSet<String> {
+        self.through_self.iter().map(|f| f.fqn()).collect()
     }
 }
 
@@ -1259,7 +1280,7 @@ fn owners_of<'i>(
     if module.is_some_and(|m| !names_module_literally(m)) {
         return None;
     }
-    let mut own_receiver = false;
+    let mut through_self = BTreeSet::new();
     let mut functions = BTreeSet::new();
     let mut qualnames = Vec::new();
     for access in accesses {
@@ -1270,7 +1291,7 @@ fn owners_of<'i>(
                     functions.insert(f);
                 }
                 None => {
-                    own_receiver = true;
+                    through_self.insert(access.0.function);
                     functions.insert(access.0.function);
                 }
             }
@@ -1278,7 +1299,7 @@ fn owners_of<'i>(
     }
     Some(Owners {
         module: module.map(|m| (m, qualnames)),
-        own_receiver,
+        through_self,
         functions,
     })
 }
@@ -1340,6 +1361,7 @@ fn write_owner(
             audience: audience.iter().map(|m| (*m).to_owned()).collect(),
             in_place,
             unseen: BTreeSet::new(),
+            through_self: owners.through_self(),
         },
         attribute: Some((attribute.class.to_owned(), attr.to_owned(), Vec::new())),
         method: None,
@@ -1396,6 +1418,7 @@ fn read_owner(
             audience: audience.iter().map(|m| (*m).to_owned()).collect(),
             in_place: false,
             unseen: BTreeSet::new(),
+            through_self: owners.through_self(),
         },
         attribute: Some((attribute.class.to_owned(), attr.to_owned(), Vec::new())),
         method: None,
@@ -1524,6 +1547,7 @@ impl<'a> Calls<'a> {
                         audience: audience.iter().map(|m| (*m).to_owned()).collect(),
                         in_place: false,
                         unseen: BTreeSet::new(),
+                        through_self: owners.through_self(),
                     },
                     attribute: None,
                     method: Some((class.to_owned(), name.to_owned())),
@@ -1753,6 +1777,7 @@ impl<'a> Walls<'a> {
                             })
                             .map(|f| f.fqn())
                             .collect(),
+                        through_self: BTreeSet::new(),
                     },
                     attribute: None,
                     method: None,
@@ -1826,6 +1851,8 @@ struct Block {
     patterns: Vec<Pattern>,
     /// The order within the kind: the least first.
     rank: (bool, Reverse<usize>, Reverse<usize>),
+    /// Why an ownership entry sets `unresolved = "ignore"`, which the comment after the key says.
+    unresolved_note: Option<String>,
 }
 
 /// A class pattern tried in place of the targets of the class a block lists.
@@ -1977,47 +2004,95 @@ fn tally(
 /// could not read or parse (`unanalyzed`).
 fn doubts(
     kind: ContractKind,
-    (unresolved, suppressed): (usize, usize),
+    trial: &Trial,
     unseen: usize,
     (left_out, unparsed): (&LeftOut, usize),
-) -> Vec<String> {
+) -> Vec<Doubt> {
+    let strict = kind.strict_rule().unwrap_or_default();
+    let unresolved = trial.reports_of(Some(strict));
+    let suppressed = trial.suppressed;
+    let [_, access, _] = kind.verbs();
+    let unseen_ones = |why: &str| format!("heki may not see every {access}: {why}");
     let mut doubts = Vec::new();
     if unresolved > 0 {
-        doubts.push(format!(
-            "{} reports {unresolved} access(es) on objects of unknown class: heki cannot tell \
-             whether they are of a target, so the entry sets unresolved = \"ignore\"",
-            kind.strict_rule().unwrap_or_default()
-        ));
+        let first = (trial.examples.iter())
+            .find(|e| e.rule == strict)
+            .map(|e| (e.path.as_str(), e.line));
+        doubts.push(Doubt {
+            caveat: format!(
+                "{strict} reports {unresolved} access(es) on objects of unknown class: heki \
+                 cannot tell whether they are of a target, so the entry sets unresolved = \
+                 \"ignore\""
+            ),
+            note: unknown_class_note(kind, unresolved, first),
+        });
     }
     if suppressed > 0 {
-        doubts.push(format!(
-            "{suppressed} report(s) of the trial are suppressed inline, and each may be a \
-             crossing of the contract"
-        ));
+        doubts.push(Doubt {
+            caveat: format!(
+                "{suppressed} report(s) of the trial are suppressed inline, and each may be a \
+                 crossing of the contract"
+            ),
+            note: unseen_ones(&format!("{suppressed} report(s) are suppressed inline")),
+        });
     }
     if unseen > 0 {
-        doubts.push(format!(
-            "{unseen} function(s) of the scopes reach code heki does not see"
-        ));
+        doubts.push(Doubt {
+            caveat: format!("{unseen} function(s) of the scopes reach code heki does not see"),
+            note: String::new(),
+        });
     }
     if left_out.python_files > 0 {
-        doubts.push(
-            "Python files below the project root were not analyzed: their accesses are not seen"
+        doubts.push(Doubt {
+            caveat: "Python files below the project root were not analyzed: their accesses are \
+                     not seen"
                 .to_owned(),
-        );
+            note: unseen_ones("Python files below the project root were not analyzed"),
+        });
     } else if left_out.truncated {
-        doubts.push(
-            "the count of the Python files below the project root stopped before the end: files \
-             it did not reach may be left out, and their accesses are not seen"
+        doubts.push(Doubt {
+            caveat: "the count of the Python files below the project root stopped before the \
+                     end: files it did not reach may be left out, and their accesses are not seen"
                 .to_owned(),
-        );
+            note: unseen_ones(
+                "the count of the Python files below the project root stopped before the end",
+            ),
+        });
     }
     if unparsed > 0 {
-        doubts.push(format!(
-            "{unparsed} Python file(s) heki could not read or parse: their accesses are not seen"
-        ));
+        doubts.push(Doubt {
+            caveat: format!(
+                "{unparsed} Python file(s) heki could not read or parse: their accesses are not \
+                 seen"
+            ),
+            note: unseen_ones(&format!(
+                "{unparsed} Python file(s) could not be read or parsed"
+            )),
+        });
     }
     doubts
+}
+
+/// What keeps a candidate or a block from high confidence: a caveat of the report, and the note
+/// the comment after `unresolved = "ignore"` writes of an ownership entry.
+struct Doubt {
+    caveat: String,
+    note: String,
+}
+
+/// The comment after `unresolved = "ignore"` of an ownership entry of `kind` whose targets make
+/// its rule of accesses on objects of unknown class report `count` of them, the first at
+/// `first`: `1 write on an object of unknown class (MUT205): app/admin.py:14`.
+fn unknown_class_note(kind: ContractKind, count: usize, first: Option<(&str, u32)>) -> String {
+    let [accesses, access, _] = kind.verbs();
+    let strict = kind.strict_rule().unwrap_or_default();
+    let (what, at) = if count == 1 {
+        (format!("1 {access} on an object"), ": ")
+    } else {
+        (format!("{count} {accesses} on objects"), ", first at ")
+    };
+    let first = first.map_or_else(String::new, |(path, line)| format!("{at}{path}:{line}"));
+    format!("{what} of unknown class ({strict}){first}")
 }
 
 /// `names` as a line lists them: the first [`MAX_SHARED_SHOWN`], then how many more.
@@ -2302,10 +2377,8 @@ impl Kept<'_> {
     /// them.
     fn weigh(&mut self, unanalyzed: (&LeftOut, usize), strict_ignored: bool) {
         let kind = self.candidate.entry.kind();
-        let unresolved = self.trial.reports_of(kind.strict_rule());
         let unseen = self.candidate.seen.unseen.len();
-        let reports = (unresolved, self.trial.suppressed);
-        if !doubts(kind, reports, unseen, unanalyzed).is_empty() {
+        if !doubts(kind, &self.trial, unseen, unanalyzed).is_empty() {
             self.confidence = Confidence::Medium;
         }
         self.candidate
@@ -2370,8 +2443,19 @@ impl Block {
         let trial = tally(kind, &reports, shown);
         let modules = seen.modules.clone();
         seen.audience.retain(|m| !modules.contains(m));
-        let reports = (trial.reports_of(kind.strict_rule()), trial.suppressed);
-        let mut caveats = doubts(kind, reports, seen.unseen.len(), unanalyzed);
+        let doubts = doubts(kind, &trial, seen.unseen.len(), unanalyzed);
+        // An ownership entry leaves out the accesses on objects of unknown class when a member
+        // of medium confidence does, which a doubt of the block says, or when the configuration
+        // ignores the rule reporting them.
+        let unresolved_note = (kind.strict_rule())
+            .filter(|_| !entry.reports_unresolved())
+            .map(|strict| {
+                (doubts.first()).map_or_else(
+                    || format!("the configuration ignores {strict}"),
+                    |d| d.note.clone(),
+                )
+            });
+        let mut caveats: Vec<String> = doubts.into_iter().map(|d| d.caveat).collect();
         let shared: BTreeSet<&str> = (members.iter())
             .filter_map(|m| m.candidate.shared.as_deref())
             .collect();
@@ -2408,7 +2492,31 @@ impl Block {
                 .all(|m| *m == members[0].candidate.module)
                 .then(|| members[0].candidate.module.clone()),
             patterns: Vec::new(),
+            unresolved_note,
         }
+    }
+
+    /// Why the entry sets `own-receiver = "allow"`, as the comment after the key says: the
+    /// functions accessing its targets only through their own receiver outside the functions
+    /// it allows, else the class patterns it keeps, whose classes' methods access their own
+    /// attributes through it.
+    fn own_receiver_note(&self) -> String {
+        let [does, done, doing] = self.entry.kind().verbs();
+        let mut through_self = self.seen.through_self.iter();
+        if let Some(first) = through_self.next() {
+            return match through_self.count() {
+                0 => format!("{first} {does} them through self"),
+                more => format!("{first} and {more} more {done} them through self"),
+            };
+        }
+        let kept: Vec<&str> = (self.patterns.iter())
+            .filter(|p| p.kept)
+            .map(|p| p.text.as_str())
+            .collect();
+        format!(
+            "with {}, a method {doing} its own attributes through self stays allowed",
+            kept.join(", ")
+        )
     }
 
     /// Whether the block's table can be enabled as it is: its confidence is high, and its entry
@@ -2666,8 +2774,8 @@ impl Section {
             if unresolved == 0 {
                 continue;
             }
-            let first = (trial.examples.iter())
-                .find(|e| e.rule == strict)
+            let example = (trial.examples.iter()).find(|e| e.rule == strict);
+            let first = example
                 .map(|e| format!(", first at {}:{}", e.path, e.line))
                 .unwrap_or_default();
             block.caveats.insert(
@@ -2680,6 +2788,8 @@ impl Section {
             );
             block.confidence = Confidence::Medium;
             block.entry.set_unresolved(false);
+            let first = example.map(|e| (e.path.as_str(), e.line));
+            block.unresolved_note = Some(unknown_class_note(kind, unresolved, first));
         }
         self.leave_out_duplicates();
         name_blocks(&mut self.blocks, cfg);
@@ -2757,7 +2867,12 @@ impl Section {
             .map(|b| {
                 let mut alone = HekiConfig::default();
                 b.entry.declare_in(&mut alone);
-                b.entry.proposed(b.ready(), needs_src(&alone))
+                let proposed = b.entry.proposed(b.ready(), needs_src(&alone));
+                let proposed = match &b.unresolved_note {
+                    Some(note) => proposed.noting("unresolved", note),
+                    None => proposed,
+                };
+                proposed.noting("own-receiver", &b.own_receiver_note())
             })
             .collect()
     }

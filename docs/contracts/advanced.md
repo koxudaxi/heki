@@ -392,6 +392,9 @@ references = "ignore"
   prefix (`[call-owners-defaults]`).
 - A table you add to the file from `heki recommend` takes the defaults like any other, and the
   recommender tries it with them.
+- `heki inspect --contracts` lists each defaults table with how many of its tables take each key
+  and which other values they set, and names the keys most of them set another value for
+  ([A summary of the contracts](governance.md#a-summary-of-the-contracts)).
 - An error about a value of a defaults table is reported at the defaults table. A word a key does
   not take and an entry in a removed form are errors there also when every table of its kind sets
   the key itself.
