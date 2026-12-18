@@ -60,6 +60,8 @@ count as writes:
 - a write through a value typed with a project protocol, which writes the attribute of the
   classes implementing it, and a write of a module's name (`pkg.api.run = f`,
   [below](#names-of-a-modules-namespace)).
+- a write through a class object, which writes the class attribute (`Order.status = v`,
+  `cls.status = v` in a class method, a value typed `type[Order]`, `type(order).status = v`).
 
 These are allowed without an entry:
 
@@ -373,6 +375,10 @@ With `unresolved = "report"`, `MUT205` reports:
   attribute of some class (writing an attribute stores no item, so no `Class[*]` target, and a
   target whose classes match no class is no object's). `update` with keywords or a constant
   mapping, and `|=` with a constant mapping, write the names they give instead (`MUT201`).
+- a computed attribute name written on a class object (`setattr(cls, name, v)`, also with `cls`
+  annotated `type[T]` or `type`, as in a class decorator), where it may be only a target whose
+  attribute a class of the family binds on itself (in its body or by a store on the class
+  object), never one only instances hold.
 - a name computed at run time written in a project module's namespace (`vars(api).clear()`,
   `api.__dict__.update(other)`, `setattr(api, name, v)`), where it may be any target naming a
   name of that module.

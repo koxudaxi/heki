@@ -939,6 +939,18 @@ def parser_entry_copy_through_property(model: Model) -> list[str]:
     return tags
 
 
+def parser_bad_through_the_class_object(model: Model) -> None:
+    # EXPECT: MUT201 (a store through the class object writes the class attribute)
+    type(model).fields = []
+
+
+def decorate_any_class(cls: type, names: list[str]) -> type:
+    for name in names:
+        # MUST NOT report MUT205: a class object holds no attribute only instances set
+        setattr(cls, name, None)
+    return cls
+
+
 # ==============================================================================
 # MUT114: @lru_cache result shared mutation
 # ==============================================================================

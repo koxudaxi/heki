@@ -1432,13 +1432,13 @@ impl ContractTarget {
     /// Whether a class object of the target's class family may hold the member as its own
     /// attribute: a class of the family, or one it inherits from, binds a name the member pattern
     /// matches in its body (a `ClassVar` annotation without a value too), or its module stores
-    /// one on the class object ([`heki_effect::ClassDecl::rebound_attrs`]). An attribute only
+    /// one on the class object ([`heki_effect::ClassDecl::class_object_attrs`]). An attribute only
     /// instances set (in `__init__`) is none.
     pub(crate) fn binds_on_class(&self, decls: &ProjectDecls) -> bool {
         let mut seen: FxHashSet<String> = FxHashSet::default();
         let binds = |d: &heki_effect::ClassDecl| {
             let body = d.body_attrs.iter().chain(&d.class_vars).map(|n| &**n);
-            let stored = d.rebound_attrs.iter().map(String::as_str);
+            let stored = d.class_object_attrs.iter().map(String::as_str);
             body.chain(stored).any(|n| self.matches_attr(n))
         };
         self.classes.iter().any(|class| {

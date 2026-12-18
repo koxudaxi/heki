@@ -4201,6 +4201,9 @@ enum Unjudged {
     /// class (fqn) under a name computed at run time, or on an object of unknown class (`None`)
     /// of an attribute by name (`None`: a name computed at run time).
     Writes(Option<String>, Option<String>),
+    /// A write of a name computed at run time on a class object of a project class (fqn), or of
+    /// a class heki cannot name (`None`).
+    ClassObjectWrites(Option<String>),
     /// A write of a name computed at run time in the namespace of a project module (fqn).
     ModuleWrites(String),
     /// A write of a name (`None`: one computed at run time) in the namespace of a module heki
@@ -6341,6 +6344,9 @@ impl<'a> Reach<'a> {
             _ if matches!(w.what, Unresolved::AnyModule(_)) => {
                 Unjudged::AnyModuleWrites(attr.clone())
             }
+            _ if let Unresolved::ClassObject(class) = &w.what => {
+                Unjudged::ClassObjectWrites(class.clone())
+            }
             Some(MemberHolder::Module(module)) => Unjudged::ModuleWrites(module.to_owned()),
             Some(MemberHolder::Class(class)) => {
                 Unjudged::Writes(Some(class.to_owned()), attr.clone())
@@ -6794,6 +6800,19 @@ impl<'a> Reach<'a> {
                     );
                     let target = format!("unresolved-writes:{}", attr.as_deref().unwrap_or("*"));
                     (target, message)
+                }
+                Unjudged::ClassObjectWrites(class) => {
+                    let object = class.as_deref().map_or_else(
+                        || "a class object of unknown class".to_owned(),
+                        |class| format!("the class object `{class}`"),
+                    );
+                    let message = format!(
+                        "`{}` writes an attribute named at run time on {object} ({}{}), so {cannot}",
+                        key.qualname,
+                        found.kind,
+                        via_callee(0)
+                    );
+                    ("unresolved-writes:*".to_owned(), message)
                 }
                 Unjudged::ModuleWrites(module) => {
                     let message = format!(

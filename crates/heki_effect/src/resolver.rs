@@ -1464,6 +1464,12 @@ pub struct ClassDecl {
     /// the name from then on, which no string constant of the class or its bases fixes.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub rebound_attrs: BTreeSet<String>,
+    /// The subset of `rebound_attrs` its module stores on the class object itself, by name or
+    /// through the class object a class method receives (`Keys.KEY = "x"`, `cls.KEY = "x"`),
+    /// not on an instance through `self`: with the names the class body binds, the attributes
+    /// the class holds on itself.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub class_object_attrs: BTreeSet<String>,
     /// The names bound by the namespaces of the stores in its methods that give the receiver a
     /// new subclass of its own class (`self.__class__ = type(name, (type(self),), {})`,
     /// [`own_class_swap`]), `__class__` included: empty when there is none. Such a subclass
@@ -14644,8 +14650,11 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     init_containers::init_containers(input, &mut decls);
     chained_methods::chained_methods(input, &mut decls, kb);
     let rebinding = class_attrs_rebound(input, &decls, &import_targets, kb);
-    for (class, attr) in rebinding.rebound {
+    for ((class, attr), on_class) in rebinding.rebound {
         if let Some(c) = decls.classes.get_mut(&class) {
+            if on_class {
+                c.class_object_attrs.insert(attr.clone());
+            }
             c.rebound_attrs.insert(attr);
         }
     }
@@ -17177,7 +17186,7 @@ fn class_attrs_rebound(
         globals: &decls.imports,
         statements: import_targets,
     };
-    let mut rebound = FxHashSet::default();
+    let mut rebound: FxHashMap<(String, String), bool> = FxHashMap::default();
     let mut swaps: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
     for f in &input.ir.functions {
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
@@ -17195,26 +17204,31 @@ fn class_attrs_rebound(
             }
             _ => None,
         };
+        // Python hands a class method, `__new__` and the implicit class methods the class
+        // object first.
+        let receives_class = f.has_decorator(&["classmethod"], heki_ast::Branches::Any)
+            || stores::CLASS_FIRST_METHODS.contains(&f.name.as_str());
+        // The class and whether the object is the class object itself.
         let class_of = |obj: VarId| match defs.get(&shape.copy_root(obj)) {
             Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. })
                 if decls.classes.contains_key(name.as_str()) =>
             {
-                Some(name.clone())
+                Some((name.clone(), true))
             }
             Some(InstKind::MakeClosure {
                 func_id: Some(id), ..
             }) if input.ir.function(*id).is_class_body => {
-                Some(input.ir.function(*id).qualname.clone())
+                Some((input.ir.function(*id).qualname.clone(), true))
             }
             _ => receiver
                 .as_ref()
                 .filter(|(_, selfs)| selfs.contains(&obj))
-                .map(|(owner, _)| (*owner).to_owned()),
+                .map(|(owner, _)| ((*owner).to_owned(), receives_class)),
         };
         for inst in insts() {
             if let InstKind::AttrStore { obj, attr, .. } | InstKind::AttrDelete { obj, attr } =
                 &inst.kind
-                && let Some(class) = class_of(*obj)
+                && let Some((class, on_class)) = class_of(*obj)
             {
                 let swap = match &inst.kind {
                     InstKind::AttrStore { obj, value, .. }
@@ -17232,17 +17246,15 @@ fn class_attrs_rebound(
                         names.insert("__class__".to_owned());
                         names.extend(keys);
                     }
-                    None => {
-                        rebound.insert((class, attr.clone()));
-                    }
+                    None => *rebound.entry((class, attr.clone())).or_default() |= on_class,
                 }
             }
         }
         for (holder, attr) in attr_calls(input, &ix, &imports, decls, kb) {
             if let CallHolder::Var(obj) = holder
-                && let Some(class) = class_of(obj)
+                && let Some((class, on_class)) = class_of(obj)
             {
-                rebound.insert((class, attr));
+                *rebound.entry((class, attr)).or_default() |= on_class;
             }
         }
     }
@@ -17398,7 +17410,8 @@ fn read_only_by(shape: &FnShape<'_>, root: VarId, call: &Inst) -> bool {
 /// their instances, and the stores giving an instance a new subclass of its own class
 /// ([`own_class_swap`]), with the names their namespaces bind, `__class__` included.
 struct RebindingStores {
-    rebound: FxHashSet<(String, String)>,
+    /// By class and attribute, whether some store is on the class object itself.
+    rebound: FxHashMap<(String, String), bool>,
     swaps: FxHashMap<String, BTreeSet<String>>,
 }
 

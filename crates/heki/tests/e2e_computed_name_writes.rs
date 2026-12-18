@@ -61,6 +61,10 @@ class Node:
         name = key
         self.__dict__.setdefault(name, value)
 
+    @classmethod
+    def configure(cls, key: str, value: object) -> None:
+        setattr(cls, key, value)
+
 
 def relay(node: Node, key: str) -> None:
     node.put(key, 1)
@@ -72,9 +76,13 @@ def put_any(obj: object, key: str, value: object) -> None:
 
 def put_raw(obj, key, value):
     setattr(obj, key, value)
+
+
+def put_class(kind: type, key: str, value: object) -> None:
+    setattr(kind, key, value)
 "#;
 
-const USE: &str = r#"from pkg.model import Node, put_any, put_raw, relay
+const USE: &str = r#"from pkg.model import Node, put_any, put_class, put_raw, relay
 
 
 def f01_dict_key_from_a_constant(node: Node) -> None:
@@ -152,6 +160,22 @@ def f18_unannotated_object_named_target(thing) -> None:
 
 def f19_name_on_a_new_object(key: str) -> None:
     Node().put(key, 1)
+
+
+def f20_class_object_constant() -> None:
+    Node.configure("flag", 1)  # write:flag
+
+
+def f21_class_object_run_time_name(key: str) -> None:
+    Node.configure(key, 1)  # class:Node
+
+
+def f22_class_of_unknown_class_constant() -> None:
+    put_class(Node, "flag", 1)  # unknown:flag
+
+
+def f23_class_of_unknown_class_run_time_name(key: str) -> None:
+    put_class(Node, key, 1)  # class:*
 "#;
 
 fn diagnostics(p: &Project) -> Vec<Value> {
@@ -162,7 +186,9 @@ fn diagnostics(p: &Project) -> Vec<Value> {
 
 /// `(function, kind)` of every report: `write:<attr>` for a write of `Node.<attr>`,
 /// `unknown:Node` for a computed name on an instance of `Node`, `unknown:<attr>` for a write
-/// of `<attr>` on an object of unknown class, and `unknown:*` for a computed name on one.
+/// of `<attr>` on an object of unknown class, `unknown:*` for a computed name on one, and
+/// `class:Node` / `class:*` for a computed name on the class object of `Node` / of a class heki
+/// cannot name.
 fn reported(diags: &[Value]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = diags
         .iter()
@@ -175,6 +201,10 @@ fn reported(diags: &[Value]) -> Vec<(String, String)> {
                 "unknown:Node".to_owned()
             } else if message.contains("named at run time on an object of unknown class") {
                 "unknown:*".to_owned()
+            } else if message.contains("named at run time on the class object `pkg.model.Node`") {
+                "class:Node".to_owned()
+            } else if message.contains("named at run time on a class object of unknown class") {
+                "class:*".to_owned()
             } else if let Some(rest) = message.split("writes `").nth(1) {
                 assert!(
                     message.contains("on an object of unknown class"),
@@ -228,6 +258,29 @@ fn names_on_objects_of_unknown_class_need_unresolved_report() {
     let p = Project::new("computed_name_writes_unresolved_ignored");
     let use_ = "from pkg.model import Node, put_raw\n\n\ndef f01(thing, node: Node) -> None:\n    put_raw(thing, \"flag\", 1)\n    node.put(\"flag\", 1)  # write:flag\n";
     let config = CONFIG.replace("unresolved = \"report\"\n", "");
+    p.write("pyproject.toml", &config)
+        .write("pkg/__init__.py", "")
+        .write("pkg/model.py", MODEL)
+        .write("pkg/m.py", use_);
+    let diags = diagnostics(&p);
+    assert_eq!(reported(&diags), expected(use_), "{diags:#?}");
+}
+
+/// A name computed at run time on a class object sets an attribute of the class, so it writes
+/// none that only instances hold: with the boundary forbidding only those (`Node._seen`,
+/// `Node._kept`), it is no report, while `Node.flag`, which the class body binds, is one.
+#[test]
+fn class_objects_hold_no_attribute_only_instances_hold() {
+    let p = Project::new("computed_name_writes_class_objects");
+    let use_ = "from pkg.model import Node, put_class
+
+
+def f01(key: str) -> None:
+    Node.configure(key, 1)
+    put_class(Node, key, 1)
+";
+    let config = CONFIG.replace("\"Node.flag\", ", "");
+    assert_ne!(config, CONFIG);
     p.write("pyproject.toml", &config)
         .write("pkg/__init__.py", "")
         .write("pkg/model.py", MODEL)
