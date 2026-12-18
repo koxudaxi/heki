@@ -327,9 +327,9 @@ pub fn contracts_report(
                         used,
                         matches: names(text),
                         covered_by: None,
-                        package_glob: (used == Some(false))
-                            .then(|| package_glob(&code, list, position))
-                            .flatten(),
+                        package_glob: (code_list.as_ref())
+                            .filter(|_| used == Some(false))
+                            .and_then(|named| package_glob(&code, text, &named[position])),
                     }
                 })
                 .collect();
@@ -364,17 +364,12 @@ pub fn contracts_report(
     })
 }
 
-/// The glob naming the package and the modules below it (`pkg.*`), for the entry at `position`
-/// of a list of code when it names a package of the project with modules below it by its dotted
-/// name alone: such an entry names only the code of the package's `__init__.py`.
-fn package_glob(code: &ProjectCode<'_>, list: Allowing<'_>, position: usize) -> Option<String> {
-    let Allowing::Code(entries, _) = list else {
-        return None;
-    };
-    let FunctionEntry::Pattern(text) = &entries[position] else {
-        return None;
-    };
-    (!has_glob_syntax(text) && code.packages.contains(text.as_str())).then(|| format!("{text}.*"))
+/// The glob naming the package and the modules below it (`pkg.*`), for an entry of a list of
+/// code that names a package of the project with modules below it by its dotted name, when the
+/// code it names (`named`) is all in the package's `__init__.py`: the entry names only that code.
+fn package_glob(code: &ProjectCode<'_>, text: &str, named: &[u32]) -> Option<String> {
+    let in_init = (named.iter()).all(|&at| code.keys[at as usize].module == text);
+    (in_init && !has_glob_syntax(text) && code.packages.contains(text)).then(|| format!("{text}.*"))
 }
 
 /// The file of the table `i` of `kind` in `sources`, `None` for a table without a place.
@@ -382,12 +377,13 @@ fn file_of<'s>(sources: &'s heki_env::ConfigSources, kind: &str, i: usize) -> Op
     Some(sources.contract(kind, i)?.path.as_path())
 }
 
-/// Each `<kind>-defaults` table of `config` with the keys it sets, and for each key the values of
-/// the tables taking the key from it when they leave it out: those of its file, and for the main
-/// file's table those of the other files whose own defaults table does not set the key. The
-/// folded tables hold the value each takes, so a table's value is the one it holds.
+/// Each `<kind>-defaults` table of `config` with the keys it writes, and for each key the values
+/// of the tables taking the key from it when they leave it out: those of its file, and for the
+/// main file's table those of the other files whose own defaults table does not write the key.
+/// The folded tables hold the value each takes, so a table's value is the one it holds.
 fn defaults_report(config: &HekiConfig) -> Vec<DefaultsReport> {
     let defaults = config.defaults_tables();
+    let written_keys = config.defaults_written();
     let included = &config.sources.included;
     // A table without a place is one of the main file.
     let is_main = |file: Option<&Path>| file.is_none_or(|f| !included.iter().any(|i| i == f));
@@ -397,17 +393,18 @@ fn defaults_report(config: &HekiConfig) -> Vec<DefaultsReport> {
         .zip(tables_by_kind(config))
         .zip(tables_by_kind(&defaults))
     {
-        let (tables, _) = tables;
-        let (written, unset) = written;
         let table_files: Vec<Option<&Path>> = (0..tables.len())
             .map(|t| file_of(&config.sources, kind, t))
             .collect();
         let defaults_files: Vec<Option<&Path>> = (0..written.len())
             .map(|d| file_of(&defaults.sources, kind, d))
             .collect();
-        // The keys each defaults table sets: those with another value than a table without them.
-        let set: Vec<Vec<(&String, &serde_json::Value)>> = (written.iter())
-            .map(|d| d.iter().filter(|&(k, v)| unset.get(k) != Some(v)).collect())
+        // The keys each defaults table writes, also with the value a table without them holds.
+        let raw = (written_keys.get(kind).and_then(toml::Value::as_array).into_iter())
+            .flatten()
+            .filter_map(toml::Value::as_table);
+        let set: Vec<Vec<(&String, &serde_json::Value)>> = (written.iter().zip(raw))
+            .map(|(d, raw)| d.iter().filter(|&(k, _)| raw.contains_key(k)).collect())
             .collect();
         for (d, keys) in set.iter().enumerate() {
             let own = defaults_files[d];
@@ -430,6 +427,8 @@ fn defaults_report(config: &HekiConfig) -> Vec<DefaultsReport> {
             let keys = (keys.iter())
                 .map(|&(key, value)| {
                     let mut others: Vec<OtherValue> = Vec::new();
+                    // Each other value by its JSON text, at its place in `others`.
+                    let mut other_at: FxHashMap<String, usize> = FxHashMap::default();
                     let (mut taking, mut take) = (0, 0);
                     for (t, table) in tables.iter().enumerate() {
                         if !takes_here(t, key) {
@@ -439,14 +438,16 @@ fn defaults_report(config: &HekiConfig) -> Vec<DefaultsReport> {
                         let theirs = table.get(key).unwrap_or(&serde_json::Value::Null);
                         if theirs == value {
                             take += 1;
-                        } else if let Some(other) = others.iter_mut().find(|o| o.value == *theirs) {
-                            other.tables += 1;
-                        } else {
+                            continue;
+                        }
+                        let at = *other_at.entry(theirs.to_string()).or_insert_with(|| {
                             others.push(OtherValue {
                                 value: theirs.clone(),
-                                tables: 1,
+                                tables: 0,
                             });
-                        }
+                            others.len() - 1
+                        });
+                        others[at].tables += 1;
                     }
                     others.sort_by_key(|o| Reverse(o.tables));
                     DefaultKey {
@@ -474,19 +475,16 @@ fn defaults_report(config: &HekiConfig) -> Vec<DefaultsReport> {
     out
 }
 
-/// The tables of each contract kind of `config` (in [`HekiConfig::CONTRACT_KEYS`] order) as JSON
-/// objects, with the object of a table that sets no key.
-type JsonTables = (
-    Vec<serde_json::Map<String, serde_json::Value>>,
-    serde_json::Map<String, serde_json::Value>,
-);
+/// The tables of a contract kind as JSON objects.
+type JsonTables = Vec<serde_json::Map<String, serde_json::Value>>;
 
+/// The tables of each contract kind of `config`, in [`HekiConfig::CONTRACT_KEYS`] order.
 fn tables_by_kind(config: &HekiConfig) -> [JsonTables; 7] {
     fn object<T: Serialize>(table: &T) -> serde_json::Map<String, serde_json::Value> {
         serde_json::from_value(serde_json::json!(table)).expect("a contract table is an object")
     }
-    fn of<T: Serialize + Default>(tables: &[T]) -> JsonTables {
-        (tables.iter().map(object).collect(), object(&T::default()))
+    fn of<T: Serialize>(tables: &[T]) -> JsonTables {
+        tables.iter().map(object).collect()
     }
     [
         of(&config.write_owners),

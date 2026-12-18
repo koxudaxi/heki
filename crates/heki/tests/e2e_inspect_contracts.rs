@@ -786,8 +786,9 @@ fn an_entry_names_nothing_only_when_no_part_of_it_names_something() {
 }
 
 /// A main file whose `call-owners-defaults` table sets three keys and an included file whose
-/// own defaults table sets one of them again, with the tables of both files. `close` names the
-/// package `shop.core`, whose module `shop.core.repo` calls it.
+/// own defaults table sets one of them again, with the tables of both files, and a
+/// `readonly-returns-defaults` table writing the value a table without the key holds. `close`
+/// names the package `shop.core`, whose module `shop.core.repo` calls it.
 const DEFAULTS_CONFIG: &str = r#"include = ["more.toml"]
 
 [call-owners-defaults]
@@ -810,6 +811,14 @@ subclasses = true
 [[call-owners]]
 name = "reopen"
 targets = ["shop.models.Order.reopen"]
+
+[readonly-returns-defaults]
+deep = false
+
+[[readonly-returns]]
+name = "made"
+producers = ["shop.core.make"]
+deep = true
 "#;
 
 const MORE_CONFIG: &str = r#"[call-owners-defaults]
@@ -867,7 +876,9 @@ Defaults tables (a table that leaves a key out takes its value from here):
     subclasses = false                     1 of 3 take it, 2 set true
   call-owners-defaults (more.toml:1), for 1 call-owners table(s):
     subclasses = true  1 of 1 take it
-  Keys most of their tables set another value for: call-owners-defaults `allowed-callers`, call-owners-defaults `subclasses`.
+  readonly-returns-defaults (heki.toml:24), for 1 readonly-returns table(s):
+    deep = false  0 of 1 take it, 1 set true
+  Keys most of their tables set another value for: call-owners-defaults `allowed-callers`, call-owners-defaults `subclasses`, readonly-returns-defaults `deep`.
 "#
     );
     let (report, _) = json_of(&p, &[]);
@@ -904,6 +915,16 @@ Defaults tables (a table that leaves a key out takes its value from here):
                     { "key": "subclasses", "value": true, "tables": 1, "take": 1, "others": [] },
                 ],
             },
+            {
+                "kind": "readonly-returns", "at": { "file": "heki.toml", "line": 24 },
+                "tables": 1,
+                "keys": [
+                    {
+                        "key": "deep", "value": false, "tables": 1, "take": 0,
+                        "others": [{ "value": true, "tables": 1 }],
+                    },
+                ],
+            },
         ])
     );
 }
@@ -911,10 +932,24 @@ Defaults tables (a table that leaves a key out takes its value from here):
 /// An entry naming the package `shop.core` by its dotted name names only the code of its
 /// `__init__.py`, not the module below it that calls the target: the summary says so and gives
 /// the glob. Entries of a module, a class, or a directory without an `__init__.py` that allow
-/// nothing (`shop.models`, `shop.models.Order`, `shop.parts`) get no such note.
+/// nothing (`shop.models`, `shop.models.Order`, `shop.parts`) get no such note, nor does a
+/// package name that also names a function in one of its modules.
 #[test]
 fn an_entry_naming_a_package_whose_modules_hold_the_accesses_gets_the_glob() {
     let p = defaults_shop("inspect_contracts_package");
+    // `shop` names the package and, as a dotted suffix, the function `shop.models.shop`: it
+    // names code outside the package's `__init__.py`, so it gets no note.
+    p.write(
+        "shop/models.py",
+        &format!("{ORDER}\n\ndef shop() -> None:\n    pass\n"),
+    )
+    .write(
+        "heki.toml",
+        &format!(
+            "{DEFAULTS_CONFIG}\n[[call-owners]]\nname = \"add from shop\"\n\
+             targets = [\"shop.models.Order.add\"]\nallowed-callers = [\"shop\"]\n"
+        ),
+    );
     let (code, out, err) = p.heki(&["inspect", "--contracts"]);
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
     for section in [
