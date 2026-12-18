@@ -3688,6 +3688,36 @@ else:
         pass
 "#;
 
+/// A store through a receiver of no class of what a helper returns leaves the call of the name
+/// no exact claim on its targets, while what the call returns stays what the class's method
+/// returns: the write through it is still one of `Model.items`.
+const UNTYPED_STORES_KEEP_VALUES: &str = r#"import time
+
+from pkg.model import Model
+
+
+class Loader:
+    def __init__(self, model: Model):
+        self.model = model
+
+    def load(self) -> Model:
+        time.sleep(1)
+        return self.model
+
+
+def make(options):
+    return options.get("load")
+
+
+def install(obj, options):
+    obj.load = make(options)
+
+
+async def refresh(loader: Loader):
+    model = loader.load()  # EFF101 [heuristic]
+    model.items.append(1)  # MUT201
+"#;
+
 /// [`UNTYPED_STORES`]'s neighbours where the project derives enumerations from a builtin type:
 /// an instance of `enum.Enum` has no `__call__`, so neither a value of the builtin type (which
 /// may be one under R2) nor a member stored under a name leaves the method a candidate only.
@@ -3795,6 +3825,14 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
             ("pkg/app.py", UNTYPED_STORES_HOOKED),
         ],
         &["EFF101"],
+    );
+    check_marks(
+        "lookup_untyped_stores_keep_values",
+        &[
+            ("pkg/model.py", MODEL),
+            ("pkg/stores.py", UNTYPED_STORES_KEEP_VALUES),
+        ],
+        &["EFF101", "MUT201"],
     );
     check_marks(
         "lookup_untyped_stores_enums",

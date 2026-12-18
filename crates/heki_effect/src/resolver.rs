@@ -109,6 +109,7 @@ pub(crate) mod tables {
         pub(crate) ElsewhereHeld = "index ProjectDecls::elsewhere.held";
         pub(crate) ElsewhereUntypedAttrs = "index ProjectDecls::elsewhere.untyped_attrs";
         pub(crate) ElsewhereUntypedCallables = "index ProjectDecls::elsewhere.untyped_callables";
+        pub(crate) ElsewhereUntypedAnyCallables = "index ProjectDecls::elsewhere.untyped_any_callables";
         pub(crate) ElsewhereUntypedPastGuard = "index ProjectDecls::elsewhere.untyped_past_guard";
         pub(crate) ElsewhereUntypedDeleted = "index ProjectDecls::elsewhere.untyped_deleted";
         pub(crate) ElsewhereDeletedAttrs = "index ProjectDecls::elsewhere.deleted_attrs";
@@ -922,11 +923,10 @@ pub struct StoresElsewhere {
     /// instance of any class ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_attrs: BTreeSet<String>,
-    /// Those of them but special methods it stores a value that may be a callable to through a
-    /// receiver of no project class (`cls.get = quiet` in a class decorator, `obj.save =
-    /// get_hook(options)` with `obj` a parameter without an annotation, `session.get = fake`
-    /// with `session` a library class's instance): the lookup of the name on any class or
-    /// instance may find it ([`ProjectDecls::callable_stored_untyped`]).
+    /// Those of them but special methods it stores a function, a class or another object heki
+    /// names to through a receiver of no class at all (`cls.get = quiet` in a class decorator,
+    /// `obj.save = lambda: None` with `obj` a parameter without an annotation): the lookup of the
+    /// name on any class or instance may find it ([`ProjectDecls::callable_stored_untyped`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_callables: BTreeSet<String>,
     /// Those of them a function of its own that is no method stores through its own parameter
@@ -936,6 +936,18 @@ pub struct StoresElsewhere {
     /// ([`ProjectDecls::callable_stored_untyped`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub param_callables: BTreeSet<(String, u8, String)>,
+    /// The names but special methods it stores a value that may be a callable under, any value
+    /// but one certainly no callable, through a receiver of no project class (`obj.save =
+    /// get_hook(options)` with `obj` a parameter without an annotation, `session.get = fake`
+    /// with `session` a library class's instance), [`Self::untyped_callables`] among them: a
+    /// call of the name may run it instead of what a class binds
+    /// ([`ProjectDecls::any_callable_stored_untyped`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub untyped_any_callables: BTreeSet<String>,
+    /// Those of them a function of its own that is no method stores through its own parameter,
+    /// as [`Self::param_callables`] holds the named objects.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub param_any_callables: BTreeSet<(String, u8, String)>,
     /// The parameters a function that is no method stores an attribute of
     /// ([`FunctionDecl::stores_on_params`]) that a call of its code hands anything but a project
     /// class by its name, or leaves their default or binds through an unpacking, as
@@ -6533,9 +6545,8 @@ impl ProjectDecls {
     /// on `self` outside the body (`ClassDecl::rebound_attrs`), its class body binds it again
     /// or replaces the method's code ([`ModuleDecls::rebound_definitions`]), or another module
     /// stores into it, deletes it, or replaces its code ([`Self::rebound_elsewhere`]), or a
-    /// module stores a value that may be a callable under the name through a receiver of no
-    /// project class, which may be an instance of any class of `mro`, one outside the project
-    /// too ([`Self::callable_stored_untyped`]);
+    /// module stores a function or another named object under the name through a receiver of no
+    /// class, which may be that class or an instance of it ([`Self::callable_stored_untyped`]);
     /// or the project gives a project class of `mro` other bases (`__bases__`), or its instances
     /// another class (`__class__`); or the lookup reaches a base that names only the class a
     /// type checker reads ([`Self::declared_only_base`]) before a class binding the name. For a
@@ -6549,12 +6560,7 @@ impl ProjectDecls {
                 .split_module(c)
                 .and_then(|(m, q)| Some((m, q, m.classes.get(q)?)))
             else {
-                // An instance of a class outside the project looks the name up in its own
-                // `__dict__` first too.
-                if !found
-                    && (self.declared_only_base(c)
-                        || *untyped.get_or_init(|| self.callable_stored_untyped(name, asker)))
-                {
+                if !found && self.declared_only_base(c) {
                     return true;
                 }
                 continue;
@@ -20335,15 +20341,25 @@ impl<'a> TypeCtx<'a> {
     /// declares is ([`Self::call_targets_complete`]). A call of an attribute's value
     /// ([`Self::attribute_value`]) never is: the instance holds its own value of the name, which
     /// only the declaration ties to a class, and a class the receiver may be (R2) can define a
-    /// method of the name. A class or `super()` read by name runs what its last `class`
-    /// statement's class does only where every statement it may come from finds the method
-    /// alike ([`ProjectDecls::finds_on_every_path`]).
+    /// method of the name. Neither is a call of a name a module stores a value that may be a
+    /// callable under through a receiver of no project class
+    /// ([`ProjectDecls::any_callable_stored_untyped`]), on an instance, a class or `super()`. A
+    /// class or `super()` read by name runs what its last `class` statement's class does only
+    /// where every statement it may come from finds the method alike
+    /// ([`ProjectDecls::finds_on_every_path`]).
     fn targets_complete_on(&self, recv: Recv<'_>, method: &str, callee: &Callee) -> bool {
         if let Some(value) = self.property_value(recv, method) {
             return self.getter_alike_on_paths(recv, method)
                 && self.call_targets_complete(value.as_ref(), callee);
         }
         if self.attribute_value(recv, method).is_some() {
+            return false;
+        }
+        // An instance or a class object may hold a value a module stores under the name through
+        // a receiver of no project class, which the lookup finds first: the call may run it.
+        // What the call returns stays what the class's methods return.
+        let stored = || (self.project).any_callable_stored_untyped(method, self.asker());
+        if !matches!(recv, Recv::Ref(_)) && stored() {
             return false;
         }
         match recv {
@@ -20372,7 +20388,8 @@ impl<'a> TypeCtx<'a> {
             }
             // The class alias lookup resolved a name bound to named objects.
             Recv::Ref(owner) if self.project.is_project_class(owner) => {
-                !self.project.binds_unnamed(owner, method, false, false)
+                !stored()
+                    && !self.project.binds_unnamed(owner, method, false, false)
                     && !self.project.call_rebound(
                         &format!("{}.{method}", self.project.canonical(owner)),
                         self.asker(),
@@ -20385,14 +20402,17 @@ impl<'a> TypeCtx<'a> {
                     )
             }
             Recv::Ref(owner) => match self.followed_class(owner, method) {
-                Some(declared) => (self.project).instance_targets_complete(
-                    (&declared, LookupOn::Instance),
-                    method,
-                    Excluded::NONE,
-                    callee,
-                    self.kb,
-                    self.asker(),
-                ),
+                Some(declared) => {
+                    !stored()
+                        && (self.project).instance_targets_complete(
+                            (&declared, LookupOn::Instance),
+                            method,
+                            Excluded::NONE,
+                            callee,
+                            self.kb,
+                            self.asker(),
+                        )
+                }
                 None => {
                     let named = self
                         .project

@@ -190,6 +190,12 @@ fn untyped_callable_key(attr: &str) -> String {
     format!("^.{attr}")
 }
 
+/// The key an answer of [`ProjectDecls::any_callable_stored_untyped`] notes for a store under
+/// `attr` ([`StoresElsewhere::untyped_any_callables`]).
+fn untyped_any_callable_key(attr: &str) -> String {
+    format!("^?{attr}")
+}
+
 /// The same key for the stores under a name heki cannot read through such a receiver
 /// ([`StoresElsewhere::untyped_unnamed`]): no attribute is named `.` after the dot.
 const UNTYPED_UNNAMED_KEY: &str = "..";
@@ -814,6 +820,8 @@ struct Foreign {
     untyped: BTreeSet<String>,
     untyped_callables: BTreeSet<String>,
     param_callables: BTreeSet<(String, u8, String)>,
+    untyped_any_callables: BTreeSet<String>,
+    param_any_callables: BTreeSet<(String, u8, String)>,
     through_globals: BTreeMap<String, BTreeSet<String>>,
     untyped_past_guard: BTreeSet<String>,
     untyped_unnamed: bool,
@@ -901,6 +909,8 @@ impl Foreign {
             untyped_attrs: self.untyped,
             untyped_callables: self.untyped_callables,
             param_callables: self.param_callables,
+            untyped_any_callables: self.untyped_any_callables,
+            param_any_callables: self.param_any_callables,
             handed_unknown: BTreeSet::new(),
             escaped: BTreeSet::new(),
             through_globals: self.through_globals,
@@ -933,6 +943,7 @@ impl Foreign {
             && out.hook_sites.is_empty()
             && out.handed_classes.is_empty()
             && out.param_callables.is_empty()
+            && out.param_any_callables.is_empty()
             && out.state_set_on.is_empty());
         any.then_some(out)
     }
@@ -3571,6 +3582,8 @@ struct Classifier<'c, 'f> {
     declared: &'c dyn Fn(&str) -> Option<Ty>,
     unfixed: &'c Unfixed<'c>,
     budget: Budget,
+    /// The answers of [`Self::may_be_handed`] by value: many stores of one value walk it once.
+    handed: RefCell<FxHashMap<VarId, bool>>,
 }
 
 impl<'c, 'f> Classifier<'c, 'f> {
@@ -3591,6 +3604,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             declared,
             unfixed,
             budget: Budget::of_function("store targets", s.f),
+            handed: RefCell::default(),
         }
     }
 
@@ -4415,6 +4429,12 @@ impl<'c, 'f> Classifier<'c, 'f> {
         }
     }
 
+    /// Whether inference gives the receiver `obj` no class (a parameter without an annotation),
+    /// or one any object is of (`object`, `Any`): it may be any class or any instance.
+    fn of_no_class(&self, obj: VarId) -> bool {
+        (self.types.ty(obj)).is_none_or(|t| t.obj().is_some_and(|o| of_any_class(&o.class)))
+    }
+
     /// Whether the receiver `obj`, which holds no instance of a class whose stores are joined
     /// ([`Self::holders`]), may hold an instance: inference gives it no class (a parameter
     /// without an annotation), or classes outside the project (`object` and `Any` too, which any
@@ -4517,7 +4537,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// the budget it may be.
     fn may_be_none(&self, value: VarId) -> bool {
         let shape = &self.s.shape;
-        self.reached_by(value, |v| {
+        let none = |v: VarId| {
             matches!(
                 shape.inst(v).map(|i| &i.kind),
                 Some(InstKind::Const {
@@ -4525,17 +4545,67 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     ..
                 })
             )
+        };
+        self.reached_by(value, none, |_| None)
+    }
+
+    /// Whether a call of the attribute a store binds to `value` may run it: an object heki
+    /// names, a function or a class among them, a partial or getter object, or a `Callable`; or a
+    /// value of a type heki does not know, of any class or of a protocol (any class implementing
+    /// it) that may come from a caller ([`Self::may_be_handed`]), which may make it any function
+    /// (`def install(obj, callback=quiet): obj.save = callback`).
+    fn may_be_callable(&self, value: &StoredValue<'_>) -> bool {
+        let project = self.cx.project;
+        value.ty.is_some_and(|t| match t {
+            Some(t) => {
+                matches!(
+                    t.through_open(),
+                    Ty::Ref(_) | Ty::Class(_) | Ty::OneOf(_) | Ty::Partial(..) | Ty::Getter(_)
+                ) || (t.members().iter()).any(|o| is_any_callable(&o.class))
+                    || ((t.members().iter())
+                        .any(|o| of_any_class(&o.class) || project.is_protocol(&o.class))
+                        && self.may_be_handed(value.var))
+            }
+            None => self.may_be_handed(value.var),
         })
     }
 
-    /// Whether a call of the attribute a store binds to `value` may run it: any value but one
-    /// certainly no callable. That is a value of a type whose every instance lacks `__call__`
+    /// Whether `value` may come from a caller: a parameter of the function (what a caller passes
+    /// or its default) or a variable of an enclosing function it reads (`hook` in `def
+    /// make(hook): def install(obj): obj.save = hook`), reached through copies and branches
+    /// (`callback or quiet`), or read out of one: an item, an element, an attribute, or what a
+    /// method of it returns (`args[0]`, `kwargs["flush"]`, `for hook in hooks`,
+    /// `options.on_save`, `kwargs.get("flush")`). Past the budget it may. Each value is walked
+    /// once, so many stores of it spend no more of the budget.
+    fn may_be_handed(&self, value: VarId) -> bool {
+        let shape = &self.s.shape;
+        let handed = |v: VarId| {
+            matches!(shape.def(v), Def::Param)
+                || matches!(
+                    shape.inst(v).map(|i| &i.kind),
+                    Some(InstKind::LoadDeref { .. })
+                )
+        };
+        let read_out_of = |v: VarId| match &shape.inst(v)?.kind {
+            InstKind::SubscriptLoad { obj, .. } | InstKind::AttrLoad { obj, .. } => Some(*obj),
+            InstKind::MethodCall { recv, .. } => Some(*recv),
+            InstKind::IterNext { iter, .. } => Some(*iter),
+            InstKind::MakeIter { iterable, .. } => Some(*iterable),
+            _ => None,
+        };
+        *(self.handed.borrow_mut().entry(value))
+            .or_insert_with(|| self.reached_by(value, handed, read_out_of))
+    }
+
+    /// Whether `value` may be a callable at all: any value but one certainly no callable, the
+    /// test of the stores that leave a call of the name no exact claim on its targets
+    /// ([`ProjectDecls::any_callable_stored_untyped`]). That is a value of a type whose every instance lacks `__call__`
     /// ([`ProjectDecls::never_has`]: a constant, a display, what `len()` returns, an instance of
     /// a project class without it), or a data value a loader builds ([`Self::loaded_data`]).
     /// A value heki does not type, a named object, a `Callable`, or a value of any class, of a
     /// protocol or of a library class may be one (`get_hook(options)`, `next(iter(hooks))`,
     /// `getattr(settings, "on_save", quiet)`, a parameter).
-    fn may_be_callable(&self, value: &StoredValue<'_>) -> bool {
+    fn may_hold_callable(&self, value: &StoredValue<'_>) -> bool {
         let (project, asker, kb) = (self.cx.project, self.cx.asker(), self.cx.kb);
         let no_callable = |t: &Ty| {
             !t.is_open()
@@ -4558,9 +4628,14 @@ impl<'c, 'f> Classifier<'c, 'f> {
             .is_some_and(|e| e.data_value.is_some())
     }
 
-    /// Whether a value `source` picks reaches `value` through copies and branches. Past the
-    /// budget one may.
-    fn reached_by(&self, value: VarId, source: impl Fn(VarId) -> bool) -> bool {
+    /// Whether a value `source` picks reaches `value` through copies and branches, and from the
+    /// value an instruction reads (`also`). Past the budget one may.
+    fn reached_by(
+        &self,
+        value: VarId,
+        source: impl Fn(VarId) -> bool,
+        also: impl Fn(VarId) -> Option<VarId>,
+    ) -> bool {
         let shape = &self.s.shape;
         let f = self.s.f;
         let next = |v: VarId, out: &mut Vec<VarId>| match shape.def(v) {
@@ -4572,6 +4647,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 if let Some(InstKind::Copy { src, .. }) = shape.inst(v).map(|i| &i.kind) {
                     out.push(*src);
                 }
+                out.extend(also(v));
             }
             Def::Param | Def::None => {}
         };
@@ -4607,19 +4683,31 @@ impl<'c, 'f> Classifier<'c, 'f> {
             }
             // A special method stored through a parameter binds on the classes handed to it
             // ([`ProjectDecls::hooked_class`]); on an instance it binds nothing a lookup finds.
-            if !is_special_name(attr)
-                && self.of_no_project_class(obj)
-                && self.may_be_callable(&value)
+            // A value that may be a callable leaves a call of the name no exact claim on its
+            // targets. One that may be a function a caller hands, or a named one, also leaves
+            // what the call returns open.
+            let special = is_special_name(attr);
+            let opens = !special && self.of_no_class(obj) && self.may_be_callable(&value);
+            if opens
+                || (!special && self.of_no_project_class(obj) && self.may_hold_callable(&value))
             {
+                let foreign = &mut out.foreign;
                 match self
                     .own_param_of(obj)
                     .filter(|_| self.s.f.owner_class_qualname.is_none())
                 {
                     Some((fqn, k)) => {
-                        (out.foreign.param_callables).insert((fqn, k, attr.to_owned()));
+                        let stored = (fqn, k, attr.to_owned());
+                        if opens {
+                            foreign.param_callables.insert(stored.clone());
+                        }
+                        foreign.param_any_callables.insert(stored);
                     }
                     None => {
-                        out.foreign.untyped_callables.insert(attr.to_owned());
+                        if opens {
+                            foreign.untyped_callables.insert(attr.to_owned());
+                        }
+                        foreign.untyped_any_callables.insert(attr.to_owned());
                     }
                 }
             }
@@ -6030,6 +6118,10 @@ pub(super) struct Elsewhere {
     /// The attributes some module stores a named object to through a receiver of no class
     /// ([`StoresElsewhere::untyped_callables`]), with the code that sees the store ([`seen_by`]).
     untyped_callables: Metered<FxHashMap<String, Asker>, tables::ElsewhereUntypedCallables>,
+    /// The attributes some module stores a value that may be a callable to through a receiver
+    /// of no project class ([`StoresElsewhere::untyped_any_callables`]), with the code that sees
+    /// the store ([`seen_by`]).
+    untyped_any_callables: Metered<FxHashMap<String, Asker>, tables::ElsewhereUntypedAnyCallables>,
     /// Those of them some module stores past the guard of a frozen class
     /// ([`StoresElsewhere::untyped_past_guard`]).
     untyped_past_guard: Metered<FxHashSet<String>, tables::ElsewhereUntypedPastGuard>,
@@ -6109,6 +6201,9 @@ type HandedClasses = FxHashMap<(String, u8), FxHashMap<String, Asker>>;
 #[derive(Default)]
 struct ParamStores {
     names: FxHashMap<(String, u8), FxHashMap<String, Asker>>,
+    /// The names under which they store values that may be callables
+    /// ([`StoresElsewhere::param_any_callables`]).
+    any_names: FxHashMap<(String, u8), FxHashMap<String, Asker>>,
     unknown: FxHashSet<(String, u8)>,
     /// [`StoresElsewhere::escaped`].
     escaped: FxHashSet<String>,
@@ -6246,6 +6341,8 @@ impl Elsewhere {
         out.extend(untyped.map(|attr| untyped_key(attr)));
         let callables = changed_keys(&self.untyped_callables, &after.untyped_callables);
         out.extend(callables.into_iter().map(|attr| untyped_callable_key(attr)));
+        let any = changed_keys(&self.untyped_any_callables, &after.untyped_any_callables);
+        out.extend(any.into_iter().map(|attr| untyped_any_callable_key(attr)));
         if self.untyped_unnamed != after.untyped_unnamed {
             out.insert(UNTYPED_UNNAMED_KEY.to_owned());
         }
@@ -6355,6 +6452,12 @@ impl ProjectDecls {
                     Asker::of(m.test_module),
                 );
             }
+            for attr in &stores.untyped_any_callables {
+                seen_by(
+                    out.untyped_any_callables.entry(attr.clone()),
+                    Asker::of(m.test_module),
+                );
+            }
             out.untyped_unnamed |= stores.untyped_unnamed;
             out.untyped_past_guard
                 .extend(stores.untyped_past_guard.iter().cloned());
@@ -6406,6 +6509,12 @@ impl ProjectDecls {
             for (fqn, k, attr) in &stores.param_callables {
                 let names = through_params
                     .names
+                    .entry((self.canonical(fqn), *k))
+                    .or_default();
+                seen_by(names.entry(attr.clone()), by);
+            }
+            for (fqn, k, attr) in &stores.param_any_callables {
+                let names = (through_params.any_names)
                     .entry((self.canonical(fqn), *k))
                     .or_default();
                 seen_by(names.entry(attr.clone()), by);
@@ -6499,14 +6608,14 @@ impl ProjectDecls {
         handovers: &Handovers,
         through_params: &ParamStores,
     ) {
-        if hook_params.is_empty() && through_params.names.is_empty() {
+        if hook_params.is_empty() && through_params.any_names.is_empty() {
             return;
         }
         let mut got = handed;
         let handing: FxHashSet<&(String, u8)> = handovers.values().flat_map(|h| h.keys()).collect();
         // The functions storing named objects through a parameter that a class decorator
         // applies: it leaves every parameter but the first its default.
-        let storing: FxHashSet<&str> = (through_params.names.keys())
+        let storing: FxHashSet<&str> = (through_params.any_names.keys())
             .map(|k| k.0.as_str())
             .collect();
         let mut decorating: FxHashSet<String> = FxHashSet::default();
@@ -6556,7 +6665,7 @@ impl ProjectDecls {
         // hands it a parameter of its own, and no code reads the function otherwise. The calls
         // noted are those of a parameter the function's own statements store on
         // (`FunctionDecl::stores_on_params`): a store of another form leaves them unknown.
-        for (key, names) in &through_params.names {
+        for (key, any_names) in &through_params.any_names {
             let classes = handed_to(&any, &budget, key, (&got, handovers), None);
             let calls_noted = (self.split_module(&key.0))
                 .and_then(|(module, qualname)| module.functions.get(qualname))
@@ -6574,7 +6683,10 @@ impl ProjectDecls {
             if !open {
                 continue;
             }
-            for (name, stored_by) in names {
+            for (name, stored_by) in any_names {
+                seen_by(out.untyped_any_callables.entry(name.clone()), *stored_by);
+            }
+            for (name, stored_by) in through_params.names.get(key).into_iter().flatten() {
                 seen_by(out.untyped_callables.entry(name.clone()), *stored_by);
             }
         }
@@ -6801,8 +6913,8 @@ impl ProjectDecls {
         self.attr_stored_untyped_by_name(attr) || self.elsewhere.untyped_unnamed
     }
 
-    /// Whether a module whose stores the code `asker` names sees stores a value that may be a
-    /// callable under `attr` through a receiver of no project class
+    /// Whether a module whose stores the code `asker` names sees stores a named object (a
+    /// function, a class) under `attr` through a receiver of no class
     /// ([`StoresElsewhere::untyped_callables`]): any class or instance may then hold it. Through
     /// a parameter of a function, only where the project's class decorators and calls handing it
     /// a class by name are not all its uses ([`StoresElsewhere::param_callables`]): otherwise
@@ -6810,6 +6922,19 @@ impl ProjectDecls {
     pub(super) fn callable_stored_untyped(&self, attr: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_callable_key(attr)));
         (self.elsewhere.untyped_callables.get(attr)).is_some_and(|by| sees(*by, asker))
+    }
+
+    /// Whether a module whose stores the code `asker` names sees stores a value that may be a
+    /// callable under `attr` through a receiver of no project class (a parameter without an
+    /// annotation, `Any`, a protocol, an instance of a library class), as
+    /// [`Self::callable_stored_untyped`] says of a named object
+    /// ([`StoresElsewhere::untyped_any_callables`]): any value but one certainly no callable.
+    /// Any instance may then hold it, so a call of the name may run it instead of what the
+    /// class binds: the call's targets are not all it may run, while what it returns stays
+    /// what the class's method returns.
+    pub(crate) fn any_callable_stored_untyped(&self, attr: &str, asker: Asker) -> bool {
+        self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_any_callable_key(attr)));
+        (self.elsewhere.untyped_any_callables.get(attr)).is_some_and(|by| sees(*by, asker))
     }
 
     /// Whether some module stores `attr` by name through a receiver of no class heki knows

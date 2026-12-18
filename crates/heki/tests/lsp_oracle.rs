@@ -5803,8 +5803,8 @@ fn steps_library_subclass_state() -> Vec<Step> {
     const USE: &str = "import time\n\nimport requests\n\nfrom pkg.libsub_classes import Offline\n\n\ndef read(client: Offline, url):\n    return client.get(url)\n\n\ndef wait(session: requests.Session, disabled):\n    with session:\n        if disabled:\n            raise ValueError()\n        time.sleep(1)\n\n\nasync def fetch(url):\n    read(Offline(), url)\n\n\nasync def pause(disabled):\n    wait(requests.Session(), disabled)\n";
     const FETCH: &str =
         "import requests\n\n\nasync def fetch(url):\n    return requests.Session().get(url)\n";
-    const HOOKS: &str = "def install(obj, options):\n    obj.get = options[\"get\"]\n";
-    const HOOKS_DISPLAY: &str = "def install(obj, options):\n    obj.get = [options]\n";
+    const HOOKS: &str = "def make(options):\n    return options.get(\"get\")\n\n\ndef install(obj, options):\n    obj.get = make(options)\n";
+    const HOOKS_DISPLAY: &str = "def make(options):\n    return options.get(\"get\")\n\n\ndef install(obj, options):\n    obj.get = [make(options)]\n";
     let init = SUBS.replace(
         "    def describe(self):\n        return \"offline\"",
         "    def __init__(self):\n        super().__init__(transport=httpx.MockTransport(print))",
@@ -5844,9 +5844,9 @@ fn steps_library_subclass_state() -> Vec<Step> {
         )
         .reported("pkg/libsub_use.py", &[(20, "EFF101"), (24, "EFF101")]),
         // An instance of the library class looks a name up in its own `__dict__` first too:
-        // a store under it through a receiver of no class of a value that may be a callable
-        // leaves the library's method a candidate only (`ProjectDecls::lookup_rebound`), a
-        // display does not.
+        // a store under it through a receiver of no class of a value that may be a callable, what
+        // a helper returns, leaves the library's method a candidate only
+        // (`ProjectDecls::any_callable_stored_untyped`), a display does not.
         Step::new(
             "a call of a library class's method",
             vec![Action::Create("pkg/libsub_fetch.py", FETCH.to_owned())],
