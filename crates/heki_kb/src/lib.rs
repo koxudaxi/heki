@@ -656,6 +656,11 @@ pub struct RaisesRow {
     /// which is one. Empty: every value the call is given counts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arguments: Vec<RaisesArgument>,
+    /// The flags that rule the class out: the call does not raise it where one of these is given
+    /// the constant `True` (`Path.unlink(missing_ok=True)` raises no `FileNotFoundError`). A
+    /// `*args` or `**kwargs` may carry the flag, so the row stays.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unless: Vec<RaisesArgument>,
 }
 
 /// A parameter of a call, as it is passed: by keyword `name`, or by position `index` among the
@@ -8528,6 +8533,29 @@ mod tests {
         ),
     ];
 
+    /// `(call, class, (name, index) of the flag that rules it out)` of the [`RaisesRow`]s with
+    /// `unless`: `shutil.rmtree(ignore_errors=True)` raises nothing, `Path.unlink(missing_ok=True)`
+    /// no `FileNotFoundError` (`os.unlink` has no such flag). The index counts after the receiver,
+    /// or after the first argument of a module function: `rmtree(path, ignore_errors)` is 0.
+    const RAISES_UNLESS: &[(&str, &str, RaisesParam)] = &[
+        (
+            "shutil.rmtree",
+            "builtins.FileNotFoundError",
+            ("ignore_errors", 0),
+        ),
+        (
+            "shutil.rmtree",
+            "builtins.PermissionError",
+            ("ignore_errors", 0),
+        ),
+        ("shutil.rmtree", "builtins.OSError", ("ignore_errors", 0)),
+        (
+            "pathlib.Path.unlink",
+            "builtins.FileNotFoundError",
+            ("missing_ok", 0),
+        ),
+    ];
+
     /// The calls with a `raises` column, as the documentation of each says.
     const RAISES: &[(&str, RaisesRows)] = &[
         (
@@ -9125,6 +9153,14 @@ mod tests {
                                         index: *index,
                                     })
                                     .collect(),
+                                unless: RAISES_UNLESS
+                                    .iter()
+                                    .filter(|(row, c, _)| *row == symbol.as_str() && c == class)
+                                    .map(|(.., (name, index))| RaisesArgument {
+                                        name: (*name).to_owned(),
+                                        index: *index,
+                                    })
+                                    .collect(),
                             })
                             .collect()
                     });
@@ -9423,6 +9459,7 @@ mod tests {
                 on: RaisesOn::Environment,
                 before: Some("3.13".to_owned()),
                 arguments: Vec::new(),
+                unless: Vec::new(),
             }]
         );
         let wrong = "[[entries]]\nsymbol = \"m.f\"\nraises = [{ class = \"builtins.ValueError\", on = \"user\" }]\n";

@@ -19042,6 +19042,9 @@ pub(crate) struct Alternative {
     /// The member of a union receiver whose call it is, when no other member gives the same
     /// targets: the call runs them only on an instance of that member.
     pub(crate) member: Option<UnionMember>,
+    /// The classes of a union receiver whose method it is: none for a named object and for the
+    /// target standing for those heki does not resolve.
+    pub(crate) classes: Vec<String>,
 }
 
 /// A member of a union a call's receiver may be an instance of ([`Alternative::member`]).
@@ -19071,6 +19074,10 @@ fn alternatives(
         .map(|(_, (callee, member))| Alternative {
             callee: callee.clone(),
             member: member.clone().filter(|_| once(callee)),
+            classes: (all.iter())
+                .filter(|(c, _)| c == callee)
+                .filter_map(|(_, m)| m.as_ref().map(|m| m.class.clone()))
+                .collect(),
         })
         .collect();
     let resolved = out.iter().any(|a| !matches!(a.callee, Callee::Unresolved));
@@ -19469,6 +19476,9 @@ pub struct TypeCtx<'a> {
     /// lambda and position ([`crate::lambdas::lambda_param_types`]), and whether heki guessed
     /// the classes rather than read them from an annotation.
     pub(crate) lambda_params: FxHashMap<(heki_ir::FunctionId, usize), (Ty, bool)>,
+    /// What the module's stores into the attributes of its classes' instances tell of the
+    /// values a read finds there, built on first use (`summary::BindingTests`).
+    pub(crate) binding_tests: crate::summary::BindingTests,
     /// The types this context keeps for, or shares with, the contexts of the same pass that
     /// infer alike ([`Self::keeping_types`]).
     kept: Option<(&'a crate::infer::KeptTypes, crate::infer::Keeping)>,
@@ -19609,6 +19619,7 @@ impl<'a> TypeCtx<'a> {
             fixture_bindings: RefCell::default(),
             fixture_plugins: RefCell::default(),
             loaded_plugins: OnceCell::default(),
+            binding_tests: crate::summary::BindingTests::default(),
             lambda_params: FxHashMap::default(),
             kept: None,
         }
@@ -20105,6 +20116,8 @@ impl<'a> TypeCtx<'a> {
     /// or class: a protocol's implementations, a project subclass's override of a library
     /// class's method, a class heki finds no such method on, or a library class with catalog
     /// states leave them open.
+    ///
+    /// Each target comes with the classes whose method it is ([`Alternative::classes`]).
     pub(crate) fn alternative_method_callees(
         &self,
         recv: &Val,
@@ -20113,11 +20126,11 @@ impl<'a> TypeCtx<'a> {
         let has = |owner: &&String| !self.project.lacks_member(owner, method, self.kb);
         let (callees, complete): (Vec<(Callee, Option<UnionMember>)>, bool) = match recv {
             Val::OneOf(fqns) => {
-                let owners: Vec<&String> = fqns.iter().filter(has).collect();
-                let callees: Vec<Callee> = (owners.iter())
+                let objects: Vec<&String> = fqns.iter().filter(has).collect();
+                let callees: Vec<Callee> = (objects.iter())
                     .map(|f| self.method_call_targets(Some(Recv::Ref(f)), method))
                     .collect();
-                let complete = (owners.iter().zip(&callees))
+                let complete = (objects.iter().zip(&callees))
                     .all(|(f, callee)| self.targets_complete_on(Recv::Ref(f), method, callee));
                 (callees.into_iter().map(|c| (c, None)).collect(), complete)
             }

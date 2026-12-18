@@ -1051,8 +1051,10 @@ const OWN_BASE: &str =
     "class Box:\n    def __init__(self, items=None):\n        self.items = items or []\n";
 const OWN_SUB: &str = "from pkg.own_base import Box\n\n\nclass Bag(Box):\n    def order(self):\n        return sorted(self.items)\n";
 // A cache in an item of a global (`MUT112`): the caller takes what the function returns out of it
-// before changing it, until the function keeps it under another key.
+// before changing it, until the function keeps it under another key or another module fills it.
 const OWN_CACHE: &str = "_cache = {}\n\n\ndef rows(path):\n    try:\n        return _cache[\"rows\"]\n    except KeyError:\n        made = []\n        if not path:\n            return made\n        _cache[\"rows\"] = made\n        return made\n\n\ndef add(path):\n    found = rows(path)\n    _cache.pop(\"rows\", None)\n    found.append(1)\n";
+const OWN_CACHE_FILL: &str =
+    "from pkg.own_cache import _cache\n\n\ndef put(rows):\n    _cache[\"rows\"] = rows\n";
 const OWN_SUB_SORTING: &str = "from pkg.own_base import Box\n\n\nclass Bag(Box):\n    def order(self):\n        self.items.sort()\n";
 // `raise X from None` (`MUT112`): a handler raising what a helper in another module makes of the
 // caught exception, a new one on every path, then the exception itself for the helper's own class.
@@ -12240,8 +12242,10 @@ fn steps_hash_writers() -> Vec<Step> {
 /// (`EffectSummary::return_origins`), also when the wrapper hands it a call's result
 /// (`ReturnOrigins::returned`), a call's constant argument rules out the returns a test of the
 /// parameter keeps from it (`ReturnOrigins::ways`), a store in `self.<attr>` follows the in-place changes
-/// that the methods of its class family make in other modules (`heki_rules::family_readers`), and a
-/// `raise ... from None` follows a helper returning the caught exception.
+/// that the methods of its class family make in other modules (`heki_rules::family_readers`), a
+/// removal from a cache leaves its item held while another module fills the cache
+/// (`ProjectDecls::grown_elsewhere`), and a `raise ... from None` follows a helper returning the
+/// caught exception.
 fn steps_mut112() -> Vec<Step> {
     vec![
         Step::new(
@@ -12255,6 +12259,16 @@ fn steps_mut112() -> Vec<Step> {
         Step::new(
             "the cache keeps it under the key the caller removes again",
             vec![save("pkg/own_cache.py", OWN_CACHE)],
+        )
+        .absent(&[("pkg/own_cache.py", "MUT112")]),
+        Step::new(
+            "another module fills the item with an object its caller holds",
+            vec![Action::Create("pkg/own_cache_fill.py", OWN_CACHE_FILL.to_owned())],
+        )
+        .present(&[("pkg/own_cache.py", "MUT112")]),
+        Step::new(
+            "the module filling the cache is deleted",
+            vec![Action::Delete("pkg/own_cache_fill.py")],
         )
         .absent(&[("pkg/own_cache.py", "MUT112")]),
         // The summaries carry the facts of `MUT112` and `MUT113` only while a rule reads them
@@ -19097,6 +19111,38 @@ fn lsp_diagnostics_equal_a_full_check_as_another_file_binds_a_method_again() {
         )
         .present(heuristic)
         .absent(exact),
+    ];
+    run_steps(s, &steps);
+}
+
+const BOUND_SRC: &str = "import asyncio\nfrom os import PathLike\nfrom pathlib import Path\nfrom typing import IO, cast\n\n\nclass Source:\n    def __init__(self, src: object) -> None:\n        self._input = src\n        self._file = cast(\"IO[bytes]\", src) if hasattr(src, \"read\") else None\n\n    def open(self):\n        if isinstance(self._input, PathLike):\n            self._file = Path(self._input).open(\"rb\")\n\n    def rewind(self):\n        if self._file is not None:\n            self._file.seek(0)\n\n    async def arewind(self):\n        if isinstance(self._input, PathLike):\n            await asyncio.to_thread(self.rewind)\n        else:\n            self.rewind()\n";
+const BOUND_SUB: &str = "from pathlib import Path\n\nfrom pkg.bound_src import Source\n\n\nclass Reopened(Source):\n    def reopen(self, name: str):\n        self._file = Path(name).open(\"rb\")\n";
+const BOUND_SUB_PLAIN: &str =
+    "from pkg.bound_src import Source\n\n\nclass Reopened(Source):\n    pass\n";
+
+/// A file stored only under `isinstance(self._input, PathLike)` is not read on the branch a
+/// caller takes where that test failed, until a subclass in another file stores one under no
+/// test, and again once that store goes.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_as_another_file_stores_an_attribute_under_no_test() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/bound_src.py", BOUND_SRC.to_owned()),
+    ];
+    let s = Session::start_with("lsp_oracle_bound_attr", OPEN_RESULTS_CONFIG, files, false);
+    let reported: &[(&str, &str)] = &[("pkg/bound_src.py", "EFF105 [heuristic]")];
+    let steps = [
+        Step::new("initial index", Vec::new()).absent(reported),
+        Step::new(
+            "a subclass in another file stores a file under no test",
+            vec![Action::Create("pkg/bound_sub.py", BOUND_SUB.to_owned())],
+        )
+        .present(reported),
+        Step::new(
+            "the subclass drops the store",
+            vec![save("pkg/bound_sub.py", BOUND_SUB_PLAIN)],
+        )
+        .absent(reported),
     ];
     run_steps(s, &steps);
 }
