@@ -16808,8 +16808,11 @@ fn rebound_imports(
         if decls.alias_paths.contains_key(name) {
             return false;
         }
-        let (reaching, _) = bindings.last().last_of(&bindings.shape, at);
-        (reaching.iter()).any(|&i| !kept.contains(&(name, at[i].1)))
+        // A lone binding is the import's own: the dominators are built only past it.
+        at.len() > 1 && {
+            let (reaching, _) = bindings.last().last_of(&bindings.shape, at);
+            (reaching.iter()).any(|&i| !kept.contains(&(name, at[i].1)))
+        }
     };
     decls
         .imports
