@@ -1508,8 +1508,8 @@ async def through_the_package_here(url):
 "#;
 
 /// Reads of the submodule [`SUBMODULE_SWAP`] replaces: through the package's attribute, an
-/// import of it by another name, and a from-import of it from the package, also as a base and in
-/// an annotation; and a from-import of its class, which reads the submodule itself.
+/// import of it by another name, and a from-import of it from the package. A from-import of its
+/// class reads the submodule itself.
 const SUBMODULE_READ: &str = r#"from pkg import swap
 import pkg.models
 import pkg.models as aliased

@@ -7789,8 +7789,8 @@ impl ProjectDecls {
             let bound_elsewhere;
             let rebound = || self.import_rebound(m, first, how.asker());
             // An import of a submodule reads its package's attribute (`from pkg import model`,
-            // `import pkg.model as m`), which may hold another object ([`Self::submodule_rebound`]);
-            // one the chase ends at is asked above.
+            // `import pkg.model as m`), which may hold another object ([`Self::submodule_rebound`]).
+            // One the chase ends at is asked above.
             let swapped = |target: &str| {
                 tail.is_some()
                     && (self.module(target)).is_some_and(|t| self.submodule_rebound(t, how.asker()))
@@ -12175,7 +12175,7 @@ impl ProjectDecls {
             || {
                 let along = |mro: &[String]| self.class_row_along(mro, attr, kb, asker);
                 match subclasses {
-                    // Every class the value may be gives the class; the row is one candidate when
+                    // Every class the value may be gives the class. The row is one candidate when
                     // it is for one of them.
                     true => {
                         let open = std::cell::Cell::new(false);
