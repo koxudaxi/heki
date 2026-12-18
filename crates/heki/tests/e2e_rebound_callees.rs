@@ -1399,6 +1399,13 @@ def enable_gis(module):
 enable_gis(compat)
 "#;
 
+const HANDED_BASE_STORED: &str = r#"from django.contrib.gis.db import models
+
+from pkg import compat
+
+compat.models = models
+"#;
+
 /// A store through a parameter is read by a call through the name alone: a class statement
 /// reading its base through the name keeps the lookups its bases give, as before.
 #[test]
@@ -1409,6 +1416,21 @@ fn a_base_read_through_a_name_a_helper_stores_into_keeps_its_lookups() {
             ("pkg/compat.py", HANDED_BASE_COMPAT),
             ("pkg/service.py", HANDED_BASE_SERVICE),
             ("pkg/store.py", HANDED_BASE_STORE),
+        ],
+    );
+}
+
+/// A module storing another module into the import name directly (`compat.models = models`):
+/// the base may be another class, so a manager the catalog gives past it is one candidate.
+#[test]
+fn a_base_read_through_a_name_another_module_stores_into_gives_one_candidate_manager() {
+    let service = HANDED_BASE_SERVICE.replace("# EFF101", "# EFF101 [heuristic]");
+    check_marks(
+        "base_through_a_stored_name",
+        &[
+            ("pkg/compat.py", HANDED_BASE_COMPAT),
+            ("pkg/service.py", &service),
+            ("pkg/store.py", HANDED_BASE_STORED),
         ],
     );
 }
