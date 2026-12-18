@@ -1194,6 +1194,7 @@ fn import_names_their_module_binds_once_are_exact_targets() {
 /// of them its own helper, and a function they store another object into the same way.
 const HANDED_IMPORTS: &str = r#"import time
 
+import pkg.models as models
 import pkg.models as by_call
 import pkg.models as by_keyword
 import pkg.models as by_default
@@ -1202,10 +1203,19 @@ import pkg.models as by_setattr
 import pkg.models as by_own_helper
 import pkg.models as typed
 import pkg.models as kept
+from pkg.models import Backend
 
 
 def fetch(url):
     time.sleep(1)
+
+
+class Client:
+    def fetch(self, url):
+        time.sleep(1)
+
+
+client = Client()
 
 
 def install_here(module, value):
@@ -1246,12 +1256,25 @@ async def through_kept(url):
 
 async def through_fetch(url):
     fetch(url)  # EFF101 [heuristic]
+
+
+async def through_a_reexported_class(url):
+    Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_its_own_module(url):
+    models.Backend().get(url)  # EFF101
+
+
+async def through_a_client_of_the_same_class(url):
+    client.fetch(url)  # EFF101
 "#;
 
 /// The helpers storing through their parameter, by name and through `setattr`, one through a
 /// default naming [`HANDED_IMPORTS`], one reached through another function handing its own
 /// parameter on, one typed as any module, and the calls handing them the module by position, by
-/// keyword, and not at all.
+/// keyword, and not at all. One replaces a class the module imports from another module, and one
+/// stores a client of the class the module's own client is of.
 /// One stores into another name, and one is handed another module.
 const HANDED_HELPERS: &str = r#"from types import ModuleType
 
@@ -1294,6 +1317,14 @@ def store_other(module):
     module.other = remote
 
 
+def replace_backend(module):
+    module.Backend = remote.Backend
+
+
+def configure(module):
+    module.client = handed.Client()
+
+
 def keep(module):
     module.kept = remote
 
@@ -1306,6 +1337,8 @@ set_by_name(handed)
 install_typed(handed)
 replace_fetch(handed)
 store_other(handed)
+replace_backend(handed)
+configure(handed)
 keep(remote)
 handed.install_here(handed, remote)
 "#;
@@ -1314,7 +1347,9 @@ handed.install_here(handed, remote)
 /// through its parameter (untyped or typed as any module) once a call hands the helper the
 /// module by name, by keyword, as the parameter's default, or through a parameter of another
 /// function handed on to it, also a helper of the module itself: a call through the name is then
-/// no exact target. A store into another name, and a store into another module, keep it.
+/// no exact target. A store into another name, and a store into another module, keep it, as do
+/// the module a replaced import name was imported from, and a store of a value of the class the
+/// name held.
 #[test]
 fn a_name_a_helper_stores_into_through_its_parameter_is_no_exact_target() {
     check_marks(
@@ -1360,8 +1395,8 @@ async def through_the_package_here(url):
 "#;
 
 /// Reads of the submodule [`SUBMODULE_SWAP`] replaces: through the package's attribute, an
-/// import of it by another name, and a from-import of it from the package; and a from-import of
-/// its class, which reads the submodule itself.
+/// import of it by another name, and a from-import of it from the package, also as a base and in
+/// an annotation; and a from-import of its class, which reads the submodule itself.
 const SUBMODULE_READ: &str = r#"from pkg import swap
 import pkg.models
 import pkg.models as aliased
@@ -1383,6 +1418,15 @@ async def through_a_from_import(url):
 
 async def through_the_submodule(url):
     Backend().get(url)  # EFF101
+
+
+class Adapter(models.Backend):
+    async def load(self, url):
+        super().get(url)  # EFF101 [heuristic]
+
+
+async def annotated(client: models.Backend, url):
+    client.get(url)  # EFF101 [heuristic]
 "#;
 
 /// A package's attribute naming its submodule holds what code stores into it: a read of the

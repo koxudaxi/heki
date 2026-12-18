@@ -13,11 +13,11 @@
 use super::init_containers::Paths;
 use super::{
     ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, ClassDecorator, ConstructionFacts,
-    ConstructionSite, HookSite, InitStep, KeyKind, ModuleDecls, ProjectDecls, RestoreStores,
-    RestoredBy, StateKeys, StoreDependency, StoreFallbacks, StoreTarget, StoredElsewhere,
-    StoredName, StoresElsewhere, Table, TypeCtx, UnsetPath, aliases_of, is_any_callable,
-    is_any_module, is_summarized_function, kept_in_declarations, names_in_one, of_any_class,
-    own_class_swap, self_aliases, tables,
+    ConstructionSite, HookSite, InitStep, KeyKind, ModuleDecls, ParamGlobal, ProjectDecls,
+    RestoreStores, RestoredBy, StateKeys, StoreDependency, StoreFallbacks, StoreTarget,
+    StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx, UnsetPath, aliases_of,
+    is_any_callable, is_any_module, is_summarized_function, kept_in_declarations, names_in_one,
+    of_any_class, own_class_swap, self_aliases, tables,
 };
 use crate::ModuleInput;
 use crate::infer::{Inferred, Keeping, KeptTypes};
@@ -815,6 +815,7 @@ struct Foreign {
     untyped: BTreeSet<String>,
     untyped_callables: BTreeSet<String>,
     param_callables: BTreeSet<(String, u8, String)>,
+    param_globals: BTreeMap<(String, u8, String), ForeignStore>,
     through_globals: BTreeMap<String, BTreeSet<String>>,
     untyped_past_guard: BTreeSet<String>,
     untyped_unnamed: bool,
@@ -917,6 +918,16 @@ impl Foreign {
             hook_sites: self.hook_sites,
             handed_classes: self.handed_classes,
             handed_modules: BTreeSet::new(),
+            param_globals: (self.param_globals.into_iter())
+                .filter_map(|((function, param, name), s)| {
+                    Some(ParamGlobal {
+                        function,
+                        param,
+                        name,
+                        stored: stored(s)?,
+                    })
+                })
+                .collect(),
             handed_params: BTreeSet::new(),
             state_set_on: self.state_set_on,
         };
@@ -935,6 +946,7 @@ impl Foreign {
             && out.hook_sites.is_empty()
             && out.handed_classes.is_empty()
             && out.param_callables.is_empty()
+            && out.param_globals.is_empty()
             && out.state_set_on.is_empty());
         any.then_some(out)
     }
@@ -4164,20 +4176,6 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// R1 takes a special method to be bound under its own name.
     fn on_class(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>, start: u32) {
         if !self.may_be_class(obj) {
-            // A parameter typed as any module (`module: ModuleType`) binds a name of each project
-            // module a call hands it ([`StoresElsewhere::handed_modules`]).
-            let module = |o: &Obj| super::is_any_module(&o.class);
-            if let AttrName::Named(n) = name
-                && (self.types.ty(obj)).is_some_and(|t| t.members().iter().any(module))
-                && let Some(param) = self.own_param_of(obj)
-            {
-                out.foreign.hook_sites.push(HookSite {
-                    name: n.to_string(),
-                    start,
-                    classes: Vec::new(),
-                    through_param: Some(param),
-                });
-            }
             return;
         }
         // A hook stored through the class object of known project classes is noted with those
@@ -4752,6 +4750,14 @@ impl<'c, 'f> Classifier<'c, 'f> {
     ) {
         let module = self.cx.module_name();
         let holders = self.holders(obj);
+        // Through a parameter of a function that is no method, of no class heki knows or typed
+        // as any module: a global of each project module a call hands it
+        // ([`StoresElsewhere::param_globals`]).
+        let any_module = |h: &Holder<'_>| matches!(h, Holder::AnyModule);
+        let through_param = (holders.is_empty() || holders.iter().any(any_module))
+            .then(|| self.own_param_of(obj))
+            .flatten()
+            .filter(|_| self.s.f.owner_class_qualname.is_none());
         if holders.is_empty() {
             out.foreign.untyped.insert(attr.to_owned());
             if guarded == Guard::Skipped {
@@ -4784,6 +4790,13 @@ impl<'c, 'f> Classifier<'c, 'f> {
         } = value;
         // A store of `None` itself binds no type, and neither does a copy (`copy`).
         let may_be_none = may_be_none || (value.is_none() && !copy);
+        if let Some((fqn, k)) = through_param {
+            let stored = (out.foreign.param_globals)
+                .entry((fqn, k, attr.to_owned()))
+                .or_default();
+            stored.stored.add(value);
+            stored.none |= may_be_none;
+        }
         for holder in holders {
             match holder {
                 Holder::Own { class, own_self } => {
@@ -6230,6 +6243,11 @@ pub(super) struct Elsewhere {
     /// bound on it (as in [`Self::hooked_classes`], for this parameter's stores alone).
     hook_param_classes:
         Metered<FxHashMap<(String, u8), SeenBy<String>>, tables::ElsewhereHookParamClasses>,
+    /// The project submodules, by canonical fqn, whose package's attribute naming them some
+    /// other module binds (`pkg.model = remote`, also through a parameter a call hands the
+    /// package), with the code that sees the store ([`seen_by`],
+    /// [`ProjectDecls::package_attr_stored`]).
+    package_attrs: Metered<FxHashMap<String, Asker>, tables::ElsewherePackageAttrs>,
 }
 
 /// The keys some module stores under, each with the code that sees the store ([`seen_by`]).
@@ -6260,6 +6278,11 @@ type Handovers = FxHashMap<(String, u8), FxHashMap<(String, u8), Asker>>;
 
 /// The classes, by parameter, handed to it (`got`, with the code that sees the handover).
 type HandedClasses = FxHashMap<(String, u8), FxHashMap<String, Asker>>;
+
+/// By parameter of a project function (its fqn and position), the names it stores through it,
+/// each with what the stores bind and the code that sees them
+/// ([`StoresElsewhere::param_globals`]).
+type ParamGlobals<'d> = FxHashMap<(String, u8), Vec<(&'d str, &'d StoredElsewhere, Asker)>>;
 
 /// The names under which functions store named objects through their own parameters, with the
 /// code that sees each store ([`StoresElsewhere::param_callables`]), and the parameters any call
@@ -6442,6 +6465,11 @@ impl Elsewhere {
         out.extend(hooked.into_iter().map(|(c, _)| hooked_class_key(c)));
         let state_set = changed_keys(&self.state_set_on, &after.state_set_on);
         out.extend(state_set.into_iter().map(|c| state_set_key(c)));
+        out.extend(
+            changed_keys(&self.package_attrs, &after.package_attrs)
+                .into_iter()
+                .cloned(),
+        );
         out
     }
 }
@@ -6496,6 +6524,7 @@ impl ProjectDecls {
             FxHashMap::default();
         let mut handed: FxHashMap<(String, u8), FxHashMap<String, Asker>> = FxHashMap::default();
         let mut handed_modules: HandedClasses = FxHashMap::default();
+        let mut param_globals: ParamGlobals = FxHashMap::default();
         let mut handovers: Handovers = FxHashMap::default();
         let mut through_params = ParamStores::default();
         // The module `fqn` is in (or names), and the rest of it, when that is not `m`.
@@ -6564,6 +6593,11 @@ impl ProjectDecls {
                 let modules = handed_modules.entry(key).or_default();
                 seen_by(modules.entry(self.canonical(module)), by);
             }
+            for g in &stores.param_globals {
+                let key = (self.canonical(&g.function), g.param);
+                let stores = param_globals.entry(key).or_default();
+                stores.push((g.name.as_str(), &g.stored, by));
+            }
             for (callee, k, from, at) in &stores.handed_params {
                 let to = handovers.entry((self.canonical(callee), *k)).or_default();
                 seen_by(to.entry((self.canonical(from), *at)), by);
@@ -6629,7 +6663,7 @@ impl ProjectDecls {
         }
         self.join_hooked_classes(&mut out, &hook_params, handed, &handovers, &through_params);
         let into = (&mut out, &mut touched);
-        self.join_param_modules(into, &hook_params, handed_modules, &handovers);
+        self.join_param_modules(into, &param_globals, handed_modules, &handovers);
         out.held = touched
             .into_iter()
             .filter_map(|(module, into)| {
@@ -6642,11 +6676,13 @@ impl ProjectDecls {
 
     /// Files a store into the global `written` of a module (as the storing code names it),
     /// binding what `t` says: under the import name it binds again
-    /// ([`Self::import_name_stored`]) and under the object the name gives. `from` is the module
-    /// whose own statement stores, whose own names its own facts keep (`None` for a store
-    /// through a parameter, which no statement of the module handing over the module makes),
-    /// and whether it is a test module: such a store runs only under the test runner, so the
-    /// code of test modules alone sees it.
+    /// ([`Self::import_name_stored`]), else under the name, and, for a store a module's own
+    /// statement makes, under the object the name gives too. A store into a package's attribute
+    /// naming its submodule (`pkg.model = remote`) is noted for that submodule
+    /// ([`Elsewhere::package_attrs`]). `from` is the module whose own statement stores, whose
+    /// own names its own facts keep (`None` for a store through a parameter: it binds the name
+    /// of the module handed over alone), and whether it is a test module: such a store runs
+    /// only under the test runner, so the code of test modules alone sees it.
     fn file_global_store(
         &self,
         (out, touched): (&mut Elsewhere, &mut FxHashMap<String, Touched>),
@@ -6655,6 +6691,13 @@ impl ProjectDecls {
         (from, test): (Option<&str>, bool),
     ) {
         let other = |m: &ModuleDecls| from != Some(m.module_name.as_str());
+        if let Some((holder, name)) = written.rsplit_once('.') {
+            let package = self.canonical(holder);
+            let submodule = format!("{package}.{name}");
+            if from != Some(package.as_str()) && self.module(&submodule).is_some() {
+                seen_by(out.package_attrs.entry(submodule), Asker::of(test));
+            }
+        }
         if let Some((owner, name)) = self.import_name_stored(written, Some(t))
             && other(owner)
         {
@@ -6663,8 +6706,14 @@ impl ProjectDecls {
                 false => out.globals.entry(name),
             };
             joined.or_default().join(t);
+            if from.is_none() {
+                return;
+            }
         }
-        let fqn = self.canonical(written);
+        let fqn = match from {
+            Some(_) => self.canonical(written),
+            None => written.to_owned(),
+        };
         let Some((owner, rest)) = self.split_module(&fqn).filter(|(owner, _)| other(owner)) else {
             return;
         };
@@ -6677,24 +6726,24 @@ impl ProjectDecls {
         out.globals.entry(fqn).or_default().join(t);
     }
 
-    /// Files under [`Elsewhere::globals`] the names functions store through a parameter
-    /// (`hook_params`, by the parameter) on the project modules handed to it: by a call naming
-    /// the module ([`StoresElsewhere::handed_modules`], `handed`), to a parameter handed on to
-    /// it along any chain of `handovers`, or as its default ([`ProjectDecls::default_globals`]).
+    /// Files under [`Elsewhere::globals`] what functions store by name through a parameter
+    /// (`stores`, by the parameter) on the project modules handed to it: by a call naming the
+    /// module ([`StoresElsewhere::handed_modules`], `handed`), to a parameter handed on to it
+    /// along any chain of `handovers`, or as its default ([`ProjectDecls::default_globals`]).
     /// `install(api)` with `def install(module): module.backend = remote` binds `api.backend`
-    /// again, to a value heki does not type. The code that sees both the store and the handover
-    /// sees it ([`both`]).
+    /// again, as `api.backend = remote` would. The code that sees both the store and the
+    /// handover sees it ([`both`]).
     fn join_param_modules(
         &self,
         into: (&mut Elsewhere, &mut FxHashMap<String, Touched>),
-        hook_params: &FxHashMap<(String, u8), FxHashMap<String, Asker>>,
+        stores: &ParamGlobals<'_>,
         handed: HandedClasses,
         handovers: &Handovers,
     ) {
         let (out, touched) = into;
         let mut got = handed;
         let handing = handovers.values().flat_map(FxHashMap::keys);
-        for (function, k) in hook_params.keys().chain(handing) {
+        for (function, k) in stores.keys().chain(handing) {
             let Some((m, qualname)) = self.split_module(function) else {
                 continue;
             };
@@ -6716,11 +6765,7 @@ impl ProjectDecls {
         }
         let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::join_param_modules");
         let (any, production) = (Closure::new(), Closure::new());
-        let unknown = StoredElsewhere {
-            ty: Some(None),
-            ..StoredElsewhere::default()
-        };
-        for (key, names) in hook_params {
+        for (key, names) in stores {
             let modules = handed_to(&any, &budget, key, (&got, handovers), None);
             let in_production = Some(Asker::Production);
             let seen_in_production =
@@ -6730,10 +6775,10 @@ impl ProjectDecls {
                     true => Asker::Production,
                     false => Asker::Tests,
                 };
-                for (name, stored_by) in names {
+                for (name, t, stored_by) in names {
                     let test = both(*stored_by, by) == Asker::Tests;
                     let written = format!("{module}.{name}");
-                    self.file_global_store((out, touched), &written, &unknown, (None, test));
+                    self.file_global_store((out, touched), &written, t, (None, test));
                 }
             }
         }
@@ -6987,6 +7032,14 @@ impl ProjectDecls {
     /// (`setattr(lib, name, g)`), or changes the object it holds in place
     /// (`lib.HANDLERS[kind] = run`). A test module's store counts only for the code of test
     /// modules (`asker`).
+    /// Whether another module stores into the attribute of a project package naming its
+    /// submodule `fqn` (canonical, [`Elsewhere::package_attrs`]), for a read in the code `asker`
+    /// names.
+    pub(super) fn package_attr_stored(&self, fqn: &str, asker: Asker) -> bool {
+        self.read(|k| k.note(KeyKind::GrownGlobal, fqn));
+        (self.elsewhere.package_attrs.get(fqn)).is_some_and(|&by| sees(by, asker))
+    }
+
     pub(super) fn global_stored_elsewhere(&self, m: &ModuleDecls, fqn: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, fqn));
         self.read(|k| k.note(KeyKind::GrownGlobal, &m.module_name));

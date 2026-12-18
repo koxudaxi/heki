@@ -119,6 +119,7 @@ pub(crate) mod tables {
         pub(crate) ElsewhereHookedClasses = "index ProjectDecls::elsewhere.hooked_classes";
         pub(crate) ElsewhereStateSetOn = "index ProjectDecls::elsewhere.state_set_on";
         pub(crate) ElsewhereHookParamClasses = "index ProjectDecls::elsewhere.hook_param_classes";
+        pub(crate) ElsewherePackageAttrs = "index ProjectDecls::elsewhere.package_attrs";
     }
 }
 
@@ -1032,10 +1033,15 @@ pub struct StoresElsewhere {
     /// The project modules, by fqn, its calls hand by a name to a parameter of a project
     /// function (`install(api)`, `api.install(api, remote)`), with the function's fqn and the
     /// parameter's position: a name the function stores through that parameter
-    /// ([`HookSite::through_param`]) binds a global of those modules
+    /// ([`Self::param_globals`]) binds a global of those modules
     /// (`ProjectDecls::join_param_modules`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub handed_modules: BTreeSet<(String, u8, String)>,
+    /// What its functions that are no methods store by name through a parameter of no class
+    /// heki knows, or one typed as any module (`def install(module): module.backend = remote`):
+    /// a global of each project module a call hands the parameter ([`Self::handed_modules`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_globals: Vec<ParamGlobal>,
     /// The parameters of project functions its functions that are no methods hand one of their
     /// parameters to, as `(callee, position, function, its position)`: the classes a class
     /// decorator or a call hands the function go on to that parameter
@@ -1058,6 +1064,20 @@ pub struct StoresElsewhere {
 /// The names of the special methods a store on an instance runs
 /// ([`ProjectDecls::attr_write_hook`]).
 pub const ATTR_HOOKS: [&str; 2] = ["__setattr__", "__delattr__"];
+
+/// The stores of a function by one name through one of its parameters
+/// ([`StoresElsewhere::param_globals`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParamGlobal {
+    /// The function's fqn.
+    pub function: String,
+    /// The parameter's position.
+    pub param: u8,
+    /// The name stored.
+    pub name: String,
+    /// What the stores bind.
+    pub stored: StoredElsewhere,
+}
 
 /// A store binding a special method, or any name through a parameter, after a class body
 /// ([`StoresElsewhere::hook_sites`]).
@@ -6457,6 +6477,12 @@ impl ProjectDecls {
     /// project may bind it to any, and one of the project what the name it reads holds then,
     /// [`Self::origin_rebound`]), or another module stores into it ([`Self::alias_rebound`]).
     pub(crate) fn import_rebound(&self, m: &ModuleDecls, name: &str, asker: Asker) -> bool {
+        self.import_rebound_here(m, name, asker) || self.alias_rebound(&m.module_name, name, asker)
+    }
+
+    /// Whether the module `m` itself may bind its import name `name` to another object
+    /// ([`Self::import_rebound`] but for the stores of other modules).
+    fn import_rebound_here(&self, m: &ModuleDecls, name: &str, asker: Asker) -> bool {
         let star_rebinds = || match self.late_star_binding(m, name) {
             StarBinding::Unbound => false,
             // A star import binding the object the import bound leaves it.
@@ -6467,22 +6493,20 @@ impl ProjectDecls {
             }
             StarBinding::BoundOrUnbound { .. } | StarBinding::Open => true,
         };
-        (m.rebound_imports.as_deref()).is_some_and(|names| names.contains(name))
-            || star_rebinds()
-            || self.alias_rebound(&m.module_name, name, asker)
+        (m.rebound_imports.as_deref()).is_some_and(|names| names.contains(name)) || star_rebinds()
     }
 
     /// Whether the attribute of a project package naming its submodule `m` may hold another
     /// object than the submodule, for a read in the code `asker` names: the package binds the
-    /// name by an import that may hold another object, or code stores into it
-    /// (`pkg.model = remote`, [`Self::import_rebound`], [`Self::alias_rebound`]). Python sets the
-    /// attribute when it loads the submodule, and `from pkg.model import Backend` reads the
-    /// submodule itself.
+    /// name again after its import ([`Self::import_rebound_here`]), or another module stores
+    /// into it (`pkg.model = remote`, [`Self::package_attr_stored`]). Python sets the attribute
+    /// when it loads the submodule, and `from pkg.model import Backend` reads the submodule
+    /// itself.
     fn submodule_rebound(&self, m: &ModuleDecls, asker: Asker) -> bool {
         (m.module_name.rsplit_once('.')).is_some_and(|(package, name)| {
             self.module(package).is_some_and(|p| {
-                (p.imports.contains_key(name) && self.import_rebound(p, name, asker))
-                    || self.alias_rebound(package, name, asker)
+                (p.imports.contains_key(name) && self.import_rebound_here(p, name, asker))
+                    || self.package_attr_stored(&m.module_name, asker)
             })
         })
     }
@@ -7727,13 +7751,21 @@ impl ProjectDecls {
             // ([`Self::import_rebound`], [`Followed::opened`]).
             let bound_elsewhere;
             let rebound = || self.import_rebound(m, first, how.asker());
+            // An import of a submodule reads its package's attribute (`from pkg import model`,
+            // `import pkg.model as m`), which may hold another object ([`Self::submodule_rebound`]);
+            // one the chase ends at is asked above.
+            let swapped = |target: &str| {
+                tail.is_some()
+                    && (self.module(target)).is_some_and(|t| self.submodule_rebound(t, how.asker()))
+            };
             let target = match m.imports.get(first) {
                 Some(_) if values && m.fixed_import(first).is_none() => return None,
                 Some(_) if held && rebound() => return None,
                 // Another binding of the name on another path: one of them ([`Self::named_on_paths`]).
                 Some(_) if m.alias_paths.contains_key(first) => break,
+                Some(target) if held && swapped(target) => return None,
                 Some(target) => {
-                    opened |= objects && rebound();
+                    opened |= objects && (rebound() || swapped(target));
                     aliased_in = None;
                     target
                 }
