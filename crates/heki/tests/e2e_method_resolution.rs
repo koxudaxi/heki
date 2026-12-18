@@ -8728,6 +8728,47 @@ fn an_attribute_read_is_one_candidate_where_the_instance_may_hold_no_value_of_it
     );
 }
 
+/// The same read where what `__init__` stores is an instance of one of several classes: two
+/// imports may bind the class, one from a module heki does not see. A store through a receiver
+/// of no class leaves the call one candidate, still followed into the project's class.
+const OWN_VALUES_OF_SEVERAL: &str = r#"if __package__:
+    from pkg.own_several_sessions import Session
+else:
+    from sessions import Session
+
+
+class Several:
+    def __init__(self):
+        self.session = Session()
+
+    async def handle(self):
+        self.session.send()  # EFF101 [heuristic]
+
+
+def swap(owner):
+    owner.session = make()
+"#;
+
+const OWN_SEVERAL_SESSIONS: &str = r#"import time
+
+
+class Session:
+    def send(self):
+        time.sleep(1)
+"#;
+
+#[test]
+fn a_call_on_one_of_several_classes_an_instance_may_hold_no_value_of_its_own_is_followed() {
+    check_marks(
+        "own_values_of_several",
+        &[
+            ("pkg/own_values_of_several.py", OWN_VALUES_OF_SEVERAL),
+            ("pkg/own_several_sessions.py", OWN_SEVERAL_SESSIONS),
+        ],
+        &["EFF101"],
+    );
+}
+
 /// Attributes only methods other than `__init__` store (`setup_method`, `connect`), or only
 /// other receivers of the class: the join of every store types them where a read before the
 /// stores run finds nothing, also a store that reads the attribute another store of the same

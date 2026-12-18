@@ -20099,15 +20099,17 @@ impl<'a> TypeCtx<'a> {
     /// sorted}[key]`, `frozenset if a else set`), a project function and a library one (`try:
     /// from requests import post`, `except ImportError: def post(...)`). Each object's own, as
     /// a call of it alone resolves (`Callee::Unresolved` for one heki does not resolve). `None`
-    /// when it is not such a value or heki resolves none of them.
+    /// when it is not such a value or heki resolves none of them. An open value
+    /// ([`Val::Open`]) gives the alternatives of the value it holds, which are not every target.
     pub(crate) fn alternative_callees(&self, value: &Val) -> Option<Vec<Alternative>> {
-        let Val::OneOf(fqns) = value else {
+        let Val::OneOf(fqns) = value.closed() else {
             return None;
         };
         let callees: Vec<Callee> = (fqns.iter())
             .map(|f| self.call_targets(Some(Recv::Ref(f))))
             .collect();
-        let complete = (fqns.iter().zip(&callees)).all(|(f, c)| self.name_targets_complete(f, c));
+        let complete = !matches!(value, Val::Open(_))
+            && (fqns.iter().zip(&callees)).all(|(f, c)| self.name_targets_complete(f, c));
         alternatives(callees.into_iter().map(|c| (c, None)), complete)
     }
 
@@ -20119,12 +20121,14 @@ impl<'a> TypeCtx<'a> {
     /// implementation the call can run as [`Self::method_targets_complete`] judges each object
     /// or class: a protocol's implementations, a project subclass's override of a library
     /// class's method, a class heki finds no such method on, or a library class with catalog
-    /// states leave them open.
+    /// states leave them open, and so does an open value ([`Val::Open`]), read as the value it
+    /// holds.
     pub(crate) fn alternative_method_callees(
         &self,
-        recv: &Val,
+        value: &Val,
         method: &str,
     ) -> Option<Vec<Alternative>> {
+        let recv = value.closed();
         let has = |owner: &&String| !self.project.lacks_member(owner, method, self.kb);
         let (callees, complete): (Vec<(Callee, Option<UnionMember>)>, bool) = match recv {
             Val::OneOf(fqns) => {
@@ -20166,7 +20170,7 @@ impl<'a> TypeCtx<'a> {
                 (callees, complete)
             }
         };
-        alternatives(callees.into_iter(), complete)
+        alternatives(callees.into_iter(), complete && !matches!(value, Val::Open(_)))
     }
 
     /// The classes a call or a property read on `value` dispatches on, class by class: the
