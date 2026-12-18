@@ -6730,6 +6730,18 @@ const TAKEN_ELSEWHERE: &[(&str, &str, &str)] = &[
         "",
         "def borrow(cls):\n    cls.export = Store.export\n    return cls\n",
     ),
+    // A static method of a class it gets, which any object may be passed to.
+    (
+        "pkg/static_copy.py",
+        "",
+        "def borrow(cls):\n    cls.dump = staticmethod(Store.export)\n    return cls\n",
+    ),
+    // A partial object of an import under another name.
+    (
+        "pkg/aliased_partial.py",
+        "from functools import partial as bind\n",
+        "def bind_live(live):\n    return bind(Store.export, live)\n",
+    ),
 ];
 
 /// Another module stores the method on a class of the store's module.
@@ -6747,15 +6759,32 @@ class Live:
         return [key]
 "#;
 
-/// The neighbours that keep the receiver: a subclass passing its own `self`, and a call on a new
-/// instance.
+/// The neighbours that keep the receiver: a subclass passing its own `self`, also to a partial
+/// object, a call on a new instance, a read of the method's name, bindings under
+/// `if TYPE_CHECKING:`, and partial objects binding an instance the code constructs or a
+/// parameter annotated with the class.
 const TAKEN_IN_FAMILY: &str = r#"class Sub(Store):
     def dump(self):
         Store.export(self)
 
+    def bound(self):
+        return partial(Store.export, self)
 
-def go():
+
+class Commands:
+    label = Store.export.__name__
+    if TYPE_CHECKING:
+        export = Store.export
+
+
+if TYPE_CHECKING:
+    Commands.dump = Store.export
+
+
+def go(store: Store):
     Store().export()
+    partial(Store.export, Sub())()
+    return partial(Store.export, store)
 "#;
 
 #[test]
@@ -6772,19 +6801,22 @@ fn mut114_a_method_code_hands_a_receiver_of_another_class_has_an_open_receiver()
     p.write("pkg/patcher.py", PATCHER);
     p.write("pkg/dotted_store.py", BORROWED_STORE);
     p.write("pkg/dotted_live.py", DOTTED_LIVE);
+    let kept_imports = "from functools import partial\nfrom typing import TYPE_CHECKING\n";
     p.write(
         "pkg/kept.py",
-        &format!("{BORROWED_STORE}\n\n{TAKEN_IN_FAMILY}"),
+        &format!("{kept_imports}{BORROWED_STORE}\n\n{TAKEN_IN_FAMILY}"),
     );
     let expected: &[(&str, u64, &str)] = &[
+        ("pkg/aliased_partial.py", 11, "heuristic"),
         ("pkg/bound_store.py", 11, "heuristic"),
         ("pkg/decorated_store.py", 10, "heuristic"),
         ("pkg/dotted_store.py", 10, "heuristic"),
-        ("pkg/kept.py", 10, "exact"),
+        ("pkg/kept.py", 12, "exact"),
         ("pkg/own_self.py", 10, "heuristic"),
         ("pkg/partial_store.py", 11, "heuristic"),
         ("pkg/patched_store.py", 10, "heuristic"),
         ("pkg/set_store.py", 10, "heuristic"),
+        ("pkg/static_copy.py", 10, "heuristic"),
         ("pkg/stored.py", 10, "heuristic"),
     ];
     let diags = diagnostics(&p, &["--select", "MUT114"]);

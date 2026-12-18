@@ -85,11 +85,13 @@ set that a cached function returned:
   module or class the function is read from), never what heki infers has flowed into the value:
   - no receiver: a function or class the call names directly;
   - the `self` or `cls` the method binds, where no code takes the method for a class outside
-    the method's class and its subclasses: `export = Store.export` in `class Live:`, also wrapped
-    in `staticmethod`, `Live.export = Store.export` or `setattr(Live, "export", Store.export)`
-    anywhere, and `Store.export(self)` in a method of `Live` run it on a `Live`; storing it on any
-    other object, `types.MethodType` and `functools.partial` run it on any object. Read off its
-    class, a class method stays bound to that class;
+    the method's class and its subclasses: `export = Store.export` in `class Live:`,
+    `Live.export = Store.export` or `setattr(Live, "export", Store.export)` anywhere, and
+    `Store.export(self)` in a method of `Live` run it on a `Live`; stored on any other object or
+    wrapped in `staticmethod`, it runs on any object, and `types.MethodType` and
+    `functools.partial` run it on the object they bind (of the class the code constructs or a
+    parameter's annotation names, else any). A binding under `if TYPE_CHECKING:` takes nothing.
+    Read off its class, a class method stays bound to that class;
   - a module, class or function the code names, or a name read from one (`Configs.cached(k)`,
     `settings.load(k)`);
   - an instance the function constructs by calling its class by name, and `super()`;
