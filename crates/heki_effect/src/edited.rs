@@ -254,6 +254,10 @@ impl Changes {
             if let Some(rebound) = &mut then.rebound_imports {
                 rebound.remove(name);
             }
+            // A star import of the module after the added import may bind its name again.
+            if let Some(late) = &mut then.late_stars {
+                late.remove(name);
+            }
         }
         if then
             .rebound_imports
@@ -261,6 +265,9 @@ impl Changes {
             .is_some_and(BTreeSet::is_empty)
         {
             then.rebound_imports = None;
+        }
+        if then.late_stars.as_deref().is_some_and(BTreeMap::is_empty) {
+            then.late_stars = None;
         }
         for class in now.classes.values_mut().chain(then.classes.values_mut()) {
             (class.code_attrs).retain(|name| !restated.head_names.contains(name));

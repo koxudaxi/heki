@@ -3,7 +3,15 @@
 
 `plan` writes the nextest configuration of one shard (`--config-file`): the tests it runs, as the
 profile's `default-filter`, and the order it starts the slow ones in, as priorities. Every shard
-computes the same split from `scripts/ci_test_durations.tsv`, so no test is lost or run twice:
+computes the same split from the duration table of its configuration, so no test is lost or run
+twice. There is one table per configuration in `scripts/ci_test_durations/`, because the same test
+takes a different time on each platform and at each optimization level:
+
+- `linux-coverage`, `macos-pull-request`, `macos-full`, `windows-pull-request`, `windows-full`
+  (a pull request builds macOS and Windows at a lower level and leaves `lsp_oracle` out; every
+  other run is `full`).
+
+The split:
 
 - A test listed in the table (the slow ones) goes to the shard with the least work so far, slowest
   first.
@@ -13,11 +21,12 @@ computes the same split from `scripts/ci_test_durations.tsv`, so no test is lost
 - A binary the run leaves out (`--skip-binary`) takes no part in the split, so the shards of the
   tests that do run stay balanced.
 
-The table is a measurement and not an input of correctness: a stale one only unbalances the shards.
-`durations` writes it again from the logs of runs.
+A table is a measurement and not an input of correctness: a stale one only unbalances the shards.
+`durations --table NAME` writes it again from the logs of runs of that configuration (the
+`nextest run` output of its shards; `gh api repos/OWNER/REPO/actions/jobs/ID/logs` fetches one).
 
-    ci_test_shards.py plan --shard K --shards N [--skip-binary BINARY_ID] --out nextest.toml
-    ci_test_shards.py durations --out scripts/ci_test_durations.tsv LOG,LOG,... [LOG,LOG,...]
+    ci_test_shards.py plan --table NAME --shard K --shards N [--skip-binary BINARY_ID] --out nextest.toml
+    ci_test_shards.py durations --table NAME LOG,LOG,... [LOG,LOG,...]
 """
 
 from __future__ import annotations
@@ -27,14 +36,24 @@ import re
 import sys
 from pathlib import Path
 
-TABLE = Path(__file__).with_name("ci_test_durations.tsv")
+TABLES = Path(__file__).with_name("ci_test_durations")
 # A test whose measured time is below this many seconds is left to the spread by name length.
 SLOW_SECONDS = 5.0
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 RESULT = re.compile(r"\bPASS\s+\[\s*([\d.]+)s\]\s+\(\s*\d+/\d+\)\s+(\S+)\s+(\S+)")
 NAME = re.compile(r"[A-Za-z0-9_:]+")
+NAME_OF_TABLE = re.compile(r"[a-z]+(?:-[a-z]+)*")
 
 SlowTest = tuple[float, str, str]
+
+
+def table_path(name: str) -> Path:
+    """The file of the table `name`; a name that is not a table's is an error, not a fallback."""
+    path = TABLES / f"{name}.tsv"
+    if not NAME_OF_TABLE.fullmatch(name) or not path.is_file():
+        known = ", ".join(sorted(p.stem for p in TABLES.glob("*.tsv")))
+        raise SystemExit(f"no duration table {name!r}; tables: {known}")
+    return path
 
 
 def read_table(path: Path) -> list[SlowTest]:
@@ -67,7 +86,11 @@ def shard_filter(tests: list[SlowTest], shard: int, shards: int) -> str:
     """The filterset of shard `shard` (1-based) of `shards`."""
     mine = assign(tests, shards)[shard - 1]
     by_length = f"test(/^(?:.{{{shards}}})*.{{{shard - 1}}}$/)"
-    unlisted = f"not ({' | '.join(map(selector, tests))}) & {by_length}" if tests else by_length
+    unlisted = (
+        f"not ({' | '.join(map(selector, tests))}) & {by_length}"
+        if tests
+        else by_length
+    )
     return " | ".join([*map(selector, mine), f"({unlisted})"])
 
 
@@ -110,7 +133,8 @@ def measure(groups: list[list[Path]]) -> list[SlowTest]:
     scales = [sum(runs[0].values()) / sum(run.values()) for run in runs]
     names = set().union(*runs)
     averaged = {
-        key: sum(run.get(key, 0.0) * scale for run, scale in zip(runs, scales)) / len(runs)
+        key: sum(run.get(key, 0.0) * scale for run, scale in zip(runs, scales))
+        / len(runs)
         for key in names
     }
     slow = [(round(s, 1), b, n) for (b, n), s in averaged.items() if s >= SLOW_SECONDS]
@@ -121,25 +145,44 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     plan_parser = commands.add_parser("plan")
+    plan_parser.add_argument(
+        "--table", required=True, help="the configuration's duration table"
+    )
     plan_parser.add_argument("--shard", type=int, required=True)
     plan_parser.add_argument("--shards", type=int, required=True)
-    plan_parser.add_argument("--skip-binary", default="", help="a binary id this run leaves out")
+    plan_parser.add_argument(
+        "--skip-binary", default="", help="a binary id this run leaves out"
+    )
     plan_parser.add_argument("--out", type=Path, required=True)
     durations_parser = commands.add_parser("durations")
-    durations_parser.add_argument("--out", type=Path, default=TABLE)
-    durations_parser.add_argument("groups", nargs="+", help="comma-separated logs of one platform")
+    durations_parser.add_argument("--table", required=True, help="the table to write")
+    durations_parser.add_argument(
+        "groups", nargs="+", help="comma-separated logs of one platform"
+    )
     args = parser.parse_args()
     if args.command == "plan":
         if not 1 <= args.shard <= args.shards:
             parser.error("--shard must be between 1 and --shards")
-        args.out.write_text(plan(read_table(TABLE), args.shard, args.shards, args.skip_binary))
+        args.out.write_text(
+            plan(
+                read_table(table_path(args.table)),
+                args.shard,
+                args.shards,
+                args.skip_binary,
+            )
+        )
         return 0
+    if not NAME_OF_TABLE.fullmatch(args.table):
+        parser.error("--table is lower-case words joined by dashes")
     slow = measure([[Path(p) for p in group.split(",")] for group in args.groups])
     header = (
         "# Seconds of the slow tests of nextest runs, scaled to the first group of logs and averaged\n"
         "# over the groups; see scripts/ci_test_shards.py. seconds <TAB> binary id <TAB> test\n"
     )
-    args.out.write_text(header + "".join(f"{s}\t{b}\t{n}\n" for s, b, n in slow))
+    TABLES.mkdir(exist_ok=True)
+    (TABLES / f"{args.table}.tsv").write_text(
+        header + "".join(f"{s}\t{b}\t{n}\n" for s, b, n in slow)
+    )
     return 0
 
 

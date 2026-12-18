@@ -12,10 +12,10 @@ use crate::{AnalysisArgs, CheckArgs, OutputFormat, SnapshotArgs};
 use anyhow::{Result, bail};
 use heki_ast::LineIndex;
 use heki_diagnostics::{
-    BaselineKey, BaselineUpgrade, BaselineVersion, Cell, Certainty, CountUnit, Diagnostic, Groups,
-    KeyCounts, NoticeKind, RatchetBaseline, RatchetComparison, Regression, Release, RunNotice,
-    StaleEntry, Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts, baseline_counts,
-    fix_python_source, github_escape, path_bytes, path_text, render, unified_diff,
+    BaselineKey, BaselineUpgrade, BaselineVersion, Cell, Certainty, CountUnit, Diagnostic,
+    EntryContract, Groups, KeyCounts, NoticeKind, RatchetBaseline, RatchetComparison, Regression,
+    Release, RunNotice, StaleEntry, Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts,
+    baseline_counts, fix_python_source, github_escape, path_bytes, path_text, render, unified_diff,
 };
 use heki_effect::ProjectIndex;
 use heki_env::problem::INVALID_SYNTAX;
@@ -261,7 +261,8 @@ fn analyze(
         on_disk: reported,
     } = read;
     let whole_project = analyzes_whole_project(&sources)?;
-    let judges_unmatched = reported && judges_unmatched(&sources, whole_project);
+    let judges_unmatched =
+        reported && heki_rules::judges_unmatched(&sources.env.cfg, whole_project);
     // The runs that write what their analysis did keep no cache.
     let cached_run = reported && args.report_suppressed.is_none() && args.walk_steps.is_none();
     let cache = (cached_run
@@ -458,16 +459,6 @@ fn find(
             .sum(),
     };
     Ok((found, hidden))
-}
-
-/// Whether the run reports the contract entries that match nothing
-/// (`lint.unmatched-contract-entries`): always when the key is set, and by default in a run over
-/// the whole project only (`whole_project`), since an entry naming code in a file the paths leave
-/// out would look unmatched.
-fn judges_unmatched<T, C>(project: &Project<T, C>, whole_project: bool) -> bool {
-    let configured = project.env.cfg.lint.unmatched_contract_entries;
-    let reported = configured.unwrap_or_default() != UnmatchedEntries::Ignore;
-    reported && (configured.is_some() || whole_project)
 }
 
 /// Whether `--fix` / `--diff` applies this diagnostic's fix, which a report carries only when
@@ -1547,7 +1538,7 @@ fn upgradable<T, C>(
             shown_text(path),
             Release::RUNNING
         ))
-        .help("run `heki baseline upgrade` once right after upgrading heki, before the baseline is written again; to record new findings on purpose, delete the baseline and record it again with `heki check --update-baseline`")
+        .help("run `heki baseline upgrade` once right after upgrading heki, before the baseline is written again. After that, `heki check --update-baseline --accept-moves` records sites that moved, and `--record-contract <name>` the findings of a new contract")
         .docs(Docs::Baselines)
         .into());
     }
@@ -1706,6 +1697,31 @@ impl RunBaseline {
         let path = (!args.no_baseline)
             .then(|| baseline_path(&args.analysis, env))
             .flatten();
+        if let Some(name) =
+            (args.record_contract.iter()).find(|name| !heki_rules::names_contract(&env.cfg, name))
+        {
+            return Err(Problem::new(format!(
+                "`--record-contract {name}` names no contract of the configuration"
+            ))
+            .help("give the `name` of a contract, as `heki inspect --contracts` lists them")
+            .docs(Docs::Baselines)
+            .into());
+        }
+        // The two options change what an existing baseline allows: without one, the first
+        // recording would take every finding.
+        let changing = args.accept_moves || !args.record_contract.is_empty();
+        if let Some(bp) = path.as_ref().filter(|bp| changing && !bp.exists()) {
+            return Err(Problem::new(format!(
+                "`--accept-moves` and `--record-contract` change the baseline `{}`, which does not exist",
+                shown_text(bp)
+            ))
+            .help(format!(
+                "restore the baseline, or record a first one with `heki check --baseline {} --update-baseline`",
+                shown_text(bp)
+            ))
+            .docs(Docs::Baselines)
+            .into());
+        }
         if args.update_baseline && path.is_none() {
             return Err(
                 Problem::new(format!("{} needs a baseline file", recording(args)))
@@ -1876,6 +1892,36 @@ impl BaselineRun<'_> {
     }
 }
 
+/// The keys of `baseline` ([`RatchetBaseline::keys_of`]) whose every report of `diags` is of
+/// contracts `--record-contract` names, and of no other.
+fn named_contract_keys(
+    baseline: &RatchetBaseline,
+    diags: &[Diagnostic],
+    key_path: &dyn Fn(&Path) -> String,
+    contracts_of: &dyn Fn(&Diagnostic) -> Vec<EntryContract>,
+    args: &CheckArgs,
+) -> BTreeSet<BaselineKey> {
+    if args.record_contract.is_empty() {
+        return BTreeSet::new();
+    }
+    let names =
+        |c: &EntryContract| matches!(c, EntryContract::Name(n) if args.record_contract.contains(n));
+    let named = |d: &Diagnostic| {
+        let contracts = contracts_of(d);
+        !contracts.is_empty() && contracts.iter().all(names)
+    };
+    let mut of_named: BTreeMap<BaselineKey, bool> = BTreeMap::new();
+    for d in diags {
+        let named = named(d);
+        for (key, _) in baseline.keys_of(d, key_path(&d.path)) {
+            *of_named.entry(key).or_insert(true) &= named;
+        }
+    }
+    (of_named.into_iter())
+        .filter_map(|(key, named)| named.then_some(key))
+        .collect()
+}
+
 /// A contract with `baseline = "never"` lists every allowed site itself: a baseline entry that
 /// holds only its reports of `diags` is an error.
 fn never_entries_refused(
@@ -1935,16 +1981,39 @@ fn report(
     } else {
         BTreeMap::new()
     };
-    // What the rewrite takes from the reports before the check keeps only regressions: the
-    // entries it takes groups from, and what each entry allows its own code once the reports of
-    // the other code of its family took their part.
-    let (entries_of, left_to_own_code) = match recorded.as_ref().filter(|_| args.update_baseline) {
-        Some(b) => (
-            b.entries_of(&diags, &key_path),
-            b.left_to_own_code(&b.counts_of(&diags, &key_path)),
-        ),
-        None => Default::default(),
+    let unparsed = Unparsed::of(project, &key_path);
+    // A run over part of the project knows nothing of the other files' reports: it leaves their
+    // entries as they are.
+    let scope = project.scope();
+    let covered = scope.covers_entry();
+    let run = analyzed.rules_run();
+    // A run decides the entries whose files it covers and whose rule it ran there, and keeps
+    // the others: a run with `--select` knows nothing of the reports of the rules it left out.
+    // A syntax error while recording loses no entry.
+    let decided = |key: &BaselineKey| {
+        covered(key) && run.runs_entry_rule(key, &scope.entry_files(key).0) && !unparsed.waits(key)
     };
+    // What the rewrite takes from the reports before the check keeps only regressions: the
+    // entries it takes groups from, what each entry allows its own code once the reports of the
+    // other code of its family took their part, the report keys whose every report is of a
+    // contract `--record-contract` names, and the sites `--accept-moves` moves to the other
+    // report keys from the entries the run decides.
+    let (entries_of, left_to_own_code, of_named, moves) =
+        match recorded.as_ref().filter(|_| args.update_baseline) {
+            Some(b) => {
+                let own = b.counts_of(&diags, &key_path);
+                let of_named = named_contract_keys(b, &diags, &key_path, &contracts_of, args);
+                let moves = if args.accept_moves {
+                    let cmp = b.compare(&own);
+                    b.moves(&cmp, &own, &decided, &|key| !of_named.contains(key))
+                } else {
+                    Vec::new()
+                };
+                let entries_of = b.entries_of(&diags, &key_path, &own, &moves);
+                (entries_of, b.left_to_own_code(&own), of_named, moves)
+            }
+            None => Default::default(),
+        };
     // A `--touched` run judges the stale entries in view, of the reports before the comparison.
     let in_view = (touched.zip(recorded.as_ref()))
         .map(|(t, baseline)| t.baseline_view(&diags, &key_path, baseline));
@@ -1952,7 +2021,6 @@ fn report(
     let not_shown = (touched)
         .filter(|_| recorded.is_none())
         .map_or(0, |t| t.failing_not_shown(&diags, fail_on));
-    let unparsed = Unparsed::of(project, &key_path);
     let upgrade = match (&baseline_path, &recorded) {
         (Some(bp), Some(recorded)) if args.upgrade_baseline => {
             upgradable(bp, recorded, project, &unparsed, analyzed.rules_run())?;
@@ -1973,10 +2041,6 @@ fn report(
     let found = diags.len() - left_out;
     let mut regressions = 0;
     let mut notices = Notices::new(fmt);
-    // A run over part of the project knows nothing of the other files' reports: it leaves their
-    // entries as they are.
-    let scope = project.scope();
-    let covered = scope.covers_entry();
     let compared = baseline.keep_shown(&mut diags, &key_path, touched)?;
     let held = compared.as_ref().map_or(0, |(_, held)| *held);
     if let (Some(bp), Some(baseline), Some((cmp, _))) = (baseline_path, recorded, compared) {
@@ -1996,12 +2060,21 @@ fn report(
             };
             judged.judge(&cmp, &analyzed.found.withheld, &shown, &mut notices);
         }
-        // An upgrade records the regressions.
+        // An upgrade records the regressions, and `--accept-moves` and `--record-contract` the
+        // ones they take: the run shows the others.
         if upgrade.is_none() {
-            for regression in &cmp.regressions {
+            let moved: BTreeSet<&BaselineKey> = moves.iter().map(|m| &m.key).collect();
+            let refused: Vec<Regression> = (cmp.regressions.iter())
+                .filter(|r| !moved.contains(&r.key) && !of_named.contains(&r.key))
+                .cloned()
+                .collect();
+            if refused.len() < cmp.regressions.len() {
+                baseline.keep_regressed(&mut diags, &key_path, &refused);
+            }
+            for regression in &refused {
                 log!(fmt, "{}", regression_note(regression, unit));
             }
-            regressions = cmp.regressions.len();
+            regressions = refused.len();
         }
     }
     if let Some(bp) = baseline_path.as_ref().filter(|_| args.update_baseline) {
@@ -2010,18 +2083,10 @@ fn report(
             failure::print(fmt, &not_written("baseline", bp, unread.len()));
             return finish(fmt, &failure::of_files(unread), ExitCode::SUCCESS);
         }
-        // A run decides the entries whose files it covers and whose rule it ran there, and keeps
-        // the others: a run with `--select` knows nothing of the reports of the rules it left
-        // out. A kept entry keeps what the reports of the other code of its family left it. A
-        // group it reports that a kept entry holds is that entry's: the entry may hold modules
-        // the run does not see, so it stays and the group is not counted beside it.
-        let run = analyzed.rules_run();
-        // A syntax error while recording loses no entry.
-        let decided = |key: &BaselineKey| {
-            covered(key)
-                && run.runs_entry_rule(key, &scope.entry_files(key).0)
-                && !unparsed.waits(key)
-        };
+        // A kept entry, one the run does not decide, keeps what the reports of the other code of
+        // its family left it. A group it reports that a kept entry holds is that entry's: the
+        // entry may hold modules the run does not see, so it stays and the group is not counted
+        // beside it.
         let kept: Vec<(&BaselineKey, Tally)> = (left_to_own_code.into_iter())
             .filter(|(key, left)| !decided(key) && left.count > 0)
             .collect();
@@ -2047,7 +2112,7 @@ fn report(
                 "baseline `{}` not updated: {regressions} entry(ies) grew",
                 bp.display()
             ))
-            .help("a Ratchet baseline only shrinks: fix the regressions reported above, or delete the baseline to record the current findings")
+            .help("a Ratchet baseline only shrinks: fix the regressions reported above. A maintainer who accepts a change records a renamed function or moved file with `heki check --update-baseline --accept-moves`, and the old violations of a new contract with `heki check --update-baseline --record-contract <name>`")
             .docs(Docs::Baselines);
             refuse_update(fmt, &mut notices, bp, &refused);
         } else if let Some(version) = legacy_kept {
@@ -2094,6 +2159,20 @@ fn report(
                 None => RatchetBaseline::from_counts(counts, contracts),
             };
             baseline.save(bp)?;
+            let noun = recorded
+                .as_ref()
+                .map_or(CountUnit::Sites, |b| b.version.unit())
+                .noun();
+            for m in &moves {
+                let (to, sites) = (&m.key, m.sites.count);
+                log!(
+                    fmt,
+                    "moved: baseline entry {} -> {}::{} ({sites} {noun})",
+                    m.entry,
+                    to.path,
+                    to.qualname
+                );
+            }
             log!(
                 fmt,
                 "Wrote Ratchet baseline {} ({} entries, {found} diagnostic(s)).",
@@ -2246,31 +2325,35 @@ fn refuse_update(fmt: OutputFormat, notices: &mut Notices, baseline: &Path, refu
 }
 
 /// The contract entries that match nothing in the analyzed files, and the groups no contract
-/// uses, as `lint.unmatched-contract-entries` says, each at the place it is written.
+/// uses, as `lint.unmatched-contract-entries` says, each at the place it is written. Unset, an
+/// entry of a contract's subject is an error ([`heki_rules::unmatched::UnmatchedEntry::fails_by_default`])
+/// and any other a warning.
 fn report_unmatched_entries(analyzed: &Analyzed, notices: &mut Notices) {
     let env = &analyzed.project.env;
-    let severity = match env.cfg.lint.unmatched_contract_entries.unwrap_or_default() {
-        UnmatchedEntries::Ignore => return,
-        UnmatchedEntries::Warning => Severity::Warning,
-        UnmatchedEntries::Error => Severity::Error,
+    let configured = env.cfg.lint.unmatched_contract_entries;
+    let severity = |fails_by_default: bool| match configured {
+        Some(UnmatchedEntries::Error) => Severity::Error,
+        None if fails_by_default => Severity::Error,
+        _ => Severity::Warning,
     };
+    if configured == Some(UnmatchedEntries::Ignore) {
+        return;
+    }
     let root = env.root.as_path();
     const SETTING: &str = "unmatched-contract-entries";
     // A group no contract uses names nothing whatever the paths are.
     for group in &env.cfg.sources.unused_groups {
         notices.entry(
             SETTING,
-            severity,
+            severity(false),
             Some((root, &group.file, group.line)),
-            format!(
-                "the group `{}` ({}:{}) is used by no contract",
-                group.name, group.file, group.line
-            ),
+            heki_rules::unused_group_message(group),
         );
     }
     for entry in analyzed.found.unmatched_entries.iter().flatten() {
         let at = entry.entry_at.iter().chain(&entry.contracts_at).next();
         let place = at.map(|at| (root, at.file.as_str(), at.line));
+        let severity = severity(entry.fails_by_default());
         notices.entry(SETTING, severity, place, entry.message());
     }
 }
@@ -2929,6 +3012,7 @@ mod tests {
             fails_run_by_config: false,
             baseline_never: false,
             finding: None,
+            claim_sinks: Vec::new(),
             takes_report_of: Vec::new(),
         }
     }

@@ -181,6 +181,9 @@ enum ShownAt {
     Import(String),
     /// A write of shared state made holding a lock (the writes `EFF117` names), by the state.
     LockedWrite(String),
+    /// A test a walk makes of the keys or items of a document, by its text, which `MUT209`
+    /// quotes in the reports of the mirrors that do not make it.
+    WalkTest(String),
     /// Any other place of the file's facts: the reports of other files show its line (where
     /// `EFF112`'s set takes its order), which a comment turned into blank lines moves without
     /// moving a byte.
@@ -268,6 +271,17 @@ fn shown_places(file: &heki_effect::FileSummary, source: &str) -> Vec<SitePlace>
                 (t.span, at)
             }),
     );
+    let tests = (file.local_functions.values())
+        .filter_map(|s| s.walks.as_deref())
+        .flat_map(|w| w.filters.iter().chain(w.returns_test.iter().flatten()))
+        .map(|t| {
+            let text = source.get(t.span.start as usize..t.span.end as usize);
+            (
+                t.span,
+                ShownAt::WalkTest(text.unwrap_or_default().to_owned()),
+            )
+        });
+    changes.extend(tests);
     changes.sort();
     let calls = file
         .call_sites
@@ -308,10 +322,10 @@ pub struct EditOutcome {
     /// diagnostics show places of this file that moved, and every checked file when the project
     /// starts or stops patching `builtins`.
     pub affected: Vec<PathBuf>,
-    /// Of the other files whose results may change, those whose summaries a re-analysis in a
-    /// round of re-analyses ([`Workspace::refresh_all`]) leaves as they are: their checks are
-    /// made again against the final state, and they are not in `affected`. Elsewhere they are
-    /// in `affected`.
+    /// Of the other files whose results may change, those whose summaries the re-analysis
+    /// leaves as they are: their checks are made again against the final state, and they are not
+    /// in `affected`. [`Workspace::refresh_edited`] takes them with the queue of an edit outside
+    /// a round.
     pub rechecked: Vec<PathBuf>,
     /// The heuristic reports of exact rules the check withheld
     /// (`RuleSelection::withhold_heuristic`), set where `diagnostics` come from a check.
@@ -381,16 +395,6 @@ struct Affected {
     reanalyzed: Vec<PathBuf>,
     /// The others, whose checks only may change ([`EditOutcome::rechecked`]).
     rechecked: Vec<PathBuf>,
-}
-
-impl Affected {
-    /// Every file affected, sorted.
-    fn all(self) -> Vec<PathBuf> {
-        let mut all = self.reanalyzed;
-        all.extend(self.rechecked);
-        all.sort();
-        all
-    }
 }
 
 struct Reanalyzed {
@@ -1647,7 +1651,36 @@ impl Workspace {
             self.project_shared.files_changed_from(&before)
         };
         changed.extend(self.note_guarded(&before));
+        // An effect boundary judges a change in place through an attribute against the other
+        // attributes holding the same container, which construction sites anywhere decide.
+        if self.selection.is_enabled("EFF201") {
+            let moved = self.project_shared.shared_holders_moved_from(&before);
+            if !moved.is_empty() {
+                changed.extend(self.changing_in_place(&moved));
+            }
+        }
         changed
+    }
+
+    /// The files of the functions changing in place an attribute named in `attrs`, and of every
+    /// function above them: an effect boundary reaches a change through the helpers its scope
+    /// calls.
+    fn changing_in_place(&self, attrs: &std::collections::BTreeSet<String>) -> Vec<PathBuf> {
+        let changes = |s: &heki_effect::EffectSummary| {
+            (s.typed_field_write_sites.iter()).any(|w| !w.kind.rebinds() && attrs.contains(&w.attr))
+        };
+        let mut writers: Vec<&FuncKey> = Vec::new();
+        let mut out: FxHashSet<PathBuf> = FxHashSet::default();
+        for f in self.index.files.values() {
+            for (key, summary) in f.functions.iter().chain(&f.local_functions) {
+                if changes(summary) {
+                    writers.push(key);
+                    out.insert(f.path.clone());
+                }
+            }
+        }
+        out.extend(self.above_files(&writers));
+        out.into_iter().collect()
     }
 
     /// Diagnostics of `text` as `path` against the current index (the summaries are unchanged).
@@ -2375,7 +2408,8 @@ impl Workspace {
         let (affected, update) = self.analyze_parsed(&parsed, None, false, texts);
         let outcome = EditOutcome {
             diagnostics: self.check(&parsed, texts),
-            affected: affected.all(),
+            affected: affected.reanalyzed,
+            rechecked: affected.rechecked,
             ..EditOutcome::default()
         };
         (outcome, Some(update))
@@ -2470,10 +2504,24 @@ impl Workspace {
         source_of: &dyn Fn(&Path) -> Source,
         texts: &RunTexts<'_>,
     ) -> BTreeMap<PathBuf, Option<EditOutcome>> {
+        self.refresh_edited(queued, Vec::new(), source_of, texts)
+    }
+
+    /// [`Self::refresh_all`] after edits ([`Self::edit`]): `queued` are the files whose
+    /// summaries read what the edits changed, `rechecked` the others whose checks only may
+    /// change ([`EditOutcome::rechecked`]), which are checked again without being summarized
+    /// again, as `heki check` does for a changed file.
+    pub fn refresh_edited(
+        &mut self,
+        queued: impl IntoIterator<Item = PathBuf>,
+        rechecked: impl IntoIterator<Item = PathBuf>,
+        source_of: &dyn Fn(&Path) -> Source,
+        texts: &RunTexts<'_>,
+    ) -> BTreeMap<PathBuf, Option<EditOutcome>> {
         let mut queue: BTreeSet<PathBuf> = queued.into_iter().collect();
         let mut out: BTreeMap<PathBuf, Option<EditOutcome>> = BTreeMap::new();
         // The files to check again against the final state whose summaries stay.
-        let mut rechecked: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut rechecked: BTreeSet<PathBuf> = rechecked.into_iter().collect();
         // Every file re-analyzed or queued, which the limit bounds.
         let mut reached: FxHashSet<PathBuf> = queue.iter().cloned().collect();
         let files_limit = self.refresh_limit.map_or(usize::MAX, |l| l.files);
@@ -3539,7 +3587,7 @@ mod tests {
             for (path, text) in write(edits) {
                 let texts = RunTexts::new(&Source::read_text);
                 let outcome = live.edit(&path, &text, &texts);
-                live.refresh_all(outcome.affected, &Source::read, &texts);
+                live.refresh_edited(outcome.affected, outcome.rechecked, &Source::read, &texts);
             }
             assert!(facts(&live) == facts(&load()), "{edits:?}");
         }

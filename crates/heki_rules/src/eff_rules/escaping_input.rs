@@ -7,7 +7,7 @@
 //!   name (`heki_env::EntryPoint::object`), past the re-exports of the project's declarations
 //!   (`pkg:main` with `from .cli import main` in `pkg/__init__.py`), the code of the
 //!   `if __name__ == "__main__":` blocks (`heki_effect::FileSummary::main_guards`), and the
-//!   functions `[lint.exceptions] entries` lists.
+//!   functions `[lint.exceptions] entries` lists by their dotted names.
 //! - **Exceptions**: an entry's may-raise fact ([`heki_effect::raises::MayRaise`]; for a
 //!   `__main__` block, the part of its module's fact its calls make,
 //!   `heki_effect::ProjectIndex::raises_of_part`): the ways of a
@@ -41,20 +41,17 @@ enum Raised {
     Part(Option<MayRaise>),
 }
 
-/// The function `module:object` names, past the re-exports of the project's declarations: the
-/// module of the name it chases to is its longest prefix with a function of that name.
-fn entry_key(cx: &CheckContext<'_>, module: &str, object: &str) -> FuncKey {
-    let fqn = cx.decls.canonical(&format!("{module}.{object}"));
-    let defined = (fqn.match_indices('.').rev())
+/// The function the dotted name `name` names, past the re-exports of the project's
+/// declarations: the module of the name it chases to is its longest prefix with a function of
+/// that name. `None` when no function of the project has the name.
+fn entry_key(cx: &CheckContext<'_>, name: &str) -> Option<FuncKey> {
+    let fqn = cx.decls.canonical(name);
+    (fqn.match_indices('.').rev())
         .map(|(i, _)| FuncKey {
             module: fqn[..i].to_owned(),
             qualname: fqn[i + 1..].to_owned(),
         })
-        .find(|k| cx.index.summary(k).is_some());
-    defined.unwrap_or_else(|| FuncKey {
-        module: module.to_owned(),
-        qualname: object.to_owned(),
-    })
+        .find(|k| cx.index.summary(k).is_some())
 }
 
 /// Every entry point of the project, built once per check.
@@ -65,19 +62,21 @@ impl Entries {
         let mut entries = Vec::new();
         let points = (cx.config.declared.iter()).flat_map(|d| &d.entry_points);
         for point in points.filter(|p| p.is_script()) {
-            if let Some(object) = &point.object {
+            if let Some(object) = &point.object
+                && let Some(key) = entry_key(cx, &format!("{}.{object}", point.module))
+            {
                 entries.push(Entry {
-                    key: entry_key(cx, &point.module, object),
+                    key,
                     named: format!("the script `{}`", point.name),
                     raised: Raised::Summary,
                 });
             }
         }
-        for reference in &cx.config.lint.exceptions.entries {
-            if let Some((module, object)) = reference.split_once(':') {
+        for name in &cx.config.lint.exceptions.entries {
+            if let Some(key) = entry_key(cx, name.trim()) {
                 entries.push(Entry {
-                    key: entry_key(cx, module.trim(), object.trim()),
-                    named: format!("the entry `{reference}`"),
+                    key,
+                    named: format!("the entry `{name}`"),
                     raised: Raised::Summary,
                 });
             }

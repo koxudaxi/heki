@@ -1259,6 +1259,7 @@ impl CatalogInputs {
                 .cloned()
                 .collect(),
             discovery_open: heki_env::pytest_discovery_open(root),
+            skips_imported_tests: heki_env::pytest_skips_imported_tests(root),
         };
         Ok(Self { overrides, pytest })
     }
@@ -1483,6 +1484,7 @@ impl FileError {
             fails_run_by_config: false,
             baseline_never: false,
             finding: None,
+            claim_sinks: Vec::new(),
             takes_report_of: Vec::new(),
         })
     }
@@ -2726,6 +2728,7 @@ impl SuppressionReport {
             fails_run_by_config: false,
             baseline_never: false,
             finding: None,
+            claim_sinks: Vec::new(),
             takes_report_of: Vec::new(),
         }
     }
