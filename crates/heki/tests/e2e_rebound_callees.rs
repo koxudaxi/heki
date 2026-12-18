@@ -720,6 +720,11 @@ async def tested_on_a_known_instance(url):
         client.get(url)  # EFF101
 
 
+async def tested_on_any_object(client: object, url):
+    if isinstance(client, backend.Backend):
+        client.get(url)  # EFF101 [heuristic]
+
+
 async def through_a_global(url):
     client.get(url)  # EFF101 [heuristic]
 
@@ -812,6 +817,15 @@ class Adapter(backend.Backend):
 
     async def read(self):
         return super().data  # EFF101 [heuristic]
+
+
+class Mixed(kept.Backend, backend.Helper):
+    async def load(self, url):
+        super().get(url)  # EFF101
+
+
+async def through_a_first_base(url):
+    Mixed().get(url)  # EFF101
 
 
 class KeptAdapter(kept.Backend):

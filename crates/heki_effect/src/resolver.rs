@@ -6727,42 +6727,59 @@ impl ProjectDecls {
             // A base the class statement read through an import name that may hold another
             // object (`class Client(backend.Backend)`) may be another class: so may what the
             // lookup finds past the class.
-            let leads_below = |base: &str| {
-                below.is_some_and(|t| {
-                    self.mro(&self.canonical(base))
-                        .iter()
-                        .any(|k| k.as_str() == t)
-                })
-            };
-            if !found
-                && self
-                    .rebound_bases(decl, asker)
-                    .any(|base| !leads_below(base))
-            {
+            if !found && self.passes_rebound_base(decl, name, below, asker) {
                 return true;
             }
         }
         false
     }
 
-    /// The bases the statement of the project class `decl` read through an import name that may
-    /// hold another object ([`Self::read_through_rebound_import`]): the class may have other
-    /// bases at run time, for a read in the code `asker` names.
-    fn rebound_bases<'d>(
-        &'d self,
-        decl: &'d ClassDecl,
+    /// Whether looking `name` up past the project class `decl` may reach a base its statement
+    /// read through an import name that may hold another object
+    /// ([`Self::read_through_rebound_import`]), which may be another class: a base before it in
+    /// the statement whose body binds the name on every path decides first (C3 keeps the order
+    /// of a statement's bases), and with `below`, a base leading to that class is given
+    /// ([`Self::lookup_rebound_below`]). For a read or a call in the code `asker` names.
+    fn passes_rebound_base(
+        &self,
+        decl: &ClassDecl,
+        name: &str,
+        below: Option<&str>,
         asker: Asker,
-    ) -> impl Iterator<Item = &'d String> + 'd {
-        (decl.bases.iter().chain(decl.other_bases.iter().flatten()))
-            .filter(move |base| self.read_through_rebound_import(base, asker))
+    ) -> bool {
+        let leads_below = |base: &str| {
+            below.is_some_and(|t| {
+                self.mro(&self.canonical(base))
+                    .iter()
+                    .any(|k| k.as_str() == t)
+            })
+        };
+        let binds = |base: &str| {
+            (self.class(&self.canonical(base)))
+                .is_some_and(|d| d.members.contains(name) && d.defined_on(name) == DefinedOn::Every)
+        };
+        let passes = |bases: &[String]| {
+            for base in bases {
+                if self.read_through_rebound_import(base, asker) && !leads_below(base) {
+                    return true;
+                }
+                if binds(base) {
+                    return false;
+                }
+            }
+            false
+        };
+        std::iter::once(&decl.bases)
+            .chain(decl.other_bases.iter())
+            .any(|bases| passes(bases))
     }
 
-    /// Whether `super()` in the project class `owner` (canonical) looks up past bases its
+    /// Whether `super().name` in the project class `owner` (canonical) may reach a base its
     /// statement read through an import name that may hold another object
-    /// ([`Self::rebound_bases`]): what it finds may be another class's. For a call or a read in
-    /// the code `asker` names.
-    pub(crate) fn super_past_rebound_bases(&self, owner: &str, asker: Asker) -> bool {
-        (self.class(owner)).is_some_and(|decl| self.rebound_bases(decl, asker).next().is_some())
+    /// ([`Self::passes_rebound_base`]): what it finds may be another class's. For a call or a
+    /// read in the code `asker` names.
+    pub(crate) fn super_past_rebound_bases(&self, owner: &str, name: &str, asker: Asker) -> bool {
+        (self.class(owner)).is_some_and(|decl| self.passes_rebound_base(decl, name, None, asker))
     }
 
     /// Whether a store in a method of the project class `class` (canonical, `decl`) giving the
@@ -6836,7 +6853,7 @@ impl ProjectDecls {
         asker: Asker,
     ) -> bool {
         let class = self.canonical(class);
-        if skip_self && self.super_past_rebound_bases(&class, asker) {
+        if skip_self && self.super_past_rebound_bases(&class, method, asker) {
             return true;
         }
         let mro = self.mro(&class);
@@ -12835,7 +12852,7 @@ impl ProjectDecls {
         asker: Asker,
     ) -> bool {
         let owner = self.canonical(owner);
-        if self.super_past_rebound_bases(&owner, asker) {
+        if self.super_past_rebound_bases(&owner, attr, asker) {
             return false;
         }
         self.every_class_finds(&owner, keys, asker, |c| {
@@ -12976,7 +12993,7 @@ impl ProjectDecls {
         let owner = self.canonical(owner);
         let own = self.first_lookup(&owner, method, true, Chase::Reexports);
         if (matches!(callee, Callee::Project(..)) && own.first.is_none())
-            || self.super_past_rebound_bases(&owner, asker)
+            || self.super_past_rebound_bases(&owner, method, asker)
         {
             return false;
         }

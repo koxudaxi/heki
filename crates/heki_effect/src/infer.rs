@@ -3702,8 +3702,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// The value is open where the test is `open`, and where it was: a later test narrows what
     /// the open one left. Otherwise a true test of classes no other class passes decides its
     /// class where it leaves only instances of them ([`Certainty`]). Of `candidates`, classes
-    /// that may be others at run time, a value of no known type is one candidate
-    /// ([`Ty::opened`]), and a value of a known type stays as it was.
+    /// that may be others at run time, what the test narrows the value to is one candidate
+    /// ([`Ty::opened`]), and a value it leaves whole stays as it was.
     fn narrow_value(
         &self,
         n: &Narrowing<'_>,
@@ -3713,12 +3713,12 @@ impl<'e, 'a> Engine<'e, 'a> {
         out: &mut Narrowed,
     ) {
         let (x, (current, was)) = self.narrowed_at(n, value, from);
-        // Any instance a value of a known type may be may pass a test of a class that may be
-        // another at run time: the test narrows nothing it can tell.
-        if candidates && current.is_some_and(|t| !t.members().is_empty()) {
-            return;
-        }
         if let Some(t) = self.narrow(current, classes, truth) {
+            // A value the test of classes that may be others at run time leaves whole stays as
+            // it was. What it narrows the value to is one candidate.
+            if candidates && t.as_ref() == current {
+                return;
+            }
             let t = t.map(|t| if candidates { t.opened() } else { t });
             // What the test alone gives: instances of the tested classes, each of them.
             let alone = || {

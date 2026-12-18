@@ -1275,12 +1275,11 @@ fn a_name_bound_where_the_annotation_is_read_is_not_written() {
     assert_eq!(nested["certainty"], "exact", "{nested:#}");
     assert_eq!(nested["items"][0]["proposed"], "Sequence[int]");
     assert_eq!(nested["edits"].as_array().unwrap().len(), 1, "{nested:#}");
-    // A star import of the module binds what its module exports, there the simple name, over
-    // the module's own import too; one of a module outside the project may bind any name, and
-    // one under `if TYPE_CHECKING:` binds for the type checker.
+    // A star import of the module binds what its module exports, there the simple name; one of
+    // a module outside the project may bind any name, and one under `if TYPE_CHECKING:` binds
+    // for the type checker.
     for (module, source) in [
         ("star_own", "app.models"),
-        ("star_reuse", "app.models"),
         ("star_lib", "sqlalchemy"),
         ("star_tc", "app.models"),
     ] {
@@ -1289,6 +1288,14 @@ fn a_name_bound_where_the_annotation_is_read_is_not_written() {
             format!("`Sequence` names what `from {source} import *` may bind here")
         );
     }
+    // Over the module's own import too: the annotation the edit writes then evaluates what the
+    // star import binds, a class heki reads as one candidate, and the trial finds the module's
+    // facts changed.
+    assert!(!found.contains_key("app.star_reuse:has:rows"), "{found:#?}");
+    assert_eq!(
+        withheld(&report)["app.star_reuse:has:rows"],
+        "the facts of `<module>` would change: `kept`"
+    );
     // One that binds neither leaves the import the edit adds in force.
     let free = &found["app.star_free:has:rows"];
     assert_eq!(free["certainty"], "exact", "{free:#}");
