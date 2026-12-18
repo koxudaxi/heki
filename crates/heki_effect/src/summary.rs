@@ -5497,12 +5497,7 @@ impl<'a> Extractor<'a> {
 
     /// The paths of the function, as `EFF125` names them.
     fn path_cx(&self) -> fs_paths::PathCx<'_, 'a, 'a> {
-        fs_paths::PathCx {
-            tcx: self.cx,
-            shape: self.shape,
-            key: self.key,
-            types: &self.types,
-        }
+        fs_paths::PathCx::new(self.cx, self.shape, self.key, &self.types)
     }
 
     /// The blocks a run on Windows may reach ([`fs_paths::PathCx::windows_blocks`]): past the

@@ -38,6 +38,7 @@ use heki_ir::{
 use heki_kb::{ArgSlot, ChangesPaths, HoldsPath, ProcessStateWrite};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -212,6 +213,9 @@ pub struct PathCx<'a, 't, 'f> {
     pub shape: &'a FnShape<'f>,
     pub key: &'a FuncKey,
     pub types: &'a FxHashMap<VarId, Val>,
+    /// [`Self::only_tested`] by display, decided once: every test of the platform against one
+    /// variable asks it of the same display.
+    tested: RefCell<FxHashMap<VarId, bool>>,
 }
 
 /// The blocks a run on Windows may reach, and the truth there of the values an `and` or an
@@ -228,6 +232,23 @@ enum Step {
     Below(VarId, Vec<String>),
     Base(PathBase),
     NoPath,
+}
+
+impl<'a, 't, 'f> PathCx<'a, 't, 'f> {
+    pub fn new(
+        tcx: &'a TypeCtx<'t>,
+        shape: &'a FnShape<'f>,
+        key: &'a FuncKey,
+        types: &'a FxHashMap<VarId, Val>,
+    ) -> Self {
+        Self {
+            tcx,
+            shape,
+            key,
+            types,
+            tested: RefCell::default(),
+        }
+    }
 }
 
 impl<'f> PathCx<'_, '_, 'f> {
@@ -812,6 +833,16 @@ impl<'f> PathCx<'_, '_, 'f> {
     /// call, store, other operator or nested scope gets the object, so nothing changes it. A
     /// module body's variable is a global another function may change.
     fn only_tested(&self, root: VarId) -> bool {
+        if let Some(&tested) = self.tested.borrow().get(&root) {
+            return tested;
+        }
+        let tested = self.read_only_by_tests(root);
+        self.tested.borrow_mut().insert(root, tested);
+        tested
+    }
+
+    /// [`Self::only_tested`], decided.
+    fn read_only_by_tests(&self, root: VarId) -> bool {
         let f = self.shape.f;
         let inst = |at: &Use| match at {
             Use::Inst(b, i) => Some(&f.block(*b).insts[*i as usize].kind),
@@ -987,7 +1018,9 @@ impl HandleSteps {
                     ));
                 }
                 if px.changes_cwd(inst) {
-                    given.extend(steps.taken.released(|_| true));
+                    // Every handle, in one step however many the function opens.
+                    steps.changes.insert((bb.id, i), Change::Suspend(None));
+                    continue;
                 }
                 if !given.is_empty() {
                     given.sort_unstable();

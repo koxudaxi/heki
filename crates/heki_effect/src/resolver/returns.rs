@@ -1328,12 +1328,7 @@ impl<'f> ReturnFacts<'_, 'f> {
             module: decls.module_name.clone(),
             qualname: f.qualname.clone(),
         };
-        let px = crate::fs_paths::PathCx {
-            tcx: &self.cx,
-            shape: &shape,
-            key: &key,
-            types: &types,
-        };
+        let px = crate::fs_paths::PathCx::new(&self.cx, &shape, &key, &types);
         let budget = Budget::of_function("heki_effect::resolver::returns::windows", f);
         px.returned_on_windows(&budget).filter(|_| defined)
     }
