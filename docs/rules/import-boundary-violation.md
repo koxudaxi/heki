@@ -8,7 +8,7 @@ An import that an `import-boundaries` contract does not allow: a forbidden modul
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. Of 9 sampled reports (round 6, 2026-12-17), 100% were right about the code. See [Rule Precision](../precision.md).
 
 !!! warning "Experimental"
 
