@@ -5353,6 +5353,11 @@ pub struct ProjectDecls {
     /// The answers of [`Self::attr_read`] so far, by class and name; cleared with the indexes
     /// they read ([`Self::forget_class_reads`]).
     attr_reads: KeptAnswers<(String, String, Asker), AttrRead>,
+    /// The answers of [`Self::never_has`] so far, by class, name and the code that asks. Every
+    /// store of a value of one class asks it, and the answer walks the class's subclasses. They
+    /// are cleared with the reads along the bases ([`Self::forget_class_reads`]), and the stubs
+    /// and the catalog they read are the project's, fixed while the indexes are.
+    never_has: KeptAnswers<(String, String, Asker), bool>,
 }
 
 /// Why an attribute (or `TypedDict` key) of a project class is read-only (`MUT108`, `MUT120`).
@@ -5860,6 +5865,7 @@ impl ProjectDecls {
             effect_methods_replaced: Default::default(),
             object_attr_reads: Default::default(),
             attr_reads: Default::default(),
+            never_has: Default::default(),
         }
     }
 
@@ -6125,6 +6131,7 @@ impl ProjectDecls {
         self.first_definitions.clear();
         self.path_lookups.clear();
         self.attr_reads.clear();
+        self.never_has.clear();
     }
 
     fn build_indexes(&mut self) {
@@ -12023,16 +12030,19 @@ impl ProjectDecls {
         kb: &EffectiveEcosystemKb,
     ) -> bool {
         let class = self.canonical(class);
-        let declares = |c: &String| !self.is_project_class(c) && library_declares(kb, c, name);
-        let known = if self.is_project_class(&class) {
-            !self.is_protocol(&class) && !self.mro(&class).iter().any(declares)
-        } else {
-            class.starts_with("builtins.") && class != "builtins.object" && !declares(&class)
-        };
-        known
-            && self.method_not_overridden_for(&class, name, false, kb, asker)
-            && (self.value_classes_for(&class, asker).iter())
-                .all(|c| !self.lookup_rebound(&self.mro(c), name, asker))
+        let key = (class.clone(), name.to_owned(), asker);
+        self.kept(&self.never_has, key, || {
+            let declares = |c: &String| !self.is_project_class(c) && library_declares(kb, c, name);
+            let known = if self.is_project_class(&class) {
+                !self.is_protocol(&class) && !self.mro(&class).iter().any(declares)
+            } else {
+                class.starts_with("builtins.") && class != "builtins.object" && !declares(&class)
+            };
+            known
+                && self.method_not_overridden_for(&class, name, false, kb, asker)
+                && (self.value_classes_for(&class, asker).iter())
+                    .all(|c| !self.lookup_rebound(&self.mro(c), name, asker))
+        })
     }
 
     /// Whether an instance of the project class `class` (or, under R2, of a project subclass)
