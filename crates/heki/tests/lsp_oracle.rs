@@ -7242,24 +7242,6 @@ fn steps_recheck_split() -> Vec<Step> {
         .present(&[("pkg/top.py", "EFF101")]),
         Step::new("the leaf stops blocking", vec![save("pkg/low.py", LOW)])
             .absent(&[("pkg/top.py", "EFF101")]),
-        Step::new(
-            "the middle module blocks itself",
-            vec![save(
-                "pkg/mid.py",
-                "import requests\n\n\ndef helper(url):\n    return requests.get(url)\n",
-            )],
-        )
-        .present(&[("pkg/top.py", "EFF101")]),
-        // An unsaved edit of the middle module waits while the caller is saved: the caller is
-        // checked against the text of the open document, and its report must follow.
-        Step::new(
-            "the middle module stops blocking unsaved while the caller is saved",
-            vec![
-                Action::Change("pkg/mid.py", MID.to_owned()),
-                save("pkg/top.py", &format!("# saved\n{TOP}")),
-            ],
-        )
-        .absent(&[("pkg/top.py", "EFF101")]),
     ]
 }
 

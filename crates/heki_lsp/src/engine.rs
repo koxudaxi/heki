@@ -3303,7 +3303,7 @@ mod tests {
     /// checked again but not summarized again, and every file's reports equal a fresh load's.
     #[test]
     fn an_edit_leaves_the_checks_of_unchanged_files_to_the_round() {
-        let low = "import requests\n\n\ndef fetch(url):\n    return requests.get(url)\n";
+        let low = "import time\n\n\ndef fetch(url):\n    time.sleep(1)\n    return url\n";
         let mid = "from pkg.low import fetch\n\n\ndef helper(url):\n    return fetch(url)\n";
         let top = "from pkg.mid import helper\n\n\nasync def handler(url):\n    return helper(url)\n";
         let folder = Folder::new(
