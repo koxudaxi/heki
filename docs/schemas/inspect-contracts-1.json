@@ -35,7 +35,7 @@
           ]
         },
         "allowing": {
-          "description": "The entries of the allowing keys (`allowed-writers`, `allowed-readers`,\n`allowed-callers`, `allowed-protocols`, `allowed-imports`, the `exclude` of an import\nboundary, `allow-calls`, `allow-writes`, `allow-reads`), with groups, included files, and\ndefaults tables written out.",
+          "description": "The entries of the allowing keys (`allowed-writers`, `allowed-readers`,\n`allowed-callers`, `allowed-protocols`, `allow-imports`, the `exclude` of an import\nboundary, `allow-calls`, `allow-writes`, `allow-reads`), with groups, included files, and\ndefaults tables written out.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -136,6 +136,87 @@
       ],
       "type": "object"
     },
+    "DefaultKey": {
+      "additionalProperties": false,
+      "description": "A key of a `<kind>-defaults` table, with the values of the tables that take it from there when\nthey leave it out.",
+      "properties": {
+        "key": {
+          "description": "The key (`subclasses`).",
+          "type": "string"
+        },
+        "others": {
+          "description": "The other values those tables set, each with the number of tables setting it, the most\nfirst.",
+          "items": {
+            "$ref": "#/$defs/OtherValue"
+          },
+          "type": "array"
+        },
+        "tables": {
+          "description": "The tables of the kind that take the key from this table when they leave it out.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "take": {
+          "description": "Of those, the tables whose value is this one, left out or written.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "value": {
+          "description": "Its value, as JSON."
+        }
+      },
+      "required": [
+        "key",
+        "value",
+        "tables",
+        "take",
+        "others"
+      ],
+      "type": "object"
+    },
+    "DefaultsReport": {
+      "additionalProperties": false,
+      "description": "A `<kind>-defaults` table: the keys it sets, whose values the tables of its kind that leave a\nkey out take. A table takes a key from its own file's defaults table first, then from the main\nfile's.",
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EntryPlace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where it is defined."
+        },
+        "keys": {
+          "description": "Each key it sets, by name.",
+          "items": {
+            "$ref": "#/$defs/DefaultKey"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "description": "The kind of its tables (`call-owners`).",
+          "type": "string"
+        },
+        "tables": {
+          "description": "The tables of the kind it is for: those of its file, and for the main file's table every\ntable of the kind.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "at",
+        "tables",
+        "keys"
+      ],
+      "type": "object"
+    },
     "EntryPlace": {
       "additionalProperties": false,
       "description": "A place of the configuration: where a file writes a contract table or an entry of one (in a\ntable, or in a group).",
@@ -212,6 +293,13 @@
             "null"
           ]
         },
+        "package_glob": {
+          "description": "For an entry of a list of code that names a package of the project by its dotted name and\nallows nothing: the glob naming the package and the modules below it (`pkg.*`). The entry\nnames only the code of the package's `__init__.py`. Left out otherwise.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "used": {
           "description": "Whether it allowed an access in the run, as `unused-allowances` judges it. None when the\nrun does not judge its contract.",
           "type": [
@@ -278,6 +366,26 @@
       ],
       "type": "object"
     },
+    "OtherValue": {
+      "additionalProperties": false,
+      "description": "A value of a key that tables set in place of their defaults table's.",
+      "properties": {
+        "tables": {
+          "description": "The tables setting it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "value": {
+          "description": "The value, as JSON."
+        }
+      },
+      "required": [
+        "value",
+        "tables"
+      ],
+      "type": "object"
+    },
     "Total": {
       "additionalProperties": false,
       "description": "The counts of every contract.",
@@ -292,7 +400,7 @@
           ]
         },
         "allowing": {
-          "description": "The entries of the allowing keys (`allowed-writers`, `allowed-readers`,\n`allowed-callers`, `allowed-protocols`, `allowed-imports`, the `exclude` of an import\nboundary, `allow-calls`, `allow-writes`, `allow-reads`), with groups, included files, and\ndefaults tables written out.",
+          "description": "The entries of the allowing keys (`allowed-writers`, `allowed-readers`,\n`allowed-callers`, `allowed-protocols`, `allow-imports`, the `exclude` of an import\nboundary, `allow-calls`, `allow-writes`, `allow-reads`), with groups, included files, and\ndefaults tables written out.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -393,6 +501,13 @@
       },
       "type": "array"
     },
+    "defaults": {
+      "description": "Every `<kind>-defaults` table, by kind as `contracts`, then in file order.",
+      "items": {
+        "$ref": "#/$defs/DefaultsReport"
+      },
+      "type": "array"
+    },
     "total": {
       "$ref": "#/$defs/Total",
       "description": "The counts of every contract."
@@ -415,7 +530,8 @@
     "whole_project",
     "baseline",
     "total",
-    "contracts"
+    "contracts",
+    "defaults"
   ],
   "title": "heki inspect --contracts --output-format json",
   "type": "object"

@@ -62,12 +62,7 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
         let sites = sites.get_or_insert_with(|| cx.sites_by_span(unit));
         let shape = FnShape::new(f);
         let types = tcx.infer(f);
-        let px = PathCx {
-            tcx: &tcx,
-            shape: &shape,
-            key: &key,
-            types: &types,
-        };
+        let px = PathCx::new(&tcx, &shape, &key, &types);
         let defs: FxHashMap<VarId, &Inst> = (f.blocks.iter().flat_map(|b| &b.insts))
             .filter_map(|i| Some((i.kind.dst()?, i)))
             .collect();

@@ -569,6 +569,7 @@ unresolved = "report"
 name = "lenient"
 targets = ["Store.release"]
 allowed-callers = ["pkg.passes.settle*"]
+unresolved = "ignore"
 
 [[tool.heki.write-owners]]
 name = "marks"
@@ -590,7 +591,7 @@ class Store:
 
 /// Private helpers the allowed `settle_*` functions call: one only called, the others also handed
 /// on as values (a module-level display, a class attribute, a return, an argument). A contract
-/// without the key keeps allowing them.
+/// with `unresolved = "ignore"` keeps allowing them.
 const PASSES: &str = r#"from typing import ClassVar
 
 from pkg.model import Field

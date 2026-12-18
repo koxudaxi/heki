@@ -8,30 +8,54 @@ that must be announced. [Contracts](index.md) lists every kind and the keys they
 
 ```toml
 [[tool.heki.write-owners]]
-name = "generation-store"
-targets = ["pkg.model.DataModel.fields", "DataType.data_types", 'DataModelFieldBase.extras["init"]']
-allowed-writers = ["pkg.parser.generation.*", "Store.*", "DataModel.copy_deep", { methods = "__deepcopy__" }]
-message = "use GenerationStore.set_fields() instead"
-fresh-objects = "allow"
-unresolved = "report"
+name = "order-status"
+targets = ["shop.core.models.Order.status"]
+allowed-writers = ["shop.core.store.Store.*"]
+message = "Change an order's status through Store (pay, ...)."
 ```
+
+Only the methods of `Store` may change `Order.status` (the
+[example project](index.md#an-example-project)). Every other write of it is reported, with the
+`message` as the help.
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | its first target | The contract's name in reports ([Naming a contract](index.md#naming-a-contract)). |
 | `targets` | `[]` | `Class.attr` attributes, `Class.attr["key"]` for one entry of the container an attribute holds, or `Class[*]` / `Class["key"]` for the items of the instances of a class deriving from a builtin `dict`, `list`, or `set` ([below](#items-of-a-container-class)). An entry can also name the names of a module's namespace (`pkg.api.run`, [below](#names-of-a-modules-namespace)) and attributes of modules and classes outside the project (`sys.stdin`, `sys.modules["pkg.*"]`, `pathlib.Path.*`, [below](#symbols-outside-the-project)). [Attribute tables](advanced.md#attribute-tables) name members of the classes a class pattern or table selects (`{ classes = { modules = ["pkg.*"] }, attributes = "_[!_]*" }`). |
-| `allowed-writers` | `[]` | Functions allowed to write the targets, as patterns or [function tables](advanced.md#function-tables). |
+| `allowed-writers` | `[]` | Functions allowed to write the targets, as patterns or [function tables](advanced.md#function-tables). With `guarded-by`, the functions that may write without the lock: an empty list then allows every write that holds it. |
 | `guarded-by` | none | The thread lock every write of the targets holds: `Class.attr` for the lock an attribute holds on the object the write goes through, or `module.NAME` for a module's lock. A write holding it is allowed, and `allowed-writers` names the functions that may write without it. See [Locks](#locks). |
 | `forbidden-writers` | `[]` | When set, only writes by these functions are reported: see [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 | `message` | none | The help of every report of the contract: where to write instead. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
+| `unresolved` | `"unique"` | `"unique"`, `"ignore"`, or `"report"`: whether the writes the contract cannot tie to a class are reported under [`MUT205`](../rules/unresolved-guarded-write.md). `"unique"` reports a write of an attribute name on an object of unknown class only when the name is one of the targets' project classes and no project class outside them has it, and a name no target names only when a class it would be new to has it ([below](#names-other-classes-have)). `"ignore"` reports none of them. A target ending in a glob (`Context._*`) matches on an object of unknown class only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
+
+Keys most tables leave at their defaults ([Advanced keys](advanced.md#keys-of-each-kind)):
+
+| Key | Default | Meaning |
+| --- | ------- | ------- |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers`, and `allowed-protocols` that allowed no write. See [Unused allowances](governance.md#unused-allowances). |
-| `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes is reported. |
-| `unresolved` | `"ignore"` | `"ignore"`, `"report"`, or `"unique"`: whether the writes the contract cannot tie to a class are reported under [`MUT205`](../rules/unresolved-guarded-write.md). `"unique"` reports a write of an attribute name on an object of unknown class only when no project class outside the targets' classes has the name, and a name no target names only when a class it would be new to has it ([below](#names-other-classes-have)). A target ending in a glob (`Context._*`) matches on an object of unknown class only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
+| `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes is reported ([When an object counts as new](#when-an-object-counts-as-new)). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`: which function a write is judged in. See [Where an access is judged](#where-an-access-is-judged). |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`: whether a write through the receiver of the method it is judged in (`self`, `cls`, `super()`) is allowed. See [How contracts report](#how-contracts-report). |
 | `allowed-protocols` | `[]` | Project protocols, as [selector tables](advanced.md#selector-tables) (`{ subclasses-of = ["typing.Protocol"], names = ["*Host"] }`) or class patterns (their subclasses included): a write through a value typed with one that declares the attribute, itself or through its protocol bases, is allowed. See [How contracts report](#how-contracts-report). |
+
+### More target forms
+
+```toml
+[[tool.heki.write-owners]]
+name = "generation-store"
+targets = ["pkg.model.DataModel.fields", "DataType.data_types", 'DataModelFieldBase.extras["init"]']
+allowed-writers = ["pkg.parser.generation.*", "Store.*", "DataModel.copy_deep", { methods = "__deepcopy__" }]
+message = "use GenerationStore.set_fields() instead"
+```
+
+- `pkg.model.DataModel.fields` is one attribute of one class, and `DataType.data_types` the
+  attribute of every project class named `DataType`.
+- `DataModelFieldBase.extras["init"]` is one entry of the container the attribute holds (below).
+- In `allowed-writers`, `pkg.parser.generation.*` is the code of a package and its modules,
+  `Store.*` the methods of every class named `Store`, `DataModel.copy_deep` one method, and
+  `{ methods = "__deepcopy__" }` every method of that name.
 
 A container entry (`Class.attr["key"]`):
 
@@ -60,6 +84,16 @@ count as writes:
 - a write through a value typed with a project protocol, which writes the attribute of the
   classes implementing it, and a write of a module's name (`pkg.api.run = f`,
   [below](#names-of-a-modules-namespace)).
+- a change in place of a container that another attribute holds too. A class whose `__init__`
+  binds an attribute to a parameter as passed (`self.abbrs = abbrs`) holds the container a
+  construction hands it from a typed attribute (`AbbrProcessor(self.abbrs)`), so
+  `self.abbrs[k] = v` in the processor writes `AbbrExtension.abbrs`, and the report names the
+  attribute written through. Instances of one class share the container when a construction
+  that may run more than once for one holder hands it (outside the holder's own `__init__`, or
+  in a loop), or when the class hands its own attribute to its constructor. The class's own
+  initialization, `own-receiver = "allow"`, and `fresh-objects` allow none of these changes. A
+  change in the initialization of the object handing the container on, through its own `self`,
+  comes before it hands it on and writes its own attribute alone.
 
 These are allowed without an entry:
 
@@ -67,17 +101,38 @@ These are allowed without an entry:
   [How contracts report](#how-contracts-report)).
 - a write to an object the same call chain has just constructed
   (`order = Order(1); order.status = "paid"`). `fresh-objects = "report"` reports it.
+  [When an object counts as new](#when-an-object-counts-as-new) has the details.
 - a write in a helper that only allowed code calls, private or not
   ([Where an access is judged](#where-an-access-is-judged)).
 
+These are reported under `MUT205` by default (`unresolved = "unique"`):
+
+- a write on an object of unknown class, such as an unannotated parameter no caller types, of a
+  name no project class outside the targets' classes has, and a write of a name computed at run
+  time (`setattr(order, name, v)`). `unresolved = "ignore"` leaves them out, and `"report"` also
+  reports a write of a name other classes have ([below](#names-other-classes-have)).
+
+A run without a report of the contract says that no function outside the allowed code assigns,
+deletes, or changes in place a target, in the code heki reads, on an object whose class heki
+knows, or on an object of unknown class when only the targets' classes have the name. With
+`unresolved = "report"` it says the same for an object of any class. It says nothing about code
+run from a string (`exec`), writes made by `operator` functions, `ctypes`, or an extension
+module, and these:
+
 These are not seen by default:
 
-- a write on an object of unknown class, such as an unannotated parameter no caller types, and a
-  write of a name computed at run time (`setattr(order, name, v)`). `unresolved = "report"`
-  reports them under `MUT205`.
 - a change in place of an item of a target that a property returns (`order.opts.append(1)` with
   `opts` returning `self.data["options"]`), which no setting reports. A property returning the
   target itself (`return self.data`) is followed.
+- a container shared through the constructor a `@dataclass` generates, through an attribute bound
+  to an entry of a parameter (`self.data = data[key]`), or handed on by a second construction
+  (a processor handing its attribute on to a third class), which no setting reports.
+- a store or deletion the class refuses, which raises and writes nothing: a field of a
+  `NamedTuple` or a frozen dataclass (also through `setattr` and `delattr`), and an annotated
+  public field of a frozen pydantic model. A subclass that unfreezes the model or defines
+  `__setattr__` makes it a write again, and so does a second `class` statement of the same name
+  (`if TYPE_CHECKING:`) or a `model_config` replaced after the class body. `object.__setattr__`,
+  a `cached_property` and a change in place of what the field holds (also by `+=`) are writes.
 
 ### Removed keys
 
@@ -111,7 +166,6 @@ name = "cache-entries"
 targets = ["pkg.cache.Cache._entries", "pkg.cache.Cache._hits"]
 guarded-by = "pkg.cache.Cache._lock"
 allowed-writers = ["Cache.close"]        # may write without the lock (after the threads stop)
-fail = true
 
 [[tool.heki.write-owners]]
 targets = ["pkg.state._REGISTRY"]
@@ -225,7 +279,7 @@ are writers like any other. When a project `__setitem__` or `__delitem__` along 
 replaces the store or the deletion, the caller's `imports["k"] = v` runs that method, whose own
 writes (`super().__setitem__(key, value)`) are judged in it. Reading an item is no write, also
 when the read of a missing key inserts one (the default of a `defaultdict`): a `__missing__` the
-class defines is a method like the others, so the stores in its body are judged in it. A change
+class defines is a method like the others, so the stores in its body are judged in it.
 An in-place operator the class inherits from its builtin base changes the items too
 (`imports |= other`, `names += more`, `-=`, `&=`, `^=` on a set), also when the instance is
 stored back to an attribute (`model.imports |= other`). A class defining the in-place method runs
@@ -246,123 +300,6 @@ after an augmented assignment that changes the container in place and so keeps i
 (`Field.name`), judged by its own contracts, also in a helper handed the container
 (`rename_all(model.fields)`). On an entry heki ties to no project class, a helper handed the
 container writes the target.
-
-With `fresh-objects = "allow"`, a write is no violation when it constructs the object it writes:
-
-- the object was allocated in the same call chain: by calling its class, by `object.__new__`
-  (`object.__new__(Node)`), by a copy, or by a project function returning a new object.
-  calling the class runs its `__init__`, which may keep the object (below).
-- nothing can hold it yet: no store, `yield`, closure, or call that may keep it ran before the
-  write, except a store into another new object that links the two (below).
-
-New objects stored in one another stay new: an attribute store of a new object into another
-object the function made, of a class whose attribute write runs no code (no `__setattr__`,
-property, or other descriptor of the name, no metaclass other than `type` or `abc.ABCMeta`, and
-no mapping of class keywords heki cannot read, which may pass one. For a pydantic model, no
-`model_config`, `Config`, or class keyword on any class the object may be, since
-`validate_assignment` runs the model's validators), links the holder to the object it stores
-(`copied, part = Node(), Node(); part.parent = copied; copied.flag = True` constructs `copied`).
-Links are directed: keeping an object keeps what it holds, through any number of links, but not
-the objects that hold it. With only `part.parent = copied`, storing `part` anywhere else,
-yielding it, capturing it, or handing it to a call that may keep it ends the freshness of both,
-while storing `copied` ends only `copied`'s. Keeping a value read out of an object keeps what
-that object holds, as the value may be one of them: an attribute, an item, an iteration step,
-what a call over it returns, what a lookup with it as the key returns unless the lookup is a
-builtin type's own (a project `__getitem__` may return its key), and what an operator over it
-returns unless the result holds nothing: a `bool`, number, or string that `object`'s or a
-builtin type's own special methods give (`-part.count`, `part.count < 3`, `not part.flag`,
-`f"{part.parent!r}"`). `-part` may run a `Node.__neg__` returning `self.parent`, and
-`(part,) + ()` is a tuple holding `part`, so `old.append(part.parent)`, `old.append(-part)`,
-and `old.append((part,) + ())` end `copied`'s freshness, as does a helper handed `part`, which
-may store what it reads out of it. A project function's result that holds itself through the
-objects it links (`made.part = part; part.parent = made`) is new at a call until a value read
-out of it is stored. A store into an object the function did not make, or into one of its own
-that was kept before, still ends the freshness of what it stores.
-
-Calling a project class keeps of the new object what the `__init__` the call runs keeps of
-`self`: that of the first class along the MRO defining one, and each one it reaches through
-`super().__init__()`, in any module. One storing `self` anywhere but in an attribute of `self`
-(`REGISTRY.append(self)`), or handing it to a helper that keeps it, makes an object another part
-of the program holds, as the same store in the function would. One handing it to a helper that
-only stores attributes on it keeps nothing. An `__init__` of a class outside the project (a
-pydantic model's, a dataclass's) keeps nothing of the object itself. Two things it runs are not
-followed yet: a property setter run by an attribute store, and a project `__post_init__` or
-`model_post_init` a generated initializer calls (#601). No construction gives a new object when the
-class may return an existing instance (an `Enum`, a `__new__`), has a metaclass other than
-`type` or `abc.ABCMeta` or a base heki names no class for, or runs an `__init__` a decorator
-replaces or the project rebinds outside the class body (`Base.__init__ = other` in any module).
-
-A container a class's constructor makes for each instance is held by that instance, so storing a new
-object into it links the two the same way: `copied = Node(); copied.children.append(part)` leaves
-`part` new while `copied` is (`append`, `appendleft`, `insert`, `add`, `setdefault`, and item
-stores other than slice stores, which iterate what they store, on a list, set, or dict, when they
-run no project code on what they store). The constructor
-is the project `__init__` the class runs, its own or a base's (no class decorator,
-`__init_subclass__`, `dataclass_transform`, or metaclass other than `type` or `abc.ABCMeta` along
-the MRO, and no code that reading the attribute runs), and it binds the attribute once, on every
-path to its return, to a list, dict, or set display or `list()`, `dict()`, `set()`, or
-`bytearray()` (no star import of its module may bind the name, nor `super`). It uses `self` only to store attributes (none of `__dict__` and `__class__`) and to
-call `super().__init__(...)`, whose `__init__` along the MRO does the same or is `object`'s, and
-no store in them runs code (a property's setter, a descriptor, `__setattr__`): a call handed
-`self` or a member of it, such as `self.setup()`, may hand the container anywhere. The object must
-be one the function made by calling the class on every path.
-Rebinding the attribute before an object is stored into the list (`copied.children = node.children`
-on some path, `setattr(copied, name, v)`, a write through `copied.__dict__`, `vars(copied)`,
-`getattr(copied, "__dict__")`, or `object.__getattribute__(copied, "__dict__")`, or a helper handed
-`copied`), or keeping the list, ends the freshness of what is stored into it. A project function
-returning such an object does not carry the fact to its callers.
-
-An instance a class's constructor makes for each instance by calling a project class by name
-without arguments (`self.reg = Registry()`, bound once on every path as for containers) is new
-while the object holding it is, when its own construction runs only plain initializers (no
-dataclass-generated initializer, which may call `__post_init__`, and no class decorator):
-`h = Holder(); h.reg.entries.append(1)` constructs it. A change in place of what one of its
-attributes holds constructs it only when its own constructor made that container (a class
-attribute is every instance's). Keeping the holder, the instance, or a value read out of either,
-or rebinding the attribute first, ends it.
-
-A shallow copy's containers are the original's: only rebinding its attributes constructs it.
-
-A project function returns a new object at a call when every value it returns is one, or, on
-some paths, an element of an optional parameter (an item, `get`, `pop`, `setdefault`, or an
-iteration step of it) that the call leaves at a default without elements or passes such a
-constant: `None`, a bool, a number, or an empty string or tuple. `copy_tree(node)` of
-`def copy_tree(node, replacements=None)` returning `replacements[id(node)]` or a copy gives a new
-object. `copy_tree(node, table)` does not, nor does a call where the default is a dict display
-shared by every call (`memo={}`). A call of a function every `return` of which returns one of its
-parameters (`def with_origin(field, kind): ...; return field`) gives the object it hands that
-parameter: a new one stays new, and the input stays the input.
-
-A store a function makes only where tests of its parameters pass (`if register:`,
-`if registry is not None:`, also inside `and`, `or`, and `not`) keeps nothing at a call whose
-arguments fail them: a constant, the literal default of a parameter the call leaves out, or a test
-the caller has already made of the same input. `copy_tree(node, register=False)` of
-`def copy_tree(node, *, register=True)` that calls `copied.register()` under `if register:` gives
-a new object, and `attach(copied, keep=False)` of a helper storing its parameter under `if keep:`
-leaves `copied` new. `copy_tree(node)` does not. A test of the caller's own parameter is decided at
-the calls of the caller. A function records at most four sets of at most four tests for each such
-store. Past them it keeps the object whatever it is passed. A write a helper makes to its own
-parameter after such a store is decided at each call the same way:
-`add_child(parent, child, register=False)` hands over a `child` nothing kept. An empty list,
-dict, or set the call passes decides no truthiness test of a parameter the helper fills itself, or
-hands before the write to a call that fills it or keeps it (`validate(child, errors)` before
-`if errors:`). A call filling it only after the write leaves the test decided.
-
-In an effect boundary, a write a reached function makes to the object one of its parameters
-holds constructs that object when every call reaching the function hands it a new object that
-nothing kept yet, as the same write in the caller would: `set_flag(copy.copy(node))` with
-`def set_flag(node): node.flag = True`. A call handing it the scope function's input, or any
-other object, is reported, at that call. A `write-owners` contract judges the same way the
-writes it charges to the call: those of a private helper, and those of an entry the call names
-(`reset(order, "options")` writing `order.data[key]`), whether or not the helper makes objects.
-
-Storing the value of an attribute of a new object or of a parameter (in an attribute, a global,
-an item, a builtin container by `append` and the like, also inside a display) outside the
-function's own objects ends what a change in place of that attribute's value constructs, until the
-attribute is rebound: `QUEUE.append(order.data)` before `order.data["k"] = 1` makes the write
-reported, `QUEUE.append(order.name)` or `rows.append(order.data)` into a list the function made
-does not. A helper handed the object rebinds it as well when it may rebind the attribute
-(`reset(order)` doing `order.data = {}`).
 
 A property is no attribute. A change in place of what a property returns is a write of
 the attribute its getter returns (`self.kids.append(n)` where `kids` returns `self.children`
@@ -435,14 +372,19 @@ typed with it included (see [How contracts report](#how-contracts-report)).
 | --- | ------- | ------- |
 | `name` | its first target | The contract's name in reports ([Naming a contract](index.md#naming-a-contract)). |
 | `targets` | `[]` | `Class.attr` attributes. A container entry (`Class.attr["key"]`) and the items of a class (`Class[*]`) are write targets only, and a configuration error here. An entry can also name the names of a module's namespace (`pkg.api.LIMIT`, [below](#names-of-a-modules-namespace)) and attributes of modules outside the project ([below](#symbols-outside-the-project)). [Attribute tables](advanced.md#attribute-tables) are taken as for `write-owners`, without `key`. |
-| `allowed-readers` | `[]` | Functions allowed to read the targets. |
+| `allowed-readers` | `[]` | Functions allowed to read the targets. With `guarded-by`, the functions that may read without the lock: an empty list then allows every read that holds it. |
 | `guarded-by` | none | The thread lock every read of the targets holds, named as in `write-owners`. A read holding it is allowed, and `allowed-readers` names the functions that may read without it. See [Reads under a lock](#reads-under-a-lock). |
 | `forbidden-readers` | `[]` | When set, only reads by these functions are reported. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
+| `unresolved` | `"unique"` | `"unique"`, `"ignore"`, or `"report"`: whether the reads of a target's attribute name on an object of unknown class are reported under [`MUT206`](../rules/unresolved-guarded-read.md). `"unique"` reports a read of a name another project class has too, or one no class of the targets has, only where a caller binds the object to an instance of a target's class ([below](#names-other-classes-have)). `"ignore"` reports none of them. A target ending in a glob (`Context._*`) matches only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
+
+Keys most tables leave at their defaults ([Advanced keys](advanced.md#keys-of-each-kind)):
+
+| Key | Default | Meaning |
+| --- | ------- | ------- |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-readers`, and `allowed-protocols` that allowed no read. See [Unused allowances](governance.md#unused-allowances). |
-| `unresolved` | `"ignore"` | `"ignore"`, `"report"`, or `"unique"`: whether the reads of a target's attribute name on an object of unknown class are reported under [`MUT206`](../rules/unresolved-guarded-read.md). `"unique"` reports a read of a name another project class has too only where a caller binds the object to an instance of a target's class ([below](#names-other-classes-have)). A target ending in a glob (`Context._*`) matches only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`, as in `write-owners`. |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`, as in `write-owners`. |
 | `allowed-protocols` | `[]` | As in `write-owners`, for a read or a call through the protocol. |
@@ -468,11 +410,18 @@ These are allowed without an entry:
 - the class's own initialization through `self`, as for `write-owners`.
 - a read in a helper that only allowed code calls, private or not.
 
+A read through a parameter without a project-class annotation is reported under `MUT206` by
+default (`unresolved = "unique"`, [below](#names-other-classes-have)), unless every caller binds
+the parameter to an instance of a project class outside the targets' classes.
+`unresolved = "ignore"` leaves it out.
+
+A run without a report of the contract says the same of the reads, by the same rules of the
+class: no function outside the allowed code reads a target where heki knows the object's class
+or only the targets' classes have the name, or on any object with `unresolved = "report"`. A read
+by a name computed at run time (`getattr(obj, name)`) is outside it, with these:
+
 These are not seen by default:
 
-- a read through a parameter without a project-class annotation. `unresolved = "report"` reports
-  it under `MUT206`, unless every caller binds the parameter to an instance of a project class
-  outside the targets' classes.
 - a name loaded only to be called (`api.run()`). That is a call, which `call-owners` judges.
 
 ## `call-owners`
@@ -492,14 +441,19 @@ The call side of `write-owners`.
 | --- | ------- | ------- |
 | `name` | its first target | The contract's name in reports ([Naming a contract](index.md#naming-a-contract)). |
 | `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses. A `Class.*` target names the class too, so it covers constructing the class, where the selector table `{ classes = "pkg.Class" }` names its methods only. A class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target read as a module and a name (`pkg.Kind`, `pkg.*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). A selector table, as `allowed-callers` takes it, makes each function and class it selects a target (below). |
-| `subclasses` | `true` | `false`: a class target means constructing exactly the class, not a subclass (an exception class whose subclasses anyone may raise). `Class.method` targets keep covering overrides. |
 | `allowed-callers` | `[]` | Functions allowed to call the targets. |
 | `forbidden-callers` | `[]` | When set, only calls by these functions are reported. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
+| `unresolved` | `"unique"` | `"unique"`, `"ignore"`, or `"report"`: whether the calls of a method named like a target (its last name) on an object of unknown class are reported under [`MUT207`](../rules/unresolved-guarded-call.md). `"unique"` reports a call of a name another project class has too, or of a target that is no method of a project class (a function, a method outside the project), only where a caller binds the receiver to an instance of a target's class ([below](#names-other-classes-have)). `"ignore"` reports none of them. A target ending in a glob matches only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
+
+Keys most tables leave at their defaults ([Advanced keys](advanced.md#keys-of-each-kind)):
+
+| Key | Default | Meaning |
+| --- | ------- | ------- |
+| `subclasses` | `true` | `false`: a class target means constructing exactly the class, not a subclass (an exception class whose subclasses anyone may raise). `Class.method` targets keep covering overrides. |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callers`, and `allowed-protocols` that allowed no call. See [Unused allowances](governance.md#unused-allowances). |
-| `unresolved` | `"ignore"` | `"ignore"`, `"report"`, or `"unique"`: whether the calls of a method named like a target (its last name) on an object of unknown class are reported under [`MUT207`](../rules/unresolved-guarded-call.md). `"unique"` reports a call of a name another project class has too only where a caller binds the receiver to an instance of a target's class ([below](#names-other-classes-have)). A target ending in a glob matches only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"all"`: whether a reference handing a target on to be called later counts as a call of it (`[decide]`, `return decide`, `partial(decide)`, `field(default_factory=Rule)`, `obj.callback = self.decide`), with `"calls-and-bases"` a class statement naming a class target among its bases too (`class Derived(Base)`), and with `"all"` every other use of a target's value as well (`Keys.of(...)`, `Code.OK`, `isinstance(x, Keys)`, `case Keys():`, `tuple[Keys, int]`). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`, as in `write-owners`. |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`, as in `write-owners`. |
@@ -525,13 +479,21 @@ A call is reported only when every function it may run (each candidate in the cl
 is a target, so `text.replace(...)` on a `str` is never a call of `DataType.replace_reference`. A
 call in a helper that only allowed code calls, private or not, is allowed.
 
+A run without a report of the contract says that no function outside the allowed code calls a
+target where heki knows what the call runs, or on an object of unknown class when only the
+targets' classes have the method, or on any object with `unresolved = "report"`. A call by a
+name computed at run time (`getattr(obj, name)()`) is outside it, with these:
+
 These are not seen by default:
 
 - a target handed on to be called later (`[decide]`, `callback=decide`,
   `field(default_factory=Rule)`). `references = "calls"` counts them.
 - a class statement naming a class target among its bases (`references = "calls-and-bases"`), and
   any other use of a target's value, such as `isinstance(x, Keys)` (`references = "all"`).
-- a call on an object of unknown class. `unresolved = "report"` reports it under `MUT207`.
+- a call on an object of unknown class of a name another project class has too, unless a caller
+  binds the receiver to an instance of a target's class. `unresolved = "report"` reports it under
+  `MUT207`, which reports the other calls on an object of unknown class by default
+  (`unresolved = "unique"`, [below](#names-other-classes-have)).
 - the values a call passes. A [project test](project-checks.md) checks them.
 
 ### Selector tables as targets
@@ -674,14 +636,14 @@ assignment it stands for does, for `write-owners` and an effect boundary's `forb
 
 ```python
 def test_run(monkeypatch, mocker):
-    monkeypatch.setattr(api, "run", fake)           # writes pkg.api:run
+    monkeypatch.setattr(api, "run", fake)           # writes pkg.api.run
     monkeypatch.setattr("pkg.api.run", fake)        # the same
     mocker.patch.object(api.Client, "send")         # writes pkg.api.Client.send
     monkeypatch.setitem(sys.modules, "pkg.api", m)  # writes sys.modules["pkg.api"]
     monkeypatch.setenv("DEBUG", "1")                # writes os.environ["DEBUG"]
 
 
-@mock.patch("pkg.api.run")                          # writes pkg.api:run in test_other
+@mock.patch("pkg.api.run")                          # writes pkg.api.run in test_other
 def test_other(run): ...
 ```
 
@@ -782,7 +744,9 @@ forbidden-readers = ["pkg.parser.*"]
 - Only a call or a read heki resolves counts: a name of unknown origin, or an attribute read by
   name (`getattr(sys, name)`), is not reported. With `unresolved = "report"`, an `<external>`
   entry matches nothing on an object of unknown class. A written last name (`sys._getframe`)
-  matches its name there, as any target's last name does.
+  matches its name there, as any target's last name does. With `"unique"`, the default, a target
+  outside the project matches nothing there: that no project class has the name says nothing of
+  the classes of other libraries.
 - The rest of the contract applies as for project targets: the allowed and forbidden functions,
   `attribution`, and the reports of private helpers at their callers. A
   class's own initialization and `own-receiver` allow none of these accesses: an outside symbol
@@ -826,14 +790,14 @@ is that base's API, which any object may have: with `targets = ["Context._*"]` a
 A name a target matches on an object of unknown class may also be the name of another project
 class's member: `_entries` of a `Cache` target and of an `Index`, or `reset` of many classes. With
 `unresolved = "report"`, such an access is reported whichever class the object is of. With
-`unresolved = "unique"`, it is reported only when no project class outside the classes of the
-targets it matches has the name, counting the names the classes have as globs count them above:
+`unresolved = "unique"`, the default, it is reported only when no project class outside the
+classes of the targets it matches has the name, counting the names the classes have as globs
+count them above:
 
 ```toml
 [[tool.heki.read-owners]]
 targets = ["app.cache.Cache._entries"]
 allowed-readers = ["app.cache.Cache.*"]
-unresolved = "unique"
 ```
 
 ```python
@@ -858,6 +822,11 @@ def cache_size(cache: Cache) -> int:
   reported.
 - A target naming no class (`reset` among the `call-owners` targets) names the method of every
   class, so no class is outside it, and its calls are reported as with `"report"`.
+- A target that no project class has, a member of a class outside the project
+  (`sqlite3.Connection.commit`), a name of a module (`pkg.api.run`), or a function, matches only
+  where a path of callers binds the object to an instance of a target's class: that no project
+  class has the name says nothing of the classes of other libraries, so an untyped
+  `session.commit()` is no call of `sqlite3.Connection.commit`. `"report"` matches it by name.
 - Protocols and `TypedDict` classes have no members here: a name they declare is the API of the
   classes that implement them.
 
@@ -920,6 +889,39 @@ allowed-readers = ["pkg.parser.index.*"]
   [`per-file-ignores`](../configuration.md#rule-selection-toolhekilint) turns a rule off for files across every
   contract.
 
+### Tests and walls
+
+Test code is project code: a wall reports a test that writes, reads, or calls a target outside
+the allowed functions, as it reports any other function. Choose one of two:
+
+- Exempt the tests with `<tests>` in the allowed list. It names the code of the test modules:
+  `test_*.py` and `*_test.py` files, `conftest.py` files, files under a `test/` or `tests/`
+  directory, an app's `tests.py`, and the files the project's pytest settings name, wherever
+  they are in the project.
+- Leave them inside the wall, so a test must go through the owners' functions too.
+
+```toml
+[[tool.heki.write-owners]]
+name = "schedule-writes"
+targets = ["clinic.domain.models.Appointment.status"]
+allowed-writers = ["clinic.domain.schedule.Schedule", "<tests>"]
+```
+
+```python
+# tests/test_schedule.py, clinic/domain/test_rules.py, conftest.py: allowed
+def test_cancel(appointment: Appointment) -> None:
+    appointment.status = "cancelled"
+
+# clinic/api/handlers.py: MUT201
+def cancel(appointment: Appointment) -> None:
+    appointment.status = "cancelled"
+```
+
+A module pattern such as `"tests.*"` names a top-level `tests` package only, not
+`clinic/tests/`, a `test_*.py` beside the code, or a `conftest.py` at the root. `<tests>` is an
+entry of any list of functions, `forbidden-*` and the `exclude` of a
+[function table](advanced.md#function-tables) included.
+
 ## `readonly-returns`
 
 ```toml
@@ -976,6 +978,11 @@ message = "tell the store which models changed"
 | `message` | none | The help of every report of the contract. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
+
+Keys most tables leave at their defaults ([Advanced keys](advanced.md#keys-of-each-kind)):
+
+| Key | Default | Meaning |
+| --- | ------- | ------- |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers` that let no write go unannounced. See [Unused allowances](governance.md#unused-allowances). |
 
 ### What `invalidation` reports
@@ -1007,6 +1014,37 @@ container methods, `setattr` / `__dict__`, and helpers. A helper changing an arg
 not type writes the field or instance its caller binds to it. At most 64 `invalidation`
 contracts can be declared.
 
+## Members only their owners use
+
+Each owner kind judges one access: `write-owners` the writes and changes in place, `read-owners`
+the reads, and `call-owners` the calls. Keeping a class's private members to the code that owns
+it takes the three, and a [group](governance.md#named-groups) gives them the same lists:
+
+```toml
+[tool.heki.groups]
+order-private = ["shop.domain.order.Order._[!_]*"]
+domain = ["shop.domain.*"]
+
+[[tool.heki.write-owners]]
+targets = ["@order-private"]
+allowed-writers = ["@domain"]
+
+[[tool.heki.read-owners]]
+targets = ["@order-private"]
+allowed-readers = ["@domain"]
+
+[[tool.heki.call-owners]]
+targets = ["@order-private"]
+allowed-callers = ["@domain"]
+```
+
+A function of `shop.web` that assigns `order._total`, calls `order._recalc()`, and reads
+`order._total` gets one report from each table (`MUT201`, `MUT204`, `MUT203`). In `call-owners`
+the glob names the methods it matches (`_recalc`), and the attributes it matches are no call
+targets ([Attribute tables in call-owners](advanced.md#attribute-tables-in-call-owners)).
+`<private>` in an `import-boundaries` table is about private modules, not members
+([Private modules](imports.md#private-modules)).
+
 ## Where an access is judged
 
 `write-owners`, `read-owners`, `call-owners`, and `invalidation` judge each access in one
@@ -1021,6 +1059,11 @@ takes the function from the project calls that lead to the access. `invalidation
   in a class's own initialization. It needs no entry of its own.
 - Any other function outside the allowed code is reported, at the access in its body or at its
   call of the private helper.
+- A function an allowed list names is allowed whoever calls it, a private one too. With
+  `allowed-writers = ["shop.domain.*"]`, an outside function that calls the private helper
+  `shop.domain.order._touch` gets its writes done there, and is not reported. A `call-owners`
+  table whose targets are the private helpers keeps outside code from calling them
+  ([Members only their owners use](#members-only-their-owners-use)).
 
 So `allowed-*` names the owners, and the helpers they call need no entry. With
 `allowed-writers = ["shop.core.store.Store.*"]`:
@@ -1050,7 +1093,11 @@ def cancel(order: Order) -> None:
 
 Before `cancel` is written, nothing is reported. With `cancel`, code outside the owners calls
 `set_status`, so the write in `set_status` is reported, in `shop/core/store.py`, a file the change
-did not touch. A call of `_set` in `cancel` would be reported at that call. A `forbidden-*` list
+did not touch. The report names the caller ("called from `shop.web.views.cancel` (line 6), which
+is not an owner", or the first two such callers and how many more) and lists the calls from where
+each path of calls starts down to `set_status` as related locations, so
+`heki check --touched shop/web/views.py` shows it. A call of `_set` in `cancel` would be reported
+at that call. A `forbidden-*` list
 judges the same function, so `forbidden-writers = ["shop.web.*"]` does not report `cancel`, whose
 write is judged in `set_status`. An effect boundary takes no `attribution` and reports each
 scope function that reaches what it forbids through calls of code outside its scopes
@@ -1144,3 +1191,123 @@ These hold for `write-owners`, `read-owners`, and `call-owners`:
   ``add entries through `Store`; allowed writers of `Registry.entries`: `pkg.store.Store.add` ``.
   Private functions (`_name`) and special methods (`__init__`) are not named.
   JSON output gives them with their files as `allowed_examples` (`fqn`, `path`).
+
+## When an object counts as new
+
+`fresh-objects = "allow"`, the default of `write-owners` and `effect-boundaries`, allows a write
+that constructs the object it writes. A write constructs the object when:
+
+- the object was allocated in the same call chain: by calling its class, by `object.__new__`
+  (`object.__new__(Node)`), by a copy, or by a project function returning a new object.
+  Calling the class runs its `__init__`, which may keep the object (below).
+- nothing can hold it yet: no store, `yield`, closure, or call that may keep it ran before the
+  write, except a store into another new object that links the two (below).
+
+New objects stored in one another stay new: an attribute store of a new object into another
+object the function made, of a class whose attribute write runs no code (no `__setattr__`,
+property, or other descriptor of the name, no metaclass other than `type` or `abc.ABCMeta`, and
+no mapping of class keywords heki cannot read, which may pass one. For a pydantic model, no
+`model_config`, `Config`, or class keyword on any class the object may be, since
+`validate_assignment` runs the model's validators), links the holder to the object it stores
+(`copied, part = Node(), Node(); part.parent = copied; copied.flag = True` constructs `copied`).
+Links are directed: keeping an object keeps what it holds, through any number of links, but not
+the objects that hold it. With only `part.parent = copied`, storing `part` anywhere else,
+yielding it, capturing it, or handing it to a call that may keep it ends the freshness of both,
+while storing `copied` ends only `copied`'s. Keeping a value read out of an object keeps what
+that object holds, as the value may be one of them: an attribute, an item, an iteration step,
+what a call over it returns, what a lookup with it as the key returns unless the lookup is a
+builtin type's own (a project `__getitem__` may return its key), and what an operator over it
+returns unless the result holds nothing: a `bool`, number, or string that `object`'s or a
+builtin type's own special methods give (`-part.count`, `part.count < 3`, `not part.flag`,
+`f"{part.parent!r}"`). `-part` may run a `Node.__neg__` returning `self.parent`, and
+`(part,) + ()` is a tuple holding `part`, so `old.append(part.parent)`, `old.append(-part)`,
+and `old.append((part,) + ())` end `copied`'s freshness, as does a helper handed `part`, which
+may store what it reads out of it. A project function's result that holds itself through the
+objects it links (`made.part = part; part.parent = made`) is new at a call until a value read
+out of it is stored. A store into an object the function did not make, or into one of its own
+that was kept before, still ends the freshness of what it stores.
+
+Calling a project class keeps of the new object what the `__init__` the call runs keeps of
+`self`: that of the first class along the MRO defining one, and each one it reaches through
+`super().__init__()`, in any module. One storing `self` anywhere but in an attribute of `self`
+(`REGISTRY.append(self)`), or handing it to a helper that keeps it, makes an object another part
+of the program holds, as the same store in the function would. One handing it to a helper that
+only stores attributes on it keeps nothing. An `__init__` of a class outside the project (a
+pydantic model's, a dataclass's) keeps nothing of the object itself. Two things it runs are not
+followed yet: a property setter run by an attribute store, and a project `__post_init__` or
+`model_post_init` a generated initializer calls (#601). No construction gives a new object when the
+class may return an existing instance (an `Enum`, a `__new__`), has a metaclass other than
+`type` or `abc.ABCMeta` or a base heki names no class for, or runs an `__init__` a decorator
+replaces or the project rebinds outside the class body (`Base.__init__ = other` in any module).
+
+A container a class's constructor makes for each instance is held by that instance, so storing a new
+object into it links the two the same way: `copied = Node(); copied.children.append(part)` leaves
+`part` new while `copied` is (`append`, `appendleft`, `insert`, `add`, `setdefault`, and item
+stores other than slice stores, which iterate what they store, on a list, set, or dict, when they
+run no project code on what they store). The constructor
+is the project `__init__` the class runs, its own or a base's (no class decorator,
+`__init_subclass__`, `dataclass_transform`, or metaclass other than `type` or `abc.ABCMeta` along
+the MRO, and no code that reading the attribute runs), and it binds the attribute once, on every
+path to its return, to a list, dict, or set display or `list()`, `dict()`, `set()`, or
+`bytearray()` (no star import of its module may bind the name, nor `super`). It uses `self` only to store attributes (none of `__dict__` and `__class__`) and to
+call `super().__init__(...)`, whose `__init__` along the MRO does the same or is `object`'s, and
+no store in them runs code (a property's setter, a descriptor, `__setattr__`): a call handed
+`self` or a member of it, such as `self.setup()`, may hand the container anywhere. The object must
+be one the function made by calling the class on every path.
+Rebinding the attribute before an object is stored into the list (`copied.children = node.children`
+on some path, `setattr(copied, name, v)`, a write through `copied.__dict__`, `vars(copied)`,
+`getattr(copied, "__dict__")`, or `object.__getattribute__(copied, "__dict__")`, or a helper handed
+`copied`), or keeping the list, ends the freshness of what is stored into it. A project function
+returning such an object does not carry the fact to its callers.
+
+An instance a class's constructor makes for each instance by calling a project class by name
+without arguments (`self.reg = Registry()`, bound once on every path as for containers) is new
+while the object holding it is, when its own construction runs only plain initializers (no
+dataclass-generated initializer, which may call `__post_init__`, and no class decorator):
+`h = Holder(); h.reg.entries.append(1)` constructs it. A change in place of what one of its
+attributes holds constructs it only when its own constructor made that container (a class
+attribute is every instance's). Keeping the holder, the instance, or a value read out of either,
+or rebinding the attribute first, ends it.
+
+A shallow copy's containers are the original's: only rebinding its attributes constructs it.
+
+A project function returns a new object at a call when every value it returns is one, or, on
+some paths, an element of an optional parameter (an item, `get`, `pop`, `setdefault`, or an
+iteration step of it) that the call leaves at a default without elements or passes such a
+constant: `None`, a bool, a number, or an empty string or tuple. `copy_tree(node)` of
+`def copy_tree(node, replacements=None)` returning `replacements[id(node)]` or a copy gives a new
+object. `copy_tree(node, table)` does not, nor does a call where the default is a dict display
+shared by every call (`memo={}`). A call of a function every `return` of which returns one of its
+parameters (`def with_origin(field, kind): ...; return field`) gives the object it hands that
+parameter: a new one stays new, and the input stays the input.
+
+A store a function makes only where tests of its parameters pass (`if register:`,
+`if registry is not None:`, also inside `and`, `or`, and `not`) keeps nothing at a call whose
+arguments fail them: a constant, the literal default of a parameter the call leaves out, or a test
+the caller has already made of the same input. `copy_tree(node, register=False)` of
+`def copy_tree(node, *, register=True)` that calls `copied.register()` under `if register:` gives
+a new object, and `attach(copied, keep=False)` of a helper storing its parameter under `if keep:`
+leaves `copied` new. `copy_tree(node)` does not. A test of the caller's own parameter is decided at
+the calls of the caller. A function records at most four sets of at most four tests for each such
+store. Past them it keeps the object whatever it is passed. A write a helper makes to its own
+parameter after such a store is decided at each call the same way:
+`add_child(parent, child, register=False)` hands over a `child` nothing kept. An empty list,
+dict, or set the call passes decides no truthiness test of a parameter the helper fills itself, or
+hands before the write to a call that fills it or keeps it (`validate(child, errors)` before
+`if errors:`). A call filling it only after the write leaves the test decided.
+
+In an effect boundary, a write a reached function makes to the object one of its parameters
+holds constructs that object when every call reaching the function hands it a new object that
+nothing kept yet, as the same write in the caller would: `set_flag(copy.copy(node))` with
+`def set_flag(node): node.flag = True`. A call handing it the scope function's input, or any
+other object, is reported, at that call. A `write-owners` contract judges the same way the
+writes it charges to the call: those of a private helper, and those of an entry the call names
+(`reset(order, "options")` writing `order.data[key]`), whether or not the helper makes objects.
+
+Storing the value of an attribute of a new object or of a parameter (in an attribute, a global,
+an item, a builtin container by `append` and the like, also inside a display) outside the
+function's own objects ends what a change in place of that attribute's value constructs, until the
+attribute is rebound: `QUEUE.append(order.data)` before `order.data["k"] = 1` makes the write
+reported, `QUEUE.append(order.name)` or `rows.append(order.data)` into a list the function made
+does not. A helper handed the object rebinds it as well when it may rebind the attribute
+(`reset(order)` doing `order.data = {}`).

@@ -10,7 +10,7 @@ use crate::{
     AllowTable, ArgSlotSetting, CallOwnerRule, ConfigError, ConfigLayout, EcosystemOverride,
     EffectBoundaryRule, GroupTable, HekiConfig, ImportBoundaryRule, ImportsConfig,
     InlineSuppressionTable, InvalidationRule, LambdaParameters, LintConfig, OrderedOutputSetting,
-    ReadOnlyReturnRule, ReadOwnerRule, WriteOwnerRule,
+    ReadOnlyReturnRule, ReadOwnerRule, WalkMirrorRule, WriteOwnerRule,
 };
 use crate::{Docs, Problem};
 use serde::Serialize;
@@ -70,6 +70,7 @@ pub(crate) fn tables() -> &'static [Table] {
             table("readonly-returns", keys_of::<ReadOnlyReturnRule>()),
             table("invalidation", keys_of::<InvalidationRule>()),
             table("import-boundaries", keys_of::<ImportBoundaryRule>()),
+            table("walk-mirrors", keys_of::<WalkMirrorRule>()),
             defaults("write-owners-defaults", keys_of::<WriteOwnerRule>()),
             defaults("read-owners-defaults", keys_of::<ReadOwnerRule>()),
             defaults("call-owners-defaults", keys_of::<CallOwnerRule>()),
@@ -83,6 +84,7 @@ pub(crate) fn tables() -> &'static [Table] {
                 "import-boundaries-defaults",
                 keys_of::<ImportBoundaryRule>(),
             ),
+            defaults("walk-mirrors-defaults", keys_of::<WalkMirrorRule>()),
             table("groups", None),
             table(GROUP_TABLE, keys_of::<GroupTable>()),
             table("imports", keys_of::<ImportsConfig>()),
@@ -190,8 +192,8 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("lint.set-order-output-warnings", "true"),
     ("lint.baseline-exact", "true"),
     ("lint.baseline-reasons", r#""required""#),
-    ("lint.exceptions", r#"{ entries = ["pkg.api:generate"] }"#),
-    ("lint.exceptions.entries", r#"["pkg.api:generate"]"#),
+    ("lint.exceptions", r#"{ entries = ["pkg.api.generate"] }"#),
+    ("lint.exceptions.entries", r#"["pkg.api.generate"]"#),
     ("name", r#""generation-store""#),
     ("targets", r#"["pkg.model.DataModel.fields"]"#),
     ("message", r#""use GenerationStore.set_fields() instead""#),
@@ -203,6 +205,14 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("readonly-returns.baseline", r#""never""#),
     ("invalidation.baseline", r#""never""#),
     ("import-boundaries.baseline", r#""never""#),
+    ("walk-mirrors.baseline", r#""never""#),
+    ("walk-mirrors.home", r#""pkg.generate.generate""#),
+    (
+        "walk-mirrors.mirrors",
+        r#"["pkg.stats.schemas", { function = "pkg.report.measure", arguments = { kind = "openapi" } }]"#,
+    ),
+    ("walk-mirrors.ends-at", r#"["pkg.generate.write_model"]"#),
+    ("walk-mirrors.ignore", r#"[["paths", "*", "*", "servers"]]"#),
     ("unused-allowances", r#""error""#),
     ("fresh-objects", r#""allow""#),
     ("unresolved", r#""report""#),
@@ -267,13 +277,10 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"["pkg.model.testing", { importer = "pkg.model.legacy", imported = "pkg.backends.sql" }]"#,
     ),
     (
-        "import-boundaries.allowed-imports",
+        "import-boundaries.allow-imports",
         r#"["<stdlib>", "pkg.model.*"]"#,
     ),
-    (
-        "import-boundaries.forbidden-imports",
-        r#"["pkg.backends.*"]"#,
-    ),
+    ("import-boundaries.forbid-imports", r#"["pkg.backends.*"]"#),
     (
         "import-boundaries.entry-packages",
         r#"["pkg.parser", "pkg.model"]"#,
@@ -344,6 +351,10 @@ const FORMS: &[(&str, &str)] = &[
     (
         "ecosystem.nondeterminism",
         "`\"clock\"`, `\"random\"`, or `false`",
+    ),
+    (
+        "walk-mirrors.home",
+        "a function's dotted name or a walk table (`{ function = \"pkg.parser.walk\", document = \"raw\" }`)",
     ),
 ];
 
@@ -687,6 +698,16 @@ const KEY_HELP: &[(&str, &str, &str)] = &[
         "import-boundaries",
         "ignored-imports",
         "`ignored-imports` is now `exclude`: move its import pair tables into `exclude`, beside the module patterns of the importers it leaves out. A contract's `exclude` replaces the one of the defaults table, so a contract that set one of `exempt-importers` and `ignored-imports` while the defaults table set the other lists the entries of both",
+    ),
+    (
+        "import-boundaries",
+        "allowed-imports",
+        "`allowed-imports` is now `allow-imports`: rename the key, its entries are the same",
+    ),
+    (
+        "import-boundaries",
+        "forbidden-imports",
+        "`forbidden-imports` is now `forbid-imports`: rename the key, its entries are the same",
     ),
     (
         "invalidation",

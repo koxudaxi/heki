@@ -155,6 +155,7 @@ pub const EVERY_IMPLEMENTATION: Premise = Premise {
     decided_in: &[
         "heki_effect::summary::Extractor::targets_complete",
         "heki_effect::resolver::TypeCtx::inst_targets_complete",
+        "heki_effect::infer::established_values",
         "heki_effect::resolver::ProjectDecls::lookup_rebound",
         "heki_effect::resolver::ProjectDecls::replaces_delegate",
         "heki_effect::resolver::ProjectDecls::effect_methods_replaced",
@@ -169,7 +170,14 @@ pub const EVERY_IMPLEMENTATION: Premise = Premise {
 pub const INCOMPLETE_TARGETS: OpenCause = OpenCause {
     id: "incomplete-targets",
     premise: &EVERY_IMPLEMENTATION,
-    states: "the call's targets may not be every implementation it can run: a receiver typed by a protocol (R5), a base class heki knows nothing of that may define the method, a project subclass of a library class binding a name the ecosystem catalog says the library's method looks up on the instance (R3: a Django manager's `get_queryset` or `_queryset_class`, a queryset's `_fetch_all` or `get`, an `httpx.Client`'s or a `requests.Session`'s `request` or `send`) or, where the catalog tells states of the class apart (an `httpx.Client`'s transport), its constructor or the method, also called through the library class with the instance first, an instance of such a subclass, or of the library class itself, the project gives a state the catalog does not describe (a `transport` passed to the inherited constructor, an adapter it does not construct mounted on it, also through a mixin, the library class, or a receiver heki cannot type), a project model whose `save` may return without calling `super().save(...)` behind a Django `create`, a base another module binds only under `if TYPE_CHECKING:`, more than 64 classes to dispatch over, a member of a union that does not resolve, or a name the project binds to another object (R1: a store or `del` of the function, the class, or the method in its module or another, also through `setattr`, its `__code__`, a class's `__bases__`, or the parameter of a class decorator or of a helper it hands the class to, and for a class a decorator heki does not follow gets, such as a factory's call or a method, a store of a special method, or of a name the library's method looks up, through any value that may be a class object), or a patch the function making the call applies, in force at the call (`@mock.patch(...)`, `with mock.patch(...)`, `monkeypatch.setattr(...)` before it), which may bind any name the call rests on to a double while it lasts",
+    states: "the call's targets may not be every implementation it can run: a receiver typed by a protocol (R5), a base class heki knows nothing of that may define the method, a project subclass of a library class binding a name the ecosystem catalog says the library's method looks up on the instance (R3: a Django manager's `get_queryset` or `_queryset_class`, a queryset's `_fetch_all` or `get`, an `httpx.Client`'s or a `requests.Session`'s `request` or `send`) or, where the catalog tells states of the class apart (an `httpx.Client`'s transport), its constructor or the method, also called through the library class with the instance first, also by a store through an instance of the subclass, or a class decorator returning another class than it gets, an instance of such a subclass, or of the library class itself, the project gives a state the catalog does not describe (a `transport` passed to the inherited constructor, an adapter it does not construct mounted on it, also through a mixin, the library class, or a receiver heki cannot type, a store of such a name into an instance or the class object of the library class, or of a name the adapter's methods look up into an instance or the class object of the adapter class the catalog keeps the state with), a project model whose `save` may return without calling `super().save(...)` behind a Django `create`, a base another module binds only under `if TYPE_CHECKING:`, more than 64 classes to dispatch over, a member of a union that does not resolve, an instance of a class, or the `__init__` a call of the class runs, where a project class along the MRO binds `__new__` (which may return an object of another class or an instance an earlier call made) or a project function decorating a class along it may return another object than its parameter, or such a class object or `super()` past the decorated class, a receiver read from an attribute that may hold a value no store into the instance binds (a call or a function a class body binds the name to, a binding on the class object after its body, or what `__getattr__` gives, read on an instance holding no value of its own, such as one whose `__init__` stores it on some paths only, one after a `del`, or one `__new__` made alone, and what a store of the name through a receiver heki cannot type binds), or a name the project binds to another object (R1: a store or `del` of the function, the class, or the method in its module or another, also through `setattr`, its `__code__`, a class's `__bases__`, or the parameter of a class decorator or of a helper it hands the class to, and for a class a decorator heki does not follow gets, such as a factory's call or a method, a store of a special method, or of a name the library's method looks up, through any value that may be a class object), or a store under the method's name through a receiver of no project class (a parameter without an annotation, `Any`, a protocol, an instance of a library class) of a value that may be a callable, which any instance may hold: any value but a constant, a display, an instance of a class without `__call__`, and a JSON value a loader builds without a hook, or a patch the function making the call applies, in force at the call (`@mock.patch(...)`, `with mock.patch(...)`, `monkeypatch.setattr(...)` before it), which may bind any name the call rests on to a double while it lasts",
+    closer: Closer::None,
+};
+
+pub const RECEIVER_CLASS_NOT_ESTABLISHED: OpenCause = OpenCause {
+    id: "receiver-class-not-established",
+    premise: &EVERY_IMPLEMENTATION,
+    states: "the code at the call does not establish the class of the object the call runs a method of: heki takes it from what it infers has flowed into the value (an item of a container, an attribute, what another call returns, a closure cell, a global, a parameter whose annotation names a class another class may pass, or a value a true test of such a class narrows), and code it does not follow may hand on an object of another class. The class is established for `self` and `cls`, a module, class or function the code names, an instance the function constructs by calling its class by name, `super()`, a parameter annotated with classes only they and their subclasses pass to `isinstance` (R2), a value a true `isinstance` test of such classes decides, and a copy of one of these",
     closer: Closer::None,
 };
 
@@ -950,7 +958,7 @@ pub const HELD: Premise = Premise {
 
 pub const HANDLE_HELD: Premise = Premise {
     name: "Handle held",
-    states: "a `with` over a call the ecosystem catalog marks `holds_path` holds the handle on every path to the change, and nothing the holder runs on the way closes the handle, hands it to a call, or binds the name its path is reached by",
+    states: "a `with` over a call the ecosystem catalog marks `holds_path` holds the handle on every path to the change, and nothing the holder runs on the way closes the handle, hands it to a call, binds the name its path is reached by, or changes the working directory",
     decided_in: &[
         "heki_effect::held::at_entry",
         "heki_effect::fs_paths::HandleSteps::of",
@@ -976,10 +984,12 @@ pub const SAME_PATH: Premise = Premise {
 
 pub const RUNS_ON_WINDOWS: Premise = Premise {
     name: "Runs on Windows",
-    states: "a run on Windows reaches the change (no test of `sys.platform`, `os.name` or `platform.system()` keeps it off Windows on the way), and no retry loop runs it again after a clause taking `PermissionError`",
+    states: "a run on Windows reaches the change (no test of `sys.platform`, `os.name` or `platform.system()`, also one a project function returns, keeps it off Windows on the way, in the holder or in a function on the chain), and no retry loop runs it again after a clause taking `PermissionError`",
     decided_in: &[
         "heki_effect::fs_paths::PathCx::windows_blocks",
+        "heki_effect::fs_paths::PathCx::returned_on_windows",
         "heki_effect::fs_paths::PathCx::retried",
+        "heki_effect::fs_paths::must_changes_through_calls",
     ],
 };
 
@@ -1120,6 +1130,25 @@ pub const FALSY_SCALAR: Premise = Premise {
     name: "Falsy scalar",
     states: "the declaration does not say the value is a container (`enum: list[Any]` tests emptiness on purpose), so `false`, `0`, `0.0`, and `\"\"` are values it can hold, and the test is a truthiness test (`if v`, `not v`, `v or d`, `bool(v)`), not `is None`",
     decided_in: &["heki_effect::data_values::LocalFlow::declared_container"],
+};
+
+pub const QUOTED_LISTING: Premise = Premise {
+    name: "Quoted listing",
+    states: "the program is `git`, the subcommand and the flag listing pathnames are literal on every caller on the way, no word asks for `-z`, `--null`, `-q`, or `-c core.quotepath=off`, and every other word heki does not know stands for one operand",
+    decided_in: &[
+        "heki_kb::Starts::stdout",
+        "heki_effect::data_values::listed::listing",
+        "heki_effect::data_values::listed::resolve",
+    ],
+};
+
+pub const USED_AS_A_NAME: Premise = Premise {
+    name: "Used as a name",
+    states: "a line of the listing, or a piece of one, reaches a use of a pathname through steps heki follows: a path made of it, a catalog call's path, and, for a listing whose lines are whole pathnames, a set member, a dict key, `in` against a container, `startswith`, `endswith`, or `fnmatch`",
+    decided_in: &[
+        "heki_effect::data_values::listed::local_facts",
+        "heki_effect::data_values::listed::PathUse::takes",
+    ],
 };
 
 pub const PATTERN_ARGUMENT: Premise = Premise {
@@ -1563,6 +1592,8 @@ pub const ALL: &[&Premise] = &[
     &BOTH_KINDS,
     &NOT_KEPT_APART,
     &FALSY_SCALAR,
+    &QUOTED_LISTING,
+    &USED_AS_A_NAME,
     &PATTERN_ARGUMENT,
     &DEFAULT_ENGINE,
     &ENGINE_REFUSES,
@@ -1603,6 +1634,7 @@ pub const CAUSES: &[&OpenCause] = &[
     &NOT_MADE_ON_EVERY_RETURN,
     &NEVER_RETURNS,
     &INCOMPLETE_TARGETS,
+    &RECEIVER_CLASS_NOT_ESTABLISHED,
     &UNLOCKED_LIBRARY_TYPE,
     &IMPLEMENTATION_WITHOUT_THE_FACT,
     &NOT_RUN_AT_THE_CALL,
@@ -1850,6 +1882,7 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
         "DATA102" => &[&JSON_VALUE, &BOTH_KINDS, &NOT_KEPT_APART],
         "DATA103" => &[&JSON_VALUE, &FALSY_SCALAR],
         "DATA104" => &[&PATTERN_ARGUMENT, &DEFAULT_ENGINE, &ENGINE_REFUSES],
+        "DATA105" => &[&QUOTED_LISTING, &USED_AS_A_NAME],
         "EFF103" => &[
             &ORIGIN,
             &EVERY_ITERATION,

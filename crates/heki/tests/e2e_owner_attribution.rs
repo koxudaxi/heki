@@ -1172,3 +1172,1073 @@ fn the_code_of_a_class_statement_the_module_body_runs_is_the_classs() {
         outside_class(&[(34, "MUT203", "<module>")])
     );
 }
+
+const ABBR: &str = r#"class AbbrProcessor:
+    def __init__(self, abbrs: dict[str, str]) -> None:
+        self.abbrs = abbrs
+
+    def run(self, line: str) -> None:
+        key, _, title = line.partition("=")
+        self.abbrs[key] = title
+
+    def forget(self) -> None:
+        self.abbrs = {}
+
+    def clear(self) -> None:
+        self.abbrs.clear()
+
+
+class InlineProcessor(AbbrProcessor):
+    def expand(self, line: str) -> None:
+        self.abbrs.pop(line, None)
+
+
+class Copying:
+    def __init__(self, abbrs: dict[str, str]) -> None:
+        self.abbrs = dict(abbrs)
+
+    def run(self, line: str) -> None:
+        self.abbrs[line] = line
+
+
+class AbbrExtension:
+    def __init__(self) -> None:
+        self.abbrs: dict[str, str] = {}
+        self.processor = AbbrProcessor(self.abbrs)
+        self.inline = InlineProcessor(abbrs=self.abbrs)
+        self.copying = Copying(self.abbrs)
+
+    def reset(self) -> None:
+        self.abbrs.clear()
+        self.processor.clear()
+
+
+def direct(ext: AbbrExtension) -> None:
+    ext.processor.abbrs["x"] = "y"
+"#;
+
+const RENDER: &str = r#"from pkg.abbr import AbbrExtension
+
+
+class Renderer:
+    def __init__(self, abbrs: dict[str, str]) -> None:
+        self.abbrs = abbrs
+
+    def render(self, word: str) -> str:
+        return self.abbrs.setdefault(word, word)
+
+
+def renderer(ext: AbbrExtension) -> Renderer:
+    return Renderer(ext.abbrs)
+
+
+def label(ext: AbbrExtension) -> None:
+    ext.abbrs["x"] = "x"
+"#;
+
+/// The abbreviation project with `contract` (a TOML table of `tool.heki`) and the rules `select`.
+fn abbreviations(name: &str, select: &str, contract: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [{select}]\n\n{contract}"),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/abbr.py", ABBR)
+    .write("pkg/render.py", RENDER);
+    p
+}
+
+/// The message of a write of `target` by `func` changing in place the object the attribute `holder`
+/// holds, which `target` names through another attribute holding the same object.
+fn shared(func: &str, target: &str, holder: &str, contract: &str) -> String {
+    format!(
+        "`{func}` writes `{target}` (in place) through `{holder}`, which holds the same object, outside the write owners of `{contract}`"
+    )
+}
+
+#[test]
+fn a_change_of_a_container_another_attribute_holds_writes_that_attribute() {
+    let p = abbreviations(
+        "shared_container_holder",
+        "\"MUT201\"",
+        "[[tool.heki.write-owners]]\nname = \"abbreviations\"\ntargets = [\"pkg.abbr.AbbrExtension.abbrs\"]\nallowed-writers = [\"pkg.abbr.AbbrExtension.reset\"]\n",
+    );
+    // The processors a construction hands the dict to change it in place: by position, by
+    // keyword, through a subclass inheriting the `__init__`, through the attribute holding the
+    // processor, and in another module. Rebinding the processor's attribute, the copy, and the
+    // clear only the allowed writer runs stay silent. The extension's own write names no other
+    // holder.
+    let target = "pkg.abbr.AbbrExtension.abbrs";
+    let writes = |func: &str, holder: &str| shared(func, target, holder, "abbreviations");
+    assert_eq!(
+        reports(&p),
+        vec![
+            report(
+                "pkg/abbr.py",
+                7,
+                9,
+                "MUT201",
+                &writes("AbbrProcessor.run", "pkg.abbr.AbbrProcessor.abbrs")
+            ),
+            report(
+                "pkg/abbr.py",
+                18,
+                9,
+                "MUT201",
+                &writes("InlineProcessor.expand", "pkg.abbr.InlineProcessor.abbrs")
+            ),
+            report(
+                "pkg/abbr.py",
+                42,
+                5,
+                "MUT201",
+                &writes("direct", "pkg.abbr.AbbrProcessor.abbrs")
+            ),
+            report(
+                "pkg/render.py",
+                9,
+                16,
+                "MUT201",
+                &writes("Renderer.render", "pkg.render.Renderer.abbrs")
+            ),
+            report(
+                "pkg/render.py",
+                17,
+                5,
+                "MUT201",
+                "`label` writes `pkg.abbr.AbbrExtension.abbrs` (in place) outside the write owners of `abbreviations`",
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_change_through_the_holder_writes_the_attributes_handed_its_container() {
+    // The other way: the extension's own changes of its dict write the processors' attribute,
+    // and so does the renderer handed the same dict. A subclass instance holds it too, so the
+    // write through a processor changes what other processors hold.
+    let p = abbreviations(
+        "shared_container_handed",
+        "\"MUT201\"",
+        "[[tool.heki.write-owners]]\nname = \"processors\"\ntargets = [\"pkg.abbr.AbbrProcessor.abbrs\"]\nallowed-writers = [\"pkg.abbr.AbbrProcessor\", \"pkg.abbr.InlineProcessor\"]\n",
+    );
+    let target = "pkg.abbr.AbbrProcessor.abbrs";
+    let writes = |func: &str, holder: &str| shared(func, target, holder, "processors");
+    assert_eq!(
+        reports(&p),
+        vec![
+            report(
+                "pkg/abbr.py",
+                37,
+                9,
+                "MUT201",
+                &writes("AbbrExtension.reset", "pkg.abbr.AbbrExtension.abbrs")
+            ),
+            report(
+                "pkg/abbr.py",
+                42,
+                5,
+                "MUT201",
+                "`direct` writes `pkg.abbr.AbbrProcessor.abbrs` (in place), an object other `pkg.abbr.AbbrProcessor` instances hold too, outside the write owners of `processors`",
+            ),
+            report(
+                "pkg/render.py",
+                9,
+                16,
+                "MUT201",
+                &writes("Renderer.render", "pkg.render.Renderer.abbrs")
+            ),
+            report(
+                "pkg/render.py",
+                17,
+                5,
+                "MUT201",
+                &writes("label", "pkg.abbr.AbbrExtension.abbrs")
+            ),
+        ]
+    );
+    // An entry target: the write of the entry through the extension's attribute.
+    let p = abbreviations(
+        "shared_container_handed_entry",
+        "\"MUT201\"",
+        "[[tool.heki.write-owners]]\nname = \"processor\"\ntargets = ['pkg.abbr.AbbrProcessor.abbrs[\"x\"]']\nallowed-writers = [\"pkg.abbr.AbbrProcessor.clear\"]\n",
+    );
+    let entry = "pkg.abbr.AbbrProcessor.abbrs[\"x\"]";
+    assert_eq!(
+        reports(&p),
+        vec![
+            report(
+                "pkg/abbr.py",
+                42,
+                5,
+                "MUT201",
+                &format!(
+                    "`direct` writes `{entry}` (in place), an object other `pkg.abbr.AbbrProcessor` instances hold too, outside the write owners of `processor`"
+                ),
+            ),
+            report(
+                "pkg/render.py",
+                17,
+                5,
+                "MUT201",
+                &shared("label", entry, "pkg.abbr.AbbrExtension.abbrs", "processor")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_table_naming_several_holders_names_the_other_one() {
+    // The table selects the extension's and the processors' attributes: the direct write of
+    // the extension's names the processor holding the dict too.
+    let p = abbreviations(
+        "shared_container_table",
+        "\"MUT201\"",
+        "[[tool.heki.write-owners]]\nname = \"abbr\"\ntargets = [{ classes = { modules = [\"pkg.abbr\"] }, attributes = \"abbrs\" }]\nallowed-writers = [\"pkg.abbr\"]\n",
+    );
+    assert_eq!(
+        reports(&p),
+        vec![
+            report(
+                "pkg/render.py",
+                9,
+                16,
+                "MUT201",
+                &shared(
+                    "Renderer.render",
+                    "pkg.abbr.AbbrExtension.abbrs",
+                    "pkg.render.Renderer.abbrs",
+                    "abbr"
+                )
+            ),
+            report(
+                "pkg/render.py",
+                17,
+                5,
+                "MUT201",
+                "`label` writes `pkg.abbr.AbbrExtension.abbrs` (in place), an object `pkg.abbr.AbbrProcessor.abbrs` holds too, outside the write owners of `abbr`",
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_effect_boundary_forbids_a_change_through_another_holder() {
+    let p = abbreviations(
+        "shared_container_boundary",
+        "\"EFF201\"",
+        "[[tool.heki.effect-boundaries]]\nname = \"render\"\nscopes = [{ modules = [\"pkg.render\"] }]\nforbid-writes = [\"pkg.abbr.AbbrExtension.abbrs\"]\n",
+    );
+    let forbids = |func: &str| {
+        format!(
+            "`{func}` writes `pkg.abbr.AbbrExtension.abbrs` (in place), which effect boundary `render` forbids"
+        )
+    };
+    assert_eq!(
+        reports(&p),
+        vec![
+            report(
+                "pkg/render.py",
+                9,
+                16,
+                "EFF201",
+                &forbids("Renderer.render")
+            ),
+            report("pkg/render.py", 17, 5, "EFF201", &forbids("label")),
+        ]
+    );
+}
+
+#[test]
+fn an_effect_boundary_keeps_the_writes_of_two_holders_apart() {
+    // Each write names the attribute it is made through when a forbidden target names it (an
+    // entry target too), so the two writes keep their own reports.
+    let store = "class Store:\n    def __init__(self) -> None:\n        self.data: dict[str, int] = {}\n\n    def view(self) -> \"View\":\n        return View(self.data)\n\n\nclass View:\n    def __init__(self, data: dict[str, int]) -> None:\n        self.data = data\n\n\ndef update(store: Store, view: View) -> None:\n    store.data[\"count\"] = 1\n    view.data[\"count\"] = 2\n";
+    let run = |name: &str, view_target: &str| {
+        let p = Project::new(name);
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"render\"\nscopes = [{{ modules = [\"pkg.store\"] }}]\nforbid-writes = [\"pkg.store.Store.data\", '{view_target}']\n"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/store.py", store);
+        reports(&p)
+    };
+    let forbids = |target: &str| {
+        format!("`update` writes `{target}` (in place), which effect boundary `render` forbids")
+    };
+    for (name, view_target) in [
+        ("shared_container_two_holders", "pkg.store.View.data"),
+        (
+            "shared_container_two_holders_entry",
+            "pkg.store.View.data[\"count\"]",
+        ),
+    ] {
+        assert_eq!(
+            run(name, view_target),
+            vec![
+                report(
+                    "pkg/store.py",
+                    15,
+                    5,
+                    "EFF201",
+                    &forbids("pkg.store.Store.data")
+                ),
+                report("pkg/store.py", 16, 5, "EFF201", &forbids(view_target)),
+            ],
+            "{view_target}"
+        );
+    }
+}
+
+const NODES: &str = r#"class Node:
+    def __init__(self, registry: dict[str, int]) -> None:
+        self.registry = registry
+
+    def child(self) -> "Node":
+        return Node(self.registry)
+
+    def register(self, name: str) -> None:
+        self.registry[name] = len(self.registry)
+
+
+class Leaf:
+    def __init__(self, registry: dict[str, int]) -> None:
+        self.registry = registry
+
+    def register(self, name: str) -> None:
+        self.registry[name] = 0
+"#;
+
+const MODELS: &str = r#"class Model:
+    def __init__(self, data: dict[str, int]) -> None:
+        self.data = data
+        self.data.setdefault("count", 0)
+
+
+class Parser:
+    def __init__(self) -> None:
+        self.data: dict[str, int] = {}
+
+    def build(self) -> Model:
+        return Model(self.data)
+
+
+class Config:
+    def __init__(self, values: dict[str, int]) -> None:
+        self.values = values
+        self.values.setdefault("count", 0)
+
+
+class App:
+    def __init__(self) -> None:
+        self.values: dict[str, int] = {}
+        self.config = Config(self.values)
+
+
+class Worker:
+    def __init__(self, values: dict[str, int]) -> None:
+        self.values = values
+
+    def run(self) -> None:
+        self.values["runs"] = 1
+
+
+class Pool:
+    def __init__(self) -> None:
+        self.values: dict[str, int] = {}
+        self.workers = []
+        for _ in range(2):
+            self.workers.append(Worker(self.values))
+
+
+class Settings:
+    def __init__(self, options: dict[str, int]) -> None:
+        self.options = options
+
+
+class Service:
+    def __init__(self) -> None:
+        self.options: dict[str, int] = {}
+        self.options["retries"] = 3
+        self.settings = Settings(self.options)
+
+    def tune(self) -> None:
+        self.options["retries"] = 5
+"#;
+
+/// The project of the nodes and models with one `write-owners` contract on `targets`, allowing
+/// `Node.child` and the writes through the receiver.
+fn graph(name: &str, targets: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"graph\"\ntargets = [{targets}]\nallowed-writers = [\"pkg.nodes.Node.child\"]\nown-receiver = \"allow\"\n"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/nodes.py", NODES)
+    .write("pkg/models.py", MODELS);
+    p
+}
+
+#[test]
+fn instances_sharing_one_container_change_it_for_each_other() {
+    let p = graph(
+        "shared_container_instances",
+        "\"pkg.nodes.Node.registry\", \"pkg.nodes.Leaf.registry\", \"pkg.models.Model.data\", \"pkg.models.Config.values\", \"pkg.models.Worker.values\"",
+    );
+    // A node hands its own registry to the node it makes, every model a parser builds holds the
+    // parser's dict, and the workers a pool makes in a loop hold the pool's: one instance's
+    // change, in its own method or its initialization, changes what the others hold. A leaf
+    // never shares its registry, and the app builds one config.
+    let other = |func: &str, target: &str, class: &str| {
+        format!(
+            "`{func}` writes `{target}` (in place), an object other `{class}` instances hold too, outside the write owners of `graph`"
+        )
+    };
+    assert_eq!(
+        reports(&p),
+        vec![
+            report(
+                "pkg/models.py",
+                4,
+                9,
+                "MUT201",
+                &other(
+                    "Model.__init__",
+                    "pkg.models.Model.data",
+                    "pkg.models.Model"
+                )
+            ),
+            report(
+                "pkg/models.py",
+                32,
+                9,
+                "MUT201",
+                &other(
+                    "Worker.run",
+                    "pkg.models.Worker.values",
+                    "pkg.models.Worker"
+                )
+            ),
+            report(
+                "pkg/nodes.py",
+                9,
+                9,
+                "MUT201",
+                &other("Node.register", "pkg.nodes.Node.registry", "pkg.nodes.Node")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn the_initialization_handing_a_container_on_fills_it_first() {
+    // The service fills its dict in its `__init__` before it hands it to the settings: only the
+    // later change in `tune` changes what the settings hold.
+    let p = graph("shared_container_set_up", "\"pkg.models.Settings.options\"");
+    assert_eq!(
+        reports(&p),
+        vec![report(
+            "pkg/models.py",
+            55,
+            9,
+            "MUT201",
+            &shared(
+                "Service.tune",
+                "pkg.models.Settings.options",
+                "pkg.models.Service.options",
+                "graph"
+            ),
+        )]
+    );
+}
+
+const TYPED_MODEL: &str = r#"from typing import Any
+
+
+class Model:
+    def __init__(self) -> None:
+        self._data: dict[str, int] = {}
+        self._other: dict[str, int] = {}
+
+    def _write(self, v: int) -> None:
+        self._data = {"v": v}
+
+
+def poke(model: Any) -> None:
+    model._data = {}
+"#;
+
+const TYPED_STORE: &str = r#"from typing import Any
+
+from pkg.model import Model
+
+
+class Store:
+    def replace(self, model: Model, v: int) -> None:
+        model._write(v)
+
+    def replace_other(self, model: Model, other: Any) -> None:
+        model._write(1)
+        other._other = {}
+"#;
+
+const TYPED_PHASES: &str = r#"from typing import Any, Protocol
+
+from pkg.model import Model, poke
+
+
+class DStore(Protocol):
+    def replace(self, model: Any, v: int) -> None:
+        """Replace."""
+
+    def replace_other(self, model: Any, other: Any) -> None:
+        """Replace."""
+
+
+def rewrite(store: DStore, model: Any, v: int) -> None:
+    store.replace(model, v)
+
+
+def rewrite_twice(store: DStore, model: Any) -> None:
+    rewrite(store, model, 3)
+
+
+def rewrite_other(store: DStore, model: Any, other: Any) -> None:
+    store.replace_other(model, other)
+
+
+def untyped_writer(model: Any) -> None:
+    poke(model)
+
+
+def through_untyped_writer(model: Any) -> None:
+    untyped_writer(model)
+
+
+class Writer:
+    def __init__(self, store: DStore) -> None:
+        self._store = store
+
+    def through_helper(self, model: Model) -> None:
+        rewrite(self._store, model, 1)
+
+    def through_two_helpers(self, model: Model) -> None:
+        rewrite_twice(self._store, model)
+
+    def directly(self, model: Model) -> None:
+        self._store.replace(model, 2)
+
+    def other_untyped(self, model: Model, other: Model) -> None:
+        rewrite_other(self._store, model, other)
+
+    def untyped_callee(self, model: Model) -> None:
+        through_untyped_writer(model)
+"#;
+
+#[test]
+fn a_typed_callees_write_through_an_untyped_helper_is_not_the_callers() {
+    let run = |attribution: &str| {
+        let p = Project::new(&format!("attribution_typed_callee_{}", attribution.len()));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"private\"\ntargets = [{{ classes = \"pkg.model.Model\", attributes = \"_*\" }}]\nforbidden-writers = [\"pkg.parser.*\"]\nown-receiver = \"allow\"\nfresh-objects = \"allow\"\n{attribution}"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/model.py", TYPED_MODEL)
+        .write("pkg/parser/__init__.py", "")
+        .write("pkg/parser/store.py", TYPED_STORE)
+        .write("pkg/parser/_phases.py", TYPED_PHASES);
+        reports(&p)
+    };
+    // `through_helper`, `through_two_helpers` and `directly` hand the model to `Store.replace`,
+    // which types it: its own write is judged there, not charged to the caller. The helper that
+    // hands on a parameter the callee does not type, and the untyped writer, stay reported.
+    let other = report(
+        "pkg/parser/_phases.py",
+        48,
+        9,
+        "MUT201",
+        "`Writer.other_untyped` writes `pkg.model.Model._other` (through a helper) via `pkg.parser._phases.rewrite_other` inside the forbidden writers of `private`",
+    );
+    let untyped = report(
+        "pkg/parser/_phases.py",
+        51,
+        9,
+        "MUT201",
+        "`Writer.untyped_callee` writes `pkg.model.Model._data` (through a helper) via `pkg.parser._phases.through_untyped_writer` inside the forbidden writers of `private`",
+    );
+    assert_eq!(
+        run("attribution = \"lexical\"\n"),
+        vec![other.clone(), untyped.clone()]
+    );
+    // Call-graph attribution also judges the typed callee's own sites.
+    assert_eq!(
+        run(""),
+        vec![
+            other,
+            untyped,
+            report(
+                "pkg/parser/store.py",
+                8,
+                9,
+                "MUT201",
+                "`Store.replace` writes `pkg.model.Model._data` (by attribute) via `pkg.model.Model._write` inside the forbidden writers of `private`"
+            ),
+            report(
+                "pkg/parser/store.py",
+                11,
+                9,
+                "MUT201",
+                "`Store.replace_other` writes `pkg.model.Model._data` (by attribute) via `pkg.model.Model._write` inside the forbidden writers of `private`"
+            ),
+        ]
+    );
+}
+
+const TYPED_CLASSES: &str = r#"class Record:
+    dirty: bool = False
+
+    def mark_dirty(self):
+        self.dirty = True
+
+
+class Invoice(Record):
+    total: int = 0
+
+
+class Rush(Invoice):
+    pass
+
+
+def _mark_base(record: Record):
+    record.mark_dirty()
+
+
+def _mark_target(invoice: Invoice):
+    invoice.mark_dirty()
+
+
+def _mark_sub(rush: Rush):
+    rush.mark_dirty()
+
+
+def _base_helper(obj):
+    _mark_base(obj)
+
+
+def _target_helper(obj):
+    _mark_target(obj)
+
+
+def _sub_helper(obj):
+    _mark_sub(obj)
+
+
+def base_typed(invoice: Invoice):
+    _base_helper(invoice)
+
+
+def target_typed(invoice: Invoice):
+    _target_helper(invoice)
+
+
+def sub_typed(rush: Rush):
+    _sub_helper(rush)
+"#;
+
+#[test]
+fn a_callee_typed_with_a_base_class_of_the_target_is_still_followed_through_a_helper() {
+    let run = |attribution: &str| {
+        let p = Project::new(&format!("attribution_typed_base_{}", attribution.len()));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"billing\"\ntargets = [\"pkg.m.Invoice.dirty\"]\nforbidden-writers = [\"pkg.m\"]\n{attribution}"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/m.py", TYPED_CLASSES);
+        reports(&p)
+    };
+    // Typed with the target's class or a subclass, the callee's own write is judged there; typed
+    // with `Record`, a base class, it is no write of `Invoice.dirty` that heki judges there.
+    let base = report(
+        "pkg/m.py",
+        41,
+        5,
+        "MUT201",
+        "`base_typed` writes `pkg.m.Invoice.dirty` (through a helper) via `pkg.m._base_helper` inside the forbidden writers of `billing`",
+    );
+    assert_eq!(run("attribution = \"lexical\"\n"), vec![base.clone()]);
+    assert_eq!(run(""), vec![base]);
+}
+
+const NAMED_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT201", "MUT203", "MUT204"]
+
+[[tool.heki.write-owners]]
+name = "order-status"
+targets = ["shop.core.models.Order.status"]
+allowed-writers = ["shop.core.store.Store.*"]
+
+[[tool.heki.read-owners]]
+name = "order-total"
+targets = ["shop.core.models.Order.total"]
+allowed-readers = ["shop.core.store.Store.*"]
+
+[[tool.heki.call-owners]]
+name = "refunds"
+targets = ["shop.core.payments.pay_back"]
+allowed-callers = ["shop.core.store.Store.*"]
+
+[[tool.heki.write-owners]]
+name = "order-note"
+targets = ["shop.core.models.Order.note"]
+forbidden-writers = ["shop.core.notes.*"]
+"#;
+
+const NAMED_STORE: &str = r#"from shop.core.models import Order
+from shop.core.payments import pay_back
+
+
+class Store:
+    def pay(self, order: Order) -> None:
+        archive(order)
+        reopen(order)
+        void(order)
+
+    def refund(self, order: Order) -> int:
+        set_status(order, "refunded")
+        issue_refund(order)
+        return total_of(order) + quote(order)
+
+
+def set_status(order: Order, status: str) -> None:
+    order.status = status
+
+
+def archive(order: Order) -> None:
+    order.status = "archived"
+
+
+def reopen(order: Order) -> None:
+    order.status = "open"
+
+
+def void(order: Order) -> None:
+    order.status = "void"
+
+
+def total_of(order: Order) -> int:
+    return order.total
+
+
+def issue_refund(order: Order) -> None:
+    pay_back(1)
+
+
+def quote(order: Order) -> int:
+    return _peek(order)
+
+
+def _peek(order: Order) -> int:
+    return order.total
+"#;
+
+const NAMED_VIEWS: &str = r#"from shop.core.models import Order
+from shop.core.notes import scribble
+from shop.core.store import issue_refund, quote, reopen, set_status, total_of, void
+
+
+def cancel(order: Order) -> int:
+    set_status(order, "cancelled")
+    issue_refund(order)
+    scribble(order)
+    return total_of(order) + quote(order)
+
+
+def hold(order: Order) -> None:
+    reopen(order)
+    void(order)
+
+
+def resume(order: Order) -> None:
+    reopen(order)
+    void(order)
+
+
+def drop(order: Order) -> None:
+    void(order)
+"#;
+
+const NAMED_BATCH: &str = r#"from shop.core.models import Order
+from shop.core.store import archive
+
+
+def bulk(order: Order) -> None:
+    archive(order)
+
+
+def nightly(order: Order) -> None:
+    bulk(order)
+
+
+def weekly(order: Order) -> None:
+    bulk(order)
+"#;
+
+fn named_project(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write("pyproject.toml", NAMED_CONFIG)
+        .write("shop/__init__.py", "")
+        .write("shop/core/__init__.py", "")
+        .write("shop/web/__init__.py", "")
+        .write(
+            "shop/core/models.py",
+            "class Order:\n    def __init__(self, total: int) -> None:\n        self.total = total\n        self.status = \"new\"\n        self.note = \"\"\n",
+        )
+        .write(
+            "shop/core/payments.py",
+            "def pay_back(amount: int) -> None:\n    print(amount)\n",
+        )
+        .write(
+            "shop/core/notes.py",
+            "from shop.core.models import Order\n\n\ndef scribble(order: Order) -> None:\n    order.note = \"seen\"\n",
+        )
+        .write("shop/core/store.py", NAMED_STORE)
+        .write("shop/web/views.py", NAMED_VIEWS)
+        .write("shop/web/batch.py", NAMED_BATCH)
+        .write(
+            "shop/web/worker.py",
+            "from shop.core.models import Order\nfrom shop.core.store import void\n\n\ndef purge(order: Order) -> None:\n    void(order)\n",
+        );
+    p
+}
+
+#[test]
+fn a_report_made_by_callers_outside_the_owners_names_them() {
+    // A helper of the owners is reported once a function outside them calls it. The report names
+    // the callers of the helper whose paths of calls start outside the owners (the first two and
+    // how many more), at their call of the helper, and lists the calls of such a path as related
+    // locations. A `forbidden-*` contract judges the function itself and names none.
+    let p = named_project("attribution_named_callers");
+    let status = "outside the write owners of `order-status`";
+    let total = "outside the read owners of `order-total`";
+    assert_eq!(
+        reports(&p),
+        vec![
+            report(
+                "shop/core/notes.py",
+                5,
+                5,
+                "MUT201",
+                "`scribble` writes `shop.core.models.Order.note` (by attribute) inside the forbidden writers of `order-note`"
+            ),
+            report(
+                "shop/core/store.py",
+                18,
+                5,
+                "MUT201",
+                &format!(
+                    "`set_status` writes `shop.core.models.Order.status` (by attribute) {status}: called from `shop.web.views.cancel` (line 7), which is not an owner"
+                )
+            ),
+            // `bulk` is the caller on both paths, from `nightly` and from `weekly`.
+            report(
+                "shop/core/store.py",
+                22,
+                5,
+                "MUT201",
+                &format!(
+                    "`archive` writes `shop.core.models.Order.status` (by attribute) {status}: called from `shop.web.batch.bulk` (line 6), which is not an owner"
+                )
+            ),
+            report(
+                "shop/core/store.py",
+                26,
+                5,
+                "MUT201",
+                &format!(
+                    "`reopen` writes `shop.core.models.Order.status` (by attribute) {status}: called from `shop.web.views.hold` (line 14) and `shop.web.views.resume` (line 19), which are not owners"
+                )
+            ),
+            report(
+                "shop/core/store.py",
+                30,
+                5,
+                "MUT201",
+                &format!(
+                    "`void` writes `shop.core.models.Order.status` (by attribute) {status}: called from `shop.web.views.drop` (line 24), `shop.web.views.hold` (line 15), and 2 more, which are not owners"
+                )
+            ),
+            report(
+                "shop/core/store.py",
+                34,
+                12,
+                "MUT203",
+                &format!(
+                    "`total_of` reads `shop.core.models.Order.total` (by attribute) {total}: called from `shop.web.views.cancel` (line 10), which is not an owner"
+                )
+            ),
+            report(
+                "shop/core/store.py",
+                38,
+                5,
+                "MUT204",
+                "`issue_refund` calls `shop.core.payments.pay_back` outside the call owners of `refunds`: called from `shop.web.views.cancel` (line 8), which is not an owner"
+            ),
+            // The report of the private helper's read at its caller names that caller's callers.
+            report(
+                "shop/core/store.py",
+                42,
+                12,
+                "MUT203",
+                &format!(
+                    "`quote` reads `shop.core.models.Order.total` (by attribute) via `shop.core.store._peek` {total}: called from `shop.web.views.cancel` (line 10), which is not an owner"
+                )
+            ),
+        ]
+    );
+    let (_, stdout, _) = p.check(&["--output-format", "json"]);
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let related = |qualname: &str| -> Vec<(String, u64, String)> {
+        let d = (diags.iter())
+            .find(|d| d["qualname"] == qualname)
+            .unwrap_or_else(|| panic!("no report of {qualname}: {stdout}"));
+        (d["related"].as_array().unwrap().iter())
+            .map(|r| {
+                (
+                    r["path"].as_str().unwrap().replace('\\', "/"),
+                    r["line"].as_u64().unwrap(),
+                    r["message"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let hop = |path: &str, line: u64, message: &str| (path.to_owned(), line, message.to_owned());
+    assert_eq!(
+        related("set_status"),
+        [hop(
+            "shop/web/views.py",
+            7,
+            "`cancel` calls `shop.core.store.set_status`"
+        )]
+    );
+    assert_eq!(
+        related("archive"),
+        [
+            hop(
+                "shop/web/batch.py",
+                10,
+                "`nightly` calls `shop.web.batch.bulk`"
+            ),
+            hop(
+                "shop/web/batch.py",
+                6,
+                "`bulk` calls `shop.core.store.archive`"
+            ),
+        ]
+    );
+    assert_eq!(
+        related("quote"),
+        [
+            hop(
+                "shop/core/store.py",
+                42,
+                "`quote` calls `shop.core.store._peek`"
+            ),
+            hop(
+                "shop/web/views.py",
+                10,
+                "`cancel` calls `shop.core.store.quote`"
+            ),
+        ]
+    );
+    assert_eq!(related("scribble"), []);
+    // A run over the files of the calls shows the reports they cause, also through a caller the
+    // message only counts (`purge` in `worker.py`, one of the 2 more of `void`).
+    for (touched, shown_at) in [
+        ("shop/web/batch.py", "shop/core/store.py:22:5: MUT201"),
+        ("shop/web/worker.py", "shop/core/store.py:30:5: MUT201"),
+    ] {
+        let (code, stdout, stderr) = p.check(&["--touched", touched, "--output-format", "concise"]);
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        let shown: Vec<&str> = (stdout.lines()).filter(|l| l.contains(": MUT")).collect();
+        assert_eq!(shown.len(), 1, "{stdout}");
+        assert!(shown[0].starts_with(shown_at), "{stdout}");
+    }
+    // SARIF lists the calls with the places of the contract.
+    let (_, stdout, _) = p.check(&["--output-format", "sarif"]);
+    let sarif: Value = serde_json::from_str(&stdout).unwrap();
+    let result = (sarif["runs"][0]["results"].as_array().unwrap().iter())
+        .find(|r| {
+            r["message"]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("`set_status`")
+        })
+        .unwrap();
+    let places: Vec<(&str, u64)> = (result["relatedLocations"].as_array().unwrap().iter())
+        .map(|l| {
+            let at = &l["physicalLocation"];
+            (
+                at["artifactLocation"]["uri"].as_str().unwrap(),
+                at["region"]["startLine"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(places[0], ("shop/web/views.py", 7), "{result:#}");
+}
+
+#[test]
+fn a_generator_an_owner_hands_back_names_the_caller_iterating_it() {
+    // The owner `save` returns the generator of `updates` without running it: its body runs where
+    // the generator is iterated, so the report names `export` and not the owner. `feed` hands the
+    // generator on too, and is not named.
+    let p = Project::new("attribution_named_generator");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT201"]
+
+[[tool.heki.write-owners]]
+name = "state"
+targets = ["pkg.store.Order.status"]
+allowed-writers = ["pkg.store.save"]
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/store.py",
+        "from collections.abc import Iterator\n\n\nclass Order:\n    status: int = 0\n\n\ndef updates(o: Order) -> Iterator[Order]:\n    o.status = 1\n    yield o\n\n\ndef save(o: Order) -> Iterator[Order]:\n    return updates(o)\n",
+    )
+    .write(
+        "pkg/views.py",
+        "from collections.abc import Iterator\n\nfrom pkg.store import Order, save\n\n\ndef export(o: Order) -> list[Order]:\n    return list(save(o))\n\n\ndef feed(o: Order) -> Iterator[Order]:\n    return save(o)\n",
+    );
+    assert_eq!(
+        reports(&p),
+        vec![report(
+            "pkg/store.py",
+            9,
+            5,
+            "MUT201",
+            "`updates` writes `pkg.store.Order.status` (by attribute) outside the write owners of `state`: called from `pkg.views.export` (line 7), which is not an owner"
+        )]
+    );
+}

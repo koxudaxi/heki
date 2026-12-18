@@ -127,6 +127,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
                         )
                     },
                     || heki_effect::owned_chain(&u.via_chain),
+                    &super::Entering::default(),
                 );
             }
         }
