@@ -122,6 +122,8 @@ No fix is offered: keying by kind changes what the set or mapping holds, and its
   still follows as JSON values.
 - A tuple keeps its first four positions apart. An item past them, or after a starred element,
   is taken as any item of the tuple.
+- A dict display keeps no keys apart: of `{"ok": True, "data": v}`, a subscript counts as the
+  JSON value whatever its key, `.get()` as no JSON value whatever its key.
 - A narrowing in a conditional expression (`v if isinstance(v, str) else None`) is lost where
   its result is used. Returned from a function annotated `-> str | None`, the value is no longer
   followed.

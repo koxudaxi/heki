@@ -1406,14 +1406,19 @@ def fade(clip):
 
 def faded(text):
     return fade({**json.loads(text), "at": 0})  # DATA103
+
+
+def recorded(text):
+    result = {"ok": True, "data": json.loads(text)}
+    return 1 if result.get("ok") else 0
 "#;
 
 /// A tuple keeps the position of a JSON value apart from its other items: the index
 /// `enumerate()` pairs with an item, the other item of a pair a function returns, yields, or is
 /// handed, and the key `.items()` pairs with a value are no JSON values, also through a
 /// comprehension's own scope before 3.12. The item at the value's own position still is one, and
-/// so is a value a dict display unpacks (`{"name": name, **entry}`), and `.get()` of such a
-/// display.
+/// so is a value read out of a copy a dict display unpacks (`{"name": name, **entry}`). A dict
+/// display keeps no keys apart: `.get()` of one holding a JSON value is none.
 #[test]
 fn a_tuple_keeps_the_position_of_a_json_value_apart() {
     reports_as_marked("data102_positions", &[("pkg/pos.py", POSITIONS)]);

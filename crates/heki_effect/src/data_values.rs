@@ -77,10 +77,7 @@ const HASHING_METHODS: &[&str] = &["builtins.set.add"];
 const LIST_PUTS: &[(&str, usize)] = &[("builtins.list.append", 0), ("builtins.list.insert", 1)];
 
 /// Methods of a data value whose result is a data value again.
-const VALUE_METHODS: &[&str] = &["values", "copy"];
-
-/// Methods giving back one of the values the receiver holds.
-const ITEM_METHODS: &[&str] = &["get", "pop", "setdefault"];
+const VALUE_METHODS: &[&str] = &["get", "values", "items", "copy", "pop", "setdefault"];
 
 /// Classes holding the items a declared mixed union is the item type of.
 const SEQUENCE_CLASSES: &[&str] = &[
@@ -1317,12 +1314,12 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 }) {
                     out.push(Step::To(*dst, kind.holding()));
                 }
-                // `{**v}` holds the values of `v`.
+                // `{**v, "k": x}` is a copy of `v`, as `v.copy()` is.
                 if entry(|e| match e {
                     DictEntry::KeyValue { .. } => None,
                     DictEntry::Unpack { dict } => Some(*dict),
                 }) {
-                    out.push(Step::To(*dst, kind.item().holding()));
+                    out.push(Step::To(*dst, kind));
                 }
             }
             InstKind::Compare { op, lhs, rhs, .. } => {
@@ -1350,12 +1347,9 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             InstKind::MethodCall {
                 dst, recv, method, ..
             } if *recv == v => {
-                // `.items()` pairs each key with the value it holds, `.get()` gives back one of
-                // the values.
+                // `.items()` pairs each key with the value it holds.
                 if method == "items" {
                     out.push(Step::To(*dst, kind.item().in_tuple(1).holding()));
-                } else if ITEM_METHODS.contains(&method.as_str()) {
-                    out.push(Step::To(*dst, kind.item()));
                 } else if VALUE_METHODS.contains(&method.as_str()) {
                     out.push(Step::To(*dst, kind));
                 }
