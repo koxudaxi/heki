@@ -968,7 +968,7 @@ impl<'f> LocalFlow<'f, '_> {
     }
 
     /// The instructions reading `v`.
-    fn readers(&self, v: VarId) -> impl Iterator<Item = (BlockId, usize)> + '_ {
+    fn read_at(&self, v: VarId) -> impl Iterator<Item = (BlockId, usize)> + '_ {
         (self.input.shape.readers(v).iter()).filter_map(|u| {
             let Use::Inst(b, n) = *u else { return None };
             Some((b, n as usize))
@@ -977,7 +977,7 @@ impl<'f> LocalFlow<'f, '_> {
 
     /// The values copies of `v` define.
     fn copies(&self, v: VarId) -> impl Iterator<Item = VarId> + '_ {
-        (self.readers(v)).filter_map(|at| match self.inst_kind(at) {
+        (self.read_at(v)).filter_map(|at| match self.inst_kind(at) {
             InstKind::Copy { dst, .. } => Some(*dst),
             _ => None,
         })
@@ -991,7 +991,7 @@ impl<'f> LocalFlow<'f, '_> {
         // The list and its copies, each read once: a walk past the budget changes it.
         let copies = |v: VarId, out: &mut Vec<VarId>| out.extend(self.copies(v));
         let changes = |v: VarId| {
-            self.readers(v).any(|at| match self.inst_kind(at) {
+            self.read_at(v).any(|at| match self.inst_kind(at) {
                 InstKind::MethodCall { recv, .. } if *recv == v => true,
                 InstKind::SubscriptStore { obj, .. } | InstKind::SubscriptDelete { obj, .. } => {
                     *obj == v
@@ -1184,7 +1184,7 @@ impl<'f> LocalFlow<'f, '_> {
     fn git_argv(&self, display: VarId) -> bool {
         let copies = |v: VarId, out: &mut Vec<VarId>| out.extend(self.copies(v));
         let handed = |v: VarId| {
-            self.readers(v).any(|at| match self.inst_kind(at) {
+            self.read_at(v).any(|at| match self.inst_kind(at) {
                 InstKind::Call { args, kwargs, .. } | InstKind::MethodCall { args, kwargs, .. } => {
                     self.argv(at, args, kwargs) == Some(v)
                 }
