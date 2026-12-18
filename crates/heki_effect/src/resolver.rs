@@ -14302,7 +14302,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     decls.unknown_globals = unknown_globals(&stores, &decls);
     decls.type_checking_only = type_checking_only(semantic, &stores, &decls);
     type_names::type_names(input, &mut decls);
-    let rebound = rebound_imports(input, &stores, &decls);
+    let rebound = rebound_imports(input, &stores, &decls, &bindings);
     decls.rebound_imports = (!rebound.is_empty()).then(|| Box::new(rebound));
     decls.rebound_definitions = rebound_definitions(input, &stores, &decls, &bindings);
     let stars = runtime_star_imports(input);
@@ -16771,31 +16771,44 @@ fn file_constants(
     out
 }
 
-/// [`ModuleDecls::rebound_imports`]: the import's own store is one of the module's stores of
-/// the name (`stores`), and so is that of each other import of the module body binding the name
-/// to the same object (`import pkg.models`, then `import pkg.remote`: both bind `pkg`) or under
-/// `if TYPE_CHECKING:`.
+/// [`ModuleDecls::rebound_imports`]: a store or deletion of the name in a function (under
+/// `global`), or a binding of the module body that the name may hold once the body has run
+/// ([`LastBindings::last_of`]) besides its imports binding the object the import in
+/// [`ModuleDecls::imports`] binds (`import pkg.models`, then `import pkg.remote`: both bind
+/// `pkg`) and those under `if TYPE_CHECKING:`, which never run. A binding before an import
+/// every path runs is replaced by it (`def fetch(...)`, then `from requests import get as
+/// fetch`), and bindings to named objects on different paths are the name's
+/// ([`ModuleDecls::alias_paths`]: `try: from requests import post`, `except ImportError: def
+/// post(...)`).
 fn rebound_imports(
     input: &ModuleInput<'_>,
     stores: &GlobalStores<'_>,
     decls: &ModuleDecls,
+    bindings: &BodyBindings<'_>,
 ) -> BTreeSet<String> {
     let dynamic = input.ir.constants.dynamic;
     let module_scope = module_scope(input.semantic);
-    let mut imported: FxHashMap<&str, u32> = FxHashMap::default();
-    for imp in (input.semantic.imports.iter()).filter(|imp| Some(imp.scope) == module_scope) {
-        let name = imp.bound_name.as_str();
-        // An import under `if TYPE_CHECKING:` never runs.
-        if imp.in_type_checking
-            || import_target(imp, input).is_some_and(|t| decls.imports.get(name) == Some(&t))
-        {
-            *imported.entry(name).or_default() += 1;
-        }
-    }
+    let kept: FxHashSet<(&str, u32)> = (input.semantic.imports.iter())
+        .filter(|imp| Some(imp.scope) == module_scope)
+        .filter(|imp| {
+            let name = imp.bound_name.as_str();
+            imp.in_type_checking
+                || import_target(imp, input).is_some_and(|t| decls.imports.get(name) == Some(&t))
+        })
+        .map(|imp| (imp.bound_name.as_str(), imp.span.start))
+        .collect();
     let rebound = |name: &str| {
-        dynamic
-            || (stores.binds(name)
-                && !stores.exactly(name, imported.get(name).copied().unwrap_or(1)))
+        let Some(body) = bindings.by_name.get(name) else {
+            return dynamic || stores.binds(name);
+        };
+        if dynamic || !stores.exactly(name, body.stores) {
+            return true;
+        }
+        if decls.alias_paths.contains_key(name) {
+            return false;
+        }
+        let (reaching, _) = bindings.last().last_of(&bindings.shape, &body.at);
+        (reaching.iter()).any(|&i| !kept.contains(&(name, body.at[i].1)))
     };
     decls
         .imports

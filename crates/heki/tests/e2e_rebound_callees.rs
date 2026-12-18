@@ -796,6 +796,14 @@ async def through_a_class_attribute_read(url):
     made().get(url)  # EFF101 [heuristic]
 
 
+async def through_an_instance_alias(url):
+    Holder().Client().get(url)  # EFF101 [heuristic]
+
+
+async def through_a_kept_instance_alias(url):
+    Holder().KeptClient().get(url)  # EFF101
+
+
 async def through_a_class_attribute_function(url):
     Holder.fetch(url)  # EFF101 [heuristic]
 
