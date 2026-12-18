@@ -3690,9 +3690,9 @@ else:
 
 /// A store through a receiver of no class of what a helper returns leaves a call or a property
 /// read of the name no exact claim on its targets, a method read on its class by name, the class
-/// read through `type()` and a member of a union too, while what the call returns stays what the class's method
-/// returns: the write through it, or through what a mapping pattern reads by `get`, is still one
-/// of `Model.items`.
+/// read through `type()` and a member of a union too, while what the call returns stays what the
+/// class's method returns: the write through it, or through what a mapping pattern reads by
+/// `get`, is still one of `Model.items`.
 const UNTYPED_STORES_KEEP_VALUES: &str = r#"import time
 
 from pkg.model import Model
