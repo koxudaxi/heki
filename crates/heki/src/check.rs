@@ -90,14 +90,14 @@ fn snapshot_for(
                 path.display()
             );
         }
-        return Ok(Some(SummarySnapshot::load(path)?));
+        return Ok(Some(loaded_snapshot(path, format)?));
     }
     if !selection.is_enabled("MUT103") {
         return Ok(None);
     }
     let path = root.join(SNAPSHOT_FILE);
     if path.exists() {
-        return Ok(Some(SummarySnapshot::load(&path)?));
+        return Ok(Some(loaded_snapshot(&path, format)?));
     }
     log!(
         format,
@@ -105,6 +105,21 @@ fn snapshot_for(
         path.display()
     );
     Ok(None)
+}
+
+/// The summary snapshot at `path`, with a warning when another version of heki wrote it.
+fn loaded_snapshot(path: &Path, format: OutputFormat) -> Result<SummarySnapshot> {
+    let snapshot = SummarySnapshot::load(path)?;
+    if snapshot.heki != heki_env::VERSION {
+        log!(
+            format,
+            "warning: heki {} wrote the summary snapshot `{}`, and this is heki {}: a report may come from how the two versions read the code; `heki snapshot --write` writes it again",
+            snapshot.heki,
+            path.display(),
+            heki_env::VERSION
+        );
+    }
+    Ok(snapshot)
 }
 
 /// The project at `paths` (with `overrides` in place of files' text), with the rule selection of

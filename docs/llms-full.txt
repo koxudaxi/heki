@@ -1730,7 +1730,21 @@ public functions and check against them:
 ```console
 $ heki snapshot --write                        # writes .heki-summary-snapshot.json
 $ heki check --extend-select MUT103            # reports functions that gained effects
+$ heki check --select MUT103 --fail-on warning # fails the build on them
 ```
+
+A function is public as the typing specification reads a library's interface. A public module
+is one whose dotted name has no part starting with an underscore and that is no test module. It
+exports the names its `__all__` lists, or, without one, its own functions, classes, and other
+names, the imports written `import X as X`, `from m import X as X`, or `from . import X`, and
+what its star imports bind; a plain import is not exported. heki reads an `__all__` bound to a
+list or tuple of string literals and changed only by `+=`, `.extend`, `.append`, and `.remove`
+with literals, on every path through the module body; any other `__all__` counts as none. A
+function a public module exports is public, also when a private module defines it (`from
+pkg._impl import run as run`). So is each method of an exported class whose name has no leading
+underscore or that is a special method (`__init__`, `__call__`), a method the class inherits
+from a private base included. A name with a leading underscore is never exported, and the code
+of test modules is never public.
 
 1. Commit `.heki-summary-snapshot.json`.
 2. When a new effect is intended, refresh the snapshot in the same pull request: the diff of the
@@ -3723,7 +3737,7 @@ An `allow-calls`, `allow-writes`, or `allow-reads` entry can say why it is allow
 
 ## 📸 Public API effect changes across pull requests
 
-A change in what a public function does is worth a review even when no rule fires: it starts changing an argument, or doing network I/O. `heki snapshot` saves the effect summaries of the project, and `MUT103` ([`summary-effect-regression`](https://heki.koxudaxi.dev/rules/summary-effect-regression/), heuristic, opt-in) reports each function that gained an effect since.
+A change in what a public function does is worth a review even when no rule fires: it starts changing an argument, or doing network I/O. `heki snapshot` saves the effect summaries of the project's public functions (what its packages export and the methods of their exported classes, as [Effect snapshots](https://heki.koxudaxi.dev/adoption/#effect-snapshots-mut103) defines them), and `MUT103` ([`summary-effect-regression`](https://heki.koxudaxi.dev/rules/summary-effect-regression/), heuristic, opt-in) reports each function that gained an effect since.
 
 ```console
 $ heki snapshot --write    # writes .heki-summary-snapshot.json
@@ -10039,7 +10053,7 @@ Options:
           - generate-prompt:     The object of `heki check --generate-prompt --output-format json`
           - check-1:             The array of `heki check --output-format json`
           - report-suppressed-1: The file `heki check --report-suppressed` writes
-          - summary-snapshot-1:  The summary snapshot file `heki snapshot --write` writes
+          - summary-snapshot-2:  The summary snapshot file `heki snapshot --write` writes, version 2
           - baseline-1:          A Ratchet baseline file, version 1 (counts diagnostics)
           - baseline-2:          A Ratchet baseline file, version 2 (counts violation sites)
           - baseline-3:          A Ratchet baseline file, version 3 (counts sites and the heuristic ones)
@@ -10834,7 +10848,7 @@ and coding agents can check what they read. The schemas are in
 | ------ | ---------- | ------ |
 | Diagnostics, an array | `heki check --output-format json` | [check-1](https://heki.koxudaxi.dev/schemas/check-1.json) |
 | Suppressed reports | `heki check --report-suppressed PATH` | [report-suppressed-1](https://heki.koxudaxi.dev/schemas/report-suppressed-1.json) |
-| Effect summary snapshot | `heki snapshot --write`, or `heki snapshot` on stdout | [summary-snapshot-1](https://heki.koxudaxi.dev/schemas/summary-snapshot-1.json) |
+| Effect summary snapshot | `heki snapshot --write`, or `heki snapshot` on stdout | [summary-snapshot-2](https://heki.koxudaxi.dev/schemas/summary-snapshot-2.json), and [version 1](https://heki.koxudaxi.dev/schemas/summary-snapshot-1.json) |
 | Ratchet baseline, version 1 | files written before baselines counted sites | [baseline-1](https://heki.koxudaxi.dev/schemas/baseline-1.json) |
 | Ratchet baseline, version 2 | files that count sites | [baseline-2](https://heki.koxudaxi.dev/schemas/baseline-2.json) |
 | Ratchet baseline, version 3 | `heki check --baseline FILE --update-baseline`, for a version 3 file | [baseline-3](https://heki.koxudaxi.dev/schemas/baseline-3.json) |

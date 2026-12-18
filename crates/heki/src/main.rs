@@ -95,9 +95,9 @@ enum JsonSchemaTarget {
     /// The file `heki check --report-suppressed` writes.
     #[value(name = "report-suppressed-1")]
     ReportSuppressed1,
-    /// The summary snapshot file `heki snapshot --write` writes.
-    #[value(name = "summary-snapshot-1")]
-    SummarySnapshot1,
+    /// The summary snapshot file `heki snapshot --write` writes, version 2.
+    #[value(name = "summary-snapshot-2")]
+    SummarySnapshot2,
     /// A Ratchet baseline file, version 1 (counts diagnostics).
     #[value(name = "baseline-1")]
     Baseline1,

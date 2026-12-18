@@ -1,14 +1,16 @@
 //! `heki snapshot` and `MUT103` (`summary-effect-regression`).
 //!
-//! The snapshot stores, for every public function (`(module, qualname)` whose name does not
-//! start with `_`), its normalized interprocedural summary: mutated parameters, escaping
-//! parameters, mutated `self` attributes, and transitive execution effects. `MUT103` reports a
-//! function whose current summary has an element its snapshot entry lacks.
+//! The snapshot stores, for every public function, its normalized interprocedural summary:
+//! mutated parameters, escaping parameters, mutated `self` attributes, and transitive execution
+//! effects. `MUT103` reports a function whose current summary has an element its snapshot entry
+//! lacks. A function is public as the typing specification reads a library's interface: a
+//! public module exports it, or it is a public member of an exported class
+//! (`ProjectDecls::public_paths`), and it is no code of a test module.
 
 use crate::eff_rules::effect_name;
 use crate::{CheckContext, ModuleUnit};
 use heki_diagnostics::Diagnostic;
-use heki_effect::{AttrKeyPath, EffectSummary, FuncKey, ProjectIndex, func_qualname};
+use heki_effect::{AttrKeyPath, EffectSummary, FuncKey, ProjectDecls, ProjectIndex, func_qualname};
 use heki_ir::IrFunction;
 use heki_kb::ExecEffectKind;
 use serde::{Deserialize, Serialize};
@@ -18,7 +20,7 @@ use thiserror::Error;
 
 /// Snapshot file at the project root.
 pub const SNAPSHOT_FILE: &str = ".heki-summary-snapshot.json";
-pub const SNAPSHOT_VERSION: u32 = 1;
+pub const SNAPSHOT_VERSION: u32 = 2;
 
 /// The normalized summary of one public function.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -48,11 +50,20 @@ pub struct SnapshotEntry {
 #[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
 pub struct SummarySnapshot {
-    /// The version of the file: 1.
-    #[schemars(extend("const" = 1))]
+    /// The version of the file: 2.
+    #[schemars(extend("const" = 2))]
     pub version: u32,
+    /// The version of heki that wrote the file: another version may read the code differently,
+    /// so a report may come from what heki sees and not from the code.
+    pub heki: String,
     /// The summary of every public function, by `module:qualname`.
     pub functions: BTreeMap<String, SnapshotEntry>,
+}
+
+/// The version field alone of a snapshot file, whatever its other fields.
+#[derive(Deserialize)]
+struct Versioned {
+    version: u32,
 }
 
 #[derive(Debug, Error)]
@@ -149,10 +160,10 @@ fn entry(summary: &EffectSummary, f: &IrFunction) -> SnapshotEntry {
     e
 }
 
-/// Public functions: named `def`s (no `<locals>` / lambda / genexpr) whose name has no
-/// leading underscore.
-fn is_public(f: &IrFunction) -> bool {
-    !f.is_module_body && !f.is_class_body && !f.name.starts_with('_') && !f.qualname.contains('<')
+/// Whether `f`, defined in `unit`, is a public function: code outside the project reaches it by
+/// a public path (`ProjectDecls::public_paths`), and it is no code of a test module.
+fn is_public(decls: &ProjectDecls, unit: &ModuleUnit<'_>, key: &FuncKey) -> bool {
+    !unit.input.test_module && !decls.public_paths(&key.fqn()).is_empty()
 }
 
 fn key_of(unit: &ModuleUnit<'_>, f: &IrFunction) -> String {
@@ -166,13 +177,14 @@ fn key_of(unit: &ModuleUnit<'_>, f: &IrFunction) -> String {
 /// file (`ProjectIndex::file_of`): the stub may name positional-only parameters differently.
 fn public_functions<'u>(
     index: &ProjectIndex,
+    decls: &ProjectDecls,
     unit: &'u ModuleUnit<'_>,
 ) -> BTreeMap<String, (FuncKey, &'u IrFunction)> {
     unit.input
         .ir
         .functions
         .iter()
-        .filter(|f| is_public(f))
+        .filter(|f| !f.is_module_body && !f.is_class_body)
         .map(|f| {
             let key = FuncKey {
                 module: unit.input.module_name.clone(),
@@ -181,14 +193,16 @@ fn public_functions<'u>(
             (key_of(unit, f), (key, f))
         })
         .filter(|(_, (key, _))| index.file_of(key) == Some(unit.input.path.as_path()))
+        .filter(|(_, (key, _))| is_public(decls, unit, key))
         .collect()
 }
 
 impl SummarySnapshot {
     pub fn build(units: &[ModuleUnit<'_>], index: &ProjectIndex) -> Self {
         let mut functions = BTreeMap::new();
+        let decls = index.project_decls();
         for unit in units {
-            for (name, (key, f)) in public_functions(index, unit) {
+            for (name, (key, f)) in public_functions(index, &decls, unit) {
                 if let Some(s) = index.summary(&key) {
                     functions.insert(name, entry(s, f));
                 }
@@ -196,6 +210,7 @@ impl SummarySnapshot {
         }
         Self {
             version: SNAPSHOT_VERSION,
+            heki: heki_env::VERSION.to_owned(),
             functions,
         }
     }
@@ -211,6 +226,7 @@ impl SummarySnapshot {
         functions.extend(self.functions);
         Self {
             version: SNAPSHOT_VERSION,
+            heki: self.heki,
             functions,
         }
     }
@@ -226,17 +242,19 @@ impl SummarySnapshot {
             path: path.to_path_buf(),
             cause,
         })?;
-        let snap: Self = serde_json::from_str(&text).map_err(|cause| SnapshotError::Parse {
+        let parse = |cause| SnapshotError::Parse {
             path: path.to_path_buf(),
             cause,
-        })?;
-        if snap.version != SNAPSHOT_VERSION {
+        };
+        // The version first: a file of another version has other fields.
+        let Versioned { version } = serde_json::from_str(&text).map_err(parse)?;
+        if version != SNAPSHOT_VERSION {
             return Err(SnapshotError::Version {
                 path: path.to_path_buf(),
-                found: snap.version,
+                found: version,
             });
         }
-        Ok(snap)
+        serde_json::from_str(&text).map_err(parse)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), SnapshotError> {
@@ -259,7 +277,7 @@ pub(crate) fn mut103(cx: &CheckContext<'_>, snapshot: &SummarySnapshot, out: &mu
         if !cx.enabled("MUT103", unit) {
             continue;
         }
-        for (name, (key, f)) in public_functions(cx.index, unit) {
+        for (name, (key, f)) in public_functions(cx.index, cx.decls, unit) {
             let (Some(before), Some(now)) = (snapshot.functions.get(&name), cx.index.summary(&key))
             else {
                 continue;

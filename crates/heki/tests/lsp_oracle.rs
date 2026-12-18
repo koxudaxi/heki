@@ -18153,6 +18153,10 @@ const PING: &str = "from app import pong\n\n\ndef f(n, seen):\n    if n:\n      
 const PONG: &str = "from app import ping\n\n\ndef g(n, seen):\n    if n:\n        return ping.f(n - 1, seen)\n    return 0\n";
 // A public function writing to the output, in the effect snapshot.
 const SAY: &str = "def say(text):\n    print(text)\n";
+// Two functions of a private module a public one exports, in the effect snapshot.
+const EXPORTED_API: &str = "from app._shapes import grow as grow, shrink as shrink\n";
+const EXPORTED_IMPL: &str =
+    "def grow(items):\n    return list(items)\n\n\ndef shrink(items):\n    return list(items)\n";
 // An `async def` reaching a blocking call in another file, with a comment above the call.
 const SLOW: &str = "import time\n\n\ndef wait():\n    #x\n    time.sleep(1)\n";
 const HANDLER: &str = "from app.slow import wait\n\n\nasync def handle():\n    wait()\n";
@@ -18200,6 +18204,8 @@ fn edge_files() -> Vec<(&'static str, String)> {
         ("app/ping.py", PING),
         ("app/pong.py", PONG),
         ("app/say.py", SAY),
+        ("app/api.py", EXPORTED_API),
+        ("app/_shapes.py", EXPORTED_IMPL),
         ("app/slow.py", SLOW),
         ("app/handler.py", HANDLER),
         ("app/dup.py", DUP_MODULE),
@@ -18433,6 +18439,37 @@ fn steps_recursive_snapshot() -> Vec<Step> {
             vec![save("app/say.py", &format!("{SAY}    print(text)\n"))],
         )
         .absent(&[("app/say.py", "MUT103")]),
+    ]
+}
+
+/// `MUT103` on a function of a private module, public while another module exports it: the
+/// server checks the function's file again when the exporting module starts exporting it.
+fn steps_exported_snapshot() -> Vec<Step> {
+    let changed = EXPORTED_IMPL.replace(
+        "def shrink(items):\n    return list(items)\n",
+        "def shrink(items):\n    items.pop()\n    return list(items)\n",
+    );
+    vec![
+        Step::new(
+            "the package stops exporting a function",
+            vec![save("app/api.py", "from app._shapes import grow as grow\n")],
+        )
+        .absent(&[("app/_shapes.py", "MUT103")]),
+        Step::new(
+            "the function no package exports starts changing its argument",
+            vec![save("app/_shapes.py", &changed)],
+        )
+        .absent(&[("app/_shapes.py", "MUT103")]),
+        Step::new(
+            "the package exports it again",
+            vec![save("app/api.py", EXPORTED_API)],
+        )
+        .present(&[("app/_shapes.py", "MUT103")]),
+        Step::new(
+            "it stops changing its argument",
+            vec![save("app/_shapes.py", EXPORTED_IMPL)],
+        )
+        .absent(&[("app/_shapes.py", "MUT103")]),
     ]
 }
 
@@ -18671,6 +18708,7 @@ sessions!(layout, Session::start_layout, {
     unread_module: steps_unread_module,
     boundary_calls: steps_boundary_calls,
     recursive_snapshot: steps_recursive_snapshot,
+    exported_snapshot: steps_exported_snapshot,
     moved_lines: steps_moved_lines,
     discarded_buffer: steps_discarded_buffer,
     src_layout: steps_src_layout,

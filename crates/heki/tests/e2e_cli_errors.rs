@@ -1370,7 +1370,7 @@ fn file_errors_say_what_to_do_with_the_file() {
         &p,
         &["check", "--extend-select", "MUT103"],
         &[
-            "error: .heki-summary-snapshot.json: the summary snapshot has version 999; this heki writes version 1",
+            "error: .heki-summary-snapshot.json: the summary snapshot has version 999; this heki writes version 2",
             &snapshots,
         ],
     );

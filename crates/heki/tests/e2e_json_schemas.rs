@@ -350,8 +350,8 @@ class Cache:
 
 #[test]
 fn the_summary_snapshot_meets_its_schema() {
-    let schema = schema("summary-snapshot-1");
-    assert_closed_and_described("summary-snapshot-1", &schema);
+    let schema = schema("summary-snapshot-2");
+    assert_closed_and_described("summary-snapshot-2", &schema);
     let empty = project("schema_snapshot_empty", "", &[("a.py", "x = 1\n")]);
     assert_eq!(empty.heki(&["snapshot", "--write"]).0, 0);
     let none: Value = serde_json::from_str(&empty.read(".heki-summary-snapshot.json")).unwrap();
@@ -371,7 +371,7 @@ fn the_summary_snapshot_meets_its_schema() {
         "SnapshotEntry",
         &[],
     );
-    assert_eq!(declared_top(&schema).len(), 2);
+    assert_eq!(declared_top(&schema).len(), 3);
 }
 
 /// A configuration that sets keys of every kind: the file the schema must accept and the reader

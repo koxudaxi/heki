@@ -310,7 +310,7 @@ fn snapshot_write_and_mut103_regressions() {
     let (code, stdout, _) = p.heki(&["snapshot"]);
     assert_eq!(code, 0);
     let snap: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(snap["version"], 1);
+    assert_eq!(snap["version"], 2);
     assert!(snap["functions"].get("pkg.api:add").is_some());
     assert!(
         snap["functions"].get("pkg.api:_private").is_none(),
@@ -467,8 +467,10 @@ fn snapshot_path_that_cannot_be_read_is_an_error() {
     let broken = format!("{dir}/broken.json");
     for (text, what) in [
         ("not json", "invalid summary snapshot"),
-        ("{\"version\": 1}", "invalid summary snapshot"),
+        ("{\"version\": 2}", "invalid summary snapshot"),
         ("{\"version\": 99, \"functions\": {}}", "version"),
+        // A file of version 1, which another heki wrote, is refused by its version.
+        ("{\"version\": 1, \"functions\": {}}", "has version 1"),
     ] {
         head.write("broken.json", text);
         let (code, stdout, stderr) = run(&broken);

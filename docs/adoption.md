@@ -1060,7 +1060,21 @@ public functions and check against them:
 ```console
 $ heki snapshot --write                        # writes .heki-summary-snapshot.json
 $ heki check --extend-select MUT103            # reports functions that gained effects
+$ heki check --select MUT103 --fail-on warning # fails the build on them
 ```
+
+A function is public as the typing specification reads a library's interface. A public module
+is one whose dotted name has no part starting with an underscore and that is no test module. It
+exports the names its `__all__` lists, or, without one, its own functions, classes, and other
+names, the imports written `import X as X`, `from m import X as X`, or `from . import X`, and
+what its star imports bind; a plain import is not exported. heki reads an `__all__` bound to a
+list or tuple of string literals and changed only by `+=`, `.extend`, `.append`, and `.remove`
+with literals, on every path through the module body; any other `__all__` counts as none. A
+function a public module exports is public, also when a private module defines it (`from
+pkg._impl import run as run`). So is each method of an exported class whose name has no leading
+underscore or that is a special method (`__init__`, `__call__`), a method the class inherits
+from a private base included. A name with a leading underscore is never exported, and the code
+of test modules is never public.
 
 1. Commit `.heki-summary-snapshot.json`.
 2. When a new effect is intended, refresh the snapshot in the same pull request: the diff of the

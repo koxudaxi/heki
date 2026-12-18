@@ -405,3 +405,126 @@ fn a_partial_write_is_refused_when_the_check_for_left_out_imports_cannot_finish(
     );
     assert_eq!(p.read(".heki-summary-snapshot.json"), before);
 }
+
+/// A package exporting a function and a class of a private module, whose private base and the
+/// helper they share are no interface, and a test module.
+fn exported_from_a_private_module(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pkg/__init__.py",
+        "from pkg._impl import run as run, Client as Client\n",
+    )
+    .write(
+        "pkg/_impl.py",
+        "def run(url):\n    return helper(url)\n\n\n\
+         def helper(url):\n    return url.strip()\n\n\n\
+         class _Base:\n    def fetch(self, url):\n        return helper(url)\n\n\n\
+         class Client(_Base):\n    def __init__(self, url):\n        self.url = helper(url)\n",
+    )
+    .write(
+        "tests/test_run.py",
+        "def test_run():\n    pass\n\n\ndef make(x):\n    return x\n",
+    );
+    p
+}
+
+#[test]
+fn the_snapshot_records_what_the_package_exports_and_the_members_of_its_classes() {
+    let p = exported_from_a_private_module("snapshot_public_interface");
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    // `helper` is reached by no public name; `_Base.fetch` is a method of the exported
+    // `Client`, and `Client.__init__` runs when a user builds one.
+    assert_eq!(
+        recorded(&p),
+        [
+            "pkg._impl:Client.__init__",
+            "pkg._impl:_Base.fetch",
+            "pkg._impl:run"
+        ]
+    );
+    assert_eq!(snapshot(&p)["version"], 2);
+    assert_eq!(snapshot(&p)["heki"], env!("CARGO_PKG_VERSION"));
+    p.write(
+        "pkg/_impl.py",
+        &p.read("pkg/_impl.py").replace(
+            "    return url.strip()\n",
+            "    import time\n\n    time.sleep(1)\n    return url.strip()\n",
+        ),
+    );
+    let reported = mut103(&p);
+    let mut lines: Vec<&str> = reported.iter().map(|(path, _)| path.as_str()).collect();
+    lines.dedup();
+    assert_eq!(lines, ["pkg/_impl.py"]);
+    assert_eq!(reported.len(), 3, "{reported:?}");
+}
+
+#[test]
+fn the_snapshot_reads_the_names_all_lists_in_the_forms_the_typing_specification_gives() {
+    let p = Project::new("snapshot_dunder_all");
+    p.write("pkg/__init__.py", "")
+        .write(
+            "pkg/listed.py",
+            "__all__ = [\"shown\"]\n\n\ndef shown():\n    pass\n\n\ndef hidden():\n    pass\n",
+        )
+        .write(
+            "pkg/built.py",
+            "__all__ = [\"a\"]\n__all__ += [\"b\"]\n__all__.append(\"c\")\n\
+             __all__.extend([\"d\"])\n__all__.remove(\"a\")\n\n\n\
+             def a():\n    pass\n\n\ndef b():\n    pass\n\n\ndef c():\n    pass\n\n\n\
+             def d():\n    pass\n\n\ndef e():\n    pass\n",
+        )
+        .write(
+            "pkg/open.py",
+            "import sys\n\n__all__ = [\"a\"]\nif sys.platform == \"win32\":\n    __all__.append(\"b\")\n\n\n\
+             def a():\n    pass\n\n\ndef b():\n    pass\n",
+        );
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    // An `__all__` changed on one branch may list any name: the module's own definitions
+    // count, as without one.
+    assert_eq!(
+        recorded(&p),
+        [
+            "pkg.built:b",
+            "pkg.built:c",
+            "pkg.built:d",
+            "pkg.listed:shown",
+            "pkg.open:a",
+            "pkg.open:b"
+        ]
+    );
+}
+
+#[test]
+fn a_star_import_of_a_private_module_exports_its_public_names() {
+    let p = Project::new("snapshot_star_export");
+    p.write("pkg/__init__.py", "from pkg._core import *\n")
+        .write(
+            "pkg/_core.py",
+            "def build(x):\n    return x\n\n\ndef _shape(x):\n    return x\n",
+        )
+        .write("pkg/_unused.py", "def other(x):\n    return x\n");
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    assert_eq!(recorded(&p), ["pkg._core:build"]);
+}
+
+#[test]
+fn a_check_says_once_that_another_version_of_heki_wrote_the_snapshot() {
+    let p = exported_from_a_private_module("snapshot_other_version");
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    let (code, _, stderr) = p.check(&["--select", "MUT103"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stderr.contains("wrote the summary snapshot"), "{stderr}");
+    let text = p
+        .read(".heki-summary-snapshot.json")
+        .replace(env!("CARGO_PKG_VERSION"), "0.1.0");
+    p.write(".heki-summary-snapshot.json", &text);
+    let (code, _, stderr) = p.check(&["--select", "MUT103"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        stderr
+            .matches("warning: heki 0.1.0 wrote the summary snapshot")
+            .count(),
+        1,
+        "{stderr}"
+    );
+}

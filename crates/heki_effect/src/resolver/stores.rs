@@ -4822,68 +4822,6 @@ struct StoredValue<'t> {
     copy: bool,
 }
 
-/// Most names [`exported_names`] reads from an `__all__`: each name a star import of the module
-/// binds is looked up in the list. Literal `__all__` lists of real packages hold up to about 900.
-const MAX_EXPORTS: usize = 4096;
-
-/// [`ModuleDecls::exports`]: the module's `__all__`, when the module body binds it once, on
-/// every path that finishes it ([`LastBindings::always_runs`]: where it stays unbound, a star
-/// import binds every public name), to a tuple of string literals
-/// ([`heki_ir::ModuleConstants::str_tuples`]), or to a list of them nothing changes: the module
-/// body uses the list only to bind `__all__` ([`binds_only`]), and no code of the module changes
-/// it ([`heki_ir::ModuleConstants::tables`]). Past [`MAX_EXPORTS`] names the star import is open.
-pub(crate) fn exported_names(input: &ModuleInput<'_>) -> Option<Box<[String]>> {
-    let constants = &input.ir.constants;
-    let tuple = constants.str_tuples.get("__all__");
-    if tuple.is_none() && !constants.tables.contains("__all__") {
-        return None;
-    }
-    let body = input.ir.functions.iter().find(|f| f.is_module_body)?;
-    let shape = FnShape::new(body);
-    let (block, value) = body.blocks.iter().find_map(|b| {
-        b.insts.iter().find_map(|inst| match &inst.kind {
-            InstKind::StoreGlobal { name, value } if name == "__all__" => Some((b.id, *value)),
-            _ => None,
-        })
-    })?;
-    if !LastBindings::of(&shape).always_runs(&shape, block) {
-        return None;
-    }
-    if let Some(names) = tuple {
-        return (names.len() <= MAX_EXPORTS).then(|| names.iter().map(|n| n.to_string()).collect());
-    }
-    let list = shape.copy_root(value);
-    let Some(InstKind::AllocBuiltin {
-        kind: BuiltinKind::List,
-        elems,
-        ..
-    }) = shape.inst(list).map(|i| &i.kind)
-    else {
-        return None;
-    };
-    // A starred item (`[*base.__all__, "name"]`) lists what it unpacks.
-    let unpacks = (0..elems.len()).any(|i| body.is_starred(list, i));
-    if elems.len() > MAX_EXPORTS || unpacks || !binds_only(body, list, "__all__") {
-        return None;
-    }
-    elems
-        .iter()
-        .map(|e| shape.str_const(shape.copy_root(*e)).map(str::to_owned))
-        .collect()
-}
-
-/// Whether the module body `body` uses the list `list` only to bind the global `name`: no
-/// instruction but a copy and the store reads it or a copy of it (`__all__.append(n)` changes
-/// what the binding holds).
-fn binds_only(body: &IrFunction, list: VarId, name: &str) -> bool {
-    let held = aliases_of(body, [list]);
-    insts(body).all(|inst| match &inst.kind {
-        InstKind::Copy { .. } => true,
-        InstKind::StoreGlobal { name: n, .. } if n == name => true,
-        kind => !kind.operands().iter().any(|v| held.contains(v)),
-    })
-}
-
 /// Whether the module may call `__setstate__` itself, outside a `__setstate__` handing its own
 /// state on (`super().__setstate__(state)`): [`ModuleDecls::calls_setstate`]. A call, a read of
 /// the method (`restore = obj.__setstate__`), and its name as a string

@@ -4,7 +4,7 @@
 use super::{ANY_NAME, ImportForm, ImportSite, Named, ReadTime, Statement, Timing, class_bodies};
 use crate::lambdas::dotted_name;
 use crate::resolver::TypeCtx;
-use crate::resolver::stores::exported_names;
+use crate::resolver::public::exported_names;
 use crate::{CallSite, CallTarget, ModuleInput};
 use heki_ast::Span;
 use heki_ast::raw_ast::Expr;

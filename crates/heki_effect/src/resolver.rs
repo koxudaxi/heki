@@ -64,6 +64,7 @@ mod getattr_exports;
 mod handed;
 mod init_containers;
 mod package_paths;
+pub(crate) mod public;
 mod returns;
 mod sentinels;
 pub(crate) mod stores;
@@ -92,6 +93,7 @@ pub(crate) mod tables {
         pub(crate) GetattrCalled = "index ProjectDecls::getattr_called";
         pub(crate) GetattrOpen = "index ProjectDecls::getattr_open";
         pub(crate) ReboundOwners = "index ProjectDecls::rebound_owners";
+        pub(crate) Public = "index ProjectDecls::public";
         pub(crate) FieldValues = "index ProjectDecls::field_values";
         pub(crate) HeldValues = "index ProjectDecls::held_values";
         pub(crate) ChangedPaths = "index ProjectDecls::changed_paths";
@@ -159,6 +161,7 @@ struct Indexes {
     setstate_called: bool,
     pytest_modules: Metered<FxHashMap<String, Vec<String>>, tables::PytestModules>,
     rebound_owners: Metered<FxHashSet<String>, tables::ReboundOwners>,
+    public: Metered<FxHashMap<String, Vec<String>>, tables::Public>,
 }
 
 /// The project classes a value of a container family's class may be at one level (R2 over the
@@ -2737,10 +2740,15 @@ pub struct ModuleDecls {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub construction: Option<Box<ConstructionFacts>>,
     /// The names a star import of the module binds when the module fixes them: its `__all__`,
-    /// bound once to a tuple or an unchanged list of at most 4,096 string literals
-    /// (`stores::exported_names`).
+    /// bound once to a tuple or an unchanged list of at most 4,096 string literals, or built in
+    /// the forms the typing specification lists (`public::exported_names`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exports: Option<Box<[String]>>,
+    /// The names the module's runtime imports bind in the forms the typing specification makes
+    /// a re-export (`import X as X`, `from m import X as X`, `from . import X`), among
+    /// [`Self::imports`]: the module offers them to its importers ([`public::exported`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub reexports: BTreeSet<String>,
     /// The modules the module's runtime star imports name (`from ._utils import *`), in source
     /// order: they bind the names the module binds no other way (`ProjectDecls::star_binding`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4803,6 +4811,9 @@ pub enum KeyKind {
     /// along an MRO asks of each class it passes, and names a key per name only for a class
     /// some module binds a name on ([`ProjectDecls::lookup_rebound`]).
     ReboundOwner,
+    /// A project function or class asked for the public paths that reach it (a module can start
+    /// or stop exporting any module's definitions, [`ProjectDecls::public_paths`]).
+    Public,
 }
 
 /// Keys into the project declarations: what one analysis read of them
@@ -5176,6 +5187,9 @@ pub struct ProjectDecls {
     /// The dotted prefixes of the names in `rebound_elsewhere` and `rebound_in_tests` (`pkg.mod.C` of
     /// `pkg.mod.C.run.__code__`): another module rebinds no attribute of a class not among them.
     rebound_owners: Metered<FxHashSet<String>, tables::ReboundOwners>,
+    /// The project functions and classes code outside the project reaches by a public dotted
+    /// path, by fqn, with those paths, sorted ([`public::public_paths`]).
+    public: Metered<FxHashMap<String, Vec<String>>, tables::Public>,
     /// What project modules store into the globals of other modules and into the instances of
     /// their classes, joined (`ModuleDecls::stores_elsewhere`), and the modules whose own types
     /// then hold no longer.
@@ -5723,6 +5737,7 @@ impl ProjectDecls {
                     setstate_called,
                     pytest_modules,
                     rebound_owners,
+                    public,
                 },
             elsewhere,
             field_values,
@@ -5752,6 +5767,7 @@ impl ProjectDecls {
             getattr_called,
             getattr_open,
             rebound_owners,
+            public,
             elsewhere,
             field_values,
             held_values,
@@ -5921,6 +5937,11 @@ impl ProjectDecls {
         for module in names_in_one(&before.getattr_open, &self.getattr_open) {
             out.insert(KeyKind::GrownGlobal, &format!("{module}.__getattr__"));
         }
+        for definition in before.public.keys().chain(self.public.keys()) {
+            if before.public.get(definition) != self.public.get(definition) {
+                out.insert(KeyKind::Public, definition);
+            }
+        }
         for class in before.built.keys().chain(self.built.keys()) {
             if before.built.get(class) != self.built.get(class) {
                 out.insert(KeyKind::ClassFact, class);
@@ -5997,6 +6018,7 @@ impl ProjectDecls {
             setstate_called: self.setstate_called,
             pytest_modules: self.pytest_modules.clone(),
             rebound_owners: self.rebound_owners.clone(),
+            public: self.public.clone(),
         }
     }
 
@@ -6167,6 +6189,8 @@ impl ProjectDecls {
         self.getattr_open = Metered::new(self.getattr_hooks_changed());
         self.forget_class_reads();
         self.changed_paths = Metered::new(self.package_path_changes());
+        self.public = Metered::new(public::public_paths(self));
+        self.forget_class_reads();
         self.copy_registered = self
             .modules
             .values()
@@ -6964,6 +6988,14 @@ impl ProjectDecls {
     pub fn module(&self, name: &str) -> Option<&ModuleDecls> {
         self.read(|k| k.note(KeyKind::Module, name));
         self.modules.get(name).map(Arc::as_ref)
+    }
+
+    /// The public dotted paths that reach the project function or class `fqn` (its definition's
+    /// fqn), sorted: empty for one code outside the project reaches by no public name
+    /// ([`public::public_paths`]).
+    pub fn public_paths(&self, fqn: &str) -> &[String] {
+        self.read(|k| k.note(KeyKind::Public, fqn));
+        self.public.get(fqn).map_or(&[], Vec::as_slice)
     }
 
     /// Whether importing `name` (`pkg.config`) loads the project's module of that name: the
@@ -13806,6 +13838,15 @@ pub fn module_structure(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> M
     structural_decls(input, kb)
 }
 
+/// Whether the import `imp` binds its name in a form the typing specification makes a
+/// re-export ([`ModuleDecls::reexports`]): `import X as X`, `from m import X as X`, or
+/// `from . import X`.
+fn reexported(imp: &ModuleImport) -> bool {
+    let same_name = imp.has_alias && imp.imported_name == imp.bound_name;
+    let sibling = imp.is_from && imp.level == 1 && imp.module.is_none();
+    same_name || sibling
+}
+
 /// Pass 1: imports, classes (bases), functions (signatures) — no inference.
 fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> ModuleDecls {
     let semantic = input.semantic;
@@ -13832,6 +13873,9 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         } else if let Some(at) = imp.rebound_at {
             shadowed.push((&imp.bound_name, target, imp.span.end, at));
         } else {
+            if reexported(imp) {
+                decls.reexports.insert(imp.bound_name.clone());
+            }
             decls.imports.insert(imp.bound_name.clone(), target);
         }
     }
@@ -14400,7 +14444,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     readonly_metadata(input, &mut decls);
     decls.small_globals = input.ir.constants.displays.clone();
     decls.calls_setstate = stores::calls_setstate(input);
-    decls.exports = stores::exported_names(input);
+    decls.exports = public::exported_names(input);
     let star_imports: Box<[String]> = stars.into_iter().map(|(_, module)| module).collect();
     decls.star_imports = (!star_imports.is_empty()).then_some(star_imports);
     let names = ImportNames {
@@ -19264,6 +19308,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     calls_setstate: false,
     construction: None,
     exports: None,
+    reexports: BTreeSet::new(),
     star_imports: None,
     late_stars: None,
     pytest: None,

@@ -30,7 +30,7 @@ RECOMMEND_SCHEMA = f"{SCHEMA_DIRECTORY}recommend-3.json"
 JSON_SCHEMAS = (
     "check-1",
     "report-suppressed-1",
-    "summary-snapshot-1",
+    "summary-snapshot-2",
     "baseline-1",
     "baseline-2",
     "baseline-3",

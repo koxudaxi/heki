@@ -190,7 +190,7 @@ Options:
           - generate-prompt:     The object of `heki check --generate-prompt --output-format json`
           - check-1:             The array of `heki check --output-format json`
           - report-suppressed-1: The file `heki check --report-suppressed` writes
-          - summary-snapshot-1:  The summary snapshot file `heki snapshot --write` writes
+          - summary-snapshot-2:  The summary snapshot file `heki snapshot --write` writes, version 2
           - baseline-1:          A Ratchet baseline file, version 1 (counts diagnostics)
           - baseline-2:          A Ratchet baseline file, version 2 (counts violation sites)
           - baseline-3:          A Ratchet baseline file, version 3 (counts sites and the heuristic ones)
