@@ -11512,7 +11512,11 @@ Exact claims hold in every run consistent with ten assumptions:
   a value read from data, a module name bound to a built string) is taken to bind none. This
   gives up `setattr(cls, name, hook)` binding `__setattr__` through such a `name`. Code heki
   does not read is taken to bind none either: a class decorator outside the project, and a call
-  or a closure the class is handed to, bind on it only what the stores heki reads bind.
+  or a closure the class is handed to, bind on it only what the stores heki reads bind. A class
+  decorator in the project binds the class's name to what it returns, which is the class only
+  where every return of the decorator returns its parameter, and a project `__new__` along the
+  class's MRO may return an object of another class or one an earlier call made: a call of such
+  a class makes no exact claim through what it gives.
 - **R2**: a value annotated `C` is an instance of `C` or of a project subclass. For code outside
   test modules the subclass is one in a module that is no test module, as production code runs
   without the tests, and for test code it is any subclass. A premise that goes through a method
