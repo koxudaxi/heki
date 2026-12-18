@@ -6219,7 +6219,8 @@ fn steps_library_state_unfollowed() -> Vec<Step> {
 /// decorator that returns a subclass overriding `request` leaves every session's claim open (any
 /// session may be an instance of the subclass, as for a subclass binding `request` itself), so
 /// does a helper storing `send` on a session it is handed once the decorator returns its class
-/// again, and both claims hold once the helper stores data.
+/// again, also through a parameter without an annotation, which may hold any session, and both
+/// claims hold once the helper stores data.
 fn steps_library_state_replaced() -> Vec<Step> {
     const KEEPS: &str = "def offline(cls):\n    return cls\n";
     const AWAY: &str = "import requests\n\n\ndef offline(cls):\n    class Offline(cls):\n        def request(self, method, url, **kwargs):\n            return requests.Response()\n\n    return Offline\n";
@@ -6227,6 +6228,7 @@ fn steps_library_state_replaced() -> Vec<Step> {
     const USE: &str = "import requests\n\nfrom pkg.replst_classes import Local\n\n\nasync def fetch(url):\n    return requests.Session().get(url)\n\n\nasync def local(url):\n    return Local().get(url)\n";
     const DATA: &str = "import requests\n\n\ndef configure(session: requests.Session):\n    session.verify = False\n";
     let sends = DATA.replace("session.verify = False", "session.send = print");
+    let untyped = |text: &str| text.replace("session: requests.Session", "session");
     vec![
         Step::new(
             "the decorator returns its class and the helper stores data",
@@ -6260,6 +6262,19 @@ fn steps_library_state_replaced() -> Vec<Step> {
         Step::new(
             "the helper stores data again",
             vec![save("pkg/replst_configure.py", DATA)],
+        )
+        .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
+        Step::new(
+            "the helper stores `send` through a parameter without an annotation",
+            vec![save("pkg/replst_configure.py", &untyped(&sends))],
+        )
+        .reported(
+            "pkg/replst_use.py",
+            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
+        ),
+        Step::new(
+            "the helper stores data through it",
+            vec![save("pkg/replst_configure.py", &untyped(DATA))],
         )
         .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
     ]

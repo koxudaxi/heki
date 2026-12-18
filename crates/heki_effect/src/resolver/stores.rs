@@ -4507,17 +4507,24 @@ impl<'c, 'f> Classifier<'c, 'f> {
     }
 
     /// Notes the library classes whose instances a store under `name` through `obj` may give a
-    /// state their catalog rows do not describe ([`StoresElsewhere::state_set_on`]), when `obj`
-    /// is an instance or the class object of a library class and its catalogued methods look
-    /// the name up ([`super::replaceable_names`] of the class's rows: `session.request = f`,
-    /// `requests.Session.send = f`): the class itself, and each class whose state a case of its
-    /// rows keeps with an argument of the class (`adapter.send = f` of an adapter
-    /// `requests.Session.mount` keeps the state with). A store of data the methods do not run
-    /// (`adapter.max_retries = Retry(3)`, `session.verify = False`) keeps it. A name heki cannot
-    /// read may be any.
+    /// state their catalog rows do not describe ([`StoresElsewhere::state_set_on`]): each class
+    /// `obj` may be an instance or the class object of whose catalogued methods look the name up
+    /// ([`heki_kb::EffectiveEcosystemKb::replaceable_names`] of the class's rows:
+    /// `session.request = f`, `requests.Session.send = f`), and each class whose state a case of
+    /// their rows keeps with an argument of such a class (`adapter.send = f` of an adapter
+    /// `requests.Session.mount` keeps the state with, `transport.handle_request = f` of a
+    /// transport `httpx.Client(transport=...)` keeps it with). Those are the library classes
+    /// `obj` holds, and in place of one no row names each class of its package whose rows look
+    /// up the name, which it may be under another import path (`requests.sessions.Session`).
+    /// Through a receiver heki cannot type (a parameter its callers may hand any value, `Any`,
+    /// `object`) they are every class whose rows look up the name, unless it is a special
+    /// method's. A store of data the methods do not run (`adapter.max_retries = Retry(3)`,
+    /// `session.verify = False`) keeps it. A name heki cannot read may be any name the rows of a
+    /// class it holds look up, and binds none otherwise (R1).
     fn library_state(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>) {
         let (project, kb) = (self.cx.project, self.cx.kb);
-        let classes: Vec<&str> = match self.types.ty(obj) {
+        let ty = self.types.ty(obj);
+        let classes: Vec<&str> = match ty {
             Some(Ty::Ref(c) | Ty::Class(c)) => vec![c.as_str()],
             t => (t.map_or(&[][..], Ty::members).iter())
                 .map(|o| o.class.as_str())
@@ -4529,16 +4536,34 @@ impl<'c, 'f> Classifier<'c, 'f> {
             _ => None,
         };
         let looks_up = |symbol: &str| {
-            let replaceable = super::replaceable_names(kb, symbol);
+            let replaceable = kb.replaceable_names(symbol);
             (names.as_deref()).map_or(!replaceable.is_empty(), |names| {
                 names.iter().any(|n| replaceable.contains(n))
             })
         };
-        for class in classes.into_iter().filter(|c| !project.is_project_class(c)) {
-            if kb.rows_of(class).any(looks_up) {
-                out.foreign.state_set_on.insert(class.to_owned());
-                (out.foreign.state_set_on).extend(kb.states_kept_by(class).map(str::to_owned));
+        // The classes whose rows look up the name heki reads.
+        let looking_up = || (names.iter().flatten()).flat_map(|n| kb.classes_looking_up(n));
+        let untyped = ty.is_none_or(|t| {
+            !t.members().is_empty() && t.members().iter().all(|o| of_any_class(&o.class))
+        });
+        // A special method stored through such a receiver binds on the classes handed to it
+        // (as [`Self::store_through`] reads it): on an instance it binds nothing a lookup finds.
+        let untyped_names = (names.iter().flatten()).filter(|n| untyped && !is_special_name(n));
+        let mut noted: Vec<&str> = (untyped_names)
+            .flat_map(|n| kb.classes_looking_up(n))
+            .collect();
+        let library = |c: &&str| !project.is_project_class(c) && !of_any_class(c);
+        for class in classes.into_iter().filter(library) {
+            if kb.rows_of(class).next().is_none() {
+                let package = |c: &str| c.split('.').next();
+                noted.extend(looking_up().filter(|c| package(c) == package(class)));
+            } else if kb.rows_of(class).any(looks_up) {
+                noted.push(class);
             }
+        }
+        for class in noted {
+            out.foreign.state_set_on.insert(class.to_owned());
+            (out.foreign.state_set_on).extend(kb.states_kept_by(class).map(str::to_owned));
         }
     }
 

@@ -2594,10 +2594,16 @@ pub struct EffectiveEcosystemKb {
     pub state_names: BTreeSet<String>,
     /// A class some case keeping a receiver's state tests an argument for
     /// ([`EcosystemEntry::sets_receiver_state`]: `requests.adapters.HTTPAdapter` of
-    /// `requests.Session.mount`) -> the classes whose state such an argument keeps
-    /// ([`Self::states_kept_by`]).
+    /// `requests.Session.mount`), or a case of the constructor of a class with states
+    /// (`httpx.HTTPTransport` of `httpx.Client`) -> the classes whose state such an argument
+    /// keeps ([`Self::states_kept_by`]).
     #[serde(default)]
     pub kept_states: BTreeMap<String, BTreeSet<String>>,
+    /// A name a catalog row looks up on an instance of its class ([`Self::replaceable_names`])
+    /// -> the classes whose rows look it up ([`Self::classes_looking_up`]): the row's symbol and
+    /// the symbol's class, as [`Self::rows_of`] gives the row for both.
+    #[serde(default)]
+    pub looked_up_by: BTreeMap<String, BTreeSet<String>>,
     /// The classes and the flags some case tests an argument for ([`ArgCase::instance_of`],
     /// [`ArgCase::flag`]), with the catalog classes of [`Self::api_classes`]: what of an
     /// argument's class and flags can decide a case or a method ([`Self::decides_class`]).
@@ -2678,21 +2684,26 @@ impl EffectiveEcosystemKb {
         let mut kept_states: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for e in entries.values() {
             let class = (e.symbol.rsplit_once('.')).map_or(e.symbol.as_str(), |(class, _)| class);
-            let cases = e.sets_receiver_state.iter().flatten();
-            let tested = cases.flat_map(|c| {
-                c.instance_of
-                    .iter()
-                    .chain(c.also.iter().flat_map(|a| &a.instance_of))
-            });
-            for arg in tested {
-                (kept_states.entry(arg.clone()).or_default()).insert(class.to_owned());
+            let receiver = (e.sets_receiver_state.iter().flatten()).map(|c| (c, class));
+            // A constructor's case picking a state of its class keeps that state with the
+            // argument it tests (a client's transport).
+            let constructed = (e.cases.iter())
+                .filter(|c| c.return_type.is_some() && has_states(&e.symbol))
+                .map(|c| (c, e.symbol.as_str()));
+            for (case, class) in receiver.chain(constructed) {
+                let tested =
+                    (case.instance_of.iter()).chain(case.also.iter().flat_map(|a| &a.instance_of));
+                for arg in tested {
+                    (kept_states.entry(arg.clone()).or_default()).insert(class.to_owned());
+                }
             }
         }
-        Self {
+        let mut kb = Self {
             class_aliases,
             effect_method_names,
             state_names,
             kept_states,
+            looked_up_by: BTreeMap::new(),
             entries,
             opaque_packages,
             user_symbols: BTreeSet::new(),
@@ -2721,7 +2732,22 @@ impl EffectiveEcosystemKb {
             case_flags,
             digest,
             environment: None,
+        };
+        let mut looked_up_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for symbol in kb.entries.keys() {
+            // The row is one of its own symbol's and of its class's.
+            let class = symbol.rsplit_once('.').map(|(class, _)| class);
+            for name in kb.replaceable_names(symbol) {
+                let classes = looked_up_by.entry(name.to_owned()).or_default();
+                classes.extend(
+                    std::iter::once(symbol.as_str())
+                        .chain(class)
+                        .map(str::to_owned),
+                );
+            }
         }
+        kb.looked_up_by = looked_up_by;
+        kb
     }
 
     /// Embed `kb/ecosystem/*.toml` via `include_str!` and merge user `overrides`, in order:
@@ -3155,6 +3181,28 @@ impl EffectiveEcosystemKb {
                 .map_or(&[][..], |e| e.delegates_to.as_slice())
         };
         names(class).iter().chain(names(symbol))
+    }
+
+    /// The names a project class deriving from a library class replaces what the library method
+    /// `symbol` runs by binding: those the catalog says the method looks up on the instance
+    /// ([`Self::delegates_of`]), and, where the catalog tells states of the class apart (a
+    /// client's transport, [`Self::states_of`]), the constructor, which sets the state with
+    /// arguments heki does not read, and the method itself, whose override runs the library's
+    /// through `super()` on such an instance.
+    pub fn replaceable_names<'k>(&'k self, symbol: &'k str) -> Vec<&'k str> {
+        let mut names: Vec<&str> = self.delegates_of(symbol).map(String::as_str).collect();
+        if let Some((library, method)) = symbol.rsplit_once('.')
+            && self.states_of(library).next().is_some()
+        {
+            names.extend(["__init__", "__new__", method]);
+        }
+        names
+    }
+
+    /// The classes whose rows ([`Self::rows_of`]) look up `name` on an instance
+    /// ([`Self::replaceable_names`], [`Self::looked_up_by`]).
+    pub fn classes_looking_up<'k>(&'k self, name: &str) -> impl Iterator<Item = &'k str> + 'k {
+        (self.looked_up_by.get(name).into_iter().flatten()).map(String::as_str)
     }
 
     /// The library base whose methods the call of `symbol` runs on an instance it makes, and
@@ -6653,6 +6701,14 @@ mod tests {
                         "request_url",
                         "send",
                     ]),
+                    ..entry(&[])
+                },
+            ),
+            // The names a client's requests look up on an `HTTPTransport` it sends through.
+            (
+                s(&["httpx.HTTPTransport"]),
+                EcosystemEntry {
+                    delegates_to: s(&["_pool", "handle_request"]),
                     ..entry(&[])
                 },
             ),
