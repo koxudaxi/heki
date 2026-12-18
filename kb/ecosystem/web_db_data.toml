@@ -414,6 +414,16 @@ delegates_to = [
 ]
 opaque_to_layer3 = true
 
+# The names `HTTPAdapter.send` looks up on the adapter while a session sends through it: a store
+# of one on an adapter instance or on the class replaces what the session's requests run.
+[[entries]]
+symbol = "requests.adapters.HTTPAdapter"
+delegates_to = [
+    "add_headers", "build_connection_pool_key_attributes", "build_response", "cert_verify",
+    "get_connection_with_tls_context", "proxy_headers", "proxy_manager_for", "request_url", "send",
+]
+opaque_to_layer3 = true
+
 [[entries]]
 symbol = "requests.Session.mount"
 sets_receiver_state = [{ arg = 1, param = "adapter", instance_of = ["requests.adapters.HTTPAdapter"] }]

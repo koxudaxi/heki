@@ -37,7 +37,7 @@ use crate::{
 };
 use heki_ir::walk::{Answer, Budget, Closure, Def, Facts, FnShape, Join, Or, Sparse, fixpoint};
 use heki_ir::{InstKind, VarId};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Position of an instruction: block, index in the block (`insts.len()` for the terminator).
 pub(crate) type Pos = (u32, u32);
@@ -836,6 +836,7 @@ impl Recorder {
         // Answer the queries with the state before each one (a block the entry does not reach
         // keeps nothing).
         let mut answers = vec![NewArg::Old; self.queries.len() + returned.len()];
+        let argument_queries: FxHashSet<usize> = arguments.iter().map(|a| a.3).collect();
         let mut state = empty.clone();
         for (bi, block) in f.blocks.iter().enumerate() {
             let list = of(bi);
@@ -854,7 +855,13 @@ impl Recorder {
                         None => (returned[*i - self.queries.len()].1, true),
                     };
                     let changing = self.changing.get(i).map(|a| &**a);
-                    let question = (var, of_return, changing);
+                    let argument = argument_queries.contains(i);
+                    let question = Question {
+                        var,
+                        of_return,
+                        changing,
+                        argument,
+                    };
                     answers[*i] = self.answer(&roots, &state, &handed_keys, question, containers);
                     // An instance a constructor made owns only the containers its own
                     // constructor made: a class attribute may be every instance's.
@@ -1256,14 +1263,23 @@ impl Recorder {
     /// ([`Roots::elements_of`]). A container root (`containers`) is no new object the answer
     /// names: it is part of the object holding it. A part stored ([`KeptBy::Part`]) is a
     /// condition only of a write changing in place the value of that attribute (`changing`).
+    /// A question about a parameter, and a call argument, also name the parameters kept or
+    /// handed before ([`Prior`]): a callee may have filled one of them, so a test of its state
+    /// at the call is not one of what the caller was passed (`Resolver::filled`).
     fn answer(
         &self,
         roots: &Roots<'_>,
         state: &State,
         handed_keys: &[Keep],
-        (var, of_return, changing): (VarId, bool, Option<&str>),
+        question: Question<'_>,
         containers: u64,
     ) -> NewArg {
+        let Question {
+            var,
+            of_return,
+            changing,
+            argument,
+        } = question;
         let (a, p) = roots.masks(var);
         let new = a != 0
             && a & containers == 0
@@ -1274,9 +1290,10 @@ impl Recorder {
         if (!new && param.is_none()) || state.allocs & a != 0 || state.params & p != 0 {
             return NewArg::Old;
         }
+        let priors = param.is_some() || argument;
         let mut keeps = Vec::new();
         let mut prior = Prior {
-            stored: state.params,
+            stored: if priors { state.params } else { 0 },
             ..Prior::default()
         };
         for (i, (ha, hp)) in state.handed.iter().enumerate() {
@@ -1289,7 +1306,7 @@ impl Recorder {
             }
             if ha & a != 0 || hp & p != 0 {
                 keeps.push(handed_keys[i].clone());
-            } else if param.is_some() && *hp != 0 {
+            } else if priors && *hp != 0 {
                 prior.store(*hp, &handed_keys[i]);
             }
         }
@@ -1307,7 +1324,18 @@ impl Recorder {
         }
         NewArg::New {
             kind,
-            cond: NewCond::new(returns, keeps),
+            cond: NewCond::new(returns, keeps).with_prior(prior),
         }
     }
+}
+
+/// A question [`Recorder::answer`] answers: about `var`, a returned value (`of_return`), for a
+/// write changing in place what its attribute `changing` holds, or as a call argument
+/// (`argument`).
+#[derive(Clone, Copy)]
+struct Question<'a> {
+    var: VarId,
+    of_return: bool,
+    changing: Option<&'a str>,
+    argument: bool,
 }

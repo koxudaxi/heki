@@ -1107,8 +1107,8 @@ pub struct Report {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ContractRole {
-    /// The contract table: `write-owners`, `read-owners`, `call-owners`, `effect-boundaries`, `readonly-returns`, `invalidation`, `import-boundaries`, or `ecosystem`.
-    #[schemars(extend("enum" = ["write-owners", "read-owners", "call-owners", "effect-boundaries", "readonly-returns", "invalidation", "import-boundaries", "ecosystem"]))]
+    /// The contract table: `write-owners`, `read-owners`, `call-owners`, `effect-boundaries`, `readonly-returns`, `invalidation`, `import-boundaries`, `walk-mirrors`, or `ecosystem`.
+    #[schemars(extend("enum" = ["write-owners", "read-owners", "call-owners", "effect-boundaries", "readonly-returns", "invalidation", "import-boundaries", "walk-mirrors", "ecosystem"]))]
     pub kind: &'static str,
     /// The name of the contract.
     pub name: String,

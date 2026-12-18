@@ -20,10 +20,10 @@ use heki_rules::project::{
 use heki_rules::{
     CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, FoldedCount, ModuleUnit,
     ProjectLayout, ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE, SelectionError,
-    SentinelTestKey, SnapshotError, StaleWriteKey, SummarySnapshot, chain_facts, check_project,
-    circular_failure_files, deep_copy_files, dependency_report_files, development_import_files,
-    example_digest, example_digests, family_readers, import_cycle_files, kept_removals_in,
-    lazy_setup_files, sentinel_tests_in, stale_writes_by_file,
+    SentinelTestKey, SharedSites, SnapshotError, StaleWriteKey, SummarySnapshot, chain_facts,
+    check_project, circular_failure_files, deep_copy_files, dependency_report_files,
+    development_import_files, example_digest, example_digests, family_readers, import_cycle_files,
+    kept_removals_in, lazy_setup_files, sentinel_tests_in, stale_writes_by_file,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -952,6 +952,7 @@ impl Workspace {
             runtime: env.runtime,
             allowance_uses: None,
             project_shared: Some(&project_shared),
+            sites: None,
         };
         // The check over no file judges the rules over the whole index, which the first checks
         // of files take.
@@ -1430,16 +1431,25 @@ impl Workspace {
     /// them, against the Ratchet baseline; records which other files they point into and what
     /// the check read of the declarations.
     fn check(&mut self, parsed: &ParsedFile, texts: &RunTexts<'_>) -> Vec<Diagnostic> {
-        let checked = self.checked(parsed, texts);
+        let checked = self.checked(parsed, texts, None);
         self.take_check(&parsed.path, checked).0
     }
 
     /// What [`Self::check`] finds against the current state, without changing it: files are
-    /// checked side by side.
-    fn checked(&self, parsed: &ParsedFile, texts: &RunTexts<'_>) -> Checked {
+    /// checked side by side, sharing the site tables of the state when given
+    /// ([`Self::shared_sites`]).
+    fn checked(
+        &self,
+        parsed: &ParsedFile,
+        texts: &RunTexts<'_>,
+        sites: Option<&SharedSites<'_>>,
+    ) -> Checked {
         let unit = parsed.unit();
         self.judge_shared(std::slice::from_ref(&unit), texts);
-        let extras = self.check_extras(texts);
+        let extras = CheckExtras {
+            sites,
+            ..self.check_extras(texts)
+        };
         let (checked, reads) = self.decls.completed().record(|| {
             let mut diags = check_project(
                 std::slice::from_ref(&unit),
@@ -1547,7 +1557,14 @@ impl Workspace {
             runtime: self.env.runtime,
             allowance_uses: self.allowance_uses.as_ref(),
             project_shared: Some(&self.project_shared),
+            sites: None,
         }
+    }
+
+    /// The site tables the checks of many files against the current index share, built once
+    /// for them ([`SharedSites::of`]).
+    fn shared_sites(&self) -> Option<SharedSites<'_>> {
+        SharedSites::of(&self.index, &self.env.cfg, &self.selection)
     }
 
     /// Judge the rules over the whole index for its current state, once, before the checks take
@@ -1564,8 +1581,8 @@ impl Workspace {
     /// Replace the judgments over the whole index after a change of the index, the declarations,
     /// or the places the reports show (in the files of `units`, as [`Self::judge_shared`]): the
     /// files whose reports from them changed, or every file when the contracts every check takes
-    /// parse differently, and the files `EFF117` may report in differently
-    /// ([`Self::note_guarded`]).
+    /// parse differently or read an entry two ways differently, and the files `EFF117` may report
+    /// in differently ([`Self::note_guarded`]).
     fn rejudge_shared(&mut self, units: &[ModuleUnit<'_>], texts: &RunTexts<'_>) -> Vec<PathBuf> {
         self.unjudge_shared();
         self.judge_changes(units, texts)
@@ -2585,13 +2602,14 @@ impl Workspace {
         // A file checked again that does not parse (it stays a module heki knows nothing
         // about) has its syntax error for a report, as when a re-analysis finds it so.
         let this = &*self;
+        let sites = this.shared_sites();
         let check = |(path, text): (PathBuf, String)| {
             let checked = this.parse(&path, &text).map(|parsed| {
                 let unit = UnitFacts {
                     functions: parsed.analysis.ir.functions.len(),
                     imported: heki_rules::project::imported_modules(&parsed).collect(),
                 };
-                (this.checked(&parsed, texts), unit)
+                (this.checked(&parsed, texts, sites.as_ref()), unit)
             });
             (path, checked)
         };
@@ -2756,14 +2774,16 @@ impl Workspace {
         let batch = 2 * rayon::current_num_threads();
         let (first, rest) = paths.split_at(paths.len().min(1));
         for files in std::iter::once(first).chain(rest.chunks(batch)) {
+            let sites = self.shared_sites();
             let checked: Vec<_> = (files.par_iter())
                 .map(|path| {
                     let text =
                         heki_ast::read_source(path).map_err(|e| FileError::unreadable(path, &e))?;
                     let f = self.parse(path, &text)?;
-                    Ok::<_, FileError>((self.checked(&f, texts), f.path))
+                    Ok::<_, FileError>((self.checked(&f, texts, sites.as_ref()), f.path))
                 })
                 .collect();
+            drop(sites);
             for checked in checked {
                 match checked {
                     Ok((checked, path)) => {

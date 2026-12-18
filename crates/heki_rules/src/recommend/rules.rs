@@ -65,6 +65,7 @@ pub const RULE_POLICY: &[(&str, RulePolicy)] = &[
     ("MUT206", RulePolicy::Contract),
     ("MUT207", RulePolicy::Contract),
     ("MUT208", RulePolicy::Contract),
+    ("MUT209", RulePolicy::Contract),
     ("IMP101", RulePolicy::List),
     ("IMP102", RulePolicy::Enable),
     ("IMP104", RulePolicy::Enable),

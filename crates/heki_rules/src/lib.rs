@@ -2,7 +2,7 @@
 //!
 //! - Family 1 (`MUT`): Mutation & State Effect (`MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
 //!   `MUT110`, `MUT111`, `MUT112`, `MUT113`, `MUT114`, `MUT115`, `MUT118`, `MUT119`, `MUT120`,
-//!   `MUT201`, `MUT202`, `MUT203`, `MUT204`, `MUT205`, `MUT206`, `MUT207`, `MUT208`)
+//!   `MUT201`, `MUT202`, `MUT203`, `MUT204`, `MUT205`, `MUT206`, `MUT207`, `MUT208`, `MUT209`)
 //! - Family 2 (`EFF` / `DATA`): Execution Effect (`EFF101`, `EFF102`, `EFF103`, `EFF105`, `EFF106`,
 //!   `EFF107`, `EFF109`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF116`, `EFF117`, `EFF118`, `EFF119`, `EFF124`,
 //!   `EFF201`, `DATA101`, `DATA102`, `DATA103`, `DATA104`)
@@ -48,11 +48,14 @@ pub use eff_rules::{
     FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes,
     modules_checked_against_options,
 };
-pub use gates::{entry_contracts, renamed_entry_targets};
+pub use gates::{entry_contracts, names_contract, renamed_entry_targets};
 pub use heki_diagnostics::{Certainty, Consequence};
 pub use imp_rules::{
     UnjudgedImporters, circular_failure_files, dependency_report_files, development_import_files,
     import_cycle_files, judges_imports, walking_importers, walks_imports,
+};
+pub use mut_rules::walk_mirrors::{
+    MirrorComparison, MissingPlace, WalkComparison, comparison_of as walk_comparison,
 };
 pub use mut_rules::{
     AttrHookNote, CHAIN_RULES, ChainFacts, EXAMPLE_RULES, ExampleOwners, SentinelTestKey,
@@ -527,7 +530,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: Some("MUT201"),
-        summary: "Strict mode of a `write-owners` contract (`unresolved = \"report\"` or `\"unique\"`): writing an attribute named like a target on an object of unknown class, or a computed attribute name on a guarded class.",
+        summary: "Strict mode of a `write-owners` contract (`unresolved`, `\"unique\"` by default): writing an attribute named like a target on an object of unknown class, or a computed attribute name on a guarded class.",
         doc: include_str!("../rule-docs/MUT205.md"),
     },
     RuleMeta {
@@ -541,7 +544,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: Some("MUT203"),
-        summary: "Strict mode of a `read-owners` contract (`unresolved = \"report\"` or `\"unique\"`): reading an attribute named like a target on an object of unknown class.",
+        summary: "Strict mode of a `read-owners` contract (`unresolved`, `\"unique\"` by default): reading an attribute named like a target on an object of unknown class.",
         doc: include_str!("../rule-docs/MUT206.md"),
     },
     RuleMeta {
@@ -555,7 +558,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: Some("MUT204"),
-        summary: "Strict mode of a `call-owners` contract (`unresolved = \"report\"` or `\"unique\"`): calling a method named like a target on an object of unknown class.",
+        summary: "Strict mode of a `call-owners` contract (`unresolved`, `\"unique\"` by default): calling a method named like a target on an object of unknown class.",
         doc: include_str!("../rule-docs/MUT207.md"),
     },
     RuleMeta {
@@ -571,6 +574,20 @@ pub const CORE_RULES: &[RuleMeta] = &[
         resolved_code: None,
         summary: "Writing a declared `invalidation` target (directly, via alias, or via helper) without reaching one of its invalidators on every path to the function's return.",
         doc: include_str!("../rule-docs/MUT208.md"),
+    },
+    RuleMeta {
+        code: "MUT209",
+        slug: "walk-mirror-misses-place",
+        family: RuleFamily::Mut,
+        certainty: Certainty::Heuristic,
+        activation: Activation::Contract,
+        consequence: Consequence::Bug,
+        size_dependent_fix: false,
+        unsafe_fix: false,
+        auto_fix_default: false,
+        resolved_code: None,
+        summary: "A mirror of a `walk-mirrors` contract does not read a place of the document that the contract's home walk reaches.",
+        doc: include_str!("../rule-docs/MUT209.md"),
     },
     RuleMeta {
         code: "EFF101",
@@ -1472,6 +1489,21 @@ pub enum RuleConfigError {
     },
     #[error("{0} `invalidation` contracts declared; at most {MAX_INVALIDATIONS} are supported")]
     TooManyInvalidations(usize),
+    /// A walk table of a `walk-mirrors` contract naming a parameter its function does not have
+    /// (`document`, a key of `arguments`).
+    #[error("walk-mirrors `{contract}`: `{function}` has no parameter `{parameter}`")]
+    WalkParameter {
+        contract: String,
+        function: String,
+        parameter: String,
+    },
+    /// A home or a mirror of a `walk-mirrors` contract taking no parameter (after `self`) and
+    /// naming none in `document`: nothing hands it the document.
+    #[error("walk-mirrors `{contract}`: `{function}` takes no parameter to hand the document to")]
+    WalkDocument { contract: String, function: String },
+    /// A `walk-mirrors` contract without a home or without mirrors: it compares nothing.
+    #[error("walk-mirrors `{contract}` sets no `{key}`")]
+    WalkKey { contract: String, key: &'static str },
 }
 
 impl Explain for RuleConfigError {
@@ -1588,6 +1620,24 @@ impl Explain for RuleConfigError {
                 problem.help("merge the contracts whose targets the same functions invalidate"),
                 in_table("invalidation", "", Some("name"), None),
             ),
+            Self::WalkParameter {
+                contract,
+                parameter,
+                ..
+            } => (
+                problem.help("name a parameter of the function in `document` and `arguments`"),
+                in_table("walk-mirrors", contract, None, Some(parameter)),
+            ),
+            Self::WalkDocument { contract, .. } => (
+                problem.help("a home or a mirror takes the document as a parameter: its first after `self`, or the one `document` names"),
+                in_table("walk-mirrors", contract, None, None),
+            ),
+            Self::WalkKey { contract, key } => (
+                problem.help(format!(
+                    "set `{key}` in the table or in [tool.heki.walk-mirrors-defaults]"
+                )),
+                in_table("walk-mirrors", contract, Some(key), None),
+            ),
         };
         let docs = Docs::of_table(&setting.table);
         problem.docs(docs).setting(setting)
@@ -1628,6 +1678,10 @@ pub struct CheckExtras<'a> {
     /// whole index, the parsed contracts), kept by a caller that checks one file at a time
     /// against the same index (the LSP engine); `None`: computed for this check.
     pub project_shared: Option<&'a ProjectShared>,
+    /// The call sites of the index by caller, built once for the checks of one state of the
+    /// index by a caller that checks many files against it (the LSP engine's round of checks);
+    /// `None`: each check builds the tables its rules read.
+    pub sites: Option<&'a SharedSites<'a>>,
 }
 
 /// The project root and how module names derive from the paths below it.
@@ -1662,6 +1716,34 @@ pub(crate) type SitesByCaller<'a> = FxHashMap<&'a FuncKey, Vec<(&'a Path, &'a Ca
 /// its defining file and in source order (the IR-free call graph the contract rules walk).
 pub(crate) fn sites_by_caller(index: &ProjectIndex) -> SitesByCaller<'_> {
     by_caller(index, |file| &file.call_sites)
+}
+
+/// The reference sites of every summarized function by caller (`FileSummary::reference_sites`),
+/// as [`sites_by_caller`] keeps the call sites.
+fn reference_sites_by_caller(index: &ProjectIndex) -> SitesByCaller<'_> {
+    by_caller(index, |file| &file.reference_sites)
+}
+
+/// The tables of the call sites and of the reference sites by caller that the checks of one
+/// state of the index read ([`CheckExtras::sites`]): built once for them, not once per check.
+pub struct SharedSites<'a> {
+    calls: SitesByCaller<'a>,
+    references: SitesByCaller<'a>,
+}
+
+impl<'a> SharedSites<'a> {
+    /// The tables of `index`, when its checks under `config` and `selection` read them (`EFF201`
+    /// searches the effect boundaries over them).
+    pub fn of(
+        index: &'a ProjectIndex,
+        config: &HekiConfig,
+        selection: &RuleSelection,
+    ) -> Option<Self> {
+        eff_rules::judges_effect_boundaries(config, selection).then(|| Self {
+            calls: sites_by_caller(index),
+            references: reference_sites_by_caller(index),
+        })
+    }
 }
 
 fn by_caller<'a>(
@@ -1754,6 +1836,8 @@ pub(crate) struct CheckContext<'a> {
     /// [`CheckExtras::project_shared`], or this check's own; `None` in a context over the
     /// declarations alone, which runs no rule.
     shared: Option<&'a ProjectShared>,
+    /// [`CheckExtras::sites`].
+    sites: Option<&'a SharedSites<'a>>,
     pub(crate) table_selections: selector::TableSelections,
 }
 
@@ -1818,11 +1902,14 @@ struct Judged {
 /// edit changes either. What judging the reports and parsing the contracts read is the whole
 /// index, which no check records: the keeper makes both apart from its checks ([`Self::judge`])
 /// and, when it replaces them, checks again the files whose reports changed
-/// ([`Self::files_changed_from`]), and every file when the parsed contracts differ
-/// ([`Self::contracts_differ_from`]).
+/// ([`Self::files_changed_from`]), and every file when the parsed contracts differ or read an
+/// entry two ways differently ([`Self::contracts_differ_from`]).
 #[derive(Default)]
 pub struct ProjectShared {
     kept: OnceLock<Judged>,
+    /// Whether the contracts name an entry the project reads two ways: one answer for every
+    /// check of this state, judged with it.
+    ambiguity: unmatched::Ambiguity,
     /// The project classes every contract's class patterns are matched against.
     pub(crate) classes: OnceLock<Arc<mut_rules::ContractClasses>>,
     pub(crate) owner_rules: OnceLock<mut_rules::OwnerRules>,
@@ -1873,14 +1960,13 @@ impl ProjectShared {
         changed.into_iter().cloned().collect()
     }
 
-    /// Whether the contracts parsed in `before` and in this state differ (not when either was
-    /// never parsed: no check took them).
+    /// Whether the contracts parsed in `before` and in this state differ, or whether they name
+    /// an entry the project reads two ways (not when either was never parsed or judged: no check
+    /// took them).
     pub fn contracts_differ_from(&self, before: &Self) -> bool {
-        fn differ<T: PartialEq>(now: &OnceLock<T>, then: &OnceLock<T>) -> bool {
-            matches!((now.get(), then.get()), (Some(now), Some(then)) if now != then)
-        }
         differ(&self.owner_rules, &before.owner_rules)
             || differ(&self.boundaries, &before.boundaries)
+            || self.ambiguity.differs_from(&before.ambiguity)
     }
 
     /// Whether the targets of the project's imports resolved in `before` and in this state
@@ -2006,6 +2092,10 @@ impl ProjectShared {
         given: Option<SharedReports>,
     ) -> &Judged {
         self.kept.get_or_init(|| {
+            // Whether the contracts name an entry the project reads two ways is judged with the
+            // state, apart from the checks: they take the answer without recording what judging
+            // it read, and an error fails each of them.
+            let _ = self.ambiguity.answer(cx);
             // What the judgments mark of the allowances is theirs, on every thread they run on
             // ([`par`]). A state judged again marks anew: the marks of the judgment it replaces
             // are forgotten. Given reports are those of a judgment, whose marks stand.
@@ -2050,6 +2140,12 @@ impl ProjectShared {
             }
         })
     }
+}
+
+/// Whether the values kept for two states differ (not when either was never computed: no check
+/// took it).
+fn differ<T: PartialEq>(now: &OnceLock<T>, then: &OnceLock<T>) -> bool {
+    matches!((now.get(), then.get()), (Some(now), Some(then)) if now != then)
 }
 
 /// What `build` makes of one state of the index and the declarations, with what it read of
@@ -2111,6 +2207,7 @@ const PROJECT_RULES: &[ProjectRun] = &[
     }),
     ProjectRun::PerCheck(mut_rules::mut208),
     ProjectRun::Shared(mut_rules::mut205),
+    ProjectRun::Shared(mut_rules::mut209),
     ProjectRun::Shared(eff_rules::eff112),
     ProjectRun::Shared(mut_rules::mut201),
     ProjectRun::Shared(mut_rules::mut203),
@@ -2168,6 +2265,7 @@ fn check_context<'a>(
         runtime: extras.runtime,
         allowance_uses: extras.allowance_uses,
         shared: Some(shared),
+        sites: extras.sites,
         table_selections: Default::default(),
     }
 }
@@ -2199,7 +2297,7 @@ pub fn check_project(
         }
     };
     let cx = check_context(units, config, kb, index, selection, extras, (decls, shared));
-    unmatched::ambiguous_entry(&cx)?;
+    shared.ambiguity.answer(&cx)?;
     eff_rules::lambda_parameter_classes(&cx)?;
     // A file checked again marks anew: the marks of its check before are forgotten.
     if let Some(uses) = extras.allowance_uses {
@@ -2478,6 +2576,7 @@ impl<'a> CheckContext<'a> {
             runtime: config.runtime_profile(),
             allowance_uses: None,
             shared: None,
+            sites: None,
             table_selections: Default::default(),
         }
     }
@@ -2611,9 +2710,13 @@ impl<'a> CheckContext<'a> {
         funcs
     }
 
-    /// The call sites of the index by caller ([`sites_by_caller`]).
-    pub fn sites_by_caller(&self) -> SitesByCaller<'a> {
-        sites_by_caller(self.index)
+    /// The call sites of the index by caller ([`sites_by_caller`]): the table the checks of this
+    /// state share ([`CheckExtras::sites`]), else one built for this check.
+    pub fn sites_by_caller(&self) -> Cow<'a, SitesByCaller<'a>> {
+        match self.sites {
+            Some(shared) => Cow::Borrowed(&shared.calls),
+            None => Cow::Owned(sites_by_caller(self.index)),
+        }
     }
 
     /// The project functions some code hands on as values (a reference site of one that is no
@@ -2630,10 +2733,13 @@ impl<'a> CheckContext<'a> {
             .collect()
     }
 
-    /// The reference sites of every summarized function (`FileSummary::reference_sites`), as
+    /// The reference sites of every summarized function ([`reference_sites_by_caller`]), as
     /// [`Self::sites_by_caller`] keeps the call sites.
-    pub fn reference_sites_by_caller(&self) -> SitesByCaller<'a> {
-        by_caller(self.index, |file| &file.reference_sites)
+    pub fn reference_sites_by_caller(&self) -> Cow<'a, SitesByCaller<'a>> {
+        match self.sites {
+            Some(shared) => Cow::Borrowed(&shared.references),
+            None => Cow::Owned(reference_sites_by_caller(self.index)),
+        }
     }
 
     fn related(&self, chain: &[CallHop]) -> Vec<RelatedLocation> {
@@ -2785,6 +2891,7 @@ impl<'a> CheckContext<'a> {
             fails_run_by_config: false,
             baseline_never: false,
             finding: None,
+            claim_sinks: Vec::new(),
             takes_report_of: Vec::new(),
         });
         out.last_mut()

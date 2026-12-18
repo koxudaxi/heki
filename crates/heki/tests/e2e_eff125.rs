@@ -5,9 +5,10 @@
 //! path built twice, a helper two calls down, a keyword argument, a memory map, a database, an
 //! archive), and the shapes left out (the `with` ended, the handle closed or used in a way that
 //! may close it, a listing iterated to its end, a call given a file object or an opener, a change
-//! gated off Windows, a retry on `PermissionError`, a temporary file sharing delete, two literals,
-//! a file deleted inside a listed directory, a name bound again, a helper changing the path on
-//! some paths only or in some implementations only).
+//! gated off Windows by a test of the platform alone or joined by `and` or `or`, a retry on
+//! `PermissionError`, a temporary file sharing delete, two literals, a file deleted inside a
+//! listed directory, a name bound again, a helper changing the path on some paths only or in some
+//! implementations only).
 
 mod common;
 
@@ -220,6 +221,137 @@ class Store:
         with open(self.root / "index.json", encoding="utf-8") as handle:
             handle.read()
             self._discard_index()
+
+
+def checked_through_its_name(path: str, data: bytes) -> None:
+    def private(name: str, flags: int) -> int:
+        return os.open(name, flags, 0o600)
+
+    with open(path, "xb", opener=private) as out:
+        out.write(data)
+        out.flush()
+        with open(out.name, "rb") as check:
+            if not check.read(1):
+                os.remove(path)
+"#;
+
+/// Tests of the platform before a change: those that keep it off Windows, and those that let a
+/// run there reach it.
+const GATED: &str = r#"from __future__ import annotations
+
+import os
+import platform
+import sys
+from pathlib import Path
+
+
+def other_platforms(path: Path) -> str:
+    with open(path, encoding="utf-8") as handle:
+        if sys.platform in ("linux", "darwin"):
+            os.remove(path)
+        return handle.read()
+
+
+def posix_and_read(path: Path) -> None:
+    with open(path, encoding="utf-8") as handle:
+        if os.name != "nt" and handle.read():
+            os.remove(path)
+
+
+def read_and_posix(path: Path) -> None:
+    with open(path, encoding="utf-8") as handle:
+        if handle.read() and sys.platform != "win32":
+            os.remove(path)
+
+
+def not_among_windows_names(path: Path) -> str:
+    with open(path, encoding="utf-8") as handle:
+        if sys.platform not in {"win32", "cygwin"}:
+            os.remove(path)
+        return handle.read()
+
+
+def systems_listed(path: Path) -> str:
+    with open(path, encoding="utf-8") as handle:
+        if platform.system() in ["Linux", "Darwin"]:
+            os.remove(path)
+        return handle.read()
+
+
+def literal_first(path: Path) -> str:
+    with open(path, encoding="utf-8") as handle:
+        if "nt" != os.name:
+            os.remove(path)
+        return handle.read()
+
+
+def part_of_the_name(path: Path) -> str:
+    with open(path, encoding="utf-8") as handle:
+        if "win" not in sys.platform:
+            os.remove(path)
+        return handle.read()
+
+
+def posix_and_either(path: Path, force: bool, quick: bool) -> None:
+    with open(path, encoding="utf-8") as handle:
+        if os.name != "nt" and (force or quick):
+            os.remove(path)
+        handle.read()
+
+
+def posix_kept(path: Path) -> None:
+    with open(path, encoding="utf-8") as handle:
+        posix = os.name != "nt" and bool(handle.read())
+        if posix:
+            os.remove(path)
+
+
+def posix_or_forced(path: Path, force: bool) -> str:
+    with open(path, encoding="utf-8") as handle:
+        if os.name == "posix" or force:
+            os.remove(path)
+        return handle.read()
+
+
+def windows_among(path: Path) -> str:
+    with open(path, encoding="utf-8") as handle:
+        if sys.platform in ("win32", "cygwin"):
+            os.remove(path)
+        return handle.read()
+
+
+def among_given(path: Path, platforms: list[str]) -> str:
+    with open(path, encoding="utf-8") as handle:
+        if sys.platform in set(platforms):
+            os.remove(path)
+        return handle.read()
+
+
+def any_line(path: Path) -> None:
+    with open(path, encoding="utf-8") as handle:
+        seen = False
+        for line in handle:
+            seen = seen or bool(line.strip())
+        if os.name != "nt" and seen:
+            os.remove(path)
+
+
+def posix_by_name(path: Path) -> str:
+    posix = ("linux", "darwin")
+    with open(path, encoding="utf-8") as handle:
+        if sys.platform in posix:
+            os.remove(path)
+        return handle.read()
+
+
+def platforms_grown(path: Path, force: bool) -> str:
+    platforms = ["linux", "darwin"]
+    if force:
+        platforms.append("win32")
+    with open(path, encoding="utf-8") as handle:
+        if sys.platform in platforms:
+            os.remove(path)
+        return handle.read()
 "#;
 
 /// The shapes left out, one per function.
@@ -227,6 +359,7 @@ const SILENT: &str = r#"from __future__ import annotations
 
 import io
 import json
+import mmap
 import os
 import platform
 import sys
@@ -524,6 +657,16 @@ def helper_gated_off_windows(path: Path) -> None:
     with open(path, encoding="utf-8") as handle:
         handle.read()
         _posix_cleanup(path)
+
+
+def mapped_through_an_opener(path: str) -> bytes:
+    def backup(name: str, flags: int) -> int:
+        return os.open(name + ".bak", flags)
+
+    with open(path, "rb", opener=backup) as stream:
+        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            os.remove(path)
+            return data[:]
 "#;
 
 fn reports(p: &Project) -> Vec<String> {
@@ -554,11 +697,16 @@ fn a_change_of_a_path_a_with_holds_open_is_reported() {
     p.write("pkg/journal.py", JOURNAL);
     p.write("pkg/reported.py", REPORTED);
     p.write("pkg/silent.py", SILENT);
-    // No report: `upper_after_close` (the `with` ends first), every function of `silent.py`,
-    // `Journal.compact`, whose handle an attribute keeps open from `__init__`, which the rule does
-    // not follow yet, and `compact_while_reading`, whose path reaches the helper as an attribute
-    // of a local object.
+    p.write("pkg/gated.py", GATED);
+    // No report: `upper_after_close` (the `with` ends first), every function of `silent.py`, the
+    // tests of `gated.py` that keep the change off Windows, `Journal.compact`, whose handle an
+    // attribute keeps open from `__init__`, which the rule does not follow yet, and
+    // `compact_while_reading`, whose path reaches the helper as an attribute of a local object.
     let expected = [
+        "pkg/gated.py:114: `platforms_grown` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 112) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/gated.py:73: `posix_or_forced` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 71) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/gated.py:80: `windows_among` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 78) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/gated.py:87: `among_given` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 85) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/journal.py:32: `upper_in_place` calls `pkg.publish.publish`, which replaces `path` (`os.replace`), while the handle from `pathlib.Path.open` (line 31) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/journal.py:43: `upper_by_keyword` calls `pkg.publish.publish`, which replaces `path` (`os.replace`), while the handle from `builtins.open` (line 42) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/reported.py:102: `mapped` deletes `path` (`os.remove`) while the handle from `mmap.mmap` (line 99) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
@@ -566,6 +714,7 @@ fn a_change_of_a_path_a_with_holds_open_is_reported() {
         "pkg/reported.py:114: `archive` deletes `path` (`pathlib.Path.unlink`) while the handle from `zipfile.ZipFile` (line 112) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/reported.py:128: `through_two_calls` calls `pkg.reported._drop_twice_removed`, which deletes `path` (`os.remove`), while the handle from `builtins.open` (line 126) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/reported.py:141: `Store.discard_while_reading` calls `pkg.reported.Store._discard_index`, which deletes `self.root / \"index.json\"` (`os.remove`), while the handle from `builtins.open` (line 139) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/reported.py:153: `checked_through_its_name` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 151) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/reported.py:20: `delete_while_open` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 16) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/reported.py:27: `joined` deletes `directory / \"state.json\"` (`os.remove`) while the handle from `builtins.open` (line 25) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/reported.py:33: `joined_path` deletes `base / \"a\" / \"b.txt\"` (`pathlib.Path.unlink`) while the handle from `pathlib.Path.open` (line 31) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
