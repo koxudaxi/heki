@@ -686,6 +686,26 @@ def got_starred(*args: str) -> object:
 
 def got_item_default(kind: str) -> object:
     return importlib.import_module(_PLUGINS.get(kind, _PLUGINS["a"]))
+
+
+def default_from_input(kind: str) -> object:
+    return importlib.import_module(_PLUGINS.get(kind, input()))
+
+
+def missing_module(error: ImportError) -> object:
+    return importlib.import_module(error.name)
+
+
+def every_name() -> None:
+    for name in _NAMES:
+        importlib.import_module(name)
+
+
+_MORE = {**_PLUGINS, "c": "pkg.plugins.b"}
+
+
+def spread(kind: str) -> object:
+    return importlib.import_module(_MORE[kind])
 "#;
 
 /// The module a table loader reads, bound once to a dict of module names (`TABLE`), whose
@@ -703,8 +723,9 @@ def load(kind: str) -> object:
 /// A by-name import of an item of the module's table of module names, or of a parameter whose
 /// `Literal` annotation lists them, imports one of those modules. The name stays open where the
 /// table may change (in the module, through a class attribute bound to it, in another module,
-/// rebound) and where a caller passes any text, also as the default of `.get`. A class attribute
-/// holding a copy of the table leaves it fixed.
+/// rebound), where a caller passes any text, also as the default of `.get`, and for a table
+/// spreading another (`{**_PLUGINS, ...}`). A class attribute holding a copy of the table leaves
+/// it fixed.
 #[test]
 fn a_by_name_import_from_a_constant_table_or_a_literal_parameter_names_its_modules() {
     let contract = r#"
@@ -770,6 +791,9 @@ unresolved = "report"
             "pkg/app.py:93 IMP202 from_input *",
             "pkg/app.py:97 IMP202 optional *",
             "pkg/app.py:101 IMP202 got_starred *",
+            "pkg/app.py:109 IMP202 default_from_input *",
+            "pkg/app.py:113 IMP202 missing_module *",
+            "pkg/app.py:125 IMP202 spread *",
             "pkg/changed.py:11 IMP202 load *",
             "pkg/class_attribute.py:14 IMP202 load *",
             "pkg/class_keys.py:15 IMP202 load_all *",
