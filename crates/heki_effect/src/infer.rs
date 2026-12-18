@@ -425,7 +425,7 @@ fn joined_exact_classes<'f>(
             let exact: Vec<&'f str> = (classes_of(phi.dst).unwrap_or_default().iter())
                 .map(|o| o.class.as_str())
                 .filter(|class| {
-                    let line = project.lineage(class, true);
+                    let line = project.lineage(class);
                     // `object` and `Any` are bases of every class.
                     let base =
                         |c: &str| resolver::of_any_class(c) || line.mro.iter().any(|m| m == c);
