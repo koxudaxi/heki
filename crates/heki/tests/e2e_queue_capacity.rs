@@ -1056,3 +1056,46 @@ fn a_queue_handed_from_an_attribute_also_stored_through_an_untyped_receiver_wait
         ]
     );
 }
+
+/// The same queue read through an attribute holding its owner, which a function of another
+/// module also stores through a receiver of no class.
+const HANDED_OPEN_OWNER: &str = r#"import queue
+
+
+def enqueue(q: queue.Queue):
+    q.put(1)
+
+
+class Worker:
+    def __init__(self):
+        self.jobs = queue.Queue(2)
+
+
+class Service:
+    def __init__(self):
+        self.worker = Worker()
+
+    async def run(self):
+        enqueue(self.worker.jobs)
+"#;
+
+const HANDED_OPEN_OWNER_STORE: &str = r#"from m import Worker
+
+
+def restart(service):
+    service.worker = Worker()
+"#;
+
+#[test]
+fn a_queue_read_through_an_owner_also_stored_through_an_untyped_receiver_waits() {
+    assert_eq!(
+        eff101(
+            "queue_handed_open_owner",
+            &[
+                ("m.py", HANDED_OPEN_OWNER),
+                ("restart.py", HANDED_OPEN_OWNER_STORE)
+            ]
+        ),
+        vec![r("m.py", 18, "Service.run")]
+    );
+}

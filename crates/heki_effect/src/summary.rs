@@ -2593,14 +2593,15 @@ impl<'a> Extractor<'a> {
     }
 
     /// What `var` gives a queue (`capacity`): attributes and globals through the project's
-    /// declarations, the parameters as keys.
+    /// declarations (of a receiver also as one candidate, [`Val::closed`]), the parameters as
+    /// keys.
     fn capacity_of(&self, var: VarId) -> capacity::Walked {
         let owner = self.cx.owner_fqn(self.f);
         let class_of = |v: VarId| {
             if self.self_vars.contains(&v) {
                 return owner.clone();
             }
-            match self.types.get(&v) {
+            match self.types.get(&v).map(Val::closed) {
                 Some(Val::Inst(c, _)) if self.cx.project.is_project_class(c) => Some(c.clone()),
                 _ => None,
             }
