@@ -1360,34 +1360,66 @@ Transaction.early = noop
 /// on every path, to a function (`Transaction.commit = noop`) runs that function: a call of it
 /// does not call what the class body bound (`commit = flush`). A value a call makes
 /// (`wrap(Transaction.abort)`), a store in a function, one on some paths, and one past code
-/// the module body runs (a call, a method call, a class body calling, a decorator), which may
-/// run the body's binding first, leave it a target.
+/// the module body runs (a call, a method call, a class body calling, a decorator, a base's
+/// `__init_subclass__`, a property, a `__setitem__`), which may run the body's binding first,
+/// leave it a target.
 #[test]
 fn a_method_the_module_binds_again_past_the_class_runs_what_it_binds() {
-    // A module whose body runs `code` (a method call, a class body, a decorator) that calls the
-    // body's binding before the store replaces it.
-    let boot = |code: &str| {
+    // A module whose body runs `code` (a method call, a class body, a decorator, the
+    // `__init_subclass__` of a base, a property, a `__setitem__`) that calls the body's binding
+    // before the store replaces it, past the classes and objects `before` makes.
+    let boot = |before: &str, code: &str| {
         format!(
-            "class Boot:\n    def flush(self):\n        pass\n\n    begin = flush\n\n\ndef noop(self):\n    pass\n\n\ndef begins(boot: Boot):\n    boot.begin()  # MUT204\n\n\n{code}\n\n\nBoot.begin = noop\n"
+            "{before}class Boot:\n    def flush(self):\n        pass\n\n    begin = flush\n\n\ndef noop(self):\n    pass\n\n\ndef begins(boot: Boot):\n    boot.begin()  # MUT204\n\n\n{code}\n\n\nBoot.begin = noop\n"
         )
     };
     let startup = boot(
+        "",
         "class Startup:\n    @staticmethod\n    def check():\n        begins(Boot())\n\n\nStartup.check()",
     );
-    let defaults = boot("class Defaults:\n    receipt = begins(Boot())");
+    let defaults = boot("", "class Defaults:\n    receipt = begins(Boot())");
     let register = boot(
+        "",
         "def register(fn):\n    fn(Boot())\n    return fn\n\n\n@register\ndef bootstrap(boot):\n    begins(boot)",
     );
-    let config = "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"transactions\"\ntargets = [\"pkg.tx.Transaction.flush\", \"pkg.startup.Boot.flush\", \"pkg.defaults.Boot.flush\", \"pkg.register.Boot.flush\"]\nallowed-callers = [\"pkg.tx.save\"]\n";
+    let plugins = boot(
+        "",
+        "class Plugin:\n    def __init_subclass__(cls):\n        begins(Boot())\n\n\nclass Service(Plugin):\n    pass",
+    );
+    let settings = boot(
+        "class Settings:\n    @property\n    def receipt(self):\n        return begins(Boot())\n\n\nsettings = Settings()\n\n\n",
+        "receipt = settings.receipt",
+    );
+    let registry = boot(
+        "class Registry(dict):\n    def __setitem__(self, key, value):\n        begins(Boot())\n        super().__setitem__(key, value)\n\n\nregistry = Registry()\n\n\n",
+        "registry[\"boot\"] = Boot",
+    );
+    let targets = [
+        "tx.Transaction",
+        "startup.Boot",
+        "defaults.Boot",
+        "register.Boot",
+        "plugins.Boot",
+        "settings.Boot",
+        "registry.Boot",
+    ]
+    .map(|t| format!("\"pkg.{t}.flush\""))
+    .join(", ");
+    let config = format!(
+        "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"transactions\"\ntargets = [{targets}]\nallowed-callers = [\"pkg.tx.save\"]\n"
+    );
     check_marks_in(
         "rebound_methods",
-        config,
+        &config,
         &[
             ("pkg/tx.py", REBOUND_METHODS),
             ("pkg/helpers.py", "def done(self):\n    pass\n"),
             ("pkg/startup.py", startup.as_str()),
             ("pkg/defaults.py", defaults.as_str()),
             ("pkg/register.py", register.as_str()),
+            ("pkg/plugins.py", plugins.as_str()),
+            ("pkg/settings.py", settings.as_str()),
+            ("pkg/registry.py", registry.as_str()),
         ],
         &["MUT204"],
     );

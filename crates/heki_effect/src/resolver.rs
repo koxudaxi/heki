@@ -1353,7 +1353,7 @@ pub struct ClassStore {
     /// every path through the module body past the `class` statement: in the module body,
     /// through the class object the statement made, in a block every path to the body's end
     /// runs outside a loop ([`LastBindings::always_runs`]) and outside a `try` body, with no
-    /// code the module body runs between the statement and the store ([`runs_code`]). Code
+    /// code the module body runs between the statement and the store ([`code_runs`]). Code
     /// running once the module is loaded never reads what the class body bound under the name.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub every_path: bool,
@@ -18869,6 +18869,7 @@ fn class_attrs_rebound(
     let mut rebound = FxHashSet::default();
     let mut on_class: FxHashMap<(String, String), Vec<ClassStore>> = FxHashMap::default();
     let mut swaps: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
+    let mut base_runs: FxHashMap<String, bool> = FxHashMap::default();
     for f in &input.ir.functions {
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
         let defs: FxHashMap<VarId, &InstKind> = insts()
@@ -18877,13 +18878,10 @@ fn class_attrs_rebound(
         let ix = FnIndex::new(f, &input.ir.constants);
         let shape = &ix.shape;
         let last = f.is_module_body.then(|| LastBindings::of(shape));
-        // Where the module body runs other code ([`runs_code`]), which may read what a class
+        // Where the module body runs other code ([`code_runs`]), which may read what a class
         // holds before a store past its statement binds it.
         let runs: Vec<u32> = match f.is_module_body {
-            true => insts()
-                .filter(|i| runs_code(input, &i.kind))
-                .map(|i| i.span.start)
-                .collect(),
+            true => code_runs(input, decls, f, &mut base_runs),
             false => Vec::new(),
         };
         // The first parameter of a method: the instance it runs on, or the class object in a
@@ -19044,35 +19042,107 @@ fn class_attrs_rebound(
     }
 }
 
-/// Whether the instruction `kind` of a module or class body may run code it does not name
-/// (what a store past a `class` statement binds is read only past it): a call, an import,
-/// entering a `with` block, an iteration, a `def` or `class` statement whose decorators run
-/// (`property`, `staticmethod`, `classmethod` and a property's `setter` run none), and a
-/// `class` statement whose body runs code.
-fn runs_code(input: &ModuleInput<'_>, kind: &InstKind) -> bool {
+/// The starts of the instructions of the module or class body `f` that may run code, outside
+/// the annotations it evaluates ([`inst_runs_code`]).
+fn code_runs(
+    input: &ModuleInput<'_>,
+    decls: &ModuleDecls,
+    f: &IrFunction,
+    base_runs: &mut FxHashMap<String, bool>,
+) -> Vec<u32> {
+    let annotations: Vec<Span> = (input.ir.annotations.iter())
+        .filter(|(id, _)| *id == f.id)
+        .map(|(_, span)| *span)
+        .collect();
+    let insts = || f.blocks.iter().flat_map(|b| &b.insts);
+    let defs: FxHashMap<VarId, &InstKind> = insts()
+        .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
+        .collect();
+    insts()
+        .filter(|i| !(annotations.iter()).any(|a| a.start <= i.span.start && i.span.end <= a.end))
+        .filter(|i| inst_runs_code(input, decls, &defs, &i.kind, base_runs))
+        .map(|i| i.span.start)
+        .collect()
+}
+
+/// Whether the instruction `kind` of a module or class body may run code it does not name (an
+/// operator, a subscript or a deletion of a project object, a decorator, a hook of a base):
+/// every instruction but binding, reading and copying a name, making a constant, a display or
+/// a string, storing an attribute, reading one of a module or of a class the module defines,
+/// and making a function or a class whose statement runs no code: no decorator but `property`,
+/// `staticmethod`, `classmethod` and a property's `setter`, no metaclass heki does not know, no
+/// base that may run code ([`base_runs_code`]), and a body that runs none ([`code_runs`]).
+fn inst_runs_code(
+    input: &ModuleInput<'_>,
+    decls: &ModuleDecls,
+    defs: &FxHashMap<VarId, &InstKind>,
+    kind: &InstKind,
+    base_runs: &mut FxHashMap<String, bool>,
+) -> bool {
     let inert = |d: &String| {
         ["property", "staticmethod", "classmethod"].contains(&d.as_str())
             || [".setter", ".getter", ".deleter"]
                 .iter()
                 .any(|s| d.ends_with(s))
     };
+    let module_or_class = |obj: &VarId| match defs.get(obj) {
+        Some(InstKind::Import { .. }) => true,
+        Some(InstKind::LoadGlobal { name, .. }) => {
+            decls.imports.contains_key(name) || decls.classes.contains_key(name)
+        }
+        _ => false,
+    };
     match kind {
-        InstKind::Call { .. }
-        | InstKind::MethodCall { .. }
-        | InstKind::Import { .. }
-        | InstKind::EnterWith { .. }
-        | InstKind::MakeIter { .. } => true,
+        InstKind::Const { .. }
+        | InstKind::AllocBuiltin { .. }
+        | InstKind::DictLiteral { .. }
+        | InstKind::LoadGlobal { .. }
+        | InstKind::LoadDeref { .. }
+        | InstKind::LoadCell { .. }
+        | InstKind::LoadName { .. }
+        | InstKind::StoreGlobal { .. }
+        | InstKind::StoreDeref { .. }
+        | InstKind::Copy { .. }
+        | InstKind::BuildString { .. }
+        | InstKind::AttrStore { .. } => false,
+        InstKind::AttrLoad { obj, .. } => !module_or_class(obj),
         InstKind::MakeClosure {
             func_id: Some(id), ..
         } => {
             let made = input.ir.function(*id);
             !made.decorators.iter().all(inert)
-                || (made.is_class_body
-                    && (made.blocks.iter().flat_map(|b| &b.insts))
-                        .any(|i| runs_code(input, &i.kind)))
+                || made.is_class_body
+                    && (decls.classes.get(&made.qualname).is_none_or(|c| {
+                        c.custom_metaclass
+                            || (c.bases.iter()).any(|b| base_runs_code(decls, b, base_runs))
+                    }) || !code_runs(input, decls, made, base_runs).is_empty())
         }
-        _ => false,
+        _ => true,
     }
+}
+
+/// Whether a `class` statement with the base `base` may run code making the class: `base` is a
+/// class of another module, whose `__init_subclass__` and metaclass heki does not read here,
+/// or one heki names no class for, or a class of the module that, or one along whose bases,
+/// defines `__init_subclass__` or has a metaclass heki does not know. A builtin runs none.
+fn base_runs_code(decls: &ModuleDecls, base: &str, memo: &mut FxHashMap<String, bool>) -> bool {
+    if let Some(&runs) = memo.get(base) {
+        return runs;
+    }
+    memo.insert(base.to_owned(), true);
+    let own = (base.strip_prefix(decls.module_name.as_str()))
+        .and_then(|name| name.strip_prefix('.'))
+        .and_then(|name| decls.classes.get(name));
+    let runs = match own {
+        Some(c) => {
+            c.custom_metaclass
+                || c.members.contains("__init_subclass__")
+                || (c.bases.iter()).any(|b| base_runs_code(decls, b, memo))
+        }
+        None => !base.starts_with("builtins."),
+    };
+    memo.insert(base.to_owned(), runs);
+    runs
 }
 
 /// How a store outside a class body reaches the class ([`class_attrs_rebound`]).
