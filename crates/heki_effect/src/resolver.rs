@@ -18879,11 +18879,9 @@ fn class_attrs_rebound(
         let shape = &ix.shape;
         let last = f.is_module_body.then(|| LastBindings::of(shape));
         // Where the module body runs other code ([`code_runs`]), which may read what a class
-        // holds before a store past its statement binds it.
-        let runs: Vec<u32> = match f.is_module_body {
-            true => code_runs(input, decls, f, &mut base_runs),
-            false => Vec::new(),
-        };
+        // holds before a store past its statement binds it: read for the first store that
+        // would bind the name for every read otherwise.
+        let mut runs: Option<Vec<u32>> = None;
         // The first parameter of a method: the instance it runs on, or the class object in a
         // class method (`__init_subclass__` and `__class_getitem__` are ones without the
         // decorator, `__new__` gets the class too).
@@ -18985,7 +18983,10 @@ fn class_attrs_rebound(
                             && through == Through::Statement
                             && bb.exc_target.is_none()
                             && last.is_some_and(|l| l.always_runs(shape, bb.id))
-                            && !runs.iter().any(|&at| made < at && at < inst.span.start);
+                            && !(runs
+                                .get_or_insert_with(|| code_runs(input, decls, f, &mut base_runs)))
+                            .iter()
+                            .any(|&at| made < at && at < inst.span.start);
                         let named = value.and_then(|v| {
                             stored_object(input, shape, v, decls, &globals, import_targets)
                         });
@@ -19050,16 +19051,21 @@ fn code_runs(
     f: &IrFunction,
     base_runs: &mut FxHashMap<String, bool>,
 ) -> Vec<u32> {
-    let annotations: Vec<Span> = (input.ir.annotations.iter())
-        .filter(|(id, _)| *id == f.id)
-        .map(|(_, span)| *span)
-        .collect();
+    // The annotations are sorted by function and span: the last of `f`'s starting at or before
+    // an instruction is the one that may hold it.
+    let all = &input.ir.annotations;
+    let annotations = &all[all.partition_point(|(id, _)| *id < f.id)..];
+    let annotations = &annotations[..annotations.partition_point(|(id, _)| *id == f.id)];
+    let annotated = |span: Span| {
+        let at = annotations.partition_point(|(_, a)| a.start <= span.start);
+        at > 0 && span.end <= annotations[at - 1].1.end
+    };
     let insts = || f.blocks.iter().flat_map(|b| &b.insts);
     let defs: FxHashMap<VarId, &InstKind> = insts()
         .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
         .collect();
     insts()
-        .filter(|i| !(annotations.iter()).any(|a| a.start <= i.span.start && i.span.end <= a.end))
+        .filter(|i| !annotated(i.span))
         .filter(|i| inst_runs_code(input, decls, &defs, &i.kind, base_runs))
         .map(|i| i.span.start)
         .collect()
