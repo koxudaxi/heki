@@ -1214,7 +1214,7 @@ fetch = slow
 
 
 class Client:
-    def fetch(self, url):
+    def send(self, url):
         time.sleep(1)
 
 
@@ -1270,7 +1270,7 @@ async def through_its_own_module(url):
 
 
 async def through_a_client_of_the_same_class(url):
-    client.fetch(url)  # EFF101
+    client.send(url)  # EFF101
 "#;
 
 /// The helpers storing through their parameter, by name and through `setattr`, one through a
