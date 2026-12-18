@@ -1462,8 +1462,11 @@ fn a_boundary_covers_the_accesses_through_a_protocol_only_its_family_implements(
 }
 
 /// A call through a protocol only the target's family implements calls the target only when
-/// each method it may run is one, as a call through the class does: `Impl` runs the `build` of
-/// a base outside the family, and only the override in `Sub` is a target.
+/// each method it may run is one the target names by its definition: `Impl` runs the `build` of
+/// a base outside the family, and only the override in `Sub` is a target's own (an
+/// implementation heki does not list, deriving from a library class, may run the base's
+/// `build` too). A call through `Impl` runs what `Impl.build` names, and one through the base
+/// may run the base's `build` on an instance of the base, which no target names.
 #[test]
 fn a_call_through_a_protocol_calls_a_target_only_when_each_method_it_runs_is_one() {
     let p = Project::new("protocol_family_inherited_method");
@@ -1478,11 +1481,12 @@ fn a_call_through_a_protocol_calls_a_target_only_when_each_method_it_runs_is_one
     )
     .write(
         "pkg/use.py",
-        "from pkg.host import Host, Impl, Sub\n\n\ndef through_protocol(h: Host) -> None:\n    h.build()\n\n\ndef through_class(i: Impl) -> None:\n    i.build()\n\n\ndef through_subclass(s: Sub) -> None:\n    s.build()\n",
+        "from pkg.host import Base, Host, Impl, Sub\n\n\ndef through_protocol(h: Host) -> None:\n    h.build()\n\n\ndef through_class(i: Impl) -> None:\n    i.build()\n\n\ndef through_subclass(s: Sub) -> None:\n    s.build()\n\n\ndef through_base(b: Base) -> None:\n    b.build()\n",
     );
     assert_eq!(
         concise(&p),
         vec![
+            "pkg/use.py:9:5: MUT204 [error, heuristic] `through_class` calls `pkg.host.Impl.build` outside the call owners of `build`",
             "pkg/use.py:13:5: MUT204 [error, heuristic] `through_subclass` calls `pkg.host.Impl.build` outside the call owners of `build`",
         ]
     );

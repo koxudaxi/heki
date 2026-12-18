@@ -13,6 +13,7 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 | `cli-option.generate-prompt` | cli-option | `heki check --generate-prompt` | 0.2.2 | - |
 | `cli-option.init-contracts` | cli-option | `heki init --contracts` | 0.27.0 | - |
 | `cli-option.inspect-project` | cli-option | `heki inspect --project` | 0.29.0 | - |
+| `cli-option.inspect-tests` | cli-option | `heki inspect --tests` | 0.34.0 | - |
 | `command.inspect` | command | `heki inspect` | 0.2.1 | - |
 | `command.recommend` | command | `heki recommend` | 0.2.2 | - |
 | `command.skill` | command | `heki skill` | 0.2.5 | - |
@@ -54,6 +55,14 @@ The contracts it enables are those `heki recommend`, which is experimental, keep
 - **Since:** 0.29.0
 
 A preview of the facts project tests read: the fields of its records can still change until the format is frozen as `facts-1`. Every record names its format in `schema`, now `facts-preview-1`.
+
+## `cli-option.inspect-tests`
+
+- **Kind:** cli-option
+- **Target:** `heki inspect --tests`
+- **Since:** 0.34.0
+
+A preview of the tests that reach a function: which tests it lists and the fields of its output can still change until the format is frozen as `tests-1`. The output names its format in `schema`, now `tests-preview-1`.
 
 ## `command.inspect`
 

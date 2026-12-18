@@ -469,6 +469,18 @@ fn steps() -> Vec<Step> {
             vec![write("pkg/other.py", other(""))],
             Way::Only(&["pkg/other.py", "pkg/peek.py"]),
         ),
+        // Whether the contracts read an entry two ways is one answer for the project, judged
+        // once: a function declared in a module they name reaches only the files reading it.
+        step(
+            "a module the contracts name declares a function",
+            vec![write("pkg/store.py", format!("{STORE}{MAKE}"))],
+            Way::Only(&["pkg/store.py", "pkg/fill.py"]),
+        ),
+        step(
+            "the function is gone again",
+            vec![write("pkg/store.py", STORE)],
+            Way::Only(&["pkg/store.py", "pkg/fill.py"]),
+        ),
     ]
 }
 
@@ -491,6 +503,9 @@ const STORE: &str = "class Store:
     def __init__(self) -> None:
         self._rows = 1
 ";
+
+/// A function declared after `Store`.
+const MAKE: &str = "\n\ndef make() -> Store:\n    return Store()\n";
 
 /// Reads on an object of unknown class of a name only `Store` has and of one only `Other` has.
 const PEEK: &str = "def peek(store):
@@ -844,7 +859,7 @@ fn a_cached_run_warns_about_an_import_contract_whose_walks_stop_early() {
     let p = Project::new("cache_oracle_reach_budget");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"c.*\"]\nforbidden-imports = [\"json\"]\nreach = \"all\"\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"c.*\"]\nforbid-imports = [\"json\"]\nreach = \"all\"\n",
     )
     .write("c/__init__.py", "");
     let modules = 400;

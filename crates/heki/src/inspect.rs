@@ -14,12 +14,13 @@ use crate::color::stdout_styles;
 use crate::{InspectArgs, OutputFormat, ReportFormat};
 use anyhow::{Context, Result};
 use heki_diagnostics::{Diagnostic, path_text};
-use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
+use heki_effect::{FixtureCallers, FuncKey, ProjectDecls, ProjectIndex};
 use heki_env::{Docs, Problem};
 use heki_rules::allowance_uses::AllowanceUses;
 use heki_rules::contract_view::{Judged, contracts_report, render_contracts_text};
 use heki_rules::import_view::{ImportsFailure, imports_report, render_imports_text};
 use heki_rules::inspect::facts::file_facts;
+use heki_rules::inspect::reaching_tests::{TestsReport, render_tests_text, tests_report};
 use heki_rules::inspect::{
     Functions, GlobMatches, InspectInputs, InspectQuery, InspectReport, Inspector, MAX_CALLERS,
     MAX_CANDIDATES, Resolution, Symbol, render_text, resolve_line,
@@ -102,7 +103,7 @@ impl InspectArgs {
         let symbol = self
             .symbol
             .iter()
-            .filter(|_| self.project || self.contracts)
+            .filter(|_| self.project || self.contracts || self.walk.is_some())
             .map(PathBuf::from);
         let mut paths: Vec<PathBuf> = symbol.chain(self.paths.iter().cloned()).collect();
         if paths.is_empty() {
@@ -122,6 +123,8 @@ pub(crate) fn run(args: &InspectArgs) -> Result<ExitCode> {
             run_project(args)
         } else if args.contracts {
             run_contracts(args)
+        } else if let Some(name) = &args.walk {
+            run_walk(args, name)
         } else if args.imports {
             run_imports(args)
         } else {
@@ -256,6 +259,197 @@ fn run_contracts(args: &InspectArgs) -> Result<ExitCode> {
     crate::check::finish(format, &problems, ExitCode::SUCCESS)
 }
 
+/// One place `heki inspect --walk` lists, with the line of the code reaching it.
+struct WalkPlace {
+    /// The keys from the document's root, `*` for any key or item.
+    place: String,
+    /// The file, relative to the project root, and the line.
+    at: String,
+}
+
+/// One filter `heki inspect --walk` lists: the place it tests, the test as the home writes it,
+/// and the line of the home making it.
+struct WalkFilter {
+    place: WalkPlace,
+    test: String,
+}
+
+/// What `heki inspect --walk` prints.
+struct WalkListing {
+    contract: String,
+    home: Vec<String>,
+    /// What the home's walk reaches is not known: heki compares nothing.
+    open: bool,
+    /// The places the contract compares, each with the line of the home that reaches it.
+    places: Vec<WalkPlace>,
+    /// The filters it compares.
+    filters: Vec<WalkFilter>,
+    mirrors: Vec<WalkMirror>,
+}
+
+struct WalkMirror {
+    function: String,
+    /// What the mirror reads is not known: heki reports nothing for it.
+    open: bool,
+    /// The places it does not read, each with the line of the home that reaches it.
+    missing: Vec<WalkPlace>,
+    /// The filters it does not apply.
+    unfiltered: Vec<WalkFilter>,
+}
+
+/// `--walk NAME`: the places a `walk-mirrors` contract compares and those each mirror misses,
+/// from one analysis as `heki check` runs it. Exit codes: 2 when no contract has the name, or a
+/// file could not be read (the listing is still printed).
+fn run_walk(args: &InspectArgs, name: &str) -> Result<ExitCode> {
+    let format = OutputFormat::Full;
+    let paths = args.analyzed();
+    let indexed = load_and_index(
+        &paths.analyzed,
+        &args.analysis,
+        &selectors(&args.analysis),
+        format,
+        None,
+        Facts::Check,
+    )?;
+    warn_files_not_analyzed(&paths, &indexed.project, format);
+    let problems = crate::failure::of_unanalyzed(&indexed.project.errors);
+    let config = &indexed.project.env.cfg;
+    let Some(compared) = heki_rules::walk_comparison(config, &indexed.index, &indexed.decls, name)
+    else {
+        let names: Vec<String> = (config.walk_mirrors.iter())
+            .map(|r| format!("`{}`", r.name))
+            .collect();
+        let problem = Problem::new(format!("no `walk-mirrors` contract is named `{name}`"))
+            .docs(Docs::InspectWalk)
+            .help(match names.as_slice() {
+                [] => "the configuration declares no `walk-mirrors` contract".to_owned(),
+                names => format!("the contracts are named {}", names.join(", ")),
+            });
+        return Err(problem.into());
+    };
+    let compared = compared?;
+    let files = Files::new(&indexed);
+    // Each file's lines are indexed once: a contract may list thousands of places in one file.
+    let mut lines: FxHashMap<&Path, heki_ast::LineIndex> = FxHashMap::default();
+    let mut place = |place: &[heki_effect::walks::Step], site: &heki_effect::walks::WalkSite| {
+        let file = files.of(&site.func);
+        let at = file.map(|f| {
+            let index = (lines.entry(f.path.as_path()))
+                .or_insert_with(|| heki_ast::LineIndex::from_source(&f.source));
+            format!("{}:{}", f.rel, index.line(site.span.start))
+        });
+        WalkPlace {
+            place: heki_effect::walks::place_text(place),
+            at: at.unwrap_or_default(),
+        }
+    };
+    // A test as the source writes it, on one line.
+    let test_text = |site: &heki_effect::walks::WalkSite| {
+        let source = files.of(&site.func).map(|f| f.source.as_str());
+        let text = source.and_then(|s| s.get(site.span.start as usize..site.span.end as usize));
+        text.unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+
+    let listing = WalkListing {
+        contract: name.to_owned(),
+        home: compared.home.iter().map(FuncKey::fqn).collect(),
+        open: compared.open,
+        places: (compared.places.iter()).map(|(p, s)| place(p, s)).collect(),
+        filters: (compared.filters.iter())
+            .map(|((p, _), s)| WalkFilter {
+                test: test_text(s),
+                place: place(p, s),
+            })
+            .collect(),
+        mirrors: (compared.mirrors.iter())
+            .map(|m| WalkMirror {
+                function: m.func.fqn(),
+                open: m.open,
+                missing: (m.missing.iter())
+                    .map(|missing| place(&missing.place, &missing.home_at))
+                    .collect(),
+                unfiltered: (m.unfiltered.iter())
+                    .map(|u| WalkFilter {
+                        test: test_text(&u.home_at),
+                        place: place(&u.tested, &u.home_at),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    };
+    print!("{}", walk_text(&listing));
+    crate::check::finish(format, &problems, ExitCode::SUCCESS)
+}
+
+/// The text of `heki inspect --walk`.
+fn walk_text(listing: &WalkListing) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let home = match listing.home.as_slice() {
+        [] => "names no function".to_owned(),
+        homes => format!("home `{}`", homes.join("`, `")),
+    };
+    _ = writeln!(out, "walk-mirrors `{}`: {home}", listing.contract);
+    if listing.open {
+        _ = writeln!(
+            out,
+            "  the home's walk reaches code heki does not follow to the end: nothing is compared"
+        );
+    }
+    _ = writeln!(out, "{} place(s) compared:", listing.places.len());
+    let width = (listing.places.iter())
+        .map(|p| p.place.len())
+        .max()
+        .unwrap_or(0);
+    for p in &listing.places {
+        _ = writeln!(out, "  {:width$}  {}", p.place, p.at);
+    }
+    if !listing.filters.is_empty() {
+        _ = writeln!(out, "{} filter(s) compared:", listing.filters.len());
+        filter_lines(&mut out, &listing.filters);
+    }
+    for m in &listing.mirrors {
+        let state = if m.open {
+            "reads code heki does not follow to the end: nothing is reported".to_owned()
+        } else if m.unfiltered.is_empty() {
+            format!("{} place(s) not read", m.missing.len())
+        } else {
+            format!(
+                "{} place(s) not read, {} filter(s) not applied",
+                m.missing.len(),
+                m.unfiltered.len()
+            )
+        };
+        _ = writeln!(out, "mirror `{}`: {state}", m.function);
+        let width = (m.missing.iter()).map(|p| p.place.len()).max().unwrap_or(0);
+        for p in &m.missing {
+            _ = writeln!(out, "  {:width$}  {}", p.place, p.at);
+        }
+        filter_lines(&mut out, &m.unfiltered);
+    }
+    out
+}
+
+/// The lines of `filters`, their places and tests aligned.
+fn filter_lines(out: &mut String, filters: &[WalkFilter]) {
+    use std::fmt::Write as _;
+    let width = (filters.iter())
+        .map(|f| f.place.place.len())
+        .max()
+        .unwrap_or(0);
+    let tests = (filters.iter()).map(|f| f.test.len()).max().unwrap_or(0);
+    for f in filters {
+        _ = writeln!(
+            out,
+            "  {:width$}  {:tests$}  {}",
+            f.place.place, f.test, f.place.at
+        );
+    }
+}
+
 /// `--imports`: the import facts of the modules the symbol names, the module of a file that does
 /// not parse among them (its imports unknown). Exit codes as for a function: 2 when it names no
 /// module of the project, or a file could not be read.
@@ -371,8 +565,13 @@ fn run_function(args: &InspectArgs) -> Result<ExitCode> {
         })
         .collect();
     let reports = match (&indexed, &decls, &files) {
+        (Some(indexed), Some(decls), Some(files)) if !asked.is_empty() && args.tests => {
+            build_tests(indexed, decls, files, &asked)
+        }
         (Some(indexed), Some(decls), Some(files)) if !asked.is_empty() => {
-            build(args, indexed, decls, files, &asked, &errors)?
+            (build(args, indexed, decls, files, &asked, &errors)?.into_iter())
+                .map(|r| Shown::Function(Box::new(r)))
+                .collect()
         }
         _ => Vec::new(),
     };
@@ -401,50 +600,96 @@ fn print(
     each: bool,
     queries: &[String],
     outcomes: &[Outcome],
-    reports: Vec<InspectReport>,
+    reports: Vec<Shown>,
     files: Option<&Files<'_>>,
     errors: &[String],
 ) -> Result<bool> {
     let json = args.json();
     let mut reports = reports.into_iter();
     let mut entries = Vec::new();
+    let mut tests = Vec::new();
     let mut sections = false;
     let mut failed = false;
+    let styles = stdout_styles(args.color.color);
     for (query, outcome) in queries.iter().zip(outcomes) {
         match outcome {
             Ok(keys) => {
                 for report in reports.by_ref().take(keys.len()) {
-                    if json {
-                        entries.push(Entry::Report(Box::new(report)));
-                        continue;
-                    }
-                    if std::mem::replace(&mut sections, true) {
+                    if !json && std::mem::replace(&mut sections, true) {
                         println!();
                     }
-                    print!("{}", render_text(&report, &stdout_styles(args.color.color)));
+                    match report {
+                        Shown::Function(report) if json => entries.push(Entry::Report(report)),
+                        Shown::Function(report) => print!("{}", render_text(&report, &styles)),
+                        Shown::Tests(report) if json => tests.push(TestsEntry::Tests(report)),
+                        Shown::Tests(report) => print!("{}", render_tests_text(&report, &styles)),
+                    }
                 }
             }
             Err(failure) => {
                 failed = true;
                 let listed = listed(files, failure);
                 if json {
-                    entries.push(Entry::Error(Box::new(error_object(
-                        query, failure, &listed, errors,
-                    ))));
+                    let error = Box::new(error_object(query, failure, &listed, errors));
+                    match args.tests {
+                        true => tests.push(TestsEntry::Error(error)),
+                        false => entries.push(Entry::Error(error)),
+                    }
                 }
                 print_failure(failure, &listed);
             }
         }
     }
     if json {
-        let out = if each {
-            serde_json::to_string_pretty(&entries)?
-        } else {
-            serde_json::to_string_pretty(&entries[0])?
+        let out = match (args.tests, each) {
+            (true, true) => serde_json::to_string_pretty(&tests)?,
+            (true, false) => serde_json::to_string_pretty(&tests[0])?,
+            (false, true) => serde_json::to_string_pretty(&entries)?,
+            (false, false) => serde_json::to_string_pretty(&entries[0])?,
         };
         println!("{out}");
     }
     Ok(failed)
+}
+
+/// A report on a function [`print`] shows: what `heki inspect` reports, or with `--tests` the
+/// tests that reach it.
+enum Shown {
+    Function(Box<InspectReport>),
+    Tests(Box<TestsReport>),
+}
+
+/// One element of the JSON output of `--tests`: the tests reaching a function, or the error
+/// object of a symbol.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum TestsEntry {
+    Tests(Box<TestsReport>),
+    Error(Box<InspectError>),
+}
+
+/// `--tests`: the tests pytest collects that reach each function `asked` names, from the test
+/// files of the project ([`heki_rules::inspect::reaching_tests`]).
+fn build_tests(
+    indexed: &Indexed,
+    decls: &ProjectDecls,
+    files: &Files<'_>,
+    asked: &[Asked<'_>],
+) -> Vec<Shown> {
+    let index = &indexed.index;
+    let env = &indexed.project.env;
+    let inputs = files.files.iter().map(ParsedFile::input);
+    let fixtures = FixtureCallers::new(decls, &env.kb, inputs);
+    let rel_of = |p: &Path| files.at(p).map_or_else(|| path_text(p), |f| f.rel.clone());
+    let by_path = &files.by_path;
+    let text_of = |p: &Path| by_path.get(p).map(|f| f.source.clone());
+    let texts = heki_rules::RunTexts::new(&text_of);
+    (asked.iter())
+        .map(|(_, key, _)| {
+            let report = tests_report(index, &fixtures, key, &rel_of, &texts);
+            Shown::Tests(Box::new(report))
+        })
+        .collect()
 }
 
 /// The symbols on standard input, one per line, blank lines left out.
@@ -804,10 +1049,12 @@ fn build<'p>(
         }
     };
     let mut calls = index.calls_by_caller();
+    let inputs = files.files.iter().map(ParsedFile::input);
+    let fixtures = FixtureCallers::new(decls, &env.kb, inputs);
     for (_, key, _) in asked {
         files.of(key).into_iter().for_each(&mut add);
         if args.callers {
-            let found = index.callers_within(&mut calls, key, depth, MAX_CALLERS);
+            let found = index.callers_within(&mut calls, key, depth, MAX_CALLERS, Some(&fixtures));
             found
                 .sites
                 .iter()
@@ -839,6 +1086,7 @@ fn build<'p>(
         reports,
         contracts: &contracts,
         errors: errors.to_vec(),
+        fixtures: Some(&fixtures),
     };
     let inspector = Inspector::new(&inputs);
     Ok(asked

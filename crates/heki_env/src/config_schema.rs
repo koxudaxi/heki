@@ -147,6 +147,7 @@ mod tests {
     /// the project or the rest of the configuration, or the key says nothing until it is set.
     /// The top-level `baseline` has none either, unlike the `baseline` of a contract.
     const NO_DEFAULT: &[&str] = &[
+        "home",
         "target-version",
         "required-version",
         "exclude",

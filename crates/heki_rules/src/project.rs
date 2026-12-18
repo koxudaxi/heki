@@ -1259,6 +1259,7 @@ impl CatalogInputs {
                 .cloned()
                 .collect(),
             discovery_open: heki_env::pytest_discovery_open(root),
+            skips_imported_tests: heki_env::pytest_skips_imported_tests(root),
         };
         Ok(Self { overrides, pytest })
     }
@@ -2307,6 +2308,7 @@ impl Indexed {
             runtime: env.runtime,
             allowance_uses,
             project_shared,
+            sites: None,
         };
         check_project(units, cfg, &env.kb, index, &self.selection, &extras)
     }

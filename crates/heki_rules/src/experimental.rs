@@ -216,6 +216,16 @@ pub const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
         tracking: None,
     },
     ExperimentalFeature {
+        id: "cli-option.inspect-tests",
+        kind: ExperimentalKind::CliOption,
+        target: "heki inspect --tests",
+        since: "0.34.0",
+        reason: "A preview of the tests that reach a function: which tests it lists and the fields \
+            of its output can still change until the format is frozen as `tests-1`. The output \
+            names its format in `schema`, now `tests-preview-1`.",
+        tracking: None,
+    },
+    ExperimentalFeature {
         id: "cli-option.init-contracts",
         kind: ExperimentalKind::CliOption,
         target: "heki init --contracts",

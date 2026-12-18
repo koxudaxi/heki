@@ -508,7 +508,9 @@ fn along_mro<'t, L: StubLayers + ?Sized, T>(
 }
 
 impl StubTable {
-    pub(crate) fn embedded() -> &'static StubTable {
+    /// The stubs of the standard library and of the bundled libraries, which every project
+    /// reads alike ([`crate::EffectiveEcosystemKb::stubs`]).
+    pub fn embedded() -> &'static StubTable {
         static PARSED: OnceLock<StubTable> = OnceLock::new();
         PARSED.get_or_init(|| StubTable::parse(TABLE, THIRD_PARTY))
     }
