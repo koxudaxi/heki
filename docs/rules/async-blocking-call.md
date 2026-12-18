@@ -323,12 +323,12 @@ Its premises:
   project class (a parameter without an annotation, `Any`, a protocol, an instance of a library
   class) may bind its value on an instance of any class, so the call has no exact claim unless
   the value is certainly no callable: a constant, a display, an instance of a class without
-  `__call__`, or a JSON value a loader builds without a hook. A store of a name a library
-  client's catalogued methods look up (a session's `request` or `send`, an adapter's `send`, a
-  transport's `handle_request`) through a receiver heki cannot type (a helper's parameter without
-  an annotation), or into a class of the library's package that no catalog row names
-  (`requests.sessions.Session`), may replace what any instance of the client runs, so its
-  requests have no exact claim.
+  `__call__`, or a JSON value a loader builds without a hook. A function or a class stored under a
+  name a library client's catalogued methods look up (a session's `request` or `send`, an adapter's
+  `send`, a transport's `handle_request`) through a receiver of no class (a helper's parameter
+  without an annotation), or a store of such a name into the class of the same name in the
+  library's package that no catalog row names (`requests.sessions.Session`), may replace what any
+  instance of the client runs, so its requests have no exact claim.
 - **Waits**: the last call waits for the network, a database, a child process, or a sleep on
   every call, as the ecosystem catalog describes it (R3), for every argument heki cannot evaluate,
   the arguments that opened its connection included (R6, and a SQLite connection only when it was
