@@ -8578,19 +8578,10 @@ impl<'a> Extractor<'a> {
                 self.deep_copy(&callee, call.passed(), span);
                 // A member of one of several objects (`_http.get(url)`), or a method of an
                 // instance of one of several classes: each object's or class's.
-                // A receiver an attribute read gives that may find another value
-                // ([`Self::reads_unstored`]) is one candidate of what the call runs on.
                 let alternatives = match (&callee, self.val(*recv)) {
-                    (Callee::Unresolved, Some(value)) if !calls_property => {
-                        let open;
-                        let value = match self.reads_unstored(*recv) {
-                            true => {
-                                open = Val::Open(Box::new(value.clone()));
-                                &open
-                            }
-                            false => value,
-                        };
-                        self.cx.alternative_method_callees(value, method)
+                    (Callee::Unresolved, Some(recv_val)) if !calls_property => {
+                        let other = self.reads_unstored(*recv);
+                        self.cx.alternative_method_callees(recv_val, method, other)
                     }
                     _ => None,
                 };
