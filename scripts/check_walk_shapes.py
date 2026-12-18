@@ -239,6 +239,11 @@ producers = ["load"]
 name = "shape-invalidation"
 targets = ["Base.cache"]
 invalidators = ["Base.reset"]
+
+[[walk-mirrors]]
+name = "shape-walks"
+home = "m.shape"
+mirrors = ["m.Shapes.shape", "m.g"]
 '''
 
 
@@ -1147,11 +1152,13 @@ FAMILIES = [
     # Grown like a family in one function: the IR budget of the module body bounds the functions
     # it defines, and those past it are not analyzed.
     # The `--watch` engine took 1.08 s for it on a CI runner, scaled to the machine of the limits.
+    # Its cached run took 86 % of the 2.3 s limit on average and 98 % at worst on the slowest host,
+    # so timing noise alone could fail it. The limit is that peak plus a quarter.
     Family(
         "functions_each_calling",
         project=functions_each_calling,
         placements=("project",),
-        limit_seconds=2.3,
+        limit_seconds=2.9,
     ),
     Family("self_helper_chain", project=self_helper_chain, placements=("project",), size=2000),
     Family("order_returned_up", project=order_returned_up, placements=("project",), size=2000),

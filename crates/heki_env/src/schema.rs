@@ -10,7 +10,7 @@ use crate::{
     AllowTable, ArgSlotSetting, CallOwnerRule, ConfigError, ConfigLayout, EcosystemOverride,
     EffectBoundaryRule, GroupTable, HekiConfig, ImportBoundaryRule, ImportsConfig,
     InlineSuppressionTable, InvalidationRule, LambdaParameters, LintConfig, OrderedOutputSetting,
-    ReadOnlyReturnRule, ReadOwnerRule, WriteOwnerRule,
+    ReadOnlyReturnRule, ReadOwnerRule, WalkMirrorRule, WriteOwnerRule,
 };
 use crate::{Docs, Problem};
 use serde::Serialize;
@@ -70,6 +70,7 @@ pub(crate) fn tables() -> &'static [Table] {
             table("readonly-returns", keys_of::<ReadOnlyReturnRule>()),
             table("invalidation", keys_of::<InvalidationRule>()),
             table("import-boundaries", keys_of::<ImportBoundaryRule>()),
+            table("walk-mirrors", keys_of::<WalkMirrorRule>()),
             defaults("write-owners-defaults", keys_of::<WriteOwnerRule>()),
             defaults("read-owners-defaults", keys_of::<ReadOwnerRule>()),
             defaults("call-owners-defaults", keys_of::<CallOwnerRule>()),
@@ -83,6 +84,7 @@ pub(crate) fn tables() -> &'static [Table] {
                 "import-boundaries-defaults",
                 keys_of::<ImportBoundaryRule>(),
             ),
+            defaults("walk-mirrors-defaults", keys_of::<WalkMirrorRule>()),
             table("groups", None),
             table(GROUP_TABLE, keys_of::<GroupTable>()),
             table("imports", keys_of::<ImportsConfig>()),
@@ -203,6 +205,14 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("readonly-returns.baseline", r#""never""#),
     ("invalidation.baseline", r#""never""#),
     ("import-boundaries.baseline", r#""never""#),
+    ("walk-mirrors.baseline", r#""never""#),
+    ("walk-mirrors.home", r#""pkg.generate.generate""#),
+    (
+        "walk-mirrors.mirrors",
+        r#"["pkg.stats.schemas", { function = "pkg.report.measure", arguments = { kind = "openapi" } }]"#,
+    ),
+    ("walk-mirrors.ends-at", r#"["pkg.generate.write_model"]"#),
+    ("walk-mirrors.ignore", r#"[["paths", "*", "*", "servers"]]"#),
     ("unused-allowances", r#""error""#),
     ("fresh-objects", r#""allow""#),
     ("unresolved", r#""report""#),
@@ -344,6 +354,10 @@ const FORMS: &[(&str, &str)] = &[
     (
         "ecosystem.nondeterminism",
         "`\"clock\"`, `\"random\"`, or `false`",
+    ),
+    (
+        "walk-mirrors.home",
+        "a function's dotted name or a walk table (`{ function = \"pkg.parser.walk\", document = \"raw\" }`)",
     ),
 ];
 
