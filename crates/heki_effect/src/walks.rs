@@ -256,12 +256,12 @@ pub enum FilterTest {
     /// `key in NAME` with a module's constant: its fully qualified name. The module's facts
     /// hold its members ([`WalkFacts::constants`]).
     InConstant(String),
-    /// `key in (LEGACY, 2)` with a display holding a value heki does not know as a literal, or a
-    /// list or a set the function adds to (`add`, `extend`, `+=`): `start`, the literals of the
-    /// display of literals it starts as (none for another set), and `all`, those with the
-    /// literals the function adds (none when it may add another value). A home compares it by
-    /// `start`, as a test of no members is no filter. A mirror holds `all`, and without them
-    /// makes any test of membership.
+    /// `key in (LEGACY, 2)` with a display holding a value heki does not know as a literal, a
+    /// display joining another (`BASE | {"x"}`), or a list or a set the function adds to (`add`,
+    /// `extend`, `+=`): `start`, the literals of the display of literals it starts as (none for
+    /// another set), and `all`, those with the literals the function adds on a path to the test
+    /// (none when it may add another value). A home compares it by `start`, and a test of no
+    /// members is no filter. A mirror holds `all`, and without them makes any test of membership.
     Grown {
         start: Vec<LiteralValue>,
         all: Option<Vec<LiteralValue>>,
@@ -1000,16 +1000,15 @@ impl<'c> Local<'_, '_, 'c> {
     /// `-`, `&` and `*`, which add none. The home compares no members of it.
     fn note_joined_set(&mut self, dst: VarId, op: BinOpKind, lhs: VarId, rhs: VarId) {
         let (l, r) = (self.set_of(lhs), self.set_of(rhs));
-        if l.is_none() && r.is_none() {
-            return;
-        }
         let at = |m: Option<&Members>| m?.with_added(|added| self.may_reach(added, dst));
         let all = match op {
+            _ if l.is_none() && r.is_none() => return,
             BinOpKind::Add | BinOpKind::BitOr | BinOpKind::BitXor => {
                 at(l).zip(at(r)).map(|(l, r)| [l, r].concat())
             }
             BinOpKind::Sub | BinOpKind::BitAnd | BinOpKind::Mult => at(l),
-            _ => None,
+            // `"%s-%s" % (a, b)` makes a string.
+            _ => return,
         };
         let added = all.map(|all| all.into_iter().map(|literal| (dst, literal)).collect());
         let members = Members {
