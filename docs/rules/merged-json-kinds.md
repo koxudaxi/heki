@@ -132,8 +132,8 @@ No fix is offered: keying by kind changes what the set or mapping holds, and its
 - An attribute declared `data-value` is found on an instance whose class heki knows exactly.
 - Iterating a JSON object (`for k in obj`, `obj.keys()`) yields its `str` keys, which heki
   still follows as JSON values.
-- A tuple keeps its first four positions apart. An item past them, or after a starred element,
-  is taken as any item of the tuple.
+- A tuple keeps its first four positions apart. An item past them, after a starred element, or
+  out of a slice of the tuple is taken as any item of the tuple.
 - A dict display keeps no keys apart: of `{"ok": True, "data": v}`, a subscript counts as the
   JSON value whatever its key, `.get()` as no JSON value whatever its key.
 - A narrowing in a conditional expression (`v if isinstance(v, str) else None`) is lost where
