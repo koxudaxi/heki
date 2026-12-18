@@ -8,12 +8,13 @@ use crate::cache_flow::{self, KeptRemovalKind};
 use crate::cancellation;
 use crate::capacity::{self, Bound, CapacityOf, CapacityWait, SiteQueues, WhileFull};
 use crate::cli_boundary;
-use crate::construction::{Escape, Pos, Recorder};
+use crate::construction::{Escape, Made, Pos, Recorder};
 use crate::consumption::{ItemArgs, IterFlow, PerItemCall, Roots, param_iteration};
 use crate::data_values;
 use crate::decorators::keeps_returned_value;
 use crate::environment::{self, AccessKind, ExternalAccess};
 use crate::fresh;
+use crate::fs_paths;
 use crate::guarded;
 use crate::guards::{self, GuardInputs, LocalGuards, per_item_bit};
 use crate::held;
@@ -37,20 +38,21 @@ use crate::readonly::{
 };
 use crate::resolver::stores::{self, AttrName};
 use crate::resolver::{
-    self, Alternative, Callee, Constructor, DeclKeys, FunctionDecl, HandedPart, MemberReach,
-    ModuleDecls, Recv, SubscriptRead, TypeCtx, UnionMember, Val, func_qualname,
+    self, Alternative, AttrStore, Callee, Constructor, DeclKeys, FunctionDecl, HandedPart,
+    MemberReach, ModuleDecls, Recv, SubscriptRead, TypeCtx, UnionMember, Val, func_qualname,
     is_generator_function, is_overload, self_aliases,
 };
 use crate::slots::{COPYING_BUILTINS, SlotPart};
 use crate::starts;
 use crate::task_scopes;
 use crate::types::{Args, Elem, Getter, Held, HeldKeywords, Ty};
+use crate::walks;
 use crate::witness;
 use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, AttrKeyPath, BoundCallee, CallHop, CallSite,
     CallTarget, CallTests, CallbackBinding, CellChange, ComputedRead, Construction,
     ContainerParams, ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, ExitTests,
-    FileSummary, FuncKey, GuardSubject, HandedBy, HandedCallable, HandedOn, HandedState,
+    FileSummary, FuncKey, GuardSubject, GuardTest, HandedBy, HandedCallable, HandedOn, HandedState,
     HeldClasses, Implementers, InputGuard, Items, KeptFacts, ListedCache, MayGiven, ModuleInput,
     MustExec, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn, OptInFacts, OverrideRoles,
     ParamCall, PerItem, ProjectDecls, RareOrigin, ReadKind, ReturnsNew, Runner, SharedLine,
@@ -74,6 +76,7 @@ use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 mod entries;
@@ -344,6 +347,7 @@ fn extract_module(
         }
     }
     let mut cell_aliases = CellAliases::default();
+    prepare_binding_tests(&cx, &input.path, contracts, opt_in, &cell_aliases);
     let mut imported_by_name: Vec<ImportSite> = Vec::new();
     let mut loads_dynamically = false;
     // What the module's own lookups above rest on, every function's facts may rest on.
@@ -846,6 +850,11 @@ fn absorb_class_body(
         acq.on_every_return &= ran.returned;
     }
     into.absorb_lock_facts(locks);
+    // A change the body makes whenever it returns is one the function makes when the body has
+    // returned whenever the function does.
+    if ran.returned {
+        into.absorb_path_changes(body.path_changes);
+    }
     into.absorb_exclusive_uses(body.exclusive.into_iter().flat_map(|uses| *uses));
     into.refresh_typed_field_writes(func);
 }
@@ -1182,6 +1191,7 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     }
     into.capacity_waits.extend(other.capacity_waits);
     into.absorb_lock_facts(other.locks);
+    into.absorb_path_changes(other.path_changes);
     into.absorb_exclusive_uses(other.exclusive.into_iter().flat_map(|uses| *uses));
     into.refresh_typed_field_writes(func);
 }
@@ -1479,6 +1489,239 @@ struct PendingSite {
     rebinds: bool,
 }
 
+/// A class, one of its attributes, and the class of a value there ([`BindingTests::tests`]).
+type BoundKey = (String, String, String);
+
+/// What the stores of a module into the attributes of its classes' instances tell of the values
+/// a read of those attributes finds, kept in the module's [`TypeCtx`] as the calls on such
+/// values ask for it ([`Extractor::binding_guards`]).
+#[derive(Default)]
+pub(crate) struct BindingTests {
+    /// By class, attribute, and class of the value there: [`Extractor::bound_tests`].
+    tests: RefCell<FxHashMap<BoundKey, Rc<[InputGuard]>>>,
+    /// By class and attribute: [`Extractor::bound_once`].
+    bound_once: RefCell<FxHashMap<(String, String), bool>>,
+    /// The stores of the module's code by the attribute they name, those that may name any
+    /// under `None` ([`prepare_binding_tests`]).
+    stores: OnceCell<FxHashMap<Option<String>, NamedStores>>,
+    /// The input tests holding at each store a method makes through `self` in an attribute
+    /// whose stores bind values of several classes, by function and block
+    /// ([`prepare_binding_tests`]).
+    at_stores: OnceCell<FxHashMap<(usize, BlockId), Vec<InputGuard>>>,
+}
+
+/// What the tests a call's block establishes make of one target of a call running one of several
+/// ([`Extractor::held_alternatives`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetHeld {
+    Runs,
+    /// The call leaves it out ([`CallSite::left_out`]).
+    LeftOut,
+    /// It does not run at the call.
+    RuledOut,
+}
+
+/// The stores of one attribute name ([`BindingTests::stores`]): through `self` in a method, by
+/// the method's class, and through another receiver.
+#[derive(Default)]
+struct NamedStores {
+    own: FxHashMap<String, Vec<AttrBinding>>,
+    other: Vec<AttrBinding>,
+}
+
+/// A store or deletion of an attribute in the module's code ([`prepare_binding_tests`]).
+struct AttrBinding {
+    /// The function, by its position among the module's functions, and the block of the store.
+    function: usize,
+    block: BlockId,
+    /// The class of the method whose `self` the store goes through, `None` for another receiver.
+    own: Option<String>,
+    /// For another receiver: the classes it may be an instance of, `None` where heki does not
+    /// know them.
+    receiver: Option<Vec<String>>,
+    /// The classes of the value stored, `None` where heki does not know them, none for a value
+    /// that never arrives (`None`) and for a deletion.
+    classes: Option<Vec<String>>,
+    /// The method is the constructor (`__init__`, `__post_init__`).
+    init: bool,
+    deletes: bool,
+}
+
+/// Whether the outcome of `test` on a value stays while the value is bound: its identity with
+/// `None`, its class, or its equality to literals, not its truth or its attributes, which a
+/// change in place may alter ([`Extractor::bound_tests`]).
+fn lasts(test: &GuardTest) -> bool {
+    matches!(
+        test,
+        GuardTest::IsNone | GuardTest::IsInstance(_) | GuardTest::Equals(_)
+    )
+}
+
+/// The classes of the instances a value of `value` may be, `None` where heki does not know
+/// them.
+fn known_classes(value: Option<Val>) -> Option<Vec<String>> {
+    let classes = value.map(|v| v.instance_classes().to_vec());
+    classes.filter(|c| !c.is_empty())
+}
+
+/// Index what [`Extractor::binding_guards`] reads of the module before its functions are
+/// summarized ([`BindingTests`]): its stores of attributes, and the input tests at each store a
+/// method makes through `self` in an attribute whose stores bind values of several classes, one
+/// guard analysis per such method. A module whose classes hold no such attribute indexes nothing.
+fn prepare_binding_tests(
+    cx: &TypeCtx<'_>,
+    path: &Path,
+    contracts: Option<&dyn Contracts>,
+    opt_in: OptInFacts,
+    cell_aliases: &CellAliases,
+) {
+    let several = |s: &AttrStore| match s {
+        AttrStore::Established(t) | AttrStore::Of(t) => {
+            known_classes(t.val()).is_some_and(|classes| classes.len() > 1)
+        }
+        AttrStore::Open => false,
+    };
+    let united: FxHashSet<&str> = (cx.module.classes.values())
+        .flat_map(|c| c.attr_stores.iter())
+        .filter(|(_, s)| several(s))
+        .map(|(a, _)| &**a)
+        .collect();
+    let mut stores: FxHashMap<Option<String>, NamedStores> = FxHashMap::default();
+    let mut at_stores: FxHashMap<(usize, BlockId), Vec<InputGuard>> = FxHashMap::default();
+    let functions = cx.ir().functions.iter().enumerate();
+    for (function, f) in functions.filter(|_| !united.is_empty()) {
+        let found = function_stores(cx, function, f);
+        let united_store = |(n, s): &&(Option<String>, AttrBinding)| {
+            s.own.is_some() && !s.init && n.as_deref().is_some_and(|n| united.contains(n))
+        };
+        let bound: Vec<BlockId> = found
+            .iter()
+            .filter(united_store)
+            .map(|(_, s)| s.block)
+            .collect();
+        if !bound.is_empty() {
+            let shape = FnShape::new(f);
+            let key = FuncKey {
+                module: cx.module_name().to_owned(),
+                qualname: func_qualname(f).to_owned(),
+            };
+            let binder = Extractor::new(&shape, &key, cx, path, contracts, opt_in, cell_aliases);
+            let inputs = binder.guard_inputs();
+            for block in bound {
+                let facts = || binder.guards.facts_at(&inputs, block);
+                at_stores.entry((function, block)).or_insert_with(facts);
+            }
+        }
+        for (name, store) in found {
+            let named = stores.entry(name).or_default();
+            match store.own.clone() {
+                Some(class) => named.own.entry(class).or_default().push(store),
+                None => named.other.push(store),
+            }
+        }
+    }
+    let _ = cx.binding_tests.stores.set(stores);
+    let _ = cx.binding_tests.at_stores.set(at_stores);
+}
+
+/// The stores and deletions of attributes the function `f` (the `function`-th of its module)
+/// makes ([`prepare_binding_tests`]), each with the attribute it names, `None` for one that
+/// may name any: a name heki cannot read, or a write through a namespace the function loads.
+fn function_stores(
+    cx: &TypeCtx<'_>,
+    function: usize,
+    f: &IrFunction,
+) -> Vec<(Option<String>, AttrBinding)> {
+    let insts = || (f.blocks.iter()).flat_map(|b| b.insts.iter().map(move |i| (b.id, i)));
+    let may_store = |kind: &InstKind| match kind {
+        InstKind::AttrStore { .. } | InstKind::AttrDelete { .. } => true,
+        InstKind::AttrLoad { attr, .. } => attr == "__dict__",
+        InstKind::Call { callee, .. } => {
+            callee.ends_with("setattr") || callee.ends_with("delattr") || callee.ends_with("vars")
+        }
+        InstKind::MethodCall { method, .. } => {
+            matches!(method.as_str(), "__setattr__" | "__delattr__")
+        }
+        _ => false,
+    };
+    if !insts().any(|(_, i)| may_store(&i.kind)) {
+        return Vec::new();
+    }
+    let inferred = cx.infer_types(f);
+    let vals = inferred.vals();
+    let defs: FxHashMap<VarId, &Inst> = insts()
+        .filter_map(|(_, i)| Some((i.kind.dst()?, i)))
+        .collect();
+    let def = |v: VarId| defs.get(&v).copied();
+    let key = |v: VarId| stores::key_name(cx, f, v, &def, &vals);
+    let method = (cx.owner_fqn(f))
+        .filter(|_| !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any));
+    let selfs = match (&method, f.params.first()) {
+        (Some(_), Some(p)) => self_aliases(f, p.var),
+        _ => FxHashSet::default(),
+    };
+    let mut uses: FxHashMap<VarId, Vec<&InstKind>> = FxHashMap::default();
+    for (_, i) in insts() {
+        for v in i.kind.operands() {
+            uses.entry(v).or_default().push(&i.kind);
+        }
+    }
+    // The namespace a load gives, and the copies holding it (`state = vars(obj)`).
+    let namespace = |dst: VarId| {
+        let copies = uses
+            .get(&dst)
+            .into_iter()
+            .flatten()
+            .filter_map(|k| match k {
+                InstKind::Copy { dst, .. } => Some(*dst),
+                _ => None,
+            });
+        copies.chain([dst]).collect::<FxHashSet<VarId>>()
+    };
+    let writes_through = |dst: VarId| {
+        let ns = namespace(dst);
+        (ns.iter().filter_map(|v| uses.get(v)).flatten()).any(|kind| {
+            !matches!(
+                stores::namespace_op(kind, &ns, key),
+                stores::NamespaceOp::Reads
+            )
+        })
+    };
+    let value_classes = |v: VarId| match inferred.stored(v) {
+        None => Some(Vec::new()),
+        Some(t) => known_classes(t.and_then(Ty::val)),
+    };
+    let mut out = Vec::new();
+    for (block, inst) in insts() {
+        let (obj, name, classes, deletes) = match stores::attr_op(&inst.kind, |v| vals.get(&v), key)
+        {
+            Some(stores::AttrOp::Store {
+                obj, name, value, ..
+            }) => (obj, name, value_classes(value), false),
+            Some(stores::AttrOp::Delete { obj, name }) => (obj, name, Some(Vec::new()), true),
+            Some(stores::AttrOp::Namespace { dst, obj }) if writes_through(dst) => {
+                (obj, AttrName::Unknown, None, false)
+            }
+            _ => continue,
+        };
+        let name = match name {
+            AttrName::Named(n) => Some(n.into_owned()),
+            _ => None,
+        };
+        let store = AttrBinding {
+            function,
+            block,
+            own: method.clone().filter(|_| selfs.contains(&obj)),
+            receiver: known_classes(vals.get(&obj).cloned()),
+            classes,
+            init: matches!(f.name.as_str(), "__init__" | "__post_init__"),
+            deletes,
+        };
+        out.push((name, store));
+    }
+    out
+}
+
 struct Extractor<'a> {
     f: &'a IrFunction,
     shape: &'a FnShape<'a>,
@@ -1603,6 +1846,10 @@ struct Extractor<'a> {
     alternative_calls: FxHashSet<Position>,
     /// While [`Self::one_of_calls`] records a call's target: which one it is.
     one_of: Option<crate::OneOfTarget>,
+    /// While [`Self::one_of_calls`] records a library target the call leaves out
+    /// ([`Self::held_alternatives`]): its site is kept ([`CallSite::left_out`]), its effects are
+    /// none of the function's.
+    left_out: bool,
     /// The project calls (`Call` / `MethodCall`), for the sites of the objects they return.
     project_calls: Vec<ProjectCall>,
     contracts: Option<&'a dyn Contracts>,
@@ -2231,6 +2478,7 @@ impl<'a> Extractor<'a> {
             call_classes: FxHashMap::default(),
             alternative_calls: FxHashSet::default(),
             one_of: None,
+            left_out: false,
             project_calls: Vec::new(),
             own_line: OnceCell::new(),
             lambdas: OnceCell::new(),
@@ -2383,6 +2631,34 @@ impl<'a> Extractor<'a> {
             self.summary.cached_result = readonly::memo_cached_result(f, self.cx.module);
         }
         self.summary.result_cache = Some(ResultCache::Memo(Box::new(found.memo)));
+    }
+
+    /// [`walks::local_facts`] of the function.
+    fn walk_facts(&self) -> Option<Box<walks::WalkFacts>> {
+        let calls: Vec<walks::LocalCall<'_>> = (self.project_calls.iter())
+            .map(|c| walks::LocalCall {
+                at: c.at,
+                span: self.sites[c.site].span,
+                candidates: &c.params,
+            })
+            .collect();
+        let external = |at: (BlockId, usize)| match self.callees.get(&at) {
+            Some(Callee::External(symbol)) => Some(symbol.as_str()),
+            _ => None,
+        };
+        let guards_at = |bb: BlockId| self.guards.facts_at(&self.guard_inputs(), bb);
+        let child = |id: FunctionId| FuncKey {
+            module: self.key.module.clone(),
+            qualname: func_qualname(self.cx.ir().function(id)).to_owned(),
+        };
+        walks::local_facts(&walks::LocalInput {
+            f: self.f,
+            shape: self.shape,
+            calls: &calls,
+            external: &external,
+            guards_at: &guards_at,
+            child: &child,
+        })
     }
 
     fn guard_inputs(&self) -> GuardInputs<'_, 'a> {
@@ -2539,7 +2815,7 @@ impl<'a> Extractor<'a> {
         let class = self.cx.module.param_class(self.cx.project, self.f, p)?;
         (self.cx.project)
             .is_project_class(&class)
-            .then(|| self.cx.project.lineage(&class, false))
+            .then(|| self.cx.project.lineage(&class))
     }
 
     /// `fact` as an argument binding keeps it ([`ArgBinding::fact`]): the flags the catalog
@@ -4087,7 +4363,7 @@ impl<'a> Extractor<'a> {
                     if let Some((named, _)) =
                         project.class_alias(class, method, self.cx.asker()) =>
                 {
-                    let fqn = project.object_named(named, self.cx.asker());
+                    let fqn = project.object_named(&named, self.cx.asker());
                     project.is_project_class(&fqn).then_some(fqn)
                 }
                 recv => self
@@ -4199,10 +4475,9 @@ impl<'a> Extractor<'a> {
             return (None, false);
         }
         match self.val(var) {
-            Some(Val::Inst(class, reach)) => (
-                Some(self.cx.project.lineage(class, false)),
-                reach.is_exact(),
-            ),
+            Some(Val::Inst(class, reach)) => {
+                (Some(self.cx.project.lineage(class)), reach.is_exact())
+            }
             _ => (None, false),
         }
     }
@@ -4279,7 +4554,7 @@ impl<'a> Extractor<'a> {
                     Some(HeldClasses {
                         attr: attr.clone(),
                         classes: (t.members().iter())
-                            .map(|m| self.cx.project.lineage(&m.class, false))
+                            .map(|m| self.cx.project.lineage(&m.class))
                             .collect(),
                     })
                 }
@@ -4692,6 +4967,9 @@ impl<'a> Extractor<'a> {
         if self.opt_in.task_scopes {
             self.task_scope_facts();
         }
+        if self.opt_in.path_changes {
+            self.path_change_facts();
+        }
         if self.opt_in.call_cycles {
             self.summary.error_report = cli_boundary::of_function(self.shape, self.cx, &self.types);
         }
@@ -4764,6 +5042,9 @@ impl<'a> Extractor<'a> {
                 },
                 &calls,
             );
+        }
+        if self.contracts.is_some_and(|c| c.walks()) {
+            self.summary.walks = self.walk_facts();
         }
         self.iterations();
         if self.opt_in.iterations {
@@ -4883,7 +5164,22 @@ impl<'a> Extractor<'a> {
                     given.is_none_or(is_constant)
                 })
         };
+        let flagged = |row: &heki_kb::RaisesRow| {
+            !spread
+                && row.unless.iter().any(|a| {
+                    let by_name = passed
+                        .kwargs
+                        .iter()
+                        .find(|(n, _)| n.as_deref() == Some(&a.name));
+                    let at = usize::from(a.index) + usize::from(recv.is_none());
+                    let given = by_name.map(|(_, v)| v).or_else(|| passed.args.get(at));
+                    given.is_some_and(|v| {
+                        self.arg_fact(*v).literal == Some(heki_kb::LiteralValue::Bool(true))
+                    })
+                })
+        };
         let rows = (entry.raises.iter())
+            .filter(|r| !flagged(r))
             .filter(|r| {
                 r.on == heki_kb::RaisesOn::Environment
                     || if r.arguments.is_empty() {
@@ -5079,6 +5375,23 @@ impl<'a> Extractor<'a> {
     /// The task scopes a context-manager generator holds at its yields
     /// ([`EffectSummary::task_scopes`]; [`EffectSummary::holds_task_scope`] before the calls of
     /// project context managers are joined).
+    /// The paths the function changes itself whenever it returns normally
+    /// (`EffectSummary::path_changes`, [`fs_paths::own_changes`]); the propagation adds those
+    /// of its calls.
+    fn path_change_facts(&mut self) {
+        let px = fs_paths::PathCx {
+            tcx: self.cx,
+            shape: self.shape,
+            key: self.key,
+            types: &self.types,
+        };
+        let every = |at| self.must_run.get(&at).is_some_and(|run| run.called);
+        let changes = fs_paths::own_changes(&px, &self.live, self.path, every);
+        if !changes.0.is_empty() {
+            self.summary.path_changes = Some(Box::new(changes));
+        }
+    }
+
     fn task_scope_facts(&mut self) {
         if self.f.owner_class.is_some()
             && matches!(self.f.name.as_str(), "__aenter__" | "__enter__")
@@ -7711,16 +8024,31 @@ impl<'a> Extractor<'a> {
                 self.specials_run_project_code(&specials)
             }
         });
+        // An instance the constructor made is new when its own construction runs only plain
+        // initializers, which keep nothing of it.
         let made = |class: &str, exact: bool, attr: &str| {
-            let Constructor::KeepsNothing { containers } = self.constructor(class, exact) else {
+            let Constructor::KeepsNothing {
+                containers,
+                instances,
+                ..
+            } = self.constructor(class, exact)
+            else {
                 return None;
             };
-            let kind = containers
-                .iter()
-                .find_map(|(a, k)| (&**a == attr).then_some(*k))?;
+            let named = |a: &str| a == attr;
+            let plain = |built| matches!(built, Constructor::KeepsNothing { plain: true, .. });
+            let new_instance =
+                |c: &str| self.cx.project.is_project_class(c) && plain(self.constructor(c, true));
+            let part = (containers.iter())
+                .find_map(|(a, k)| named(a).then_some(Made::Container(*k)))
+                .or_else(|| {
+                    (instances.iter())
+                        .find(|(a, c)| named(a) && new_instance(c))
+                        .map(|(_, c)| Made::Instance(c.clone()))
+                })?;
             (self.cx.project)
                 .attr_read_finds_stored(class, attr, |base| self.catalog_stores(base))
-                .then_some(kind)
+                .then_some(part)
         };
         let (answers, returned) = rec.resolve(
             self.shape,
@@ -8052,7 +8380,7 @@ impl<'a> Extractor<'a> {
         if NAMESPACE_ATTRS.contains(&attr.as_str()) || !self.may_be_new(*obj) {
             return None;
         }
-        self.rec.container_read(read, *obj, attr);
+        self.rec.part_read(read, *obj, attr);
         self.added.insert(self.at(), how.1);
         Some(Escape::Added(var, how.0))
     }
@@ -8063,6 +8391,91 @@ impl<'a> Extractor<'a> {
         if self.track && self.may_hold_or_read_new(obj) {
             let attr = attr.filter(|a| !NAMESPACE_ATTRS.contains(a));
             self.rec.write(self.at(), obj, attr);
+        }
+    }
+
+    /// Ask about the object `var` holds just before the current instruction, for a write
+    /// changing in place what its attribute `changing` holds (`None`: any other question), when
+    /// the answer can be anything but "no" ([`Self::trackable`]), or `var` is what a read of an
+    /// attribute of an object that may be new gives, which may be a part its constructor made
+    /// (`Recorder::part_read`). The query id.
+    fn ask(&mut self, var: VarId, changing: Option<&str>) -> Option<usize> {
+        if !self.track {
+            return None;
+        }
+        if !self.trackable(var) {
+            let shape = self.shape;
+            let read = shape.copy_root(var);
+            let Some(InstKind::AttrLoad { obj, attr, .. }) = shape.inst(read).map(|i| &i.kind)
+            else {
+                return None;
+            };
+            if NAMESPACE_ATTRS.contains(&attr.as_str()) || !self.may_be_new(*obj) {
+                return None;
+            }
+            self.rec.part_read(read, *obj, attr);
+        }
+        Some(self.rec.query(self.at(), var, changing))
+    }
+
+    /// The object and attribute `var` is the value of, through copies (`order.data`), when
+    /// the object is a parameter or may be new.
+    fn part_of(&self, var: VarId) -> Option<(VarId, &'a str)> {
+        let shape = self.shape;
+        match shape.inst(shape.copy_root(var)).map(|i| &i.kind) {
+            Some(InstKind::AttrLoad { obj, attr, .. })
+                if !NAMESPACE_ATTRS.contains(&attr.as_str()) && self.holds_parts(*obj) =>
+            {
+                Some((*obj, attr.as_str()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the object `obj` holds is a parameter, may be new, or is read out of an attribute
+    /// of an object that may be new (a part its constructor may have made): one whose parts a
+    /// question may ask about.
+    fn holds_parts(&self, obj: VarId) -> bool {
+        let read_out_of_new = || {
+            matches!(self.shape.inst(self.shape.copy_root(obj)).map(|i| &i.kind),
+                Some(InstKind::AttrLoad { obj: holder, .. }) if self.may_be_new(*holder))
+        };
+        matches!(self.param_alias.get(&obj), Some((_, None)))
+            || self.may_be_new(obj)
+            || read_out_of_new()
+    }
+
+    /// Whether `obj` holds a container or an object the function made (a display, or a value
+    /// that may be new): a store into it keeps nothing outside the function's own objects.
+    fn locally_made(&self, obj: VarId) -> bool {
+        let made = self.shape.inst(self.shape.copy_root(obj)).map(|i| &i.kind);
+        matches!(
+            made,
+            Some(InstKind::AllocBuiltin { .. } | InstKind::DictLiteral { .. })
+        ) || self.may_be_new(obj)
+    }
+
+    /// Record a store of `value` at the current instruction (an attribute, a global, a cell, an
+    /// item, an element added to a container, a yield) into `into` (`None`: no object) when it is
+    /// the value of an attribute of an object ([`Self::part_of`]): the object stays new, but what
+    /// the attribute holds may be anyone's from then on. A store into an object the function
+    /// made keeps it among the function's own objects.
+    fn store_part(&mut self, value: VarId, into: Option<VarId>) {
+        if !self.track || into.is_some_and(|c| self.locally_made(c)) {
+            return;
+        }
+        // A display stored holds what it is made of (`QUEUE.append({"order": o.data})`).
+        let shape = self.shape;
+        let held = match shape.inst(shape.copy_root(value)).map(|i| &i.kind) {
+            Some(kind @ (InstKind::AllocBuiltin { .. } | InstKind::DictLiteral { .. })) => {
+                kind.operands()
+            }
+            _ => vec![value],
+        };
+        let parts: Vec<(VarId, &str)> = held.into_iter().filter_map(|v| self.part_of(v)).collect();
+        for (obj, attr) in parts {
+            let known = self.guards.facts_at(&self.guard_inputs(), self.pos.0);
+            self.rec.part_stored(self.at(), obj, attr, known);
         }
     }
 
@@ -8082,6 +8495,10 @@ impl<'a> Extractor<'a> {
                     .link_holder(*obj, attr)
                     .map_or(Escape::Definite, Escape::Into);
                 self.escape(*value, how);
+                self.store_part(*value, Some(*obj));
+                if self.track && self.holds_parts(*obj) {
+                    self.rec.part_rebound(self.at(), *obj, attr);
+                }
                 self.attr_written(*obj, Some(attr));
             }
             InstKind::AttrDelete { obj, attr } => self.attr_written(*obj, Some(attr)),
@@ -8090,12 +8507,15 @@ impl<'a> Extractor<'a> {
             }
             InstKind::StoreGlobal { value, .. }
             | InstKind::StoreDeref { value, .. }
-            | InstKind::YieldFrom { value, .. }
-            | InstKind::Await { value, .. }
-            | InstKind::EnterWith { mgr: value, .. }
             | InstKind::Yield {
                 value: Some(value), ..
-            } => self.escape(*value, Escape::Definite),
+            } => {
+                self.escape(*value, Escape::Definite);
+                self.store_part(*value, None);
+            }
+            InstKind::YieldFrom { value, .. }
+            | InstKind::Await { value, .. }
+            | InstKind::EnterWith { mgr: value, .. } => self.escape(*value, Escape::Definite),
             // A slice store iterates the value, which may run code of the project that keeps it.
             InstKind::SubscriptStore {
                 obj,
@@ -8117,6 +8537,7 @@ impl<'a> Extractor<'a> {
                 let how = how.unwrap_or(Escape::Definite);
                 self.escape(*index, how.clone());
                 self.escape(*value, how);
+                self.store_part(*value, Some(*obj));
             }
             // The targets an unpacking binds hold the elements; the display is never seen.
             InstKind::AllocBuiltin { dst, .. } if self.unpacked_displays.contains(dst) => {}
@@ -8177,7 +8598,8 @@ impl<'a> Extractor<'a> {
         if self.opt_in.locks {
             self.lock_acquired((bb, index), kind, span);
         }
-        if self.opt_in.locks || self.opt_in.exclusive {
+        // `EFF125` asks whether a function may bind the name of a path its caller holds open.
+        if self.opt_in.locks || self.opt_in.exclusive || self.opt_in.path_changes {
             self.name_rebound(kind);
         }
         if self.opt_in.exclusive {
@@ -8450,6 +8872,8 @@ impl<'a> Extractor<'a> {
                 };
                 match alternatives {
                     Some(alternatives) => {
+                        let facts = self.guards.facts_at(&self.guard_inputs(), bb);
+                        let alternatives = self.held_alternatives(alternatives, *recv, &facts);
                         self.one_of_calls((bb, index), method, alternatives, &call);
                     }
                     None => self.call_inst((bb, index), method, callee, &call),
@@ -8628,7 +9052,10 @@ impl<'a> Extractor<'a> {
                 _ => None,
             };
             match alternatives {
-                Some(alternatives) => self.one_of_calls((bb, index), callee, alternatives, &call),
+                Some(alternatives) => {
+                    let alternatives = alternatives.into_iter().map(|c| (c, false)).collect();
+                    self.one_of_calls((bb, index), callee, alternatives, &call);
+                }
                 None => self.call_inst((bb, index), callee, target, &call),
             }
             return;
@@ -8721,7 +9148,10 @@ impl<'a> Extractor<'a> {
         };
         self.deep_copy(&target, call.passed(), span);
         match alternatives {
-            Some(alternatives) => self.one_of_calls((bb, index), callee, alternatives, &call),
+            Some(alternatives) => {
+                let alternatives = alternatives.into_iter().map(|c| (c, false)).collect();
+                self.one_of_calls((bb, index), callee, alternatives, &call);
+            }
             None => self.call_inst((bb, index), callee, target, &call),
         }
     }
@@ -8736,19 +9166,24 @@ impl<'a> Extractor<'a> {
         &mut self,
         (bb, index): Position,
         name: &str,
-        alternatives: Vec<Alternative>,
+        alternatives: Vec<(Alternative, bool)>,
         call: &Call<'_>,
     ) {
         self.alternative_calls.insert((bb, index));
         let alternatives = self.callable_alternatives(alternatives, call);
+        // A target is left out only beside a target that runs (`Self::held_alternatives`): not
+        // once the call can take none of those.
+        let runs = (alternatives.iter()).any(|(a, out)| !out && a.callee != Callee::Unresolved);
         let of = u16::try_from(alternatives.len()).unwrap_or(u16::MAX);
-        for (at, Alternative { callee, member }) in (0..=u16::MAX).zip(alternatives) {
+        for (at, (alternative, left_out)) in (0..=u16::MAX).zip(alternatives) {
+            let Alternative { callee, member, .. } = alternative;
             let on_member = member.as_ref().map(|member| Call {
                 member: Some(member),
                 ..call.clone()
             });
             let before = self.sites.len();
             self.one_of = Some(crate::OneOfTarget { at, of });
+            self.left_out = left_out && runs;
             self.call_inst(
                 (bb, index),
                 name,
@@ -8756,6 +9191,7 @@ impl<'a> Extractor<'a> {
                 on_member.as_ref().unwrap_or(call),
             );
             self.one_of = None;
+            self.left_out = false;
             // The call's own sites, not those of a callable it hands on.
             for site in &mut self.sites[before..] {
                 if site.runs_targets_here() && site.handed_callable.is_none() {
@@ -8766,6 +9202,216 @@ impl<'a> Extractor<'a> {
         // Each alternative recorded its own targets: no one of them is the call's.
         self.callees.insert((bb, index), Callee::Unresolved);
         self.held_calls_complete.insert((bb, index), false);
+    }
+
+    /// The targets of a method call on `recv` running one of several, each with the classes
+    /// whose method it is (`TypeCtx::alternative_method_callees`), as the tests `facts` the
+    /// call's block establishes decide them, each with whether the call leaves it out
+    /// ([`CallSite::left_out`]). A target whose stores passed a test ([`Self::binding_guards`])
+    /// runs where the block establishes the test and is none of the call's where the block makes
+    /// it fail. A library target whose stores' tests the block neither establishes nor rules out
+    /// is left out while another target runs. Tests that would rule out every target decide none.
+    fn held_alternatives(
+        &self,
+        alternatives: Vec<Alternative>,
+        recv: VarId,
+        facts: &[InputGuard],
+    ) -> Vec<(Alternative, bool)> {
+        let fails = |t: &InputGuard| {
+            (facts.iter()).any(|g| g.subject == t.subject && g.test == t.test && g.holds != t.holds)
+        };
+        let held = |callee: &Callee, classes: &[String]| {
+            let bound = self.binding_guards(recv, classes);
+            if bound.iter().any(fails) {
+                TargetHeld::RuledOut
+            } else if bound.iter().all(|t| facts.contains(t))
+                || !matches!(callee, Callee::External(_))
+            {
+                TargetHeld::Runs
+            } else {
+                TargetHeld::LeftOut
+            }
+        };
+        let decided: Vec<(Alternative, TargetHeld)> = (alternatives.into_iter())
+            .map(|a| {
+                let h = held(&a.callee, &a.classes);
+                (a, h)
+            })
+            .collect();
+        let resolved = |(a, _): &&(Alternative, TargetHeld)| a.callee != Callee::Unresolved;
+        let every_out = decided
+            .iter()
+            .filter(resolved)
+            .all(|(_, h)| *h == TargetHeld::RuledOut);
+        let some_run = decided
+            .iter()
+            .filter(resolved)
+            .any(|(_, h)| *h == TargetHeld::Runs);
+        (decided.into_iter())
+            .filter(|(_, h)| every_out || *h != TargetHeld::RuledOut)
+            .map(|(c, h)| (c, h == TargetHeld::LeftOut && some_run))
+            .collect()
+    }
+
+    /// The parameter and the attribute of it that `recv` reads (`self._file`), with the class of
+    /// the parameter's object, when it is one: also through an item a target takes from a tuple
+    /// display (`file, self._file = self._file, None`), which is the display's item.
+    fn receiver_slot(&self, recv: VarId) -> Option<(u8, String, String)> {
+        let shape = self.shape;
+        let item = |inst: &Inst| {
+            if let InstKind::SubscriptLoad {
+                obj,
+                index,
+                is_slice: false,
+                ..
+            } = &inst.kind
+                && let Some(InstKind::Const {
+                    literal: ConstLiteral::Int(at),
+                    ..
+                }) = shape.inst(*index).map(|i| &i.kind)
+                && let Some(InstKind::AllocBuiltin {
+                    kind: BuiltinKind::Tuple | BuiltinKind::List,
+                    elems,
+                    ..
+                }) = shape.inst(shape.copy_root(*obj)).map(|i| &i.kind)
+                && crate::consumption::is_unpacking(shape, *index, inst.span)
+                && shape.first_starred(shape.copy_root(*obj)).is_none()
+            {
+                return usize::try_from(*at)
+                    .ok()
+                    .and_then(|at| elems.get(at).copied());
+            }
+            None
+        };
+        let recv = shape
+            .inst(shape.copy_root(recv))
+            .and_then(item)
+            .unwrap_or(recv);
+        match self.param_slot_alias.get(&recv) {
+            Some((param, Slot::Attr(attr))) => (self.f.params.get(usize::from(*param)))
+                .filter(|p| !p.is_vararg && !p.is_kwarg)
+                .and_then(|p| self.val(p.var))
+                .and_then(|v| {
+                    v.instance_classes()
+                        .first()
+                        .filter(|_| matches!(v, Val::Inst(..)))
+                })
+                .map(|holder| (*param, attr.clone(), holder.clone())),
+            _ => None,
+        }
+    }
+
+    /// The tests of the function's inputs under which the attribute of a parameter's object that
+    /// `recv` reads (`self._file`) holds an instance of one of `classes`: the tests of another
+    /// attribute of the same object, one only its constructor binds, that every store that may
+    /// bind such an instance there has passed, so they hold wherever it is read. With
+    /// `self._file = Path(p).open("rb")` stored only under `isinstance(self._input, PathLike)`,
+    /// and `_input` bound in `__init__` alone, a method of the file runs only where that test
+    /// holds.
+    fn binding_guards(&self, recv: VarId, classes: &[String]) -> Vec<InputGuard> {
+        let Some((param, attr, holder)) = self.receiver_slot(recv) else {
+            return Vec::new();
+        };
+        let each: Vec<Rc<[InputGuard]>> = (classes.iter())
+            .map(|c| self.bound_tests(&holder, &attr, c))
+            .collect();
+        let common = each.first().into_iter().flat_map(|first| first.iter());
+        (common.filter(|g| each.iter().all(|tests| tests.contains(g))))
+            .filter(|g| {
+                (g.subject.attr.as_deref()).is_some_and(|a| !self.stored_attrs.contains(&a))
+            })
+            .map(|g| InputGuard {
+                subject: GuardSubject {
+                    param,
+                    attr: g.subject.attr.clone(),
+                },
+                ..g.clone()
+            })
+            .collect()
+    }
+
+    /// The tests of the attributes of an instance of the project class `holder` (as parameter
+    /// 0) that hold wherever its attribute `attr` holds an instance of `class`
+    /// ([`Self::binding_guards`]): the tests of another attribute that only the constructor
+    /// binds, of its identity with `None`, its class or its equality to literals, that hold at
+    /// every store that may bind such an instance there, each one a method makes through
+    /// `self`. Kept for the module ([`BindingTests::tests`]).
+    fn bound_tests(&self, holder: &str, attr: &str, class: &str) -> Rc<[InputGuard]> {
+        let key = (holder.to_owned(), attr.to_owned(), class.to_owned());
+        let kept = self.cx.binding_tests.tests.borrow().get(&key).cloned();
+        kept.unwrap_or_else(|| {
+            let stable = |g: &InputGuard| {
+                g.subject.param == 0
+                    && lasts(&g.test)
+                    && (g.subject.attr.as_deref())
+                        .is_some_and(|b| b != attr && self.bound_once(holder, b))
+            };
+            let stores = self
+                .module_bindings(holder, attr, Some(class))
+                .unwrap_or_default();
+            let at_stores = self.cx.binding_tests.at_stores.get();
+            let mut common: Option<Vec<InputGuard>> = None;
+            let binding =
+                |s: &&&AttrBinding| (self.cx.project).may_be_instance(s.classes.as_deref(), class);
+            for store in stores.iter().filter(binding) {
+                let tests = at_stores.and_then(|t| t.get(&(store.function, store.block)));
+                let tests: Vec<InputGuard> = (tests.into_iter().flatten())
+                    .filter(|g| stable(g))
+                    .cloned()
+                    .collect();
+                let kept = common.take().unwrap_or_else(|| tests.clone());
+                common = Some(kept.into_iter().filter(|g| tests.contains(g)).collect());
+                if common.as_ref().is_some_and(Vec::is_empty) {
+                    break;
+                }
+            }
+            let found: Rc<[InputGuard]> = common.unwrap_or_default().into();
+            (self.cx.binding_tests.tests.borrow_mut()).insert(key, Rc::clone(&found));
+            found
+        })
+    }
+
+    /// Whether only the constructor (`__init__`, `__post_init__`) binds the attribute `attr` of
+    /// an instance of the project class `holder`, kept for the module
+    /// ([`BindingTests::bound_once`]).
+    fn bound_once(&self, holder: &str, attr: &str) -> bool {
+        let key = (holder.to_owned(), attr.to_owned());
+        let kept = self.cx.binding_tests.bound_once.borrow().get(&key).copied();
+        kept.unwrap_or_else(|| {
+            let found = (self.module_bindings(holder, attr, None))
+                .is_some_and(|stores| matches!(stores.as_slice(), [s] if s.init && !s.deletes));
+            (self.cx.binding_tests.bound_once.borrow_mut()).insert(key, found);
+            found
+        })
+    }
+
+    /// Every binding or deletion of the attribute `attr` on an instance of the project class
+    /// `holder`, when the module's methods of the classes of its family make each through
+    /// `self` ([`ProjectDecls::attr_bound_in_module`], with `value` as it takes it): `None`
+    /// where other code may bind it, a store or deletion of the module through another receiver
+    /// that may be such an instance included.
+    fn module_bindings(
+        &self,
+        holder: &str,
+        attr: &str,
+        value: Option<&str>,
+    ) -> Option<Vec<&'a AttrBinding>> {
+        let module = self.cx.module_name();
+        let family = (self.cx.project).attr_bound_in_module(holder, attr, module, value)?;
+        let stores = self.cx.binding_tests.stores.get();
+        let names = [Some(attr.to_owned()), None];
+        let mut out = Vec::new();
+        for named in names.iter().filter_map(|n| stores.and_then(|s| s.get(n))) {
+            let may_be_holder = |s: &AttrBinding| {
+                (s.receiver.as_ref())
+                    .is_none_or(|classes| classes.iter().any(|c| family.contains(c)))
+            };
+            if named.other.iter().any(may_be_holder) {
+                return None;
+            }
+            out.extend(family.iter().filter_map(|c| named.own.get(c)).flatten());
+        }
+        Some(out)
     }
 
     /// A non-reentrant lock `kind` takes (`LockFacts::acquires`), with the guards on the
@@ -9587,8 +10233,8 @@ impl<'a> Extractor<'a> {
             passed: false,
         };
         // A site waiting for its answer joins the summary once the function is visited.
-        if let Some(holder) = obj.holder.filter(|h| self.track && self.trackable(*h)) {
-            let query = self.rec.query(self.at(), holder);
+        let changing = (!kind.rebinds()).then_some(attr);
+        if let Some(query) = obj.holder.and_then(|h| self.ask(h, changing)) {
             self.pending_sites.push(PendingSite {
                 site,
                 query,
@@ -9967,8 +10613,7 @@ impl<'a> Extractor<'a> {
             name_param,
             entry: entry.map(Box::new),
         };
-        if let Some(obj) = obj.filter(|o| self.track && self.trackable(*o)) {
-            let query = self.rec.query(self.at(), obj);
+        if let Some(query) = obj.and_then(|o| self.ask(o, None)) {
             self.pending_unresolved.push((site, query));
             return;
         }
@@ -11091,8 +11736,7 @@ impl<'a> Extractor<'a> {
             && blind.receiver_params.is_power_of_two()
         {
             blind.member_receiver = Some(Box::default());
-            if self.track && self.trackable(recv) {
-                let query = self.rec.query(self.at(), recv);
+            if let Some(query) = self.ask(recv, None) {
                 self.pending_receivers.push((i, query));
             }
         }
@@ -11529,6 +12173,7 @@ impl<'a> Extractor<'a> {
                         made_by: None,
                         module_member: None,
                         one_of: None,
+                        left_out: false,
                         cleanup: self.in_cleanup(bb, call.span),
                     });
                 }
@@ -11635,7 +12280,7 @@ impl<'a> Extractor<'a> {
                                 && let RunsOn::Member(member) = self.runs_on(&members, key, name)
                                 && !matches!(recv.param, Some((_, None)))
                             {
-                                recv.class = Some(self.cx.project.lineage(&member.class, false));
+                                recv.class = Some(self.cx.project.lineage(&member.class));
                                 recv.exact = member.exact;
                             }
                             recv
@@ -12015,7 +12660,7 @@ impl<'a> Extractor<'a> {
                 self.cx
                     .project
                     .is_project_class(&owner)
-                    .then(|| self.cx.project.lineage(&owner, false))
+                    .then(|| self.cx.project.lineage(&owner))
             })
             .clone()
     }
@@ -12092,7 +12737,7 @@ impl<'a> Extractor<'a> {
         let line = if call.recv_is_self {
             self.own_line()?
         } else {
-            project.lineage(class, true)
+            project.lineage(class)
         };
         let in_line = |c: (&str, &str)| line.mro.iter().any(|m| is(c, m));
         let receiver = callees
@@ -12118,7 +12763,7 @@ impl<'a> Extractor<'a> {
                 let provider = match (class_of(bc), &members[..]) {
                     (_, [_, ..]) => self.member_provider(&members, bc, call),
                     (Some(c), []) if !in_line(c) => {
-                        let provider = project.lineage(&format!("{}.{}", c.0, c.1), false);
+                        let provider = project.lineage(&format!("{}.{}", c.0, c.1));
                         (provider.derives_from(&line) || project.is_protocol(class))
                             .then_some(provider)
                     }
@@ -12227,7 +12872,7 @@ impl<'a> Extractor<'a> {
                 // the function is a method of it no instance of the member outside it runs.
                 let owner = (key.qualname.rsplit_once('.'))
                     .map(|(owner, _)| format!("{}.{owner}", key.module))
-                    .filter(|o| project.lineage(o, false).mro.contains(&member.class))
+                    .filter(|o| project.lineage(o).mro.contains(&member.class))
                     .filter(|o| {
                         let outside = MemberReach::Outside(o.clone());
                         cx.member_targets(&member.class, name, outside).runs(key) == Some(false)
@@ -12248,8 +12893,8 @@ impl<'a> Extractor<'a> {
     ) -> Option<SharedLine> {
         let project = self.cx.project;
         match self.runs_on(members, &bc.callee, call.method?) {
-            RunsOn::Member(member) => Some(project.lineage(&member.class, true)),
-            RunsOn::Override(class) => Some(project.lineage(&class, false)),
+            RunsOn::Member(member) => Some(project.lineage(&member.class)),
+            RunsOn::Override(class) => Some(project.lineage(&class)),
             RunsOn::Several => None,
         }
     }
@@ -13517,6 +14162,7 @@ impl<'a> Extractor<'a> {
             made_by: None,
             module_member: None,
             one_of: None,
+            left_out: false,
             cleanup: self.in_cleanup(bb, span),
         }
     }
@@ -14257,8 +14903,7 @@ impl<'a> Extractor<'a> {
         let site = self.sites.len();
         let deferred = decl.is_generator || decl.is_async && !call.is_awaited;
         for &(pos, var) in handed {
-            if self.track && self.trackable(var) {
-                let query = self.rec.query(self.at(), var);
+            if let Some(query) = self.ask(var, None) {
                 self.pending_args
                     .push((site, callee, usize::from(pos), query));
             }
@@ -14400,6 +15045,12 @@ impl<'a> Extractor<'a> {
             .chain(kwargs.iter().map(|(_, v)| v))
         {
             self.escape(*v, Escape::Definite);
+        }
+        // A builtin container's method storing what it is handed (`KEPT.append(order.data)`).
+        if stored_into_container(symbol).is_some() {
+            for v in args {
+                self.store_part(*v, recv);
+            }
         }
     }
 
@@ -14873,7 +15524,10 @@ impl<'a> Extractor<'a> {
             Some(_) => Vec::new(),
             None => self.value_guards(&symbol, entry, passed, &effects),
         };
-        for e in effects.iter().chain(guarded.into_iter().flatten()) {
+        // A target the call leaves out has no effect of the function's: its site alone stays.
+        let left_out = self.left_out;
+        let may = effects.iter().chain(guarded.into_iter().flatten());
+        for e in may.filter(|_| !left_out) {
             let mut guards = crate::EffectGuards {
                 bounded_queue: own_param.filter(|_| !effects.contains(e)),
                 ..occurrence_of(e)
@@ -14897,7 +15551,10 @@ impl<'a> Extractor<'a> {
             let cleanup = self.in_cleanup(bb, span);
             self.summary.add_way(*e, needs, cleanup, chain, true);
         }
-        for w in while_full.iter().filter(|_| own_param.is_none()) {
+        for w in while_full
+            .iter()
+            .filter(|_| own_param.is_none() && !left_out)
+        {
             for e in &w.effects {
                 self.summary.capacity_waits.push(CapacityWait {
                     wait: WhileFull {
@@ -14942,6 +15599,7 @@ impl<'a> Extractor<'a> {
         };
         let mut site = self.site(bb, target, is_awaited, span);
         site.complete &= own;
+        site.left_out = left_out;
         // A patch in force may have replaced the call by a double.
         if let Some(hop) = hop.filter(|_| !site.under_patch) {
             for e in must {
@@ -15958,6 +16616,7 @@ fn role_site(
         made_by: Some(site.span),
         module_member: None,
         one_of: None,
+        left_out: false,
         cleanup: site.cleanup,
     }
 }
@@ -16663,6 +17322,7 @@ impl CallSite {
             made_by: None,
             module_member: None,
             one_of: None,
+            left_out: false,
             cleanup: false,
         }
     }

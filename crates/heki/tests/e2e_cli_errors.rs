@@ -102,7 +102,7 @@ fn configuration_errors_name_the_fix_and_the_section() {
             "[tool.heki]\nnope = 1\n",
             &[
                 "error: pyproject.toml:5:1: unknown key `nope` in [tool.heki]",
-                "  = help: expected one of `baseline`, `cache-dir`, `call-owners`, `call-owners-defaults`, `ecosystem`, `effect-boundaries`, `effect-boundaries-defaults`, `exclude`, `extend-exclude`, `groups`, `import-boundaries`, `import-boundaries-defaults`, `imports`, `include`, `invalidation`, `invalidation-defaults`, `lambda-parameters`, `library-types`, `lint`, `read-owners`, `read-owners-defaults`, `readonly-returns`, `readonly-returns-defaults`, `required-version`, `src`, `target-version`, `write-owners`, `write-owners-defaults`",
+                "  = help: expected one of `baseline`, `cache-dir`, `call-owners`, `call-owners-defaults`, `ecosystem`, `effect-boundaries`, `effect-boundaries-defaults`, `exclude`, `extend-exclude`, `groups`, `import-boundaries`, `import-boundaries-defaults`, `imports`, `include`, `invalidation`, `invalidation-defaults`, `lambda-parameters`, `library-types`, `lint`, `read-owners`, `read-owners-defaults`, `readonly-returns`, `readonly-returns-defaults`, `required-version`, `src`, `target-version`, `walk-mirrors`, `walk-mirrors-defaults`, `write-owners`, `write-owners-defaults`",
                 &docs("configuration/#top-level-settings"),
             ],
         ),
@@ -472,7 +472,7 @@ fn contract_errors_point_at_the_value() {
         (
             "[[tool.heki.write-owners]]\nname = \"s\"\ntargets = [\"M.f\"]\nunresolved = \"reprot\"\n".to_owned(),
             vec![
-                "error: pyproject.toml:7:14: unknown `unresolved` value `reprot` in write-owners `s` (expected `ignore`, `report`, or `unique`)",
+                "error: pyproject.toml:7:14: unknown `unresolved` value `reprot` in write-owners `s` (expected `unique`, `ignore`, or `report`)",
                 "  = help: did you mean `report`?",
             ],
             "configuration/#write-owners",
@@ -772,7 +772,7 @@ fn every_contract_and_defaults_table_is_checked_whatever_rules_run() {
             None,
             every_rule,
             vec![
-                "error: pyproject.toml:5:14: unknown `unresolved` value `reprot` in write-owners-defaults (expected `ignore`, `report`, or `unique`)",
+                "error: pyproject.toml:5:14: unknown `unresolved` value `reprot` in write-owners-defaults (expected `unique`, `ignore`, or `report`)",
                 "  = help: did you mean `report`?",
             ],
             "configuration/#write-owners",

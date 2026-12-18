@@ -315,25 +315,27 @@ impl<'a> Extractor<'a> {
         })
     }
 
-    /// The alternatives of a call running one of several ([`Self::one_of_calls`]) without
-    /// those whose every project target the call cannot take ([`Self::callable_targets`]), as
-    /// a call of all their targets drops them: a call no alternative can take keeps them all.
+    /// The alternatives of a call running one of several ([`Self::one_of_calls`]), each with
+    /// whether the call leaves it out, without those whose every project target the call cannot
+    /// take ([`Self::callable_targets`]), as a call of all their targets drops them: a call no
+    /// alternative can take keeps them all.
     pub(super) fn callable_alternatives(
         &self,
-        alternatives: Vec<Alternative>,
+        alternatives: Vec<(Alternative, bool)>,
         call: &Call<'_>,
-    ) -> Vec<Alternative> {
+    ) -> Vec<(Alternative, bool)> {
         let passed = self.passed_keywords(call);
         let kept: Vec<bool> = (alternatives.iter())
-            .map(|a| match &a.callee {
+            .map(|(a, _)| match &a.callee {
                 Callee::Project(keys, binds_recv) => {
                     (keys.iter()).any(|k| self.takes(call, k, *binds_recv, &passed))
                 }
                 _ => true,
             })
             .collect();
-        let resolved =
-            |(a, kept): (&Alternative, &bool)| *kept && !matches!(a.callee, Callee::Unresolved);
+        let resolved = |((a, _), kept): (&(Alternative, bool), &bool)| {
+            *kept && !matches!(a.callee, Callee::Unresolved)
+        };
         let keep_all = !alternatives.iter().zip(&kept).any(resolved);
         (alternatives.into_iter().zip(kept))
             .filter_map(|(a, kept)| (keep_all || kept).then_some(a))
