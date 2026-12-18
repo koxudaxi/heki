@@ -168,7 +168,7 @@ fn a_listed_contract_rule_fails_the_run_whatever_its_table_says() {
         &format!(
             "[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n\n[tool.heki.lint]\n{lint}\n\
              [[tool.heki.import-boundaries]]\nname = \"o\"\nimporters = [\"pkg.a\"]\n\
-             forbidden-imports = [\"pkg.b\"]\n"
+             forbid-imports = [\"pkg.b\"]\n"
         ),
     )
     .write("pkg/__init__.py", "")

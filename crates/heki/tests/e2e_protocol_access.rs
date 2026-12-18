@@ -1462,8 +1462,11 @@ fn a_boundary_covers_the_accesses_through_a_protocol_only_its_family_implements(
 }
 
 /// A call through a protocol only the target's family implements calls the target only when
-/// each method it may run is one, as a call through the class does: `Impl` runs the `build` of
-/// a base outside the family, and only the override in `Sub` is a target.
+/// each method it may run is one the target names by its definition: `Impl` runs the `build` of
+/// a base outside the family, and only the override in `Sub` is a target's own (an
+/// implementation heki does not list, deriving from a library class, may run the base's
+/// `build` too). A call through `Impl` runs what `Impl.build` names, and one through the base
+/// may run the base's `build` on an instance of the base, which no target names.
 #[test]
 fn a_call_through_a_protocol_calls_a_target_only_when_each_method_it_runs_is_one() {
     let p = Project::new("protocol_family_inherited_method");
@@ -1478,11 +1481,12 @@ fn a_call_through_a_protocol_calls_a_target_only_when_each_method_it_runs_is_one
     )
     .write(
         "pkg/use.py",
-        "from pkg.host import Host, Impl, Sub\n\n\ndef through_protocol(h: Host) -> None:\n    h.build()\n\n\ndef through_class(i: Impl) -> None:\n    i.build()\n\n\ndef through_subclass(s: Sub) -> None:\n    s.build()\n",
+        "from pkg.host import Base, Host, Impl, Sub\n\n\ndef through_protocol(h: Host) -> None:\n    h.build()\n\n\ndef through_class(i: Impl) -> None:\n    i.build()\n\n\ndef through_subclass(s: Sub) -> None:\n    s.build()\n\n\ndef through_base(b: Base) -> None:\n    b.build()\n",
     );
     assert_eq!(
         concise(&p),
         vec![
+            "pkg/use.py:9:5: MUT204 [error, heuristic] `through_class` calls `pkg.host.Impl.build` outside the call owners of `build`",
             "pkg/use.py:13:5: MUT204 [error, heuristic] `through_subclass` calls `pkg.host.Impl.build` outside the call owners of `build`",
         ]
     );
@@ -1940,4 +1944,133 @@ fn type_of_a_value_typed_with_an_allowed_protocol_is_allowed_as_the_value_is() {
         .map(|(f, r)| ((*f).to_owned(), (*r).to_owned()))
         .collect();
     assert_eq!(reported, expected);
+}
+
+const LIBRARY_BASE_STREAMS: &str = r#"from io import StringIO
+from typing import Protocol
+
+from pkg.bases import Base
+
+
+class Stream(Protocol):
+    def flush(self) -> None: ...
+    def close(self) -> None: ...
+    def write(self, text: str) -> int: ...
+
+
+class Rewinding(Protocol):
+    def flush(self) -> None: ...
+    def tell(self) -> int: ...
+
+
+class Draining(Protocol):
+    def flush(self) -> None: ...
+    def drain(self) -> None: ...
+
+
+class Closing(Protocol):
+    def flush(self) -> None: ...
+    def shut(self) -> None: ...
+
+
+class Syncing(Protocol):
+    def flush(self, *, durable: bool = False) -> None: ...
+    def close(self) -> None: ...
+
+
+class Writer:
+    def flush(self, *, durable: bool = False) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+    def tell(self) -> int:
+        return 0
+
+    def write(self, text: str) -> int:
+        return len(text)
+
+    def drain(self) -> None:
+        pass
+
+    def shut(self) -> None:
+        pass
+
+
+class Buffer(StringIO):
+    pass
+
+
+class Pipe(Base):
+    pass
+
+
+class Failure(Exception):
+    def drain(self) -> None:
+        pass
+
+
+class Plain:
+    def flush(self) -> None:
+        pass
+
+    def shut(self) -> None:
+        pass
+
+
+def owner(w: Writer) -> None:
+    w.flush()
+"#;
+
+const LIBRARY_BASE_USE: &str = r#"from pkg.streams import Closing, Draining, Rewinding, Stream, Syncing
+
+
+def through_a_library_base(stream: Stream) -> None:
+    stream.flush()
+
+
+def through_a_project_base_in_another_module(stream: Rewinding) -> None:
+    stream.flush()
+
+
+def a_library_base_without_the_name(stream: Draining) -> None:
+    stream.flush()
+
+
+def through_a_plain_class(stream: Closing) -> None:
+    stream.flush()
+
+
+def a_library_method_without_the_keyword(stream: Syncing) -> None:
+    stream.flush(durable=True)
+"#;
+
+/// A class implements a protocol also with the members a base outside the project gives its
+/// instances, as that base's stubs declare them: `Buffer(io.StringIO)` has `flush`, `close` and
+/// `write`, whose stub takes the one position a call through `Stream` passes, and `Pipe` has
+/// `flush` and `tell` through a project base in another module deriving from `StringIO`, so a
+/// call through `Stream` or `Rewinding` may run them, not only `Writer.flush`, as for a class
+/// defining the members itself (`Plain`). `StringIO` has no `drain`, and `Exception` no `flush`:
+/// the call through `Draining` is still one of `Writer.flush` alone. Nor does the stub of
+/// `StringIO.flush` take the keyword a call through `Syncing` may pass, which only
+/// `Writer.flush` binds.
+#[test]
+fn a_class_implements_a_protocol_with_the_members_a_library_base_gives_it() {
+    let p = Project::new("protocol-library-base");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"writers\"\ntargets = [\"pkg.streams.Writer.flush\"]\nallowed-callers = [\"pkg.streams.owner\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/bases.py", "from io import StringIO\n\n\nclass Base(StringIO):\n    pass\n")
+    .write("pkg/streams.py", LIBRARY_BASE_STREAMS)
+    .write("pkg/use.py", LIBRARY_BASE_USE);
+    assert_eq!(
+        concise(&p),
+        [
+            "pkg/use.py:13:5: MUT204 [error, heuristic] `a_library_base_without_the_name` calls `pkg.streams.Writer.flush` outside the call owners of `writers`",
+            "pkg/use.py:21:5: MUT204 [error, heuristic] `a_library_method_without_the_keyword` calls `pkg.streams.Writer.flush` outside the call owners of `writers`",
+        ]
+    );
 }

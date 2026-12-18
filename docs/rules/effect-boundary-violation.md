@@ -8,7 +8,7 @@ Reaching a forbidden effect (directly or through calls) from a declared `effect-
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. Of 43 sampled reports (round 6, 2026-12-17), 98% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks the functions of a declared effect boundary (`[[tool.heki.effect-boundaries]]`): they
@@ -86,7 +86,8 @@ count for a read.
     attribute read the ecosystem catalog tags `environment` (`os.getenv`, `platform.system`,
     `importlib.util.find_spec`, `os.environ`, `sys.platform`, `sys.version_info`, ...). A call of `importlib.import_module` or
     `importlib.util.find_spec` that imports a module of the project reads no environment: every
-    text its name may hold names a project module (`"pkg.config"`, a module constant), or
+    text its name may hold names a project module (`"pkg.config"`, a module constant, a value of
+    a module's table of strings, a string the parameter's `Literal` annotation allows), or
     starts with a project package and a dot (`f"pkg.parser.{name}"`, `"pkg.parser." + name`),
     and the packages along the name lead the import to the project's module, or under the
     package to the project's directories alone: a package whose `__path__` a module of the

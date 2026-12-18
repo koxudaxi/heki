@@ -91,8 +91,9 @@ every exact group, and `--focus types --diff` prints them as a patch
   `fail-on = "warning"` would make fail it.
   When contract candidates are listed, a note says that they are invariants the code keeps today,
   not architectural intent: adopt only the boundaries you intend to keep. It says that each table
-  sets a `message` and `fail = true`, and asks to consider a `CODEOWNERS`-protected `heki.toml`,
-  with the legacy violations of a stricter wall in a Ratchet baseline, not in an `allowed-*` list.
+  sets a `message` and that its reports fail `heki check`, and asks to consider a
+  `CODEOWNERS`-protected `heki.toml`, with the legacy violations of a stricter wall in a Ratchet
+  baseline, not in an allowed list.
   When the paths given leave out Python files below the project root, the note names them: heki
   takes the files it analyzed as the whole project, so what it says about callers, readers, and
   writers holds for those files only. It counts up to 50 such files, among the first 10,000
@@ -101,7 +102,11 @@ every exact group, and `--focus types --diff` prints them as a patch
   `[tool.heki...]` tables in a `pyproject.toml`, tables at the top level in `heki.toml`,
   `.heki.toml`, or a `--config` file. Without a configuration file, the keys go into a new
   `pyproject.toml`. The block only adds: an array the file already sets is written whole, with
-  the additions named in a comment, since TOML cannot append to an array.
+  the additions named in a comment, since TOML cannot append to an array. A contract table that
+  sets `unresolved = "ignore"` or `own-receiver = "allow"` says why in a comment after the key:
+  the first access heki cannot tie to a class (`# 1 write on an object of unknown class (MUT205):
+  app/admin.py:14`), what heki may not see, that the configuration ignores the rule of such
+  accesses, or the methods using the targets through `self`.
 
 ## The takeaways
 
@@ -122,8 +127,8 @@ with the same lines:
   reports the rules of "Rules to turn on" would add, by rule, with the
   `heki check --extend-select` command that shows them (the command under the rows). With a
   baseline the line gives the regressions among them, as the command shows only those.
-- **A rule the code already follows**: the contract block that, failing the run with the
-  `fail = true` of its table, guards the most code an edit could cross it from (see
+- **A rule the code already follows**: the contract block that, failing the run with its
+  reports, guards the most code an edit could cross it from (see
   [Coding Agents](coding-agents.md#architecture-rules-with-agents)). The line calls it a
   contract and gives its name, and the block shows its table. Of the blocks shown without
   `--all`, one ready to enable as it is (below) before the others, then the one with the most
@@ -315,9 +320,10 @@ Each table the block writes sets `message`, the help of every report of the cont
 keeps and how to make the change without crossing it, or to ask a maintainer to change it (an
 ownership table names the functions it allows: "only the functions of `app.store` change these
 attributes after their object is constructed: change them there, or ask a maintainer to change
-this contract"). It also sets `fail = true`, so that a report of the contract fails `heki check`
-whatever the rule's tier and the `fail-on` setting. A table of high confidence (below) is ready to
-enable as it is (`ready` in the JSON object), except a `write-owners` table that allows no writer
+this contract"). It leaves `fail` at its default, `true`, so that a report of the contract fails
+`heki check` whatever the rule's tier and the `fail-on` setting. Where a `<kind>-defaults` table
+of the configuration sets `fail = false`, the table writes `fail = true`. A table of high
+confidence (below) is ready to enable as it is (`ready` in the JSON object), except a `write-owners` table that allows no writer
 after construction: it gathers every attribute no code changes today, public names other code may
 set by design among them, so review its targets first.
 
@@ -376,17 +382,18 @@ analysis, which has the facts of the contracts it declares.
 
 Medium candidates are in the block too, an ownership one with `unresolved = "ignore"`: heki may
 not see every access on objects of unknown class (in the files left out or not parsed, for one)
-that the rule of such accesses would report. A high one sets `unresolved = "unique"`, unless the
-configuration ignores that rule (`MUT205`, `MUT206`, `MUT207`): it stays ignored, so the entry
-sets `unresolved = "ignore"` and the block does not select the rule. A candidate on a subclass is
+that the rule of such accesses would report. A high one leaves `unresolved` out, so it takes the
+default, `"unique"` (written out when a `<kind>-defaults` table of the configuration sets another
+value), unless the configuration ignores that rule (`MUT205`, `MUT206`, `MUT207`): it stays
+ignored, so the entry sets `unresolved = "ignore"` and the block does not select the rule. A candidate on a subclass is
 left out when the one on its base class is kept: a target covers the subclasses of its class.
 Every candidate carries the caveat that accesses inside code heki cannot follow are not seen.
 
 ### Blocks and class patterns
 
 The kept candidates of one kind whose entries set the same keys but `name` and `targets` (or
-`scopes`) are one block, whatever their confidence (the block sets `unresolved = "unique"` only
-when every candidate in it does, and `"ignore"` otherwise): its targets are theirs, and its trial their reports, each once. A
+`scopes`) are one block, whatever their confidence (the block takes `unresolved = "unique"` only
+when every candidate in it does, and sets `"ignore"` otherwise): its targets are theirs, and its trial their reports, each once. A
 contract reports every access of one of its targets that it does not allow, whichever target it
 is, so the block reports what its candidates do. A block's confidence is the lowest of its
 candidates', and it is named after its one target or scope, or else after what accesses its
@@ -542,7 +549,7 @@ Rules to turn on
   MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes
   OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        no: slower code, not a bug
   see the 2 report(s): heki check app --extend-select MUT106,OPT110
-  No reports here: 37 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT111; heki recommend --all names the 29 heuristic one(s)
+  No reports here: 39 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT111; heki recommend --all names the 31 heuristic one(s)
 
 Rules the code already follows (contract candidates)
   None here.

@@ -548,10 +548,10 @@ def worker(rows: list[ChainMap[str, int]], pool: ThreadPoolExecutor) -> object:
     assert_eq!(
         found,
         [
-            "pkg/lib.py:9:12: EFF201 [error, heuristic] `direct` reaches blocking_net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
-            "pkg/lib.py:13:12: EFF201 [error, heuristic] `through_getter` reaches blocking_net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
-            "pkg/lib.py:17:12: EFF201 [error, heuristic] `by_key` reaches blocking_net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
-            "pkg/lib.py:21:17: EFF201 [error, heuristic] `mapped` reaches blocking_net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
+            "pkg/lib.py:9:12: EFF201 [error, heuristic] `direct` reaches blocking-net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
+            "pkg/lib.py:13:12: EFF201 [error, heuristic] `through_getter` reaches blocking-net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
+            "pkg/lib.py:17:12: EFF201 [error, heuristic] `by_key` reaches blocking-net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
+            "pkg/lib.py:21:17: EFF201 [error, heuristic] `mapped` reaches blocking-net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
         ],
     );
 }

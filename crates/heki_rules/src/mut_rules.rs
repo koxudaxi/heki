@@ -11,6 +11,8 @@ use crate::{
     def_spellings, has_glob_syntax, last_name, module_of, qualname_spellings, split_last_dot,
 };
 use heki_ast::Span;
+use heki_ast::text;
+use heki_ast::text::{Piece, Text};
 use heki_diagnostics::{Certainty, Diagnostic, OpenPremise, OpenRecord, Reached};
 use heki_effect::guarded::StateKey;
 use heki_effect::readonly::{
@@ -1246,7 +1248,7 @@ pub(crate) enum MemberHolder<'s> {
 /// one, as the rest is one name) and it names no item: `pkg.api.LIMIT` is `pkg.api:LIMIT`. A
 /// glob covers the module and the modules below it: `pkg.api.*` is `pkg.api.*:*`. Where both a
 /// module and a name of its package are named so, the configuration is refused
-/// ([`crate::unmatched::ambiguous_entry`]). A table of module names comes as its pattern, its
+/// ([`crate::unmatched::Ambiguity`]). A table of module names comes as its pattern, its
 /// module glob and its name apart (`pkg.*:REGISTRY`, [`heki_env::NamesTable::pattern`]).
 pub(crate) fn namespace_form(text: &str, is_module: impl Fn(&str) -> bool) -> Option<String> {
     if split_item(text).is_some() || text.ends_with(ITEMS_ATTR) {
@@ -1539,6 +1541,13 @@ impl ContractTarget {
     /// on an object of unknown class may be a write of any entry.
     fn leaves(&self, keys: &[Option<&str>], class: &str, attr: &str) -> bool {
         keys.iter().any(|&k| !self.excludes(class, attr, k))
+    }
+
+    /// Whether the target names members of project classes, so that an object of unknown class
+    /// may be an instance of its family: a name of a module's namespace, a member of a class
+    /// outside the project, or a class pattern naming no project class has none.
+    pub(crate) fn names_project_members(&self) -> bool {
+        !self.classes.is_empty()
     }
 
     /// Whether `class` is a class of the target's family whose member `attr` the exclusions
@@ -1938,30 +1947,33 @@ impl GlobNames {
 }
 
 /// The member names of the project's classes, each with the classes having it as they declare
-/// it or the code writes it on their objects ([`ClassMembers::own_names`]): whether a name a
-/// contract names is one objects of classes it does not cover carry too, so that an access of
-/// the name on an object of unknown class may be one of theirs (`unresolved = "unique"`, and the
-/// contracts `heki recommend` proposes). A protocol has no objects of its own and a
-/// `TypedDict`'s keys are items, so neither has any.
+/// it or the code writes it on their objects ([`ClassMembers::own_names`]), or as a base outside
+/// the project declares it for them (`update` of `class Cache(dict)`): whether a name a contract
+/// names is one objects of classes it does not cover carry too, so that an access of the name on
+/// an object of unknown class may be one of theirs (`unresolved = "unique"`, and the contracts
+/// `heki recommend` proposes). A protocol has no objects of its own and a `TypedDict`'s keys are
+/// items, so neither has any.
 pub(crate) struct MemberNames<'d> {
     classes: FxHashMap<&'d str, Vec<String>>,
+    /// Each class outside the project that project classes derive from, with those classes.
+    outside: Vec<(&'d str, Vec<String>)>,
+    decls: &'d ProjectDecls,
+    kb: &'d EffectiveEcosystemKb,
 }
 
 impl<'d> MemberNames<'d> {
     pub(crate) fn new(
         index: &ProjectIndex,
-        decls: &'d ProjectDecls,
+        (decls, kb): (&'d ProjectDecls, &'d EffectiveEcosystemKb),
         members: &ClassMembers<'d>,
     ) -> Self {
         // A module with a stub and an implementation declares its classes in both.
         let all: BTreeSet<String> = (index.files.values())
             .flat_map(|f| (f.decls.classes.keys()).map(move |q| format!("{}.{q}", f.module_name)))
             .collect();
+        let has_objects = |class: &str| !decls.is_protocol(class) && !decls.is_typed_dict(class);
         let mut classes: FxHashMap<&'d str, Vec<String>> = FxHashMap::default();
-        for class in all {
-            if decls.is_protocol(&class) || decls.is_typed_dict(&class) {
-                continue;
-            }
+        for class in all.into_iter().filter(|c| has_objects(c)) {
             let mut names = members.own_names(decls, &class);
             names.sort_unstable();
             names.dedup();
@@ -1969,12 +1981,33 @@ impl<'d> MemberNames<'d> {
                 classes.entry(name).or_default().push(class.clone());
             }
         }
-        Self { classes }
+        let mut outside: Vec<(&str, Vec<String>)> = (decls.outside_bases())
+            .map(|base| {
+                let subclasses = decls.subclasses_of(base, Asker::Tests);
+                (
+                    base,
+                    subclasses.into_iter().filter(|c| has_objects(c)).collect(),
+                )
+            })
+            .collect();
+        outside.sort_unstable();
+        Self {
+            classes,
+            outside,
+            decls,
+            kb,
+        }
     }
 
-    /// Whether a project class that `in_family` does not take (by fqn) has `name` too.
+    /// Whether a project class that `in_family` does not take (by fqn) has `name` too: it
+    /// declares the name, the code writes it on its objects, or a base outside the project
+    /// declares it ([`ProjectDecls::external_declares`]).
     pub(crate) fn others_have(&self, name: &str, in_family: impl Fn(&str) -> bool) -> bool {
         (self.classes.get(name)).is_some_and(|classes| classes.iter().any(|c| !in_family(c)))
+            || (self.outside.iter()).any(|(base, classes)| {
+                classes.iter().any(|c| !in_family(c))
+                    && self.decls.external_declares(base, name, self.kb)
+            })
     }
 
     /// Whether `name` is a member of only the project classes `in_family` takes (by fqn): no
@@ -1998,40 +2031,136 @@ impl<'d> MemberNames<'d> {
 /// The write is judged as the ownership attribution charges it ([`attributed`]) in the code of
 /// `function`, whose summary holds `site`: the site charged comes back with the hits, so a report
 /// names what was written.
-pub(crate) fn write_hits<'s, 't>(
-    decls: &ProjectDecls,
+pub(crate) fn write_hits<'s, 't, 'h>(
+    cx: &CheckContext<'h>,
     function: &FuncKey,
     targets: &'t [ContractTarget],
     site: &'s TypedFieldWriteSite,
-) -> (
-    Cow<'s, TypedFieldWriteSite>,
-    Vec<(usize, &'t ContractTarget)>,
-) {
-    match attributed(decls, function, site) {
+) -> (Cow<'s, TypedFieldWriteSite>, Vec<Hit<'t, 'h>>) {
+    match attributed(cx.decls, function, site) {
         Some(site) => {
-            let hits = target_hits(targets, &site);
+            let hits = target_hits(cx, function, targets, &site);
             (site, hits)
         }
         None => (Cow::Borrowed(site), Vec::new()),
     }
 }
 
-/// The targets a write the ownership attribution already charged ([`attributed`]) hits
-/// ([`write_hits`]).
-fn target_hits<'t>(
+/// A target a write hits, by index, with the other attribute it hits the target through
+/// ([`target_hits`]): `None` when the write hits it in the attribute it names alone.
+pub(crate) type Hit<'t, 'h> = (usize, &'t ContractTarget, Option<(&'h str, &'h str)>);
+
+/// The targets a write the ownership attribution already charged ([`attributed`]) in the code
+/// of `function` hits ([`write_hits`]). A change in place of a container another attribute
+/// holds too ([`SharedHolders::others`]) changes that attribute's object: it hits the targets of
+/// that attribute, and the hit names it. A rebinding changes the attribute it names alone.
+fn target_hits<'t, 'h>(
+    cx: &CheckContext<'h>,
+    function: &FuncKey,
     targets: &'t [ContractTarget],
     site: &TypedFieldWriteSite,
-) -> Vec<(usize, &'t ContractTarget)> {
-    let hits: Vec<(usize, &ContractTarget)> = targets
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| t.matches_write(site) && (t.key.is_some() || !site.passed))
+) -> Vec<Hit<'t, 'h>> {
+    let holders = shared_holders(cx);
+    let others = if site.kind.rebinds() {
+        Vec::new()
+    } else {
+        let setting_up = || sets_up_holder(cx, function, site);
+        holders.others(cx.decls, &site.class_qualname, &site.attr, setting_up)
+    };
+    let key = site.key.as_deref();
+    // The holder named is the first by name the target matches, the same in every check.
+    let through = |t: &ContractTarget| {
+        (others.iter().copied())
+            .filter(|&id| {
+                let (class, attr) = holders.member(id);
+                t.matches_entry(class, attr, key)
+            })
+            .min()
+            .map(|id| holders.member(id))
+    };
+    let hits: Vec<Hit<'t, 'h>> = (targets.iter().enumerate())
+        .filter(|(_, t)| t.key.is_some() || !site.passed)
+        .filter_map(|(i, t)| {
+            let through = through(t);
+            (through.is_some() || t.matches_write(site)).then_some((i, t, through))
+        })
         .collect();
-    if hits.iter().any(|(_, t)| t.key.is_some()) {
-        hits.into_iter().filter(|(_, t)| t.key.is_some()).collect()
+    // The targets naming the attribute written come first, each group preferring its entry
+    // targets: a report takes the first hit, and the writes of two attributes keep their
+    // reports apart.
+    let (direct, shared): (Vec<_>, Vec<_>) =
+        (hits.into_iter()).partition(|(_, t, _)| t.matches_write(site));
+    let mut hits = entry_targets_first(direct);
+    hits.extend(entry_targets_first(shared));
+    hits
+}
+
+/// The hits of entry targets among `hits` when there are some, else `hits`: a write of an entry
+/// a target names is that target's.
+fn entry_targets_first<'t, 'h>(hits: Vec<Hit<'t, 'h>>) -> Vec<Hit<'t, 'h>> {
+    if hits.iter().any(|(_, t, _)| t.key.is_some()) {
+        hits.into_iter()
+            .filter(|(_, t, _)| t.key.is_some())
+            .collect()
     } else {
         hits
     }
+}
+
+mod shared_holders;
+pub(crate) use shared_holders::SharedHolders;
+
+/// Whether the write `site` in `function` is part of the initialization of the object holding
+/// the attribute: an initializer of its class or a subclass on its own `self`
+/// ([`initializes_own_self`]). The object fills its container there before it hands it on.
+fn sets_up_holder(cx: &CheckContext<'_>, function: &FuncKey, site: &TypedFieldWriteSite) -> bool {
+    cx.index.summary(function).is_some_and(|s| {
+        initializes_own_self(function, s, site.obj_params)
+            && (s.owner_class_qualname.as_deref()).is_some_and(|owner| {
+                let owner = format!("{}.{owner}", function.module);
+                cx.decls.derives_from(&owner, &site.class_qualname)
+            })
+    })
+}
+
+/// The holders of shared containers of the index ([`SharedHolders`]), built once per state.
+pub(crate) fn shared_holders<'h>(cx: &CheckContext<'h>) -> &'h SharedHolders {
+    (cx.shared_tables().shared_holders).get_or_init(|| SharedHolders::new(cx))
+}
+
+/// The attribute, as `(class, attr)`, a hit of the target `t` names ([`Hit`]): the one the
+/// write `site` names when `t` covers it, else the other attribute holding the object it
+/// changes, `through`.
+pub(crate) fn hit_member<'a>(
+    t: &ContractTarget,
+    site: &'a TypedFieldWriteSite,
+    through: Option<(&'a str, &'a str)>,
+) -> (&'a str, &'a str) {
+    let named = (&*site.class_qualname, &*site.attr);
+    through.filter(|_| !t.matches_write(site)).unwrap_or(named)
+}
+
+/// How a report of a write of the target `t` through the attribute `site` writes names the
+/// object it changes when the attribute `holder` holds it too ([`Hit`]): that other
+/// instances of the class hold it (the holder is the attribute itself, or the same attribute
+/// of a base), the other attribute holding it, or the attribute written through.
+fn shared_text(
+    decls: &ProjectDecls,
+    t: &ContractTarget,
+    (class, attr): (&str, &str),
+    site: &TypedFieldWriteSite,
+) -> String {
+    if attr == site.attr && decls.derives_from(&site.class_qualname, class) {
+        return format!(", an object other `{class}` instances hold too,");
+    }
+    if t.matches_write(site) {
+        return format!(
+            ", an object `{}` holds too,",
+            member_text(class, attr, None)
+        );
+    }
+    let through = member_text(&site.class_qualname, &site.attr, None);
+    format!(" through `{through}`, which holds the same object,")
 }
 
 /// The write the ownership attribution charges `site` to. A property is no attribute. Where a
@@ -2661,6 +2790,11 @@ enum TableMatch {
 struct MethodFamily {
     classes: FxHashSet<String>,
     name: DottedPattern,
+    /// For a literal name, each class of `classes` whose instances find the name, as a call
+    /// resolves it ([`ProjectDecls::mro_method`]), on a function of another name or of a class
+    /// outside the family: an alias in the class body (`commit = flush`), or a method a base
+    /// defines (`Base.commit` for `Transaction(Base)`). Sorted.
+    looked_up: Vec<(String, FuncKey)>,
 }
 
 /// What the matcher of a selector table holds as its whole text: a name no definition has.
@@ -2806,10 +2940,18 @@ impl FunctionMatcher {
             let holder = DottedPattern::new(holder, context)?;
             let owners = class_set(cx, &holder, all_classes, Subclasses::Covered);
             if !owners.is_empty() {
-                out.method.push(MethodFamily {
+                let mut family = MethodFamily {
                     classes: owners,
                     name: DottedPattern::new(last, context)?,
-                });
+                    looked_up: Vec::new(),
+                };
+                // A private name (`__run`) written in the class is held as the class spells it
+                // (`_Parser__run`), which only its own body binds: a subclass's `__run` is its
+                // own name.
+                if !has_glob_syntax(last) && !mangling::is_private(last) {
+                    family.looked_up = family.looked_up(cx.decls, last);
+                }
+                out.method.push(family);
             }
         }
         Ok(out)
@@ -3053,6 +3195,22 @@ impl FunctionMatcher {
         (self.method.iter()).any(|m| m.has_method(key, |owner| m.classes.contains(owner)))
     }
 
+    /// Whether a call of `key` on an instance of `class` (fqn) calls what `Class.method` names
+    /// through the lookup of its name on that class ([`MethodFamily::looked_up`], sorted by
+    /// class, one function each).
+    pub(crate) fn looks_up(&self, class: &str, key: &FuncKey) -> bool {
+        (self.method.iter()).any(|m| {
+            (m.looked_up.binary_search_by(|(c, _)| c.as_str().cmp(class)))
+                .is_ok_and(|i| m.looked_up[i].1 == *key)
+        })
+    }
+
+    /// Whether `Class.method` names a function through the lookup of its name on a class of the
+    /// family ([`MethodFamily::looked_up`]).
+    pub(crate) fn looks_up_any(&self) -> bool {
+        self.method.iter().any(|m| !m.looked_up.is_empty())
+    }
+
     /// Whether the entry of a list of code ([`places`]) names `key` ([`Self::matches`], an
     /// override or a table's function with the scopes nested in it), a function or class `key`
     /// is nested in (`outer` of `outer.<locals>.inner`, `Store` of `Store.save`), or, without a
@@ -3115,6 +3273,23 @@ impl FunctionMatcher {
 }
 
 impl MethodFamily {
+    /// [`Self::looked_up`] of the literal name `name`: the methods running on an instance, whose
+    /// first parameter a call binds the object of the class to however it reaches them
+    /// (`tx.commit()`, `Transaction.commit(tx)`).
+    fn looked_up(&self, decls: &ProjectDecls, name: &str) -> Vec<(String, FuncKey)> {
+        let on_instance = |k: &FuncKey| {
+            (decls.function_decl(k))
+                .is_some_and(|d| d.is_method && !d.is_staticmethod && !d.is_classmethod)
+        };
+        let mut out: Vec<(String, FuncKey)> = (self.classes.iter())
+            .filter_map(|c| Some((c.clone(), decls.mro_method(c, name)?)))
+            .filter(|(_, k)| on_instance(k))
+            .filter(|(_, k)| !self.has_method(k, |owner| self.classes.contains(owner)))
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
     /// Whether `key` is a method of a class `in_family` (by its fqn) whose name the family's
     /// name matches.
     fn has_method(&self, key: &FuncKey, in_family: impl Fn(&str) -> bool) -> bool {
@@ -3625,7 +3800,7 @@ impl Handover {
     }
 }
 
-/// Which callers of the function [`runs_inside_allowed_through`] starts from it follows: all,
+/// Which callers of the function [`outside_allowed`] starts from it follows: all,
 /// or only those keeping the accesses with the function (`!Handover::hands_over`).
 #[derive(Debug, Clone, Copy)]
 enum FirstCallers {
@@ -3772,32 +3947,45 @@ fn runs_inside_allowed(
     func: &FuncKey,
     obj: u64,
 ) -> bool {
-    runs_inside_allowed_through(cx, sites, allowance, family, func, obj, FirstCallers::All)
+    let first = FirstCallers::All;
+    walk_callers(cx, sites, allowance, family, (func, obj, first), false).is_none()
 }
 
-/// The answers of [`judged_inside_allowed`] for the accesses of one contract to one family of
+/// The answers of [`judged_outside_allowed`] for the accesses of one contract to one family of
 /// target classes, by the accessing function and the parameters its object may be: the
 /// accesses of one function to one object share an answer, and each would walk the same callers.
-pub(crate) type InsideAllowed<'k> = FxHashMap<(&'k FuncKey, u64), bool>;
+pub(crate) type InsideAllowed<'k> = FxHashMap<(&'k FuncKey, u64), Option<Entering>>;
 
-/// [`runs_inside_allowed`] for an access in `func` to an object that may be its parameters
-/// `obj`, in the function the contract judges it in ([`Allowance::judged_access`]).
-fn judged_inside_allowed<'k>(
+/// [`outside_allowed`] for an access in `func` to an object that may be its parameters `obj`,
+/// in the function the contract judges it in ([`Allowance::judged_access`]): `None` when that
+/// function only runs inside allowed contexts ([`runs_inside_allowed`]).
+fn judged_outside_allowed<'k>(
     cx: &CheckContext<'_>,
     sites: &SitesByCaller<'_>,
     allowance: &Allowance,
     family: &FxHashSet<String>,
     (func, obj): (&'k FuncKey, u64),
     inside: &mut InsideAllowed<'k>,
-) -> bool {
-    *inside.entry((func, obj)).or_insert_with(|| {
+) -> Option<Entering> {
+    (inside.entry((func, obj)).or_insert_with(|| {
         let (judged, obj) = allowance.judged_access(cx.decls, func, obj);
-        runs_inside_allowed(cx, sites, allowance, family, &judged, obj)
-    })
+        outside_allowed(
+            cx,
+            sites,
+            allowance,
+            family,
+            &judged,
+            obj,
+            FirstCallers::All,
+        )
+    }))
+    .clone()
 }
 
-/// [`runs_inside_allowed`] along the paths through the callers `first` of `func`.
-fn runs_inside_allowed_through(
+/// Whether `func` runs outside allowed contexts ([`runs_inside_allowed`]) along the paths through
+/// its callers `first`: `None` when it does not, else the project functions calling it from
+/// outside them, when the contract names its owners ([`Entering`]).
+fn outside_allowed(
     cx: &CheckContext<'_>,
     sites: &SitesByCaller<'_>,
     allowance: &Allowance,
@@ -3805,39 +3993,168 @@ fn runs_inside_allowed_through(
     func: &FuncKey,
     obj: u64,
     first: FirstCallers,
-) -> bool {
+) -> Option<Entering> {
+    // Judged lexically or by `forbidden-*`, a function's callers do not make its report.
+    let names = !allowance.is_lexical() && !allowance.has_forbidden();
+    walk_callers(cx, sites, allowance, family, (func, obj, first), names)
+}
+
+/// The callers of a reported function that make it run outside the allowed functions
+/// ([`outside_allowed`]): for each such caller, a path up the callers that starts outside them,
+/// as the calls from where it starts down to the function, and the place among them of the
+/// caller's call. The caller is the lowest function on the path that runs what it calls rather
+/// than handing it back ([`Facts::Result`]: a generator an owner returns runs where it is
+/// iterated), and a path where none runs it names none. A message names the first two and
+/// counts the others. A function nothing calls from outside names none.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Entering {
+    paths: Vec<(Vec<CallHop>, usize)>,
+}
+
+impl Entering {
+    /// Add the path `hops` whose call `runs` is its caller's, unless a path through that caller
+    /// is there already (`callers`, the callers added).
+    fn add(&mut self, callers: &mut FxHashSet<FuncKey>, (hops, runs): (Vec<CallHop>, usize)) {
+        if callers.insert(hops[runs].caller.clone()) {
+            self.paths.push((hops, runs));
+        }
+    }
+
+    /// The calls of the paths, as the report's related locations.
+    pub(crate) fn hops(&self) -> impl Iterator<Item = &CallHop> {
+        self.paths.iter().flat_map(|(hops, _)| hops)
+    }
+
+    /// What a report's message says of the callers (`: called from `f` (line 3), which is not
+    /// an owner`): nothing without callers.
+    fn text(&self) -> Text {
+        if self.paths.is_empty() {
+            return Text::default();
+        }
+        let more = self.paths.len().saturating_sub(2);
+        let mut text = Text::from(": called from ");
+        for (k, (hops, runs)) in self.paths.iter().take(2).enumerate() {
+            if k > 0 {
+                text.push_str(if more == 0 { " and " } else { ", " });
+            }
+            let call = &hops[*runs];
+            text.append(text![
+                format!("`{}` (line ", call.caller.fqn()),
+                Piece::Line(heki_ast::Place::new(&call.path, call.span)),
+                ")"
+            ]);
+        }
+        if more > 0 {
+            text.push_str(&format!(", and {more} more"));
+        }
+        text.push_str(if self.paths.len() == 1 {
+            ", which is not an owner"
+        } else {
+            ", which are not owners"
+        });
+        text
+    }
+}
+
+/// A function the walk of [`walk_callers`] passes: the facts of it that run the accesses, the
+/// parameters the object may be, and, above the start, the state of the function it calls, with
+/// the file and the span of the call.
+struct Above<'a> {
+    func: FuncKey,
+    facts: Facts,
+    obj: u64,
+    calls: Option<(usize, &'a Path, Span)>,
+}
+
+/// The calls from the function of state `j` of a walk down to its start, the first call first,
+/// and the place among them of the lowest call by a function that runs what it calls (not
+/// [`Facts::Result`]), if one does.
+fn calls_down(states: &[Above<'_>], mut j: usize) -> (Vec<CallHop>, Option<usize>) {
+    let mut hops = Vec::new();
+    let mut runs = None;
+    while let Some((below, path, span)) = states[j].calls {
+        runs = (states[j].facts != Facts::Result)
+            .then_some(hops.len())
+            .or(runs);
+        hops.push(CallHop {
+            caller: states[j].func.clone(),
+            callee: states[below].func.fqn(),
+            span,
+            path: path.to_path_buf(),
+        });
+        j = below;
+    }
+    (hops, runs)
+}
+
+/// The walk of [`runs_inside_allowed`] from `func` along the paths through its callers `first`:
+/// `None` inside allowed contexts. Outside them, with `names`, it walks every path and keeps the
+/// callers of `func` whose paths start outside ([`Entering`]). Without, it stops at the first.
+fn walk_callers(
+    cx: &CheckContext<'_>,
+    sites: &SitesByCaller<'_>,
+    allowance: &Allowance,
+    family: &FxHashSet<String>,
+    (func, obj, first): (&FuncKey, u64, FirstCallers),
+    names: bool,
+) -> Option<Entering> {
     if is_initializer(func) {
-        return false;
+        return Some(Entering::default());
     }
     let facts = cx
         .index
         .summary(func)
         .map_or(Facts::Body, EffectSummary::body_facts);
-    let mut queue = std::collections::VecDeque::from([(func.clone(), facts, obj)]);
+    let mut states = vec![Above {
+        func: func.clone(),
+        facts,
+        obj,
+        calls: None,
+    }];
     let mut visited: FxHashSet<(FuncKey, Facts, u64)> = FxHashSet::default();
     visited.insert((func.clone(), facts, obj));
     let mut allowed_contexts = false;
     // The allowed functions the paths end in, marked once every path ends in one.
     let mut allowed_on_paths: Vec<&FuncKey> = Vec::new();
+    // The paths starting outside, once one does, and the callers of `func` they go through.
+    let mut outside: Option<Entering> = None;
+    let mut entering = FxHashSet::default();
     let mut first = Some(first);
-    while let Some((callee, facts, obj)) = queue.pop_front() {
+    let mut i = 0;
+    // Without `names`, the walk stops after the state where a path starts outside.
+    while i < states.len() && (names || outside.is_none()) {
+        let (callee, facts, obj) = (states[i].func.clone(), states[i].facts, states[i].obj);
         let mut callers = callers_of(cx.index, sites, &callee, facts);
         if let Some(first) = first.take() {
             callers.retain(|c| first.follows(c));
         }
         if callers.is_empty() {
             // A function without project callers, outside every allowed context.
-            return false;
+            let found = outside.get_or_insert_default();
+            // A path whose functions only hand the object back runs it outside the project:
+            // no caller of it runs it.
+            if names
+                && i > 0
+                && let (hops, Some(runs)) = calls_down(&states, i)
+            {
+                found.add(&mut entering, (hops, runs));
+            }
         }
         for c in callers {
             let caller_obj = c.bc.caller_params_of(obj);
             if allowance.is_lexical() && caller_obj == 0 {
-                return false;
+                return Some(Entering::default());
             }
+            let above = |facts| Above {
+                func: c.caller.clone(),
+                facts,
+                obj: caller_obj,
+                calls: Some((i, c.path, c.site.span)),
+            };
             // A function returning the object does not run what iterating it runs.
             if c.into == Facts::Result {
                 if visited.insert((c.caller.clone(), Facts::Result, caller_obj)) {
-                    queue.push_back((c.caller.clone(), Facts::Result, caller_obj));
+                    states.push(above(Facts::Result));
                 }
                 continue;
             }
@@ -3850,16 +4167,32 @@ fn runs_inside_allowed_through(
             } else if initializes_itself(cx, c.caller, family, caller_obj) {
                 allowed_contexts = true;
             } else if is_initializer(c.caller) {
-                return false;
+                let found = outside.get_or_insert_default();
+                if names {
+                    let call = CallHop {
+                        caller: c.caller.clone(),
+                        callee: callee.fqn(),
+                        span: c.site.span,
+                        path: c.path.to_path_buf(),
+                    };
+                    let (below, runs) = calls_down(&states, i);
+                    let hops = std::iter::once(call).chain(below).collect();
+                    found.add(&mut entering, (hops, runs.map_or(0, |k| k + 1)));
+                }
             } else if visited.insert((c.caller.clone(), c.into, caller_obj)) {
-                queue.push_back((c.caller.clone(), c.into, caller_obj));
+                states.push(above(c.into));
             }
         }
+        i += 1;
+    }
+    if outside.is_some() {
+        return outside;
     }
     if allowed_contexts {
         allowed_on_paths.into_iter().for_each(|k| allowance.mark(k));
+        return None;
     }
-    allowed_contexts
+    Some(Entering::default())
 }
 
 /// Whether the helper `bc` calls changes the typed field `w` (an `IndirectHelper` write, or an
@@ -3893,7 +4226,15 @@ pub(crate) fn helper_changes_field<'s>(
         } else {
             return false;
         };
-        changes_param(cx, sites, &bc.callee, k, want, &count_attr, &delivers)
+        changes_param(
+            cx,
+            sites,
+            (&bc.callee, k),
+            want,
+            &w.class_qualname,
+            &count_attr,
+            &delivers,
+        )
     })
 }
 
@@ -3955,12 +4296,13 @@ enum ParamChange<'a> {
 /// Whether `func` changes its parameter `k` as `want` says, in its own body or through the
 /// callees it hands the parameter to. A callee whose facts arrive other than as its body (what
 /// iterating a plain function's result runs) counts as changing it: that is not followed.
+/// `target` is the class holding the attribute a change is judged against.
 fn changes_param<'s>(
     cx: &CheckContext<'_>,
     sites: &SitesByCaller<'s>,
-    func: &FuncKey,
-    k: usize,
+    (func, k): (&FuncKey, usize),
     want: ParamChange<'_>,
+    target: &str,
     count_attr: &impl Fn(&FuncKey, usize, &str) -> bool,
     delivers: &impl Fn(&'s CallSite, &FuncKey) -> Option<Delivery<'s>>,
 ) -> bool {
@@ -3998,17 +4340,20 @@ fn changes_param<'s>(
         }
         for (_, site) in sites.get(&func).into_iter().flatten() {
             for callee in site.project_callees() {
-                let typed = cx
-                    .index
-                    .summary(&callee.callee)
-                    .map_or(0, |s| s.typed_params);
+                let typed = cx.index.summary(&callee.callee);
                 let handed: Vec<(usize, ParamChange<'_>)> = callee
                     .params
                     .iter()
                     .enumerate()
                     .flat_map(|(j, o)| {
-                        let typed = j < 64 && typed >> j & 1 != 0;
-                        handed_changes(o, k, want, typed)
+                        let classes =
+                            typed.and_then(|s| s.typed_param_classes.get(&u8::try_from(j).ok()?));
+                        // Its typed write sites name the target when every class it may be
+                        // is the target's class or a subclass.
+                        let covers = classes.is_some_and(|cs| {
+                            !cs.is_empty() && cs.iter().all(|c| cx.decls.derives_from(c, target))
+                        });
+                        handed_changes(o, k, want, classes.is_some(), covers)
                             .into_iter()
                             .map(move |next| (j, next))
                     })
@@ -4046,16 +4391,23 @@ fn changes_param<'s>(
 }
 
 /// The changes of a callee's parameter, bound to the argument `o`, that change the caller's
-/// parameter `k` as `want` says; `typed`: the callee types its parameter with a project class.
+/// parameter `k` as `want` says; `typed`: the callee types its parameter with a project class,
+/// `covers`: every class it may be is the class of the attribute `want` names, or a subclass.
 /// For an entry, they mirror `heki_effect`'s propagation of `entry_change_params`.
 fn handed_changes<'a>(
     o: &ArgOrigin,
     k: usize,
     want: ParamChange<'a>,
     typed: bool,
+    covers: bool,
 ) -> Vec<ParamChange<'a>> {
     let is_k = |p: &u8| usize::from(*p) == k;
     match (&o.param, want) {
+        // A callee that types the handed parameter with the target's class records its own
+        // attribute changes as typed write sites (`EffectSummary::typed_param_classes`): they
+        // are judged there, as when the caller calls it directly, not charged to this caller.
+        // One typed with a base class does not cover the target.
+        (Some((p, None)), ParamChange::Attr(_)) if is_k(p) && covers => Vec::new(),
         (Some((p, None)), _) if is_k(p) => vec![want],
         // A shallow copy holding the parameter's entries, or an entry of it: changed in place,
         // its own entries so changed, or an attribute of it written that neither the callee nor
@@ -4379,6 +4731,8 @@ struct MergedReport<'u> {
     /// The file the report is in.
     path: &'u Path,
     message: String,
+    /// The callers running the reported function from outside the allowed functions.
+    entering: Entering,
     /// The target's place in its contract's configuration ([`Named::rank`]).
     rank: usize,
     /// The member the message names (quoted), and the other members behind the key.
@@ -4413,7 +4767,8 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
     /// Add a report of `func` at `span` under `key` for `name` (the target and the member it
     /// matched), standing for `sites`: one site whose access reaches `reach`, or a group whose
     /// sites carry what each reaches. The contract's `message` is its help (`note`);
-    /// `message` and `chain` are only built for the first report of the key and target.
+    /// `message` and `chain` are only built for the first report of the key and target, which
+    /// also names the callers running `func` from outside the allowed functions (`entering`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn add(
         &mut self,
@@ -4425,6 +4780,7 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
         note: Option<&str>,
         message: impl FnOnce() -> String,
         chain: impl FnOnce() -> Vec<CallHop>,
+        entering: &Entering,
     ) {
         let report = self
             .reports
@@ -4432,6 +4788,7 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
             .or_insert_with(|| MergedReport {
                 path: file,
                 message: message(),
+                entering: entering.clone(),
                 rank: name.rank,
                 named: name.named.to_owned(),
                 also: BTreeSet::new(),
@@ -4629,10 +4986,12 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
                 .map(|(_, m)| m)
                 .filter(|m| seen.insert(m))
                 .collect();
-            let mut message = r.message.clone();
+            let mut message = Text::from(r.message.as_str());
             if !also.is_empty() {
                 message.push_str(&format!(" (also {})", also.join(", ")));
             }
+            message.append(r.entering.text());
+            let chain: Vec<CallHop> = r.chain.iter().chain(r.entering.hops()).cloned().collect();
             let contracts: BTreeSet<usize> = members
                 .iter()
                 .flat_map(|&i| &reports[i].1.contracts)
@@ -4666,7 +5025,7 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
                 target.clone(),
                 message,
                 help,
-                &r.chain,
+                &chain,
             ) {
                 d.sites = sites;
                 d.contracts = contract_places(contracts);
@@ -4705,18 +5064,19 @@ pub(crate) enum UnresolvedMode {
     Report,
     /// `"unique"`, of an ownership contract: each is reported, but an access on an object of
     /// unknown class of a name a project class outside the targets' families has too
-    /// ([`MemberNames`]) only where a path of callers binds the object to an instance of a
+    /// ([`MemberNames`]), or of a target no project class has (a symbol outside the project, a
+    /// name of a module), only where a path of callers binds the object to an instance of a
     /// target's class.
     Unique,
 }
 
 impl UnresolvedMode {
-    /// The mode the value `value` names, a value outside [`UNRESOLVED_OWNERS`] naming none: the
-    /// reader refuses one ([`heki_env::modes`]).
+    /// The mode an ownership contract's `unresolved` value names, the first of
+    /// [`UNRESOLVED_OWNERS`] when it leaves the key out ([`modes::value`]).
     pub(crate) fn named(value: Option<&str>) -> Self {
-        match value {
-            Some("report") => Self::Report,
-            Some("unique") => Self::Unique,
+        match modes::value(value, UNRESOLVED_OWNERS) {
+            "report" => Self::Report,
+            "unique" => Self::Unique,
             _ => Self::Ignore,
         }
     }
@@ -4730,12 +5090,6 @@ impl UnresolvedMode {
 /// Whether a boundary reports what it cannot judge (`unresolved`, [`UNRESOLVED`]).
 pub(crate) fn reports_unresolved(value: Option<&str>) -> bool {
     modes::value(value, UNRESOLVED) == "report"
-}
-
-/// What an ownership contract does with the accesses heki cannot tie to a class (`unresolved`,
-/// [`UNRESOLVED_OWNERS`]).
-pub(crate) fn owner_unresolved(value: Option<&str>) -> UnresolvedMode {
-    UnresolvedMode::named(Some(modes::value(value, UNRESOLVED_OWNERS)))
 }
 
 /// Whether a contract allows the writes that construct the object they write (`fresh-objects`).
@@ -4879,29 +5233,30 @@ impl OwnerRule {
     /// write in the code of `function` ([`write_hits`]), and the site charged, which the report
     /// names. A copy of a callee's item write with the key a call passes is the callee's write
     /// of the attribute.
-    fn written<'s, 'w>(
+    fn written<'s, 'w, 'h>(
         &'s self,
-        decls: &ProjectDecls,
+        cx: &CheckContext<'h>,
         function: &FuncKey,
         site: &'w TypedFieldWriteSite,
-    ) -> (
-        Cow<'w, TypedFieldWriteSite>,
-        Vec<(usize, &'s ContractTarget)>,
-    ) {
-        let Some(site) = attributed(decls, function, site) else {
+    ) -> (Cow<'w, TypedFieldWriteSite>, Vec<Hit<'s, 'h>>) {
+        let Some(site) = attributed(cx.decls, function, site) else {
             return (Cow::Borrowed(site), Vec::new());
         };
-        let written = target_hits(&self.targets, &site);
+        let written = target_hits(cx, function, &self.targets, &site);
         (site, written)
     }
 }
 
 /// The name a report of the write `site` of the target `t` gives the target ([`matched_name`]):
-/// the configured text, or the member written, with the key of an entry target.
-fn written_member(t: &ContractTarget, site: &TypedFieldWriteSite) -> String {
-    matched_name(&t.text, || {
-        member_text(&site.class_qualname, &site.attr, t.key.as_deref())
-    })
+/// the configured text, or the member written (the other attribute holding the object it
+/// changes, `through`, [`Hit`]), with the key of an entry target.
+fn written_member(
+    t: &ContractTarget,
+    site: &TypedFieldWriteSite,
+    through: Option<(&str, &str)>,
+) -> String {
+    let (class, attr) = hit_member(t, site, through);
+    matched_name(&t.text, || member_text(class, attr, t.key.as_deref()))
 }
 
 /// How a report names the member `attr` of `class` a write changes, with the key of an entry:
@@ -4988,6 +5343,7 @@ fn named_writes<'c>(
                         note,
                         message,
                         chain,
+                        &r.entering,
                     );
                 };
                 let group = (owner, contract, k, named.clone());
@@ -5083,7 +5439,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
     let mut rules = Vec::new();
     let escaping = std::cell::OnceCell::new();
     for (index, rule) in cx.config.write_owners.iter().enumerate() {
-        let unresolved = owner_unresolved(rule.unresolved.as_deref());
+        let unresolved = UnresolvedMode::named(rule.unresolved.as_deref());
         let targets = parse_targets(
             cx,
             &all_classes,
@@ -5188,9 +5544,9 @@ fn write_examples<'a>(
                 if rule.allow_fresh && site.construction == Construction::Yes {
                     continue;
                 }
-                let (charged, hits) = write_hits(cx.decls, key, &rule.targets, site);
-                for (ti, t) in hits {
-                    let named = format!("`{}`", written_member(t, &charged));
+                let (charged, hits) = write_hits(cx, key, &rule.targets, site);
+                for (ti, t, through) in hits {
+                    let named = format!("`{}`", written_member(t, &charged, through));
                     let name = Named {
                         target: &t.text,
                         named: &named,
@@ -5309,6 +5665,10 @@ pub(crate) fn mut201(
                 .collect()
         })
         .collect();
+    // The same answers for the changes of containers other objects hold too, where an
+    // initializer of the target classes on its own object is no allowed context.
+    let mut inside_shared = inside.clone();
+    let no_family = FxHashSet::default();
     let names_protocols = rules.iter().any(|r| r.allowance.names_protocols());
     let held_locks = std::cell::OnceCell::new();
     let delegations = Delegations::default();
@@ -5337,10 +5697,14 @@ pub(crate) fn mut201(
                         rule.allowance
                             .judged_access(cx.decls, owner, site.obj_params);
                     // The write as the attribution charges it: what the report names.
-                    let (charged, written) = rule.written(cx.decls, key, site);
-                    for (ti, t) in written {
+                    let (charged, written) = rule.written(cx, key, site);
+                    for (ti, t, through) in written {
+                        // A change of a container another object holds too is that object's
+                        // write as well: what allows an object its own writes (constructing
+                        // it, its own receiver, its initialization) does not allow it.
+                        let shared = through.is_some();
                         // Constructing an object is no write of its owners' state.
-                        if rule.allow_fresh && site.construction == Construction::Yes {
+                        if !shared && rule.allow_fresh && site.construction == Construction::Yes {
                             continue;
                         }
                         // Asked for a written target only: it marks the protocol's entries.
@@ -5371,9 +5735,13 @@ pub(crate) fn mut201(
                                 || keeps_accesses(cx.index, sites, k, &delegations)
                         };
                         if !lexical && !judges_write_in(keys_by_fqn, (owner, site), keeps)
-                            || rule
-                                .allowance
-                                .owns(cx, &judged, family, (obj_params, obj_params))
+                            || !shared
+                                && rule.allowance.owns(
+                                    cx,
+                                    &judged,
+                                    family,
+                                    (obj_params, obj_params),
+                                )
                             || rule.allowance.allows_holding(
                                 cx,
                                 || held_locks.get_or_init(|| HeldLocks::new(cx)),
@@ -5400,24 +5768,32 @@ pub(crate) fn mut201(
                             continue;
                         }
                         // A function that only runs inside the owner's operations (every caller
-                        // path starts in an allowed context) writes inside them.
-                        if !rule.allowance.escapes(owner)
-                            && judged_inside_allowed(
+                        // path starts in an allowed context) writes inside them. The report of
+                        // one running outside names the callers running it from there.
+                        let (family, inside) = if shared {
+                            (&no_family, &mut inside_shared[r][ti])
+                        } else {
+                            (family, &mut inside[r][ti])
+                        };
+                        let entering = rule.allowance.escapes(owner).then(Entering::default);
+                        let entering = entering.or_else(|| {
+                            judged_outside_allowed(
                                 cx,
                                 sites,
                                 &rule.allowance,
                                 family,
                                 (owner, site.obj_params),
-                                &mut inside[r][ti],
+                                inside,
                             )
-                        {
+                        });
+                        let Some(entering) = entering else {
                             continue;
-                        }
+                        };
                         let writer = site
                             .via_chain
                             .last()
                             .map_or_else(|| key.fqn(), |h| h.callee.clone());
-                        let named = written_member(t, &charged);
+                        let named = written_member(t, &charged, through);
                         let member = member_text(
                             &charged.class_qualname,
                             &charged.attr,
@@ -5462,13 +5838,17 @@ pub(crate) fn mut201(
                                         &rule.label,
                                     )
                                 };
+                                let shares = (through
+                                    .map(|h| shared_text(cx.decls, t, h, &charged)))
+                                .unwrap_or_default();
                                 format!(
-                                    "`{}` writes `{named}` ({}){via} {place}",
+                                    "`{}` writes `{named}` ({}){via}{shares} {place}",
                                     judged.qualname,
                                     site.kind.describe(),
                                 )
                             },
                             || heki_effect::owned_chain(&site.via_chain),
+                            &entering,
                         );
                     }
                 }
@@ -6050,6 +6430,9 @@ struct Decided {
 struct Outcomes {
     /// The outcomes, a condition and whether it is truthy, that only enter each block.
     of: FxHashMap<BlockId, Vec<(VarId, bool)>>,
+    /// The conditions a loop defines once per round, with the block defining them and whether
+    /// that block is a loop's header ([`Self::same_round`]).
+    per_round: FxHashMap<VarId, (BlockId, bool)>,
     /// Per block, the nearest block dominating it (itself included) that an outcome enters.
     nearest: Vec<Option<BlockId>>,
     /// Per block, the outermost block on the way to it that an outcome enters whose other
@@ -6068,7 +6451,12 @@ struct Outcomes {
 type UpTo = (Vec<((VarId, bool), BlockId)>, Option<BlockId>);
 
 impl Outcomes {
-    fn new(decided: Vec<Decided>, dominators: &DominatorTree, blocks: usize) -> Self {
+    fn new(
+        decided: Vec<Decided>,
+        per_round: FxHashMap<VarId, (BlockId, bool)>,
+        dominators: &DominatorTree,
+        blocks: usize,
+    ) -> Self {
         let steps = Budget::unmetered("heki_rules::mut_rules::Mut202Fn::origin_at");
         let mut of: FxHashMap<BlockId, Vec<(VarId, bool)>> = FxHashMap::default();
         let mut outermost: FxHashMap<(VarId, bool), Vec<(u32, BlockId)>> = FxHashMap::default();
@@ -6100,6 +6488,7 @@ impl Outcomes {
         order.sort_unstable();
         let mut out = Self {
             of,
+            per_round,
             nearest: vec![None; blocks],
             contradicted: vec![None; blocks],
             outermost,
@@ -6167,12 +6556,23 @@ impl Outcomes {
         (below, above)
     }
 
+    /// Whether the tests of `cond` on the way into `block`, a phi's block, and on the way from it
+    /// read one value. A condition a loop defines holds a value per round: the tests read the
+    /// same one when its definition runs before `block` in every round reaching it (dominates
+    /// it) and is not `block` itself at a loop's header, where the phi takes a value of the
+    /// round before. Every test then runs after the last definition before the use of the phi.
+    fn same_round(&self, cond: VarId, block: BlockId, dominators: &DominatorTree) -> bool {
+        self.per_round.get(&cond).is_none_or(|&(def, header)| {
+            dominators.dominates(def, block) && !(header && def == block)
+        })
+    }
+
     /// Whether an outcome on the way to `pred` and one on the way to `at` are the two outcomes of
     /// one condition, for the edge from `pred` into `block`, a phi's block. An outcome on the way
     /// to both has its other outcome on the way to `at` when the outermost block entered by such
-    /// a pair dominates `pred`. The outcomes on the way to `pred` alone are those of the edge up
-    /// to `block` whose innermost block does not dominate `at`, and, where `block` does not
-    /// dominate `at`, those above up to `at`.
+    /// a pair dominates `pred`: `at` runs in no round. The outcomes on the way to `pred` alone are
+    /// those of the edge up to `block` whose innermost block does not dominate `at`, and, where
+    /// `block` does not dominate `at`, those above up to `at`.
     fn contradict(
         &self,
         block: BlockId,
@@ -6185,6 +6585,7 @@ impl Outcomes {
         let other_on_the_way = |&((cond, truthy), b): &((VarId, bool), BlockId)| {
             self.steps.take(1);
             !dominators.dominates(b, at)
+                && self.same_round(cond, block, dominators)
                 && (self.entered_on_the_way((cond, !truthy), at, dominators)).is_some()
         };
         shared.is_some_and(|b| dominators.dominates(b, pred)) || {
@@ -7136,10 +7537,10 @@ impl<'a> Mut202Fn<'a> {
     }
 
     /// The blocks only one outcome of a test leads to, with the condition tested and the
-    /// outcome, for the conditions two tests read that keep one value for the whole call (a
-    /// parameter, or a value defined outside every loop) whose truth no change can turn: a
-    /// `bool`, a number, a string, or a tuple. A list or a dict can be filled between the tests
-    /// (built on the first need).
+    /// outcome, for the conditions two tests read whose truth no change can turn: a `bool`, a
+    /// number, a string, or a tuple, or a union of them, and a value of no class heki knows. A
+    /// list or a dict can be filled between the tests. A condition a loop defines keeps one
+    /// value per round ([`Outcomes::same_round`]) (built on the first need).
     fn decided(&self) -> &Outcomes {
         self.decided.get_or_init(|| {
             let shape = &self.ix.shape;
@@ -7155,14 +7556,31 @@ impl<'a> Mut202Fn<'a> {
                     _ => (root, true),
                 }
             };
+            // A test reading `v` itself, or its negation or a copy of it.
+            let branch_on = |u: &Use, v: VarId| {
+                matches!(u, Use::Terminator(b)
+                    if matches!(self.f.block(*b).terminator, Terminator::Branch { cond, .. } if cond == v))
+            };
+            let only_tested = |v: VarId| {
+                (shape.readers(v).iter()).all(|u| {
+                    branch_on(u, v)
+                        || matches!(u, Use::Inst(b, i) if matches!(
+                            &self.f.block(*b).insts[*i as usize].kind,
+                            InstKind::UnaryOp { op: UnaryOpKind::Not, dst, .. } | InstKind::Copy { dst, .. }
+                                if shape.readers(*dst).iter().all(|w| branch_on(w, *dst))
+                        ))
+                })
+            };
+            // A value of no class heki knows may be a list a change between the tests fills,
+            // unless the function only tests it.
             let fixed = |v: VarId| {
-                let def = shape.def(v);
-                let outside_loops = |b: BlockId| shape.innermost_index(b).is_none();
-                let immutable = matches!(self.types.get(&v), Some(Val::Inst(class, _))
-                    if FIXED_TRUTH_CLASSES.contains(&class.as_str()));
-                immutable
-                    && (def == Def::Param
-                        || matches!(def, Def::Inst(b, _) | Def::Phi(b, _) if outside_loops(b)))
+                let classes = self.types.get(&v).map_or(&[][..], Val::instance_classes);
+                let keeps_truth = if classes.is_empty() {
+                    only_tested(v)
+                } else {
+                    (classes.iter()).all(|c| FIXED_TRUTH_CLASSES.contains(&c.as_str()))
+                };
+                keeps_truth && matches!(shape.def(v), Def::Param | Def::Inst(..) | Def::Phi(..))
             };
             let mut decided = Vec::new();
             for bb in &self.f.blocks {
@@ -7193,7 +7611,16 @@ impl<'a> Mut202Fn<'a> {
                     .insert(shape.preds(d.target)[0]);
             }
             decided.retain(|d| tests[&d.cond].len() > 1 && fixed(d.cond));
-            Outcomes::new(decided, shape.dominators(), self.f.blocks.len())
+            let per_round = (decided.iter())
+                .filter_map(|d| match shape.def(d.cond) {
+                    Def::Inst(b, _) | Def::Phi(b, _) => {
+                        let header = shape.innermost(b)?.header == b;
+                        Some((d.cond, (b, header)))
+                    }
+                    _ => None,
+                })
+                .collect();
+            Outcomes::new(decided, per_round, shape.dominators(), self.f.blocks.len())
         })
     }
 
@@ -7484,7 +7911,7 @@ pub(crate) fn mut107(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
         return;
     }
     let mut seen = FxHashSet::default();
-    let mut sites: Option<SitesByCaller<'_>> = None;
+    let mut sites: Option<Cow<'_, SitesByCaller<'_>>> = None;
     for_each_class_family(cx, |methods, family, init_called| {
         let hashes: Vec<_> = methods
             .iter()
@@ -8080,6 +8507,18 @@ pub(crate) fn mut208(
     invalidation::run(cx, out)
 }
 
+// ==================================================================================== MUT209
+
+pub(crate) mod walk_mirrors;
+
+/// `MUT209` (contract): a mirror of a `walk-mirrors` contract misses a place its home reaches.
+pub(crate) fn mut209(
+    cx: &CheckContext<'_>,
+    out: &mut Vec<Diagnostic>,
+) -> Result<(), RuleConfigError> {
+    walk_mirrors::run(cx, out)
+}
+
 // ==================================================================================== MUT113
 
 mod iterated_mutation;
@@ -8123,6 +8562,8 @@ pub(crate) struct DelegatedReport {
     pub func: FuncKey,
     /// Hops from `func` down to the accessing function (empty: `func` accesses itself).
     pub chain: Vec<CallHop>,
+    /// The callers running `func` from outside the allowed functions.
+    pub entering: Entering,
 }
 
 impl DelegatedReport {
@@ -8279,7 +8720,7 @@ pub(crate) fn mut203<'c>(
     let mut rules = Vec::new();
     let escaping = std::cell::OnceCell::new();
     for (index, rule) in cx.config.read_owners.iter().enumerate() {
-        let unresolved = owner_unresolved(rule.unresolved.as_deref());
+        let unresolved = UnresolvedMode::named(rule.unresolved.as_deref());
         let context = "read-owners.targets";
         // The targets as `Class.attr` first, whose errors name the part of a target that is
         // wrong.
@@ -8550,6 +8991,7 @@ fn add_read_report<'c>(
         rule.note.or(hold.as_deref()),
         message,
         chain,
+        &r.entering,
     );
 }
 
@@ -8602,38 +9044,43 @@ pub(crate) fn delegated_reports<'k>(
         if allowance.allows(&judged)
             || !allowance.in_scope(&judged)
             || allowance.owns(cx, &judged, family, (judged_obj, judged_looked_up))
-            || judged_inside_allowed(cx, sites, allowance, family, (func, obj), inside)
+            || judged_outside_allowed(cx, sites, allowance, family, (func, obj), inside).is_none()
         {
             return Vec::new();
         }
         return vec![DelegatedReport {
             func: judged.into_owned(),
             chain: Vec::new(),
+            entering: Entering::default(),
         }];
     }
     if allowance.allows(func) {
         return Vec::new();
     }
     let in_scope = allowance.in_scope(func);
+    // Whether a function reports the accesses it runs itself, with the callers running it from
+    // outside the allowed functions.
     let reports_itself = |func: &FuncKey, objs: (u64, u64), in_scope: bool, first: FirstCallers| {
-        in_scope
-            && !allowance.owns(cx, func, family, objs)
-            && !runs_inside_allowed_through(cx, sites, allowance, family, func, objs.0, first)
+        if !in_scope || allowance.owns(cx, func, family, objs) {
+            return None;
+        }
+        outside_allowed(cx, sites, allowance, family, func, objs.0, first)
     };
     // A function handed on as a value has callers heki does not see: it keeps the accesses it
     // runs, as a function without callers does.
     let escapes = allowance.escapes(func);
     if escapes || !delegations.delegates(cx.index, sites, func, Handover::ByImplementation) {
-        if !in_scope
-            || allowance.owns(cx, func, family, (obj, looked_up))
-            || !escapes && judged_inside_allowed(cx, sites, allowance, family, (func, obj), inside)
-        {
+        if !in_scope || allowance.owns(cx, func, family, (obj, looked_up)) {
             return Vec::new();
         }
-        return vec![DelegatedReport {
+        let entering = escapes
+            .then(Entering::default)
+            .or_else(|| judged_outside_allowed(cx, sites, allowance, family, (func, obj), inside));
+        return Vec::from_iter(entering.map(|entering| DelegatedReport {
             func: func.clone(),
             chain: Vec::new(),
-        }];
+            entering,
+        }));
     }
     let facts = cx
         .index
@@ -8650,21 +9097,24 @@ pub(crate) fn delegated_reports<'k>(
     let mut visited: FxHashSet<(FuncKey, Facts, (u64, u64), bool)> = FxHashSet::default();
     visited.insert((func.clone(), facts, (obj, looked_up), in_scope));
     // The report at state `j` of the walk: at the access itself, or at `func`'s call site of
-    // the state below, with the hops down to the access.
-    let report_at = |states: &[WalkState], j: usize, func: &FuncKey, mut chain: Vec<CallHop>| {
-        let mut j = j;
-        while let Some((below, h)) = &states[j].down {
-            chain.extend(h.iter().cloned());
-            j = *below;
-        }
-        DelegatedReport {
-            func: func.clone(),
-            chain,
-        }
-    };
+    // the state below, with the hops down to the access, and the callers running `func` from
+    // outside the allowed functions.
+    let report_at =
+        |states: &[WalkState], j: usize, func: &FuncKey, mut chain: Vec<CallHop>, entering| {
+            let mut j = j;
+            while let Some((below, h)) = &states[j].down {
+                chain.extend(h.iter().cloned());
+                j = *below;
+            }
+            DelegatedReport {
+                func: func.clone(),
+                chain,
+                entering,
+            }
+        };
     // What a caller's call sites hand over or keep is decided once per caller, whichever of its
     // sites the walk reaches (a function calling its generator expressions at many sites).
-    let mut reporting: FxHashMap<(&FuncKey, (u64, u64), bool), bool> = FxHashMap::default();
+    let mut reporting: FxHashMap<_, Option<Entering>> = FxHashMap::default();
     let mut out = Vec::new();
     let mut i = 0;
     while i < states.len() {
@@ -8681,16 +9131,12 @@ pub(crate) fn delegated_reports<'k>(
 
         // Callers through a protocol declaring the method leave the accesses with the function
         // running them, also when its other callers take them over.
+        let kept = FirstCallers::KeptBy(Handover::ByImplementation);
         if states[i].runs_access
             && !keeping.is_empty()
-            && reports_itself(
-                &callee,
-                objs,
-                below_in_scope,
-                FirstCallers::KeptBy(Handover::ByImplementation),
-            )
+            && let Some(entering) = reports_itself(&callee, objs, below_in_scope, kept)
         {
-            out.push(report_at(&states, i, &callee, Vec::new()));
+            out.push(report_at(&states, i, &callee, Vec::new(), entering));
         }
         for c in handing_over {
             let caller_objs = (c.bc.caller_params_of(objs.0), c.bc.caller_params_of(objs.1));
@@ -8730,7 +9176,7 @@ pub(crate) fn delegated_reports<'k>(
                 && delegations.delegates(cx.index, sites, c.caller, Handover::ByImplementation);
             if escapes {
                 if in_scope && !allowance.owns(cx, c.caller, family, caller_objs) {
-                    out.push(report_at(&states, i, c.caller, hops));
+                    out.push(report_at(&states, i, c.caller, hops, Entering::default()));
                 }
             } else if delegating {
                 if visited.insert((c.caller.clone(), c.into, caller_objs, in_scope)) {
@@ -8743,13 +9189,13 @@ pub(crate) fn delegated_reports<'k>(
                         down: Some((i, hops)),
                     });
                 }
-            } else if *reporting
-                .entry((c.caller, caller_objs, in_scope))
+            } else if let Some(entering) = (reporting.entry((c.caller, caller_objs, in_scope)))
                 .or_insert_with(|| {
                     reports_itself(c.caller, caller_objs, in_scope, FirstCallers::All)
                 })
+                .clone()
             {
-                out.push(report_at(&states, i, c.caller, hops));
+                out.push(report_at(&states, i, c.caller, hops, entering));
             }
         }
         i += 1;
@@ -8812,7 +9258,7 @@ pub fn attr_hook_notes(index: &ProjectIndex) -> Vec<AttrHookNote> {
     if sites.is_empty() {
         return Vec::new();
     }
-    sites.sort_by_key(|(path, _, s)| (*path, s.start));
+    sites.sort_by_key(|(path, _, s)| (*path, s.span.start));
     let decls = index.project_decls();
     let mut cached: Vec<String> = (index.files.values())
         .flat_map(|f| f.functions.iter())
@@ -8845,7 +9291,7 @@ pub fn attr_hook_notes(index: &ProjectIndex) -> Vec<AttrHookNote> {
                 .collect();
             AttrHookNote {
                 path: path.to_path_buf(),
-                start: site.start,
+                start: site.span.start,
                 name: site.name.clone(),
                 classes,
                 test_classes,

@@ -1239,6 +1239,10 @@ fn a_name_bound_where_the_annotation_is_read_is_not_written() {
             "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from .models import *\n",
         ),
         ("star_free", "from app.helpers import *\n"),
+        (
+            "dynamic",
+            "def setup(name, value):\n    globals()[name] = value\n",
+        ),
     ] {
         p.write(&format!("app/{module}.py"), &format!("{head}{has}"));
     }
@@ -1275,12 +1279,11 @@ fn a_name_bound_where_the_annotation_is_read_is_not_written() {
     assert_eq!(nested["certainty"], "exact", "{nested:#}");
     assert_eq!(nested["items"][0]["proposed"], "Sequence[int]");
     assert_eq!(nested["edits"].as_array().unwrap().len(), 1, "{nested:#}");
-    // A star import of the module binds what its module exports, there the simple name, over
-    // the module's own import too; one of a module outside the project may bind any name, and
-    // one under `if TYPE_CHECKING:` binds for the type checker.
+    // A star import of the module binds what its module exports, there the simple name. One of
+    // a module outside the project may bind any name, and one under `if TYPE_CHECKING:` binds
+    // for the type checker.
     for (module, source) in [
         ("star_own", "app.models"),
-        ("star_reuse", "app.models"),
         ("star_lib", "sqlalchemy"),
         ("star_tc", "app.models"),
     ] {
@@ -1289,6 +1292,17 @@ fn a_name_bound_where_the_annotation_is_read_is_not_written() {
             format!("`Sequence` names what `from {source} import *` may bind here")
         );
     }
+    // Over the module's own import too: the annotation the edit writes then evaluates what the
+    // star import binds, a class heki reads as one candidate, and the trial finds the module's
+    // facts changed.
+    assert!(!found.contains_key("app.star_reuse:has:rows"), "{found:#?}");
+    assert_eq!(
+        withheld(&report)["app.star_reuse:has:rows"],
+        "the facts of `<module>` would change: `kept`"
+    );
+    // A module writing its globals through `globals()` may bind every import name again, the
+    // one the edit adds too: the trial leaves the added import's own entry out.
+    assert!(found.contains_key("app.dynamic:has:rows"), "{found:#?}");
     // One that binds neither leaves the import the edit adds in force.
     let free = &found["app.star_free:has:rows"];
     assert_eq!(free["certainty"], "exact", "{free:#}");
@@ -1301,7 +1315,7 @@ fn a_report_the_added_import_makes_withholds_its_group_in_every_file() {
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"pure-core\"\n\
-         importers = [\"app.core\"]\nallowed-imports = [\"<project>\", \"typing\"]\n",
+         importers = [\"app.core\"]\nallow-imports = [\"<project>\", \"typing\"]\n",
     )
     .write("app/__init__.py", "")
     .write(
@@ -2530,7 +2544,7 @@ fn an_import_a_walk_reaches_withholds_its_group_in_the_importer() {
     let boundary = |forbidden: &str| {
         format!(
             "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"client\"\n\
-             importers = [\"app.client\"]\nreach = \"all\"\nforbidden-imports = [\"{forbidden}\"]\n"
+             importers = [\"app.client\"]\nreach = \"all\"\nforbid-imports = [\"{forbidden}\"]\n"
         )
     };
     p.write("pyproject.toml", &boundary("collections.abc"))

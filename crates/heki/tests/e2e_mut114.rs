@@ -1506,14 +1506,52 @@ def checked_first(lang, preview: bool = False):
     data = plain(lang).copy() if preview else plain(lang)
     data["title"] = "Preview"
     return data
+
+
+def union_flag(lang, preview: bool | str = False):
+    data = plain(lang).copy() if preview else plain(lang)
+    if preview:
+        data["title"] = "Preview"
+    return data
+
+
+def chosen_the_round_before(langs: list[str]):
+    data = plain("").copy()
+    for lang in langs:
+        preview = bool(lang)
+        if preview:
+            data["title"] = "Preview"
+            data = plain(lang).copy()
+            continue
+        data = plain(lang)
+
+
+def flag_of_the_outer_round(groups: list[list[str]]):
+    for langs in groups:
+        preview = bool(langs)
+        for lang in langs:
+            data = plain(lang).copy() if preview else plain(lang)
+            if preview:
+                data[lang] = "Preview"
+
+
+def untyped_flags_filled_between(lang, flags):
+    data = plain(lang).copy() if flags else plain(lang)
+    flags.append(1)
+    if flags:
+        data["title"] = "Preview"
+    return data
 "#;
 
 /// A change under a test of a condition that also chose, by the same outcome, a copy over the
 /// shared value is a change of the copy: no report under `MUT114` or `MUT202`, for a conditional
-/// expression and an `if` statement, a negated test, a helper changing its argument, and a test
-/// raising before the choice that leaves only the side of the copy. The change is still reported under a test of another condition, on the side that keeps the shared
-/// value, for a condition a loop sets again, for one rebound between the tests, and for a
-/// dictionary whose truth a change between the tests can turn.
+/// expression and an `if` statement, a negated test, a helper changing its argument, a test
+/// raising before the choice that leaves only the side of the copy, a condition a loop sets in
+/// each round before the choice (also of an outer loop), a union of classes that keep their
+/// truth, and a condition of no class heki knows. The change is still reported under a test of
+/// another condition, on the side that keeps the shared value, for a value chosen in the round
+/// before, for a condition rebound between the tests, and for a dictionary, or a value of no
+/// class heki knows that the function changes, whose truth a change between the tests can turn.
 #[test]
 fn a_change_under_the_test_that_chose_a_copy_changes_the_copy() {
     let p = Project::new("mut114_flag_chosen_copies");
@@ -1534,10 +1572,10 @@ fn a_change_under_the_test_that_chose_a_copy_changes_the_copy() {
         vec![
             cached(60),
             cached(67),
-            cached(76),
             cached(83),
             cached(92),
-            cached(109)
+            cached(132),
+            cached(151)
         ]
     );
 }
@@ -3804,6 +3842,35 @@ def fallback_past_another_class(source):
         if not isinstance(provider, Session):
             provider = Provider()
         provider.items("k").append("v")
+
+
+def fallback_through_a_flag(source, ready):
+    if isinstance(source, Catalog):
+        provider = source.provider()
+        usable = isinstance(provider, Provider) and ready
+        if not usable:
+            provider = Provider()
+        provider.items("k").append("v")
+
+
+def refreshed_through_a_flag(source, ready):
+    if isinstance(source, Catalog):
+        provider = source.provider()
+        usable = isinstance(provider, Provider) and ready
+        if not usable:
+            provider = Provider()
+        provider.items("k").append("v")
+        if not usable:
+            provider = Provider()
+        provider.items("v").append("v")
+
+
+def decided_through_a_flag(source, ready):
+    if isinstance(source, Catalog):
+        provider = source.provider()
+        usable = isinstance(provider, Provider) and ready
+        if usable:
+            provider.items("k").append("v")
 "#;
 
 /// A value a true `isinstance` test of an ABC let through stays open where it flows: a phi
@@ -3816,7 +3883,8 @@ def fallback_past_another_class(source):
 /// claim exact, and so does a true test of an ordinary class that leaves only its instances
 /// (also of a subclass of the declared class), also on the edge into a join with a new instance
 /// (`if not isinstance(p, Provider): p = Provider()`) where the join takes the value as that
-/// class or a base of it. A failed test, a test on one branch only, a test of a tuple of classes
+/// class or a base of it, also through a flag joining the test with another condition by `and`
+/// (tested once or twice). A failed test, a test on one branch only, a test of a tuple of classes
 /// leaving only one of them, a test of a container class, and a test of another class before a
 /// join leave the value open after it.
 #[test]
@@ -3864,6 +3932,10 @@ fn mut114_keeps_open_what_a_value_an_isinstance_test_left_open_flows_into() {
             ("fallback", 232, "heuristic"),
             ("fallback_past_a_subclass", 240, "heuristic"),
             ("fallback_past_another_class", 248, "heuristic"),
+            ("fallback_through_a_flag", 257, "heuristic"),
+            ("refreshed_through_a_flag", 266, "heuristic"),
+            ("refreshed_through_a_flag", 269, "heuristic"),
+            ("decided_through_a_flag", 277, "heuristic"),
         ],
         "{diags:#?}"
     );

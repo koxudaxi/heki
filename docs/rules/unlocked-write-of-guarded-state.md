@@ -58,7 +58,7 @@ A piece of the state of the process is shared state too, and each piece is a sta
 the environment variables, changed through `os.environ` (an item store or delete, or a method
 that changes a dict) or by `os.putenv` and `os.unsetenv`; the file descriptor `os.dup2(fd, 2)`
 replaces, when its number is a constant (`fd 2`); the standard streams bound (`sys.stdout =
-log`); the working directory (`os.chdir`); `sys.path` and `sys.modules`, bound or changed in
+log`); the working directory (`os.chdir`, `contextlib.chdir`); `sys.path` and `sys.modules`, bound or changed in
 place; the warning filters (`warnings.simplefilter`, `warnings.filterwarnings`,
 `warnings.resetwarnings`); the umask (`os.umask`); and the locale (`locale.setlocale`). The
 ecosystem catalog names these calls and module attributes: the environment variables by the

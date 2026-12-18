@@ -192,30 +192,37 @@ impl Fact {
 }
 
 /// The classes `isinstance`'s second argument names when it has type `t`: a class, or a tuple
-/// of classes (sorted, deduplicated), each named canonically.
-fn isinstance_classes(project: &ProjectDecls, t: &Ty) -> Option<Vec<String>> {
-    let class = |t: &Ty| match t {
+/// of classes (sorted, deduplicated), each named canonically; and whether one of them is only one
+/// candidate of what the argument holds (a class read through an import name another module
+/// stores into, [`Ty::opened`]).
+fn isinstance_classes(project: &ProjectDecls, t: &Ty) -> Option<(Vec<String>, bool)> {
+    let class = |t: &Ty| match t.through_open() {
         Ty::Ref(c) => project
             .declared_ty(&Ty::inst(c.as_str()))
             .and_then(|t| t.obj().map(|o| o.class.clone())),
         _ => None,
     };
-    let mut out = match t {
+    let (mut out, open) = match t {
         Ty::Inst(Obj {
             args: Args::Tuple(es),
             ..
-        }) => es
-            .iter()
-            .map(|e| match e {
-                Elem::Of(t) => class(t),
-                Elem::Empty | Elem::Unknown => None,
-            })
-            .collect::<Option<Vec<_>>>()?,
-        t => vec![class(t)?],
+        }) => {
+            let classes = (es.iter())
+                .map(|e| match e {
+                    Elem::Of(t) => class(t),
+                    Elem::Empty | Elem::Unknown => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            (
+                classes,
+                es.iter().any(|e| matches!(e, Elem::Of(t) if t.is_open())),
+            )
+        }
+        t => (vec![class(t)?], t.is_open()),
     };
     out.sort();
     out.dedup();
-    Some(out)
+    Some((out, open))
 }
 
 /// The classes a [`TypePredicate`] being `truth` tests, each named canonically (sorted,
@@ -425,7 +432,7 @@ fn joined_exact_classes<'f>(
             let exact: Vec<&'f str> = (classes_of(phi.dst).unwrap_or_default().iter())
                 .map(|o| o.class.as_str())
                 .filter(|class| {
-                    let line = project.lineage(class, true);
+                    let line = project.lineage(class);
                     // `object` and `Any` are bases of every class.
                     let base =
                         |c: &str| resolver::of_any_class(c) || line.mro.iter().any(|m| m == c);
@@ -747,7 +754,7 @@ impl Inferred {
             return None;
         };
         let named = (n == "builtins.isinstance").then(|| self.ty(arg))??;
-        Some((x, isinstance_classes(project, named)?, arg))
+        Some((x, isinstance_classes(project, named)?.0, arg))
     }
 
     /// Whether heki guessed the classes `var` holds ([`Inferred::guessed`]).
@@ -3449,13 +3456,25 @@ impl<'e, 'a> Engine<'e, 'a> {
             .set(i, fact, cx);
     }
 
+    /// Whether reading `__class__` on a value of `t`, an instance of project classes, gives
+    /// its class ([`ProjectDecls::reads_own_class`] of each).
+    fn reads_own_class(&self, t: &Ty) -> bool {
+        let (project, kb) = (self.cx.project, self.cx.kb);
+        let members = t.members();
+        !members.is_empty()
+            && (members.iter()).all(|o| {
+                project.is_project_class(&o.class)
+                    && project.reads_own_class(&o.class, kb, self.cx.asker())
+            })
+    }
+
     /// What `type(value)` returns for a value of type `t`: the class object of the instance's
     /// class ([`ProjectDecls::class_object`]). An instance of a protocol is one of the classes
     /// implementing it ([`ProjectDecls::protocol_implementers`], as a call on it dispatches).
     /// For more than one class (a union, several implementations), one of their class objects:
     /// each class or a project subclass of it, named one by one, as a [`Ty::Class`] holds one
-    /// class. (`value.__class__` is not this: a class or a subclass may rebind it, as proxies
-    /// do.)
+    /// class. `value.__class__` is this only where reading it gives the class
+    /// ([`Self::reads_own_class`]): a class or a subclass may rebind it, as proxies do.
     fn class_of(&self, t: &Ty) -> Option<Ty> {
         let project = self.cx.project;
         let mut classes: Vec<&str> = Vec::new();
@@ -3662,7 +3681,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 let classes: Vec<String> = classes.iter().map(|&c| c.to_owned()).collect();
                 // `Sequence` and `Mapping` are ABCs: a class registered with them matches too,
                 // so the value is open as after a true test of an ABC.
-                self.narrow_value(n, subject, (&classes, true, true), from, &mut out);
+                self.narrow_value(n, subject, (&classes, true, true, false), from, &mut out);
             }
             return out;
         }
@@ -3796,13 +3815,16 @@ impl<'e, 'a> Engine<'e, 'a> {
         if (truth || p.narrows_false)
             && let Some(classes) = predicate_classes(self.cx.project, p, truth)
         {
-            self.narrow_value(n, value, (&classes, truth, false), from, out);
+            self.narrow_value(n, value, (&classes, truth, false, false), from, out);
         }
     }
 
     /// What `isinstance(value, classes)` being `truth` gives the value `value` names, where the
     /// narrowed types at the entry of `from` hold. A true test of a class another class may pass
-    /// ([`ProjectDecls::instance_test_open`]) leaves the value open ([`Narrowed`]).
+    /// ([`ProjectDecls::instance_test_open`]) leaves the value open ([`Narrowed`]). A class
+    /// `classes` holds as one candidate ([`isinstance_classes`]: read through an import name
+    /// that may hold another object) may be another class at run time: a true test leaves the
+    /// value an instance of one candidate ([`Ty::opened`]), and a false one leaves it as it was.
     fn narrow_instance(
         &self,
         n: &Narrowing<'_>,
@@ -3812,15 +3834,19 @@ impl<'e, 'a> Engine<'e, 'a> {
         from: BlockId,
         out: &mut Narrowed,
     ) {
-        if let Some(classes) = self
+        if let Some((classes, candidate)) = self
             .need(classes)
             .ok()
             .flatten()
             .and_then(|t| isinstance_classes(self.cx.project, t))
         {
+            if candidate && !truth {
+                return;
+            }
             let open = truth
-                && (classes.iter()).any(|k| self.cx.project.instance_test_open(k, self.cx.kb));
-            self.narrow_value(n, value, (&classes, truth, open), from, out);
+                && (candidate
+                    || (classes.iter()).any(|k| self.cx.project.instance_test_open(k, self.cx.kb)));
+            self.narrow_value(n, value, (&classes, truth, open, candidate), from, out);
         }
     }
 
@@ -3828,17 +3854,25 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// `truth` gives it ([`Self::narrow`]), where the narrowed types at the entry of `from` hold.
     /// The value is open where the test is `open`, and where it was: a later test narrows what
     /// the open one left. Otherwise a true test of classes no other class passes decides its
-    /// class where it leaves only instances of them ([`Certainty`]).
+    /// class where it leaves only instances of them ([`Certainty`]). Of `candidates`, classes
+    /// that may be others at run time, what the test narrows the value to is one candidate
+    /// ([`Ty::opened`]), and a value it leaves whole stays as it was.
     fn narrow_value(
         &self,
         n: &Narrowing<'_>,
         value: VarId,
-        (classes, truth, open): (&[String], bool, bool),
+        (classes, truth, open, candidates): (&[String], bool, bool, bool),
         from: BlockId,
         out: &mut Narrowed,
     ) {
         let (x, (current, was)) = self.narrowed_at(n, value, from);
         if let Some(t) = self.narrow(current, classes, truth) {
+            // A value the test of classes that may be others at run time leaves whole stays as
+            // it was. What it narrows the value to is one candidate.
+            if candidates && t.as_ref() == current {
+                return;
+            }
+            let t = t.map(|t| if candidates { t.opened() } else { t });
             // What the test alone gives: instances of the tested classes, each of them.
             let alone = || {
                 self.narrow(None, classes, true)
@@ -3859,7 +3893,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// The type of a value of type `t` once `isinstance(value, classes)` is `truth`, `None` when
     /// the test narrows nothing: true keeps the instances of those classes among what it may be,
     /// and meets each other instance with each tested class ([`Self::also_instance_of`]); a value
-    /// of no known type is an instance of them. When the instances met are more classes than
+    /// of no known type is an instance of them, and so is one that may be another object than
+    /// an instance it names ([`Obj::open`]). When the instances met are more classes than
     /// one type holds, the tested classes stand for them whole. False drops them unless a class
     /// has a custom metaclass. A value left with no instance is of unknown class ([`Narrowed`]).
     /// An instance false keeps excludes the tested project subclasses of its class
@@ -3873,7 +3908,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         };
         let members = t.map_or(&[][..], Ty::members);
         if truth {
-            if members.is_empty() {
+            if members.is_empty() || members.iter().any(|o| o.open) {
                 return Ty::of_members(classes.iter().map(|k| instance_of(k))).map(Some);
             }
             let passed: Vec<Obj> = members.iter().filter(|o| is_a(&o.class)).cloned().collect();
@@ -4239,7 +4274,12 @@ impl<'e, 'a> Engine<'e, 'a> {
             }
             // An open receiver is read as the value it holds, its result open again
             // ([`Self::unlocked_from`]), as for `obj[index]` and `getattr(obj, name)`.
+            // `obj.__class__` gives what `type(obj)` gives where reading it gives the class of
+            // the value ([`ProjectDecls::reads_own_class`]).
             InstKind::AttrLoad { obj, attr, .. } => match self.need(*obj)?.map(Ty::through_open) {
+                Some(t) if attr == "__class__" && self.reads_own_class(t) => {
+                    return Ok(Self::opened_by(self.need(*obj)?, self.class_of(t)));
+                }
                 recv @ Some(Ty::Ref(fqn)) => match self.followed(recv, attr) {
                     Some(declared) => return self.cx.attribute_step(&declared, attr),
                     None => self.named_attribute(fqn, false, attr),
@@ -4733,7 +4773,12 @@ impl<'e, 'a> Engine<'e, 'a> {
                 }
             };
         }
-        Ok(match self.need(callable)?.map(Ty::through_open) {
+        self.call_typed(self.need(callable)?, call)
+    }
+
+    /// What calling a value of type `callee` returns.
+    fn call_typed(&self, callee: Option<&Ty>, call: Passed<'_>) -> Step {
+        Ok(match callee.map(Ty::through_open) {
             Some(Ty::Ref(fqn)) if fqn == "builtins.super" && call.args.is_empty() => {
                 self.owner.clone().map(Ty::Super)
             }
@@ -5245,6 +5290,15 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     fn method_call(&self, recv: VarId, method: &str, call: Passed<'_>) -> Step {
         let r = self.need(recv)?;
+        // `obj.__class__(...)` calls what `type(obj)` gives where reading `__class__` gives it
+        // (`AttrLoad` in [`Self::step`]).
+        if let Some(t) = r.map(Ty::through_open)
+            && method == "__class__"
+            && self.reads_own_class(t)
+        {
+            let made = self.call_typed(self.class_of(t).as_ref(), call)?;
+            return Ok(Self::opened_by(r, made));
+        }
         // A member of one of several named objects (`http.Session()`, `http` one of two modules)
         // gives what the member of one of them gives.
         if let Some(Ty::OneOf(fqns)) = r {
@@ -5684,7 +5738,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 Ty::Inst(_) => LookupOn::Instance,
                 _ => LookupOn::Class,
             };
-            let open = (cx.project).rebound_on((class, on), skip_self, method, cx.asker())
+            let open = (cx.project).rebound_on((class, on), (skip_self, None), method, cx.asker())
                 || cx.project.binds_unnamed(class, method, skip_self, true);
             let decl = cx.project.function_decl(&key)?;
             let result = 'definition: {
@@ -5807,8 +5861,12 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// `Callable[..., T]` gives the `T` it names ([`Args::Returns`]), any other instance calls
     /// its `__call__`.
     fn called(&self, callee: &Ty, call: Passed<'_>) -> Option<Ty> {
-        // What calling an open value gives is open ([`Self::unlocked_from`]).
-        let callee = callee.through_open();
+        // What calling an open value gives is open, also where no variable holds the callee
+        // for [`Self::unlocked_from`] to read (a class body binding a name read through an
+        // import name that may hold another object, `Client = backend.Backend`).
+        if let Ty::Open(callee) = callee {
+            return self.called(callee, call).map(|t| t.opened());
+        }
         if let Some(result) = callee.returned() {
             return Some(result.clone());
         }
