@@ -2499,24 +2499,26 @@ impl Block {
     /// Why the entry sets `own-receiver = "allow"`, as the comment after the key says: the
     /// functions accessing its targets only through their own receiver outside the functions
     /// it allows, else the class patterns it keeps, whose classes' methods access their own
-    /// attributes through it.
-    fn own_receiver_note(&self) -> String {
+    /// attributes through it; `None` with neither.
+    fn own_receiver_note(&self) -> Option<String> {
         let [does, done, doing] = self.entry.kind().verbs();
         let mut through_self = self.seen.through_self.iter();
         if let Some(first) = through_self.next() {
-            return match through_self.count() {
+            return Some(match through_self.count() {
                 0 => format!("{first} {does} them through self"),
                 more => format!("{first} and {more} more {done} them through self"),
-            };
+            });
         }
         let kept: Vec<&str> = (self.patterns.iter())
             .filter(|p| p.kept)
             .map(|p| p.text.as_str())
             .collect();
-        format!(
-            "with {}, a method {doing} its own attributes through self stays allowed",
-            kept.join(", ")
-        )
+        (!kept.is_empty()).then(|| {
+            format!(
+                "with {}, a method {doing} its own attributes through self stays allowed",
+                kept.join(", ")
+            )
+        })
     }
 
     /// Whether the block's table can be enabled as it is: its confidence is high, and its entry
@@ -2867,12 +2869,17 @@ impl Section {
             .map(|b| {
                 let mut alone = HekiConfig::default();
                 b.entry.declare_in(&mut alone);
-                let proposed = b.entry.proposed(b.ready(), needs_src(&alone));
-                let proposed = match &b.unresolved_note {
-                    Some(note) => proposed.noting("unresolved", note),
-                    None => proposed,
-                };
-                proposed.noting("own-receiver", &b.own_receiver_note())
+                let notes = [
+                    ("unresolved", b.unresolved_note.clone()),
+                    ("own-receiver", b.own_receiver_note()),
+                ];
+                (notes.into_iter()).fold(
+                    b.entry.proposed(b.ready(), needs_src(&alone)),
+                    |proposed, (key, note)| match note {
+                        Some(note) => proposed.noting(key, &note),
+                        None => proposed,
+                    },
+                )
             })
             .collect()
     }

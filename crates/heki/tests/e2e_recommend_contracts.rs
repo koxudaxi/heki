@@ -582,10 +582,21 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
              allowed-writers = [\"app.store.Store.*\"]\nmessage = \"only the functions of \
              `app.store.Store.*` and methods through their own receiver change these attributes \
              after their object is constructed: change them there, or ask a maintainer to change \
-             this contract\"\nunresolved = \"ignore\"\nown-receiver = \"allow\"\n"
+             this contract\"\nunresolved = \"ignore\"  # 1 write on an object of unknown class \
+             (MUT205): app/admin.py:14\nown-receiver = \"allow\"  # with app.models.Base.*, \
+             app.models.Cart.*, a method writing its own attributes through self stays allowed\n"
         ),
         "{block}"
     );
+    // The other tables say why they set the keys too: the read of unknown class, the method
+    // reading the target through its own receiver outside the module.
+    for line in [
+        "\nunresolved = \"ignore\"  # 1 read on an object of unknown class (MUT206): \
+         app/admin.py:18\n",
+        "\nown-receiver = \"allow\"  # app.rush.Rush.speed reads them through self\n",
+    ] {
+        assert!(block.contains(line), "{line}{block}");
+    }
 }
 
 #[test]
@@ -1076,6 +1087,14 @@ fn targets_whose_names_no_other_class_has_together_keep_their_table_medium() {
         ]),
         "{report:#}"
     );
+    let block = report["config_toml"].as_str().unwrap();
+    assert!(
+        block.contains(
+            "\nunresolved = \"ignore\"  # 2 reads on objects of unknown class (MUT206), first \
+             at app/peek.py:2\n"
+        ),
+        "{block}"
+    );
     // The block as recommend writes it reports nothing on the code as it is.
     p.write(
         "pyproject.toml",
@@ -1458,6 +1477,13 @@ fn a_file_heki_cannot_parse_makes_every_candidate_medium() {
             )),
         "{report:#}"
     );
+    assert!(
+        (report["config_toml"].as_str().unwrap()).contains(
+            "\nunresolved = \"ignore\"  # heki may not see every read: 1 Python file(s) could \
+             not be read or parsed\n"
+        ),
+        "{report:#}"
+    );
 }
 
 #[test]
@@ -1586,6 +1612,13 @@ fn files_the_paths_leave_out_make_every_candidate_medium() {
              MUT201 0, MUT205 0 (unresolved = \"ignore\", as for every medium candidate)\n"
         ),
         "{out}"
+    );
+    assert!(
+        (report["config_toml"].as_str().unwrap()).contains(
+            "\nunresolved = \"ignore\"  # heki may not see every write: Python files below the \
+             project root were not analyzed\n"
+        ),
+        "{report:#}"
     );
 }
 
@@ -1741,6 +1774,11 @@ fn a_rule_of_unresolved_accesses_the_configuration_ignores_stays_off() {
         ),
         "{out}"
     );
+    assert!(
+        (report["config_toml"].as_str().unwrap())
+            .contains("\nunresolved = \"ignore\"  # the configuration ignores MUT205\n"),
+        "{report:#}"
+    );
 }
 
 /// A high ownership candidate takes `unresolved = "unique"`, the default, so its entry leaves the
@@ -1877,6 +1915,13 @@ fn reports_an_inline_suppression_drops_are_counted_apart() {
                 "1 report(s) of the trial are suppressed inline, and each may be a crossing of \
                  the contract"
             ),
+        ),
+        "{report:#}"
+    );
+    assert!(
+        (report["config_toml"].as_str().unwrap()).contains(
+            "\nunresolved = \"ignore\"  # heki may not see every write: 1 report(s) are \
+             suppressed inline\n"
         ),
         "{report:#}"
     );
@@ -2807,6 +2852,28 @@ fn call_blocks(report: &Value) -> Vec<&Value> {
     (report["contracts"].as_array().unwrap().iter())
         .filter(|c| c["kind"] == "call-owners")
         .collect()
+}
+
+/// Two methods of a subclass in another module call `Ledger.record` through their own receiver:
+/// the table allows them with `own-receiver = "allow"` and names them in a comment.
+#[test]
+fn a_call_owners_table_names_the_methods_calling_through_their_own_receiver() {
+    let p = ledger("recommend_call_owners_own_receiver");
+    p.write(
+        "app/special.py",
+        "from app.ledger import Ledger\n\n\nclass Special(Ledger):\n    \
+         def again(self) -> None:\n        self.record(\"again\")\n\n    \
+         def twice(self) -> None:\n        self.record(\"one\")\n        self.record(\"two\")\n",
+    );
+    let report = recommend_json(&p, &[]);
+    let block = report["config_toml"].as_str().unwrap();
+    assert!(
+        block.contains(
+            "\nown-receiver = \"allow\"  # app.special.Special.again and 1 more call them \
+             through self\n"
+        ),
+        "{block}"
+    );
 }
 
 #[test]

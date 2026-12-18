@@ -393,14 +393,18 @@ fn defaults_report(config: &HekiConfig) -> Vec<DefaultsReport> {
     let is_main = |file: Option<&Path>| file.is_none_or(|f| !included.iter().any(|i| i == f));
     let mut out = Vec::new();
     let kinds = HekiConfig::CONTRACT_KEYS.iter();
-    for ((&kind, tables), written) in kinds.zip(tables_by_kind(config)).zip(tables_by_kind(&defaults))
+    for ((&kind, tables), written) in kinds
+        .zip(tables_by_kind(config))
+        .zip(tables_by_kind(&defaults))
     {
         let (tables, _) = tables;
         let (written, unset) = written;
-        let table_files: Vec<Option<&Path>> =
-            (0..tables.len()).map(|t| file_of(&config.sources, kind, t)).collect();
-        let defaults_files: Vec<Option<&Path>> =
-            (0..written.len()).map(|d| file_of(&defaults.sources, kind, d)).collect();
+        let table_files: Vec<Option<&Path>> = (0..tables.len())
+            .map(|t| file_of(&config.sources, kind, t))
+            .collect();
+        let defaults_files: Vec<Option<&Path>> = (0..written.len())
+            .map(|d| file_of(&defaults.sources, kind, d))
+            .collect();
         // The keys each defaults table sets: those with another value than a table without them.
         let set: Vec<Vec<(&String, &serde_json::Value)>> = (written.iter())
             .map(|d| d.iter().filter(|&(k, v)| unset.get(k) != Some(v)).collect())
@@ -456,7 +460,10 @@ fn defaults_report(config: &HekiConfig) -> Vec<DefaultsReport> {
                 .collect();
             out.push(DefaultsReport {
                 kind,
-                at: defaults.sources.contract(kind, d).map(|at| at.place.clone()),
+                at: defaults
+                    .sources
+                    .contract(kind, d)
+                    .map(|at| at.place.clone()),
                 tables: (0..tables.len())
                     .filter(|&t| main || table_files[t] == own)
                     .count() as u64,
@@ -1190,7 +1197,8 @@ fn defaults_tables(out: &mut String, styles: &Stylesheet, defaults: &[DefaultsRe
     let _ = writeln!(
         out,
         "\n{}",
-        styles.heading("Defaults tables (a table that leaves a key out takes its value from here):")
+        styles
+            .heading("Defaults tables (a table that leaves a key out takes its value from here):")
     );
     let mut most_set_another = Vec::new();
     for table in defaults {
@@ -1232,7 +1240,7 @@ fn taken(key: &DefaultKey) -> String {
     }
     let more: u64 = key.others.iter().skip(2).map(|o| o.tables).sum();
     if more > 0 {
-        let _ = write!(text, ", {more} set other values");
+        let _ = write!(text, ", {more} set other value(s)");
     }
     text
 }

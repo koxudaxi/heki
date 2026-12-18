@@ -784,3 +784,167 @@ fn an_entry_names_nothing_only_when_no_part_of_it_names_something() {
         .unwrap();
     assert_eq!(parts["name_nothing"], json!(4), "{parts:#}");
 }
+
+/// A main file whose `call-owners-defaults` table sets three keys and an included file whose
+/// own defaults table sets one of them again, with the tables of both files. `close` names the
+/// package `shop.core`, whose module `shop.core.repo` calls it.
+const DEFAULTS_CONFIG: &str = r#"include = ["more.toml"]
+
+[call-owners-defaults]
+subclasses = false
+attribution = "lexical"
+allowed-callers = ["shop.core.repo", "shop.core.repo.pay", "shop.models.Order", "shop.models"]
+
+[[call-owners]]
+name = "add"
+targets = ["shop.models.Order.add"]
+allowed-callers = ["shop.core.repo"]
+subclasses = true
+
+[[call-owners]]
+name = "close"
+targets = ["shop.models.Order.close"]
+allowed-callers = ["shop.core"]
+subclasses = true
+
+[[call-owners]]
+name = "reopen"
+targets = ["shop.models.Order.reopen"]
+"#;
+
+const MORE_CONFIG: &str = r#"[call-owners-defaults]
+subclasses = true
+
+[[call-owners]]
+name = "touch"
+targets = ["shop.models.Order.touch"]
+allowed-callers = ["shop.models"]
+attribution = "call-graph"
+"#;
+
+const ORDER: &str = "class Order:\n    def __init__(self) -> None:\n        self.status = \"new\"\n\n    \
+                     def add(self) -> None:\n        pass\n\n    def close(self) -> None:\n        \
+                     self.status = \"closed\"\n\n    def reopen(self) -> None:\n        \
+                     self.status = \"new\"\n\n    def touch(self) -> None:\n        pass\n";
+
+const REPO: &str = "from shop.models import Order\n\n\ndef pay(order: Order) -> None:\n    \
+                    order.status = \"paid\"\n    order.add()\n    order.close()\n    \
+                    order.reopen()\n    order.touch()\n";
+
+/// The shop of [`DEFAULTS_CONFIG`]: a package `shop.core` whose `__init__.py` holds a function,
+/// with the module `shop.core.repo` below it.
+fn defaults_shop(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write("heki.toml", DEFAULTS_CONFIG)
+        .write("more.toml", MORE_CONFIG)
+        .write("shop/__init__.py", "")
+        .write("shop/models.py", ORDER)
+        .write(
+            "shop/core/__init__.py",
+            "from shop.models import Order\n\n\ndef make() -> Order:\n    return Order()\n",
+        )
+        .write("shop/core/repo.py", REPO);
+    p
+}
+
+#[test]
+fn each_defaults_table_counts_the_tables_that_take_its_keys() {
+    let p = defaults_shop("inspect_contracts_defaults");
+    let (code, out, err) = p.heki(&["inspect", "--contracts"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    // `touch` takes `subclasses` from the defaults table of its own file, and the other keys
+    // from the main file's.
+    let defaults = &out[out.find("\nDefaults tables").unwrap()..];
+    assert_eq!(
+        defaults,
+        r#"
+Defaults tables (a table that leaves a key out takes its value from here):
+  call-owners-defaults (heki.toml:3), for 4 call-owners table(s):
+    allowed-callers = a list of 4 entries  1 of 4 take it, 1 set ["shop.core.repo"], 1 set ["shop.core"], 1 set other value(s)
+    attribution = "lexical"                3 of 4 take it, 1 set "call-graph"
+    subclasses = false                     1 of 3 take it, 2 set true
+  call-owners-defaults (more.toml:1), for 1 call-owners table(s):
+    subclasses = true  1 of 1 take it
+  Keys most of their tables set another value for: call-owners-defaults `allowed-callers`, call-owners-defaults `subclasses`.
+"#
+    );
+    let (report, _) = json_of(&p, &[]);
+    assert_eq!(
+        report["defaults"],
+        json!([
+            {
+                "kind": "call-owners", "at": { "file": "heki.toml", "line": 3 }, "tables": 4,
+                "keys": [
+                    {
+                        "key": "allowed-callers",
+                        "value": ["shop.core.repo", "shop.core.repo.pay", "shop.models.Order",
+                                  "shop.models"],
+                        "tables": 4, "take": 1,
+                        "others": [
+                            { "value": ["shop.core.repo"], "tables": 1 },
+                            { "value": ["shop.core"], "tables": 1 },
+                            { "value": ["shop.models"], "tables": 1 },
+                        ],
+                    },
+                    {
+                        "key": "attribution", "value": "lexical", "tables": 4, "take": 3,
+                        "others": [{ "value": "call-graph", "tables": 1 }],
+                    },
+                    {
+                        "key": "subclasses", "value": false, "tables": 3, "take": 1,
+                        "others": [{ "value": true, "tables": 2 }],
+                    },
+                ],
+            },
+            {
+                "kind": "call-owners", "at": { "file": "more.toml", "line": 1 }, "tables": 1,
+                "keys": [
+                    { "key": "subclasses", "value": true, "tables": 1, "take": 1, "others": [] },
+                ],
+            },
+        ])
+    );
+}
+
+/// An entry naming the package `shop.core` by its dotted name names only the code of its
+/// `__init__.py`, not the module below it that calls the target: the summary says so and gives
+/// the glob. Entries of a module or a class that allow nothing (`shop.models`,
+/// `shop.models.Order`) get no such note.
+#[test]
+fn an_entry_naming_a_package_whose_modules_hold_the_accesses_gets_the_glob() {
+    let p = defaults_shop("inspect_contracts_package");
+    let (code, out, err) = p.heki(&["inspect", "--contracts"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    for section in [
+        "call-owners `close` (heki.toml:14):
+  heki.toml:17  `shop.core` (module): allows nothing, names only the code of the package's \
+         `__init__.py`: `shop.core.*` names the package and the modules below it
+",
+        "call-owners `touch` (more.toml:4):
+  more.toml:7  `shop.models` (module): allows nothing
+",
+    ] {
+        assert!(out.contains(section), "{section}\nin\n{out}");
+    }
+    let (report, _) = json_of(&p, &[]);
+    let globs: Vec<(String, Value)> = (report["contracts"].as_array().unwrap().iter())
+        .flat_map(|c| c["entries"].as_array().unwrap())
+        .filter(|e| e["used"] == json!(false))
+        .map(|e| {
+            (
+                e["entry"].as_str().unwrap().to_owned(),
+                e["package_glob"].clone(),
+            )
+        })
+        .collect();
+    let glob = |entry: &str, glob: Value| (entry.to_owned(), glob);
+    assert_eq!(
+        globs,
+        vec![
+            glob("shop.core", json!("shop.core.*")),
+            glob("shop.models.Order", Value::Null),
+            glob("shop.models", Value::Null),
+            glob("shop.models", Value::Null),
+        ]
+    );
+}
