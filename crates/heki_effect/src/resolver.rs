@@ -39,7 +39,7 @@ use heki_kb::StubLayers;
 use heki_kb::sqlite::part_names_file;
 use heki_kb::{
     ArgFact, CopyDepth, EcosystemEntry, EffectiveEcosystemKb, EffectiveSoundnessKb, ExecEffectKind,
-    FieldItems, LiteralValue, Open,
+    FieldItems, LiteralValue,
 };
 use heki_semantic::{ClassInfo, ModuleImport, ScopeKind, SemanticModel, StarImport, mangling};
 use rayon::prelude::*;
@@ -2292,9 +2292,8 @@ impl FunctionDecl {
     /// What a call gives when every return gives the argument the call binds to one parameter
     /// ([`Self::returns_param`]): an instance of the argument's class where it is narrower than
     /// `declared`, what the declarations say the call gives (`def stamped(error: E) -> E` with
-    /// `E` bound to a base class, or no annotation), else `declared`, one candidate where the
-    /// argument is ([`ArgFact::open`]). A receiver handed back (`return self`) is no argument
-    /// `arg` tells of.
+    /// `E` bound to a base class, or no annotation), else `declared`. A receiver handed back
+    /// (`return self`) is no argument `arg` tells of.
     pub(crate) fn handed_back_for(
         &self,
         project: &ProjectDecls,
@@ -2303,15 +2302,15 @@ impl FunctionDecl {
         declared: Option<Ty>,
         arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
     ) -> Option<Ty> {
-        let passed = match self.returns_param {
-            Some((k, None)) if k >= first => self.passed_to(k, first, arg),
+        let class = match self.returns_param {
+            Some((k, None)) if k >= first => self.passed_to(k, first, arg).and_then(|a| a.class),
             _ => None,
         };
-        let Some(handed) = passed.as_ref().and_then(passed_instance) else {
+        let Some(handed) = class.map(Ty::inst) else {
             return declared;
         };
-        match declared {
-            Some(d) if !project.narrower(&handed, &d, kb) => Some(d.opened_as(handed.open())),
+        match &declared {
+            Some(d) if !project.narrower(&handed, d, kb) => declared,
             _ => Some(handed),
         }
     }
@@ -2417,7 +2416,8 @@ impl FunctionDecl {
             match self.passed_to(k, first, &mut arg) {
                 None => {}
                 Some(ArgFact { class: Some(c), .. }) if c == "builtins.NoneType" => {}
-                Some(a) => out = out.join(&passed_instance(&a)?)?,
+                Some(ArgFact { class: Some(c), .. }) => out = out.join(&Ty::inst(c))?,
+                Some(_) => return None,
             }
         }
         Some(out)
@@ -10676,7 +10676,8 @@ impl ProjectDecls {
     /// instance of it, on some MRO it may have at run time: a project class along it binds
     /// `__new__` ([`Self::binds_new_along`]), unless it is an enumeration, whose call gives one
     /// of its members, or its name or a base's holds what a project decorator returns
-    /// ([`Self::decorated_away_along`]). For a call in the code `asker` names.
+    /// ([`Self::decorated_away_along`]). A value of the class, however typed, may be what such
+    /// a call gave ([`Self::instance_targets_complete`]). For a call in the code `asker` names.
     pub(crate) fn construction_unknown(&self, class: &str, asker: Asker) -> bool {
         (self.mros_on_paths(class, Chase::Reexports).all().iter()).any(|mro| {
             (!mro.iter().any(|c| ENUMS.contains(&c.as_str())) && self.binds_new_along(mro, asker))
@@ -10719,7 +10720,7 @@ impl ProjectDecls {
             class: format!("builtins.{}", k.name()),
             args: Args::None,
             unlocked: false,
-            open: Open::No,
+            open: false,
             excluded: Default::default(),
         };
         keeps_bound_values
@@ -12506,7 +12507,10 @@ impl ProjectDecls {
     /// library one only as the call's single target). A protocol is implemented by classes
     /// that do not name it, so its implementations are never complete; neither are more than
     /// [`DISPATCH_CLASS_LIMIT`] classes. A class `excluded` rules out runs nothing
-    /// ([`Self::rules_out`]). `asker` is the code of the call ([`Asker`]).
+    /// ([`Self::rules_out`]). An instance of a class whose call heki does not type as a new
+    /// instance may be what such a call gave, an object of another class
+    /// ([`Self::construction_unknown`]): its targets are never every one. `asker` is the code of
+    /// the call ([`Asker`]).
     pub(crate) fn instance_targets_complete(
         &self,
         (class, on): (&str, LookupOn),
@@ -12517,6 +12521,9 @@ impl ProjectDecls {
         asker: Asker,
     ) -> bool {
         let class = self.canonical(class);
+        if on == LookupOn::Instance && self.construction_unknown(&class, asker) {
+            return false;
+        }
         let budget =
             Budget::unmetered("heki_effect::resolver::ProjectDecls::instance_targets_complete");
         let mut visited = 0;
@@ -12542,7 +12549,9 @@ impl ProjectDecls {
     }
 
     /// [`Self::instance_targets_complete`] on an instance of exactly `class`: the definition its
-    /// MRO finds is a target ([`Self::runs_a_target`]); no subclass's runs.
+    /// MRO finds is a target ([`Self::runs_a_target`]); no subclass's runs. An instance of a
+    /// class whose call heki does not type as a new instance has none
+    /// ([`Self::construction_unknown`]).
     pub(crate) fn exact_targets_complete(
         &self,
         class: &str,
@@ -12553,7 +12562,8 @@ impl ProjectDecls {
     ) -> bool {
         let class = self.canonical(class);
         let on = (&*class, LookupOn::Instance);
-        self.runs_a_target(on, &class, method, callee, kb, asker)
+        !self.construction_unknown(&class, asker)
+            && self.runs_a_target(on, &class, method, callee, kb, asker)
     }
 
     /// Whether calling the project class `class` by name makes an instance of exactly that class
@@ -18415,13 +18425,6 @@ pub(crate) fn arg_fact<'i>(
     }
 }
 
-/// An instance of the class `arg` says a call passes, one candidate where the value is
-/// ([`ArgFact::open`]).
-fn passed_instance(arg: &ArgFact) -> Option<Ty> {
-    let t = Ty::inst(arg.class.as_deref()?);
-    Some(t.opened_as(arg.open))
-}
-
 /// The class of `var` when it is the constant `None`, so a catalog case can test for an
 /// argument left out by passing `None`.
 fn none_class<'i>(def: &impl Fn(VarId) -> Option<&'i Inst>, var: VarId) -> Option<String> {
@@ -18695,9 +18698,8 @@ pub enum Val {
     Union(UnionMembers),
     /// One of several named objects ([`Ty::OneOf`]).
     OneOf(Arc<[String]>),
-    /// A value of an open type ([`Ty::is_open`]): the value it holds is one candidate only, for
-    /// the reason [`Ty::open`] gives (never [`Open::No`]).
-    Open(Box<Val>, Open),
+    /// A value of an open type ([`Ty::is_open`]): the value it holds is one candidate only.
+    Open(Box<Val>),
 }
 
 /// The members of a [`Val::Union`]: it reads as their classes (sorted), and keeps the classes
@@ -18859,7 +18861,7 @@ impl Val {
     /// asked of the value itself, and an open one never has every target.
     pub(crate) fn closed(&self) -> &Val {
         match self {
-            Val::Open(held, _) => held,
+            Val::Open(held) => held,
             _ => self,
         }
     }
@@ -18926,7 +18928,7 @@ impl Val {
             // A call through an open value resolves on the value it holds, read through by the
             // resolution that asks ([`Val::closed`]): no answer of whether those are every
             // target is given on the value itself.
-            Val::Union(_) | Val::OneOf(_) | Val::Open(..) => None,
+            Val::Union(_) | Val::OneOf(_) | Val::Open(_) => None,
         }
     }
 }
@@ -19102,9 +19104,10 @@ impl Ty {
     /// named object (none for a partial object).
     pub(crate) fn val(&self) -> Option<Val> {
         let val = self.closed_val()?;
-        Some(match self.open() {
-            Open::No => val,
-            open => Val::Open(Box::new(val), open),
+        Some(if self.is_open() {
+            Val::Open(Box::new(val))
+        } else {
+            val
         })
     }
 
@@ -19975,10 +19978,6 @@ impl<'a> TypeCtx<'a> {
         arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
     ) -> Option<Ty> {
         match symbol {
-            // What heki does not type as a new instance of the class gives one candidate.
-            Symbol::Class(_) if self.project.construction_unknown(fqn, self.asker()) => {
-                return Some(Ty::inst(fqn).opened_as(Open::Made));
-            }
             Symbol::Class(_) => return Some(Ty::inst(fqn)),
             Symbol::Function(_, decl) => {
                 let mut arg = arg;
@@ -20153,7 +20152,7 @@ impl<'a> TypeCtx<'a> {
                     _ => Cow::Borrowed(implementers),
                 })
             }
-            Val::Ref(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_) | Val::Open(..) => None,
+            Val::Ref(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_) | Val::Open(_) => None,
         }
     }
 
@@ -20310,7 +20309,7 @@ impl<'a> TypeCtx<'a> {
                     && self.union_targets_complete(classes, method)
             }
             // An open value may be another object than the one it holds ([`Val::Open`]).
-            Some(Val::Open(..)) => false,
+            Some(Val::Open(_)) => false,
             _ => recv
                 .and_then(Val::recv)
                 .is_some_and(|recv| self.targets_complete_on(recv, method, callee)),
@@ -20928,7 +20927,7 @@ impl<'a> TypeCtx<'a> {
                 self.asker(),
             ),
             // An open value may be another object than the one it holds ([`Val::Open`]).
-            Some(Val::Union(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_) | Val::Open(..))
+            Some(Val::Union(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_) | Val::Open(_))
             | None => false,
         }
     }
@@ -21529,7 +21528,7 @@ impl<'a> TypeCtx<'a> {
                         Symbol::Function(_, decl) if decl.hands_back().is_some()
                     ),
                     Val::Inst(_, _) | Val::Union(_) => project.may_return_param("__call__"),
-                    Val::Class(_) | Val::Super(_) | Val::OneOf(_) | Val::Open(..) => false,
+                    Val::Class(_) | Val::Super(_) | Val::OneOf(_) | Val::Open(_) => false,
                 };
                 if !hands_back {
                     return None;
@@ -21643,7 +21642,7 @@ impl<'a> TypeCtx<'a> {
             Val::Super(class) => {
                 (self.project).property_targets(class, attr, true, false, self.asker())
             }
-            Val::Union(_) | Val::Ref(_) | Val::Class(_) | Val::OneOf(_) | Val::Open(..) => None,
+            Val::Union(_) | Val::Ref(_) | Val::Class(_) | Val::OneOf(_) | Val::Open(_) => None,
         }
     }
 

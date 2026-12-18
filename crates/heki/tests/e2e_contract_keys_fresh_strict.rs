@@ -4933,7 +4933,10 @@ fn a_write_on_what_new_allocates_is_one_of_the_class() {
     );
 }
 
-const NEW_AND_TWO_DEFINITIONS: &str = r#"import sys
+const NEW_AND_DECORATED: &str = r#"from __future__ import annotations
+
+import sys
+from typing import Iterator
 
 
 class A:
@@ -4944,6 +4947,9 @@ class A:
 
     def work(self) -> None:
         pass
+
+    def __iter__(self) -> Iterator[A]:
+        yield self
 
 
 class B:
@@ -4964,9 +4970,22 @@ else:
     class Box:
         def get(self) -> A:
             return A()
+
+
+def offline(cls):
+    class Local(cls):
+        pass
+
+    return Local
+
+
+@offline
+class Writer:
+    def __init__(self) -> None:
+        self.path = ""
 "#;
 
-const NEW_AND_TWO_DEFINITIONS_USE: &str = r#"from pkg.model import A, Box
+const NEW_AND_DECORATED_USE: &str = r#"from pkg.model import A, Box, Writer
 
 
 def change(a):
@@ -4985,28 +5004,40 @@ def boxed() -> None:
     b.x = 1
     print(b.x)
     b.work()
+
+
+def iterated() -> None:
+    for a in A():
+        a.x = 2
+    type(A())().x = 3
+
+
+def fresh() -> None:
+    w = Writer()
+    w.path = "x"
 "#;
 
-/// A class call heki does not type as a new instance (`A` binds `__new__`) runs its methods as
-/// one candidate, yet the contracts tie what code does through the object to the class it
-/// calls, as for any instance of it: a helper handed the object writes `A.x` at the caller and
-/// reads and calls on an object of unknown class inside. A value of one candidate for another
-/// reason (what a method of a class with two `class` statements returns) is tied to no class.
+/// Calls of a class with a project `__new__` (`A`) or a project decorator returning a subclass
+/// (`Writer`) run its methods as one candidate only, and change nothing of what the contracts
+/// tie to the object: a helper handed it writes `A.x` at the caller and reads and calls on an
+/// object of unknown class inside, the items its iteration gives and an instance of its type
+/// are of the class, and the decorated class's construction is a new object (`fresh-objects`).
+/// What a method of a class with two `class` statements returns is tied to no class.
 #[test]
-fn a_class_call_heki_does_not_type_as_a_new_instance_is_tied_to_its_class() {
-    let p = Project::new("new_tied_to_its_class");
+fn a_class_call_heki_does_not_type_as_a_new_instance_keeps_its_contract_reports() {
+    let p = Project::new("new_keeps_contract_reports");
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\n\
          select = [\"MUT201\", \"MUT203\", \"MUT206\", \"MUT207\", \"EFF201\"]\n\n\
-         [[tool.heki.write-owners]]\nname = \"store\"\ntargets = [\"A.x\"]\nfresh-objects = \"report\"\n\n\
+         [[tool.heki.write-owners]]\nname = \"store\"\ntargets = [\"A.x\", \"Writer.path\"]\nfresh-objects = \"report\"\n\n\
          [[tool.heki.read-owners]]\nname = \"look\"\ntargets = [\"A.x\"]\nunresolved = \"unique\"\n\n\
          [[tool.heki.call-owners]]\nname = \"run\"\ntargets = [\"A.work\"]\nunresolved = \"unique\"\n\n\
-         [[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.use\"]\nforbid-writes = [\"A.x\"]\n",
+         [[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.use\"]\nforbid-writes = [\"A.x\", \"Writer.path\"]\n",
     )
     .write("pkg/__init__.py", "")
-    .write("pkg/model.py", NEW_AND_TWO_DEFINITIONS)
-    .write("pkg/use.py", NEW_AND_TWO_DEFINITIONS_USE);
+    .write("pkg/model.py", NEW_AND_DECORATED)
+    .write("pkg/use.py", NEW_AND_DECORATED_USE);
     let u = "pkg/use.py";
     assert_eq!(
         found(&diagnostics(&p, &[])),
@@ -5015,6 +5046,10 @@ fn a_class_call_heki_does_not_type_as_a_new_instance_is_tied_to_its_class() {
             d(u, 6, "MUT207", "change", "work"),
             d(u, 12, "EFF201", "made", "pure:A.x"),
             d(u, 12, "MUT201", "made", "A.x"),
+            d(u, 24, "EFF201", "iterated", "pure:A.x"),
+            d(u, 24, "MUT201", "iterated", "A.x"),
+            d(u, 25, "MUT201", "iterated", "A.x"),
+            d(u, 30, "MUT201", "fresh", "Writer.path"),
         ]
     );
 }

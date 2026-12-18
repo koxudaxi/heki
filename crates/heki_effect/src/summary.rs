@@ -67,7 +67,7 @@ use heki_ir::{
 };
 use heki_kb::{
     EcosystemEntry, EffectiveEcosystemKb, EffectiveSoundnessKb, EnvironmentAccess, ExecEffectKind,
-    OffloadsTo, Open,
+    OffloadsTo,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
@@ -607,18 +607,6 @@ fn extract_module(
     }
     release_spare_capacity(&mut file);
     file
-}
-
-/// The value the contracts and the helpers handed it tie a read, write, or call through a value
-/// of `val` to: the one an open value holds when only a class call heki does not type as a new
-/// instance opened it ([`Open::Made`]), as for any instance of the class, any other as it is.
-/// A value open for another reason is tied to no class. The calls through it stay one
-/// candidate ([`Extractor::targets_at`] reads its type).
-fn tied(val: &Val) -> &Val {
-    match val {
-        Val::Open(held, Open::Made) => held,
-        _ => val,
-    }
 }
 
 /// The class bodies the `class` statements of `f` run, nested classes included, each once (a
@@ -2873,7 +2861,7 @@ impl<'a> Extractor<'a> {
 
     /// The project class of `var`, when it is an instance of one class.
     fn project_class(&self, var: VarId) -> Option<String> {
-        match tied(self.val(var)?) {
+        match self.val(var)? {
             Val::Inst(c, _) if self.cx.project.is_project_class(c) => Some(c.clone()),
             _ => None,
         }
@@ -2884,7 +2872,7 @@ impl<'a> Extractor<'a> {
     /// every class it may be, as for a lone class ([`EffectSummary::typed_params`]).
     fn typed_by_project(&self, var: VarId) -> bool {
         let project = self.cx.project;
-        match self.val(var).map(tied) {
+        match self.val(var) {
             Some(Val::Inst(c, _)) => project.is_project_class(c),
             Some(Val::Union(cs)) => cs
                 .iter()
@@ -2908,7 +2896,7 @@ impl<'a> Extractor<'a> {
     /// implementing a protocol among them.
     fn classes_of(&self, val: Option<&Val>) -> Vec<String> {
         let project = self.cx.project;
-        let classes: &[String] = match val.map(tied) {
+        let classes: &[String] = match val {
             Some(Val::Inst(c, _)) => std::slice::from_ref(c),
             Some(Val::Union(cs)) => cs,
             _ => &[],
@@ -4133,9 +4121,7 @@ impl<'a> Extractor<'a> {
         match ty.through_open() {
             Ty::Partial(callable, held, keywords) if *held != Held::Positions => {
                 let val = match callable.val()? {
-                    val if ty.is_open() && !callable.is_open() => {
-                        Val::Open(Box::new(val), ty.open())
-                    }
+                    val if ty.is_open() && !callable.is_open() => Val::Open(Box::new(val)),
                     val => val,
                 };
                 let inner = self.cx.called_keywords(Some(&val));
@@ -4212,7 +4198,7 @@ impl<'a> Extractor<'a> {
         if matches!(self.param_alias.get(&var), Some((_, None))) {
             return (None, false);
         }
-        match self.val(var).map(tied) {
+        match self.val(var) {
             Some(Val::Inst(class, reach)) => (
                 Some(self.cx.project.lineage(class, false)),
                 reach.is_exact(),
@@ -8970,7 +8956,7 @@ impl<'a> Extractor<'a> {
         let Some(val) = self.val(value) else {
             return;
         };
-        let open = matches!(val, Val::Open(..));
+        let open = matches!(val, Val::Open(_));
         let Val::Inst(class, _) = val.closed() else {
             return;
         };
@@ -9811,7 +9797,7 @@ impl<'a> Extractor<'a> {
 
     /// [`Self::unknown_class`] of a value of `val`.
     fn unknown_class_of(&self, val: Option<&Val>) -> bool {
-        match val.map(tied) {
+        match val {
             None => true,
             Some(Val::Inst(c, _)) => resolver::of_any_class(c) || self.unlisted_protocol(c),
             Some(_) => false,

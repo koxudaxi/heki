@@ -231,7 +231,7 @@ impl<'c, 'a> ElementHashes<'c, 'a> {
             let classes: Vec<&str> = match types.get(&v)? {
                 Val::Inst(class, _) => vec![class.as_str()],
                 Val::Union(members) => members.iter().map(String::as_str).collect(),
-                Val::Ref(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_) | Val::Open(..) => {
+                Val::Ref(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_) | Val::Open(_) => {
                     return None;
                 }
             };
@@ -1363,7 +1363,7 @@ impl<'a> Defs<'a> {
                 .collect::<Option<Vec<_>>>()?
                 .first()
                 .copied(),
-            Val::Ref(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_) | Val::Open(..) => None,
+            Val::Ref(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_) | Val::Open(_) => None,
         }
     }
 

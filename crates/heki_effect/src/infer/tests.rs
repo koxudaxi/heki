@@ -51,7 +51,7 @@ fn show(v: &Val) -> String {
         Val::Super(c) => format!("super {c}"),
         Val::Union(cs) => cs.join(" | "),
         Val::OneOf(fs) => format!("one of {}", fs.join(", ")),
-        Val::Open(held, _) => format!("open {}", show(held)),
+        Val::Open(held) => format!("open {}", show(held)),
     }
 }
 

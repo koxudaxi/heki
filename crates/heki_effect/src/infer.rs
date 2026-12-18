@@ -47,7 +47,7 @@ use heki_ir::{
     FunctionKind, Inst, InstKind, IrFunction, ModuleIr, PatternShape, PatternTest, PhiNode,
     Terminator, UnaryOpKind, VarId,
 };
-use heki_kb::{ArgFact, Open, ResultOf};
+use heki_kb::{ArgFact, ResultOf};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -2085,7 +2085,7 @@ fn instance_of(class: &str) -> Obj {
         class: class.to_owned(),
         args: Args::None,
         unlocked: false,
-        open: Open::No,
+        open: false,
         excluded: Excluded::EMPTY,
     }
 }
@@ -3942,22 +3942,19 @@ impl<'e, 'a> Engine<'e, 'a> {
                     Ty::Ref(fqn) => Some(fqn.clone()),
                     _ => None,
                 };
-                ArgFact {
-                    open: self.need(v).ok().flatten().map_or(Open::No, Ty::open),
-                    ..resolver::arg_fact(
-                        |d| self.shape.inst(d),
-                        class,
-                        name_of,
-                        &|fqn| {
-                            (self.cx.project)
-                                .followed_module_variable(fqn, None, &self.cx.library)
-                                .map(|o| o.class)
-                        },
-                        &|inst| self.cx.module_constant(inst, &name_of),
-                        &|inst| self.cx.names_file_constant(inst, &name_of),
-                        v,
-                    )
-                }
+                resolver::arg_fact(
+                    |d| self.shape.inst(d),
+                    class,
+                    name_of,
+                    &|fqn| {
+                        (self.cx.project)
+                            .followed_module_variable(fqn, None, &self.cx.library)
+                            .map(|o| o.class)
+                    },
+                    &|inst| self.cx.module_constant(inst, &name_of),
+                    &|inst| self.cx.names_file_constant(inst, &name_of),
+                    v,
+                )
             },
         )
     }
@@ -3984,7 +3981,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             .read_through(&inst.kind)
             .and_then(|v| self.need(v).ok().flatten());
         let from_unlocked = read.is_some_and(Ty::is_unlocked);
-        let from_open = read.map_or(Open::No, Ty::open);
+        let from_open = read.is_some_and(Ty::is_open);
         if from_unlocked {
             self.cx.library.note_environment_use();
         }
@@ -3992,7 +3989,10 @@ impl<'e, 'a> Engine<'e, 'a> {
             Some(t) if from_unlocked => Some(t.unlocked()),
             t => t,
         };
-        t.map(|t| t.opened_as(from_open))
+        match t {
+            Some(t) if from_open => Some(t.opened()),
+            t => t,
+        }
     }
 
     fn step(&self, inst: &Inst) -> Step {
@@ -5083,7 +5083,10 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// `t`, what a builtin gives by reading its argument `read` (`getattr(obj, name)`,
     /// `type(obj)`), open when `read` is: [`Self::unlocked_from`] reads only the callee of a call.
     fn opened_by(read: Option<&Ty>, t: Option<Ty>) -> Option<Ty> {
-        t.map(|t| t.opened_as(read.map_or(Open::No, Ty::open)))
+        match t {
+            Some(t) if read.is_some_and(Ty::is_open) => Some(t.opened()),
+            t => t,
+        }
     }
 
     /// The member `name` of the module or library class `recv` names (`os.listdir`), by its
