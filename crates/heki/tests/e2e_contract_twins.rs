@@ -325,3 +325,83 @@ fn a_boundary_report_a_file_ignores_leaves_the_blocking_call_report() {
         vec![r(5, "EFF101", "exact", "error")]
     );
 }
+
+/// A client that is a `requests` session or, stored only where a browser is set, a `curl_cffi`
+/// one, with the body of the call that `run` makes on it in each module.
+const CLIENT: &str = r#"import requests
+from curl_cffi import requests as curl
+
+
+class Worker:
+    def __init__(self, browser: str | None):
+        self.browser = browser
+        self.client = requests.Session()
+
+    def configure(self):
+        if self.browser is not None:
+            self.client = curl.Session(impersonate=self.browser)
+
+    async def run(self, url):
+"#;
+
+/// A boundary report stands for the exact `EFF101` report of a call running one of two sessions
+/// only where the boundary forbids both: with both forbidden it is exact (`offline`), and with
+/// the `curl_cffi` session allowed it stays heuristic beside the exact `EFF101`, also where an
+/// `isinstance` test of the client comes before the call (`partial`, `narrowed`, `plain`).
+#[test]
+fn a_boundary_report_stands_for_a_call_of_one_of_two_sessions_only_where_it_forbids_both() {
+    let p = Project::new("twins_one_of_sessions");
+    let boundary = |name: &str, allows: &str| {
+        format!(
+            "\n[[tool.heki.effect-boundaries]]\nname = \"{name}\"\nscopes = [\"app.{name}.*\"]\nforbid = [\"blocking-net\"]\n{allows}"
+        )
+    };
+    let curl = "allow-calls = [\"curl_cffi.requests.Session.get\"]\n";
+    let config = String::from("[project]\nname = \"app\"\n")
+        + &boundary("offline", "")
+        + &boundary("partial", curl)
+        + &boundary("narrowed", curl)
+        + &boundary("plain", curl);
+    let admits = |class: &str| {
+        format!(
+            "        if not isinstance(self.client, {class}):\n            raise RuntimeError(\"another session\")\n        return self.client.get(url)\n"
+        )
+    };
+    p.write("pyproject.toml", &config)
+        .write("app/__init__.py", "")
+        .write(
+            "app/offline.py",
+            &format!("{CLIENT}        return self.client.get(url)  # heki: ignore[EFF101]\n"),
+        )
+        .write(
+            "app/partial.py",
+            &format!("{CLIENT}        return self.client.get(url)\n"),
+        )
+        .write(
+            "app/narrowed.py",
+            &format!("{CLIENT}{}", admits("curl.Session")),
+        )
+        .write(
+            "app/plain.py",
+            &format!("{CLIENT}{}", admits("requests.Session")),
+        );
+    assert_eq!(
+        found(&p, "app/offline.py", &[]),
+        vec![r(15, "EFF201", "exact", "error")]
+    );
+    assert_eq!(
+        found(&p, "app/partial.py", &[]),
+        vec![
+            r(15, "EFF101", "exact", "error"),
+            r(15, "EFF201", "heuristic", "error")
+        ]
+    );
+    let beside = |line: u64| {
+        vec![
+            r(line, "EFF101", "exact", "error"),
+            r(line, "EFF201", "heuristic", "error"),
+        ]
+    };
+    assert_eq!(found(&p, "app/narrowed.py", &[]), beside(17));
+    assert_eq!(found(&p, "app/plain.py", &[]), beside(17));
+}

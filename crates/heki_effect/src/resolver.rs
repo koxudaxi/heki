@@ -32,8 +32,8 @@ use heki_ir::walk::{
 };
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CheckedLen, ConstLiteral, DictEntry, FnIndex, FunctionId,
-    FunctionKind, GlobalStores, Inst, InstKind, IrFunction, LastBindings, ModuleIr, Must,
-    PathReader, Paths, PatternShape, Progress, SmallDisplay, Terminator, VarId,
+    FunctionKind, GlobalStores, Inst, InstKind, IrFunction, LastBindings, ModuleConstants,
+    ModuleIr, Must, PathReader, Paths, PatternShape, Progress, SmallDisplay, Terminator, VarId,
 };
 use heki_kb::StubLayers;
 use heki_kb::sqlite::part_names_file;
@@ -59,6 +59,7 @@ mod chained_methods;
 mod decorated;
 mod fields;
 pub(crate) mod fixtures;
+pub use fixtures::{FixtureCaller, FixtureCallers, RequestedBy};
 mod forwarded;
 mod getattr_exports;
 mod handed;
@@ -81,6 +82,7 @@ pub(crate) mod tables {
         pub(crate) ReturningNames = "index ProjectDecls::returning_names";
         pub(crate) BindingNames = "index ProjectDecls::binding_names";
         pub(crate) AliasNames = "index ProjectDecls::alias_names";
+        pub(crate) TakenMembers = "index ProjectDecls::taken_members";
         pub(crate) TypedDicts = "index ProjectDecls::typed_dicts";
         pub(crate) Frozen = "index ProjectDecls::frozen";
         pub(crate) Built = "index ProjectDecls::built";
@@ -109,6 +111,7 @@ pub(crate) mod tables {
         pub(crate) ElsewhereHeld = "index ProjectDecls::elsewhere.held";
         pub(crate) ElsewhereUntypedAttrs = "index ProjectDecls::elsewhere.untyped_attrs";
         pub(crate) ElsewhereUntypedCallables = "index ProjectDecls::elsewhere.untyped_callables";
+        pub(crate) ElsewhereUntypedAnyCallables = "index ProjectDecls::elsewhere.untyped_any_callables";
         pub(crate) ElsewhereUntypedPastGuard = "index ProjectDecls::elsewhere.untyped_past_guard";
         pub(crate) ElsewhereUntypedDeleted = "index ProjectDecls::elsewhere.untyped_deleted";
         pub(crate) ElsewhereDeletedAttrs = "index ProjectDecls::elsewhere.deleted_attrs";
@@ -143,6 +146,7 @@ struct Indexes {
     returning_names: Metered<FxHashSet<String>, tables::ReturningNames>,
     binding_names: Metered<FxHashSet<String>, tables::BindingNames>,
     alias_names: Metered<FxHashSet<String>, tables::AliasNames>,
+    taken_members: Metered<TakenMembers, tables::TakenMembers>,
     frozen: Metered<FxHashSet<String>, tables::Frozen>,
     built: Metered<FxHashMap<String, Built>, tables::Built>,
     typed_dicts: Metered<FxHashSet<String>, tables::TypedDicts>,
@@ -935,6 +939,18 @@ pub struct StoresElsewhere {
     /// ([`ProjectDecls::callable_stored_untyped`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub param_callables: BTreeSet<(String, u8, String)>,
+    /// The names but special methods it stores a value that may be a callable under, any value
+    /// but one certainly no callable, through a receiver of no project class (`obj.save =
+    /// get_hook(options)` with `obj` a parameter without an annotation, `session.get = fake`
+    /// with `session` a library class's instance), [`Self::untyped_callables`] among them: a
+    /// call of the name may run it instead of what a class binds
+    /// ([`ProjectDecls::any_callable_stored_untyped`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub untyped_any_callables: BTreeSet<String>,
+    /// Those of them a function of its own that is no method stores through its own parameter,
+    /// as [`Self::param_callables`] holds the named objects.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub param_any_callables: BTreeSet<(String, u8, String)>,
     /// The parameters a function that is no method stores an attribute of
     /// ([`FunctionDecl::stores_on_params`]) that a call of its code hands anything but a project
     /// class by its name, or leaves their default or binds through an unpacking, as
@@ -1043,7 +1059,11 @@ pub struct StoresElsewhere {
     /// passing an argument a case of the library constructor's row tests to pick the state
     /// (`Offline(transport=...)` of a subclass of `httpx.Client`), or unpacking arguments that
     /// may, or calls a catalog method setting the state on one
-    /// (`heki_kb::EcosystemEntry::sets_receiver_state`: `session.mount(prefix, adapter)`).
+    /// (`heki_kb::EcosystemEntry::sets_receiver_state`: `session.mount(prefix, adapter)`), or
+    /// stores into an instance or the class object of a library class a name the class's
+    /// catalogued methods look up (`session.request = f`), also into one of a class whose
+    /// instance a case of another class's rows keeps the state with (`adapter.send = f`: the
+    /// classes the case is for).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub state_set_on: BTreeSet<String>,
 }
@@ -1661,7 +1681,7 @@ impl PartialAttr {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClassAlias<'d> {
     /// The names it may hold, each with whether `staticmethod` wraps it.
-    pub names: Vec<(&'d str, bool)>,
+    pub names: Vec<(Cow<'d, str>, bool)>,
     /// On the other paths it holds what the class's own `def` of it makes: that function, by
     /// fqn.
     pub defined: Option<String>,
@@ -2495,7 +2515,7 @@ impl FunctionDecl {
     /// `types.coroutine` makes awaitable) that no decorator replaces and no other definition of
     /// the name differs from ([`Self::definitions_differ`]), whose declared return
     /// ([`Self::declared_return`]) names instances only of classes no instance of which can be
-    /// awaited ([`ProjectDecls::never_awaitable`]).
+    /// awaited ([`ProjectDecls::never_has`]).
     pub(crate) fn result_never_awaitable(
         &self,
         project: &ProjectDecls,
@@ -2509,7 +2529,7 @@ impl FunctionDecl {
             && self.declared_return(project, asker).is_some_and(|t| {
                 let classes = t.members();
                 !classes.is_empty()
-                    && (classes.iter()).all(|o| project.never_awaitable(&o.class, asker, kb))
+                    && (classes.iter()).all(|o| project.never_has(&o.class, "__await__", asker, kb))
             })
     }
 
@@ -2729,6 +2749,13 @@ pub struct ModuleDecls {
     /// ([`Self::lookup`], [`TypeCtx::global`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub alias_paths: BTreeMap<String, Vec<String>>,
+    /// The import names of the module each alias of [`Self::aliases`] reads its object through,
+    /// by the alias's name (`Chosen = backend.Backend` after `import pkg.models as backend`:
+    /// `backend`; one per binding that may be the last of a name bound again), sorted. Another
+    /// module storing into such a name may bind the alias to what it stored
+    /// ([`ProjectDecls::import_name_stored`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub alias_imports: BTreeMap<String, Vec<String>>,
     /// Module-level names an annotation reads as a type they name, though they are no class, by
     /// name, with that type ([`type_names`]): a type alias (`Operation: TypeAlias = Added |
     /// Removed`, `type Operation = Added | Removed`, or an assignment of a subscript or a union
@@ -4536,13 +4563,19 @@ pub enum PassedFlag {
 }
 
 impl PassedFlag {
-    /// The flag the arguments `args` (the source between the call's parentheses) pass as `name`.
-    pub(crate) fn of_args(args: &str, name: &str) -> PassedFlag {
+    /// The flag the arguments `args` (the source between the call's parentheses) pass as `name`,
+    /// where `constants` are those of the module they are written in ([`ModuleConstants::dict_keys`]).
+    ///
+    pub(crate) fn of_args(args: &str, name: &str, constants: &ModuleConstants) -> PassedFlag {
         let mut out = PassedFlag::Absent;
         for arg in split_top_level(args, ',') {
             let arg = arg.trim();
-            if arg.starts_with("**") {
-                return PassedFlag::Unread;
+            if let Some(mapping) = arg.strip_prefix("**") {
+                // A module global bound to dict displays passes the keys of them alone.
+                match constants.mapping_keys(mapping.trim()) {
+                    Some(keys) if keys.iter().all(|k| k != name) => continue,
+                    _ => return PassedFlag::Unread,
+                }
             }
             if let Some((k, v)) = arg.split_once('=')
                 && k.trim() == name
@@ -4765,12 +4798,14 @@ impl DataclassArgs {
 pub(crate) fn dataclass_args(
     text: &str,
     resolve: &impl Fn(&str) -> Option<String>,
+    constants: &ModuleConstants,
 ) -> Option<DataclassArgs> {
     let passed = |head: &str, call: &str| {
         if resolve(head)? != "dataclasses.dataclass" {
             return None;
         }
-        match heki_ast::call_arguments(call, DATACLASS_PARAMS)? {
+        let keys = |name: &str| constants.mapping_keys(name).map(<[String]>::to_vec);
+        match heki_ast::call_arguments(call, DATACLASS_PARAMS, &keys)? {
             heki_ast::Applied::Directly => {
                 Some(vec![heki_ast::Argument::Absent; DATACLASS_PARAMS.len()])
             }
@@ -4797,13 +4832,14 @@ pub(crate) fn dataclass_args(
 pub(crate) fn transform_decorator(
     text: &str,
     resolve: &impl Fn(&str) -> Option<String>,
+    constants: &ModuleConstants,
 ) -> Option<Transform> {
     let (head, args) = decorator_parts(text);
     let fqn = resolve(head)?;
     let module = fqn.strip_suffix(".dataclass_transform")?;
     matches!(module, "typing" | "typing_extensions").then(|| Transform {
         frozen_default: keyword_bool(args, "frozen_default") == Some(true),
-        kw_only_default: PassedFlag::of_args(args, "kw_only_default").or(Some(false)),
+        kw_only_default: PassedFlag::of_args(args, "kw_only_default", constants).or(Some(false)),
         field_specifiers: field_specifiers(args, resolve),
     })
 }
@@ -4905,6 +4941,9 @@ pub enum KeyKind {
     /// along an MRO asks of each class it passes, and names a key per name only for a class
     /// some module binds a name on ([`ProjectDecls::lookup_rebound`]).
     ReboundOwner,
+    /// A method name looked up among the names class bodies read off a class to bind
+    /// ([`ProjectDecls::bound_elsewhere`]).
+    TakenMember,
 }
 
 /// Keys into the project declarations: what one analysis read of them
@@ -5244,6 +5283,11 @@ pub struct ProjectDecls {
     /// (`ClassDecl::named_attrs`): an attribute with another name is no class alias
     /// ([`Self::class_alias`]), without walking any class hierarchy.
     alias_names: Metered<FxHashSet<String>, tables::AliasNames>,
+    /// The classes whose bodies bind a member they read off a class (`export = Store.export`,
+    /// [`NamedAttr::body_member`], [`NamedAttr::body`], [`NamedAttr::body_paths`]), by the name
+    /// read and the class it is read off (canonical): their instances may run the method the
+    /// lookup of the name along that class's MRO finds ([`Self::bound_elsewhere`]).
+    taken_members: Metered<TakenMembers, tables::TakenMembers>,
     /// Every project class deriving (transitively) from `TypedDict`.
     typed_dicts: Metered<FxHashSet<String>, tables::TypedDicts>,
     /// Every frozen project class (`Self::transform_builds`).
@@ -5324,6 +5368,9 @@ pub struct ProjectDecls {
     /// The answers of [`Self::found_before_stores`] so far, by class and attribute; cleared
     /// with the indexes.
     found_before_stores: KeptAnswers<(String, String), bool>,
+    /// The answers of [`Self::reads_only_stored`] so far, by class and attribute; cleared with
+    /// the indexes.
+    reads_only_stored: KeptAnswers<(String, String), bool>,
     /// The answers of [`Self::held_attr`] so far, by class and attribute; cleared with the
     /// indexes.
     held_attrs: KeptAnswers<(String, String), Option<Ty>>,
@@ -5336,9 +5383,18 @@ pub struct ProjectDecls {
     /// The answers of [`Self::overriding_definitions`] so far, by class, name, and asker; cleared
     /// with the indexes.
     overriding: KeptAnswers<(String, String, Asker), Overriding>,
+    /// The answers of [`Self::alias_binders`] so far, by class, name, and asker, cleared with the
+    /// indexes.
+    alias_binders: KeptAnswers<(String, String, Asker), AliasBinders>,
+    /// The answers of [`Self::alias_family`] so far, by class, name, classes ruled out, and
+    /// asker, cleared with the indexes.
+    alias_families: KeptAnswers<(String, String, Excluded, Asker), AliasFamily>,
     /// The answers of [`Self::first_subclasses_of_both`] so far, by class, tested class, and
     /// asker; cleared with the indexes.
     first_of_both: KeptAnswers<(String, String, Asker), FirstOfBoth>,
+    /// The answers of [`TypeCtx::member_targets`] so far, by what instances of the class count,
+    /// class, called name, and asker, cleared with the indexes.
+    member_targets: KeptAnswers<(MemberReach, String, String, Asker), ListedTargets>,
     /// The answers of [`Self::first_definition`] so far, by how the MRO chases bases, class,
     /// name, and whether the class itself is skipped; cleared with the indexes they read
     /// ([`Self::forget_class_reads`]).
@@ -5382,6 +5438,15 @@ pub struct ProjectDecls {
     /// The answers of [`Self::attr_read`] so far, by class and name; cleared with the indexes
     /// they read ([`Self::forget_class_reads`]).
     attr_reads: KeptAnswers<(String, String, Asker), AttrRead>,
+    /// [`Self::outside_instances`], by class.
+    outside_instances: KeptAnswers<String, Option<Arc<[String]>>>,
+    /// [`Self::reads_own_class`], by class and asker.
+    own_class_reads: KeptAnswers<(String, Asker), bool>,
+    /// The answers of [`Self::never_has`] so far, by class, name and the code that asks. Every
+    /// store of a value of one class asks it, and the answer walks the class's subclasses. They
+    /// are cleared with the reads along the bases ([`Self::forget_class_reads`]), and the stubs
+    /// and the catalog they read are the project's, fixed while the indexes are.
+    never_has: KeptAnswers<(String, String, Asker), bool>,
 }
 
 /// Why an attribute (or `TypedDict` key) of a project class is read-only (`MUT108`, `MUT120`).
@@ -5625,9 +5690,12 @@ enum Holds {
 enum Chase {
     /// Through re-exports ([`ProjectDecls::canonical`]).
     Reexports,
-    /// Through re-exports, `None` past one its module binds again
-    /// ([`ProjectDecls::canonical_value`]).
+    /// Through re-exports, `None` past one its module binds again, or another module stores
+    /// into ([`ProjectDecls::canonical_value`]).
     Values,
+    /// Through re-exports, `None` past an import name another module stores into, for a read
+    /// in the code the [`Asker`] names ([`ProjectDecls::name_holds`]).
+    Held(Asker),
     /// Through re-exports and the module aliases they name ([`ProjectDecls::object_named`]), for
     /// a read in the code the [`Asker`] names.
     Objects(Asker),
@@ -5648,7 +5716,7 @@ impl Chase {
     /// declarations, asks as production code.
     fn asker(self) -> Asker {
         match self {
-            Chase::Objects(asker) => asker,
+            Chase::Objects(asker) | Chase::Held(asker) => asker,
             _ => Asker::Production,
         }
     }
@@ -5680,6 +5748,10 @@ struct Followed {
     /// The chase went past a binding that names only the class a type checker reads
     /// ([`Chase::reads_type_checking`]): at run time the name may hold another class.
     declared_only: bool,
+    /// The chase of a value ([`Chase::Objects`]) went past an import name another module stores
+    /// into (`app.backend = pkg.remote`): the name holds what the import bound or what a store
+    /// bound, one candidate ([`Ty::opened`]).
+    opened: bool,
 }
 
 /// `a`, `a.b`, and `a.b.c` of `a.b.c`.
@@ -5741,6 +5813,15 @@ impl ReadLog for ProjectDecls {
 /// The definitions of a method in the subclasses of a class, each with the class that defines it
 /// ([`ProjectDecls::overriding_definitions`]).
 type Overriding = Arc<[(String, FuncKey)]>;
+
+/// How many classes an instance of a class may be, and those of them finding a name bound by a
+/// class body to named objects ([`ProjectDecls::alias_binders`]).
+type AliasBinders = (usize, Arc<[String]>);
+
+/// The classes an instance of a class may be when one of them finds a name bound by a class body
+/// to named objects ([`ProjectDecls::alias_family`]): `None` when none does, `Some(None)` past
+/// [`DISPATCH_CLASS_LIMIT`] of them.
+type AliasFamily = Option<Option<Arc<[String]>>>;
 
 /// The parts of MROs past a class ([`ProjectDecls::super_tails`]), each `None` for an MRO without
 /// it; `None` past [`SUPER_TAIL_LIMIT`] of them.
@@ -5809,6 +5890,7 @@ impl ProjectDecls {
                     returning_names,
                     binding_names,
                     alias_names,
+                    taken_members,
                     frozen,
                     built,
                     typed_dicts,
@@ -5843,6 +5925,7 @@ impl ProjectDecls {
             returning_names,
             binding_names,
             alias_names,
+            taken_members,
             typed_dicts,
             frozen,
             built,
@@ -5869,11 +5952,15 @@ impl ProjectDecls {
             attr_joins: Default::default(),
             attr_candidates: Default::default(),
             found_before_stores: Default::default(),
+            reads_only_stored: Default::default(),
             held_attrs: Default::default(),
             binds: Default::default(),
             constructed_values: Default::default(),
             overriding: Default::default(),
+            alias_binders: Default::default(),
+            alias_families: Default::default(),
             first_of_both: Default::default(),
+            member_targets: Default::default(),
             first_definitions: Default::default(),
             path_lookups: Default::default(),
             private_families: Default::default(),
@@ -5889,6 +5976,9 @@ impl ProjectDecls {
             effect_methods_replaced: Default::default(),
             object_attr_reads: Default::default(),
             attr_reads: Default::default(),
+            outside_instances: Default::default(),
+            own_class_reads: Default::default(),
+            never_has: Default::default(),
         }
     }
 
@@ -5971,6 +6061,11 @@ impl ProjectDecls {
             &before.alias_names,
             &self.alias_names,
         );
+        for name in (before.taken_members.keys()).chain(self.taken_members.keys()) {
+            if before.taken_members.get(name) != self.taken_members.get(name) {
+                out.insert(KeyKind::TakenMember, name);
+            }
+        }
         differ(&mut out, KeyKind::ClassFact, &before.frozen, &self.frozen);
         differ(
             &mut out,
@@ -6083,6 +6178,7 @@ impl ProjectDecls {
             returning_names: self.returning_names.clone(),
             binding_names: self.binding_names.clone(),
             alias_names: self.alias_names.clone(),
+            taken_members: self.taken_members.clone(),
             frozen: self.frozen.clone(),
             built: self.built.clone(),
             typed_dicts: self.typed_dicts.clone(),
@@ -6112,11 +6208,15 @@ impl ProjectDecls {
         self.attr_joins.clear();
         self.attr_candidates.clear();
         self.found_before_stores.clear();
+        self.reads_only_stored.clear();
         self.held_attrs.clear();
         self.binds.clear();
         self.constructed_values.clear();
         self.overriding.clear();
+        self.alias_binders.clear();
+        self.alias_families.clear();
         self.first_of_both.clear();
+        self.member_targets.clear();
         self.private_families.clear();
         self.super_runs.clear();
         self.super_lookups.clear();
@@ -6154,6 +6254,9 @@ impl ProjectDecls {
         self.first_definitions.clear();
         self.path_lookups.clear();
         self.attr_reads.clear();
+        self.outside_instances.clear();
+        self.own_class_reads.clear();
+        self.never_has.clear();
     }
 
     fn build_indexes(&mut self) {
@@ -6164,6 +6267,7 @@ impl ProjectDecls {
         let mut returning_names = FxHashSet::default();
         let mut binding_names = FxHashSet::default();
         let mut alias_names = FxHashSet::default();
+        let mut taken_members = TakenMembers::default();
         let mut pytest_modules: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let plugins = fixtures::plugin_modules(out.modules.values().map(|m| &**m));
         for m in out.modules.values() {
@@ -6179,8 +6283,15 @@ impl ProjectDecls {
                     in_tests.insert(fqn.clone());
                 }
                 for (attr, named) in &class.named_attrs {
-                    if named.names_objects() {
+                    if named.names_objects() || named.body_member.is_some() {
                         alias_names.insert(attr.clone());
+                    }
+                    for (holder, name) in named.taken_members(&m.module_name) {
+                        let by_holder = taken_members.entry(name.to_owned()).or_default();
+                        (by_holder.entry(out.canonical(&holder)).or_default()).push(TakenMember {
+                            binder: fqn.clone(),
+                            by: Asker::of(m.test_module),
+                        });
                     }
                 }
                 // A class a type checker reads as a subclass may be one at run time: an
@@ -6216,6 +6327,14 @@ impl ProjectDecls {
             subs.sort();
             subs.dedup();
         }
+        for binders in taken_members
+            .values_mut()
+            .flat_map(|by_holder| by_holder.values_mut())
+        {
+            binders.sort_by(|a, b| {
+                (&a.binder, a.by == Asker::Tests).cmp(&(&b.binder, b.by == Asker::Tests))
+            });
+        }
         self.production_subclasses = (subclasses.iter())
             .filter(|(_, subs)| subs.iter().any(|c| in_tests.contains(c)))
             .map(|(class, subs)| {
@@ -6229,6 +6348,7 @@ impl ProjectDecls {
         self.returning_names = Metered::new(returning_names);
         self.binding_names = Metered::new(binding_names);
         self.alias_names = Metered::new(alias_names);
+        self.taken_members = Metered::new(taken_members);
         // Before the indexes below: `Self::value_classes` of a family's class reads it.
         self.families = Metered::new(self.family_members());
         self.forget_class_reads();
@@ -6334,7 +6454,10 @@ impl ProjectDecls {
     }
 
     /// The canonical fqns of the module globals that a module `m` lists in `changed`, where
-    /// `counts(owner, m)` holds of the global's module.
+    /// `counts(owner, m)` holds of the global's module. A store into an import name, which
+    /// `canonical` reads as the module imported, is kept by the name
+    /// ([`Self::import_name_stored`]), unless `m`'s stores typed by their receiver say what it
+    /// binds ([`StoresElsewhere::globals`], which [`Self::stores_elsewhere`] files).
     fn globals_listed(
         &self,
         changed: impl Fn(&ModuleDecls) -> &BTreeSet<String>,
@@ -6342,16 +6465,59 @@ impl ProjectDecls {
     ) -> FxHashSet<String> {
         let mut out = FxHashSet::default();
         for m in self.modules.values() {
-            for fqn in changed(m) {
-                let fqn = self.canonical(fqn);
+            let typed = |written: &str| {
+                (m.stores_elsewhere.as_deref()).is_some_and(|s| s.globals.contains_key(written))
+            };
+            for written in changed(m) {
+                let fqn = self.canonical(written);
                 if (self.split_module(&fqn))
                     .is_some_and(|(owner, rest)| !rest.is_empty() && counts(owner, m))
                 {
                     out.insert(fqn);
                 }
+                if !typed(written)
+                    && let Some((owner, name)) = self.import_name_stored(written, None)
+                    && counts(owner, m)
+                {
+                    out.insert(name);
+                }
             }
         }
         out
+    }
+
+    /// The module whose import name a store into `written` (`app.backend`, as the storing
+    /// module's imports give it) binds again, with that name's fqn (`app.backend` for `import
+    /// pkg.models as backend`, which [`Self::canonical`] reads as the module it imported). A
+    /// store `stored` binding the module the import bound back (`app.backend = pkg.models`)
+    /// leaves it; `None` is a store or deletion of a value heki does not type.
+    pub(super) fn import_name_stored(
+        &self,
+        written: &str,
+        stored: Option<&StoredElsewhere>,
+    ) -> Option<(&ModuleDecls, String)> {
+        let (holder, name) = written.rsplit_once('.')?;
+        let holder = self.canonical(holder);
+        let (owner, rest) = self.split_module(&holder)?;
+        let imported = owner.imports.get(name).filter(|_| rest.is_empty())?;
+        if let Some(stored) = stored {
+            let back = StoredElsewhere {
+                ty: Some(Some(Ty::Ref(self.canonical(imported)))),
+                ..StoredElsewhere::default()
+            };
+            if *stored == back || !(stored.binds() || stored.deleted) {
+                return None;
+            }
+        }
+        Some((owner, format!("{}.{name}", owner.module_name)))
+    }
+
+    /// Whether the module alias `alias` of `m` may have read its object through an import name
+    /// another module stores into ([`ModuleDecls::alias_imports`], [`Self::alias_rebound`]), for a read
+    /// in the code `asker` names.
+    fn alias_through_rebound_import(&self, m: &ModuleDecls, alias: &str, asker: Asker) -> bool {
+        (m.alias_imports.get(alias).into_iter().flatten())
+            .any(|import| self.alias_rebound(&m.module_name, import, asker))
     }
 
     /// Whether another project module may grow or rebinds the module global `fqn` (a display
@@ -6446,12 +6612,15 @@ impl ProjectDecls {
     /// a class runs may be another than its MRO finds ([`Self::lookup_rebound`]). For a call in
     /// the code `asker` names.
     pub fn call_rebound(&self, fqn: &str, asker: Asker) -> bool {
-        let fqn = self.canonical(fqn);
-        if self.rebinding(&fqn, asker) != Rebinding::None {
-            return true;
-        }
-        self.split_module(&fqn).is_some_and(|(m, rest)| {
-            m.classes.contains_key(rest) && self.lookup_rebound(&self.mro(&fqn), "__init__", asker)
+        // Past an import name another module stores into, the name may hold what that store
+        // binds ([`Chase::Held`]).
+        let held = self.follow(fqn, Chase::Held(asker));
+        held.is_none_or(|Followed { name: fqn, .. }| {
+            self.rebinding(&fqn, asker) != Rebinding::None
+                || self.split_module(&fqn).is_some_and(|(m, rest)| {
+                    m.classes.contains_key(rest)
+                        && self.lookup_rebound(&self.mro(&fqn), "__init__", asker)
+                })
         })
     }
 
@@ -6461,7 +6630,11 @@ impl ProjectDecls {
     /// object another module's name holds, which is that module's definition while its own
     /// name holds nothing else.
     pub(crate) fn name_holds(&self, fqn: &str, asker: Asker) -> NameHolds {
-        let fqn = self.canonical(fqn);
+        // Past an import name another module stores into, the name holds what that store binds
+        // ([`Chase::Held`]).
+        let Some(Followed { name: fqn, .. }) = self.follow(fqn, Chase::Held(asker)) else {
+            return NameHolds::Unknown;
+        };
         match self.rebinding(&fqn, asker) {
             Rebinding::None => NameHolds::Definition,
             Rebinding::To(other) if self.rebinding(&other, asker) == Rebinding::None => {
@@ -6474,7 +6647,7 @@ impl ProjectDecls {
     /// Whether the project name `fqn` holds the object its statement made, and no other
     /// ([`Self::name_holds`]).
     pub(crate) fn holds_definition(&self, fqn: &str, asker: Asker) -> bool {
-        self.rebinding(&self.canonical(fqn), asker) == Rebinding::None
+        self.name_holds(fqn, asker) == NameHolds::Definition
     }
 
     /// Whether the name of the project class `class` holds that class on every path: nothing
@@ -6483,11 +6656,12 @@ impl ProjectDecls {
     /// TimeoutError` on Python 3.11 and later, `class Timeout(Exception)` before). An
     /// annotation names the class statement, while the code reads what the path bound.
     pub(crate) fn holds_class_alone(&self, class: &str, asker: Asker) -> bool {
-        let class = self.canonical(class);
-        self.holds_definition(&class, asker)
-            && self.split_module(&class).is_some_and(|(m, rest)| {
-                !m.aliases.contains_key(rest) && !m.alias_paths.contains_key(rest)
-            })
+        self.holds_definition(class, asker)
+            && self
+                .split_module(&self.canonical(class))
+                .is_some_and(|(m, rest)| {
+                    !m.aliases.contains_key(rest) && !m.alias_paths.contains_key(rest)
+                })
     }
 
     /// What binds the project name `fqn` (canonical) again, past its definition
@@ -6530,11 +6704,7 @@ impl ProjectDecls {
     /// binds it ([`Self::late_star_binding`]: to the object it names, or to one heki cannot
     /// name).
     fn global_rebinding(&self, m: &ModuleDecls, fqn: &str, name: &str, asker: Asker) -> Rebinding {
-        if m.rebound_definitions.contains(name)
-            || self.rebound_elsewhere_canonical(fqn, asker)
-            || self.rebound_elsewhere_canonical(&format!("{fqn}.__code__"), asker)
-            || self.global_rebound_by_store(m, fqn, asker)
-        {
+        if self.global_bound_again(m, fqn, name, asker) {
             return Rebinding::Unknown;
         }
         match self.late_star_binding(m, name) {
@@ -6547,6 +6717,16 @@ impl ProjectDecls {
                 object => Rebinding::To(object),
             },
         }
+    }
+
+    /// Whether code binds the module global `name` of `m` (`fqn`, canonical), a definition of
+    /// the module, again past its statement other than by a star import
+    /// ([`Self::global_rebinding`]).
+    fn global_bound_again(&self, m: &ModuleDecls, fqn: &str, name: &str, asker: Asker) -> bool {
+        m.rebound_definitions.contains(name)
+            || self.rebound_elsewhere_canonical(fqn, asker)
+            || self.rebound_elsewhere_canonical(&format!("{fqn}.__code__"), asker)
+            || self.global_rebound_by_store(m, fqn, asker)
     }
 
     /// Whether what looking `name` up along `mro` (canonical classes) finds may be another
@@ -7421,26 +7601,39 @@ impl ProjectDecls {
 
     /// [`Self::canonical`] for a value read through the name (a constant, a small display):
     /// `None` when a module on the way binds the name it re-exports again
-    /// ([`ModuleDecls::fixed_import`]).
+    /// ([`ModuleDecls::fixed_import`]) or another module stores into it.
     pub fn canonical_value(&self, fqn: &str) -> Option<String> {
         self.follow(fqn, Chase::Values).map(|found| found.name)
     }
 
     /// `fqn` chased as `how` says (at most `MAX_ALIAS_CHASE` steps).
     fn chase(&self, fqn: &str, how: Chase) -> String {
-        self.follow(fqn, how)
-            .map_or_else(|| fqn.to_owned(), |found| found.name)
+        self.chased(fqn, how).0
     }
 
-    /// [`Self::chase`]: `None` only for [`Chase::Values`]. A module alias names the object it
-    /// bound (`_orig = fetch`, then `fetch = _patched`), so a definition the module binds again
-    /// stays that definition past it ([`Followed::definition`]).
+    /// [`Self::chase`], and whether it went past an import name another module stores into
+    /// ([`Followed::opened`]).
+    fn chased(&self, fqn: &str, how: Chase) -> (String, bool) {
+        let found = self.follow(fqn, how);
+        let opened = found.as_ref().is_some_and(|found| found.opened);
+        (
+            found.map_or_else(|| fqn.to_owned(), |found| found.name),
+            opened,
+        )
+    }
+
+    /// [`Self::chase`]: `None` only for [`Chase::Values`] and [`Chase::Held`]. A module alias
+    /// names the object it bound (`_orig = fetch`, then `fetch = _patched`), so a definition the
+    /// module binds again stays that definition past it ([`Followed::definition`]).
     fn follow(&self, fqn: &str, how: Chase) -> Option<Followed> {
         let aliases = matches!(how, Chase::Objects(_) | Chase::Types | Chase::Declared);
         let values = how == Chase::Values;
+        let held = values || matches!(how, Chase::Held(_));
+        let objects = matches!(how, Chase::Objects(_));
         let mut cur = fqn.to_owned();
         let mut aliased_in: Option<String> = None;
         let mut declared_only = false;
+        let mut opened = false;
         for _ in 0..MAX_ALIAS_CHASE {
             let Some((m, rest)) = self.split_module(&cur) else {
                 break;
@@ -7457,13 +7650,17 @@ impl ProjectDecls {
             }
             // `imports` holds the names an import binds once the module has run
             // (`ModuleImport::rebound_at`): a class or function of the same name is shadowed by
-            // it.
+            // it. Another module storing into the name (`app.backend = pkg.remote`) may bind it
+            // to another object ([`Followed::opened`]).
             let bound_elsewhere;
+            let rebound = || self.alias_rebound(&m.module_name, first, how.asker());
             let target = match m.imports.get(first) {
                 Some(_) if values && m.fixed_import(first).is_none() => return None,
+                Some(_) if held && rebound() => return None,
                 // Another binding of the name on another path: one of them ([`Self::named_on_paths`]).
                 Some(_) if m.alias_paths.contains_key(first) => break,
                 Some(target) => {
+                    opened |= objects && rebound();
                     aliased_in = None;
                     target
                 }
@@ -7479,14 +7676,21 @@ impl ProjectDecls {
                                 name: cur,
                                 definition: true,
                                 declared_only,
+                                opened,
                             });
                         }
                     }
+                    // An alias read through an import name another module stores into holds the
+                    // object or what the store binds ([`Followed::opened`]).
+                    let through_rebound =
+                        || self.alias_through_rebound_import(m, first, how.asker());
                     match m.aliases.get(first) {
+                        Some(_) if held && through_rebound() => return None,
                         Some(target)
                             if aliases
                                 && !self.alias_rebound(&m.module_name, first, how.asker()) =>
                         {
+                            opened |= objects && through_rebound();
                             aliased_in = Some(m.module_name.clone());
                             target
                         }
@@ -7530,6 +7734,7 @@ impl ProjectDecls {
             name: cur,
             definition: false,
             declared_only,
+            opened,
         })
     }
 
@@ -7668,9 +7873,10 @@ impl ProjectDecls {
             .collect()
     }
 
-    /// Whether another module rebinds or deletes the module alias `name` of `module`
-    /// ([`ModuleDecls::aliases`]), for a read in the code `asker` names: it is then no longer the
-    /// object its module binds.
+    /// Whether another module rebinds or deletes the module alias or import name `name` of
+    /// `module` ([`ModuleDecls::aliases`], [`ModuleDecls::imports`],
+    /// [`Self::import_name_stored`]), for a read in the code `asker` names: it is then no longer
+    /// the object its module binds.
     fn alias_rebound(&self, module: &str, name: &str, asker: Asker) -> bool {
         self.rebound_elsewhere_canonical(&format!("{module}.{name}"), asker)
     }
@@ -7692,9 +7898,20 @@ impl ProjectDecls {
     /// The name `fqn` chased as `how` says, also past the class body binding it to another
     /// name ([`Self::class_aliased`]).
     fn named_through(&self, fqn: &str, how: Chase) -> String {
-        let named = self.chase(fqn, how);
-        self.class_aliased(&named, how.asker())
-            .map_or(named, |target| self.chase(&target, how))
+        self.followed_through(fqn, how).0
+    }
+
+    /// [`Self::named_through`], and whether the chase went past an import name another module
+    /// stores into ([`Followed::opened`]).
+    fn followed_through(&self, fqn: &str, how: Chase) -> (String, bool) {
+        let (named, opened) = self.chased(fqn, how);
+        match self.class_aliased(&named, how.asker()) {
+            Some(target) => {
+                let (named, again) = self.chased(&target, how);
+                (named, opened || again)
+            }
+            None => (named, opened),
+        }
     }
 
     /// The name `Class.attr` stands for when the class body defining `attr` binds it last to one
@@ -7707,7 +7924,7 @@ impl ProjectDecls {
             return None;
         }
         self.class_alias(class, attr, asker)
-            .map(|(named, _)| named.to_owned())
+            .map(|(named, _)| named.into_owned())
     }
 
     /// The value the name `fqn` gives when its module or class body binds it last to different
@@ -7759,11 +7976,19 @@ impl ProjectDecls {
     /// a module alias the object it names, a name bound to different objects on different paths
     /// one of them ([`Self::named_on_paths`]), anything else the object of that name. For a read
     /// in the code `asker` names.
+    /// Past an import name another module stores into, the value is one candidate
+    /// ([`Followed::opened`]).
     pub(crate) fn named_ty(&self, fqn: &str, asker: Asker) -> Ty {
-        if let Some(t) = self.named_on_paths(fqn, asker) {
-            return t;
-        }
-        let fqn = self.object_named(fqn, asker);
+        let (named, opened) = self.followed_through(fqn, Chase::Objects(asker));
+        let ty = match self.named_on_paths(fqn, asker) {
+            Some(t) => t,
+            None => self.object_ty(named, asker),
+        };
+        if opened { ty.opened() } else { ty }
+    }
+
+    /// [`Self::named_ty`] of the object `fqn` names ([`Self::object_named`]).
+    fn object_ty(&self, fqn: String, asker: Asker) -> Ty {
         let Symbol::Global(t) = self.symbol(&fqn) else {
             return Ty::Ref(fqn);
         };
@@ -8890,33 +9115,7 @@ impl ProjectDecls {
                     || d.rebound_attrs.contains("__instancecheck__")
             })
         };
-        let stubs = kb.stubs();
-        let ordinary =
-            |b: &str| b.starts_with("builtins.") || (b != "abc.ABC" && PLAIN_BASES.contains(&b));
-        let abc_meta = |m: &str| {
-            m == "abc.ABCMeta"
-                || (stubs.class_mro(m)).is_some_and(|mro| mro.contains(&"abc.ABCMeta"))
-        };
-        let abc_made = |b: &str| {
-            let module = b.rsplit_once('.').map_or("", |(m, _)| m);
-            (!ordinary(b) && ABC_MODULES.contains(&module))
-                || stubs.metaclass(b).is_some_and(abc_meta)
-        };
-        // The stubs list a class's bases up to `object`, with no protocol base, and a builtin's
-        // bases as the classes it is registered with. A class's metaclass row names the metaclass
-        // its definition names, or the one of a protocol.
-        let outside = |c: &str| {
-            let along = stubs.class_mro(c).unwrap_or_default();
-            let along = along
-                .into_iter()
-                .take_while(|b| !b.starts_with("builtins."));
-            !ordinary(c)
-                && (!stubs.holds_class(c)
-                    || [c, stubs.canonical(c)]
-                        .into_iter()
-                        .chain(along)
-                        .any(abc_made))
-        };
+        let outside = |c: &str| outside_open(kb.stubs(), c);
         self.is_project_class(&class)
             && self.mro(&class).iter().any(|c| {
                 self.read(|k| k.note(KeyKind::ClassFact, c));
@@ -9018,6 +9217,66 @@ impl ProjectDecls {
         let open = mro.iter().any(|c| self.class(c).is_some())
             && names.iter().any(|n| self.bound_on_classes(n, asker));
         open.then_some(WriteHook::Open)
+    }
+
+    /// Whether storing or deleting `attr` on a value of the project class `class` raises instead
+    /// of writing, on the class and on each project subclass the code `asker` names. A class
+    /// along its MRO declares `attr` as a field of a `NamedTuple` or of a frozen stdlib
+    /// dataclass, which refuse it, or its pydantic configuration is frozen and a class along
+    /// the MRO annotates `attr`, which is no private name (a frozen model stores `_cache`). The
+    /// configuration is read at each store, so no class along the MRO may bind `model_config`
+    /// after its body. No project class along the MRO binds `attr` to code without annotating
+    /// it (a property, a `cached_property`, `ClassDecl::code_attrs`, where an annotated field's
+    /// specifier call is no code) or binds `__setattr__` or `__delattr__`, in its body or after
+    /// it, and none has another `class` statement that may make it instead (`if TYPE_CHECKING:`
+    /// around a frozen one, `ClassDecl::other_bases`). `object.__setattr__` gets past the
+    /// class's own refusal, so this is the answer for a plain store, `setattr` and `delattr`
+    /// only.
+    pub fn store_raises(&self, class: &str, attr: &str, asker: Asker) -> bool {
+        let class = self.canonical(class);
+        if !self.is_project_class(&class) {
+            return false;
+        }
+        let refuses = |member: &String| {
+            let mro = self.mro(member);
+            let field = mro.iter().any(|c| {
+                self.read(|k| k.note(KeyKind::ClassFact, c));
+                let own = self.class(c).and_then(|d| d.init_fields.as_deref());
+                own.is_some_and(|own| {
+                    matches!(
+                        own.by,
+                        Generated::NamedTuple | Generated::Dataclass { frozen: true }
+                    ) && own.fields.iter().any(|f| &*f.name == attr)
+                })
+            });
+            let annotated = |c: &String| {
+                self.class(c)
+                    .is_some_and(|d| d.attr_types.contains_key(attr))
+            };
+            let frozen_model = || {
+                !attr.starts_with('_')
+                    && mro.iter().any(annotated)
+                    && mro.iter().any(|c| PYDANTIC_MODELS.contains(&c.as_str()))
+                    && self.model_setting_of(member, PYDANTIC_MODELS, |d| &d.model_frozen)
+                        == MergedSetting::Set(Some("True"))
+                    && !mro
+                        .iter()
+                        .any(|c| self.bound_on_class(c, "model_config", asker))
+            };
+            let hooked = |c: &String| {
+                self.read(|k| k.note(KeyKind::ClassFact, c));
+                self.class(c).is_some_and(|d| {
+                    d.properties.contains(attr)
+                        || d.code_attrs.contains(attr) && !d.attr_types.contains_key(attr)
+                        || !d.other_bases.is_empty()
+                        || self.bound_on_class(c, attr, asker)
+                        || (ATTR_HOOKS.iter())
+                            .any(|n| d.members.contains(*n) || self.bound_on_class(c, n, asker))
+                })
+            };
+            (field || frozen_model()) && !mro.iter().any(hooked)
+        };
+        refuses(&class) && self.subclasses_of(&class, asker).iter().all(refuses)
     }
 
     /// Whether `class` is a project class and every class a value of it may be under R2
@@ -10394,6 +10653,43 @@ impl ProjectDecls {
             .map(String::as_str)
     }
 
+    /// The project classes an object of `class`, a class outside the project (or a catalog
+    /// class, for the library class it is a state of: [`EffectiveEcosystemKb::api_class`]), may
+    /// be an instance of in any code (R2), as far as the stubs `kb` bundles tell the classes
+    /// outside the project: those deriving from it, through a base outside the project whose stubs list
+    /// it along their MRO (`class Tx(OrderedDict)` for `dict`), or through one the stubs do not
+    /// hold, which may derive from it; sorted. `None` where an object of a class that does not
+    /// derive from it may be one (`Any`, `object`, and [`outside_open`]: a class the stubs do not
+    /// hold, a protocol such as `SupportsInt` or `Iterable`, an ABC), and where
+    /// [`DISPATCH_CLASS_LIMIT`] classes or more may be, which a caller judges no more than one by
+    /// one. Kept per class for the life of the indexes, as [`Self::attr_read`] is.
+    pub fn outside_instances(
+        &self,
+        class: &str,
+        kb: &EffectiveEcosystemKb,
+    ) -> Option<Arc<[String]>> {
+        let compute = || {
+            let stubs = kb.stubs();
+            let class = kb.api_class(class).unwrap_or(class);
+            if of_any_class(class) || outside_open(stubs, class) {
+                return None;
+            }
+            let names = [class, stubs.canonical(class)];
+            let along = |b: &&str| {
+                names.contains(b)
+                    || (stubs.class_mro(b)).is_some_and(|mro| names.iter().any(|n| mro.contains(n)))
+                    || !(stubs.holds_class(b) || PROTOCOL_BASES.contains(b) || !unread_base(b))
+            };
+            let mut out: Vec<String> = (self.outside_bases().filter(along))
+                .flat_map(|b| self.subclasses_of(b, Asker::Tests))
+                .collect();
+            out.sort_unstable();
+            out.dedup();
+            (out.len() < DISPATCH_CLASS_LIMIT).then(|| out.into())
+        };
+        self.kept(&self.outside_instances, class.to_owned(), compute)
+    }
+
     /// Every project class that (transitively) inherits from `class` whose instances the code
     /// `asker` names may hold ([`Self::direct_subclasses`]), sorted.
     pub fn subclasses_of(&self, class: &str, asker: Asker) -> Vec<String> {
@@ -10663,19 +10959,74 @@ impl ProjectDecls {
     }
 
     /// Whether calling the class `class` may return an existing instance, or one of another
-    /// class, instead of a new one of it: a project class along its MRO binds `__new__`, in its
-    /// body or after it ([`Self::lookup_rebound`]; [`Self::bound_after_body`], also a class
-    /// decorator's or an `__init_subclass__`'s store on the class it is handed), or it is an
-    /// enumeration (`Color("red")` returns a member). For a call in the code `asker` names.
+    /// class, instead of a new one of it ([`Self::reuses_instances_along`] its MRO). For a call in
+    /// the code `asker` names.
     pub fn may_reuse_instances(&self, class: &str, asker: Asker) -> bool {
-        let mro = self.mro(class);
-        mro.iter().any(|c| {
-            self.read(|k| k.note(KeyKind::ClassFact, c));
-            ENUMS.contains(&c.as_str())
-                || self.own_method(c, "__new__").is_some()
-                || (self.class(c)).is_some_and(|decl| decl.members.contains("__new__"))
-        }) || self.bound_after_body(&mro, "__new__", asker)
-            || self.lookup_rebound(&mro, "__new__", asker)
+        self.reuses_instances_along(&self.mro(class), asker)
+    }
+
+    /// Whether calling a class of the MRO `mro` may return an existing instance, or one of
+    /// another class, instead of a new one of it: a project class along `mro` binds `__new__`,
+    /// in its body or after it ([`Self::lookup_rebound`]; [`Self::bound_after_body`], also a
+    /// class decorator's or an `__init_subclass__`'s store on the class it is handed), or it is
+    /// an enumeration (`Color("red")` returns a member).
+    fn reuses_instances_along(&self, mro: &[String], asker: Asker) -> bool {
+        mro.iter().any(|c| ENUMS.contains(&c.as_str())) || self.binds_new_along(mro, asker)
+    }
+
+    /// Whether a project class along the MRO `mro` binds `__new__`, in its body (a `def` only
+    /// type checkers see binds nothing, [`Self::body_binding`]) or after it
+    /// ([`Self::lookup_rebound`]; [`Self::bound_after_body`], also a class decorator's or an
+    /// `__init_subclass__`'s store on the class it is handed): heki does not follow what it
+    /// returns, an object of another class or an instance an earlier call made.
+    fn binds_new_along(&self, mro: &[String], asker: Asker) -> bool {
+        (mro.iter()).any(|c| {
+            !matches!(
+                self.body_binding(c, "__new__"),
+                Own::Unbound | Own::Declared(_)
+            )
+        }) || self.bound_after_body(mro, "__new__", asker)
+            || self.lookup_rebound(mro, "__new__", asker)
+    }
+
+    /// Whether a decorator of a project class along the MRO `mro` is a project function that
+    /// may return another object than the class it is handed (no [`FunctionDecl::returns_param`]
+    /// of its first parameter, as a decorator factory's call or one returning a subclass): the
+    /// class's name holds what the function returns.
+    fn decorated_away_along(&self, mro: &[String]) -> bool {
+        (mro.iter().filter_map(|c| self.class(c))).any(|decl| {
+            decl.decorators.iter().any(|d| {
+                matches!(self.symbol(&self.canonical(&d.head)), Symbol::Function(_, f)
+                    if !f.is_method && f.returns_param != Some((0, None)))
+            })
+        })
+    }
+
+    /// Whether calling the project class `class` may give an object heki does not type as a new
+    /// instance of it, on some MRO it may have at run time: a project class along it binds
+    /// `__new__` ([`Self::binds_new_along`]), unless it is an enumeration, whose call gives one
+    /// of its members, or its name or a base's holds what a project decorator returns
+    /// ([`Self::decorated_away_along`]). A value of the class, however typed, may be what such
+    /// a call gave ([`TypeCtx::of_unknown_construction`]). The classes past a base naming only
+    /// what a type checker reads ([`Self::declared_only_base`]) are no project classes: what
+    /// they bind is a library's, as for a library base. For a call in the code `asker` names.
+    pub(crate) fn construction_unknown(&self, class: &str, asker: Asker) -> bool {
+        self.decorated_away(class, false)
+            || (self.mros_on_paths(class, Chase::Reexports).all().iter()).any(|mro| {
+                let project = mro.iter().position(|c| self.declared_only_base(c));
+                let project = &mro[..project.unwrap_or(mro.len())];
+                !mro.iter().any(|c| ENUMS.contains(&c.as_str()))
+                    && self.binds_new_along(project, asker)
+            })
+    }
+
+    /// Whether the name of the project class `class` or of a base along an MRO it may have
+    /// holds what a project decorator returns ([`Self::decorated_away_along`]), with
+    /// `bases_only` of a base only: `super()` in a method of a class a decorator replaces
+    /// follows the MRO the class statement made.
+    pub(crate) fn decorated_away(&self, class: &str, bases_only: bool) -> bool {
+        (self.mros_on_paths(class, Chase::Reexports).all().iter())
+            .any(|mro| self.decorated_away_along(&mro[usize::from(bases_only).min(mro.len())..]))
     }
 
     /// The type of the value of a member of the project enumeration `class` (`value`,
@@ -10750,19 +11101,10 @@ impl ProjectDecls {
     }
 
     /// The MRO of `class` as a [`crate::ClassLine`], one copy shared by every site and fact
-    /// naming the class. `resolved`: the caller has just resolved a method on `class`, which
-    /// read every declaration its MRO depends on, so a line computed before serves; otherwise
-    /// the MRO is computed again, which reads them.
-    pub(crate) fn lineage(&self, class: &str, resolved: bool) -> crate::SharedLine {
-        if resolved
-            && let Some(line) = self
-                .lines
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(class)
-        {
-            return Arc::clone(line);
-        }
+    /// naming the class. The MRO is read through [`Self::mro`], whose kept answer records what
+    /// computing it read: a recording records the declarations the line depends on whichever
+    /// analysis made the line first.
+    pub(crate) fn lineage(&self, class: &str) -> crate::SharedLine {
         let mro = self.mro(class);
         let known = self
             .lines
@@ -10788,56 +11130,143 @@ impl ProjectDecls {
     /// the lookup along that class's MRO finds, without following such names again. A class on
     /// the way that binds the attribute to named objects, or whose module stores it on the class
     /// object, or a base outside the project but `object`, `Generic` and `ABC`, leaves it an
-    /// object heki does not name, and so does a `classmethod` or a `staticmethod` found there.
+    /// object heki does not name. A `classmethod` or a `staticmethod` found there is an object
+    /// the class holds as it is ([`Self::member_objects`]), named for the class alias lookup;
+    /// beside a method of the name on other paths, it is one heki does not name.
     fn own_binding(&self, class: &str, name: &str) -> Own {
         match self.body_binding(class, name) {
-            Own::Member(of, attr) => {
-                let mro = self.mro(&of);
-                let binding = |c: &String| {
-                    // A base outside the project may define the attribute.
-                    let replaced = match self.class(c) {
-                        Some(d) => {
-                            d.rebound_attrs.contains(&attr)
-                                || (d.named_attrs.get(&attr)).is_some_and(NamedAttr::names_objects)
-                        }
-                        None => !HOOKLESS_BASES.contains(&c.as_str()),
-                    };
-                    match replaced {
-                        true => Own::Other,
-                        false => self.body_binding(c, &attr),
+            Own::Member(of, attr) => match self.member_methods(&of, &attr) {
+                Some((partly, k)) if partly.iter().chain([&k]).all(|k| self.binds_instances(k)) => {
+                    match partly.is_empty() {
+                        true => Own::Method(k),
+                        false => Own::Methods(partly.into(), k),
                     }
-                };
-                // A class defining the attribute on some paths leaves the next one on the others.
-                let mut partly = Vec::new();
-                let found = mro.iter().map(binding).find_map(|own| match own {
-                    Own::Unbound | Own::Declared(_) => None,
-                    Own::Partly(k) => {
-                        partly.push(k);
-                        None
-                    }
-                    own => Some(own),
-                });
-                // Reading the attribute where no class binds it raises: the class body never
-                // finishes on those paths.
-                let last = match found {
-                    Some(own) => own.method(),
-                    None => partly.pop(),
-                };
-                // Read from its class, a `classmethod` is a method bound to that class and a
-                // `staticmethod` a plain function: neither binds the instances of this class as
-                // the method does.
-                let rebinds = |k: &FuncKey| {
-                    (self.function_decl(k)).is_none_or(|d| !d.is_classmethod && !d.is_staticmethod)
-                };
-                match last {
-                    Some(k) if !rebinds(&k) || !partly.iter().all(rebinds) => Own::Other,
-                    Some(k) if partly.is_empty() => Own::Method(k),
-                    Some(k) => Own::Methods(partly.into(), k),
-                    None => Own::Other,
                 }
-            }
+                _ if self.member_objects(class, name).is_some() => Own::Named,
+                _ => Own::Other,
+            },
             own => own,
         }
+    }
+
+    /// The methods reading `attr` on the project class `of` finds, which a class body binding a
+    /// name to that attribute holds ([`Self::own_binding`]): the lookup along the class's MRO,
+    /// without following such names again, gives the methods of the classes defining it on some
+    /// paths only, then the method of the first class defining it on every path, or the last of
+    /// the others where none does. `None` where a class on the way binds it to anything else, or
+    /// its module stores it on the class object, or a base outside the project but `object`,
+    /// `Generic` and `ABC` comes first.
+    fn member_methods(&self, of: &str, attr: &str) -> Option<(Vec<FuncKey>, FuncKey)> {
+        let binding = |c: &String| {
+            // A base outside the project may define the attribute.
+            let replaced = match self.class(c) {
+                Some(d) => {
+                    d.rebound_attrs.contains(attr)
+                        || (d.named_attrs.get(attr)).is_some_and(NamedAttr::names_objects)
+                }
+                None => !HOOKLESS_BASES.contains(&c.as_str()),
+            };
+            match replaced {
+                true => Own::Other,
+                false => self.body_binding(c, attr),
+            }
+        };
+        // A class defining the attribute on some paths leaves the next one on the others.
+        let mut partly = Vec::new();
+        let found = self.mro(of).iter().map(binding).find_map(|own| match own {
+            Own::Unbound | Own::Declared(_) => None,
+            Own::Partly(k) => {
+                partly.push(k);
+                None
+            }
+            own => Some(own),
+        });
+        // Reading the attribute where no class binds it raises: the class body never finishes
+        // on those paths.
+        let last = match found {
+            Some(own) => own.method(),
+            None => partly.pop(),
+        };
+        last.map(|k| (partly, k))
+    }
+
+    /// Whether the project function `key`, read from a class, is a method binding the instances
+    /// of a class that holds it: neither a `classmethod`, bound to the class it is read from, nor
+    /// a `staticmethod`, a plain function.
+    fn binds_instances(&self, key: &FuncKey) -> bool {
+        (self.function_decl(key)).is_none_or(|d| !d.is_classmethod && !d.is_staticmethod)
+    }
+
+    /// The functions the body of the project class `class` binds `name` to when it binds it to an
+    /// attribute of a class of its module (`flush = Backend.flush`, [`NamedAttr::body_member`])
+    /// whose methods along that class's MRO ([`Self::member_methods`]) are all a `classmethod` or
+    /// a `staticmethod`. Read from its class, a `classmethod` is bound to that class and a
+    /// `staticmethod` is a plain function: the class holds each as it is, and reading it on the
+    /// class or an instance gives that object, which the class alias lookup names
+    /// ([`Self::class_aliases`]), as it names one read from a class of another module.
+    fn member_objects(&self, class: &str, name: &str) -> Option<Vec<FuncKey>> {
+        let Own::Member(of, attr) = self.body_binding(class, name) else {
+            return None;
+        };
+        let (mut keys, last) = self.member_methods(&of, &attr)?;
+        keys.push(last);
+        (!keys.iter().any(|k| self.binds_instances(k))).then_some(keys)
+    }
+
+    /// The objects a class body binding a name to `name` holds, each with `is_static` (whether
+    /// `staticmethod` wraps the name): the object the name names, or, for a `classmethod` or a
+    /// `staticmethod` a project class inherits (`pkg.backend.Backend.flush` of `class
+    /// Backend(Base)`, `Base` defining `flush`), the functions reading it on that class finds
+    /// along its MRO ([`Self::inherited_methods`]), as for an attribute of a class of the module
+    /// ([`Self::member_objects`]). Where that lookup has no answer, the name, which calls
+    /// nothing heki names.
+    fn objects_named<'d>(
+        &self,
+        name: &'d str,
+        is_static: bool,
+        asker: Asker,
+    ) -> Vec<(Cow<'d, str>, bool)> {
+        match self.inherited_methods(name, asker) {
+            Some(keys) => (keys.into_iter())
+                .map(|k| (k.fqn().into(), is_static))
+                .collect(),
+            None => vec![(name.into(), is_static)],
+        }
+    }
+
+    /// The `classmethod`s and `staticmethod`s reading the attribute the name `name` names on its
+    /// project class finds along the class's MRO ([`Self::member_methods`]), when that class's
+    /// body binds no such name and its methods store none on `self` ([`ClassDecl::members`]):
+    /// it inherits the attribute. Its name holds it on every path, no class along the MRO names
+    /// a metaclass of its own, which may hook the read on the class object
+    /// ([`Self::has_custom_metaclass`]), no code binds the name again along the MRO
+    /// ([`Self::lookup_rebound`]: a store on a base, a decorator storing through `cls`), and every
+    /// MRO another `class` statement may give the class finds them alike
+    /// ([`Self::finds_on_every_path`]). A method found there is left out: an instance of the
+    /// class holding the copy binds it, which its code does not take for one of its own class.
+    /// For a read in the code `asker` names.
+    fn inherited_methods(&self, name: &str, asker: Asker) -> Option<Vec<FuncKey>> {
+        let (class, attr) = name.rsplit_once('.')?;
+        let class = self.canonical(class);
+        self.read(|k| k.note(KeyKind::ClassFact, &class));
+        // Bound again past its statement, or to other objects on some paths, the name may hold
+        // another class ([`Self::holds_class_alone`]; a late star import counts whatever it
+        // binds).
+        let (m, qualname) = self.split_module(&class)?;
+        if self.class(&class)?.members.contains(attr)
+            || self.global_bound_again(m, &class, qualname, asker)
+            || self.late_star_binding(m, qualname) != StarBinding::Unbound
+            || m.aliases.contains_key(qualname)
+            || m.alias_paths.contains_key(qualname)
+            || self.has_custom_metaclass(&class)
+            || self.lookup_rebound(&self.mro(&class), attr, asker)
+            || !self.finds_on_every_path((&class, &class), (attr, LookupOn::Class), None, asker)
+        {
+            return None;
+        }
+        let (mut keys, last) = self.member_methods(&class, attr)?;
+        keys.push(last);
+        (!keys.iter().any(|k| self.binds_instances(k))).then_some(keys)
     }
 
     /// What the body of the project class `class` binds `name` to. A name it binds on every
@@ -10891,6 +11320,33 @@ impl ProjectDecls {
             Some(InitStep::StdDataclass | InitStep::PydanticDataclass) => true,
             step => step == Some(&InitStep::Open) && self.built.contains_key(class),
         }
+    }
+
+    /// Whether the body of a project class outside the family of the project class `owner`
+    /// (`owner`, its subclasses) binds the method `qualname` of `module` for code `asker` names,
+    /// reading it off a class of that family whose lookup finds it (`export = Store.export`,
+    /// also wrapped in `staticmethod`, [`Self::taken_members`]): the method then runs on
+    /// instances of a class that need not derive from `owner`.
+    pub(crate) fn bound_elsewhere(
+        &self,
+        owner: &str,
+        module: &str,
+        qualname: &str,
+        asker: Asker,
+    ) -> bool {
+        let name = mangling::member_name(qualname);
+        self.read(|k| k.note(KeyKind::TakenMember, &name));
+        let Some(by_holder) = self.taken_members.get(name.as_ref()) else {
+            return false;
+        };
+        let mut family = std::iter::once(owner.to_owned()).chain(self.subclasses_of(owner, asker));
+        family.any(|holder| {
+            let mut binders = (by_holder.get(&holder).into_iter().flatten())
+                .filter(|t| stores::sees(t.by, asker));
+            binders.any(|t| !self.mro(&t.binder).iter().any(|c| c == owner))
+                && (self.mro_method(&holder, &name))
+                    .is_some_and(|k| k.module == module && k.qualname == qualname)
+        })
     }
 
     /// The method `name` defined directly in project class `class`.
@@ -10957,23 +11413,34 @@ impl ProjectDecls {
     }
 
     /// The declared type of reading `attr` on an instance of `class`, from the first class along
-    /// the MRO (past `class` itself with `skip_self`, for `super()`) that declares it: the
-    /// return annotation of a property getter (with or without a setter; another function of a
-    /// name some project property has gives none), or the Priority 3 attribute type. Overriding
-    /// subclasses do not count for an annotation, as for a type checker; an inferred type joins
-    /// what the project's code stores into the instances of every class whose code may store
-    /// into the instance ([`Self::stored_attr_type`]). A bare container annotation (`list`)
-    /// gives its class only: with the items of that join where `__init__` or `__post_init__`
-    /// establishes the attribute and the join is an instance of the class. An attribute only
-    /// other methods store (`setUp`, `connect`) has the same join where a read before they run
-    /// finds nothing ([`Self::found_before_stores`]). The getter's module is a declaration read
-    /// like any other (`KeyKind::Module`).
+    /// the MRO (past `class` itself with `skip_self`, for `super()`) that declares it: what a
+    /// property getter gives ([`Self::getter_value`], with or without a setter; another
+    /// function of a name some project property has gives none), or the Priority 3 attribute
+    /// type. Overriding subclasses do not count for an annotation, as for a type checker; an
+    /// inferred type joins what the project's code stores into the instances of every class
+    /// whose code may store into the instance ([`Self::stored_attr_type`]). A bare container
+    /// annotation (`list`) gives its class only: with the items of that join where `__init__` or
+    /// `__post_init__` establishes the attribute and the join is an instance of the class. An
+    /// attribute only other methods store (`setUp`, `connect`) has the same join where a read
+    /// before they run finds nothing ([`Self::found_before_stores`]). The getter's module is a
+    /// declaration read like any other (`KeyKind::Module`).
     pub(crate) fn member_type(&self, class: &str, attr: &str, skip_self: bool) -> Option<Ty> {
+        match self.member_read(class, attr, skip_self)? {
+            MemberRead::Declared(t) => t,
+            MemberRead::Stored => self.stored_attr_type(class, attr),
+        }
+    }
+
+    /// Where [`Self::member_type`] takes the type of reading `attr` on an instance of `class`.
+    fn member_read(&self, class: &str, attr: &str, skip_self: bool) -> Option<MemberRead> {
         self.read(|k| k.note(KeyKind::PropertyName, attr));
         let property = self.property_names.contains(attr);
         for c in self.mro(class).iter().skip(usize::from(skip_self)) {
             if property && let Some(key) = self.own_method(c, attr) {
-                return self.function_decl(&key)?.property_type.clone();
+                let getter = self.function_decl(&key);
+                return Some(MemberRead::Declared(getter.and_then(|d| {
+                    self.getter_value(d, class, attr, skip_self).cloned()
+                })));
             }
             let Some(decl) = self.class(c) else {
                 continue;
@@ -10982,10 +11449,12 @@ impl ProjectDecls {
             let established = || matches!(store(), Some(AttrStore::Established(_)));
             if let Some(t) = decl.attr_types.get(attr) {
                 if !t.is_bare_container() {
-                    return Some(t.clone());
+                    return Some(MemberRead::Declared(Some(t.clone())));
                 }
                 let stored = established().then(|| self.stored_attr_type(class, attr));
-                return Some(t.holding_stored(stored.flatten()));
+                return Some(MemberRead::Declared(Some(
+                    t.holding_stored(stored.flatten()),
+                )));
             }
             let typed = match store() {
                 Some(AttrStore::Established(_)) => true,
@@ -10993,10 +11462,21 @@ impl ProjectDecls {
                 Some(AttrStore::Open) | None => false,
             };
             if typed {
-                return self.stored_attr_type(class, attr);
+                return Some(MemberRead::Stored);
             }
         }
         None
+    }
+
+    /// Whether a read of `attr` on an instance of `class` has the type of what the project's
+    /// code stores into the instances ([`Self::member_type`]) and may also find a value none of
+    /// those stores binds ([`Self::reads_only_stored`]): a call on what it gives may run another
+    /// implementation than that type's.
+    pub(crate) fn read_may_find_unstored(&self, class: &str, attr: &str) -> bool {
+        matches!(
+            self.member_read(class, attr, false),
+            Some(MemberRead::Stored)
+        ) && !self.reads_only_stored(class, attr)
     }
 
     /// The join of what the project's code stores in `attr` of the instances of the classes
@@ -11058,8 +11538,9 @@ impl ProjectDecls {
 
     /// The declared value of the property `attr` when the definition of `attr` that an instance
     /// of `class` finds first along the MRO (past `class` itself with `skip_self`) is a
-    /// property's getter, with or without a setter: its return annotation, `Some(None)` without
-    /// one. Overriding subclasses do not count, as for a type checker.
+    /// property's getter, with or without a setter: its return annotation, or what every return
+    /// gives ([`Self::getter_value`]), `Some(None)` without either. Overriding subclasses do
+    /// not count for an annotation, as for a type checker.
     pub(crate) fn declared_property(
         &self,
         class: &str,
@@ -11071,8 +11552,31 @@ impl ProjectDecls {
             return None;
         }
         let decl = self.function_decl(&self.mro_definition(class, attr, skip_self)?)?;
-        decl.reads_as_property()
-            .then_some(decl.property_type.as_ref())
+        (decl.reads_as_property()).then(|| self.getter_value(decl, class, attr, skip_self))
+    }
+
+    /// What reading the property `attr`, whose getter `getter` an instance of `class` finds
+    /// (past `class` itself with `skip_self`), gives: the getter's return annotation, else what
+    /// every return gives ([`FunctionDecl::inferred_return`]), as a call of a method without an
+    /// annotation does, while no class an instance of `class` may be binds the name off the
+    /// MRO of `class` ([`Self::attr_read`]): an override need not return what the getter
+    /// returns. A test module's rebinding of a global a return reads counts.
+    fn getter_value<'d>(
+        &'d self,
+        getter: &'d FunctionDecl,
+        class: &str,
+        attr: &str,
+        skip_self: bool,
+    ) -> Option<&'d Ty> {
+        if let Some(t) = &getter.property_type {
+            return Some(t);
+        }
+        let mro = self.mro(class);
+        let overridden = || (self.attr_read(class, attr).binders.iter()).any(|b| !mro.contains(b));
+        if !skip_self && overridden() {
+            return None;
+        }
+        getter.inferred_return(self, Asker::Tests)
     }
 
     /// Whether `class.__new__` (found past `class` itself with `skip_self`, as for `super()`)
@@ -11915,26 +12419,32 @@ impl ProjectDecls {
 
     /// Whether reading `__class__` on a value of the project class `class` gives the class of
     /// the value, as `type(value)` does: no class it may be under R2 binds the name or hooks
-    /// attribute reads, no store gives its instances another class, and every base outside the
-    /// project along their MROs is a plain base or a library base keeping the fields its
-    /// subclasses declare (`heki_kb::DeclaredFields`: a model base, which defines no
-    /// `__class__`). For a read in the code `asker` names.
+    /// attribute reads, in its body or after it, no store gives its instances another class,
+    /// and every base outside the project along their MROs is a plain base or a library base
+    /// keeping the fields its subclasses declare (`heki_kb::DeclaredFields`: a model base,
+    /// which defines no `__class__`). For a read in the code `asker` names; kept per class, as
+    /// every read of `__class__` asks it over the classes a value may be.
     pub(crate) fn reads_own_class(
         &self,
         class: &str,
         kb: &EffectiveEcosystemKb,
         asker: Asker,
     ) -> bool {
-        let read = self.attr_read(class, "__class__");
         let known_base = |b: &String| {
             self.is_project_class(b) || PLAIN_BASES.contains(&b.as_str()) || kb.is_fields_base(b)
         };
-        read.binders.is_empty()
-            && !read.runs_hook(false)
-            && self.value_classes(class).iter().all(|c| {
-                let mro = self.mro(c);
-                !self.lookup_rebound(&mro, "__class__", asker) && mro.iter().all(known_base)
-            })
+        self.kept(&self.own_class_reads, (class.to_owned(), asker), || {
+            let read = self.attr_read(class, "__class__");
+            read.binders.is_empty()
+                && !read.runs_hook(false)
+                && self.value_classes(class).iter().all(|c| {
+                    let mro = self.mro(c);
+                    let rebound = |name| self.lookup_rebound(&mro, name, asker);
+                    !rebound("__class__")
+                        && !rebound("__getattribute__")
+                        && mro.iter().all(known_base)
+                })
+        })
     }
 
     /// The row `row_along` finds along the MRO of every class a value of the canonical `class`
@@ -12029,28 +12539,36 @@ impl ProjectDecls {
             && (self.lookups_on_paths(&class, name, false, Chase::Reexports)).all(lacks)
     }
 
-    /// Whether no instance of `class` can be awaited: a builtin type but `object` (none of them
-    /// defines `__await__`) or a project class that is no protocol (any class with its members
-    /// implements one), where no project subclass has `__await__` ([`Self::lacks_member`]), nor
-    /// the project class itself. Under R2 a value of a builtin type may be an instance of a
-    /// project subclass of it (`class Text(str)` defining `__await__`).
-    pub(crate) fn never_awaitable(
+    /// Whether no instance of `class` has the special method `name`: a builtin type but `object`
+    /// whose stubs declare none (no builtin type defines `__await__`, `type` and `staticmethod`
+    /// define `__call__`), or a project class that is no protocol (any class with its members
+    /// implements one) with no builtin type declaring it along its MRO, where no class an
+    /// instance may be under R2 binds it, in its body or through a base outside the project
+    /// ([`Self::method_not_overridden_for`]: `enum.Enum` in `class Color(str, Enum)` binds
+    /// neither) or after the body ([`Self::lookup_rebound`]: `Hook.__call__ = f`). A class with
+    /// more project subclasses than [`Self::every_instance_class`] reads may have one.
+    pub(crate) fn never_has(
         &self,
         class: &str,
+        name: &str,
         asker: Asker,
         kb: &EffectiveEcosystemKb,
     ) -> bool {
         let class = self.canonical(class);
-        let project = self.is_project_class(&class);
-        let known = if project {
-            !self.is_protocol(&class)
-        } else {
-            class.starts_with("builtins.") && class != "builtins.object"
-        };
-        known
-            && (project.then(|| class.clone()).into_iter())
-                .chain(self.subclasses_of(&class, asker))
-                .all(|c| self.lacks_member(&c, "__await__", kb))
+        let key = (class.clone(), name.to_owned(), asker);
+        self.kept(&self.never_has, key, || {
+            let declares = |c: &String| !self.is_project_class(c) && library_declares(kb, c, name);
+            let known = if self.is_project_class(&class) {
+                !self.is_protocol(&class) && !self.mro(&class).iter().any(declares)
+            } else {
+                class.starts_with("builtins.") && class != "builtins.object" && !declares(&class)
+            };
+            known
+                && self.method_not_overridden_for(&class, name, false, kb, asker)
+                && self.every_instance_class(&class, Excluded::NONE, asker, |c| {
+                    !self.lookup_rebound(&self.mro(c), name, asker)
+                })
+        })
     }
 
     /// Whether an instance of the project class `class` (or, under R2, of a project subclass)
@@ -12149,14 +12667,14 @@ impl ProjectDecls {
         class: &str,
         attr: &str,
         asker: Asker,
-    ) -> Option<(&str, bool)> {
+    ) -> Option<(Cow<'_, str>, bool)> {
         match self.class_aliases(class, attr, asker)? {
             ClassAlias {
                 names,
                 defined: None,
                 partial: None,
                 getter: None,
-            } if names.len() == 1 => names.first().copied(),
+            } if names.len() == 1 => names.into_iter().next(),
             _ => None,
         }
     }
@@ -12183,11 +12701,65 @@ impl ProjectDecls {
             .collect()
     }
 
-    /// Whether some class body binds `attr` to a module-level name (`ClassDecl::named_attrs`):
-    /// otherwise no class reads it as an alias ([`Self::class_aliases`]).
+    /// Whether some class body binds `attr` to a module-level name or to an attribute of a class
+    /// of its module (`ClassDecl::named_attrs`): otherwise no class reads it as an alias
+    /// ([`Self::class_aliases`]).
     pub(crate) fn binds_alias(&self, attr: &str) -> bool {
         self.read(|k| k.note(KeyKind::AliasName, attr));
         self.alias_names.contains(attr)
+    }
+
+    /// How many classes an instance of the project class `class` may be (it and the project
+    /// subclasses whose instances the code `asker` names may hold, [`Self::subclasses_of`]), and
+    /// those of them that find `attr` bound by a class body to named objects
+    /// ([`Self::class_aliases`]), the class first. The answer is kept for the life of the
+    /// indexes, as [`Self::overriding_definitions`]'s, whatever classes each call site rules out.
+    fn alias_binders(&self, class: &str, attr: &str, asker: Asker) -> AliasBinders {
+        let class = self.canonical(class);
+        let key = (class.clone(), attr.to_owned(), asker);
+        self.kept(&self.alias_binders, key, || {
+            let subclasses = self.subclasses_of(&class, asker);
+            let family = std::iter::once(&class).chain(&subclasses);
+            let binders = family.filter(|c| self.class_aliases(c, attr, asker).is_some());
+            (subclasses.len() + 1, binders.cloned().collect())
+        })
+    }
+
+    /// The classes an instance of the project class `class` that is none of `excluded` may be
+    /// ([`Self::alias_binders`]), when one of them finds `attr` bound by a class body to named
+    /// objects: `None` when none does, `Some(None)` past [`DISPATCH_CLASS_LIMIT`] of them. Every
+    /// call of a name some class body binds asks, and the class may have thousands of
+    /// subclasses: they are listed once per class and name, and once more per classes ruled out
+    /// only where no more than the limit may be left.
+    pub(crate) fn alias_family(
+        &self,
+        class: &str,
+        attr: &str,
+        excluded: &Excluded,
+        asker: Asker,
+    ) -> AliasFamily {
+        let class = self.canonical(class);
+        let (size, binders) = self.alias_binders(&class, attr, asker);
+        if !(binders.iter()).any(|c| *c == class || !self.rules_out(excluded, c)) {
+            return None;
+        }
+        // A class ruled out takes its subclasses along: at least the rest of the family is left.
+        let ruled_out = excluded.ruled_out().iter();
+        let taken: usize = ruled_out
+            .map(|x| self.alias_binders(x, attr, asker).0)
+            .sum();
+        if size.saturating_sub(taken) > DISPATCH_CLASS_LIMIT {
+            return Some(None);
+        }
+        let key = (class.clone(), attr.to_owned(), excluded.clone(), asker);
+        self.kept(&self.alias_families, key, || {
+            let subclasses = self.subclasses_of(&class, asker);
+            let kept = subclasses
+                .into_iter()
+                .filter(|c| !self.rules_out(excluded, c));
+            let family: Vec<String> = std::iter::once(class).chain(kept).collect();
+            Some((family.len() <= DISPATCH_CLASS_LIMIT).then(|| family.into()))
+        })
     }
 
     /// What reading `attr` on the class `class` or on one of its instances finds, when the first
@@ -12225,12 +12797,16 @@ impl ProjectDecls {
                 continue;
             }
             let named = decl.named_attrs.get(attr)?;
-            let names: Vec<(&str, bool)> = match &named.body {
-                Some(body) => vec![(body.as_str(), named.body_static)],
-                None => named
-                    .body_paths
-                    .iter()
-                    .map(|(name, is_static)| (name.as_str(), *is_static))
+            let names: Vec<(Cow<'_, str>, bool)> = match &named.body {
+                Some(body) => self.objects_named(body, named.body_static, asker),
+                None => (named.body_paths.iter())
+                    .flat_map(|(name, is_static)| self.objects_named(name, *is_static, asker))
+                    .chain(
+                        (self.member_objects(c, attr).into_iter().flatten()).map(|k| {
+                            // Read from its class, as one read from a class of another module.
+                            (k.fqn().into(), false)
+                        }),
+                    )
                     .collect(),
             };
             let partial = named.body_partial.as_deref();
@@ -12511,21 +13087,43 @@ impl ProjectDecls {
         asker: Asker,
     ) -> bool {
         let class = self.canonical(class);
+        self.every_instance_class(&class, excluded, asker, |c| {
+            self.runs_a_target((c, on), &class, method, callee, kb, asker)
+        })
+    }
+
+    /// Whether `each` holds for the project class `class` and every project subclass of it the
+    /// code `asker` names, but those `excluded` rules out ([`Self::rules_out`]): the classes an
+    /// instance of `class` may be under R2. Never past [`DISPATCH_CLASS_LIMIT`] classes. The walk
+    /// is the one [`Self::instance_targets_complete`] makes, under its owner and bounds shape.
+    fn every_instance_class(
+        &self,
+        class: &str,
+        excluded: &Excluded,
+        asker: Asker,
+        mut each: impl FnMut(&str) -> bool,
+    ) -> bool {
+        let class = self.canonical(class);
         let budget =
             Budget::unmetered("heki_effect::resolver::ProjectDecls::instance_targets_complete");
         let mut visited = 0;
+        // Past the limit's worth of a class's subclasses the walk stops whatever the others are:
+        // a class with many subclasses costs a call no more than the limit.
+        let kept = |s: &&String| !self.rules_out(excluded, s);
         let missing = reach(
             &budget,
-            [class.as_str()],
-            |c, out| out.extend(self.direct_subclasses(c, asker).iter().map(String::as_str)),
+            [&class].into_iter().filter(kept).map(String::as_str),
+            |c, out| {
+                let subclasses = self.direct_subclasses(c, asker).iter().filter(kept);
+                out.extend(
+                    subclasses
+                        .take(DISPATCH_CLASS_LIMIT + 1)
+                        .map(String::as_str),
+                );
+            },
             |c| {
-                if self.rules_out(excluded, c) {
-                    return Visit::Prune;
-                }
                 visited += 1;
-                if visited > DISPATCH_CLASS_LIMIT
-                    || !self.runs_a_target((c, on), &class, method, callee, kb, asker)
-                {
+                if visited > DISPATCH_CLASS_LIMIT || !each(c) {
                     Visit::Stop(())
                 } else {
                     Visit::Expand
@@ -13014,7 +13612,9 @@ impl ProjectDecls {
     /// whose class has the MRO `mro` (R3): a project class before the library class binds a
     /// name of [`replaceable_names`] (Django's `Manager.get_queryset`, `QuerySet._fetch_all`,
     /// the `__init__` of a subclass of `httpx.Client`), in its body or methods or by a store
-    /// elsewhere, a decorator heki does not follow hands such a class to project code and a
+    /// elsewhere, also through an instance of it ([`Self::bound_on_instances`]), a decorator heki
+    /// follows binds its name to another value ([`Self::decorator_returns_other`]), a
+    /// decorator heki does not follow hands such a class to project code and a
     /// store through a value that may be a class object binds one of the names
     /// ([`Self::decorated_unfollowed`]), code may give an instance of such a class, or of the
     /// library class, a state the library's rows do not describe ([`Self::state_set_on`]: a
@@ -13053,7 +13653,18 @@ impl ProjectDecls {
         // A class a decorator hands to project code heki does not follow may get a name a store
         // through a value that may be a class object binds ([`Self::bound_on_classes`]).
         let unfollowed = |c: &String| self.class(c).is_some_and(|d| self.decorated_unfollowed(d));
+        // A store through an instance of the class (`session.request = f`), and a name a
+        // decorator binds to another value.
+        let on_instances = |c: &String| {
+            (self.class(c)).is_some_and(|d| {
+                self.decorator_returns_other(d)
+                    || names
+                        .iter()
+                        .any(|n| self.bound_on_instances(c, d, n, asker))
+            })
+        };
         own.clone().any(binds)
+            || own.clone().any(on_instances)
             || names.iter().any(|n| self.lookup_rebound(before, n, asker))
             || own.clone().any(state_set)
             || self.state_set_on(library, asker)
@@ -13113,8 +13724,12 @@ impl ProjectDecls {
     /// `__init__` meets no binding heki does not name and no `def` only type checkers see (a
     /// dataclass, `__new__` or a metaclass may stand behind it), and finds targets only, past a
     /// `def` on some paths a `def` of a later class. The class takes `__init__` alike on every MRO
-    /// another `class` statement may give it ([`Self::method_alike_on_paths`]), and its metaclass
-    /// calls it ([`Self::metaclass_runs_init`]). For a call in the code `asker` names.
+    /// another `class` statement may give it ([`Self::method_alike_on_paths`]), its metaclass
+    /// calls it ([`Self::metaclass_runs_init`]), and the call makes a new instance of it on each
+    /// of those MROs ([`Self::reuses_instances_along`]): `type.__call__` runs `__init__` only on
+    /// an instance of the class that `__new__` returns, which a project `__new__` may make of
+    /// another class. No class along them is decorated away ([`Self::decorated_away_along`]):
+    /// its name holds another object. For a call in the code `asker` names.
     pub(crate) fn init_targets_complete(&self, class: &str, callee: &Callee, asker: Asker) -> bool {
         let keys = match callee {
             Callee::Project(keys, _) => &keys[..],
@@ -13124,6 +13739,9 @@ impl ProjectDecls {
             let lookup = self.first_lookup(class, "__init__", false, Chase::Bases);
             self.method_alike_on_paths(class, ("__init__", LookupOn::Class), None, asker)
                 && self.metaclass_runs_init(class, asker)
+                && !(self.mros_on_paths(class, Chase::Reexports).all().iter()).any(|mro| {
+                    self.reuses_instances_along(mro, asker) || self.decorated_away_along(mro)
+                })
                 && lookup.declared.is_none()
                 && lookup.candidates().all(|k| keys.contains(k))
                 && match lookup.own {
@@ -14032,7 +14650,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     decls.made_in = (!made_in.is_empty()).then(|| Box::new(made_in));
     let bindings = BodyBindings::of(input, &decls);
     let stores = GlobalStores::of(&input.ir.functions);
-    (decls.aliases, decls.alias_paths) = module_aliases(input, &decls, &bindings, &stores);
+    (decls.aliases, decls.alias_paths, decls.alias_imports) =
+        module_aliases(input, &decls, &bindings, &stores);
     // Before the type names: a module global shadows the builtin of its name.
     decls.unknown_globals = unknown_globals(&stores, &decls);
     decls.type_checking_only = type_checking_only(semantic, &stores, &decls);
@@ -14335,7 +14954,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         let t = f
             .decorators
             .iter()
-            .find_map(|d| transform_decorator(d, &resolve));
+            .find_map(|d| transform_decorator(d, &resolve, &input.ir.constants));
         let slot = transforms.entry(&f.qualname).or_insert(None);
         *slot = Transform::join(slot.take(), t);
     }
@@ -15092,7 +15711,13 @@ fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             let own_init = members.is_some_and(|m| m.contains("__init__"))
                 && (decls.classes.get(&f.qualname))
                     .is_none_or(|c| c.defined_on("__init__") != DefinedOn::NoPath);
-            let step = init_step(f, own_init, init_names.get(f.qualname.as_str()), decls);
+            let step = init_step(
+                f,
+                own_init,
+                init_names.get(f.qualname.as_str()),
+                decls,
+                &input.ir.constants,
+            );
             if let Some(class) = decls.classes.get_mut(&f.qualname) {
                 class.field_len_caps = caps.into();
                 class.init_step = step.map(Box::new);
@@ -15153,6 +15778,7 @@ fn init_step(
     own_init: bool,
     names: Option<&(bool, bool)>,
     decls: &ModuleDecls,
+    constants: &ModuleConstants,
 ) -> Option<InitStep> {
     let mut step = match (own_init, names) {
         (false, _) => None,
@@ -15168,7 +15794,7 @@ fn init_step(
             {
                 continue;
             }
-            Some("dataclasses.dataclass") if sentinels::init_left_on(args) => {
+            Some("dataclasses.dataclass") if sentinels::init_left_on(args, constants) => {
                 InitStep::StdDataclass
             }
             Some("pydantic.dataclasses.dataclass") if !own_init => InitStep::PydanticDataclass,
@@ -16011,6 +16637,36 @@ fn literal_constants(
         .collect()
 }
 
+/// Whether an `isinstance` test of `c`, a class outside the project, may pass for an object of a
+/// class that does not derive from it, as far as the stubs `stubs` (those heki bundles) tell: it
+/// is no builtin or plain base but `abc.ABC`, and the stubs do not hold it, or it or a class the
+/// stubs list along its MRO is of a module [`ABC_MODULES`] names or names `abc.ABCMeta` or a
+/// metaclass deriving from it in its stub definition (a protocol too, an ABC classes register
+/// with or pass the `__subclasshook__` of). The stubs list a class's bases up to `object`, with
+/// no protocol base, and a builtin's bases as the classes it is registered with; a class's
+/// metaclass row names the metaclass its definition names, or the one of a protocol.
+fn outside_open(stubs: &heki_kb::StubTable, c: &str) -> bool {
+    let ordinary =
+        |b: &str| b.starts_with("builtins.") || (b != "abc.ABC" && PLAIN_BASES.contains(&b));
+    let abc_meta = |m: &str| {
+        m == "abc.ABCMeta" || (stubs.class_mro(m)).is_some_and(|mro| mro.contains(&"abc.ABCMeta"))
+    };
+    let abc_made = |b: &str| {
+        let module = b.rsplit_once('.').map_or("", |(m, _)| m);
+        (!ordinary(b) && ABC_MODULES.contains(&module)) || stubs.metaclass(b).is_some_and(abc_meta)
+    };
+    let along = stubs.class_mro(c).unwrap_or_default();
+    let along = along
+        .into_iter()
+        .take_while(|b| !b.starts_with("builtins."));
+    !ordinary(c)
+        && (!stubs.holds_class(c)
+            || [c, stubs.canonical(c)]
+                .into_iter()
+                .chain(along)
+                .any(abc_made))
+}
+
 /// Whether `base`, a class outside the project, declares the member `name` for its instances:
 /// its stubs (the environment's rows, a bundled library's, or the standard library's) declare
 /// it on the class or along its MRO, as a method, a property, or an annotated attribute
@@ -16414,12 +17070,29 @@ fn returned_import(
     out.map(Box::from)
 }
 
-/// Calling `f` gives what its body returns: its decorators keep calling it as defined, or are a
-/// `functools` cache, which hands out the object a call returned.
+/// Calling `f` gives what its body returns: each of its decorators keeps the result
+/// ([`keeps_result`]).
 fn keeps_body_result(f: &IrFunction, decls: &ModuleDecls) -> bool {
-    f.decorators.iter().all(|d| {
-        decorators::is(d, decls, |k| k.keeps_call) || decorators::is_functools_cache(d, decls)
-    })
+    f.decorators.iter().all(|d| keeps_result(d, decls))
+}
+
+/// Whether the decorator `d` keeps calling the function as defined, or is a `functools` cache,
+/// which hands out the object a call returned.
+fn keeps_result(d: &str, decls: &ModuleDecls) -> bool {
+    decorators::is(d, decls, |k| k.keeps_call) || decorators::is_functools_cache(d, decls)
+}
+
+/// Reading `f` on an instance gives what its body returns: a getter that runs on every read
+/// (`decorators::Decorator::getter` with `keeps_return`: `property`, a data descriptor, not a
+/// `cached_property`, whose value an assignment to the instance replaces) and is no coroutine
+/// function, whose other decorators keep the body's result ([`keeps_body_result`]).
+fn reads_body_result(f: &IrFunction, decls: &ModuleDecls) -> bool {
+    let getter = |d: &String| decorators::is(d, decls, |k| k.getter && k.keeps_return);
+    matches!(f.kind, FunctionKind::Sync)
+        && f.decorators.iter().any(getter)
+        && f.decorators
+            .iter()
+            .all(|d| getter(d) || keeps_result(d, decls))
 }
 
 /// [`ModuleDecls::type_checking_only`]: the names whose every module-level store is one of the
@@ -16523,6 +17196,14 @@ fn rebound_imports(
         .collect()
 }
 
+/// What [`module_aliases`] finds: [`ModuleDecls::aliases`], [`ModuleDecls::alias_paths`] and
+/// [`ModuleDecls::alias_imports`].
+type ModuleAliases = (
+    BTreeMap<String, String>,
+    BTreeMap<String, Vec<String>>,
+    BTreeMap<String, Vec<String>>,
+);
+
 /// [`ModuleDecls::aliases`]: the module-level names bound exactly once besides the imports
 /// that binding always replaces (`from . import parse`, then `parse = parse.parse`), to a name
 /// the module reads as another object at run time (an import, a builtin, a class or function
@@ -16533,13 +17214,13 @@ fn rebound_imports(
 ///
 /// A class or function the module body binds again ([`definitions_bound_again`]) is an alias of
 /// what binds it last on every path, and [`ModuleDecls::alias_paths`] when that differs by
-/// path.
+/// path. The third map is [`ModuleDecls::alias_imports`].
 fn module_aliases(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
     bindings: &BodyBindings<'_>,
     stores: &GlobalStores<'_>,
-) -> (BTreeMap<String, String>, BTreeMap<String, Vec<String>>) {
+) -> ModuleAliases {
     let module = module_scope(input.semantic);
     let module_imports = || {
         input
@@ -16549,9 +17230,14 @@ fn module_aliases(
             .filter(move |imp| Some(imp.scope) == module)
     };
     // What a runtime import binds; an `if TYPE_CHECKING:` import binds nothing at run time.
-    let imports: FxHashMap<Span, String> = module_imports()
+    let imports: FxHashMap<Span, (String, &str)> = module_imports()
         .filter(|imp| !imp.in_type_checking)
-        .filter_map(|imp| Some((imp.span, import_target(imp, input)?)))
+        .filter_map(|imp| {
+            Some((
+                imp.span,
+                (import_target(imp, input)?, imp.bound_name.as_str()),
+            ))
+        })
         .collect();
     // The number of imports binding each name, when a later statement always rebinds every one
     // of them at run time (`ModuleImport::rebound_at`).
@@ -16590,6 +17276,7 @@ fn module_aliases(
     };
     let mut known = FxHashMap::default();
     let mut out = BTreeMap::new();
+    let mut through = BTreeMap::new();
     for inst in insts() {
         let InstKind::StoreGlobal { name, value } = &inst.kind else {
             continue;
@@ -16604,21 +17291,27 @@ fn module_aliases(
         if !stores.exactly(name, imports_replaced + 1) {
             continue;
         }
-        let Some(target) = named.object(*value, &mut known) else {
+        let Some((target, import)) = named.read(*value, &mut known) else {
             continue;
         };
         // `def f` and `class C` bind their own name.
         if target != format!("{}.{name}", decls.module_name) {
+            if let Some((_, import)) = import.and_then(|span| imports.get(&span)) {
+                through.insert(name.clone(), vec![(*import).to_owned()]);
+            }
             out.insert(name.clone(), target);
         }
     }
     let mut paths = BTreeMap::new();
-    for (name, objects) in
+    for (name, objects, read_through) in
         definitions_bound_again(input, decls, bindings, stores, &named, &mut known)
     {
         match <[String; 1]>::try_from(objects) {
             Ok([target]) => {
                 if target != format!("{}.{name}", decls.module_name) {
+                    if !read_through.is_empty() {
+                        through.insert(name.to_owned(), read_through);
+                    }
                     out.insert(name.to_owned(), target);
                 }
             }
@@ -16627,7 +17320,7 @@ fn module_aliases(
             }
         }
     }
-    (out, paths)
+    (out, paths, through)
 }
 
 /// The module-level classes, functions, and imported names the module body binds again (`def
@@ -16642,15 +17335,16 @@ fn module_aliases(
 /// `typing_extensions` fallback), nor any name where a
 /// star import, `exec`, or `globals()` may bind any. A definition of the module among the
 /// objects is the object its statement made, whatever its name holds later
-/// ([`ProjectDecls::named_on_paths`]).
+/// ([`ProjectDecls::named_on_paths`]). Each comes with the names of the module's imports those
+/// bindings read their objects through ([`ModuleDecls::alias_imports`]), sorted.
 fn definitions_bound_again<'i>(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
     bindings: &BodyBindings<'i>,
     stores: &GlobalStores<'_>,
     named: &Named<'_>,
-    known: &mut FxHashMap<VarId, Option<String>>,
-) -> Vec<(&'i str, Vec<String>)> {
+    known: &mut Known,
+) -> Vec<(&'i str, Vec<String>, Vec<String>)> {
     let mut out = Vec::new();
     if input.ir.constants.dynamic || input.ir.has_star_import {
         return out;
@@ -16663,13 +17357,20 @@ fn definitions_bound_again<'i>(
         let (reaching, _) = bindings.last().last_of(&bindings.shape, &binds.at);
         // A binding under `if TYPE_CHECKING:` never runs.
         let runs = |i: &&usize| !input.semantic.in_type_checking(binds.at[**i].1);
-        let objects: Option<Vec<String>> = (reaching.iter().filter(runs))
+        let read: Option<Vec<(String, Option<Span>)>> = (reaching.iter().filter(runs))
             .map(|&i| match binds.values[i] {
-                Some(value) => named.object(value, known),
-                None => Some(format!("{}.{name}", decls.module_name)),
+                Some(value) => named.read(value, known),
+                None => Some((format!("{}.{name}", decls.module_name), None)),
             })
             .collect();
-        let Some(mut objects) = objects else { continue };
+        let Some(read) = read else { continue };
+        let mut through: Vec<String> = (read.iter())
+            .filter_map(|(_, span)| named.imports.get(span.as_ref()?))
+            .map(|(_, import)| (*import).to_owned())
+            .collect();
+        through.sort();
+        through.dedup();
+        let mut objects: Vec<String> = read.into_iter().map(|(object, _)| object).collect();
         objects.sort();
         objects.dedup();
         // `typing_extensions` gives the object `typing` does where both define it (a backport
@@ -16681,7 +17382,7 @@ fn definitions_bound_again<'i>(
         });
         let least = 1 + usize::from(decls.imports.contains_key(*name));
         if (least..=crate::types::MAX_NAMED).contains(&objects.len()) {
-            out.push((*name, objects));
+            out.push((*name, objects, through));
         }
     }
     out.sort();
@@ -16876,13 +17577,16 @@ fn made_in(input: &ModuleInput<'_>) -> BTreeMap<String, String> {
     out
 }
 
+/// What [`Named::read`] found each module-body variable to hold, and through which import.
+type Known = FxHashMap<VarId, Option<(String, Option<Span>)>>;
+
 /// What the module body knows of its names, for [`module_aliases`].
 struct Named<'n> {
     input: &'n ModuleInput<'n>,
     decls: &'n ModuleDecls,
     defs: &'n FxHashMap<VarId, &'n Inst>,
-    /// `Import` instruction span -> bound fqn.
-    imports: &'n FxHashMap<Span, String>,
+    /// `Import` instruction span -> bound fqn and the name it binds.
+    imports: &'n FxHashMap<Span, (String, &'n str)>,
     /// The names the module body reads as builtins.
     builtins: &'n FxHashSet<&'n str>,
 }
@@ -16892,8 +17596,9 @@ impl Named<'_> {
     /// attribute of one, or a builtin container class subscripted with types, an alias of the
     /// class (`Names = frozenset[str]`, [`crate::types::runtime_generic`]). Each variable is
     /// resolved once (`known`): a chain of aliases bound to one another (`a1 = a0`, `a2 = a1`,
-    /// ...) shares the walk.
-    fn object(&self, var: VarId, known: &mut FxHashMap<VarId, Option<String>>) -> Option<String> {
+    /// ...) shares the walk. With it, the span of the import the object is read through
+    /// (`backend.Backend` after `import pkg.models as backend`).
+    fn read(&self, var: VarId, known: &mut Known) -> Option<(String, Option<Span>)> {
         /// How a variable walked through holds what its operand does.
         enum Through<'a> {
             Copy,
@@ -16930,18 +17635,21 @@ impl Named<'_> {
                     cur = *obj;
                     continue;
                 }
-                InstKind::Import { .. } => self.imports.get(&inst.span).cloned(),
+                InstKind::Import { .. } => (self.imports.get(&inst.span))
+                    .map(|(target, _)| (target.clone(), Some(inst.span))),
                 // A module body loads the names it never binds (and lazily imported ones).
                 InstKind::LoadGlobal {
                     name,
                     is_lazy_import: false,
                     ..
-                } if self.builtins.contains(name.as_str()) => Some(format!("builtins.{name}")),
+                } if self.builtins.contains(name.as_str()) => {
+                    Some((format!("builtins.{name}"), None))
+                }
                 InstKind::MakeClosure {
                     func_id: Some(id), ..
                 } if self.defines(*id) => {
                     let f = self.input.ir.function(*id);
-                    Some(format!("{}.{}", self.decls.module_name, f.qualname))
+                    Some((format!("{}.{}", self.decls.module_name, f.qualname), None))
                 }
                 _ => None,
             };
@@ -16954,9 +17662,11 @@ impl Named<'_> {
                 // A name of more than a few dotted segments is no alias anyone writes; the cap
                 // keeps a chain of attribute loads (`a2 = a1.x`) linear.
                 Through::Attr(attr) => object
-                    .filter(|base| base.matches('.').count() < MAX_ALIAS_SEGMENTS)
-                    .map(|base| format!("{base}.{attr}")),
-                Through::Subscript => object.filter(|class| crate::types::runtime_generic(class)),
+                    .filter(|(base, _)| base.matches('.').count() < MAX_ALIAS_SEGMENTS)
+                    .map(|(base, import)| (format!("{base}.{attr}"), import)),
+                Through::Subscript => {
+                    object.filter(|(class, _)| crate::types::runtime_generic(class))
+                }
             };
             known.insert(v, object.clone());
         }
@@ -17559,7 +18269,8 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     let resolve = |name: &str| decls.resolve_dotted(name, true);
     let mut found: Vec<Found> = Vec::new();
     for body in input.ir.functions.iter().filter(|f| f.is_class_body) {
-        let dataclass_call = (body.decorators.iter()).find_map(|d| dataclass_args(d, &resolve));
+        let dataclass_call =
+            (body.decorators.iter()).find_map(|d| dataclass_args(d, &resolve, &input.ir.constants));
         let dataclass =
             (dataclass_call.as_ref()).map(|args| args.flag("frozen", false) == Some(true));
         let named_tuple = decls.classes.get(&body.qualname).is_some_and(|c| {
@@ -17596,8 +18307,9 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                     head: resolved?,
                     called: !head.is_empty() && d.contains('('),
                     frozen: keyword_bool(args, "frozen"),
-                    kw_only: PassedFlag::of_args(args, "kw_only"),
-                    hash: dataclass_args(d, &resolve).map(|args| DataclassHash::of_args(&args)),
+                    kw_only: PassedFlag::of_args(args, "kw_only", &input.ir.constants),
+                    hash: dataclass_args(d, &resolve, &input.ir.constants)
+                        .map(|args| DataclassHash::of_args(&args)),
                 })
             })
             .collect();
@@ -17616,7 +18328,7 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             transform: body
                 .decorators
                 .iter()
-                .find_map(|d| transform_decorator(d, &resolve)),
+                .find_map(|d| transform_decorator(d, &resolve, &input.ir.constants)),
         });
     }
     // Instance attributes declared `self.x: Final[...]` in `__init__`.
@@ -19042,6 +19754,9 @@ pub(crate) struct Alternative {
     /// The member of a union receiver whose call it is, when no other member gives the same
     /// targets: the call runs them only on an instance of that member.
     pub(crate) member: Option<UnionMember>,
+    /// The classes of a union receiver whose method it is: none for a named object and for the
+    /// target standing for those heki does not resolve.
+    pub(crate) classes: Vec<String>,
 }
 
 /// A member of a union a call's receiver may be an instance of ([`Alternative::member`]).
@@ -19051,6 +19766,35 @@ pub(crate) struct UnionMember {
     /// The receiver is an instance of exactly the class when it is one of it
     /// ([`UnionMembers::is_exact`]).
     pub(crate) exact: bool,
+}
+
+/// Which instances of a class [`TypeCtx::member_targets`] reads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum MemberReach {
+    /// An instance of exactly the class.
+    Exact,
+    /// An instance of the class or of any project subclass of it.
+    Any,
+    /// An instance of the class or of a project subclass of it that is no instance of this
+    /// class.
+    Outside(String),
+}
+
+/// What calling a name on instances of a class runs ([`TypeCtx::member_targets`]): the project
+/// functions heki lists, and whether they are every one those instances run.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ListedTargets {
+    keys: Arc<[FuncKey]>,
+    complete: bool,
+}
+
+impl ListedTargets {
+    /// Whether the call runs `key`: `None` where it is not listed and the targets are not
+    /// every one the call runs.
+    pub(crate) fn runs(&self, key: &FuncKey) -> Option<bool> {
+        let holds = self.keys.contains(key);
+        (holds || self.complete).then_some(holds)
+    }
 }
 
 /// The distinct `callees` of the objects a call runs one of, each with the member of a union it
@@ -19071,6 +19815,10 @@ fn alternatives(
         .map(|(_, (callee, member))| Alternative {
             callee: callee.clone(),
             member: member.clone().filter(|_| once(callee)),
+            classes: (all.iter())
+                .filter(|(c, _)| c == callee)
+                .filter_map(|(_, m)| m.as_ref().map(|m| m.class.clone()))
+                .collect(),
         })
         .collect();
     let resolved = out.iter().any(|a| !matches!(a.callee, Callee::Unresolved));
@@ -19176,6 +19924,16 @@ impl Ty {
     }
 }
 
+/// Where a read of an attribute on an instance takes its type ([`ProjectDecls::member_type`]).
+enum MemberRead {
+    /// A declaration: the return annotation of a property getter, none for a getter heki has no
+    /// declaration of, or the attribute's annotation (a bare container one holding what the
+    /// stores bind).
+    Declared(Option<Ty>),
+    /// What the project's code stores into the instances ([`ProjectDecls::stored_attr_type`]).
+    Stored,
+}
+
 /// Where a member no project class of an MRO defines comes from
 /// ([`ProjectDecls::inherited_external`]).
 enum Inherited {
@@ -19242,6 +20000,19 @@ struct SuperLookup {
     passed: Box<[String]>,
     /// Whether code binds the name again along the MRO ([`ProjectDecls::lookup_rebound`]).
     rebound: bool,
+}
+
+/// The classes whose bodies bind a member they read off a class, by the name read and the class
+/// read from ([`ProjectDecls::taken_members`]).
+type TakenMembers = FxHashMap<String, FxHashMap<String, Vec<TakenMember>>>;
+
+/// A class whose body binds a member it reads off a class ([`ProjectDecls::taken_members`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct TakenMember {
+    /// The class binding it, by fqn.
+    binder: String,
+    /// The code whose runs see the binding: that of a test module, or all code.
+    by: Asker,
 }
 
 /// What the body of a project class binds a name to ([`ProjectDecls::own_binding`]).
@@ -19428,6 +20199,8 @@ pub struct TypeCtx<'a> {
     pub(crate) semantic: &'a SemanticModel,
     /// `Import` instruction span -> bound fqn (relative imports resolved).
     import_by_span: FxHashMap<Span, String>,
+    /// The names the module body's runtime imports bind, by the import's span.
+    module_import_names: FxHashMap<Span, &'a str>,
     /// `Import` instruction span -> the module the statement names, of the statements in a
     /// function or class body ([`crate::imports::statement_module`]).
     imported_by_span: FxHashMap<Span, String>,
@@ -19472,6 +20245,9 @@ pub struct TypeCtx<'a> {
     /// lambda and position ([`crate::lambdas::lambda_param_types`]), and whether heki guessed
     /// the classes rather than read them from an annotation.
     pub(crate) lambda_params: FxHashMap<(heki_ir::FunctionId, usize), (Ty, bool)>,
+    /// What the module's stores into the attributes of its classes' instances tell of the
+    /// values a read finds there, built on first use (`summary::BindingTests`).
+    pub(crate) binding_tests: crate::summary::BindingTests,
     /// The types this context keeps for, or shares with, the contexts of the same pass that
     /// infer alike ([`Self::keeping_types`]).
     kept: Option<(&'a crate::infer::KeptTypes, crate::infer::Keeping)>,
@@ -19503,6 +20279,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     declared_items: BTreeMap::new(),
     aliases: BTreeMap::new(),
     alias_paths: BTreeMap::new(),
+    alias_imports: BTreeMap::new(),
     type_names: BTreeMap::new(),
     nullable_type_names: BTreeSet::new(),
     metadata_type_names: BTreeSet::new(),
@@ -19590,12 +20367,16 @@ impl<'a> TypeCtx<'a> {
         kb: &'a EffectiveEcosystemKb,
     ) -> Self {
         let mut import_by_span = FxHashMap::default();
+        let mut module_import_names = FxHashMap::default();
         for imp in &input.semantic.imports {
             if imp.in_type_checking {
                 continue;
             }
             if let Some(t) = import_target(imp, input) {
                 import_by_span.insert(imp.span, t);
+                if imp.scope == heki_semantic::ScopeId(0) {
+                    module_import_names.insert(imp.span, imp.bound_name.as_str());
+                }
             }
         }
         let imported_by_span = (input.semantic.imports.iter())
@@ -19613,6 +20394,7 @@ impl<'a> TypeCtx<'a> {
             ir: input.ir,
             semantic: input.semantic,
             import_by_span,
+            module_import_names,
             imported_by_span,
             scopes: crate::infer::Scopes::default(),
             captured: std::sync::OnceLock::new(),
@@ -19627,6 +20409,7 @@ impl<'a> TypeCtx<'a> {
             fixture_bindings: RefCell::default(),
             fixture_plugins: RefCell::default(),
             loaded_plugins: OnceCell::default(),
+            binding_tests: crate::summary::BindingTests::default(),
             lambda_params: FxHashMap::default(),
             kept: None,
         }
@@ -19796,7 +20579,7 @@ impl<'a> TypeCtx<'a> {
             return self.named(&own());
         }
         if let Some(t) = self.module.imports.get(name) {
-            return self.named(t);
+            return self.imported(name, t);
         }
         if self.module.classes.contains_key(name) || self.module.functions.contains_key(name) {
             // A definition the module body binds again holds what binds it last.
@@ -20122,20 +20905,24 @@ impl<'a> TypeCtx<'a> {
     /// implementation the call can run as [`Self::method_targets_complete`] judges each object
     /// or class: a protocol's implementations, a project subclass's override of a library
     /// class's method, a class heki finds no such method on, or a library class with catalog
-    /// states leave them open.
+    /// states leave them open, and so does a receiver that may hold another value than `recv`
+    /// (`may_hold_other`, [`Self::reads_unstored`]).
+    ///
+    /// Each target comes with the classes whose method it is ([`Alternative::classes`]).
     pub(crate) fn alternative_method_callees(
         &self,
         recv: &Val,
         method: &str,
+        may_hold_other: bool,
     ) -> Option<Vec<Alternative>> {
         let has = |owner: &&String| !self.project.lacks_member(owner, method, self.kb);
         let (callees, complete): (Vec<(Callee, Option<UnionMember>)>, bool) = match recv {
             Val::OneOf(fqns) => {
-                let owners: Vec<&String> = fqns.iter().filter(has).collect();
-                let callees: Vec<Callee> = (owners.iter())
+                let objects: Vec<&String> = fqns.iter().filter(has).collect();
+                let callees: Vec<Callee> = (objects.iter())
                     .map(|f| self.method_call_targets(Some(Recv::Ref(f)), method))
                     .collect();
-                let complete = (owners.iter().zip(&callees))
+                let complete = (objects.iter().zip(&callees))
                     .all(|(f, callee)| self.targets_complete_on(Recv::Ref(f), method, callee));
                 (callees.into_iter().map(|c| (c, None)).collect(), complete)
             }
@@ -20169,7 +20956,7 @@ impl<'a> TypeCtx<'a> {
                 (callees, complete)
             }
         };
-        alternatives(callees.into_iter(), complete)
+        alternatives(callees.into_iter(), complete && !may_hold_other)
     }
 
     /// The classes a call or a property read on `value` dispatches on, class by class: the
@@ -20289,7 +21076,8 @@ impl<'a> TypeCtx<'a> {
     /// MRO finds, or a library symbol.
     fn definition_targets(&self, fqn: &str, symbol: Symbol<'_>) -> Callee {
         match symbol {
-            Symbol::Function(key, _) => Callee::Project(vec![key], false),
+            // A `classmethod` named through its class is bound to it.
+            Symbol::Function(key, decl) => Callee::Project(vec![key], decl.is_classmethod),
             Symbol::Class(_) => constructor(
                 self.project,
                 fqn,
@@ -20346,6 +21134,38 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
+    /// Whether a call or a property read of `name` on `recv` may find a value a module stores
+    /// under the name through a receiver of no project class, any value that may be a callable
+    /// ([`ProjectDecls::any_callable_stored_untyped`]): an instance (a member of a union too),
+    /// a class object (a module variable a class types too) and `super()` may hold one, a module
+    /// or a function read by name not. Such a store leaves the call's targets open
+    /// ([`Self::inst_targets_complete`]), while what the call returns stays what the class's
+    /// method returns: no value reads it.
+    pub(crate) fn stored_callable_on(&self, recv: Option<&Val>, name: &str) -> bool {
+        let holds = match recv {
+            Some(Val::Union(_)) => true,
+            Some(Val::Ref(owner)) => {
+                self.project.is_project_class(owner) || self.followed_class(owner, name).is_some()
+            }
+            recv => recv.and_then(Val::recv).is_some(),
+        };
+        holds && (self.project).any_callable_stored_untyped(name, self.asker())
+    }
+
+    /// Whether calling `value` runs every implementation [`Self::call_targets_complete`] finds,
+    /// and, for a method read on its project class by name (`fetch = Client.fetch`), no value a
+    /// module stores under its name ([`Self::stored_callable_on`]): the targets of a call site.
+    pub(crate) fn call_site_targets_complete(&self, value: Option<&Val>, callee: &Callee) -> bool {
+        let stored = || match value {
+            Some(Val::Ref(fqn)) => fqn.rsplit_once('.').is_some_and(|(owner, name)| {
+                self.project.is_project_class(owner)
+                    && (self.project).any_callable_stored_untyped(name, self.asker())
+            }),
+            _ => false,
+        };
+        self.call_targets_complete(value, callee) && !stored()
+    }
+
     /// Whether `callee`, what [`Self::resolve_method`] resolves `recv.method(...)` to, is every
     /// implementation the call can run (`CallSite::complete`): each member of a union resolves
     /// and is complete, a protocol receiver never is, a module member or a class object's own
@@ -20390,13 +21210,17 @@ impl<'a> TypeCtx<'a> {
     /// each class the value may be (R2) takes the name from one of them
     /// ([`ProjectDecls::getters_complete`]), on each member of a union too; through `super()`,
     /// each class finds one of them after the class `super()` is in
-    /// ([`ProjectDecls::super_getters_complete`]).
+    /// ([`ProjectDecls::super_getters_complete`]). The object may hold a value a module stores
+    /// under the name instead ([`Self::stored_callable_on`]).
     pub fn getter_targets_complete(
         &self,
         recv: Option<&Val>,
         attr: &str,
         keys: &[FuncKey],
     ) -> bool {
+        if self.stored_callable_on(recv, attr) {
+            return false;
+        }
         match recv {
             Some(Val::Union(classes)) => classes.iter().all(|c| {
                 self.project
@@ -20411,6 +21235,73 @@ impl<'a> TypeCtx<'a> {
                 matches!(recv, Some(Val::Inst(class, reach)) if self.project.getters_complete(class, attr, keys, reach.is_exact(), self.asker()))
             }
         }
+    }
+
+    /// What calling `name` on the instances of the class `class` that `reach` reads runs
+    /// ([`ListedTargets`]): the targets of the call on such a receiver, complete as
+    /// [`Self::targets_complete_on`] judges them. Where they are not for an instance of the class
+    /// or of any subclass (a subclass taking the method from another base, or overriding one the
+    /// class takes from a library), each class [`ProjectDecls::every_instance_class`] reads is
+    /// judged by what an instance of exactly it runs. Kept per class and name for the life of the
+    /// indexes: a call on a union reads it once per class of the union and called name.
+    pub(crate) fn member_targets(
+        &self,
+        class: &str,
+        name: &str,
+        reach: MemberReach,
+    ) -> ListedTargets {
+        let (project, asker) = (self.project, self.asker());
+        let class = project.canonical(class);
+        let outside = match &reach {
+            MemberReach::Exact => return self.exact_member_targets(&class, name),
+            MemberReach::Any => Excluded::EMPTY,
+            MemberReach::Outside(owner) => Excluded::NONE.adding([owner.clone()]),
+        };
+        let key = (reach, class.clone(), name.to_owned(), asker);
+        project.kept(&project.member_targets, key, || {
+            let any = self.listed_targets(Recv::Inst(&class, &outside), name);
+            if any.complete || !project.every_instance_class(&class, &outside, asker, |_| true) {
+                return any;
+            }
+            let (mut keys, mut complete) = (any.keys.to_vec(), true);
+            project.every_instance_class(&class, &outside, asker, |c| {
+                let one = self.exact_member_targets(c, name);
+                keys.extend(one.keys.iter().cloned());
+                complete &= one.complete;
+                true
+            });
+            keys.sort();
+            keys.dedup();
+            ListedTargets {
+                keys: keys.into(),
+                complete,
+            }
+        })
+    }
+
+    /// [`Self::member_targets`] of an instance of exactly the class `class`, kept the same way.
+    fn exact_member_targets(&self, class: &str, name: &str) -> ListedTargets {
+        let project = self.project;
+        let key = (
+            MemberReach::Exact,
+            class.to_owned(),
+            name.to_owned(),
+            self.asker(),
+        );
+        project.kept(&project.member_targets, key, || {
+            self.listed_targets(Recv::Exact(class), name)
+        })
+    }
+
+    /// The targets of calling `name` on `recv` and whether they are every one the call runs.
+    fn listed_targets(&self, recv: Recv<'_>, name: &str) -> ListedTargets {
+        let callee = self.method_call_targets(Some(recv), name);
+        let complete = self.targets_complete_on(recv, name, &callee);
+        let keys = match callee {
+            Callee::Project(keys, _) => keys.into(),
+            _ => Arc::default(),
+        };
+        ListedTargets { keys, complete }
     }
 
     /// [`Self::method_targets_complete`] on a receiver of one class. A call of a property's value
@@ -20550,7 +21441,9 @@ impl<'a> TypeCtx<'a> {
     /// can run (`CallSite::complete`), `val` giving what its operands hold: what it resolves to
     /// ([`Self::resolve_method`], [`Self::resolve_call`], [`Self::resolve_attr_load`]) judged as
     /// [`Self::method_targets_complete`], [`Self::call_targets_complete`], and
-    /// [`Self::getter_targets_complete`] judge it. Any other instruction runs no target.
+    /// [`Self::getter_targets_complete`] judge it. Any other instruction runs no target. A method
+    /// called on what may be an instance of a class whose call heki does not type as a new
+    /// instance has none as every one ([`Self::of_unknown_construction`]).
     ///
     /// A call of a bound method a variable holds ([`Self::held_method`] in the function of
     /// `shape`, whose variables have the inferred values `types`) is judged as the call of the
@@ -20600,7 +21493,10 @@ impl<'a> TypeCtx<'a> {
                     }
                     _ => false,
                 };
-                self.method_targets_complete(recv, method, &callee)
+                !self.of_unknown_construction(recv)
+                    && self.method_targets_complete(recv, method, &callee)
+                    && !self.stored_callable_on(recv, method)
+                    && !self.calls_unknown_property_value(recv, method)
                     && getter != Some(false)
                     && !replaced
             }
@@ -20616,6 +21512,7 @@ impl<'a> TypeCtx<'a> {
             {
                 let recv = val(read.obj);
                 matches!(getters, Callee::Project(keys, _) if self.getter_targets_complete(recv, &read.attr, &keys))
+                    && !self.of_unknown_construction(recv)
             }
             InstKind::Call {
                 callee_var: Some(getter),
@@ -20639,7 +21536,8 @@ impl<'a> TypeCtx<'a> {
             InstKind::Call { callee_var, .. } => {
                 let value = callee_var.and_then(&val);
                 let callee = self.resolve_call(value);
-                self.call_targets_complete(value, &callee)
+                !self.of_unknown_construction(value)
+                    && self.call_site_targets_complete(value, &callee)
             }
             // A generator expression runs the code written there and no other.
             InstKind::MakeGenExpr {
@@ -20801,7 +21699,8 @@ impl<'a> TypeCtx<'a> {
         };
         let getters = self.resolve_attr_load(val(obj), &name)?;
         Some(
-            matches!(getters, Callee::Project(keys, _) if self.getter_targets_complete(val(obj), &name, &keys)),
+            matches!(getters, Callee::Project(keys, _) if self.getter_targets_complete(val(obj), &name, &keys))
+                && !self.of_unknown_construction(val(obj)),
         )
     }
 
@@ -20873,6 +21772,55 @@ impl<'a> TypeCtx<'a> {
         })
     }
 
+    /// Whether `var` holds what a read of an attribute gives that may find a value no store
+    /// into the instance binds ([`ProjectDecls::read_may_find_unstored`]), or what is read
+    /// from, subscripted from, or returned by a call on such a value in turn
+    /// (`self.owner.client`, `self.client.session()`, `m = self.client.open; m()`): a call
+    /// through it may run another implementation than its type's. The value keeps its type for
+    /// every other use. Each step goes to a variable defined before, so the walk ends. `known`
+    /// keeps the answer of each variable walked through, so the calls of a function walk each
+    /// variable once.
+    pub(crate) fn reads_unstored<'v>(
+        &self,
+        var: VarId,
+        (shape, types): (&FnShape<'_>, &FxHashMap<VarId, Val>),
+        val: &dyn Fn(VarId) -> Option<&'v Val>,
+        known: &RefCell<FxHashMap<VarId, bool>>,
+    ) -> bool {
+        let mut walked = Vec::new();
+        let mut at = var;
+        let found = loop {
+            if let Some(&found) = known.borrow().get(&at) {
+                break found;
+            }
+            walked.push(at);
+            let kind = shape.inst(shape.copy_root(at)).map(|i| &i.kind);
+            if let Some(read) =
+                kind.and_then(|k| self.attr_read_of(k, &|v| shape.inst(v), types, val))
+            {
+                let classes = val(read.obj).map_or(&[][..], Val::instance_classes);
+                if (classes.iter()).any(|c| self.project.read_may_find_unstored(c, &read.attr)) {
+                    break true;
+                }
+                at = read.obj;
+                continue;
+            }
+            at = match kind {
+                Some(InstKind::MethodCall { recv, .. }) => *recv,
+                Some(InstKind::SubscriptLoad { obj, .. }) => *obj,
+                Some(InstKind::Call {
+                    callee_var: Some(f),
+                    ..
+                }) => *f,
+                _ => break false,
+            };
+        };
+        known
+            .borrow_mut()
+            .extend(walked.into_iter().map(|v| (v, found)));
+        found
+    }
+
     /// The attribute read the instruction `kind` makes (`def` giving each variable's defining
     /// instruction, `types` the inferred values, `val` what each variable holds there):
     /// `obj.attr`, or `getattr(obj, "attr"[, default])` with a constant name, which reads the
@@ -20936,15 +21884,52 @@ impl<'a> TypeCtx<'a> {
 
     /// Whether `callee`, what calling the bound method `method` resolves to, is every
     /// implementation that call can run: as for the call of the method on its receiver `recv`
-    /// ([`Self::method_targets_complete`]), unless `getattr` gives a default where the object
-    /// lacks the method.
+    /// ([`Self::method_targets_complete`], [`Self::stored_callable_on`]), unless `getattr` gives
+    /// a default where the object lacks the method.
     pub fn held_targets_complete(
         &self,
         method: &HeldMethod,
         recv: Option<&Val>,
         callee: &Callee,
     ) -> bool {
-        !method.default && self.method_targets_complete(recv, &method.name, callee)
+        !method.default
+            && self.method_targets_complete(recv, &method.name, callee)
+            && !self.stored_callable_on(recv, &method.name)
+            && !self.of_unknown_construction(recv)
+    }
+
+    /// Whether `recv` may be another object than heki takes it for where a class call heki does
+    /// not type as a new instance is involved ([`ProjectDecls::construction_unknown`]: a project
+    /// `__new__`, a project class decorator replacing the class): an instance of such a class,
+    /// however heki typed it, may be what such a call gave, an object of another class, and a
+    /// class object or `super()` of a class a decorator replaces, or one of its bases, is another
+    /// class ([`ProjectDecls::decorated_away`]). A call through it (a method, a property's
+    /// getter, `__call__`) has none of its targets as every one. Only the calls' claim reads
+    /// it: the value stays what heki typed for what is read of it. A method read on such a class
+    /// object (`check = C.check`) is one too.
+    pub fn of_unknown_construction(&self, recv: Option<&Val>) -> bool {
+        let unknown = |c: &String| self.project.construction_unknown(c, self.asker());
+        match recv {
+            Some(Val::Inst(class, _)) => unknown(class),
+            Some(Val::Union(classes)) => classes.iter().any(unknown),
+            Some(Val::Ref(name) | Val::Class(name)) => {
+                let owner = name.rsplit_once('.').map(|(owner, _)| owner);
+                ([Some(name.as_str()), owner].into_iter().flatten())
+                    .find(|c| self.project.is_project_class(c))
+                    .is_some_and(|c| self.project.decorated_away(c, false))
+            }
+            Some(Val::Super(class)) => self.project.decorated_away(class, true),
+            _ => false,
+        }
+    }
+
+    /// Whether calling `method` on `recv` calls the value a property of the class gives
+    /// ([`Self::property_value`]) and that value may be another object than heki types it as
+    /// ([`Self::of_unknown_construction`]).
+    fn calls_unknown_property_value(&self, recv: Option<&Val>, method: &str) -> bool {
+        (recv.and_then(Val::recv))
+            .and_then(|recv| self.property_value(recv, method))
+            .is_some_and(|value| self.of_unknown_construction(value.as_ref()))
     }
 
     /// Whether calling the name `fqn` runs only what [`Self::call_targets`] resolves it to: the
@@ -21214,16 +22199,10 @@ impl<'a> TypeCtx<'a> {
     fn alias_call_targets(&self, recv: Recv<'_>, method: &str) -> Option<Callee> {
         let (classes, on_instance) = self.alias_classes(recv, method)?;
         // As for the implementations of a method (`instance_targets_complete`). Past the limit,
-        // the first class binding the name to a name decides, not what each one binds.
-        if classes.len() > DISPATCH_CLASS_LIMIT {
-            return (classes.iter())
-                .any(|c| {
-                    self.project
-                        .class_aliases(c, method, self.asker())
-                        .is_some()
-                })
-                .then_some(Callee::TooMany(None));
-        }
+        // a class binding the name to a name decides, not what each one binds.
+        let Some(classes) = classes else {
+            return Some(Callee::TooMany(None));
+        };
         let found: Vec<Option<ClassAlias<'_>>> = classes
             .iter()
             .map(|c| self.project.class_aliases(c, method, self.asker()))
@@ -21245,8 +22224,14 @@ impl<'a> TypeCtx<'a> {
             .collect();
         let names = found.into_iter().flatten().flat_map(|alias| alias.names);
         let named = names.map(|(named, is_static)| {
-            let named = self.project.object_named(named, self.asker());
+            let named = self.project.object_named(&named, self.asker());
             match self.called_symbol(&named) {
+                // Read from its class, a `staticmethod` is a plain function, which the read on an
+                // instance binds to its first parameter: a static method's parameters, as heki
+                // reads them, take the call's arguments from the first.
+                Symbol::Function(_, decl) if on_instance && !is_static && decl.is_staticmethod => {
+                    Callee::Unresolved
+                }
                 Symbol::Function(key, _) if on_instance && !is_static => {
                     Callee::Project(vec![key], true)
                 }
@@ -21270,11 +22255,12 @@ impl<'a> TypeCtx<'a> {
         join_all(out, named.chain(partial).chain(getters))
     }
 
-    /// The classes whose bodies may bind `method` for a call on `recv`, and whether the call is
-    /// on an instance: a class object is exactly its class, an instance or `cls` also a project
-    /// subclass. `None` when no class body binds the name to a name, or `recv` is no class or
-    /// instance of one.
-    fn alias_classes(&self, recv: Recv<'_>, method: &str) -> Option<(Vec<String>, bool)> {
+    /// The classes whose bodies may bind `method` for a call on `recv`, none past
+    /// [`DISPATCH_CLASS_LIMIT`] of them, and whether the call is on an instance: a class object is
+    /// exactly its class, an instance or `cls` also a project subclass. `None` when no class body
+    /// binds the name to a name for such a call ([`ProjectDecls::alias_family`]), or `recv` is no
+    /// class or instance of one.
+    fn alias_classes(&self, recv: Recv<'_>, method: &str) -> Option<(Option<Arc<[String]>>, bool)> {
         let (class, on_instance, family, excluded) = match recv {
             Recv::Ref(class) if self.project.is_project_class(class) => {
                 (class, false, false, Excluded::NONE)
@@ -21289,12 +22275,10 @@ impl<'a> TypeCtx<'a> {
         if !self.project.binds_alias(method) {
             return None;
         }
-        let mut classes = vec![self.project.canonical(class)];
-        if family {
-            let subclasses = self.project.subclasses_of(class, self.asker());
-            classes
-                .extend((subclasses.into_iter()).filter(|c| !self.project.rules_out(excluded, c)));
-        }
+        let classes = match family {
+            true => (self.project).alias_family(class, method, excluded, self.asker())?,
+            false => Some(Arc::from([self.project.canonical(class)])),
+        };
         Some((classes, on_instance))
     }
 
@@ -21319,7 +22303,7 @@ impl<'a> TypeCtx<'a> {
             // Past the limit the call has too many targets to bind (`alias_call_targets`).
             let Some((classes, _)) = self
                 .alias_classes(recv, method)
-                .filter(|(classes, _)| classes.len() <= DISPATCH_CLASS_LIMIT)
+                .and_then(|(classes, on_instance)| Some((classes?, on_instance)))
             else {
                 return HeldKeywords::default();
             };
@@ -21418,7 +22402,7 @@ impl<'a> TypeCtx<'a> {
             }));
         }
         let (named, is_static) = self.project.class_alias(class, attr, self.asker())?;
-        let named = self.project.object_named(named, self.asker());
+        let named = self.project.object_named(&named, self.asker());
         let binds = !is_static
             && matches!(
                 self.called_symbol(&named),
@@ -21468,9 +22452,10 @@ impl<'a> TypeCtx<'a> {
     /// The value reading `attr` on the instance `recv` (or on `super()`) of a project class gives
     /// when no class of its MRO defines a method or a property of the name: the attribute's
     /// declared type ([`ProjectDecls::member_type`]: its annotation along the MRO, or what the
-    /// project stores there), `typing.Self` bound to the instance. Calling it calls that value,
-    /// as a call of a parameter declared alike does: `self.kind(...)` of `self.kind:
-    /// type[Model]` constructs a `Model` (R2: or a subclass).
+    /// project stores there), `typing.Self` bound to the instance; `__class__` its class. Calling
+    /// it calls that value, as a call of a parameter declared alike does: `self.kind(...)` of
+    /// `self.kind: type[Model]` constructs a `Model` (R2: or a subclass), as `self.__class__()`
+    /// does.
     fn attribute_value(&self, recv: Recv<'_>, attr: &str) -> Option<Val> {
         let (class, skip_self) = match recv {
             Recv::Inst(class, _) | Recv::Exact(class) => (class, false),
@@ -21484,6 +22469,15 @@ impl<'a> TypeCtx<'a> {
                 .is_some()
         {
             return None;
+        }
+        // `obj.__class__` is the class object `type(obj)` is where reading it gives the class of
+        // the instance ([`ProjectDecls::reads_own_class`]); a protocol's values need not derive
+        // from it.
+        if attr == "__class__" && !skip_self {
+            let project = self.project;
+            return (project.protocol(class).is_none()
+                && project.reads_own_class(class, self.kb, self.asker()))
+            .then(|| Val::Class(class.to_owned()));
         }
         self.project
             .member_type(class, attr, skip_self)
@@ -21977,9 +22971,25 @@ impl<'a> TypeCtx<'a> {
         self.imported_by_span.get(&span).map(String::as_str)
     }
 
-    /// Value bound by an `Import` instruction (needs the span-keyed semantic import).
+    /// Value bound by an `Import` instruction (needs the span-keyed semantic import): for an
+    /// import of the module body, what [`Self::imported`] reads under its name.
     pub(crate) fn import_type(&self, span: Span) -> Option<Ty> {
-        self.import_by_span.get(&span).map(|t| self.named(t))
+        let target = self.import_by_span.get(&span)?;
+        Some(match self.module_import_names.get(&span) {
+            Some(name) => self.imported(name, target),
+            None => self.named(target),
+        })
+    }
+
+    /// What the module's import name `name`, bound to `target`, gives where the module's code
+    /// reads it: the object the import bound, one candidate once another module stores into
+    /// the name (`app.backend = pkg.remote`, [`Ty::opened`]).
+    fn imported(&self, name: &str, target: &str) -> Ty {
+        let ty = self.named(target);
+        match (self.project).alias_rebound(self.module_name(), name, self.asker()) {
+            true => ty.opened(),
+            false => ty,
+        }
     }
 
     /// The package `value`, defined by `def`, names when it reads the module's own `__name__`

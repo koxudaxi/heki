@@ -4,15 +4,15 @@
 
 Family: Mutation & State (MUT) · Heuristic · Contract · Severity `error` (a bug) · No automatic fix
 
-Strict mode of a `write-owners` contract (`unresolved = "report"` or `"unique"`): writing an attribute named like a target on an object of unknown class, or a computed attribute name on a guarded class.
+Strict mode of a `write-owners` contract (`unresolved`, `"unique"` by default): writing an attribute named like a target on an object of unknown class, or a computed attribute name on a guarded class.
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. Of 10 sampled reports (round 6, 2026-12-17), 40% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
-The strict mode of a `[[tool.heki.write-owners]]` contract that sets `unresolved = "report"` or
-`"unique"`:
+The strict mode of a `[[tool.heki.write-owners]]` contract, on unless the contract sets
+`unresolved = "ignore"` (the default is `"unique"`, and `"report"` reports more):
 reports the writes outside the write owners that `MUT201` cannot tie to a target class, so a clean
 `MUT201` run says how much it did not check. These writes are reported, each once, at the
 write:
@@ -81,8 +81,10 @@ own initialization runs on its own `self` (`self._assign(name)` in `__init__`) s
 With `own-receiver = "allow"`, a computed name written on the receiver of the method judging it
 (`setattr(self, name, v)`) is allowed.
 
-With `unresolved = "unique"`, a write of an attribute named like a target on an object of unknown
-class is reported only when no project class outside the targets' classes has the name
+With `unresolved = "unique"`, the default, a write of an attribute named like a target on an
+object of unknown class is reported only when no project class outside the targets' classes has
+the name, and a target that no project class has (an attribute of a class outside the project, a
+name of a module) matches none there
 ([configuration](../contracts/ownership.md#names-other-classes-have)). A name another class has
 too (`count` on a `Cart` and on a `Counter`) may be that class's: `MUT201` reports a caller
 handing the write an instance of a target's class. An attribute or `__dict__` key no target names
@@ -142,7 +144,7 @@ def read_only(model: Model) -> int:
     return len(model.fields)  # not reported: a read
 ```
 
-With `unresolved = "unique"`, and another class having `fields` too:
+With the default `unresolved = "unique"`, and another class having `fields` too:
 
 ```python
 class Form:
@@ -169,6 +171,6 @@ No automatic fix.
 
 ## Options
 - `[[tool.heki.write-owners]]`:
-  - `unresolved`: `"ignore"` (default), `"report"`, or `"unique"`.
+  - `unresolved`: `"unique"` (default), `"ignore"`, or `"report"`.
   - `targets`, `allowed-writers`, `forbidden-writers`, `fresh-objects`,
     `attribution`, `message`: as for `MUT201`.

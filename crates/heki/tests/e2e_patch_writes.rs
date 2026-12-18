@@ -51,6 +51,7 @@ dependencies = ["pytest", "pytest-mock"]
 name = "api"
 targets = ["pkg.api.run", "pkg.api.Client.send", 'sys.modules["pkg.*"]', "os.environ"]
 allowed-writers = ["pkg.*"]
+unresolved = "ignore"
 "#;
 
 fn project(name: &str, pyproject: &str, test: &str) -> Project {
@@ -172,10 +173,7 @@ def test_computed(monkeypatch, name, obj):
 fn a_patch_heki_cannot_tie_is_unresolved_under_report() {
     let p = project("patch_computed", CONTRACT, COMPUTED);
     assert_eq!(found(&p), vec![]);
-    let strict = CONTRACT.replace(
-        "allowed-writers = [\"pkg.*\"]\n",
-        "allowed-writers = [\"pkg.*\"]\nunresolved = \"report\"\n",
-    );
+    let strict = CONTRACT.replace("unresolved = \"ignore\"\n", "unresolved = \"report\"\n");
     let p = project("patch_computed_report", &strict, COMPUTED);
     assert_eq!(
         found(&p),
@@ -288,10 +286,7 @@ fn a_decorator_names_its_target_whatever_else_it_passes() {
             at(41, "MUT201", "test_multiple_keyword"),
         ]
     );
-    let strict = CONTRACT.replace(
-        "allowed-writers = [\"pkg.*\"]\n",
-        "allowed-writers = [\"pkg.*\"]\nunresolved = \"report\"\n",
-    );
+    let strict = CONTRACT.replace("unresolved = \"ignore\"\n", "unresolved = \"report\"\n");
     let p = project("patch_decorators_report", &strict, DECORATORS);
     assert_eq!(
         found(&p),
@@ -351,10 +346,7 @@ fn patch_calls_name_what_they_hold_in_every_spelling() {
             at(22, "MUT201", "test_calls")
         ]
     );
-    let strict = contract.replace(
-        "allowed-writers = [\"pkg.*\"]\n",
-        "allowed-writers = [\"pkg.*\"]\nunresolved = \"report\"\n",
-    );
+    let strict = contract.replace("unresolved = \"ignore\"\n", "unresolved = \"report\"\n");
     let p = project("patch_calls_report", &strict, CALLS);
     p.write("pkg/api.py", &api);
     assert_eq!(

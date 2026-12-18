@@ -18,7 +18,7 @@
 //! container.
 
 use super::Live;
-use crate::readonly::container_mutator;
+use crate::readonly::{container_mutator, reorders_entries};
 use heki_ir::walk::{BitSet, Budget, Facts, FnShape, Join, Sparse, fixpoint};
 use heki_ir::{BlockId, DictEntry, Inst, InstKind, IrFunction, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -533,6 +533,7 @@ impl<'f> Flow<'f, '_> {
                 ..
             } => {
                 match container(*recv) {
+                    Some(_) if reorders_entries(method) => {}
                     Some(c) if container_mutator(method) => self.open_container(at, c),
                     // A builtin container's other methods run no code of the program.
                     Some(_) => {}

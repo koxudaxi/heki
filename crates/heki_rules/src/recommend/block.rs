@@ -55,6 +55,22 @@ impl ProposedContract {
             needs_src,
         }
     }
+
+    /// The table with `note`, which says why the table sets `key`, as a comment after the key's
+    /// line. A table that leaves the key out stays as it is.
+    pub fn noting(mut self, key: &str, note: &str) -> Self {
+        let line_of_key = format!("{key} = ");
+        self.lines = (self.lines.lines())
+            .map(|line| {
+                if line.starts_with(&line_of_key) {
+                    format!("{line}  # {note}\n")
+                } else {
+                    format!("{line}\n")
+                }
+            })
+            .collect();
+        self
+    }
 }
 
 /// The block as TOML, and as the keys and values it sets.
@@ -264,7 +280,6 @@ mod tests {
             targets: vec!["app.models.Order.items".into()],
             allowed_writers: vec!["app.store".into()],
             unresolved: Some("report".into()),
-            fail: Some(true),
             ..WriteOwnerRule::default()
         }
     }
@@ -405,7 +420,6 @@ mod tests {
                     "targets": ["app.models.Order.items"],
                     "allowed-writers": ["app.store"],
                     "unresolved": "report",
-                    "fail": true,
                 })
             );
             assert_eq!(

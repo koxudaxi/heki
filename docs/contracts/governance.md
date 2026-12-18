@@ -33,7 +33,7 @@ allowed-callers = ["@parser", "tests.*"]
   (`{ reason = "...", entries = [...] }`, [below](#reasons-for-allowances)). Its entries are
   neither sorted nor merged: an entry listed twice stays twice.
 - Only a whole entry that starts with `@` names a group. An `@` anywhere else is part of the
-  entry, as in the item key of `'pkg.model:Model.fields["user@example.com"]'`.
+  entry, as in the item key of `'pkg.model.Model.fields["user@example.com"]'`.
 - The groups of one list write at most 10,000 entries into it. A group that names another twice
   doubles it, so a few lines could otherwise write out more entries than memory holds.
 - Group names are shared by the main configuration file and the files it
@@ -103,7 +103,7 @@ writes the target keeps its place in `allowed-writers`, and a later write there 
 unseen. `unused-allowances` on a `write-owners`, `read-owners`, `call-owners`,
 `import-boundaries`, `invalidation`, or `effect-boundaries` contract, or in its
 [defaults table](advanced.md#defaults-for-the-tables-of-a-kind), reports each entry of its allowing keys
-(`allowed-writers`, `allowed-readers`, `allowed-callers`, `allowed-protocols`, `allowed-imports`,
+(`allowed-writers`, `allowed-readers`, `allowed-callers`, `allowed-protocols`, `allow-imports`,
 the `exclude` of `import-boundaries`, `allow-calls`, `allow-writes`, `allow-reads`) that allowed
 no access the contract would report without them, and for an import pair of `exclude` that also
 stopped no step of a `reach` walk:
@@ -128,18 +128,18 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   `allowed-protocols` entry, the protocol the access
   goes through. A caller of a function that is reported anyway allowed nothing.
 - An `import-boundaries` entry allowed an import the contract would report with its allowing
-  keys empty: an `allowed-imports` entry, a module it allows that `forbidden-imports` names or
+  keys empty: an `allow-imports` entry, a module it allows that `forbid-imports` names or
   that the contract would not allow otherwise (an open import only with
-  `unresolved = "report"`). An `allowed-imports` entry naming a name that a `from` import takes
+  `unresolved = "report"`). An `allow-imports` entry naming a name that a `from` import takes
   (`yaml.safe_load`, `pkg.util.helper`) stops a walk (`reach`) at that import, and allowed it
   only where the walk would go on past it to an import the contract would report with its
   allowing keys empty, or where these judgments run out of the budget they share. An import
   pair of `exclude`, an import it accepts, or a step of a walk it stops (`reach`), whatever
   lies past it. Each entry is judged by itself: an import that a pair accepts and an
-  `allowed-imports` entry allows (a module or a name) uses both, and a walk judges no module it
+  `allow-imports` entry allows (a module or a name) uses both, and a walk judges no module it
   reaches only through a step it stops. A module pattern of `exclude`, a module the
   contract would report an import of, with its allowing keys empty, if the module were not
-  left out. A walk that runs out of its budget counts every `allowed-imports` entry and import
+  left out. A walk that runs out of its budget counts every `allow-imports` entry and import
   pair of its contract as used. The module patterns of `exclude` are judged by their own probe
   of each importer they leave out, with a budget of its own, so a walk that ran out does not
   mark them: an entry is used when its probe finds something to report or runs out of its own
@@ -262,34 +262,39 @@ baseline = "never"
 ## Entries that match nothing
 
 A contract entry that names nothing guards nothing: renaming or removing what it named leaves the
-contract silent. `heki check` warns about each such entry, once per kind, key, and text, naming
+contract silent. `heki check` reports each such entry, once per kind, key, and text, naming
 the contracts that hold it and the existing names one part away (the same holder and a like
 last part, or the same last part and a like holder), and
-[`heki recommend`](../recommend.md) lists them:
+[`heki recommend`](../recommend.md) lists them. An entry of what a contract guards or confines,
+its `targets`, `scopes`, `importers`, or `producers`, is an error, which fails the run. An entry
+of the other keys (`allowed-writers`, `forbid-calls`, `exclude`, and the like) is a warning,
+which leaves the exit code as the reports make it:
 
 ```console
 $ heki check
-warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-caches` (from pyproject.toml:9; contract at pyproject.toml:7) names no attribute, method, or `__dict__` key of `pkg.model.Field` in the analyzed files; `pkg.model.Field._type_cache` exists
+error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-caches` (from pyproject.toml:9; contract at pyproject.toml:7) names no attribute, method, or `__dict__` key of `pkg.model.Field` in the analyzed files; `pkg.model.Field._type_cache` exists
 ```
 
 - Judged, in the contracts whose rules run: the targets, `allowed-*`, `forbidden-*`, and
   `allowed-protocols` of `write-owners`, `read-owners`, and `call-owners`. The `scopes`, `forbid-writes`, and `allow-writes` of
   `effect-boundaries`. The `targets`, `invalidators`, and
   `allowed-writers` of `invalidation`.
+- A `scopes` entry of an [inline-suppression `allow` table](../configuration.md#denying-inline-suppressions)
+  is judged whatever rules run, as an allowed list of code, and is a warning.
 - A [`lambda-parameters` table](effects.md#types-of-the-lambdas-parameters) is judged whatever
   rules run, as the passed-to table it names would be in `scopes`, but by the lambdas alone, as
   it types no function (`names no lambda passed there`). The warning is at the table: `` `lambda-parameters` table `{ passed-to = "pkg.passes.PassSpek", parameter = "when" }`
   (at pyproject.toml:12) names no class, function, or method in the analyzed files ``.
-- A [selector table](advanced.md#selector-tables) is judged as a whole. It warns when the table
+- A [selector table](advanced.md#selector-tables) is judged as a whole. It is reported when the table
   selects no class, naming the first key that leaves none (selects no class: `modules` names
   12 classes, `subclasses-of = typing.Protocol` none of them). For `decorated-with` it says
   whether the decorator marks classes outside the keys before it, decorates nothing, or names
-  nothing in its project module. It also warns when an `exclude` entry removes nothing of the
+  nothing in its project module. It is also reported when an `exclude` entry removes nothing of the
   table's selection, and when `exclude` removes all of it (selects nothing after `exclude`).
-- A [function table](advanced.md#function-tables) is judged as a whole in the same way: it warns
-  when the table selects no function, naming the first key that leaves none, when an `exclude`
+- A [function table](advanced.md#function-tables) is judged as a whole in the same way: it is
+  reported when the table selects no function, naming the first key that leaves none, when an `exclude`
   entry removes nothing of the selection, and when `exclude` removes all of it.
-- An [attribute table](advanced.md#attribute-tables) warns when its `classes` selects no class (a
+- An [attribute table](advanced.md#attribute-tables) is reported when its `classes` selects no class (a
   class table there is judged as above), when no class it selects has a member its `attributes`
   glob names (selects no attribute: `classes` names 3 classes, `attributes = _cache*` none of
   their members), when an `exclude` entry removes none of those members, and when `exclude`
@@ -299,7 +304,7 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   cannot list, it claims no absence unless `unmatched-contract-entries = "error"`.
 - The `forbid-reads`, `allow-reads`, `forbid-calls`, and `allow-calls` of an effect boundary, the
   `producers` of `readonly-returns`, and the keys of `import-boundaries` (`importers`,
-  `exclude`, `allowed-imports`, `forbidden-imports`, `relative-imports`, and both sides of an
+  `exclude`, `allow-imports`, `forbid-imports`, `relative-imports`, and both sides of an
   import pair) may name code outside the project by its full name
   (`os.getenv`, `sys.platform`, `<stdlib>`). Their entries are judged when the first name is a
   module of the project (`pkg` of `pkg.store.run` or `pkg.db.Session`). The keys naming
@@ -331,11 +336,11 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   files leaves out.
 - Braces are taken first. A `{...}` group without an empty alternative lists names, each judged
   on its own: `pkg.store.Base.{a,c}` is `pkg.store.Base.a` and `pkg.store.Base.c`, and the
-  warning lists those that name nothing (`pkg.store.Base.c` when the class has no `c`), in one
+  report lists those that name nothing (`pkg.store.Base.c` when the class has no `c`), in one
   line for each kind of name they name none of (no class, no attribute of a class). The
   `attributes` glob of a selector table is judged the same way: `attributes = "{default,typo}"`
-  warns about `typo` when no class the table selects has a member it names. An entry of a list
-  of `attributes` is an entry of its own: `attributes = ["default", "typo"]` warns about the
+  reports `typo` when no class the table selects has a member it names. An entry of a list
+  of `attributes` is an entry of its own: `attributes = ["default", "typo"]` reports the
   table naming `typo`. A group
   with an empty alternative is one name with its extensions, which names something when
   one of them does: `pkg.run.outer{,_v2}` when `outer` or `outer_v2` does.
@@ -384,12 +389,20 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   last part. A run makes at most 64 such comparisons per function and class of the project (at
   least 4,096) for all its entries, so of thousands of entries that name nothing in a large
   module only the first get names. Every entry is still reported.
+- A module name in a list of code (`importers`, `scopes`, an allowed or forbidden list of
+  functions) names the module's own code, not the modules below it. An entry naming only a
+  package whose `__init__.py` holds no code (it is empty, or holds a docstring or comments:
+  it binds, imports, and calls nothing) names nothing: `importers = ["plug.plugins"]` guards
+  no import of `plug/plugins/a.py`, and the report says that `plug.plugins.*` names the package
+  and the modules below it.
 - A target naming a submodule of a package (`pkg.api`) names it: an import binds the submodule
   on its package. A namespace package (no `__init__.py`) has no namespace heki reads, so
   `pkg.api` under one names an attribute of a class `pkg`.
-- The warnings do not fail the run. With `unmatched-contract-entries = "error"` they are errors,
-  which fail it, and `"ignore"` turns them off. A suppression comment or a baseline does not
-  hide them.
+- An entry of `targets`, `scopes`, `importers`, or `producers` is an error when it names nothing
+  wholly or in part (a name of its `{...}` group, an `exclude` entry of its table). The warnings
+  do not fail the run. With `unmatched-contract-entries = "error"` every entry is an error, with
+  `"warning"` every entry a warning, and `"ignore"` turns them off. A suppression comment or a
+  baseline does not hide them.
 - Without the key, only a run over the whole project judges: one whose paths leave out Python
   files below the project root (`heki check pkg/stores`) would find unmatched the entries naming
   code in the others, and a run over some paths that cannot tell (the count of the files below
@@ -410,8 +423,9 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
 ## A summary of the contracts
 
 `heki inspect --contracts` (experimental) prints every contract of the configuration with the
-entries of its allowing keys, counted by what they name, and lists the entries that allow
-nothing, that name nothing, and that another entry of their list covers. It takes the
+entries of its allowing keys, counted by what they name, lists the entries that allow
+nothing, that name nothing, and that another entry of their list covers, and shows the
+`<kind>-defaults` tables with how many tables take each key. It takes the
 options of `heki check` that choose the files, the configuration, the rules, and the baseline,
 changes no file, and exits with 0, or 2 when the configuration has an error or a file could not
 be read. For a `write-owners` contract that names each method of `Store` beside `Store.*`, and a
@@ -450,7 +464,7 @@ Modules named one function at a time:
 ```
 
 - Every entry of an allowing key (`allowed-writers`, `allowed-readers`, `allowed-callers`,
-  `allowed-protocols`, `allowed-imports`, the `exclude` of `import-boundaries`, `allow-calls`,
+  `allowed-protocols`, `allow-imports`, the `exclude` of `import-boundaries`, `allow-calls`,
   `allow-writes`, `allow-reads`) counts once in each contract that holds it, with groups,
   included files, and defaults tables written out. An entry naming a module or a package
   (`pkg.store`, `pkg.store.*`) is a module, one naming one function, method, class, or attribute
@@ -475,12 +489,24 @@ Modules named one function at a time:
   `unmatched-contract-entries` set, as `heki check` judges them. Another run shows `-` and
   prints the note `heki check` prints, and tells modules from other names only by the files it
   analyzes. A contract whose rules do not run shows `-` too.
+- An entry of a list of code that names a package by its dotted name (`shop.core`) names the
+  code of the package's `__init__.py`, not the modules below it. When it allows nothing, the
+  package has modules, and the entry names no other code, the text says so: ``heki.toml:25  `shop.core` (module): allows nothing, names only the code of
+  the package's `__init__.py`: `shop.core.*` names the package and the modules below it``.
+- Under "Defaults tables", each [defaults table](advanced.md#defaults-for-the-tables-of-a-kind)
+  is listed with each key it sets and, of the tables that would take the key from it, how many
+  hold its value and which other values the others set:
+  `subclasses = false  2 of 28 take it, 26 set true`. A table takes a key from the defaults table
+  of its own file first, then from the main file's. The last line names the keys most of their
+  tables set another value for, each with the place of its defaults table: with that value in
+  the defaults table, those tables could leave the key out.
 - The text shows the 20 contracts with the most entries, at most 10 entries of each, and the
   lists naming at least 3 functions or methods of one module one at a time. JSON output
   (`--output-format json`, [inspect-contracts-1](../schemas/inspect-contracts-1.json)) gives
-  every contract with its counts and `named_by_module`, and every entry with its `key`,
-  `entry`, `at` (file, line, group, and reason), `granularity`, `used`, `matches`, and
-  `covered_by`.
+  every contract with its counts and `named_by_module`, every entry with its `key`,
+  `entry`, `at` (file, line, group, and reason), `granularity`, `used`, `matches`,
+  `covered_by`, and `package_glob`, and every defaults table with its `kind`, `at`, `tables`,
+  and `keys` (each with its `value`, `tables`, `take`, and `others`).
 
 A test over the JSON output can hold the configuration to a rule of the project: each allowance
 has a reason (see [Reasons for allowances](#reasons-for-allowances)), or the entries naming one

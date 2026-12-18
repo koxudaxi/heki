@@ -38,6 +38,8 @@
 //! ([`DataValueFacts::hash_params`], [`DataValueFacts::truth_params`]), each with the kinds a
 //! caller's value is taken by. The rules read the same resolution ([`resolve`]).
 
+pub mod listed;
+
 use crate::resolver::Callee;
 use crate::types::{Args, Elem, Generic, Obj, Ty, generic};
 use crate::{EffectSummary, FuncKey, TypeCtx, Val};

@@ -1,6 +1,7 @@
 //! Walks over the index that answer a question about one function: IR-free, each with a visited
 //! set per question and linear in the states it visits (docs/development.md, "Analysis cost").
 
+use crate::resolver::{FixtureCaller, FixtureCallers};
 use crate::{
     AttrKeyPath, BlindSpotReach, BoundCallee, CallHop, CallSite, CellChange, ELEMENTS_PATH,
     EffectSummary, Facts, FuncKey, ProjectIndex, Runner, SharedState, SiteRole, Slot,
@@ -121,8 +122,10 @@ pub struct CallerSite<'i> {
     /// The caller's file.
     pub path: &'i Path,
     /// The sites at the call's position: the call, then the uses of its result (iterated,
-    /// returned, handed on).
+    /// returned, handed on). Empty for a call pytest makes.
     pub sites: Vec<&'i CallSite>,
+    /// The request of a test or a fixture for which pytest calls the fixture `callee`.
+    pub request: Option<FixtureCaller>,
 }
 
 /// [`ProjectIndex::callers_within`].
@@ -428,12 +431,15 @@ impl ProjectIndex {
 impl ProjectIndex {
     /// The calls of `func` and, breadth first up to `depth` levels, of the callers found: each
     /// function expanded once, at most `limit` calls (the sites at one position are one call).
+    /// With `fixtures`, the calls pytest makes of a fixture function for a test or a fixture
+    /// requesting it follow its calls.
     pub fn callers_within<'i>(
         &'i self,
         calls: &mut CallsByCaller<'i>,
         func: &FuncKey,
         depth: usize,
         limit: usize,
+        fixtures: Option<&FixtureCallers<'_>>,
     ) -> Callers<'i> {
         let mut out = Callers::default();
         let (start, _) = self
@@ -477,8 +483,28 @@ impl ProjectIndex {
                             depth: d,
                             path,
                             sites: vec![site],
+                            request: None,
                         });
                     }
+                    if visited.insert(caller) {
+                        next.push(caller);
+                    }
+                }
+                let requests = (fixtures.map_or(&[][..], |f| f.requesters_of(callee)).iter())
+                    .filter_map(|r| Some((r, self.func_files.get_key_value(&r.requester)?)));
+                for (request, (caller, path)) in requests {
+                    if out.sites.len() == limit {
+                        out.truncated = true;
+                        return out;
+                    }
+                    out.sites.push(CallerSite {
+                        caller,
+                        callee,
+                        depth: d,
+                        path: path.as_path(),
+                        sites: Vec::new(),
+                        request: Some(request.clone()),
+                    });
                     if visited.insert(caller) {
                         next.push(caller);
                     }
