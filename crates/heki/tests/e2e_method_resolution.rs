@@ -3688,6 +3688,42 @@ else:
         pass
 "#;
 
+/// [`UNTYPED_STORES`]'s neighbours where the project derives enumerations from a builtin type:
+/// an instance of `enum.Enum` has no `__call__`, so neither a value of the builtin type (which
+/// may be one under R2) nor a member stored under a name leaves the method a candidate only.
+const UNTYPED_STORES_ENUMS: &str = r#"import time
+from enum import Enum
+
+
+class Mode(str, Enum):
+    FAST = "fast"
+
+
+class Status(Enum):
+    OK = 1
+
+
+class Remote:
+    def target(self):
+        time.sleep(1)
+
+    def status(self):
+        time.sleep(1)
+
+
+def install(obj, path: str):
+    obj.target = path
+    obj.status = Status.OK
+
+
+async def stored_a_value_of_a_builtin_type_an_enumeration_derives_from(remote: Remote):
+    remote.target()  # EFF101
+
+
+async def stored_a_member_of_an_enumeration(remote: Remote):
+    remote.status()  # EFF101
+"#;
+
 /// An instance of a library class looks a name up in its own `__dict__` first too: a value that
 /// may be a callable stored under the name through a receiver of no class, or of the library
 /// class, may run instead of the library's method. Another name leaves the library's method.
@@ -3758,6 +3794,11 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
             ("pkg/captured.py", UNTYPED_STORES_CAPTURED_MODULE),
             ("pkg/app.py", UNTYPED_STORES_HOOKED),
         ],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_untyped_stores_enums",
+        &[("pkg/stores.py", UNTYPED_STORES_ENUMS)],
         &["EFF101"],
     );
     check_marks(

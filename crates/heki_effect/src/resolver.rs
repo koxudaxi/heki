@@ -12010,11 +12010,11 @@ impl ProjectDecls {
 
     /// Whether no instance of `class` has the special method `name`: a builtin type but `object`
     /// whose stubs declare none (no builtin type defines `__await__`, `type` and `staticmethod`
-    /// define `__call__`) or a project class that is no protocol (any class with its members
-    /// implements one), where no project subclass has it, in its body ([`Self::lacks_member`])
-    /// or bound after it ([`Self::lookup_rebound`]: `Hook.__call__ = f`), nor the project class
-    /// itself. Under R2 a value of a builtin type may be an instance of a project subclass of it
-    /// (`class Text(str)` defining `__await__`).
+    /// define `__call__`), or a project class that is no protocol (any class with its members
+    /// implements one) with no builtin type declaring it along its MRO, where no class an
+    /// instance may be under R2 binds it, in its body or through a base outside the project
+    /// ([`Self::method_not_overridden_for`]: `enum.Enum` in `class Color(str, Enum)` binds
+    /// neither) or after the body ([`Self::lookup_rebound`]: `Hook.__call__ = f`).
     pub(crate) fn never_has(
         &self,
         class: &str,
@@ -12023,21 +12023,16 @@ impl ProjectDecls {
         kb: &EffectiveEcosystemKb,
     ) -> bool {
         let class = self.canonical(class);
-        let project = self.is_project_class(&class);
-        let known = if project {
-            !self.is_protocol(&class)
+        let declares = |c: &String| !self.is_project_class(c) && library_declares(kb, c, name);
+        let known = if self.is_project_class(&class) {
+            !self.is_protocol(&class) && !self.mro(&class).iter().any(declares)
         } else {
-            class.starts_with("builtins.")
-                && class != "builtins.object"
-                && !library_declares(kb, &class, name)
+            class.starts_with("builtins.") && class != "builtins.object" && !declares(&class)
         };
         known
-            && (project.then(|| class.clone()).into_iter())
-                .chain(self.subclasses_of(&class, asker))
-                .all(|c| {
-                    self.lacks_member(&c, name, kb)
-                        && !self.lookup_rebound(&self.mro(&c), name, asker)
-                })
+            && self.method_not_overridden_for(&class, name, false, kb, asker)
+            && (self.value_classes_for(&class, asker).iter())
+                .all(|c| !self.lookup_rebound(&self.mro(c), name, asker))
     }
 
     /// Whether an instance of the project class `class` (or, under R2, of a project subclass)
