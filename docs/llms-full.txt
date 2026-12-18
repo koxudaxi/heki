@@ -6521,10 +6521,14 @@ $ heki check --output-format concise
 pkg/stats.py:10:16: MUT209 [error, heuristic] `schemas` tests `paths/*/*` with `method in HTTP_METHODS`, `generate` with `method not in METHODS` (pkg/generate.py:14): `query` is missing (contract `model-schemas`)
 ```
 
-These are no filters: a test whose branch only raises (validation), and a condition that tests a
-value's type (`not key.startswith("x-") or isinstance(value, dict)`), which only lets through
-values of the shape the walk reads. No filter is compared at or below a place the mirror does not
-read.
+The tests a mirror makes of one place count together, whatever joins them: `method != "get" and
+method != "post"`, or two `if` statements, make `method not in ("get", "post")`, and
+`name.startswith("x-") or name.startswith("X-")` makes `name.startswith(("x-", "X-"))`.
+
+These are no filters: a test whose branch only raises (validation), and a test of a value's type
+(`isinstance(value, dict)`), which only lets through values of the shape the walk reads. The other
+tests of its condition are (`key.startswith("x-")` in `not key.startswith("x-") or
+isinstance(value, dict)`). No filter is compared at or below a place the mirror does not read.
 
 ### References
 
@@ -6560,9 +6564,8 @@ mirrors = [{ function = "pkg.report.measure", arguments = { kind = "openapi", sc
 - A test of membership in a set handed in (`if key in kinds:`), which is no filter, and the
   members of a constant of the module that is not a display of literals: a test of membership in
   it is the same filter as any other.
-- A condition that tests a value's type, as a filter: the whole condition is none, also where
-  another test in it would be one (`if key.startswith("x-") or not isinstance(item, dict):`). Tests
-  are compared one by one, so `key != "get" and key != "post"` is not the set of both.
+- Whether a filter keeps or skips the items it selects: `key == "get"` and `key != "get"`, `and`
+  and `or`, are the same filter.
 - Which branch runs for a given document: conditions on anything but the constants of `arguments`
   are taken both ways.
 - What a walk does at a place (convert it, count it, copy it): only whether it reads it.
