@@ -11257,16 +11257,24 @@ impl ProjectDecls {
             || self.lookup_rebound(mro, "__new__", asker)
     }
 
-    /// Whether a decorator of a project class along the MRO `mro` is a project function that
-    /// may return another object than the class it is handed (no [`FunctionDecl::returns_param`]
-    /// of its first parameter, as a decorator factory's call or one returning a subclass): the
-    /// class's name holds what the function returns.
+    /// Whether a decorator of a project class along the MRO `mro` may return another object
+    /// than the class it is handed ([`Self::decorator_returns_other`]).
     fn decorated_away_along(&self, mro: &[String]) -> bool {
-        (mro.iter().filter_map(|c| self.class(c))).any(|decl| {
-            decl.decorators.iter().any(|d| {
-                matches!(self.symbol(&self.canonical(&d.head)), Symbol::Function(_, f)
-                    if !f.is_method && f.returns_param != Some((0, None)))
-            })
+        (mro.iter().filter_map(|c| self.class(c))).any(|decl| self.decorator_returns_other(decl))
+    }
+
+    /// Whether a decorator of the class `decl` is a project function, no method, that may
+    /// return another object than the class it is handed: the class's name then holds that
+    /// object, whose class heki does not follow and which may bind any name (`def offline(cls)`
+    /// defining `class Offline(cls)` and returning it). That is a decorator factory's call
+    /// (`@tagged("local")`: heki does not follow what the function the call returns gives back),
+    /// and a decorator without [`FunctionDecl::returns_param`] of its first parameter. The one
+    /// home of the decision: a decorator outside the project binds on the class only what the
+    /// stores heki reads bind (R1).
+    pub(crate) fn decorator_returns_other(&self, decl: &ClassDecl) -> bool {
+        decl.decorators.iter().any(|d| {
+            matches!(self.symbol(&self.canonical(&d.head)), Symbol::Function(_, f)
+                if !f.is_method && (d.called || f.returns_param != Some((0, None))))
         })
     }
 
@@ -12882,8 +12890,13 @@ impl ProjectDecls {
     /// implements one) with no builtin type declaring it along its MRO, where no class an
     /// instance may be under R2 binds it, in its body or through a base outside the project
     /// ([`Self::method_not_overridden_for`]: `enum.Enum` in `class Color(str, Enum)` binds
-    /// neither) or after the body ([`Self::lookup_rebound`]: `Hook.__call__ = f`). A class with
-    /// more project subclasses than [`Self::every_instance_class`] reads may have one.
+    /// neither) or after the body ([`Self::lookup_rebound`]: `Hook.__call__ = f`). A value typed
+    /// with the class is what calling it gave only where its construction is known
+    /// ([`Self::construction_unknown`]: a project `__new__` may return a callable, a decorator
+    /// may make the name hold a subclass binding `__await__`), and an instance of a subclass is
+    /// of the class its statement made only where no decorator replaces it or a base
+    /// ([`Self::decorated_away`]). A class with more project subclasses than
+    /// [`Self::every_instance_class`] reads may have one.
     pub(crate) fn never_has(
         &self,
         class: &str,
@@ -12896,14 +12909,16 @@ impl ProjectDecls {
         self.kept(&self.never_has, key, || {
             let declares = |c: &String| !self.is_project_class(c) && library_declares(kb, c, name);
             let known = if self.is_project_class(&class) {
-                !self.is_protocol(&class) && !self.mro(&class).iter().any(declares)
+                !self.is_protocol(&class)
+                    && !self.mro(&class).iter().any(declares)
+                    && !self.construction_unknown(&class, asker)
             } else {
                 class.starts_with("builtins.") && class != "builtins.object" && !declares(&class)
             };
             known
                 && self.method_not_overridden_for(&class, name, false, kb, asker)
                 && self.every_instance_class(&class, Excluded::NONE, asker, |c| {
-                    !self.lookup_rebound(&self.mro(c), name, asker)
+                    !self.lookup_rebound(&self.mro(c), name, asker) && !self.decorated_away(c, false)
                 })
         })
     }
@@ -13956,11 +13971,11 @@ impl ProjectDecls {
     /// whose class has the MRO `mro` (R3): a project class before the library class binds a
     /// name of [`replaceable_names`] (Django's `Manager.get_queryset`, `QuerySet._fetch_all`,
     /// the `__init__` of a subclass of `httpx.Client`), in its body or methods or by a store
-    /// elsewhere, also through an instance of it ([`Self::bound_on_instances`]), a decorator heki
-    /// follows binds its name to another value ([`Self::decorator_returns_other`]), a
-    /// decorator heki does not follow hands such a class to project code and a
-    /// store through a value that may be a class object binds one of the names
-    /// ([`Self::decorated_unfollowed`]), code may give an instance of such a class, or of the
+    /// elsewhere, also through an instance of it ([`Self::bound_on_instances`]), a project
+    /// decorator may bind its name to another object ([`Self::decorator_returns_other`], a
+    /// decorator factory's call too), a decorator heki does not follow hands such a class to
+    /// project code and a store through a value that may be a class object binds one of the
+    /// names ([`Self::decorated_unfollowed`]), code may give an instance of such a class, or of the
     /// library class, a state the library's rows do not describe ([`Self::state_set_on`]: a
     /// transport passed to the inherited constructor, an adapter mounted on it), or a project
     /// class deriving from the base whose methods the call runs on an instance it makes binds

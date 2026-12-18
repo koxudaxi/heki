@@ -7269,21 +7269,6 @@ impl ProjectDecls {
         decl.unresolved_decorator || decl.decorators.iter().any(unfollowed)
     }
 
-    /// Whether a decorator of the class `decl` that heki follows, a module-level function of the
-    /// project ([`Self::decorated_unfollowed`] takes the others), returns another value than the
-    /// class it gets (`FunctionDecl::returns_param`): the class's name then holds that value
-    /// (`def offline(cls)` defining `class Offline(cls)` and returning it), whose class heki does
-    /// not follow and which may bind any name.
-    pub(super) fn decorator_returns_other(&self, decl: &ClassDecl) -> bool {
-        let away = |d: &ClassDecorator| {
-            let head = self.canonical(&d.head);
-            let function = (self.split_module(&head)).and_then(|(m, q)| m.functions.get(q));
-            !d.called
-                && function.is_some_and(|f| !f.is_method && f.returns_param != Some((0, None)))
-        };
-        decl.decorators.iter().any(away)
-    }
-
     /// The project class, canonical, a store through an instance of the class `class` stores
     /// into: a project class that is no protocol, whose implementations need not be its
     /// subclasses.

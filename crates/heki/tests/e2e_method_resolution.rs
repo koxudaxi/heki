@@ -4777,6 +4777,185 @@ async def another_name(url):
     return requests.Session().post(url)  # EFF101
 "#;
 
+/// [`UNTYPED_STORES`]'s instance of a class without `__call__` where calling the class may give
+/// another object: a project `__new__` along its MRO may return a callable, and a project
+/// decorator (a factory's call too) may make the name of the class or of a base hold a class
+/// binding `__call__`. A value annotated with a class may be an instance of a subclass such a
+/// decorator replaces. Each may be a callable, read through a property too. A decorator
+/// returning its parameter and a `__new__` only type checkers read keep the value no callable.
+const UNTYPED_STORES_CONSTRUCTED: &str = r#"import time
+from typing import TYPE_CHECKING
+
+REGISTRY = []
+
+
+def callable_(cls):
+    class Wrapped(cls):
+        def __call__(self):
+            pass
+
+    return Wrapped
+
+
+def use_backend(backend):
+    def decorate(cls):
+        return backend
+
+    return decorate
+
+
+def register(cls):
+    REGISTRY.append(cls)
+    return cls
+
+
+class Local:
+    def __call__(self):
+        pass
+
+
+class Sender:
+    def __new__(cls, dry_run):
+        return print if dry_run else object.__new__(cls)
+
+
+@use_backend(Local)
+class Backend:
+    pass
+
+
+@callable_
+class Hook:
+    pass
+
+
+class DerivedSender(Sender):
+    pass
+
+
+class DerivedHook(Hook):
+    pass
+
+
+class Plain:
+    pass
+
+
+@callable_
+class Quiet(Plain):
+    pass
+
+
+@register
+class Registered:
+    pass
+
+
+class Declared:
+    if TYPE_CHECKING:
+
+        def __new__(cls) -> "Declared": ...
+
+
+class Settings:
+    @property
+    def sender(self):
+        return Sender(dry_run=True)
+
+    @property
+    def backend(self):
+        return Backend()
+
+
+class Remote:
+    def send(self):
+        time.sleep(1)
+
+    def send_read(self):
+        time.sleep(1)
+
+    def backend(self):
+        time.sleep(1)
+
+    def backend_read(self):
+        time.sleep(1)
+
+    def hook(self):
+        time.sleep(1)
+
+    def derived_sender(self):
+        time.sleep(1)
+
+    def derived_hook(self):
+        time.sleep(1)
+
+    def plain(self):
+        time.sleep(1)
+
+    def registered(self):
+        time.sleep(1)
+
+    def declared(self):
+        time.sleep(1)
+
+
+def make_plain() -> Plain:
+    return Quiet()
+
+
+def install(obj, settings: Settings):
+    obj.send = Sender(dry_run=True)
+    obj.send_read = settings.sender
+    obj.backend = Backend()
+    obj.backend_read = settings.backend
+    obj.hook = Hook()
+    obj.derived_sender = DerivedSender(dry_run=True)
+    obj.derived_hook = DerivedHook()
+    obj.plain = make_plain()
+    obj.registered = Registered()
+    obj.declared = Declared()
+
+
+async def a_new_returning_a_callable(remote: Remote):
+    remote.send()  # EFF101 [heuristic]
+
+
+async def a_new_returning_a_callable_read_through_a_property(remote: Remote):
+    remote.send_read()  # EFF101 [heuristic]
+
+
+async def a_factory_replacing_the_class(remote: Remote):
+    remote.backend()  # EFF101 [heuristic]
+
+
+async def a_factory_replacing_the_class_read_through_a_property(remote: Remote):
+    remote.backend_read()  # EFF101 [heuristic]
+
+
+async def a_decorator_returning_a_callable_subclass(remote: Remote):
+    remote.hook()  # EFF101 [heuristic]
+
+
+async def a_base_binding_new(remote: Remote):
+    remote.derived_sender()  # EFF101 [heuristic]
+
+
+async def a_base_a_decorator_replaces(remote: Remote):
+    remote.derived_hook()  # EFF101 [heuristic]
+
+
+async def a_subclass_a_decorator_replaces(remote: Remote):
+    remote.plain()  # EFF101 [heuristic]
+
+
+async def a_decorator_returning_its_parameter(remote: Remote):
+    remote.registered()  # EFF101
+
+
+async def a_new_only_type_checkers_read(remote: Remote):
+    remote.declared()  # EFF101
+"#;
+
 #[test]
 fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
     check_marks(
@@ -5014,6 +5193,11 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
     check_marks(
         "lookup_untyped_stores_library",
         &[("pkg/app.py", UNTYPED_STORES_LIBRARY)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_untyped_stores_constructed",
+        &[("pkg/stores.py", UNTYPED_STORES_CONSTRUCTED)],
         &["EFF101"],
     );
     check_marks(
@@ -6233,7 +6417,8 @@ async def reset_many():
 /// An awaited call on a value of one of several classes runs none of their plain methods whose
 /// result cannot be awaited, as an awaited call of one class's method drops such overrides: the
 /// `await` raises on it. So does an awaited call of one of several named functions. Not
-/// awaited, or where every one of them is such a method, the call runs each.
+/// awaited, or where every one of them is such a method, the call runs each. A result of a class
+/// a project decorator replaces (with a subclass binding `__await__`) may be awaited.
 const AWAITED_ONE_OF: &str = r#"import asyncio
 import time
 from contextlib import asynccontextmanager
@@ -6322,6 +6507,30 @@ async def connect(offline: bool) -> None:
 async def connect_unawaited(offline: bool) -> None:
     open_connection = offline_connect if offline else asyncio.open_connection
     open_connection("localhost", 8080)  # EFF101 [heuristic]
+
+
+def awaitable(cls):
+    class Awaitable(cls):
+        def __await__(self):
+            return self.wait().__await__()
+
+    return Awaitable
+
+
+@awaitable
+class Connection:
+    async def wait(self):
+        return self
+
+
+def legacy_connect(host: str, port: int) -> Connection:
+    time.sleep(1)
+    return Connection()
+
+
+async def connect_legacy(legacy: bool) -> None:
+    open_connection = legacy_connect if legacy else asyncio.open_connection
+    await open_connection("localhost", 8080)  # EFF101 [heuristic]
 "#;
 
 #[test]
