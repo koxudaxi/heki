@@ -789,6 +789,15 @@ class Stubbed(Abstract):
     client = Local()
 
 
+class Cached(Remote):
+    def send(self):
+        pass
+
+
+class Prepared(Abstract):
+    client = Cached()
+
+
 class Chosen(LocalMixin, Service):
     client = Service.client
 
@@ -833,6 +842,10 @@ async def another_class_implements_an_abstract_property():
     Stubbed().client.send()
 
 
+async def a_subclass_of_the_annotation_implements_an_abstract_property():
+    Prepared().client.send()
+
+
 async def a_base_getter_named_past_a_mixin():
     Chosen().client.send()  # EFF101
 
@@ -856,8 +869,8 @@ async def no_class_binds_the_annotated_one_again():
 /// getter of a class off the MRO the body names (`client = Service.client` in a class not
 /// deriving from `Service`) is no getter heki reads. `super()` past the binding class, a class
 /// binding nothing, a body naming the getter it hides (`client = Service.client` past a mixin,
-/// from another module too), and a call of the class an abstract property's annotation names
-/// read the getter's value.
+/// from another module too) read the getter's value, and a call of the class an abstract
+/// property's annotation names or of a subclass reads an instance of the class it calls.
 #[test]
 fn a_name_a_class_body_binds_hides_the_getters_of_its_bases() {
     check_marks(
