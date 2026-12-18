@@ -1001,32 +1001,6 @@ Offline.client = LOCAL
 Offline.typed = LOCAL
 
 
-class Fallback(Service):
-    pass
-
-
-try:
-    Fallback.client = Local()
-except OSError:
-    pass
-
-
-class Restored(Service):
-    pass
-
-
-Restored.client = LOCAL
-del Restored.client
-
-
-class Early(Service):
-    pass
-
-
-print("loading")
-Early.client = LOCAL
-
-
 class Configured(Service):
     pass
 
@@ -1067,16 +1041,6 @@ class Switched(Service):
     @classmethod
     def go_offline(cls):
         cls.client = Local()
-
-
-class Retyped(Service):
-    def go_offline(self):
-        type(self).client = Local()
-
-
-class Reclassed(Service):
-    def go_offline(self):
-        self.__class__.client = Local()
 
 
 class Registry:
@@ -1150,18 +1114,6 @@ async def a_store_in_a_function():
     Configured().client.send()  # EFF101 [heuristic]
 
 
-async def a_store_in_a_try_body():
-    Fallback().client.send()  # EFF101 [heuristic]
-
-
-async def a_store_and_a_deletion():
-    Restored().client.send()  # EFF101 [heuristic]
-
-
-async def a_store_past_a_call_of_the_module_body():
-    Early().client.send()  # EFF101 [heuristic]
-
-
 async def a_store_in_a_class_decorator():
     Decorated().client.send()  # EFF101 [heuristic]
 
@@ -1176,11 +1128,6 @@ async def a_getattribute_answers_the_read():
 
 async def a_store_through_cls():
     Switched().client.send()  # EFF101 [heuristic]
-
-
-async def a_store_through_the_class_of_self():
-    Retyped().client.send()  # EFF101 [heuristic]
-    Reclassed().client.send()  # EFF101 [heuristic]
 
 
 async def a_store_through_cls_in_a_base_past_the_getter():
@@ -1217,11 +1164,10 @@ async def a_store_through_the_setter():
 
 /// A store of a property's name on the class object of the getter's class or of a subclass
 /// past its body hides the getter: in the module body on every path past the `class` statement
-/// no read finds the getter, and in a function, a `try` body, past a call of the module body,
-/// beside a deletion, a class decorator, `setattr`, through `cls` or `type(self)`, in another
-/// module or through a `__getattribute__` a read may find another object, so a call on what the
-/// getter returns runs its methods only on some paths. A test module's store counts for test
-/// code only, and a store through `self` runs the property's setter.
+/// no read finds the getter, and in a function, a class decorator, `setattr`, through `cls`, in
+/// another module or through a `__getattribute__` a read may find another object, so a call on
+/// what the getter returns runs its methods only on some paths. A test module's store counts
+/// for test code only, and a store through `self` runs the property's setter.
 #[test]
 fn a_name_code_stores_on_the_class_object_hides_the_getters_of_its_bases() {
     check_marks(
@@ -1237,6 +1183,84 @@ fn a_name_code_stores_on_the_class_object_hides_the_getters_of_its_bases() {
                 "tests/test_stored.py",
                 "from pkg.stored import Local, Patched\n\n\ndef test_patched():\n    Patched.client = Local()\n",
             ),
+        ],
+        &["EFF101"],
+    );
+}
+
+/// Stores on the class object of a subclass of `Service` that a read may run before, or not
+/// at all: in a `try` body, beside a deletion, past a call of the module body, and through
+/// `type(self)` or `self.__class__` in a method.
+const GETTERS_STORED_SOME_PATHS: &str = r#"from pkg.service import Local, Service
+
+LOCAL = Local()
+
+
+class Fallback(Service):
+    pass
+
+
+try:
+    Fallback.client = Local()
+except OSError:
+    pass
+
+
+class Restored(Service):
+    pass
+
+
+Restored.client = LOCAL
+del Restored.client
+
+
+class Early(Service):
+    pass
+
+
+print("loading")
+Early.client = LOCAL
+
+
+class Retyped(Service):
+    def go_offline(self):
+        type(self).client = Local()
+
+
+class Reclassed(Service):
+    def go_offline(self):
+        self.__class__.client = Local()
+
+
+async def a_store_in_a_try_body():
+    Fallback().client.send()  # EFF101 [heuristic]
+
+
+async def a_store_and_a_deletion():
+    Restored().client.send()  # EFF101 [heuristic]
+
+
+async def a_store_past_a_call_of_the_module_body():
+    Early().client.send()  # EFF101 [heuristic]
+
+
+async def a_store_through_the_class_of_self():
+    Retyped().client.send()  # EFF101 [heuristic]
+    Reclassed().client.send()  # EFF101 [heuristic]
+"#;
+
+/// A store on the class object that a read may run before (past a call the module body makes
+/// between the `class` statement and the store), or that may not run (in a `try` body, or
+/// beside a deletion of the name), leaves a getter's value one candidate, as one through
+/// `type(self)` or `self.__class__` in a method does, which binds the name on the class of the
+/// instance the method runs on.
+#[test]
+fn a_store_a_read_may_run_before_leaves_the_getter_one_candidate() {
+    check_marks(
+        "class_object_getters_some_paths",
+        &[
+            ("pkg/service.py", GETTERS),
+            ("pkg/stored.py", GETTERS_STORED_SOME_PATHS),
         ],
         &["EFF101"],
     );
