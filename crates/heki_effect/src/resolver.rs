@@ -11700,24 +11700,33 @@ impl ProjectDecls {
     }
 
     /// Where [`Self::member_type`] takes the type of reading `attr` on an instance of `class`.
-    /// A getter is what the read finds only where no class body before it along the MRO binds
-    /// the name to another object ([`Self::own_binding`]): `client = Local()` in a subclass
-    /// hides a base's `client` property.
+    /// A read finds the first binding of the name along the MRO: a class body before a
+    /// getter's class binding it otherwise than with its own `def` ([`Self::own_binding`],
+    /// `client = Local()` in a subclass or a mixin) hides the getter, unless that binding holds
+    /// what the getter gives ([`Self::binding_keeps_getter`]).
     fn member_read(&self, class: &str, attr: &str, skip_self: bool) -> Option<MemberRead> {
         self.read(|k| k.note(KeyKind::PropertyName, attr));
         let property = self.property_names.contains(attr);
-        let mut hidden = false;
-        for c in self.mro(class).iter().skip(usize::from(skip_self)) {
+        let mut hiding: Option<&str> = None;
+        let mro = self.mro(class);
+        for c in mro.iter().skip(usize::from(skip_self)) {
             if property {
                 match self.own_binding(c, attr) {
-                    Own::Method(key) | Own::Partly(key) | Own::Declared(key) => {
-                        let getter = (!hidden).then(|| self.function_decl(&key)).flatten();
-                        return Some(MemberRead::Declared(getter.and_then(|d| {
-                            self.getter_value(d, class, attr, skip_self).cloned()
-                        })));
+                    Own::Method(key) | Own::Partly(key) | Own::Declared(key)
+                        if self.own_method(c, attr).as_ref() == Some(&key) =>
+                    {
+                        let getter = self.function_decl(&key);
+                        let value = getter.and_then(|d| {
+                            let value = self.getter_value(d, class, attr, skip_self)?;
+                            let kept = |h| self.binding_keeps_getter(h, attr, &key, d);
+                            hiding.is_none_or(kept).then(|| value.clone())
+                        });
+                        return Some(MemberRead::Declared(value));
                     }
                     Own::Unbound => {}
-                    Own::Methods(..) | Own::Named | Own::Member(..) | Own::Other => hidden = true,
+                    _ => {
+                        hiding.get_or_insert(c);
+                    }
                 }
             }
             let Some(decl) = self.class(c) else {
@@ -11744,6 +11753,33 @@ impl ProjectDecls {
             }
         }
         None
+    }
+
+    /// Whether the binding of `attr` in the body of the project class `binder`, which a read
+    /// finds before the getter `key` (`getter`) along an MRO, holds what that getter gives: it
+    /// names the getter's property (`client = Base.client`, also of a class of another module),
+    /// or it is a call of the class the getter's annotation names or of a subclass
+    /// (`client = Remote()` for an abstract property `-> Remote`), which a type checker holds to
+    /// the annotation.
+    fn binding_keeps_getter(
+        &self,
+        binder: &str,
+        attr: &str,
+        key: &FuncKey,
+        getter: &FunctionDecl,
+    ) -> bool {
+        let fqn = key.fqn();
+        let declared = getter.property_type.as_ref().and_then(Ty::obj);
+        let named = self.class(binder).and_then(|d| d.named_attrs.get(attr));
+        named.is_some_and(|named| {
+            let names_getter = (named.body.as_deref()).is_some_and(|n| self.canonical(n) == fqn)
+                || (named.body_member.as_ref()).is_some_and(|(of, member)| {
+                    (self.split_module(binder))
+                        .is_some_and(|(m, _)| format!("{}.{of}.{member}", m.module_name) == fqn)
+                });
+            let call = named.body_call.as_deref();
+            names_getter || call.zip(declared).is_some_and(|(c, o)| self.derives_from(c, &o.class))
+        })
     }
 
     /// Whether a read of `attr` on an instance of `class` has the type of what the project's

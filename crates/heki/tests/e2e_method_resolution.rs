@@ -677,10 +677,12 @@ fn a_class_body_binding_an_inherited_attribute_holds_what_the_lookup_finds() {
     );
 }
 
-/// Properties whose getters return a client, with and without an annotation, one whose class
-/// body binds the name again after the getter, and a class binding the name to a getter of
-/// another class of the module.
+/// Properties whose getters return a client, with and without an annotation, an abstract one,
+/// one whose class body binds the name again after the getter, a class binding the name to a
+/// getter of a class it does not derive from, and one binding a base's getter by name past a
+/// mixin binding the name.
 const GETTERS: &str = r#"import time
+from abc import ABC, abstractmethod
 
 
 class Remote:
@@ -711,14 +713,29 @@ class Replaced:
     client = Local()
 
 
+class Abstract(ABC):
+    @property
+    @abstractmethod
+    def client(self) -> Remote:
+        raise NotImplementedError
+
+
 class Borrowed:
+    client = Service.client
+
+
+class QuietMixin:
+    client = None
+
+
+class Restored(QuietMixin, Service):
     client = Service.client
 "#;
 
 /// Classes of another module binding the getters' names in their bodies, and reads of them.
 const GETTERS_HIDDEN: &str = r#"import os
 
-from pkg.service import Borrowed, Local, Replaced, Service
+from pkg.service import Abstract, Borrowed, Local, Remote, Replaced, Restored, Service
 
 
 def make_local(self):
@@ -764,6 +781,18 @@ class Online(Service):
     pass
 
 
+class Implemented(Abstract):
+    client = Remote()
+
+
+class Stubbed(Abstract):
+    client = Local()
+
+
+class Chosen(LocalMixin, Service):
+    client = Service.client
+
+
 async def a_subclass_binding_hides_the_getter():
     Offline().client.send()
 
@@ -792,8 +821,24 @@ async def an_assignment_after_the_getter():
     Replaced().client.send()
 
 
-async def a_getter_of_another_class():
-    Borrowed().client.send()  # EFF101
+async def a_getter_of_a_class_it_does_not_derive_from():
+    Borrowed().client.send()
+
+
+async def a_class_of_the_annotation_implements_an_abstract_property():
+    Implemented().client.send()  # EFF101
+
+
+async def another_class_implements_an_abstract_property():
+    Stubbed().client.send()
+
+
+async def a_base_getter_named_past_a_mixin():
+    Chosen().client.send()  # EFF101
+
+
+async def a_base_getter_named_past_a_mixin_in_its_module():
+    Restored().client.send()  # EFF101
 
 
 async def no_class_binds_it_again():
@@ -807,9 +852,12 @@ async def no_class_binds_the_annotated_one_again():
 /// A class body binding the name of a property along the MRO before the getter's class
 /// (`client = Local()` in a subclass or a mixin, on some paths, a nested class, `property` of
 /// another function, an assignment after the getter in its own class) hides the getter: what
-/// the getter returns types no read of the name on its instances, annotated or not. `super()`
-/// past the binding class, a class binding nothing, and a body binding the name to a getter of
-/// another class of the module (`client = Service.client`) read the getter.
+/// the getter returns types no read of the name on its instances, annotated or not, and a
+/// getter of a class off the MRO the body names (`client = Service.client` in a class not
+/// deriving from `Service`) is no getter heki reads. `super()` past the binding class, a class
+/// binding nothing, a body naming the getter it hides (`client = Service.client` past a mixin,
+/// from another module too), and a call of the class an abstract property's annotation names
+/// read the getter's value.
 #[test]
 fn a_name_a_class_body_binds_hides_the_getters_of_its_bases() {
     check_marks(
