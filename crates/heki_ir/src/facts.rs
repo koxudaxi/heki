@@ -1678,6 +1678,19 @@ impl<'a> FnIndex<'a> {
         self.alias_sources(&budget, ops)
     }
 
+    /// [`Self::changed_vars`] with every value bound to a name of the function: the attributes a
+    /// class body binds.
+    pub fn changed_or_bound_vars(&self, change: Change) -> FxHashSet<VarId> {
+        let mut ops = self.escaping_operands(true, &FxHashSet::default(), change);
+        ops.extend(
+            (self.f.var_names.iter().enumerate())
+                .filter(|(_, name)| name.is_some())
+                .map(|(i, _)| VarId(i as u32)),
+        );
+        let budget = Budget::of_function("heki_ir::facts::FnIndex::grown_vars", self.f);
+        self.alias_sources(&budget, ops)
+    }
+
     /// Which of `targets` the module body may change in any way ([`Change::Contents`], asked of
     /// them alone), where a store binding one of the names `bound` is no place its value escapes to: the
     /// caller checks every load of those names ([`ModuleConstants::tables`]). Only an operand
@@ -4434,7 +4447,9 @@ fn module_constants(
 
 /// The module globals of `names` whose object a function of the module other than its body
 /// `module_fn` may change as `change` says through a load of the name
-/// ([`FnIndex::changed_vars`]).
+/// ([`FnIndex::changed_vars`]), or a class body binds to one of its names: an attribute of the
+/// class, which code anywhere may change through the class or an instance (`handlers =
+/// HANDLERS`, then `self.handlers[kind] = run`).
 pub fn grown_by_functions(
     functions: &[IrFunction],
     module_fn: FunctionId,
@@ -4463,7 +4478,11 @@ pub fn grown_by_functions(
         if loads.is_empty() {
             continue;
         }
-        let grown = FnIndex::new(f, constants).changed_vars(true, change);
+        let index = FnIndex::new(f, constants);
+        let grown = match f.is_class_body {
+            true => index.changed_or_bound_vars(change),
+            false => index.changed_vars(true, change),
+        };
         for (dst, name) in loads {
             if grown.contains(&dst) {
                 changed.insert(name.to_owned());

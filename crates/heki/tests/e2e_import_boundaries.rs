@@ -625,8 +625,9 @@ def aliased(kind: str) -> object:
     return importlib.import_module(table[kind])
 
 
-def every_value() -> list[object]:
-    return [importlib.import_module(name) for name in _PLUGINS.values()]
+def every_value() -> None:
+    for name in _PLUGINS.values():
+        importlib.import_module(name)
 
 
 def every_key() -> None:
@@ -677,6 +678,10 @@ def from_input() -> object:
 
 def optional(name: Literal["pkg.plugins.a"] | None) -> object:
     return importlib.import_module(name)
+
+
+def got_starred(*args: str) -> object:
+    return importlib.import_module(_PLUGINS.get(*args))
 "#;
 
 /// The module a table loader reads, bound once to a dict of module names (`TABLE`), whose
@@ -693,8 +698,8 @@ def load(kind: str) -> object:
 
 /// A by-name import of an item of the module's table of module names, or of a parameter whose
 /// `Literal` annotation lists them, imports one of those modules. The name stays open where the
-/// table may change (in the module, in another module, rebound) and where a caller passes any
-/// text, also as the default of `.get`.
+/// table may change (in the module, through a class attribute bound to it, in another module,
+/// rebound) and where a caller passes any text, also as the default of `.get`.
 #[test]
 fn a_by_name_import_from_a_constant_table_or_a_literal_parameter_names_its_modules() {
     let contract = r#"
@@ -721,6 +726,12 @@ unresolved = "report"
         &loader("\n\ndef swap() -> None:\n    global _T\n    _T = {\"a\": \"pkg._private\"}\n"),
     );
     p.write(
+        "pkg/class_attribute.py",
+        &loader(
+            "\n\nclass Registry:\n    loaders = _T\n\n    def register(self, kind: str, module: str) -> None:\n        self.loaders[kind] = module\n",
+        ),
+    );
+    p.write(
         "pkg/class_body.py",
         &loader("\n\nclass Holder:\n    _T = {\"a\": \"pkg._private\"}\n"),
     );
@@ -733,13 +744,15 @@ unresolved = "report"
     assert_eq!(
         reports(&p),
         [
-            "pkg/app.py:76 IMP201 forbidden_table pkg._private",
-            "pkg/app.py:80 IMP202 mixed_table pkg._private|pkg.plugins.a",
-            "pkg/app.py:84 IMP202 plain *",
-            "pkg/app.py:88 IMP202 default_from_caller *",
-            "pkg/app.py:92 IMP202 from_input *",
-            "pkg/app.py:96 IMP202 optional *",
+            "pkg/app.py:77 IMP201 forbidden_table pkg._private",
+            "pkg/app.py:81 IMP202 mixed_table pkg._private|pkg.plugins.a",
+            "pkg/app.py:85 IMP202 plain *",
+            "pkg/app.py:89 IMP202 default_from_caller *",
+            "pkg/app.py:93 IMP202 from_input *",
+            "pkg/app.py:97 IMP202 optional *",
+            "pkg/app.py:101 IMP202 got_starred *",
             "pkg/changed.py:11 IMP202 load *",
+            "pkg/class_attribute.py:14 IMP202 load *",
             "pkg/global_store.py:12 IMP202 load *",
             "pkg/rebound.py:7 IMP202 load *",
             "pkg/stored.py:7 IMP202 load *",

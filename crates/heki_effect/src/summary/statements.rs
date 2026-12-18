@@ -277,11 +277,17 @@ impl Extractor<'_> {
                 method,
                 args,
                 kwargs,
+                star_from,
                 ..
             } => match method.as_str() {
                 "format" => self.head_texts(*recv, walk),
-                "get" if kwargs.is_empty() && matches!(args.len(), 1 | 2) => {
-                    self.got_texts(*recv, args, walk)
+                "get"
+                    if kwargs.is_empty()
+                        && star_from.is_none()
+                        && matches!(args.len(), 1 | 2)
+                        && self.str_table(*recv).is_some() =>
+                {
+                    self.got_texts(*recv, args)
                 }
                 m if !walk.exact
                     && SAME_WORDS.contains(&m)
@@ -343,15 +349,21 @@ impl Extractor<'_> {
     }
 
     /// The texts `container.get(key)` or `container.get(key, default)` gives on a module's
-    /// table of string constants: one of its values, or the default. The `None` a missing key
-    /// gives without a default names nothing: a statement or a module name given it raises.
-    fn got_texts(&self, container: VarId, args: &[VarId], walk: &mut Walk) -> Option<Vec<Text>> {
-        let values = self.table_values(self.global_read(container)?)?;
+    /// table of string constants: one of its values, or the default when it is a string
+    /// constant. The `None` a missing key gives without a default names nothing: a statement or
+    /// a module name given it raises.
+    fn got_texts(&self, container: VarId, args: &[VarId]) -> Option<Vec<Text>> {
+        let values = self.str_table(container)?;
         let mut out: Vec<Text> = values.iter().map(|t| Text::Whole(t.clone())).collect();
         if let [_, default] = args {
-            out.extend(self.statement_texts(*default, walk)?);
+            out.push(Text::Whole(Arc::from(self.resolved_str(*default)?)));
         }
         Some(out)
+    }
+
+    /// The values of the module's table of string constants `v` reads ([`Self::table_values`]).
+    fn str_table(&self, v: VarId) -> Option<&Arc<[Arc<str>]>> {
+        self.table_values(self.global_read(v)?)
     }
 
     /// The module global `v` reads, through copies.
@@ -440,7 +452,7 @@ impl Extractor<'_> {
                     ("splitlines", []) => None,
                     ("keys", []) => return self.table_keys(self.global_read(*recv)?),
                     ("values", []) => {
-                        let values = self.table_values(self.global_read(*recv)?)?;
+                        let values = self.str_table(*recv)?;
                         return Some(values.iter().map(|t| Text::Whole(t.clone())).collect());
                     }
                     _ => return None,
