@@ -231,14 +231,10 @@ impl ApiSnapshot {
         // Kept when the module the path is exported from, its longest prefix the interface
         // lists, is one the run does not decide.
         let kept = |path: &String| {
-            let mut at = path.as_str();
-            while let Some((head, _)) = at.rsplit_once('.') {
-                if modules.contains_key(head) {
-                    return !decides(head);
-                }
-                at = head;
-            }
-            false
+            let mut heads = path.match_indices('.').rev().map(|(i, _)| &path[..i]);
+            heads
+                .find(|head| modules.contains_key(*head))
+                .is_some_and(|head| !decides(head))
         };
         let classes = (earlier.classes.into_iter())
             .filter(|(path, _)| kept(path))

@@ -323,7 +323,7 @@ def loose(a, b=None):
 }
 
 #[test]
-fn a_stub_and_a_fallback_import_keep_the_comparison_to_the_implementation() {
+fn a_stub_keeps_the_implementation_and_a_name_bound_to_several_objects_records_no_signature() {
     let p = package("public_api_stub");
     p.write("pkg/__init__.py", "")
         .write(
@@ -340,19 +340,38 @@ fn a_stub_and_a_fallback_import_keep_the_comparison_to_the_implementation() {
              from pkg._slow import read\n\n__all__ = [\"read\"]\n",
         )
         .write("pkg/_fast.py", "def read(data):\n    return data\n")
-        .write("pkg/_slow.py", "def read(data):\n    return data\n");
+        .write("pkg/_slow.py", "def read(data):\n    return data\n")
+        .write("pkg/client.py", CLIENT)
+        .write("pkg/_legacy.py", "class Client:\n    pass\n");
     write_snapshot(&p);
-    // The implementation's parameters are recorded; `pkg.codec.read` is one of two functions,
-    // so its parameters are not.
+    // The implementation's parameters are recorded. `pkg.codec.read` is one of two functions,
+    // and `pkg.client.Client` one of two classes, so their parameters are not.
     let functions = &snapshot(&p)["api"]["functions"];
     assert_eq!(
         functions,
         &serde_json::json!({"pkg.api.load": "(path, mode=...)"})
     );
     p.write("pkg/api.py", "def load(path, mode):\n    return path\n")
-        .write("pkg/_fast.py", "def read(text):\n    return text\n");
+        .write("pkg/_fast.py", "def read(text):\n    return text\n")
+        .write("pkg/client.py", &CLIENT.replace("path", "name"));
     assert_eq!(targets(&p), ["pkg.api.load|required:mode"]);
 }
+
+const CLIENT: &str = "\
+import os
+
+
+class Client:
+    def read(self, path):
+        pass
+
+
+if os.environ.get(\"PKG_LEGACY\"):
+    from pkg._legacy import Client
+";
+
+const Y: &str =
+    "def g(path):\n    pass\n\n\nclass Reader:\n    def read(self, path):\n        pass\n";
 
 #[test]
 fn a_snapshot_written_over_part_of_the_project_keeps_the_interface_of_the_rest() {
@@ -361,14 +380,20 @@ fn a_snapshot_written_over_part_of_the_project_keeps_the_interface_of_the_rest()
         .write("pkg/a/__init__.py", "")
         .write("pkg/a/x.py", "def f(path):\n    pass\n")
         .write("pkg/b/__init__.py", "")
-        .write("pkg/b/y.py", "def g(path):\n    pass\n");
+        .write("pkg/b/y.py", Y);
     write_snapshot(&p);
     p.write("pkg/a/x.py", "def f(name):\n    pass\n")
-        .write("pkg/b/y.py", "def g(name):\n    pass\n");
-    // The write over `pkg/a` records the new `f` and keeps `g` as it was.
+        .write("pkg/b/y.py", &Y.replace("path", "name"));
+    // The write over `pkg/a` records the new `f` and keeps `g` and `Reader.read` as they were.
     let (code, _, stderr) = p.heki(&["snapshot", "--write", "pkg/a"]);
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(targets(&p), ["pkg.b.y.g|renamed:path:name"]);
+    assert_eq!(
+        targets(&p),
+        [
+            "pkg.b.y.g|renamed:path:name",
+            "pkg.b.y.Reader.read|renamed:path:name"
+        ]
+    );
 }
 
 #[test]
