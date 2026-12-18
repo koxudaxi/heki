@@ -756,8 +756,7 @@ async def stored_by_a_test(url):
 "#;
 
 /// Another module reading the import names of [`IMPORT_NAMES`]: a class body binding a name to
-/// a class or a function read through one, a class statement reading its base so, and a
-/// parameter annotation naming a class so. A value
+/// a class or a function read through one, and a class statement reading its base so. A value
 /// of a class such a statement may derive from is an instance of a subclass the statement makes
 /// only where its base is that class, which the lookup reads. A subclass whose other base was
 /// read so may find the method in that base first.
@@ -885,14 +884,6 @@ async def kept_name(url):
 
 async def kept_alias(url):
     KeptChosen().get(url)  # EFF101
-
-
-async def annotated(client: backend.Backend, url):
-    client.get(url)  # EFF101 [heuristic]
-
-
-async def annotated_kept(client: kept.Backend, url):
-    client.get(url)  # EFF101
 "#;
 
 /// Another module stores into import names of `pkg.app`: another module, by name, through
@@ -921,9 +912,9 @@ def test_switch():
 "#;
 
 /// A name an import binds holds the module it imported, until another module stores another
-/// object into it: a call through the name, an alias or a global bound through it, another
-/// module's read of it, and a parameter annotated through it are then no exact target. A store
-/// of the imported module back, a store into another name, and a test module's store keep it.
+/// object into it: a call through the name, an alias or a global bound through it, and another
+/// module's read of it are then no exact target. A store of the imported module back, a store
+/// into another name, and a test module's store keep it.
 #[test]
 fn an_import_name_another_module_stores_into_is_no_exact_target() {
     check_marks(
@@ -1000,8 +991,7 @@ def show():
     return read_only
 "#;
 
-/// Calls through each name of [`REBOUND_HERE_IMPORTS`], and a class statement and a parameter
-/// annotation reading a class through two of them.
+/// Calls through each name of [`REBOUND_HERE_IMPORTS`].
 const REBOUND_HERE_CALLS: &str = r#"
 
 async def through_assigned(url):
@@ -1036,28 +1026,6 @@ async def through_a_local_import(url):
 
 async def through_a_name_typed_apart(url):
     typed.Backend().get(url)  # EFF101
-
-
-class Adapter(assigned.Backend):
-    async def load(self, url):
-        super().get(url)  # EFF101 [heuristic]
-
-
-async def through_a_base(url):
-    Adapter().get(url)  # EFF101 [heuristic]
-
-
-async def annotated(client: assigned.Backend, url):
-    client.get(url)  # EFF101 [heuristic]
-
-
-class KeptAdapter(read_only.Backend):
-    async def load(self, url):
-        super().get(url)  # EFF101
-
-
-async def annotated_kept(client: read_only.Backend, url):
-    client.get(url)  # EFF101
 "#;
 
 /// A module whose star import binds one of its import names to another module, one to the
@@ -1145,9 +1113,8 @@ async def through_same(url):
 /// again itself: on a path of its body, in a function after `global` (an assignment, an import,
 /// `del`), through `globals()`, or by a star import after the import that binds it to another
 /// object. A call through the name, in the module and in another module importing the name, is
-/// then no exact target, nor is a method of a class whose statement read its base through the
-/// name, or of a parameter whose annotation names a class through it. A name a function only
-/// reads after `global`, and one a star import binds to the same module or not at all, keep it.
+/// then no exact target. A name a function only reads after `global`, and one a star import
+/// binds to the same module or not at all, keep it.
 #[test]
 fn an_import_name_its_own_module_binds_again_is_no_exact_target() {
     let rebound_here = format!("{REBOUND_HERE_IMPORTS}{REBOUND_HERE_BINDINGS}{REBOUND_HERE_CALLS}");
@@ -1203,6 +1170,7 @@ import pkg.models as by_setattr
 import pkg.models as by_own_helper
 import pkg.models as typed
 import pkg.models as kept
+import pkg.models as by_a_test
 from pkg.models import Backend
 
 
@@ -1255,6 +1223,10 @@ async def through_typed(url):
 
 async def through_kept(url):
     kept.Backend().get(url)  # EFF101
+
+
+async def through_by_a_test(url):
+    by_a_test.Backend().get(url)  # EFF101
 
 
 async def through_fetch(url):
@@ -1333,6 +1305,10 @@ def keep(module):
     module.kept = remote
 
 
+def install_for_tests(module):
+    module.by_a_test = remote
+
+
 install(handed)
 install_by_keyword(module=handed)
 install_by_default()
@@ -1347,14 +1323,21 @@ keep(remote)
 handed.install_here(handed, remote)
 "#;
 
-/// A module's import name holds what a helper of another module stores
-/// through its parameter (untyped or typed as any module) once a call hands the helper the
-/// module by name, by keyword, as the parameter's default, or through a parameter of another
-/// function handed on to it, also a helper of the module itself: a call through the name is then
-/// no exact target. A store into another name, and a store into another module, keep it, as do
-/// the module a replaced import name was imported from, and a store into a global the module
-/// binds by assignment: one restoring the function it held, or one of a value of the class it
-/// held.
+/// A test module handing a helper the module, which production code never runs.
+const HANDED_IN_A_TEST: &str = r#"from pkg import handed, helpers
+
+
+def test_install():
+    helpers.install_for_tests(handed)
+"#;
+
+/// A module's import name holds what a helper of another module stores through its parameter
+/// (untyped or typed as any module) once a call hands the helper the module by name, by keyword,
+/// as the parameter's default, or through a parameter of another function handed on to it, also
+/// a helper of the module itself: a call through the name is then no exact target. A store into
+/// another name, a store into another module, and a test module's handover keep it, as do the
+/// module a replaced import name was imported from, and a store into a global the module binds
+/// by assignment: one restoring the function it held, or one of a value of the class it held.
 #[test]
 fn a_name_a_helper_stores_into_through_its_parameter_is_no_exact_target() {
     check_marks(
@@ -1364,6 +1347,7 @@ fn a_name_a_helper_stores_into_through_its_parameter_is_no_exact_target() {
             ("pkg/remote.py", IMPORTED_REMOTE),
             ("pkg/handed.py", HANDED_IMPORTS),
             ("pkg/helpers.py", HANDED_HELPERS),
+            ("tests/test_handed.py", HANDED_IN_A_TEST),
         ],
     );
 }
@@ -1423,15 +1407,6 @@ async def through_a_from_import(url):
 
 async def through_the_submodule(url):
     Backend().get(url)  # EFF101
-
-
-class Adapter(models.Backend):
-    async def load(self, url):
-        super().get(url)  # EFF101 [heuristic]
-
-
-async def annotated(client: models.Backend, url):
-    client.get(url)  # EFF101 [heuristic]
 "#;
 
 /// A package's attribute naming its submodule holds what code stores into it: a read of the

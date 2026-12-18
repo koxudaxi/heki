@@ -6750,10 +6750,9 @@ impl ProjectDecls {
         let (out, touched) = into;
         let mut got = handed;
         let handing = handovers.values().flat_map(FxHashMap::keys);
-        for (function, k) in stores.keys().chain(handing) {
-            let Some((m, qualname)) = self.split_module(function) else {
-                continue;
-            };
+        let functions = (stores.keys().chain(handing))
+            .filter_map(|(function, k)| Some((function, k, self.split_module(function)?)));
+        for (function, k, (m, qualname)) in functions {
             let key = crate::FuncKey {
                 module: m.module_name.clone(),
                 qualname: qualname.to_owned(),
