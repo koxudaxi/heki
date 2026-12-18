@@ -5718,10 +5718,11 @@ impl Chase {
 enum LookupRebound {
     /// It is what the class bodies bind.
     No,
-    /// Only because the lookup passes a base a class statement read through an import name that
-    /// may hold another object ([`ProjectDecls::passes_rebound_base`]): what it finds along the
-    /// classes is one candidate.
-    PastBase,
+    /// Only because a class body read its binding of the name, or a class statement a base the
+    /// lookup passes, through an import name that may hold another object
+    /// ([`ProjectDecls::body_read_through_rebound_import`],
+    /// [`ProjectDecls::passes_rebound_base`]): what it finds along the classes is one candidate.
+    ThroughImport,
     /// The name may be bound otherwise.
     Yes,
 }
@@ -6785,7 +6786,7 @@ impl ProjectDecls {
         asker: Asker,
     ) -> LookupRebound {
         let mut found = false;
-        let mut past_base = false;
+        let mut through_import = false;
         let mut below = through;
         // Asked once for the whole MRO: a store through a receiver of no class names no class.
         let untyped = std::cell::OnceCell::new();
@@ -6803,7 +6804,6 @@ impl ProjectDecls {
             let stored = |attr: &str| self.bound_on_class(c, attr, asker);
             let rebinds_name = || {
                 stored(name)
-                    || self.body_read_through_rebound_import(decl, name, asker)
                     || *untyped.get_or_init(|| self.callable_stored_untyped(name, asker))
                     || (!m.rebound_definitions.is_empty()
                         && m.rebound_definitions
@@ -6818,16 +6818,19 @@ impl ProjectDecls {
             {
                 return LookupRebound::Yes;
             }
+            // What the body binds the name to, read through an import name that may hold another
+            // object (`Client = backend.Backend`), may be another object.
+            through_import |= !found && self.body_read_through_rebound_import(decl, name, asker);
             // A `def` some paths through the body pass none of leaves the next class's binding.
             found |= decl.members.contains(name) && decl.defined_on(name) == DefinedOn::Every;
             // A base the class statement read through an import name that may hold another
             // object (`class Client(backend.Backend)`) may be another class: so may what the
             // lookup finds past the class. The classes after it are still asked for the other
             // reasons.
-            past_base |= !found && self.passes_rebound_base(decl, name, below, asker);
+            through_import |= !found && self.passes_rebound_base(decl, name, below, asker);
         }
-        match past_base {
-            true => LookupRebound::PastBase,
+        match through_import {
+            true => LookupRebound::ThroughImport,
             false => LookupRebound::No,
         }
     }
@@ -12141,9 +12144,10 @@ impl ProjectDecls {
     /// `None` when a class on the way binds the name otherwise or stores it outside its body,
     /// in its module or another ([`Self::lookup_rebound`]), has a metaclass heki does not know,
     /// a project class follows the base, or no row applies. With `true` beside the class when
-    /// the lookup passes a base a class statement read through an import name that may hold
-    /// another object ([`Self::passes_rebound_base`]): the base may be another class, so the
-    /// row is one candidate ([`Ty::opened`]).
+    /// a class body read its binding of `attr`, or a class statement a base the lookup passes,
+    /// through an import name that may hold another object (`objects = models.Manager()`,
+    /// `class Item(models.Model)`): either may be another object, so the row is one candidate
+    /// ([`Ty::opened`]).
     ///
     /// The answer is kept per class, name and asker (the code of the read, [`Asker`]) for the
     /// life of the indexes, as [`Self::catalog_attribute`]'s.
@@ -12190,11 +12194,11 @@ impl ProjectDecls {
             return None;
         }
         // A store of the name on a class along the MRO, in any module, replaces the manager. A
-        // base read through an import name that may hold another object leaves the row one
-        // candidate.
+        // binding or a base read through an import name that may hold another object leaves the
+        // row one candidate.
         let open = match self.lookup_rebound_below(mro, None, attr, asker) {
             LookupRebound::Yes => return None,
-            rebound => rebound == LookupRebound::PastBase,
+            rebound => rebound == LookupRebound::ThroughImport,
         };
         let kept: Vec<&str> = kb
             .class_attributes_of(base)
