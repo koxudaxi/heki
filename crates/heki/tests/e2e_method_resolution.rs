@@ -3526,10 +3526,13 @@ class Local(requests.Session):
 
 @register
 class Kept:
-    def __init__(self):
+    def save(self):
         time.sleep(1)
 
-    def save(self):
+
+@register
+class Opened:
+    def __init__(self):
         time.sleep(1)
 
 
@@ -3554,7 +3557,7 @@ async def of_a_library_subclass():
 
 
 async def decorator_returning_the_class():
-    Kept()  # EFF101
+    Opened()  # EFF101
     Kept().save()  # EFF101
 "#;
 
