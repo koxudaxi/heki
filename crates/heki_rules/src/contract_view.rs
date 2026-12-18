@@ -377,6 +377,11 @@ fn package_glob(code: &ProjectCode<'_>, list: Allowing<'_>, position: usize) -> 
     (!has_glob_syntax(text) && code.packages.contains(text.as_str())).then(|| format!("{text}.*"))
 }
 
+/// The file of the table `i` of `kind` in `sources`, `None` for a table without a place.
+fn file_of<'s>(sources: &'s heki_env::ConfigSources, kind: &str, i: usize) -> Option<&'s Path> {
+    Some(sources.contract(kind, i)?.path.as_path())
+}
+
 /// Each `<kind>-defaults` table of `config` with the keys it sets, and for each key the values of
 /// the tables taking the key from it when they leave it out: those of its file, and for the main
 /// file's table those of the other files whose own defaults table does not set the key. The
@@ -392,12 +397,10 @@ fn defaults_report(config: &HekiConfig) -> Vec<DefaultsReport> {
     {
         let (tables, _) = tables;
         let (written, unset) = written;
-        let file_of =
-            |sources: &heki_env::ConfigSources, i: usize| Some(sources.contract(kind, i)?.path.as_path());
         let table_files: Vec<Option<&Path>> =
-            (0..tables.len()).map(|t| file_of(&config.sources, t)).collect();
+            (0..tables.len()).map(|t| file_of(&config.sources, kind, t)).collect();
         let defaults_files: Vec<Option<&Path>> =
-            (0..written.len()).map(|d| file_of(&defaults.sources, d)).collect();
+            (0..written.len()).map(|d| file_of(&defaults.sources, kind, d)).collect();
         // The keys each defaults table sets: those with another value than a table without them.
         let set: Vec<Vec<(&String, &serde_json::Value)>> = (written.iter())
             .map(|d| d.iter().filter(|&(k, v)| unset.get(k) != Some(v)).collect())
