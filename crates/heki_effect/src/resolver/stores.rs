@@ -4541,7 +4541,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
         };
         // The package and the last name of a class: `requests.sessions.Session` may be
         // `requests.Session`, never `requests.Response`.
-        let ends = |c: &str| (c.split('.').next(), c.rsplit('.').next());
+        fn ends(c: &str) -> (Option<&str>, Option<&str>) {
+            (c.split('.').next(), c.rsplit('.').next())
+        }
         let mut noted: Vec<&str> = Vec::new();
         let library = |c: &&str| !project.is_project_class(c) && !of_any_class(c);
         for class in classes.into_iter().filter(library) {
