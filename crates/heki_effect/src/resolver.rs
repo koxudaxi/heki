@@ -2738,6 +2738,13 @@ pub struct ModuleDecls {
     pub classes: BTreeMap<String, Box<ClassDecl>>,
     /// Function qualname -> declaration (module body excluded).
     pub functions: BTreeMap<String, Box<FunctionDecl>>,
+    /// The module-level functions of [`Self::functions`] every `def` statement of which stands
+    /// where no run goes (`if TYPE_CHECKING:`, the clauses after `if not TYPE_CHECKING:`): no
+    /// statement that runs binds the name to them, which a type checker alone reads (`def
+    /// register(name) -> Callable[...]: ...` there, beside a class `register` the module runs)
+    /// ([`ProjectDecls::decorator_result`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub type_checking_functions: BTreeSet<String>,
     /// Whether a class or function here is a member written with a private name (`def __run`
     /// in class `Parser`, held as `_Parser__run`): only then may a path name a definition by
     /// another spelling ([`Self::definition_path`]).
@@ -11281,7 +11288,8 @@ impl ProjectDecls {
     /// What the class decorator `d` makes the class's name hold, the one home of the decision.
     /// A project function, no method, that does not return its first parameter as itself
     /// ([`FunctionDecl::returns_param`], read from the module's function of the name, also where
-    /// a class of the same name is defined on another path) gives another object (`def
+    /// a class of the same name is defined on another path, unless no `def` of it runs,
+    /// [`ModuleDecls::type_checking_functions`]) gives another object (`def
     /// offline(cls)` defining `class Offline(cls)` and returning it), whose class heki does not
     /// follow and which may bind any name. A project function's call (`@tagged("local")`, a
     /// decorator factory) gives what the function the call returns gives back, which heki does
@@ -11290,6 +11298,7 @@ impl ProjectDecls {
     pub(crate) fn decorator_result(&self, d: &ClassDecorator) -> Decorated {
         let head = self.canonical(&d.head);
         let function = (self.split_module(&head))
+            .filter(|(m, q)| !m.type_checking_functions.contains(*q))
             .and_then(|(m, q)| m.functions.get(q))
             .filter(|f| !f.is_method);
         match function {
@@ -15058,11 +15067,20 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     for class in &semantic.classes {
         decls.classes.insert(class.qualname.clone(), Box::default());
     }
+    // Whether every `def` statement of a module-level function stands where no run goes.
+    let mut unrun: FxHashMap<&str, bool> = FxHashMap::default();
     for f in &input.ir.functions {
         if is_summarized_function(f) {
             decls.functions.insert(f.qualname.clone(), Box::default());
+            if !f.qualname.contains('.') {
+                *unrun.entry(&f.qualname).or_insert(true) &=
+                    semantic.in_type_checking(f.span.start);
+            }
         }
     }
+    decls.type_checking_functions = (unrun.into_iter())
+        .filter_map(|(qualname, unrun)| unrun.then(|| qualname.to_owned()))
+        .collect();
     let made_in = made_in(input);
     decls.made_in = (!made_in.is_empty()).then(|| Box::new(made_in));
     let bindings = BodyBindings::of(input, &decls);
@@ -20793,6 +20811,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     type_checking_only: BTreeSet::new(),
     classes: BTreeMap::new(),
     functions: BTreeMap::new(),
+    type_checking_functions: BTreeSet::new(),
     private_members: false,
     global_types: BTreeMap::new(),
     tables: BTreeMap::new(),

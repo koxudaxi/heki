@@ -4782,10 +4782,13 @@ async def another_name(url):
 /// decorator (a factory's call too) may make the name of the class or of a base hold a class
 /// binding `__call__`. A value annotated with a class may be an instance of a subclass such a
 /// decorator replaces. Each may be a callable, read through a property too. A decorator
-/// returning its parameter and a `__new__` only type checkers read keep the value no callable.
+/// returning its parameter, a `__new__` only type checkers read, and a decorator factory only
+/// type checkers read as a function (the module runs a class keeping the class) keep the value
+/// no callable.
 const UNTYPED_STORES_CONSTRUCTED: &str = r#"import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable, TypeVar
 
+T = TypeVar("T")
 REGISTRY = []
 
 
@@ -4807,6 +4810,21 @@ def use_backend(backend):
 def register(cls):
     REGISTRY.append(cls)
     return cls
+
+
+if TYPE_CHECKING:
+
+    def tag(name: str) -> Callable[[type[T]], type[T]]: ...
+
+else:
+
+    class tag:
+        def __init__(self, name):
+            self.name = name
+
+        def __call__(self, cls):
+            REGISTRY.append(cls)
+            return cls
 
 
 class Local:
@@ -4848,6 +4866,11 @@ class Quiet(Plain):
 
 @register
 class Registered:
+    pass
+
+
+@tag("local")
+class Tagged:
     pass
 
 
@@ -4895,6 +4918,9 @@ class Remote:
     def registered(self):
         time.sleep(1)
 
+    def tagged(self):
+        time.sleep(1)
+
     def declared(self):
         time.sleep(1)
 
@@ -4913,6 +4939,7 @@ def install(obj, settings: Settings):
     obj.derived_hook = DerivedHook()
     obj.plain = make_plain()
     obj.registered = Registered()
+    obj.tagged = Tagged()
     obj.declared = Declared()
 
 
@@ -4950,6 +4977,10 @@ async def a_subclass_a_decorator_replaces(remote: Remote):
 
 async def a_decorator_returning_its_parameter(remote: Remote):
     remote.registered()  # EFF101
+
+
+async def a_decorator_factory_only_type_checkers_read(remote: Remote):
+    remote.tagged()  # EFF101
 
 
 async def a_new_only_type_checkers_read(remote: Remote):
