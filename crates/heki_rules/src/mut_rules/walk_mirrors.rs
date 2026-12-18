@@ -591,12 +591,14 @@ impl<'t> PlaceTests<'t> {
                 || members.iter().all(|m| self.holds(m, sets));
         }
         // The same function called with the same constants, or every prefix or suffix.
-        if let FilterTest::Call { callee, .. } = test {
+        if let FilterTest::Call { callee, constants } = test {
             let calls = self.by_key.get(&TestKey::Call(callee)).into_iter();
-            let mirror = |i: &usize| constants(self.tests[*i].0);
-            return calls
-                .flatten()
-                .any(|i| constants_match(constants(test), mirror(i)));
+            let same = |i: &usize| {
+                let mirror = self.tests[*i].0;
+                let matching = |c: &[(u8, ArgFact)]| constants_match(constants, c);
+                matches!(mirror, FilterTest::Call { constants: c, .. } if matching(c))
+            };
+            return calls.flatten().any(same);
         }
         (test_keys(test).iter()).all(|k| self.by_key.contains_key(k))
     }
@@ -696,14 +698,6 @@ fn missing_filters<'t>(
         });
     }
     out
-}
-
-/// The constants a test hands the function it calls: none for another test.
-fn constants(test: &FilterTest) -> &[(u8, ArgFact)] {
-    match test {
-        FilterTest::Call { constants, .. } => constants,
-        _ => &[],
-    }
 }
 
 /// The places of `places` the mirror's walk misses, each at the first of its keys the mirror
