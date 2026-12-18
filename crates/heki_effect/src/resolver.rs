@@ -10677,7 +10677,7 @@ impl ProjectDecls {
     /// `__new__` ([`Self::binds_new_along`]), unless it is an enumeration, whose call gives one
     /// of its members, or its name or a base's holds what a project decorator returns
     /// ([`Self::decorated_away_along`]). A value of the class, however typed, may be what such
-    /// a call gave ([`Self::instance_targets_complete`]). For a call in the code `asker` names.
+    /// a call gave ([`TypeCtx::of_unknown_construction`]). For a call in the code `asker` names.
     pub(crate) fn construction_unknown(&self, class: &str, asker: Asker) -> bool {
         (self.mros_on_paths(class, Chase::Reexports).all().iter()).any(|mro| {
             (!mro.iter().any(|c| ENUMS.contains(&c.as_str())) && self.binds_new_along(mro, asker))
@@ -12507,10 +12507,7 @@ impl ProjectDecls {
     /// library one only as the call's single target). A protocol is implemented by classes
     /// that do not name it, so its implementations are never complete; neither are more than
     /// [`DISPATCH_CLASS_LIMIT`] classes. A class `excluded` rules out runs nothing
-    /// ([`Self::rules_out`]). An instance of a class whose call heki does not type as a new
-    /// instance may be what such a call gave, an object of another class
-    /// ([`Self::construction_unknown`]): its targets are never every one. `asker` is the code of
-    /// the call ([`Asker`]).
+    /// ([`Self::rules_out`]). `asker` is the code of the call ([`Asker`]).
     pub(crate) fn instance_targets_complete(
         &self,
         (class, on): (&str, LookupOn),
@@ -12521,9 +12518,6 @@ impl ProjectDecls {
         asker: Asker,
     ) -> bool {
         let class = self.canonical(class);
-        if on == LookupOn::Instance && self.construction_unknown(&class, asker) {
-            return false;
-        }
         let budget =
             Budget::unmetered("heki_effect::resolver::ProjectDecls::instance_targets_complete");
         let mut visited = 0;
@@ -12549,9 +12543,7 @@ impl ProjectDecls {
     }
 
     /// [`Self::instance_targets_complete`] on an instance of exactly `class`: the definition its
-    /// MRO finds is a target ([`Self::runs_a_target`]); no subclass's runs. An instance of a
-    /// class whose call heki does not type as a new instance has none
-    /// ([`Self::construction_unknown`]).
+    /// MRO finds is a target ([`Self::runs_a_target`]); no subclass's runs.
     pub(crate) fn exact_targets_complete(
         &self,
         class: &str,
@@ -12562,8 +12554,7 @@ impl ProjectDecls {
     ) -> bool {
         let class = self.canonical(class);
         let on = (&*class, LookupOn::Instance);
-        !self.construction_unknown(&class, asker)
-            && self.runs_a_target(on, &class, method, callee, kb, asker)
+        self.runs_a_target(on, &class, method, callee, kb, asker)
     }
 
     /// Whether calling the project class `class` by name makes an instance of exactly that class
@@ -20492,7 +20483,9 @@ impl<'a> TypeCtx<'a> {
     /// can run (`CallSite::complete`), `val` giving what its operands hold: what it resolves to
     /// ([`Self::resolve_method`], [`Self::resolve_call`], [`Self::resolve_attr_load`]) judged as
     /// [`Self::method_targets_complete`], [`Self::call_targets_complete`], and
-    /// [`Self::getter_targets_complete`] judge it. Any other instruction runs no target.
+    /// [`Self::getter_targets_complete`] judge it. Any other instruction runs no target. A method
+    /// called on what may be an instance of a class whose call heki does not type as a new
+    /// instance has none as every one ([`Self::of_unknown_construction`]).
     ///
     /// A call of a bound method a variable holds ([`Self::held_method`] in the function of
     /// `shape`, whose variables have the inferred values `types`) is judged as the call of the
@@ -20543,6 +20536,7 @@ impl<'a> TypeCtx<'a> {
                     _ => false,
                 };
                 self.method_targets_complete(recv, method, &callee)
+                    && !self.of_unknown_construction(recv)
                     && getter != Some(false)
                     && !replaced
             }
@@ -20886,7 +20880,24 @@ impl<'a> TypeCtx<'a> {
         recv: Option<&Val>,
         callee: &Callee,
     ) -> bool {
-        !method.default && self.method_targets_complete(recv, &method.name, callee)
+        !method.default
+            && self.method_targets_complete(recv, &method.name, callee)
+            && !self.of_unknown_construction(recv)
+    }
+
+    /// Whether `recv` may be an instance of a class whose call heki does not type as a new
+    /// instance ([`ProjectDecls::construction_unknown`]: a project `__new__`, a project class
+    /// decorator replacing the class), however heki typed it: it may be what such a call gave,
+    /// an object of another class, so a method call on it has none of its targets as every one.
+    /// Only the calls' claim reads it: the value itself stays an instance of the class for
+    /// what is read of it.
+    pub fn of_unknown_construction(&self, recv: Option<&Val>) -> bool {
+        let unknown = |c: &String| self.project.construction_unknown(c, self.asker());
+        match recv {
+            Some(Val::Inst(class, _)) => unknown(class),
+            Some(Val::Union(classes)) => classes.iter().any(unknown),
+            _ => false,
+        }
     }
 
     /// Whether calling the name `fqn` runs only what [`Self::call_targets`] resolves it to: the

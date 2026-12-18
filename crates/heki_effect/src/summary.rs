@@ -12555,7 +12555,11 @@ impl<'a> Extractor<'a> {
             return None;
         }
         let complete = match member {
-            Some(name) => (self.cx).method_targets_complete(self.val(callable), name, &callee),
+            Some(name) => {
+                let recv = self.val(callable);
+                (self.cx).method_targets_complete(recv, name, &callee)
+                    && !self.cx.of_unknown_construction(recv)
+            }
             None => self.callable_targets_complete(target, &callee),
         };
         let (recv, recv_is_self) = match recv_var {
