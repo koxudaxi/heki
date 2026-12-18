@@ -3263,7 +3263,7 @@ def returned(text):
     let held = data_flows(&files, &[], "pkg.m", "held");
     assert_eq!(
         held,
-        ["load tomllib.loads: hashed, hashed (holder), hashed (holder), hashed (holder), compared"],
+        ["load tomllib.loads: hashed, hashed (holder), hashed, hashed (holder), compared"],
         "{held:#?}"
     );
     let returned = data_flows(&files, &[], "pkg.m", "returned");

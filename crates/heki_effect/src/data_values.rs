@@ -1370,15 +1370,26 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 }
             }
             InstKind::Call {
-                dst, args, kwargs, ..
-            } => self.call_use(at, *dst, None, args, kwargs, v, kind, span, out),
+                dst,
+                args,
+                kwargs,
+                star_from,
+                ..
+            } => {
+                let args = (args.as_slice(), *star_from);
+                self.call_use(at, *dst, None, args, kwargs, v, kind, span, out);
+            }
             InstKind::MethodCall {
                 dst,
                 recv,
                 args,
                 kwargs,
+                star_from,
                 ..
-            } => self.call_use(at, *dst, Some(*recv), args, kwargs, v, kind, span, out),
+            } => {
+                let args = (args.as_slice(), *star_from);
+                self.call_use(at, *dst, Some(*recv), args, kwargs, v, kind, span, out);
+            }
             _ => {}
         }
     }
@@ -1390,7 +1401,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         at: (BlockId, usize),
         dst: VarId,
         recv: Option<VarId>,
-        args: &[VarId],
+        (args, star_from): (&[VarId], Option<u8>),
         kwargs: &[(Option<String>, VarId)],
         v: VarId,
         kind: ValueKind,
@@ -1424,10 +1435,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     }
                 }
                 "builtins.zip" => {
-                    let star_from = match self.inst_kind(at) {
-                        InstKind::Call { star_from, .. } => star_from.map(usize::from),
-                        _ => None,
-                    };
+                    let star_from = star_from.map(usize::from);
                     for (position, _) in args.iter().enumerate().filter(|(_, a)| **a == v) {
                         let item = kind.item();
                         let held = match u8::try_from(position) {

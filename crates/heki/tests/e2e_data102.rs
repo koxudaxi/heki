@@ -1396,7 +1396,10 @@ def tailed(text):
 
 def counts(text):
     rows = [{"name": name, **entry} for name, entry in json.loads(text).items()]
-    return [row.get("count") or 0 for row in rows]  # DATA103
+    total = 0
+    for row in rows:
+        total += row.get("count") or 0  # DATA103
+    return total
 
 
 def fade(clip):
@@ -1442,6 +1445,15 @@ def sliced_on(text):
 def zipped_after(history, text):
     before, after = zip(*history, json.loads(text).items())
     return before[-1][1] == 1  # DATA102
+
+
+def fifth(text):
+    return json.loads(text)[4] == 1  # DATA102
+
+
+def wide(text):
+    for _, _, _, _, value in zip(text, text, text, text, json.loads(text)):
+        return value == 1  # DATA102
 "#;
 
 /// A tuple keeps the position of a JSON value apart from its other items: the index
@@ -1451,7 +1463,7 @@ def zipped_after(history, text):
 /// so is a value read out of a copy a dict display unpacks (`{"name": name, **entry}`). A dict
 /// display keeps no keys apart: `.get()` of one holding a JSON value is none. A slice holds items
 /// of what it slices, also returned from a helper, and `zip(*pairs)` gives the column at the
-/// value's position as its holder.
+/// value's position as its holder. Past the fourth position an item is any item.
 #[test]
 fn a_tuple_keeps_the_position_of_a_json_value_apart() {
     reports_as_marked("data102_positions", &[("pkg/pos.py", POSITIONS)]);
