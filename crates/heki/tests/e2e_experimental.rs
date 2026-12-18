@@ -290,9 +290,16 @@ fn docs_check_fails_where_a_page_marks_a_rule_heuristic_differently_from_the_rul
     let contract = docs.0.read("docs/rules/write-owner-violation.md");
     assert!(
         contract.contains("· Heuristic · Contract · ")
-            && contract
-                .contains("It runs when its contract is declared. It has not been measured yet."),
+            && contract.contains(
+                "It runs when its contract is declared. Of 50 sampled reports (round 6, \
+                 2026-12-17), 92% were right about the code."
+            ),
         "{contract}"
+    );
+    let unmeasured = docs.0.read("docs/rules/readonly-return-mutation.md");
+    assert!(
+        unmeasured.contains("It runs when its contract is declared. It has not been measured yet."),
+        "{unmeasured}"
     );
 
     // The row of a heuristic rule says so, in the guides and the measurements.
@@ -382,6 +389,19 @@ fn the_precision_tables_and_rule_measurements_come_from_the_data() {
     let contract: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(
         (&contract["measurement"], &contract["certification"]),
+        (
+            &json!({
+                "rule": "MUT201", "round": 6, "date": "2026-12-17", "sample": 50, "confirmed": 0,
+                "plausible": 20, "benign": 26, "false_claims": 4, "right_percent": 92,
+                "interval_percent": [81, 97], "real_harm_percent": 40
+            }),
+            &Value::Null
+        )
+    );
+    let (_, out, _) = p.heki(&["rule", "MUT202", "--output-format", "json"]);
+    let unmeasured: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        (&unmeasured["measurement"], &unmeasured["certification"]),
         (&Value::Null, &Value::Null)
     );
 

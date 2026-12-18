@@ -925,9 +925,9 @@ fn says_fail_on(now: &ReportsNow, fail_on: Severity) -> bool {
 fn candidates_note() -> String {
     "the contract candidates are invariants the code keeps today, not architectural intent: \
      adopt only the boundaries you intend to keep. Each table sets a `message` that says what it \
-     keeps and how to fix a crossing, which you may reword, and `fail = true`, so that its reports \
-     fail `heki check`. Consider a CODEOWNERS-protected heki.toml, and put the legacy violations of \
-     a stricter wall in a Ratchet baseline, not in an `allowed-*` list."
+     keeps and how to fix a crossing, which you may reword, and its reports fail `heki check`. \
+     Consider a CODEOWNERS-protected heki.toml, and put the legacy violations of \
+     a stricter wall in a Ratchet baseline, not in an allowed list."
         .to_owned()
 }
 

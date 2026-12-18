@@ -8,7 +8,7 @@ Calling a guarded function or method, or constructing a guarded class (directly,
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. Of 50 sampled reports (round 6, 2026-12-17), 100% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks calls of functions and methods, and constructions of classes, that a
@@ -148,7 +148,7 @@ coroutine's where it is awaited. Not reported either:
 
 - a function that only runs inside allowed callers: it has project callers, and every path of
   callers above it starts in an allowed caller or a class's own
-  initialization (as for `MUT201`).
+  initialization (as for `MUT201`). The report of one called from elsewhere names those callers.
 - a class's own initialization: an initializer (`__init__`, `__post_init__`, ...) of a class of
   the target's family calling a guarded method on its own `self`, or handing it on with
   `references = "calls"`, directly or through a private helper (for a target naming no class,

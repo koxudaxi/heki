@@ -177,8 +177,8 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          \x20 OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        \
          no: slower code, not a bug\n\
          \x20 see the 3 report(s): heki check --extend-select EFF101,OPT101,OPT110\n\
-         \x20 No reports here: 38 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, \
-         OPT130; experimental and exact: MUT111; heki recommend --all names the 30 heuristic \
+         \x20 No reports here: 39 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, \
+         OPT130; experimental and exact: MUT111; heki recommend --all names the 31 heuristic \
          one(s)\n\
          \n\
          Rules the code already follows (contract candidates)\n\
@@ -199,10 +199,9 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          \"warning\"` in the lint settings makes them fail it.\n\
          \x20 - the contract candidates are invariants the code keeps today, not architectural \
          intent: adopt only the boundaries you intend to keep. Each table sets a `message` that \
-         says what it keeps and how to fix a crossing, which you may reword, and `fail = true`, \
-         so that its reports fail `heki check`. Consider a CODEOWNERS-protected heki.toml, and \
-         put the legacy violations of a stricter wall in a Ratchet baseline, not in an \
-         `allowed-*` list.\n\
+         says what it keeps and how to fix a crossing, which you may reword, and its reports \
+         fail `heki check`. Consider a CODEOWNERS-protected heki.toml, and put the legacy \
+         violations of a stricter wall in a Ratchet baseline, not in an allowed list.\n\
          \n\
          pyproject.toml: keys to add or change\n\
          \x20 [tool.heki.lint]\n\
@@ -213,8 +212,7 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          \x20 scopes = [\"app.lists\"]\n\
          \x20 forbid = [\"blocking\"]\n\
          \x20 message = \"no function here reaches a blocking call: await an async client or move \
-         the call out of these modules, or ask a maintainer to change this contract\"\n\
-         \x20 fail = true\n"
+         the call out of these modules, or ask a maintainer to change this contract\"\n"
     );
     let (_, _, note) = p.heki(&["check"]);
     assert!(
@@ -324,12 +322,11 @@ fn the_json_object_names_the_project_and_its_run() {
             &json!({"lint": {"extend-select": ["EFF101"]},
                     "effect-boundaries": [{"name": "app.lists without blocking calls",
                                            "scopes": ["app.lists"], "forbid": ["blocking"],
-                                           "message": common::RECOMMEND_BLOCKING_MESSAGE, "fail": true}]}),
+                                           "message": common::RECOMMEND_BLOCKING_MESSAGE}]}),
             &json!(format!(
                 "[tool.heki.lint]\nextend-select = [\"EFF101\"]  # adds the heuristic reports of EFF101 (on already)\n\n\
                  [[tool.heki.effect-boundaries]]\nname = \"app.lists without blocking calls\"\n\
-                 scopes = [\"app.lists\"]\nforbid = [\"blocking\"]\nmessage = \"{}\"\n\
-                 fail = true\n",
+                 scopes = [\"app.lists\"]\nforbid = [\"blocking\"]\nmessage = \"{}\"\n",
                 common::RECOMMEND_BLOCKING_MESSAGE
             ))
         )
@@ -349,8 +346,8 @@ fn the_json_object_names_the_project_and_its_run() {
     );
 }
 
-/// With `fail-on = "warning"` set, the tables still set `fail = true`, which keeps their reports
-/// failing the run if the setting changes, and the note on the contract candidates says the same.
+/// With `fail-on = "warning"` set, the tables are the same, as a contract's reports fail the run
+/// at either setting, and the note on the contract candidates says the same.
 #[test]
 fn the_candidates_note_and_the_tables_are_the_same_at_any_fail_on() {
     let p = shop("recommend_candidates_note_fail_on");
@@ -361,10 +358,8 @@ fn the_candidates_note_and_the_tables_are_the_same_at_any_fail_on() {
         Some(1),
         "{report:#}"
     );
-    assert_eq!(
-        report["config"]["effect-boundaries"][0]["fail"],
-        json!(true)
-    );
+    // `fail` is left at its default, `true`.
+    assert_eq!(report["config"]["effect-boundaries"][0].get("fail"), None);
     let notes = report["notes"].as_array().unwrap();
     assert!(
         notes.contains(&json!(common::recommend_candidates_note())),
@@ -511,7 +506,7 @@ fn the_configuration_file_decides_where_the_keys_go() {
         out.ends_with(&format!(
             "\nheki.toml: keys to add or change\n  [[effect-boundaries]]\n  name = \"app.lists \
              without blocking calls\"\n  scopes = [\"app.lists\"]\n  forbid = [\"blocking\"]\n  \
-             message = \"{}\"\n  fail = true\n",
+             message = \"{}\"\n",
             common::RECOMMEND_BLOCKING_MESSAGE
         )),
         "{out}"
@@ -775,8 +770,8 @@ fn rules_worth_enabling_follow_the_policy() {
         \x20 Optional (experimental, never in the block)\n\
         \x20 EFF110        1      -  bug          not measured                      -          no: experimental\n\
         \x20 see the 7 report(s): heki check --extend-select EFF101,EFF107,MUT106,MUT107,OPT101,OPT110,EFF110\n\
-        \x20 No reports here: 34 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, \
-        OPT130; experimental and exact: MUT111; heki recommend --all names the 26 heuristic one(s)"
+        \x20 No reports here: 35 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, \
+        OPT130; experimental and exact: MUT111; heki recommend --all names the 27 heuristic one(s)"
     );
     assert!(
         out.contains(
@@ -800,7 +795,7 @@ fn rules_worth_enabling_follow_the_policy() {
     assert!(
         listed[0].ends_with(
             "; experimental and exact: MUT111; heuristic: DATA102, DATA103, DATA104, EFF106, EFF112, EFF114, \
-             EFF115, EFF117, EFF118, EFF119, EFF121, EFF124, IMP101, IMP102, IMP104, IMP105, IMP106, IMP302, \
+             EFF115, EFF117, EFF118, EFF119, EFF121, EFF124, EFF125, IMP101, IMP102, IMP104, IMP105, IMP106, IMP302, \
              MUT108, MUT112, MUT113, MUT115, MUT118, MUT120, MUT121, OPT112"
         ),
         "{listed:?}"
@@ -1185,7 +1180,8 @@ fn the_takeaways_come_first_one_of_each_kind() {
     );
     // `--all` lists more, and starts with the same takeaways.
     assert_eq!(takeaways(&p, &["--all"]), lines);
-    // The table sets `fail = true`, so the line is the same at `fail-on = "warning"`.
+    // A contract's reports fail the run at either setting, so the line is the same at
+    // `fail-on = "warning"`.
     p.write("heki.toml", "[lint]\nfail-on = \"warning\"\n");
     assert_eq!(takeaways(&p, &[]), lines);
 }
@@ -3427,7 +3423,7 @@ fn the_text_report_is_colored_as_heki_check_colors() {
         format!("\n\n{BOLD}Rules to turn on{RESET}\n"),
         format!("\n  {RULE_CODE}EFF101{RESET}        1      0  bug"),
         format!("\n  see the 3 report(s): {COMMAND}{check}{RESET}\n"),
-        format!("; {COMMAND}heki recommend --all{RESET} names the 30 heuristic one(s)\n"),
+        format!("; {COMMAND}heki recommend --all{RESET} names the 31 heuristic one(s)\n"),
         format!("\n\n{BOLD}Notes{RESET}\n"),
         format!("\n\n{BOLD}pyproject.toml: keys to add or change{RESET}\n"),
     ] {

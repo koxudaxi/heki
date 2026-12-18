@@ -35,7 +35,7 @@
           ]
         },
         "allowing": {
-          "description": "The entries of the allowing keys (`allowed-writers`, `allowed-readers`,\n`allowed-callers`, `allowed-protocols`, `allowed-imports`, the `exclude` of an import\nboundary, `allow-calls`, `allow-writes`, `allow-reads`), with groups, included files, and\ndefaults tables written out.",
+          "description": "The entries of the allowing keys (`allowed-writers`, `allowed-readers`,\n`allowed-callers`, `allowed-protocols`, `allow-imports`, the `exclude` of an import\nboundary, `allow-calls`, `allow-writes`, `allow-reads`), with groups, included files, and\ndefaults tables written out.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -292,7 +292,7 @@
           ]
         },
         "allowing": {
-          "description": "The entries of the allowing keys (`allowed-writers`, `allowed-readers`,\n`allowed-callers`, `allowed-protocols`, `allowed-imports`, the `exclude` of an import\nboundary, `allow-calls`, `allow-writes`, `allow-reads`), with groups, included files, and\ndefaults tables written out.",
+          "description": "The entries of the allowing keys (`allowed-writers`, `allowed-readers`,\n`allowed-callers`, `allowed-protocols`, `allow-imports`, the `exclude` of an import\nboundary, `allow-calls`, `allow-writes`, `allow-reads`), with groups, included files, and\ndefaults tables written out.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

@@ -183,10 +183,10 @@ fn the_places_leave_the_baseline_as_it_was() {
     assert_eq!(code, 0, "{stdout}{stderr}");
 }
 
-/// An entry that matches nothing is warned about once, with each place it is written and the
-/// place of its contract, also when the contract holds it twice.
+/// An entry that matches nothing is reported once, with each place it is written and the place
+/// of its contract, also when the contract holds it twice.
 #[test]
-fn a_warning_names_every_place_of_the_entry() {
+fn a_report_names_every_place_of_the_entry() {
     let config = "\
 [tool.heki.groups]
 more = [\"pkg.m.Model.gone\"]
@@ -198,7 +198,7 @@ allowed-writers = [\"pkg.m.outside\"]
 ";
     let (_, stdout, stderr) = project("locations_unmatched", config).check(&[]);
     let warned: Vec<&str> = (stderr.lines())
-        .filter_map(|l| l.strip_prefix("warning: "))
+        .filter_map(|l| l.strip_prefix("error: "))
         .collect();
     let [only] = warned.as_slice() else {
         panic!("{stdout}{stderr}")
@@ -240,8 +240,9 @@ fn many_entries(name: &str, entries: usize, included: bool) -> Project {
 }
 
 fn check_time(p: &Project) -> ((), Duration) {
-    let ((_, stdout, stderr), took) = common::timed(|| p.check(&["--select", "MUT201"]));
-    assert!(!stderr.contains("error:"), "{stdout}{stderr}");
+    // The entries name nothing, which fails the run, but the configuration reads.
+    let ((code, stdout, stderr), took) = common::timed(|| p.check(&["--select", "MUT201"]));
+    assert_eq!(code, 1, "{stdout}{stderr}");
     ((), took)
 }
 
@@ -475,7 +476,7 @@ fn an_import_boundary_report_points_at_the_entry_it_matched() {
     let contract = "\
 name = \"layers\"
 importers = [\"pkg.m\"]
-forbidden-imports = [\"pkg.db\", \"pkg.st*\", \"pkg.store\"]
+forbid-imports = [\"pkg.db\", \"pkg.st*\", \"pkg.store\"]
 relative-imports = [\"pkg.near\"]
 ";
     let files = [
@@ -492,8 +493,8 @@ relative-imports = [\"pkg.near\"]
             vec![at(
                 "pyproject.toml",
                 7,
-                32,
-                "`forbidden-imports` entry `pkg.st*`"
+                29,
+                "`forbid-imports` entry `pkg.st*`"
             )],
             vec![at(
                 "pyproject.toml",
@@ -511,8 +512,8 @@ relative-imports = [\"pkg.near\"]
             vec![at(
                 "contracts/rules.toml",
                 4,
-                32,
-                "`forbidden-imports` entry `pkg.st*`"
+                29,
+                "`forbid-imports` entry `pkg.st*`"
             )],
             vec![at(
                 "contracts/rules.toml",

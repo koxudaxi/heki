@@ -11,7 +11,7 @@ use crate::mut_rules::{
 use crate::{CheckContext, DottedPattern, NamePart, RuleConfigError, module_of};
 use heki_effect::resolver::{ClassDecl, PROTOCOL_BASES};
 use heki_effect::{Asker, ContractClass, FuncKey, ProjectDecls};
-use heki_env::{AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable};
+use heki_env::{AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable, TESTS};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -496,6 +496,8 @@ enum FunctionSelects {
 /// The keys of a function table that narrow its selection.
 #[derive(Debug, PartialEq)]
 struct FunctionKeys {
+    /// The table `<tests>` stands for ([`FunctionTable::tests`]): the code of the test modules.
+    tests: bool,
     modules: Vec<NamePart>,
     names: Vec<NamePart>,
     subclasses_of: Vec<String>,
@@ -506,6 +508,7 @@ struct FunctionKeys {
 /// One key of a function table that narrows its selection ([`FunctionKeys::given`]).
 #[derive(Debug, Clone, Copy)]
 enum FunctionKey {
+    Tests,
     Modules,
     Names,
     SubclassesOf,
@@ -592,6 +595,7 @@ impl FunctionKeys {
     /// The keys of `table`.
     fn new(table: &FunctionTable, context: &'static str) -> Result<Self, RuleConfigError> {
         Ok(Self {
+            tests: table.tests,
             modules: name_parts(&table.modules, context)?,
             names: name_parts(&table.names, context)?,
             subclasses_of: table.subclasses_of.clone(),
@@ -605,6 +609,7 @@ impl FunctionKeys {
     /// The keys the table gives, in the order the table is written out.
     fn given(&self) -> impl Iterator<Item = FunctionKey> {
         [
+            self.tests.then_some(FunctionKey::Tests),
             (!self.modules.is_empty()).then_some(FunctionKey::Modules),
             (!self.names.is_empty()).then_some(FunctionKey::Names),
             (!self.subclasses_of.is_empty()).then_some(FunctionKey::SubclassesOf),
@@ -621,6 +626,7 @@ impl FunctionKeys {
             values.collect::<Vec<_>>().join(", ")
         }
         match key {
+            FunctionKey::Tests => (TESTS, String::new()),
             FunctionKey::Modules => ("modules", joined(self.modules.iter().map(NamePart::text))),
             FunctionKey::Names => ("names", joined(self.names.iter().map(NamePart::text))),
             FunctionKey::SubclassesOf => (
@@ -638,6 +644,7 @@ impl FunctionKeys {
     /// Whether `key` of the table holds for the project function `func`.
     fn holds(&self, key: FunctionKey, project: &ProjectDecls, func: &FuncKey) -> bool {
         match key {
+            FunctionKey::Tests => (project.module(&func.module)).is_some_and(|m| m.test_module),
             FunctionKey::Modules => self.modules.iter().any(|g| g.is_match(&func.module)),
             FunctionKey::Names => self.names.iter().any(|g| g.is_match(&func.qualname)),
             FunctionKey::SubclassesOf => (owner_class(project, func))
@@ -779,7 +786,10 @@ impl FunctionSelector {
                 .filter(|k| self.within(k, |k| self.keys.holds(given, project, k)))
                 .collect();
             let count = narrowed.len();
-            let named = format!("`{key} = {values}`");
+            let named = match given {
+                FunctionKey::Tests => format!("`{key}`"),
+                _ => format!("`{key} = {values}`"),
+            };
             if count == 0 {
                 return Some(Unselected::nothing(if said.is_empty() {
                     format!("selects no function: {named} names none")
