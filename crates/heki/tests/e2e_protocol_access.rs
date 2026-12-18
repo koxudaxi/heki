@@ -1951,11 +1951,12 @@ from pkg.bases import Base
 class Stream(Protocol):
     def flush(self) -> None: ...
     def close(self) -> None: ...
+    def write(self, text: str) -> int: ...
 
 
 class Rewinding(Protocol):
     def flush(self) -> None: ...
-    def seek(self, offset: int) -> int: ...
+    def tell(self) -> int: ...
 
 
 class Draining(Protocol):
@@ -1968,15 +1969,23 @@ class Closing(Protocol):
     def shut(self) -> None: ...
 
 
+class Syncing(Protocol):
+    def flush(self, *, durable: bool = False) -> None: ...
+    def close(self) -> None: ...
+
+
 class Writer:
-    def flush(self) -> None:
+    def flush(self, *, durable: bool = False) -> None:
         pass
 
     def close(self) -> None:
         pass
 
-    def seek(self, offset: int) -> int:
-        return offset
+    def tell(self) -> int:
+        return 0
+
+    def write(self, text: str) -> int:
+        return len(text)
 
     def drain(self) -> None:
         pass
@@ -2010,7 +2019,7 @@ def owner(w: Writer) -> None:
     w.flush()
 "#;
 
-const LIBRARY_BASE_USE: &str = r#"from pkg.streams import Closing, Draining, Rewinding, Stream
+const LIBRARY_BASE_USE: &str = r#"from pkg.streams import Closing, Draining, Rewinding, Stream, Syncing
 
 
 def through_a_library_base(stream: Stream) -> None:
@@ -2027,14 +2036,21 @@ def a_library_base_without_the_name(stream: Draining) -> None:
 
 def through_a_plain_class(stream: Closing) -> None:
     stream.flush()
+
+
+def a_library_method_without_the_keyword(stream: Syncing) -> None:
+    stream.flush(durable=True)
 "#;
 
 /// A class implements a protocol also with the members a base outside the project gives its
-/// instances, as that base's stubs declare them: `Buffer(io.StringIO)` has `flush` and `close`,
-/// and `Pipe` has `flush` and `seek` through a project base in another module deriving from
-/// `StringIO`, so a call through `Stream` or `Rewinding` may run them, not only `Writer.flush`, as
-/// for a class defining the members itself (`Plain`). `StringIO` has no `drain`, and `Exception`
-/// no `flush`: the call through `Draining` is still one of `Writer.flush` alone.
+/// instances, as that base's stubs declare them: `Buffer(io.StringIO)` has `flush`, `close` and
+/// `write`, whose stub takes the one position a call through `Stream` passes, and `Pipe` has
+/// `flush` and `tell` through a project base in another module deriving from `StringIO`, so a
+/// call through `Stream` or `Rewinding` may run them, not only `Writer.flush`, as for a class
+/// defining the members itself (`Plain`). `StringIO` has no `drain`, and `Exception` no `flush`:
+/// the call through `Draining` is still one of `Writer.flush` alone. Nor does the stub of
+/// `StringIO.flush` take the keyword a call through `Syncing` may pass, which only
+/// `Writer.flush` binds.
 #[test]
 fn a_class_implements_a_protocol_with_the_members_a_library_base_gives_it() {
     let p = Project::new("protocol-library-base");
@@ -2050,6 +2066,7 @@ fn a_class_implements_a_protocol_with_the_members_a_library_base_gives_it() {
         concise(&p),
         [
             "pkg/use.py:13:5: MUT204 [error, heuristic] `a_library_base_without_the_name` calls `pkg.streams.Writer.flush` outside the call owners of `writers`",
+            "pkg/use.py:21:5: MUT204 [error, heuristic] `a_library_method_without_the_keyword` calls `pkg.streams.Writer.flush` outside the call owners of `writers`",
         ]
     );
 }
