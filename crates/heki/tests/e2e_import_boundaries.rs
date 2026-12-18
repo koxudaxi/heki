@@ -745,6 +745,12 @@ unresolved = "report"
         "import importlib\n\n_T = {\"pkg.plugins.a\": \"A\"}\n\n\nclass Registry:\n    loaders = _T\n\n    def register(self, module: str) -> None:\n        self.loaders[module] = \"B\"\n\n\ndef load_all() -> None:\n    for name in _T:\n        importlib.import_module(name)\n",
     );
     p.write(
+        "pkg/class_same_name.py",
+        &loader(
+            "\n\nclass Registry:\n    _T = _T\n\n    def register(self, kind: str, module: str) -> None:\n        self._T[kind] = module\n",
+        ),
+    );
+    p.write(
         "pkg/class_body.py",
         &loader("\n\nclass Holder:\n    _T = {\"a\": \"pkg._private\"}\n"),
     );
@@ -767,6 +773,7 @@ unresolved = "report"
             "pkg/changed.py:11 IMP202 load *",
             "pkg/class_attribute.py:14 IMP202 load *",
             "pkg/class_keys.py:15 IMP202 load_all *",
+            "pkg/class_same_name.py:14 IMP202 load *",
             "pkg/global_store.py:12 IMP202 load *",
             "pkg/rebound.py:7 IMP202 load *",
             "pkg/stored.py:7 IMP202 load *",

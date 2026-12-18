@@ -1680,8 +1680,10 @@ impl<'a> FnIndex<'a> {
 
     /// [`Self::changed_vars`] with every value bound to a name of the function: the attributes a
     /// class body binds. A binding is the named copy the builder makes of the value it stores
-    /// (`handlers = HANDLERS`); a load is named for what it reads, and a new object built from
-    /// it (`handlers = {**HANDLERS}`, `HANDLERS.copy()`) is no alias of it.
+    /// (`handlers = HANDLERS`), or the read of a name the body binds itself before it binds it
+    /// (`LoadName`), which a binding of the same name keeps (`HANDLERS = HANDLERS`). A load of
+    /// a global is named for what it reads, and a new object built from it (`handlers =
+    /// {**HANDLERS}`, `HANDLERS.copy()`) is no alias of it.
     pub fn changed_or_bound_vars(&self, change: Change) -> FxHashSet<VarId> {
         let mut ops = self.escaping_operands(true, &FxHashSet::default(), change);
         let f = self.f;
@@ -1692,7 +1694,7 @@ impl<'a> FnIndex<'a> {
                     f.var_name(v).is_some()
                         && matches!(
                             self.shape.inst(v).map(|i| &i.kind),
-                            Some(InstKind::Copy { .. })
+                            Some(InstKind::Copy { .. } | InstKind::LoadName { .. })
                         )
                 }),
         );
