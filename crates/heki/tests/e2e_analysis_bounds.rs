@@ -19283,6 +19283,56 @@ fn doubling_walk(levels: usize) -> String {
     lines.join("\n") + "\n"
 }
 
+/// A mirror adding to its set in `n` branches, then testing it once.
+fn guarded_adds(n: usize) -> String {
+    let mut lines: Vec<String> = [
+        "def home(doc: dict) -> None:",
+        "    for row in doc[\"items\"]:",
+        "        if row[\"version\"] in (1, 2, 3):",
+        "            print(row[\"body\"])",
+        "",
+        "",
+        "def mirror(doc: dict, flags: list) -> None:",
+        "    s = {1, 2, 3}",
+    ]
+    .map(str::to_owned)
+    .into();
+    for i in 0..n {
+        lines.push(format!("    if flags[{i}]:"));
+        lines.push(format!("        s.add({})", i + 4));
+    }
+    lines.extend(
+        [
+            "    for row in doc[\"items\"]:",
+            "        if row[\"version\"] in s:",
+            "            print(row[\"body\"])",
+        ]
+        .map(str::to_owned),
+    );
+    lines.join("\n") + "\n"
+}
+
+/// A test of a mirror's set counts the additions that reach it: the blocks after each addition
+/// are walked once, under one budget per function. Past it every addition may reach the test,
+/// and the set holds all of them.
+#[test]
+fn a_walk_mirrors_mirror_adding_in_many_branches_stays_within_its_budget() {
+    let found = check_past_budgets(800, &["heki_effect::walks::Local"], |n| {
+        let p = Project::new(&format!("bounds_guarded_adds_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.walk-mirrors]]\nname = \"versions\"\n\
+             home = \"m.home\"\nmirrors = [\"m.mirror\"]\n",
+        )
+        .write("m.py", &guarded_adds(n));
+        p
+    });
+    assert!(
+        found.iter().all(|d| d["rule_code"] != "MUT209"),
+        "{found:?}"
+    );
+}
+
 /// The walks of a `walk-mirrors` contract spend one budget for the contract, in proportion to the
 /// facts they read: past it the home's walk is open, and the contract compares nothing.
 #[test]
