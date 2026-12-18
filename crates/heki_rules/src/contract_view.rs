@@ -775,7 +775,7 @@ struct ProjectCode<'a> {
     by_name: FxHashMap<String, Vec<u32>>,
     /// Every module, and every package along their names.
     modules: FxHashSet<&'a str>,
-    /// The packages with an `__init__.py` and a module below it.
+    /// The packages, read from an `__init__.py`, with a module below them.
     packages: FxHashSet<&'a str>,
     /// The functions and methods of each module ([`Self::is_function`]).
     functions: FxHashMap<&'a str, u64>,
@@ -807,12 +807,17 @@ impl<'a> ProjectCode<'a> {
         }
         let mut modules = FxHashSet::default();
         let mut above = FxHashSet::default();
-        for module in cx.index.files.values().map(|f| f.module_name.as_str()) {
+        let mut inits = FxHashSet::default();
+        for file in cx.index.files.values() {
+            let module = file.module_name.as_str();
             modules.insert(module);
             above.extend(module.match_indices('.').map(|(at, _)| &module[..at]));
+            if file.path.file_stem().is_some_and(|stem| stem == "__init__") {
+                inits.insert(module);
+            }
         }
         let packages = (above.iter().copied())
-            .filter(|p| modules.contains(p))
+            .filter(|p| inits.contains(p))
             .collect();
         modules.extend(above);
         let mut code = Self {

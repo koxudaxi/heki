@@ -931,18 +931,20 @@ Defaults tables (a table that leaves a key out takes its value from here):
 
 /// An entry naming the package `shop.core` by its dotted name names only the code of its
 /// `__init__.py`, not the module below it that calls the target: the summary says so and gives
-/// the glob. Entries of a module, a class, or a directory without an `__init__.py` that allow
-/// nothing (`shop.models`, `shop.models.Order`, `shop.parts`) get no such note, nor does a
-/// package name that also names a function in one of its modules.
+/// the glob. Entries of a module or a class that allow nothing (`shop.models`,
+/// `shop.models.Order`, `shop.parts`) get no such note, nor does a package name that also names
+/// a function in one of its modules.
 #[test]
 fn an_entry_naming_a_package_whose_modules_hold_the_accesses_gets_the_glob() {
     let p = defaults_shop("inspect_contracts_package");
     // `shop` names the package and, as a dotted suffix, the function `shop.models.shop`: it
-    // names code outside the package's `__init__.py`, so it gets no note.
+    // names code outside the package's `__init__.py`, so it gets no note. Nor does `shop.parts`,
+    // a module beside the directory `shop/parts/`, which has no `__init__.py`.
     p.write(
         "shop/models.py",
         &format!("{ORDER}\n\ndef shop() -> None:\n    pass\n"),
     )
+    .write("shop/parts.py", "def gear() -> int:\n    return 2\n")
     .write(
         "heki.toml",
         &format!(
@@ -959,7 +961,7 @@ fn an_entry_naming_a_package_whose_modules_hold_the_accesses_gets_the_glob() {
 ",
         "call-owners `touch` (more.toml:4):
   more.toml:7  `shop.models` (module): allows nothing
-  more.toml:7  `shop.parts` (module): names nothing, allows nothing
+  more.toml:7  `shop.parts` (module): allows nothing
 ",
     ] {
         assert!(out.contains(section), "{section}\nin\n{out}");
