@@ -2313,49 +2313,69 @@ fn a_set_heki_does_not_know_every_member_of_matches_any_test_of_membership() {
                 r#"`late` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
             ),
             (
-                93,
+                95,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`snapshot_unknown` tests `items/*/version` with `item["version"] in stable`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                102,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`late_unknown` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                111,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`fresh` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                121,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`updated` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                129,
                 r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
                 r#"`plus_list` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
             ),
             (
-                161,
+                197,
                 r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
                 r#"`fewer` tests `items/*/version` with `item["version"] in (1.5, 2)`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
             ),
             (
-                169,
+                206,
                 r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
                 r#"`printed` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
             ),
             (
-                177,
+                214,
                 r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
                 r#"`listed` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
             ),
             (
-                182,
+                219,
                 r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
                 r#"`untested` iterates `items` without the filter `versions` applies there: `item["version"] in (1.5, 2, 3)` (pkg/m.py:14) (contract `versions`)"#
             ),
             (
-                195,
+                232,
                 r#"offsets:rows/*/offset:row["offset"] in (-1, 1)"#,
-                r#"`offsets_less` tests `rows/*/offset` with `row["offset"] in (-1, +2)`, `offsets` with `row["offset"] in (-1, 1)` (pkg/m.py:187): `1` is missing (contract `offsets`)"#
+                r#"`offsets_less` tests `rows/*/offset` with `row["offset"] in (-1, +2)`, `offsets` with `row["offset"] in (-1, 1)` (pkg/m.py:224): `1` is missing (contract `offsets`)"#
             ),
             (
-                225,
+                262,
                 r#"grown:items/*/kind:item["kind"] in kinds"#,
-                r#"`grown_less` tests `items/*/kind` with `item["kind"] in ("a",)`, `grown` with `item["kind"] in kinds` (pkg/m.py:219): `b` is missing (contract `grown`)"#
+                r#"`grown_less` tests `items/*/kind` with `item["kind"] in ("a",)`, `grown` with `item["kind"] in kinds` (pkg/m.py:256): `b` is missing (contract `grown`)"#
             ),
             (
-                230,
+                267,
                 r#"grown:items/*/kind:item["kind"] in kinds"#,
-                r#"`grown_untested` iterates `items` without the filter `grown` applies there: `item["kind"] in kinds` (pkg/m.py:219) (contract `grown`)"#
+                r#"`grown_untested` iterates `items` without the filter `grown` applies there: `item["kind"] in kinds` (pkg/m.py:256) (contract `grown`)"#
             ),
             (
-                247,
+                284,
                 r#"checked:items/*/kind:valid_kind(item["kind"])"#,
-                r#"`checked_untested` iterates `items` without the filter `checked` applies there: `valid_kind(item["kind"])` (pkg/m.py:236) (contract `checked`)"#
+                r#"`checked_untested` iterates `items` without the filter `checked` applies there: `valid_kind(item["kind"])` (pkg/m.py:273) (contract `checked`)"#
             ),
         ],
         "{found:#?}"
