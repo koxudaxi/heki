@@ -798,10 +798,14 @@ async def through_a_class_attribute_read(url):
 
 async def through_an_instance_alias(url):
     Holder().Client().get(url)  # EFF101 [heuristic]
+    made = Holder().Client
+    made().get(url)  # EFF101 [heuristic]
 
 
 async def through_a_kept_instance_alias(url):
     Holder().KeptClient().get(url)  # EFF101
+    made = Holder().KeptClient
+    made().get(url)  # EFF101
 
 
 async def through_a_class_attribute_function(url):

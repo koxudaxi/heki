@@ -16800,17 +16800,16 @@ fn rebound_imports(
         .map(|imp| (imp.bound_name.as_str(), imp.span.start))
         .collect();
     let rebound = |name: &str| {
-        let Some(body) = bindings.by_name.get(name) else {
-            return dynamic || stores.binds(name);
-        };
-        if dynamic || !stores.exactly(name, body.stores) {
+        let (at, body_stores) = (bindings.by_name.get(name))
+            .map_or((&[][..], 0), |body| (body.at.as_slice(), body.stores));
+        if dynamic || (stores.binds(name) && !stores.exactly(name, body_stores)) {
             return true;
         }
         if decls.alias_paths.contains_key(name) {
             return false;
         }
-        let (reaching, _) = bindings.last().last_of(&bindings.shape, &body.at);
-        (reaching.iter()).any(|&i| !kept.contains(&(name, body.at[i].1)))
+        let (reaching, _) = bindings.last().last_of(&bindings.shape, at);
+        (reaching.iter()).any(|&i| !kept.contains(&(name, at[i].1)))
     };
     decls
         .imports
