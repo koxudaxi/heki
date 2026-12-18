@@ -16395,12 +16395,16 @@ fn returned_import(
     out.map(Box::from)
 }
 
-/// Calling `f` gives what its body returns: its decorators keep calling it as defined, or are a
-/// `functools` cache, which hands out the object a call returned.
+/// Calling `f` gives what its body returns: each of its decorators keeps the result
+/// ([`keeps_result`]).
 fn keeps_body_result(f: &IrFunction, decls: &ModuleDecls) -> bool {
-    f.decorators.iter().all(|d| {
-        decorators::is(d, decls, |k| k.keeps_call) || decorators::is_functools_cache(d, decls)
-    })
+    f.decorators.iter().all(|d| keeps_result(d, decls))
+}
+
+/// Whether the decorator `d` keeps calling the function as defined, or is a `functools` cache,
+/// which hands out the object a call returned.
+fn keeps_result(d: &str, decls: &ModuleDecls) -> bool {
+    decorators::is(d, decls, |k| k.keeps_call) || decorators::is_functools_cache(d, decls)
 }
 
 /// Reading `f` on an instance gives what its body returns: a getter that runs on every read
@@ -16411,11 +16415,9 @@ fn reads_body_result(f: &IrFunction, decls: &ModuleDecls) -> bool {
     let getter = |d: &String| decorators::is(d, decls, |k| k.getter && k.keeps_return);
     matches!(f.kind, FunctionKind::Sync)
         && f.decorators.iter().any(getter)
-        && f.decorators.iter().all(|d| {
-            getter(d)
-                || decorators::is(d, decls, |k| k.keeps_call)
-                || decorators::is_functools_cache(d, decls)
-        })
+        && f.decorators
+            .iter()
+            .all(|d| getter(d) || keeps_result(d, decls))
 }
 
 /// [`ModuleDecls::type_checking_only`]: the names whose every module-level store is one of the
