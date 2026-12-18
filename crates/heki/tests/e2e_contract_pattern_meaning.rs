@@ -112,9 +112,9 @@ fn bare_module_names_its_own_code_and_not_its_submodules() {
 }
 
 #[test]
-fn package_star_in_forbidden_imports_names_the_package() {
+fn package_star_in_forbid_imports_names_the_package() {
     let p = shop("pattern_meaning_imports");
-    let config = "[lint]\nselect = [\"IMP201\"]\n\n[[import-boundaries]]\nname = \"core-not-web\"\nimporters = [\"shop.core.*\"]\nforbidden-imports = [\"shop.web.*\"]\n";
+    let config = "[lint]\nselect = [\"IMP201\"]\n\n[[import-boundaries]]\nname = \"core-not-web\"\nimporters = [\"shop.core.*\"]\nforbid-imports = [\"shop.web.*\"]\n";
     let (_, reports) = run(&p, config);
     let lines: Vec<(String, u64)> = (reports.into_iter())
         .map(|(_, path, line, ..)| (path, line))
@@ -558,7 +558,7 @@ fn a_dotted_name_is_anchored_at_its_top_level_module() {
 #[test]
 fn the_forms_dotted_resolution_makes_writable_are_removed() {
     let p = shop("pattern_meaning_removed_q1");
-    let config = "[[write-owners]]\nname = \"c\"\ntargets = [\"shop.core:C\"]\nallowed-writers = [\"shop.core\"]\nguarded-by = \"shop.core:LOCK\"\n\n[[call-owners]]\nname = \"runs\"\ntargets = [\"shop:top\"]\n\n[[effect-boundaries]]\nname = \"tables\"\nscopes = [\"shop.web\"]\nforbid-reads = [\"shop.core:*\"]\n\n[[import-boundaries]]\nname = \"web\"\nimporters = [\"shop.web\"]\nallowed-imports = [\"shop.core.store:Order\"]\nexclude = [{ importer = \"shop.web\", imported = \"shop.core:top\" }]\n";
+    let config = "[[write-owners]]\nname = \"c\"\ntargets = [\"shop.core:C\"]\nallowed-writers = [\"shop.core\"]\nguarded-by = \"shop.core:LOCK\"\n\n[[call-owners]]\nname = \"runs\"\ntargets = [\"shop:top\"]\n\n[[effect-boundaries]]\nname = \"tables\"\nscopes = [\"shop.web\"]\nforbid-reads = [\"shop.core:*\"]\n\n[[import-boundaries]]\nname = \"web\"\nimporters = [\"shop.web\"]\nallow-imports = [\"shop.core.store:Order\"]\nexclude = [{ importer = \"shop.web\", imported = \"shop.core:top\" }]\n";
     let (code, _, stdout) = check_config(&p, config, "json");
     assert_eq!(code, 2, "{stdout}");
     let error: Value = serde_json::from_str(&stdout).unwrap();
@@ -593,7 +593,7 @@ fn the_forms_dotted_resolution_makes_writable_are_removed() {
                 14
             ),
             (
-                "import-boundaries.allowed-imports",
+                "import-boundaries.allow-imports",
                 "shop.core.store:Order",
                 "shop.core.store.Order",
                 19
@@ -855,7 +855,7 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
     };
     let imports = |forbidden: &str| {
         format!(
-            "[lint]\nselect = [\"IMP201\"]\n\n[[import-boundaries]]\nname = \"i\"\nimporters = [\"client_*\"]\nforbidden-imports = [{forbidden}]\n"
+            "[lint]\nselect = [\"IMP201\"]\n\n[[import-boundaries]]\nname = \"i\"\nimporters = [\"client_*\"]\nforbid-imports = [{forbidden}]\n"
         )
     };
     let callees = |allowed: &str| {
@@ -1689,9 +1689,10 @@ fn scope_tables_select_by_every_key_of_a_function_table() {
 }
 
 /// A scope table that selects nothing, or whose `exclude` entry names nothing it selects, is
-/// named by `unmatched-contract-entries`. A table naming a class selects the methods in it.
+/// named by `unmatched-contract-entries`, as an error: `scopes` is what the boundary confines.
+/// A table naming a class selects the methods in it.
 #[test]
-fn a_scope_table_naming_nothing_is_warned() {
+fn a_scope_table_naming_nothing_is_reported() {
     let p = settings_shop("pattern_meaning_scope_unmatched");
     let (code, stderr, _) = check_config(&p, &boundary("{ names = [\"Store\"] }"), "concise");
     assert_eq!(code, 1);
@@ -1710,7 +1711,7 @@ fn a_scope_table_naming_nothing_is_warned() {
         assert_eq!(
             stderr.lines().next().unwrap_or_default(),
             format!(
-                "warning: `scopes` entry `{table}` of effect-boundaries `no-env` (from heki.toml:6; contract at heki.toml:4) {why}"
+                "error: `scopes` entry `{table}` of effect-boundaries `no-env` (from heki.toml:6; contract at heki.toml:4) {why}"
             )
         );
     }

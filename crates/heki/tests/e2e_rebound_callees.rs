@@ -611,6 +611,183 @@ fn the_same_names_bound_once_are_exact_targets() {
     );
 }
 
+const IMPORTED_MODELS: &str = r#"import time
+
+
+class Backend:
+    def get(self, url):
+        time.sleep(1)
+"#;
+
+const IMPORTED_REMOTE: &str = r#"class Backend:
+    def get(self, url):
+        return None
+"#;
+
+/// A module holding the same module under several import names, aliases read through two of
+/// them (one a class only a type checker reads elsewhere), and calls through each. A value an
+/// `isinstance` call or a class pattern tests against such a class keeps its report.
+const IMPORT_NAMES: &str = r#"from typing import TYPE_CHECKING
+
+import pkg.models as backend
+import pkg.models as by_setattr
+import pkg.models as deleted
+import pkg.models as kept
+import pkg.models as stored_back
+import pkg.models as beside
+import pkg.models as tested
+
+Chosen = backend.Backend
+KeptHere = kept.Backend
+client = backend.Backend()
+
+if TYPE_CHECKING:
+
+    class Typed:
+        def get(self, url): ...
+
+else:
+    Typed = backend.Backend
+
+
+async def stored(url):
+    backend.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def set_by_name(url):
+    by_setattr.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def deleted_by_del(url):
+    deleted.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_an_alias(url):
+    Chosen().get(url)  # EFF101 [heuristic]
+
+
+async def through_a_typed_alias(url):
+    Typed().get(url)  # EFF101 [heuristic]
+
+
+async def tested_by_isinstance(client, url):
+    if isinstance(client, backend.Backend):
+        client.get(url)  # EFF101
+
+
+async def tested_by_a_class_pattern(client, url):
+    match client:
+        case Chosen():
+            client.get(url)  # EFF101
+
+
+async def through_a_global(url):
+    client.get(url)  # EFF101 [heuristic]
+
+
+async def kept_module(url):
+    kept.Backend().get(url)  # EFF101
+
+
+async def kept_module_alias(url):
+    KeptHere().get(url)  # EFF101
+
+
+async def stored_back_module(url):
+    stored_back.Backend().get(url)  # EFF101
+
+
+async def beside_module(url):
+    beside.Backend().get(url)  # EFF101
+
+
+async def stored_by_a_test(url):
+    tested.Backend().get(url)  # EFF101
+"#;
+
+/// Another module reading the import names of [`IMPORT_NAMES`].
+const IMPORT_NAMES_READ: &str = r#"from pkg import app
+from pkg.app import backend, kept
+
+KeptChosen = kept.Backend
+
+
+async def through_the_module(url):
+    app.backend.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_the_name(url):
+    backend.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def kept_name(url):
+    kept.Backend().get(url)  # EFF101
+
+
+async def kept_alias(url):
+    KeptChosen().get(url)  # EFF101
+"#;
+
+/// Another module stores into import names of `pkg.app`: another module, by name, through
+/// `setattr` and by `del`; the module the import bound, back; another name.
+const IMPORT_NAMES_PATCHES: &str = r#"import pkg.models
+import pkg.remote
+
+
+def switch():
+    from pkg import app
+
+    app.backend = pkg.remote
+    setattr(app, "by_setattr", pkg.remote)
+    del app.deleted
+    app.stored_back = pkg.models
+    app.other = pkg.remote
+"#;
+
+/// A test module storing into an import name, which production code never runs.
+const IMPORT_NAMES_TEST: &str = r#"import pkg.remote
+from pkg import app
+
+
+def test_switch():
+    app.tested = pkg.remote
+"#;
+
+/// A name an import binds holds the module it imported, until another module stores another
+/// object into it: a call through the name, an alias or a global bound through it, and another
+/// module's read of it are then no exact target. A store of the imported module back, a store
+/// into another name, and a test module's store keep it.
+#[test]
+fn an_import_name_another_module_stores_into_is_no_exact_target() {
+    check_marks(
+        "import_names_stored",
+        &[
+            ("pkg/models.py", IMPORTED_MODELS),
+            ("pkg/remote.py", IMPORTED_REMOTE),
+            ("pkg/app.py", IMPORT_NAMES),
+            ("pkg/reader.py", IMPORT_NAMES_READ),
+            ("pkg/patches.py", IMPORT_NAMES_PATCHES),
+            ("tests/test_app.py", IMPORT_NAMES_TEST),
+        ],
+    );
+}
+
+/// Without the stores, every call through an import name keeps its exact report.
+#[test]
+fn import_names_nothing_stores_into_are_exact_targets() {
+    let exact = |text: &str| text.replace("# EFF101 [heuristic]", "# EFF101");
+    check_marks(
+        "import_names_kept",
+        &[
+            ("pkg/models.py", IMPORTED_MODELS),
+            ("pkg/remote.py", IMPORTED_REMOTE),
+            ("pkg/app.py", &exact(IMPORT_NAMES)),
+            ("pkg/reader.py", &exact(IMPORT_NAMES_READ)),
+            ("pkg/patches.py", "from pkg import app\n"),
+        ],
+    );
+}
+
 const CACHED: &str = r#"from functools import lru_cache
 
 

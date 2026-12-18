@@ -698,9 +698,9 @@ fn each_kind_is_named_by_its_subject_and_an_empty_subject_by_the_kind() {
         "[tool.heki.lint]\nselect = [\"MUT202\", \"MUT208\", \"IMP201\"]\n\n\
          [[tool.heki.readonly-returns]]\nproducers = [\"pkg.models.settings\", \"pkg.models.other\"]\n\n\
          [[tool.heki.invalidation]]\ntargets = [\"Model.fields\"]\ninvalidators = [\"pkg.models.changed\"]\n\n\
-         [[tool.heki.import-boundaries]]\nimporters = [\"pkg.models\"]\nforbidden-imports = [\"json\"]\n\n\
+         [[tool.heki.import-boundaries]]\nimporters = [\"pkg.models\"]\nforbid-imports = [\"json\"]\n\n\
          [[tool.heki.import-boundaries]]\nentry-packages = [\"pkg.inner\"]\n\n\
-         [[tool.heki.import-boundaries]]\nforbidden-imports = [\"csv\"]\n",
+         [[tool.heki.import-boundaries]]\nforbid-imports = [\"csv\"]\n",
     );
     p.write("pkg/__init__.py", "")
         .write(

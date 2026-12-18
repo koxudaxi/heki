@@ -1,5 +1,5 @@
 use crate::facts::{LoopHint, SMALL_MAX};
-use crate::walk::FnShape;
+use crate::walk::{Budget, Facts, FnShape, Join, Sparse, fixpoint};
 use crate::{
     A1Hazard, BasicBlock, BinOpKind, BlockId, BuiltinKind, CaughtTypes, ClassPattern,
     CompareOpKind, ConstLiteral, Conversion, DictEntry, ExceptStar, FunctionId, FunctionKind, Inst,
@@ -1480,6 +1480,80 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             incoming,
         });
         phi_var
+    }
+
+    /// Replace the phis of reachable blocks that merge one value only, through each other:
+    /// [`Self::finish_phi`] replaces a trivial phi when it completes it, but a phi completed
+    /// before one of its operands was replaced keeps that operand (`x` after a loop whose test
+    /// holds an `and`: the phi at the loop's head merges `x` with the phi of the block after the
+    /// test's operands, which merges the head's phi with itself). Every phi starts merging no
+    /// value and merges the values its operands give, a phi among them what it merges, until
+    /// two differ: a set of phis whose operands are each other and one value is that value.
+    fn replace_redundant_phis(&mut self) {
+        let phis: Vec<(BlockId, usize)> = (self.blocks.iter())
+            .flat_map(|b| (0..b.phis.len()).map(move |i| (b.id, i)))
+            .collect();
+        let phi = |n: usize| {
+            let (b, i) = phis[n];
+            &self.blocks[b.0 as usize].phis[i]
+        };
+        let node: FxHashMap<VarId, usize> = (0..phis.len()).map(|n| (phi(n).dst, n)).collect();
+        let mut readers: Vec<Vec<usize>> = vec![Vec::new(); phis.len()];
+        let mut operands = 0;
+        for n in 0..phis.len() {
+            for (_, v) in &phi(n).incoming {
+                operands += 1;
+                if let Some(&m) = node.get(&self.canonical_var(*v)) {
+                    readers[m].push(n);
+                }
+            }
+        }
+        let reachable = |n: usize| self.reachable[phis[n].0.0 as usize];
+        // A fact grows twice at most (one value, then several), and each growth of an operand's
+        // fact visits the phi again.
+        let most_operands = (0..phis.len()).map(|n| phi(n).incoming.len());
+        let spec = Sparse {
+            nodes: phis.len(),
+            readers: &|n, out| out.extend(readers[n].iter().copied()),
+            max_visits: u32::try_from(1 + 2 * most_operands.max().unwrap_or(0)).unwrap_or(u32::MAX),
+        };
+        let budget = Budget::of_graph(
+            "heki_ir::builder::FnBuilder::replace_redundant_phis",
+            phis.len() + operands,
+        );
+        let merged = fixpoint(&budget, spec, |n, facts: &Facts<Merged>| {
+            let mut out: Option<Merged> = None;
+            for (_, raw) in &phi(n).incoming {
+                let v = self.canonical_var(*raw);
+                let value = match node.get(&v) {
+                    _ if v == phi(n).dst => continue,
+                    Some(&m) if reachable(m) => {
+                        let Some(fact) = facts.get(m) else {
+                            continue;
+                        };
+                        *fact
+                    }
+                    _ => Merged(Some(v)),
+                };
+                match &mut out {
+                    Some(seen) => {
+                        seen.join(&value);
+                    }
+                    None => out = Some(value),
+                }
+            }
+            out
+        });
+        // Past the budget, no phi is replaced.
+        let merged = merged.map(Facts::into_vec).open_means(Vec::new());
+        let replaced: FxHashMap<VarId, VarId> = (0..phis.len())
+            .filter(|&n| reachable(n))
+            .filter_map(|n| Some((phi(n).dst, merged.get(n)?.as_ref()?.0?)))
+            .collect();
+        for bb in &mut self.blocks {
+            bb.phis.retain(|p| !replaced.contains_key(&p.dst));
+        }
+        self.var_replacements.extend(replaced);
     }
 
     fn seal_block(&mut self, bb: BlockId) {
@@ -4547,6 +4621,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         for idx in 0..self.blocks.len() {
             self.seal_block(BlockId(idx as u32));
         }
+        self.replace_redundant_phis();
 
         // Apply canonical variable replacements across all blocks.
         if !self.var_replacements.is_empty() {
@@ -4799,6 +4874,21 @@ fn reaches_var(starts: &[VarId], target: VarId, deps: &FxHashMap<VarId, Vec<VarI
         }
     }
     false
+}
+
+/// What a phi merges ([`FnBuilder::replace_redundant_phis`]): one value, or several
+/// (`None`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Merged(Option<VarId>);
+
+impl Join for Merged {
+    fn join(&mut self, other: &Self) -> bool {
+        let grew = self.0.is_some() && *self != *other;
+        if grew {
+            self.0 = None;
+        }
+        grew
+    }
 }
 
 /// Follow trivial-phi replacements (`phi -> value`) to the surviving SSA value. The chains are

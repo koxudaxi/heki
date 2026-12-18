@@ -110,4 +110,4 @@ one, and list it in `lint.unfixable` to read its reports without rewriting the c
 Keep the wall as the team wants it, and record the code that already crosses it in a Ratchet
 baseline (`heki check --baseline <file> --update-baseline`, then `baseline = "<file>"` in
 `heki.toml`). Do not widen `allowed-writers`, `allowed-readers`, `allowed-callers`, or another
-`allowed-*` list to make the run pass. See [references/contracts.md](contracts.md).
+allowed list to make the run pass. See [references/contracts.md](contracts.md).
