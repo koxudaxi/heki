@@ -6727,7 +6727,6 @@ impl ProjectDecls {
             // A base the class statement read through an import name that may hold another
             // object (`class Client(backend.Backend)`) may be another class: so may what the
             // lookup finds past the class.
-            let bases = || decl.bases.iter().chain(decl.other_bases.iter().flatten());
             let leads_below = |base: &str| {
                 below.is_some_and(|t| {
                     self.mro(&self.canonical(base))
@@ -6736,13 +6735,34 @@ impl ProjectDecls {
                 })
             };
             if !found
-                && bases()
-                    .any(|base| self.read_through_rebound_import(base, asker) && !leads_below(base))
+                && self
+                    .rebound_bases(decl, asker)
+                    .any(|base| !leads_below(base))
             {
                 return true;
             }
         }
         false
+    }
+
+    /// The bases the statement of the project class `decl` read through an import name that may
+    /// hold another object ([`Self::read_through_rebound_import`]): the class may have other
+    /// bases at run time, for a read in the code `asker` names.
+    fn rebound_bases<'d>(
+        &'d self,
+        decl: &'d ClassDecl,
+        asker: Asker,
+    ) -> impl Iterator<Item = &'d String> + 'd {
+        (decl.bases.iter().chain(decl.other_bases.iter().flatten()))
+            .filter(move |base| self.read_through_rebound_import(base, asker))
+    }
+
+    /// Whether `super()` in the project class `owner` (canonical) looks up past bases its
+    /// statement read through an import name that may hold another object
+    /// ([`Self::rebound_bases`]): what it finds may be another class's. For a call or a read in
+    /// the code `asker` names.
+    pub(crate) fn super_past_rebound_bases(&self, owner: &str, asker: Asker) -> bool {
+        (self.class(owner)).is_some_and(|decl| self.rebound_bases(decl, asker).next().is_some())
     }
 
     /// Whether a store in a method of the project class `class` (canonical, `decl`) giving the
@@ -6815,7 +6835,11 @@ impl ProjectDecls {
         method: &str,
         asker: Asker,
     ) -> bool {
-        let mro = self.mro(&self.canonical(class));
+        let class = self.canonical(class);
+        if skip_self && self.super_past_rebound_bases(&class, asker) {
+            return true;
+        }
+        let mro = self.mro(&class);
         let mro = &mro[usize::from(skip_self).min(mro.len())..];
         match on {
             LookupOn::Instance => self.instance_lookup_rebound(mro, through, method, asker),
@@ -12811,6 +12835,9 @@ impl ProjectDecls {
         asker: Asker,
     ) -> bool {
         let owner = self.canonical(owner);
+        if self.super_past_rebound_bases(&owner, asker) {
+            return false;
+        }
         self.every_class_finds(&owner, keys, asker, |c| {
             let mro = self.mro(c);
             (after_owner(&mro, &owner))
@@ -12948,7 +12975,9 @@ impl ProjectDecls {
     ) -> bool {
         let owner = self.canonical(owner);
         let own = self.first_lookup(&owner, method, true, Chase::Reexports);
-        if matches!(callee, Callee::Project(..)) && own.first.is_none() {
+        if (matches!(callee, Callee::Project(..)) && own.first.is_none())
+            || self.super_past_rebound_bases(&owner, asker)
+        {
             return false;
         }
         let keys = match callee {
@@ -16711,7 +16740,8 @@ fn file_constants(
 
 /// [`ModuleDecls::rebound_imports`]: the import's own store is one of the module's stores of
 /// the name (`stores`), and so is that of each other import of the module body binding the name
-/// to the same object (`import pkg.models`, then `import pkg.remote`: both bind `pkg`).
+/// to the same object (`import pkg.models`, then `import pkg.remote`: both bind `pkg`) or under
+/// `if TYPE_CHECKING:`.
 fn rebound_imports(
     input: &ModuleInput<'_>,
     stores: &GlobalStores<'_>,
@@ -16720,11 +16750,12 @@ fn rebound_imports(
     let dynamic = input.ir.constants.dynamic;
     let module_scope = module_scope(input.semantic);
     let mut imported: FxHashMap<&str, u32> = FxHashMap::default();
-    for imp in (input.semantic.imports.iter())
-        .filter(|imp| Some(imp.scope) == module_scope && !imp.in_type_checking)
-    {
+    for imp in (input.semantic.imports.iter()).filter(|imp| Some(imp.scope) == module_scope) {
         let name = imp.bound_name.as_str();
-        if import_target(imp, input).is_some_and(|t| decls.imports.get(name) == Some(&t)) {
+        // An import under `if TYPE_CHECKING:` never runs.
+        if imp.in_type_checking
+            || import_target(imp, input).is_some_and(|t| decls.imports.get(name) == Some(&t))
+        {
             *imported.entry(name).or_default() += 1;
         }
     }

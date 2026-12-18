@@ -47,6 +47,14 @@ const MARKS: &[Mark] = &[
         &[("Every implementation", "incomplete-targets")],
     ),
     (
+        "# EFF101 [heuristic] and its import",
+        "EFF101 [heuristic]",
+        &[
+            ("Every implementation", "incomplete-targets"),
+            ("Every implementation", "incomplete-targets"),
+        ],
+    ),
+    (
         "# EFF101 [heuristic] either",
         "EFF101 [heuristic]",
         &[("Every implementation", "implementation-without-the-fact")],
@@ -347,7 +355,7 @@ async def built():
 
 
 async def swapped():
-    dynamic.swapped()  # EFF101 [heuristic]
+    dynamic.swapped()  # EFF101 [heuristic] and its import
 "#;
 
 #[test]
@@ -618,6 +626,11 @@ class Backend:
     def get(self, url):
         time.sleep(1)
 
+    @property
+    def data(self):
+        time.sleep(1)
+        return 1
+
 
 def fetch(url):
     time.sleep(1)
@@ -699,6 +712,12 @@ async def tested_by_a_class_pattern(client, url):
     match client:
         case Chosen():
             client.get(url)  # EFF101 [heuristic]
+
+
+async def tested_on_a_known_instance(url):
+    client = kept.Backend()
+    if isinstance(client, backend.Backend):
+        client.get(url)  # EFF101
 
 
 async def through_a_global(url):
@@ -785,6 +804,26 @@ class Helped(backend.Helper, kept.Other):
 class Shadowed:
     backend = kept
     Client = backend.Backend
+
+
+class Adapter(backend.Backend):
+    async def load(self, url):
+        super().get(url)  # EFF101 [heuristic]
+
+    async def read(self):
+        return super().data  # EFF101 [heuristic]
+
+
+class KeptAdapter(kept.Backend):
+    async def load(self, url):
+        super().get(url)  # EFF101
+
+    async def read(self):
+        return super().data  # EFF101
+
+
+async def a_property_through_a_base():
+    return Derived().data  # EFF101 [heuristic]
 
 
 async def through_a_class_body_name(url):
@@ -875,9 +914,11 @@ fn import_names_nothing_stores_into_are_exact_targets() {
     );
 }
 
-/// The import names of a module that binds some of them again itself.
+/// The import names of a module that binds some of them again itself (one only for a type
+/// checker).
 const REBOUND_HERE_IMPORTS: &str = r#"import importlib
 import os
+from typing import TYPE_CHECKING
 
 import pkg.models as assigned
 import pkg.models as switched
@@ -885,7 +926,11 @@ import pkg.models as imported
 import pkg.models as from_imported
 import pkg.models as deleted
 import pkg.models as read_only
+import pkg.models as typed
 from pkg import remote
+
+if TYPE_CHECKING:
+    import pkg.remote as typed
 "#;
 
 /// [`REBOUND_HERE_IMPORTS`] bound again: on a path of the module body to what a call gives, in
@@ -945,6 +990,10 @@ async def through_a_local_import(url):
     import pkg.models as switched
 
     switched.Backend().get(url)  # EFF101
+
+
+async def through_a_name_typed_apart(url):
+    typed.Backend().get(url)  # EFF101
 "#;
 
 /// A module whose star import binds one of its import names to another module, one to the
