@@ -2082,7 +2082,7 @@ struct Doubt {
 
 /// The comment after `unresolved = "ignore"` of an ownership entry of `kind` whose targets make
 /// its rule of accesses on objects of unknown class report `count` of them, the first at
-/// `first`: `1 write on an object of unknown class (MUT205): app/admin.py:14`.
+/// `first`: `1 write on an object of unknown class (MUT205): PATH:LINE`.
 fn unknown_class_note(kind: ContractKind, count: usize, first: Option<(&str, u32)>) -> String {
     let [accesses, access, _] = kind.verbs();
     let strict = kind.strict_rule().unwrap_or_default();
