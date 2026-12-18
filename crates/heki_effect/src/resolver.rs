@@ -3759,6 +3759,30 @@ impl ModuleDecls {
         self.resolve_annotation_ty_in(text, &self.signature_names(f))
     }
 
+    /// Whether the annotation `text` of a parameter of `f` declares a class object: `type` or
+    /// `typing.Type`, bare or subscripted, after quotes, also inside `Optional` or beside `None`
+    /// in a union.
+    pub(crate) fn declares_class_object(&self, f: &IrFunction, text: &str) -> bool {
+        self.class_object_form(text, &self.signature_names(f))
+    }
+
+    /// [`Self::declares_class_object`] of an annotation of a function binding `locals`.
+    fn class_object_form(&self, text: &str, locals: &LocalNames) -> bool {
+        let t = unquote(text);
+        let members = split_top_level(t, '|');
+        if members.len() > 1 {
+            let mut classes = members.iter().filter(|m| **m != "None");
+            return classes.all(|m| self.class_object_form(m, locals));
+        }
+        let Some((head, inner)) = subscript(t) else {
+            return self.is_type_form(t, locals);
+        };
+        match self.typing_name(head, locals).as_deref() {
+            Some("Optional") => self.class_object_form(first_arg(inner), locals),
+            _ => self.is_type_form(head, locals),
+        }
+    }
+
     /// The [`TypePredicate`] the return annotation `text` of `f` declares: `TypeIs[T]` or
     /// `TypeGuard[T]`, with `T` a class, a union of classes, `None`, or an alias of one. `None`
     /// for any other annotation, and for a `T` with a member heki cannot resolve (`Svc |

@@ -46,13 +46,19 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
     // Whether a write of an attribute name on an object of unknown class may be one of the
     // targets it hits ([`unique_to`]), by rule and name.
     let mut unique: FxHashMap<(usize, &str), bool> = FxHashMap::default();
+    // Whether the class objects of a target's family hold its member
+    // ([`ContractTarget::binds_on_class`]), by the place of the target.
+    let mut held_on_class: FxHashMap<(usize, usize), bool> = FxHashMap::default();
     let mut reports = MergedReports::default();
     for (key, s) in cx.defined_functions() {
         for w in &s.unresolved_write_sites {
             for (r, &(contract, rule)) in strict.iter().enumerate() {
                 let hits: Vec<_> = (rule.targets.iter().enumerate())
                     .filter(|(k, t)| {
-                        t.may_write_unresolved(&w.what, |attr| membership((contract, *k), t, attr))
+                        let at = (contract, *k);
+                        let held = || t.binds_on_class(cx.decls);
+                        let on_class = || *held_on_class.entry(at).or_insert_with(held);
+                        t.may_write_unresolved(&w.what, |attr| membership(at, t, attr), on_class)
                     })
                     .map(|(_, t)| t)
                     .collect();
@@ -94,7 +100,9 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                 // leaves the write to this rule.
                 let name_family;
                 let (family, callers): (&FxHashSet<String>, _) = match &w.what {
-                    Unresolved::Name(_) | Unresolved::Existing(_) => {
+                    Unresolved::Name(_)
+                    | Unresolved::Existing(_)
+                    | Unresolved::ClassObject(Some(_)) => {
                         name_family = families(&hits);
                         (&name_family, Callers::Ignored)
                     }
@@ -105,7 +113,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                     Unresolved::Module(_) => (&no_class, Callers::Ignored),
                     // No caller decides a name of a module: the write names it, or none.
                     Unresolved::AnyModule(_) => (&no_class, Callers::Ignored),
-                    Unresolved::Anything => (
+                    Unresolved::Anything | Unresolved::ClassObject(None) => (
                         every_family[r].get_or_insert_with(|| families(&hits)),
                         Callers::LeaveTargetClasses(&writes_target),
                     ),
@@ -123,10 +131,12 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                 }
                 let target = match &w.what {
                     Unresolved::Receiver(attr) => attr.clone(),
-                    Unresolved::Name(class) | Unresolved::Existing(class) => {
+                    Unresolved::Name(class)
+                    | Unresolved::Existing(class)
+                    | Unresolved::ClassObject(Some(class)) => {
                         cx.decls.class_qualname(class).unwrap_or(class).to_owned()
                     }
-                    Unresolved::Anything => "*".to_owned(),
+                    Unresolved::Anything | Unresolved::ClassObject(None) => "*".to_owned(),
                     Unresolved::Items(_) => heki_effect::ITEMS_ATTR.to_owned(),
                     Unresolved::Module(module) => format!("{module}:*"),
                     Unresolved::AnyModule(name) => name.clone().unwrap_or_else(|| "*".to_owned()),
@@ -143,6 +153,14 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                     ),
                     Unresolved::Anything => format!(
                         "writes an attribute named at run time ({}) on an object of unknown class",
+                        w.kind.describe()
+                    ),
+                    Unresolved::ClassObject(Some(_)) => format!(
+                        "writes an attribute named at run time ({}) on the class object `{target}`",
+                        w.kind.describe()
+                    ),
+                    Unresolved::ClassObject(None) => format!(
+                        "writes an attribute named at run time ({}) on a class object of unknown class",
                         w.kind.describe()
                     ),
                     Unresolved::Items(_) => format!(

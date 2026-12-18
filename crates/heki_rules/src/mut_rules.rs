@@ -1380,11 +1380,14 @@ impl ContractTarget {
     /// object, or, for an items target, an item changed on an object of unknown class. Writing
     /// an attribute never stores an item, and changing an item writes no attribute. A name the
     /// family only may hold ([`Membership::May`]) is a new attribute of an object of unknown
-    /// class, and `MUT201` reports a caller handing the write an instance of the family.
+    /// class, and `MUT201` reports a caller handing the write an instance of the family. A name
+    /// computed at run time on a class object writes the target only when the family binds it on
+    /// the class object (`on_class`, [`Self::binds_on_class`]).
     pub(crate) fn may_write_unresolved(
         &self,
         what: &Unresolved,
         family: impl FnOnce(&str) -> Membership,
+        on_class: impl FnOnce() -> bool,
     ) -> bool {
         match what {
             Unresolved::Receiver(attr) => {
@@ -1399,6 +1402,15 @@ impl ContractTarget {
             // read, or a class pattern matching no class) is no project object's.
             Unresolved::Anything => {
                 !self.names_items() && (self.namespace.is_some() || !self.classes.is_empty())
+            }
+            // A class object is no module, and of a class heki cannot name it may be any class
+            // of the family.
+            Unresolved::ClassObject(class) => {
+                !self.names_items()
+                    && class
+                        .as_ref()
+                        .map_or(!self.classes.is_empty(), |c| self.classes.contains(c))
+                    && on_class()
             }
             // Any name of the module: a namespace target naming a name of it.
             Unresolved::Module(module) => self.names_names_of(module),
@@ -1415,6 +1427,25 @@ impl ContractTarget {
                     }
             }
         }
+    }
+
+    /// Whether a class object of the target's class family may hold the member as its own
+    /// attribute: a class of the family, or one it inherits from, binds a name the member pattern
+    /// matches in its body (a `ClassVar` annotation without a value too), or its module stores
+    /// one on the class object ([`heki_effect::ClassDecl::rebound_attrs`]). An attribute only
+    /// instances set (in `__init__`) is none.
+    pub(crate) fn binds_on_class(&self, decls: &ProjectDecls) -> bool {
+        let mut seen: FxHashSet<String> = FxHashSet::default();
+        let binds = |d: &heki_effect::ClassDecl| {
+            let body = d.body_attrs.iter().chain(&d.class_vars).map(|n| &**n);
+            let stored = d.rebound_attrs.iter().map(String::as_str);
+            body.chain(stored).any(|n| self.matches_attr(n))
+        };
+        self.classes.iter().any(|class| {
+            (std::iter::once(class.clone()).chain(decls.ancestors_of(class)))
+                .filter(|c| seen.insert(c.clone()))
+                .any(|c| decls.class_decl(&c).is_some_and(binds))
+        })
     }
 
     /// Whether `read` reads the target: its class and attribute, or, through a value typed with
@@ -1799,6 +1830,7 @@ impl<'a> ClassMembers<'a> {
                         Unresolved::Receiver(_)
                         | Unresolved::Existing(_)
                         | Unresolved::Anything
+                        | Unresolved::ClassObject(_)
                         | Unresolved::Items(_)
                         | Unresolved::Module(_)
                         | Unresolved::AnyModule(_) => {}

@@ -2167,9 +2167,12 @@ impl Boundary {
     /// The write entries a write heki cannot tie to a class may write
     /// ([`ContractTarget::may_write_unresolved`]): on an object of unknown class, a glob names
     /// only the names its class family has from project code.
-    fn writes_unresolved(&self, what: &Unresolved) -> Vec<&ContractTarget> {
+    fn writes_unresolved(&self, decls: &ProjectDecls, what: &Unresolved) -> Vec<&ContractTarget> {
         (self.write_entries())
-            .filter(|&(place, t)| t.may_write_unresolved(what, |attr| self.membership(place, attr)))
+            .filter(|&(place, t)| {
+                let family = |attr: &str| self.membership(place, attr);
+                t.may_write_unresolved(what, family, || t.binds_on_class(decls))
+            })
             .map(|(_, t)| t)
             .collect()
     }
@@ -5443,7 +5446,11 @@ impl<'a> Reach<'a> {
             return;
         };
         match what {
-            Unresolved::Name(class) | Unresolved::Existing(class) if b.checks_writes() => {
+            Unresolved::Name(class)
+            | Unresolved::Existing(class)
+            | Unresolved::ClassObject(Some(class))
+                if b.checks_writes() =>
+            {
                 let path = cx
                     .index
                     .file_of(&func)
@@ -5465,7 +5472,7 @@ impl<'a> Reach<'a> {
                 };
                 self.judge_write(cx, b, i, &site, Some(length), chain);
             }
-            Unresolved::Anything if b.report_unresolved => {
+            Unresolved::Anything | Unresolved::ClassObject(None) if b.report_unresolved => {
                 let named = UnresolvedWriteSite {
                     what: Unresolved::Receiver(name.to_owned()),
                     name_param: None,
@@ -5497,7 +5504,7 @@ impl<'a> Reach<'a> {
             let all = &s.unresolved_write_sites;
             let writes = (self.facts(i, |m| &m.unresolved_writes, all, |w| w.span))
                 .filter(|w| matches!(w.what, Unresolved::Receiver(_)) && w.name_param.is_none())
-                .filter(|w| !b.writes_unresolved(&w.what).is_empty()
+                .filter(|w| !b.writes_unresolved(cx.decls, &w.what).is_empty()
                     || b.checks_writes() && w.entry.is_some()
                     && matches!(&w.what, Unresolved::Receiver(attr) if cx.decls.names_property(attr)))
                 .map(|w| (w.obj_params, match &w.construction {
@@ -6295,7 +6302,7 @@ impl<'a> Reach<'a> {
         if b.allow_fresh && w.construction == Construction::Yes {
             return;
         }
-        let named = b.writes_unresolved(&w.what);
+        let named = b.writes_unresolved(cx.decls, &w.what);
         // A class's own initialization (constructing a fresh object) is not a write, as in
         // `collect_writes`, also through the helpers it hands `self` to. Which target the
         // write hits is not known, so the initialization of a class of any target it may hit
@@ -6307,11 +6314,11 @@ impl<'a> Reach<'a> {
         }
         let (holder, attr) = match &w.what {
             Unresolved::Receiver(attr) => (None, Some(attr.clone())),
-            Unresolved::Name(class) | Unresolved::Existing(class) => {
-                (Some(MemberHolder::Class(class)), None)
-            }
+            Unresolved::Name(class)
+            | Unresolved::Existing(class)
+            | Unresolved::ClassObject(Some(class)) => (Some(MemberHolder::Class(class)), None),
             Unresolved::Module(module) => (Some(MemberHolder::Module(module)), None),
-            Unresolved::Anything => (None, None),
+            Unresolved::Anything | Unresolved::ClassObject(None) => (None, None),
             Unresolved::AnyModule(name) => (None, name.clone()),
             Unresolved::Items(_) => (None, Some(heki_effect::ITEMS_ATTR.to_owned())),
         };

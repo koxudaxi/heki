@@ -1260,6 +1260,12 @@ pub enum Unresolved {
     /// A computed attribute name written on an object of unknown class: any attribute of any
     /// class.
     Anything,
+    /// A computed attribute name written on a class object: of this project class (fqn) or a
+    /// subclass (`setattr(cls, name, v)` in a class method, `setattr(Parser, name, v)`), or
+    /// `None` for a class heki cannot name (a parameter annotated `type[T]`, `type[Any]` or
+    /// `type`). It writes an attribute of the class object, which a class binds on itself
+    /// (in its body or by a store on the class object), not one only instances set.
+    ClassObject(Option<String>),
     /// An attribute an instance of this project class (fqn) has already, or the class
     /// declares, written under a name heki cannot read: removed (`del obj.__dict__[name]`),
     /// copied from the namespace of an instance of the class or a subclass
