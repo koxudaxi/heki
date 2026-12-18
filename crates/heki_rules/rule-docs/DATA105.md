@@ -54,6 +54,9 @@ It does not report:
   for a quoted line unless the other names hold one git quotes, which heki does not know.
 - a use on one side of a test of a parameter whose default is `True`, `False`, or `None`
   (`if read: open(name)`): a caller may never run it.
+- a use past a test of whether the file exists (`if (root / name).is_file()`, `if not
+  os.path.exists(name): continue`): what gets past names a file. The test itself is reported, it
+  drops a quoted name.
 - a flow the function tests for git's quotes (`line.startswith('"')`, `'"' in line`): it reads
   them.
 - a command line heki cannot read: a word before the subcommand that is no literal, any number

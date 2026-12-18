@@ -296,6 +296,7 @@ def skip_quoted(root: Path) -> list[Path]:
 
 /// More command lines, wrappers, and uses, reported and left silent, each line reported marked.
 const SHAPES: &str = r#"import fnmatch
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -496,6 +497,23 @@ def gathered(root: Path) -> list[str]:
 def backed_up(backup: Path) -> None:
     for n in subprocess.check_output(["git", "ls-files"], text=True).splitlines():
         shutil.copy(src=n, dst=backup)  # DATA105
+
+
+def _existing(root: Path) -> list[str]:
+    return [n for n in _git(root, "ls-files").splitlines() if (root / n).is_file()]  # DATA105
+
+
+def opened_existing(root: Path) -> list[str]:
+    return [(root / n).read_text() for n in _existing(root)]
+
+
+def skipped_missing(root: Path) -> list[str]:
+    texts = []
+    for n in _git(root, "ls-files").splitlines():
+        if not os.path.exists(n):  # DATA105
+            continue
+        texts.append(Path(n).read_text())
+    return texts
 "#;
 
 const SOURCES: &[(&str, &str)] = &[

@@ -708,6 +708,9 @@ enum Step {
     End(ListedEnd),
 }
 
+/// Methods telling whether a file exists: of a path, and of `os.path`.
+const FILE_TESTS: &[&str] = &["exists", "is_file", "is_dir", "isfile", "isdir"];
+
 /// The pathlib classes whose instances are paths made of their arguments.
 const PATH_CLASSES: &[&str] = &[
     "pathlib.Path",
@@ -787,9 +790,11 @@ pub(crate) fn local_facts(
 
 /// The blocks that run only on one side of a test of a flag: a parameter whose default is
 /// `True`, `False`, or `None` (`if read:`, `if not dry_run:`, `if limit is None:`). A caller
-/// passing the flag may never run them, so what they do with a value is no use of it. Such a
-/// block is one the target of the test's edge dominates, when that edge is the only way into
-/// the target.
+/// passing the flag may never run them, so what they do with a value is no use of it. The
+/// same holds on both sides of a test of whether a file exists (`if (root / name).is_file():`):
+/// past it a name names a file, and the code has handled one that does not. Such a block is
+/// one the target of the test's edge dominates, when that edge is the only way into the
+/// target.
 fn guarded_blocks(input: &LocalInput<'_, '_>) -> rustc_hash::FxHashSet<BlockId> {
     let f = input.f;
     let flags: Vec<VarId> = (f.params.iter())
@@ -797,11 +802,16 @@ fn guarded_blocks(input: &LocalInput<'_, '_>) -> rustc_hash::FxHashSet<BlockId> 
         .map(|p| p.var)
         .collect();
     let flag = |v: VarId| flags.contains(&input.shape.copy_root(v));
+    let exists = |v: VarId| {
+        matches!(input.shape.inst(input.shape.copy_root(v)).map(|i| &i.kind),
+            Some(InstKind::MethodCall { method, .. }) if FILE_TESTS.contains(&method.as_str()))
+    };
     let tests_flag = |cond: VarId| {
         let root = input.shape.copy_root(cond);
         flag(root)
+            || exists(root)
             || match input.shape.inst(root).map(|i| &i.kind) {
-                Some(InstKind::UnaryOp { operand, .. }) => flag(*operand),
+                Some(InstKind::UnaryOp { operand, .. }) => flag(*operand) || exists(*operand),
                 Some(InstKind::Compare { lhs, rhs, .. }) => flag(*lhs) || flag(*rhs),
                 _ => false,
             }
@@ -812,7 +822,7 @@ fn guarded_blocks(input: &LocalInput<'_, '_>) -> rustc_hash::FxHashSet<BlockId> 
                 cond,
                 then_bb,
                 else_bb,
-            } if !flags.is_empty() && tests_flag(*cond) => Some((bb.id, [*then_bb, *else_bb])),
+            } if tests_flag(*cond) => Some((bb.id, [*then_bb, *else_bb])),
             _ => None,
         })
         .flat_map(|(test, sides)| sides.map(|side| (test, side)))
