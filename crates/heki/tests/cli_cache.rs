@@ -485,6 +485,48 @@ fn a_run_keeps_an_entry_per_file_and_the_state_naming_them() {
     assert_eq!(check(&p.dir, &["--no-cache"], &[]), cold);
 }
 
+/// What the kept analysis of a file records it read of the declarations does not depend on which
+/// file's analysis looked up a class's bases first. On one thread the files are analyzed in path
+/// order: `pick` joins an instance of `Kind` it does not make, whose bases `pkg/a_maker.py`
+/// looks up before `pkg/m_user.py` is analyzed and `pkg/z_maker.py` after it. The entry kept for
+/// `pkg/m_user.py` is the same either way.
+#[test]
+fn the_kept_analysis_of_a_file_does_not_depend_on_the_order_files_are_analyzed_in() {
+    let joins = |name: &str| {
+        format!(
+            "from pkg.kinds import Kind, Other\n\n\ndef {name}(flag: bool, k: Kind) -> object:\n    \
+             other = Other()\n    if flag:\n        x = k\n    else:\n        x = other\n    return x\n"
+        )
+    };
+    let p = Project::new("cache_analysis_order");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/base.py", "class Base:\n    pass\n")
+        .write(
+            "pkg/kinds.py",
+            "from pkg.base import Base\n\n\nclass Kind(Base):\n    pass\n\n\nclass Other:\n    pass\n",
+        )
+        .write("pkg/m_user.py", &joins("pick"))
+        .write("pkg/a_maker.py", &joins("choose"));
+    let kept = |folder: &str| {
+        let cache = p.dir.join(folder);
+        let env = [
+            ("HEKI_CACHE_DIR", cache.to_str().unwrap()),
+            ("RAYON_NUM_THREADS", "1"),
+        ];
+        let run = check(&p.dir, &[], &env);
+        assert_eq!(run.0, 0, "{run:?}");
+        (entries(&cache).into_iter())
+            .map(|entry| std::fs::read(entry).unwrap())
+            .filter(|bytes| bytes.windows(13).any(|w| w == b"pkg/m_user.py"))
+            .collect::<Vec<_>>()
+    };
+    let first = kept("first");
+    assert_eq!(first.len(), 1);
+    std::fs::rename(p.dir.join("pkg/a_maker.py"), p.dir.join("pkg/z_maker.py")).unwrap();
+    let last = kept("last");
+    assert!(first == last, "the entries of pkg/m_user.py differ");
+}
+
 /// The entries of the version folders of `cache`.
 fn entries(cache: &Path) -> Vec<PathBuf> {
     let dir = |path: &Path| -> Vec<PathBuf> {

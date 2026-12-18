@@ -365,7 +365,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   output that leaves heuristic reports out says how many. `heki recommend` counts them on any
   project.
 - A prefix or `ALL` never enables the opt-in rules (`DATA102`, `DATA103`, `DATA104`, `EFF105`, `EFF106`,
-  `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `IMP101`, `IMP102`,
+  `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `EFF125`, `IMP101`, `IMP102`,
   `IMP104`, `IMP105`, `IMP106`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
   `MUT111`, `MUT112`, `MUT113`, `MUT115`, `MUT118`, `MUT120`, `MUT121`, `OPT103`, `OPT110`, `OPT111`, `OPT112`, `OPT120`,
   `OPT121`, `OPT130`): they need their exact code or name. In `ignore`, a prefix covers every rule it matches.
@@ -408,6 +408,7 @@ section's new place.
 | <a id="readonly-returns"></a>[`readonly-returns`](contracts/ownership.md#readonly-returns) | [Ownership contracts](contracts/ownership.md) |
 | <a id="invalidation"></a>[`invalidation`](contracts/ownership.md#invalidation) | [Ownership contracts](contracts/ownership.md) |
 | <a id="import-boundaries"></a>[`import-boundaries`](contracts/imports.md#import-boundaries) | [Import contracts](contracts/imports.md) |
+| <a id="walk-mirrors"></a>[`walk-mirrors`](contracts/walk-mirrors.md#walk-mirrors) | [Walk mirrors](contracts/walk-mirrors.md) |
 | <a id="modules-reached-by-value"></a>[Modules reached by value](contracts/imports.md#modules-reached-by-value) | [Import contracts](contracts/imports.md) |
 | <a id="relative-imports-only"></a>[Relative imports only](contracts/imports.md#relative-imports-only) | [Import contracts](contracts/imports.md) |
 | <a id="path-boundaries"></a>[`path-boundaries`](contracts/effects.md#path-boundaries) | [Effect boundaries](contracts/effects.md) |

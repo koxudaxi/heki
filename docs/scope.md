@@ -290,10 +290,14 @@ resolve is not followed:
 A method name a class along the MRO binds in its body, before any class defining it, to an
 object heki does not name (`flush = build()`, a lambda, an import, a binding on some paths only)
 leaves the definition after it one candidate of the call, with no exact claim. A name bound to a
-method of a class of the module (`flush = close`, `fetch = Client.fetch`) runs that method, unless
-it is a `classmethod` or a `staticmethod` read from another class (`make = Factory.make`, bound to
-`Factory`): heki does not name that object. A binding under `if TYPE_CHECKING:` binds nothing. A
-`def` the class body runs on some paths only (under `if sys.platform == "win32":`, in a `try`
+method of a class of the module (`flush = close`, `fetch = Client.fetch`) runs that method. A
+`classmethod` or a `staticmethod` read from another class (`make = Factory.make`) is the object
+that read gives, as for a class of another module, also where `Factory` inherits it from a base
+(the first class along its MRO defining it): a method bound to `Factory`, which a call
+through the class or an instance runs, or a plain function, which a call through the class runs.
+An instance binds such a function to its first parameter, and heki leaves that call unresolved.
+A binding under `if TYPE_CHECKING:` binds nothing.
+A `def` the class body runs on some paths only (under `if sys.platform == "win32":`, in a `try`
 whose handler finishes the body) leaves the definition after it a candidate too: the call is
 exact only when every candidate gives the same fact. The `__init__` a `@dataclass` with init on
 generates, where the class body runs none, is the class's own: it does not run the base's
@@ -316,11 +320,12 @@ base, finds `Base.load`. A function or a class stored
 under the name through a receiver of no class (`obj.save = fake` in a helper) may be bound on any
 class or instance. Through a function's parameter (`cls.get = quiet` in a class decorator) it is
 bound on the classes the project's class decorators and calls hand that parameter by name. It may
-be bound on any class where a call hands the parameter anything else, leaves it its default or
-fills it from an unpacking, a function hands it a parameter of its own, or code uses the function
-otherwise than as a callee or a class decorator (an alias, `partial`, `map`, a return). A name a
-module binds past a class body (`Local.value = 1`) holds that object on every MRO through the
-class, also one another `class` statement gives. Calling a class runs its `__init__` only where no class along its MROs
+be bound on any class where a call hands the parameter anything else, also a class by a name
+that may hold another object (bound again after `global` in a function, by a star import after
+it, or from another module), leaves it its default or fills it from an unpacking, a function
+hands it a parameter of its own, or code uses the function otherwise than as a callee or a class
+decorator (an alias, `partial`, `map`, a return). A name a module binds past a class body (`Local.value = 1`) holds
+that object on every MRO through the class, also one another `class` statement gives. Calling a class runs its `__init__` only where no class along its MROs
 names a metaclass that binds `__call__` (a singleton that hands back its cached instance) other
 than a `def` calling `super().__call__(...)` on every path, one heki cannot read, or one on another
 `class` statement.

@@ -62,8 +62,8 @@ const GUIDANCE: &[&str] = &[
      call something, what a scope must not reach, or which modules a module may import), write \
      a contract: an array of tables under `[tool.heki]` in `pyproject.toml`, at the top level of \
      a `heki.toml` (`write-owners`, `read-owners`, `call-owners`, `effect-boundaries`, \
-     `readonly-returns`, `invalidation`, `import-boundaries`), whose names are dotted patterns or \
-     globs. See https://heki.koxudaxi.dev/configuration/#contracts.",
+     `readonly-returns`, `invalidation`, `import-boundaries`, `walk-mirrors`), whose names are \
+     dotted patterns or globs. See https://heki.koxudaxi.dev/configuration/#contracts.",
     "When you draft a contract, write the thin wall the maintainers intend in `heki.toml`, with a \
      `message` on each table that says what to do instead. Do not copy the coupling the code has \
      today into an allowed list (`allowed-*`, `allow-imports`): record the violations that already \

@@ -78,6 +78,20 @@ def bump(m: Model) -> None:
 
 def dump(x: object) -> str:
     return json.dumps(x)
+
+
+def emit(schema: object) -> None:
+    pass
+
+
+def walk_home(doc: dict) -> None:
+    for item in doc["items"]:
+        emit(item["schema"])
+        emit(item["extra"])
+
+
+def walk_mirror(doc: dict) -> list:
+    return [item["schema"] for item in doc["items"]]
 "#;
 
 const OTHER: &str = "import json\n\n\ndef load(x: str) -> object:\n    return json.loads(x)\n";
@@ -176,6 +190,18 @@ const KINDS: &[Kind] = &[
             &[("name", r#""i1""#), ("importers", r#"["pkg.m"]"#)],
             &[("name", r#""i2""#), ("importers", r#"["pkg.n"]"#)],
         ],
+    },
+    Kind {
+        key: "walk-mirrors",
+        defaults: &[
+            ("ends-at", r#"["pkg.m.emit"]"#),
+            ("message", r#""read what walk_home emits""#),
+        ],
+        tables: &[&[
+            ("name", r#""walk""#),
+            ("home", r#""pkg.m.walk_home""#),
+            ("mirrors", r#"["pkg.m.walk_mirror"]"#),
+        ]],
     },
 ];
 
@@ -286,7 +312,7 @@ fn every_contract_kind_has_a_defaults_table_and_the_reports_are_the_expanded_tab
     let shorthand = reports(&project("defaults_table", &with_defaults));
     assert_eq!(shorthand, longhand);
     for code in [
-        "MUT201", "MUT203", "MUT204", "EFF201", "MUT202", "MUT208", "IMP201",
+        "MUT201", "MUT203", "MUT204", "EFF201", "MUT202", "MUT208", "IMP201", "MUT209",
     ] {
         assert!(
             !of_rule(&longhand, code).is_empty(),
@@ -536,8 +562,18 @@ fn tables_from(kind: &Kind, from: usize) -> String {
 /// `write-owners` (with the main file's defaults) and two more kinds, and a third file the other
 /// kinds and the group `napper`, which the second file uses.
 fn split_project(name: &str) -> Project {
-    let [write, read, call, effect, readonly, invalidation, import] = KINDS else {
-        panic!("seven contract kinds");
+    let [
+        write,
+        read,
+        call,
+        effect,
+        readonly,
+        invalidation,
+        import,
+        walk,
+    ] = KINDS
+    else {
+        panic!("eight contract kinds");
     };
     let main = format!(
         "[tool.heki]\ninclude = [\"contracts/owners.toml\", \"contracts/./boundaries.toml\"]\n\n\
@@ -554,10 +590,11 @@ fn split_project(name: &str) -> Project {
         with_defaults_table(effect).replace("[\"pkg.m.napper\"]", "[\"@napper\"]"),
     ));
     let boundaries = at_top_level(&format!(
-        "[tool.heki.groups]\nnapper = [\"pkg.m.napper\"]\nok-readers = [\"pkg.m.ok_read\"]\n\n{}{}{}",
+        "[tool.heki.groups]\nnapper = [\"pkg.m.napper\"]\nok-readers = [\"pkg.m.ok_read\"]\n\n{}{}{}{}",
         with_defaults_table(readonly),
         with_defaults_table(invalidation),
         with_defaults_table(import),
+        with_defaults_table(walk),
     ));
     let p = project(name, &main);
     p.write("contracts/owners.toml", &owners);

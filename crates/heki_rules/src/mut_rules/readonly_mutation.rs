@@ -26,6 +26,7 @@ use heki_effect::{
     FunctionDecl, ParamChange, ProjectIndex, ReadOnlyAttr, ReadOnlyKind, SiteRole, Slot, WriteKind,
 };
 use rustc_hash::FxHashSet;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -155,7 +156,7 @@ struct Rule<'c, 'a> {
     /// The calls the reports' chains walk, indexed once for every report.
     calls: CallsByCaller<'a>,
     /// Built on the first need (`runs_inside_allowed`).
-    sites: Option<SitesByCaller<'a>>,
+    sites: Option<Cow<'a, SitesByCaller<'a>>>,
     /// `(rule, function, span, target)` already reported.
     seen: FxHashSet<(&'static str, FuncKey, Span, String)>,
     /// No allowed writers: only a class's own initialization is allowed.
