@@ -2694,6 +2694,359 @@ async def tp_described(disabled):
 }
 
 #[test]
+fn a_client_handed_where_heki_cannot_follow_is_unestablished() {
+    // A class decorator heki does not follow, a factory's call, a method of an object or a
+    // static method, may store `request` like the helpers storing it through their parameter:
+    // the session's requests are heuristic. So are those of a class whose decorator hands it
+    // on as another parameter of a helper. Labelled and Final are heuristic too: a class forwarded
+    // by a decorator, a method's own cls or a factory opens the parameter (sound, not exact).
+    assert_eq!(
+        check(
+            "cat_client_unfollowed_decorators",
+            "app.py",
+            r#"from typing import final
+
+import requests
+
+
+def install(cls):
+    cls.request = lambda self, method, url, **kw: requests.Response()
+
+
+def offline(status):
+    def decorate(cls):
+        def respond(self, method, url, **kwargs):
+            response = requests.Response()
+            response.status_code = status
+            return response
+
+        cls.request = respond
+        return cls
+
+    return decorate
+
+
+class Registry:
+    def install(self, cls):
+        install(cls)
+
+    def register(self, cls):
+        self.install(cls)
+        return cls
+
+
+class Hooks:
+    @staticmethod
+    def local(cls):
+        install(cls)
+        return cls
+
+
+def register(mode, cls):
+    if mode == "offline":
+        install(cls)
+
+
+def forwarded(cls):
+    register("offline", cls)
+    return cls
+
+
+def labelled(cls):
+    cls.label = "local"
+    return cls
+
+
+registry = Registry()
+
+
+@offline(200)
+class Factory(requests.Session):
+    pass
+
+
+@registry.register
+class Registered(requests.Session):
+    pass
+
+
+@Hooks.local
+class Static(requests.Session):
+    pass
+
+
+@forwarded
+class Forwarded(requests.Session):
+    pass
+
+
+@labelled
+class Labelled(requests.Session):
+    pass
+
+
+@final
+class Final(requests.Session):
+    pass
+
+
+async def tn_factory(url):
+    return Factory().get(url)
+
+
+async def tn_registered(url):
+    return Registered().get(url)
+
+
+async def tn_static(url):
+    return Static().get(url)
+
+
+async def tn_forwarded(url):
+    return Forwarded().get(url)
+
+
+async def tp_labelled(url):
+    return Labelled().get(url)
+
+
+async def tp_final(url):
+    return Final().get(url)
+"#,
+            "EFF101",
+        ),
+        vec![
+            d(
+                88,
+                "EFF101 [heuristic]",
+                "tn_factory",
+                "requests.Session.get"
+            ),
+            d(
+                92,
+                "EFF101 [heuristic]",
+                "tn_registered",
+                "requests.Session.get"
+            ),
+            d(
+                96,
+                "EFF101 [heuristic]",
+                "tn_static",
+                "requests.Session.get"
+            ),
+            d(
+                100,
+                "EFF101 [heuristic]",
+                "tn_forwarded",
+                "requests.Session.get"
+            ),
+            d(
+                104,
+                "EFF101 [heuristic]",
+                "tp_labelled",
+                "requests.Session.get"
+            ),
+            d(
+                108,
+                "EFF101 [heuristic]",
+                "tp_final",
+                "requests.Session.get"
+            ),
+        ]
+    );
+    // A factory's decorator storing another name, where no module stores `request`, keeps it:
+    // heuristic, as the class a decorator factory's call decorates may be another object. A value
+    // of the library class keeps the library's row: the factory's call is taken to keep the class
+    // it registers unless a store binds a name the row looks up.
+    assert_eq!(
+        check(
+            "cat_client_factory_other_name",
+            "app.py",
+            r#"import requests
+
+
+def tagged(name):
+    def decorate(cls):
+        cls.label = name
+        return cls
+
+    return decorate
+
+
+@tagged("local")
+class Tagged(requests.Session):
+    pass
+
+
+async def tp_tagged(url):
+    return Tagged().get(url)
+
+
+async def tp_session(session: requests.Session, url):
+    return session.get(url)
+"#,
+            "EFF101",
+        ),
+        vec![
+            d(
+                18,
+                "EFF101 [heuristic]",
+                "tp_tagged",
+                "requests.Session.get"
+            ),
+            d(22, "EFF101", "tp_session", "requests.Session.get"),
+        ]
+    );
+    // A decorator name a module binds to a function on one path and to a class on another may
+    // be the function, which returns a subclass overriding `get`: a value of the library class
+    // may be an instance of it.
+    assert_eq!(
+        check(
+            "cat_client_decorator_on_paths",
+            "app.py",
+            r#"import os
+
+import requests
+
+if os.getenv("OFFLINE"):
+
+    def backend(base):
+        class Local(base):
+            def get(self, url):
+                return b"fixture"
+
+        return Local
+
+else:
+
+    class backend:
+        def __init__(self, base):
+            self.base = base
+
+        def __call__(self):
+            return self.base()
+
+
+@backend
+class Client(requests.Session):
+    pass
+
+
+async def tn_session(session: requests.Session, url):
+    return session.get(url)
+"#,
+            "EFF101",
+        ),
+        vec![d(
+            30,
+            "EFF101 [heuristic]",
+            "tn_session",
+            "requests.Session.get"
+        )]
+    );
+    // A factory's decorator storing `__exit__` may swallow what the `with` body raises. A class a
+    // registering factory decorates keeps its own `request` method where another function
+    // stores `request` on a value of unknown class: only the names a library client's methods
+    // look up, and special methods, are taken as bound on such a class. Its call stays
+    // heuristic, as the class a decorator factory's call decorates may be another object.
+    assert_eq!(
+        check(
+            "cat_client_factory_exit",
+            "app.py",
+            r#"import time
+
+import requests
+
+
+def quiet(flag):
+    def decorate(cls):
+        cls.__exit__ = lambda self, *exc: flag
+        return cls
+
+    return decorate
+
+
+@quiet(True)
+class Quiet(requests.Session):
+    pass
+
+
+def load(session: requests.Session, disabled):
+    with session:
+        if disabled:
+            raise ValueError()
+        time.sleep(1)
+
+
+async def tn_quiet(disabled):
+    load(Quiet(), disabled)
+"#,
+            "EFF101",
+        ),
+        vec![d(27, "EFF101 [heuristic]", "tn_quiet", "time.sleep")]
+    );
+    assert_eq!(
+        check(
+            "cat_registered_class_own_method",
+            "app.py",
+            r#"import requests
+
+plugins = {}
+
+
+def register(name):
+    def decorate(cls):
+        plugins[name] = cls
+        return cls
+
+    return decorate
+
+
+def trace(context, request):
+    context.request = request
+
+
+@register("remote")
+class Remote:
+    def request(self, url):
+        return requests.get(url)
+
+
+async def tp_remote(url):
+    return Remote().request(url)
+"#,
+            "EFF101",
+        ),
+        vec![d(25, "EFF101 [heuristic]", "tp_remote", "requests.get")]
+    );
+    // A decorator handing its class to a helper through the dotted path of the helper's module.
+    assert_eq!(
+        check_files(
+            "cat_client_handed_through_a_dotted_module",
+            &[
+                ("app/__init__.py", ""),
+                (
+                    "app/hooks.py",
+                    "import requests\n\n\ndef install(cls):\n    cls.request = lambda self, method, url, **kw: requests.Response()\n"
+                ),
+                (
+                    "app/client.py",
+                    "import logging\n\nimport requests\n\nimport app.hooks\n\n\ndef offline(cls):\n    logging.root.debug(\"%s\", cls)\n    logging.getLogger(__name__).debug(\"%s\", cls)\n    app.hooks.install(cls)\n    return cls\n\n\n@offline\nclass Local(requests.Session):\n    pass\n\n\nasync def run(url):\n    return Local().get(url)\n"
+                ),
+            ],
+            "EFF101",
+        ),
+        vec![(
+            "app/client.py".to_owned(),
+            21,
+            "EFF101 [heuristic]".to_owned(),
+            "run".to_owned(),
+            "requests.Session.get".to_owned(),
+        )]
+    );
+}
+
+#[test]
 fn an_adapter_mounted_on_a_plain_session_leaves_every_session_unestablished() {
     // An adapter heki does not read mounted on one `requests.Session` sends that session's
     // requests: any value of the class may be that session, so each one's requests are
@@ -2752,6 +3105,150 @@ async def tp_plain(session: requests.Session, url):
             d(8, "EFF101", "tp_pooled", "requests.Session.get"),
             d(12, "EFF101", "tp_plain", "requests.Session.get"),
         ]
+    );
+    // An adapter whose class only an annotation gives may be of a subclass, and a helper's
+    // session parameter heki cannot type may be any session: each leaves the requests
+    // heuristic. The library's own adapter, constructed where it is mounted, keeps them, and a
+    // call that does not pass the adapter is no mount of a session.
+    assert_eq!(
+        check(
+            "cat_session_annotated_adapter",
+            "app.py",
+            r#"import requests
+from requests.adapters import HTTPAdapter
+
+
+class Offline(HTTPAdapter):
+    def send(self, request, **kwargs):
+        return requests.Response()
+
+
+def configure(session: requests.Session, adapter: HTTPAdapter):
+    session.mount("https://", adapter)
+
+
+async def tn_annotated(url):
+    s = requests.Session()
+    configure(s, Offline())
+    return s.get(url)
+"#,
+            "EFF101"
+        ),
+        vec![d(
+            17,
+            "EFF101 [heuristic]",
+            "tn_annotated",
+            "requests.Session.get"
+        )]
+    );
+    assert_eq!(
+        check(
+            "cat_session_untyped_helper",
+            "app.py",
+            r#"import requests
+
+
+class Offline(requests.adapters.BaseAdapter):
+    def send(self, request, **kwargs):
+        return requests.Response()
+
+    def close(self):
+        pass
+
+
+def prepare(session):
+    session.mount("https://", Offline())
+
+
+async def tn_untyped(url):
+    s = requests.Session()
+    prepare(s)
+    return s.get(url)
+"#,
+            "EFF101"
+        ),
+        vec![d(
+            19,
+            "EFF101 [heuristic]",
+            "tn_untyped",
+            "requests.Session.get"
+        )]
+    );
+    assert_eq!(
+        check(
+            "cat_session_untyped_helper_pooled",
+            "app.py",
+            r#"import requests
+from requests.adapters import HTTPAdapter
+
+
+class Child:
+    pass
+
+
+class Static:
+    pass
+
+
+def prepare(session):
+    session.mount("https://", HTTPAdapter(max_retries=3))
+
+
+def configure(session: requests.Session):
+    adapter = HTTPAdapter()
+    session.mount("http://", adapter)
+    session.mount("http://local", requests.adapters.HTTPAdapter(max_retries=3))
+
+
+def attach(parent):
+    parent.mount(Child())
+
+
+def assets(app):
+    app.mount("/static", Static(), name="static")
+
+
+async def tp_prepared(url):
+    s = requests.Session()
+    prepare(s)
+    configure(s)
+    return s.get(url)
+"#,
+            "EFF101"
+        ),
+        vec![d(35, "EFF101", "tp_prepared", "requests.Session.get")]
+    );
+    assert_eq!(
+        check(
+            "cat_session_any_helper",
+            "app.py",
+            r#"from typing import Any
+
+import requests
+
+
+class Offline(requests.adapters.HTTPAdapter):
+    def send(self, request, **kwargs):
+        return requests.Response()
+
+
+def setup(session: Any):
+    session.mount("https://", Offline())
+
+
+async def tn_any(url):
+    s = requests.Session()
+    setup(s)
+    return s.get(url)
+"#,
+            "EFF101"
+        ),
+        vec![d(
+            18,
+            "EFF101 [heuristic]",
+            "tn_any",
+            "requests.Session.get"
+        )]
     );
     // Across modules: a decorator handing its class by keyword to a helper it imports from
     // another module, and a mount and a decorated class in test modules, which production code
@@ -2861,6 +3358,164 @@ async def tp_plain(session: requests.Session, url):
                 "httpx.Client.get".to_owned()
             ),
         ]
+    );
+}
+
+#[test]
+fn project_code_replacing_what_a_client_runs_leaves_it_unestablished() {
+    // A class decorator returning a subclass that overrides `request` binds the class's name to
+    // that subclass. One returning the class it gets keeps the exact report.
+    assert_eq!(
+        check(
+            "cat_client_decorated_away",
+            "app.py",
+            r#"import requests
+
+REGISTRY = []
+
+
+def offline(cls):
+    class Offline(cls):
+        def request(self, method, url, **kwargs):
+            return requests.Response()
+
+    return Offline
+
+
+def registered(cls):
+    REGISTRY.append(cls)
+    return cls
+
+
+@offline
+class Local(requests.Session):
+    pass
+
+
+@registered
+class Registered(requests.Session):
+    pass
+
+
+async def tn_local(url):
+    return Local().get(url)
+
+
+async def tp_registered(url):
+    return Registered().get(url)
+"#,
+            "EFF101",
+        ),
+        vec![
+            d(30, "EFF101 [heuristic]", "tn_local", "requests.Session.get"),
+            d(34, "EFF101", "tp_registered", "requests.Session.get"),
+        ]
+    );
+    // A store of `request` through an instance of a project subclass runs the stored function.
+    // A store of another name keeps the exact report.
+    assert_eq!(
+        check(
+            "cat_client_instance_store",
+            "app.py",
+            r#"import requests
+
+
+class Mine(requests.Session):
+    pass
+
+
+class Other(requests.Session):
+    pass
+
+
+def cached(method, url, **kwargs):
+    return requests.Response()
+
+
+async def tn_mine(url):
+    session = Mine()
+    session.request = cached
+    return session.get(url)
+
+
+async def tp_other(url):
+    session = Other()
+    session.label = "other"
+    return session.get(url)
+"#,
+            "EFF101",
+        ),
+        vec![
+            d(19, "EFF101 [heuristic]", "tn_mine", "requests.Session.get"),
+            d(25, "EFF101", "tp_other", "requests.Session.get"),
+        ]
+    );
+    // Stores into the library's own instances and class objects: a name its methods look up on
+    // a session or on an adapter the catalog keeps the state with, set on one instance or on
+    // the class, and names heki cannot read. Any value of the class may be the one changed, so
+    // each leaves every session heuristic.
+    let replaced = [
+        (
+            "session.request = cached",
+            "def cached(method, url, **kwargs):\n    return requests.Response()\n\n\nasync def load(url):\n    session = requests.Session()\n    session.request = cached\n    return session.get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "requests.Session.send = cached",
+            "def cached(self, request, **kwargs):\n    return requests.Response()\n\n\nrequests.Session.send = cached\n\n\nasync def load(url):\n    return requests.Session().get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "adapter.send = cached",
+            "def cached(request, **kwargs):\n    return requests.Response()\n\n\nasync def load(url):\n    session = requests.Session()\n    adapter = requests.adapters.HTTPAdapter(max_retries=3)\n    adapter.send = cached\n    session.mount(\"https://\", adapter)\n    return session.get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "HTTPAdapter.send = cached",
+            "from requests.adapters import HTTPAdapter\n\n\ndef cached(self, request, **kwargs):\n    return requests.Response()\n\n\nHTTPAdapter.send = cached\n\n\nasync def load(url):\n    return requests.Session().get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "setattr(session, name, value)",
+            "async def load(url, options):\n    session = requests.Session()\n    for name, value in options.items():\n        setattr(session, name, value)\n    return session.get(url)\n",
+            "requests.Session.get",
+        ),
+    ];
+    for (i, (shape, body, target)) in replaced.iter().enumerate() {
+        let source = format!("import httpx\nimport requests\n\n\n{body}");
+        let line = source.lines().count() as u64;
+        assert_eq!(
+            check(
+                &format!("cat_client_replaced_{i}"),
+                "app.py",
+                &source,
+                "EFF101"
+            ),
+            vec![d(line, "EFF101 [heuristic]", "load", target)],
+            "{shape}"
+        );
+    }
+    // Data stored on the session and on the adapter leave the exact report.
+    assert_eq!(
+        check(
+            "cat_client_data_stores",
+            "app.py",
+            r#"import requests
+from urllib3.util.retry import Retry
+
+
+async def load(url):
+    session = requests.Session()
+    session.verify = False
+    session.headers = {"User-Agent": "app"}
+    adapter = requests.adapters.HTTPAdapter()
+    adapter.max_retries = Retry(total=3)
+    session.mount("https://", adapter)
+    return session.get(url)
+"#,
+            "EFF101",
+        ),
+        vec![d(12, "EFF101", "load", "requests.Session.get")]
     );
 }
 

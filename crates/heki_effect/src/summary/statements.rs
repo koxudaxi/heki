@@ -2,8 +2,8 @@
 //! schema or setting statement runs (it still blocks).
 
 use super::Extractor;
-use crate::resolver::Callee;
-use heki_ir::{BinOpKind, BuiltinKind, InstKind, ModuleConstants, VarId};
+use crate::resolver::{Callee, literal_strings};
+use heki_ir::{BinOpKind, BuiltinKind, InstKind, ModuleConstants, ParamInfo, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -245,14 +245,18 @@ impl Extractor<'_> {
     /// The texts the value `v` defines, which is no copy or phi: a constant (`resolved_str`, a
     /// module's string constant), the head of an f-string, of a `+` or `%` with a constant first
     /// operand, or of `.format(...)` on one, what a `str` method keeping the first word or
-    /// SQLAlchemy's `text()` is given, none for a local read before it is bound, and each item a
-    /// loop over constant texts yields.
+    /// SQLAlchemy's `text()` is given, none for a local read before it is bound, each item a
+    /// loop over constant texts yields, an item of a module's constant texts, and the strings a
+    /// parameter's `Literal` annotation allows.
     fn source_texts(&self, v: VarId, walk: &mut Walk) -> Option<Vec<Text>> {
         if let Some(s) = self.resolved_str(v) {
             return Some(vec![Text::Whole(Arc::from(s))]);
         }
         if let Some(head) = self.f.str_head(v) {
             return Some(vec![Text::Head(Arc::from(head))]);
+        }
+        if let Some(param) = self.f.params.iter().find(|p| p.var == v) {
+            return self.literal_texts(param);
         }
         match &self.defs.get(&v)?.kind {
             InstKind::LoadGlobal { name, .. } => Some(vec![Text::Whole(
@@ -273,9 +277,18 @@ impl Extractor<'_> {
                 method,
                 args,
                 kwargs,
+                star_from,
                 ..
             } => match method.as_str() {
                 "format" => self.head_texts(*recv, walk),
+                "get"
+                    if kwargs.is_empty()
+                        && star_from.is_none()
+                        && matches!(args.len(), 1 | 2)
+                        && self.str_table(*recv).is_some() =>
+                {
+                    self.got_texts(*recv, args)
+                }
                 m if !walk.exact
                     && SAME_WORDS.contains(&m)
                     && args.is_empty()
@@ -299,6 +312,79 @@ impl Extractor<'_> {
                 let iterable = *self.defs.get(iter)?.kind.operands().first()?;
                 self.item_texts(iterable, walk)
             }
+            InstKind::SubscriptLoad {
+                obj,
+                is_slice: false,
+                ..
+            } => self.item_values(*obj),
+            _ => None,
+        }
+    }
+
+    /// The strings the function's parameter `param` may hold when its annotation allows only
+    /// strings: a `Literal` of them, written there (`kind: Literal["a", "b"]`) or through a
+    /// type alias of the module (`Kind = Literal["a", "b"]`, `ModuleDecls::literal_type_names`).
+    /// A type checker keeps every call to them.
+    fn literal_texts(&self, param: &ParamInfo) -> Option<Vec<Text>> {
+        let annotation =
+            (param.annotation.as_deref()).filter(|_| !param.is_vararg && !param.is_kwarg)?;
+        let text = |s: &String| Text::Whole(Arc::from(s.as_str()));
+        Some(match literal_strings(annotation) {
+            Some(strings) => strings.iter().map(text).collect(),
+            None => (self.cx.module.literal_type_names.get(annotation)?.iter())
+                .map(text)
+                .collect(),
+        })
+    }
+
+    /// The texts reading an item of `container` gives, whatever the key: a value of a module's
+    /// table of string constants ([`Self::table_values`]), or an item of its tuple of them.
+    fn item_values(&self, container: VarId) -> Option<Vec<Text>> {
+        let name = self.global_read(container)?;
+        let texts = match self.table_values(name) {
+            Some(values) => values,
+            None => self.fixed(name, &self.constants().str_tuples)?,
+        };
+        Some(texts.iter().map(|t| Text::Whole(t.clone())).collect())
+    }
+
+    /// The texts `container.get(key)` or `container.get(key, default)` gives on a module's
+    /// table of string constants: one of its values, or the default when it is a string
+    /// constant or an item of a module's constant texts (`_T.get(kind, _T["default"])`). The
+    /// `None` a missing key gives without a default names nothing: a statement or a module name
+    /// given it raises.
+    fn got_texts(&self, container: VarId, args: &[VarId]) -> Option<Vec<Text>> {
+        let values = self.str_table(container)?;
+        let mut out: Vec<Text> = values.iter().map(|t| Text::Whole(t.clone())).collect();
+        if let [_, default] = args {
+            match self.resolved_str(*default) {
+                Some(text) => out.push(Text::Whole(Arc::from(text))),
+                None => {
+                    let def = self.defs.get(&self.shape.copy_root(*default))?;
+                    let InstKind::SubscriptLoad {
+                        obj,
+                        is_slice: false,
+                        ..
+                    } = &def.kind
+                    else {
+                        return None;
+                    };
+                    out.extend(self.item_values(*obj)?);
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// The values of the module's table of string constants `v` reads ([`Self::table_values`]).
+    fn str_table(&self, v: VarId) -> Option<&Arc<[Arc<str>]>> {
+        self.table_values(self.global_read(v)?)
+    }
+
+    /// The module global `v` reads, through copies.
+    fn global_read(&self, v: VarId) -> Option<&str> {
+        match &self.defs.get(&self.shape.copy_root(v))?.kind {
+            InstKind::LoadGlobal { name, .. } => Some(name),
             _ => None,
         }
     }
@@ -330,7 +416,8 @@ impl Extractor<'_> {
 
     /// Every item iterating `iterable` yields, when the code fixes each: the items of a tuple
     /// display or of a module's constant tuple, of a list or set display iterated where it is
-    /// written, and the pieces `.split(sep)` / `.splitlines()` cut a whole text into.
+    /// written, the keys of a module's table, the values of its table of string constants, and
+    /// the pieces `.split(sep)` / `.splitlines()` cut a whole text into.
     fn item_texts(&self, iterable: VarId, walk: &mut Walk) -> Option<Vec<Text>> {
         walk.deeper(|walk| self.items_by_definition(iterable, walk))
     }
@@ -362,11 +449,12 @@ impl Extractor<'_> {
                 }
                 Some(out)
             }
-            InstKind::LoadGlobal { name, .. } => Some(
-                (self.fixed(name, &self.constants().str_tuples)?.iter())
-                    .map(|s| Text::Whole(s.clone()))
-                    .collect(),
-            ),
+            InstKind::LoadGlobal { name, .. } => {
+                match self.fixed(name, &self.constants().str_tuples) {
+                    Some(items) => Some(items.iter().map(|s| Text::Whole(s.clone())).collect()),
+                    None => self.table_keys(name),
+                }
+            }
             InstKind::MethodCall {
                 recv,
                 method,
@@ -377,6 +465,11 @@ impl Extractor<'_> {
                 let separator = match (method.as_str(), args.as_slice()) {
                     ("split", [sep]) => Some(self.resolved_str(*sep)?),
                     ("splitlines", []) => None,
+                    ("keys", []) => return self.table_keys(self.global_read(*recv)?),
+                    ("values", []) => {
+                        let values = self.str_table(*recv)?;
+                        return Some(values.iter().map(|t| Text::Whole(t.clone())).collect());
+                    }
                     _ => return None,
                 };
                 let mut out = Vec::new();
@@ -405,6 +498,34 @@ impl Extractor<'_> {
         let entry = table.get(name)?;
         let fqn = format!("{}.{name}", self.cx.module_name());
         (!self.cx.project.rebound_elsewhere(&fqn, self.cx.asker())).then_some(entry)
+    }
+
+    /// The values of the module's table of string constants `name`
+    /// ([`ModuleConstants::str_tables`]), unless another module changes the table or rebinds
+    /// the name (`ProjectDecls::table_changed_elsewhere`).
+    fn table_values(&self, name: &str) -> Option<&Arc<[Arc<str>]>> {
+        let values = self.constants().str_tables.get(name)?;
+        let fqn = format!("{}.{name}", self.cx.module_name());
+        let changed =
+            (self.cx.project).table_changed_elsewhere(self.cx.module, &fqn, self.cx.asker());
+        (!changed).then_some(values)
+    }
+
+    /// The keys of the module's table `name` (`ProjectDecls::table_or_keys`): what iterating
+    /// it gives, when nothing in the module changes it either, through any name bound to it
+    /// ([`ModuleConstants::tables`]: a class attribute bound to it included).
+    fn table_keys(&self, name: &str) -> Option<Vec<Text>> {
+        if !self.constants().tables.contains(name) {
+            return None;
+        }
+        let fqn = format!("{}.{name}", self.cx.module_name());
+        let table = self.cx.project.table_or_keys(&fqn, self.cx.asker())?;
+        Some(
+            table
+                .iter()
+                .map(|(key, _)| Text::Whole(Arc::from(&**key)))
+                .collect(),
+        )
     }
 
     /// The constants of this module (`ModuleIr::constants`).

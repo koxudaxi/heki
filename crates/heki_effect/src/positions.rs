@@ -165,6 +165,12 @@ pub fn relocated<T: Serialize + DeserializeOwned>(
     tokens.read().map(Some)
 }
 
+/// `value` with the offsets of every place it holds moved by `by` (any file's).
+#[cfg(test)]
+pub(crate) fn shifted<T: Serialize + DeserializeOwned>(value: &T, by: u32) -> Option<T> {
+    Tokens::of(value, Some(&|offset| offset + by))?.read()
+}
+
 /// One step of a value as [`Tokens`] writes it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Tok {

@@ -118,6 +118,7 @@ fn check_analyzed(
         runtime: RuntimeProfile::from(PythonVersion::PY315),
         allowance_uses: None,
         project_shared: None,
+        sites: None,
     };
     check_project(&units, config, &kb, &index, &selection, &extras).unwrap()
 }
@@ -247,8 +248,8 @@ fn semantic_fixtures_all_tp_detected_and_no_tn() {
     });
     let diags = check_with_contracts(&[("tests/semantic/fixtures.py", FIXTURES)], &config, &[]);
     let (tp, tn) = expectations(FIXTURES);
-    assert_eq!(tp.len(), 90, "{tp:?}");
-    assert_eq!(tn.len(), 85, "{tn:?}");
+    assert_eq!(tp.len(), 91, "{tp:?}");
+    assert_eq!(tn.len(), 86, "{tn:?}");
     let in_range = |e: &Expect, d: &Diagnostic| e.code == d.rule_code && e.lines.contains(&d.line);
     for e in &tp {
         assert_eq!(
@@ -560,6 +561,7 @@ fn mut201_glob_writers_and_bad_targets() {
         runtime: RuntimeProfile::from(PythonVersion::PY315),
         allowance_uses: None,
         project_shared: None,
+        sites: None,
             }
         ),
         Err(RuleConfigError::InvalidTarget { section: "write-owners", target: t }) if t == "nodot"
@@ -1061,6 +1063,7 @@ fn check_declared(
         runtime: RuntimeProfile::from(PythonVersion::PY315),
         allowance_uses: None,
         project_shared: None,
+        sites: None,
     };
     check_project(&units, &config, &kb, &index, &selection, &extras).unwrap()
 }

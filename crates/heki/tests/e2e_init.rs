@@ -303,14 +303,15 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
         )),
         "{text}"
     );
-    // The table as `heki recommend` writes it, with its `message` and `fail = true`.
+    // The table as `heki recommend` writes it, with its `message`.
     assert!(
         text.ends_with(
             "\n# [[write-owners]]\n# name = \"Order.* writers\"\n# targets = [\"app.models.Order.*\"]\n\
              # allowed-writers = [\"app.store\"]\n# message = \"only the functions of \
              `app.store` and methods through their own receiver change these attributes after \
              their object is constructed: change them there, or ask a maintainer to change this \
-             contract\"\n# own-receiver = \"allow\"\n# fail = true\n"
+             contract\"\n# own-receiver = \"allow\"  # with app.models.Order.*, a method writing its own \
+             attributes through self stays allowed\n"
         ),
         "{text}"
     );
@@ -1579,8 +1580,8 @@ fn the_analyses_show_a_spinner_only_on_a_terminal() {
 
 /// The comment above the contracts `--contracts high` writes enabled.
 const ENABLED: &str = "\
-# The contracts the code keeps with high confidence, enabled with `fail = true`: a change that
-# breaks one fails heki check, and the report's help is the contract's `message`. Each is a
+# The contracts the code keeps with high confidence, enabled: a change that breaks one fails
+# heki check, and the report's help is the contract's `message`. Each is a
 # decision once you keep it, so move it in a reviewed change. A test that needs the state a
 # contract keeps to its owners reads it through their functions, or a person adds the test module
 # to the contract's allowed list. `heki recommend` shows the evidence of each.
@@ -1594,12 +1595,13 @@ fn order_writers(prefix: &str) -> String {
          allowed-writers = [\"app.store\"]\nmessage = \"only the functions of `app.store` \
          and methods through their own receiver change these attributes after their object is \
          constructed: change them there, or ask a maintainer to change this contract\"\n\
-         own-receiver = \"allow\"\nfail = true\n"
+         own-receiver = \"allow\"  # with app.models.Order.*, a method writing its own attributes \
+         through self stays allowed\n"
     )
 }
 
 /// The summary line of a run that enables the contract of `tests/sample_service`.
-const ENABLES_ORDER: &str = "heki.toml enables the 1 contract(s) the code keeps with high confidence (1 write-owners), with `fail = true`: heki check fails on a change that breaks one. Look over them before you commit heki.toml.\n";
+const ENABLES_ORDER: &str = "heki.toml enables the 1 contract(s) the code keeps with high confidence (1 write-owners), and heki check fails on a change that breaks one. Look over them before you commit heki.toml.\n";
 
 /// A write of `Order.items` outside `app.store`, the owner of the contract of
 /// `tests/sample_service`.
@@ -1943,7 +1945,7 @@ fn a_contract_short_of_high_confidence_stays_commented_out_beside_one_enabled() 
     );
     assert!(!enabled.contains("write-owners"), "{text}");
     assert!(
-        stderr.contains("\nheki.toml enables the 1 contract(s) the code keeps with high confidence (1 read-owners), with `fail = true`: heki check fails on a change that breaks one. Look over them before you commit heki.toml.\nheki.toml holds the other keys heki recommend proposes, commented out: review them (`heki recommend` shows the evidence of each) and remove the `#` of those you keep.\n"),
+        stderr.contains("\nheki.toml enables the 1 contract(s) the code keeps with high confidence (1 read-owners), and heki check fails on a change that breaks one. Look over them before you commit heki.toml.\nheki.toml holds the other keys heki recommend proposes, commented out: review them (`heki recommend` shows the evidence of each) and remove the `#` of those you keep.\n"),
         "{stderr}"
     );
     assert_eq!(concise(&p), (0, String::new()));
@@ -1979,7 +1981,7 @@ const BACKEND_SRC: &str = "\n# The source roots `heki recommend` proposes: the m
 const PRICING_BOUNDARY: &str = "[[effect-boundaries]]\nname = \"pricing without blocking calls\"\n\
      scopes = [\"pricing\"]\nforbid = [\"blocking\"]\nmessage = \"no function here reaches a \
      blocking call: await an async client or move the call out of these modules, or ask a \
-     maintainer to change this contract\"\nfail = true\n";
+     maintainer to change this contract\"\n";
 
 #[test]
 fn high_enables_the_proposed_src_with_the_contracts_and_the_baseline_is_read_with_it() {
@@ -2008,7 +2010,7 @@ fn high_enables_the_proposed_src_with_the_contracts_and_the_baseline_is_read_wit
              waiting call `time.sleep` on the event loop (1 call down, on every path)\n\
              `heki check --no-baseline` shows them.\n\n\
              heki.toml enables the 1 contract(s) the code keeps with high confidence (1 \
-             effect-boundaries), with `fail = true`: heki check fails on a change that breaks \
+             effect-boundaries), and heki check fails on a change that breaks \
              one. It sets `src = [\"backend\"]` too, the source roots they are named under. Look \
              over them before you commit heki.toml.\n"
         ),
@@ -2127,7 +2129,7 @@ fn high_leaves_src_commented_out_when_no_enabled_contract_needs_it() {
     assert!(
         stderr.contains(
             "\nheki.toml enables the 1 contract(s) the code keeps with high confidence (1 \
-             effect-boundaries), with `fail = true`: heki check fails on a change that breaks \
+             effect-boundaries), and heki check fails on a change that breaks \
              one. Look over them before you commit heki.toml.\nheki.toml holds the other keys \
              heki recommend proposes, commented out"
         ),

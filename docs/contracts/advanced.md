@@ -8,7 +8,7 @@ gives every key with its default and the cases it covers.
 
 | Key | Kinds | Default | What it changes |
 | --- | ----- | ------- | --------------- |
-| `unresolved` | owners: `"unique"`, boundaries: `"ignore"` | `"report"` also reports the accesses heki cannot tie to a class or a module ([below](#how-contracts-apply)). The owners also take `"unique"`, their default, which leaves out the names other project classes have too ([Names other classes have](ownership.md#names-other-classes-have)). The reports come from `MUT205`, `MUT206`, `MUT207`, and `IMP202`. An owner or `import-boundaries` contract that sets `"report"` (or `"unique"`) while that rule does not run makes `heki check` warn, naming the code to select. An `effect-boundaries` contract reports through `EFF201` itself. |
+| `unresolved` | owners: `"unique"`, boundaries: `"ignore"` | `"report"` also reports the accesses heki cannot tie to a class or a module ([below](#how-contracts-apply)). The owners also take `"unique"`, their default, which leaves out the names other project classes have too ([Names other classes have](ownership.md#names-other-classes-have)). The reports come from `MUT205`, `MUT206`, `MUT207`, and `IMP202`. These rules run by default. An owner or `import-boundaries` contract that sets `"report"` (or `"unique"`) while a `select` leaves its rule out, or an `ignore` names it, makes `heki check` warn, naming the code to select. An `effect-boundaries` contract reports through `EFF201` itself. |
 | `attribution` | owners | `"call-graph"` | Which function an access is judged in ([Where an access is judged](ownership.md#where-an-access-is-judged)). |
 | `own-receiver` | owners | `"report"` | `"allow"` allows an access through the method's own `self`, `cls`, or `super()` ([How contracts report](ownership.md#how-contracts-report)). |
 | `allowed-protocols` | owners | `[]` | Project protocols. An access through a value annotated with one of them is allowed ([How contracts report](ownership.md#how-contracts-report)). |
@@ -84,39 +84,10 @@ These three settings change what a contract reports more than their names sugges
   method, or class: `pkg.*._*` names the private members of everything in `pkg`, and no function
   of a private module whose own name is public. `pkg.api_*` names `pkg.api_commit`, not
   `pkg.api_helpers.api_reset`.
-- A name with a module part, `module:qualname`, is a configuration error, as `{,.*}` (now `.*`) is,
-  in every key and inside the tables. A name of the namespaces of the modules a glob names
-  (`pkg.*:REGISTRY` in a target or a read or write list) is a
-  [table of module names](#tables-of-module-names) now,
-  `{ modules = ["pkg.*"], names = ["REGISTRY"] }`, and `pkg.*:*` is `pkg.*`, every name of `pkg`
-  and of the modules below it. The error names each entry with what selects the same code now, reading the module part and the name
-  apart as the colon form did, `pkg.*` as the modules below `pkg` without it. A plain module and
-  name are the dotted name (`pkg.mod:run` is `pkg.mod.run`, `pkg.api:LIMIT` is `pkg.api.LIMIT`,
-  `app.billing:Invoice` is `app.billing.Invoice`). `pkg.mod:*` is `pkg.mod` in a list of code. In
-  `scopes` it named the code nested in the module body (a lambda the body passes), not the body
-  itself: it is `{ modules = ["pkg.mod"], exclude = ["pkg.mod.<module>"] }` and
-  `pkg.mod.<module>.<locals>.*`. In the other keys it is what it named there: `pkg.mod.?*` (the
-  names `pkg.mod` binds) in targets and import lists, with `{ modules = ["pkg.mod"] }` (its
-  functions and classes) beside it in call targets, and a table in the lists of classes.
-  `pkg.mod:[!<]*` (every function of a module but its body) is
-  `{ modules = ["pkg.mod"], exclude = ["pkg.mod.<module>"] }`, in the scopes of an
-  inline-suppression allow table too. A glob in the module part or the
-  name (`pkg.*:run`, `pkg.mod:_*`) is a table where the key takes one
-  (`{ modules = ["pkg.?*"], names = ["run"] }`), and the dotted name elsewhere. A name ending in
-  `.*` named what is below the name, not the name itself, which is `.?*` now (`pkg.mod:Cfg.*` is
-  `{ modules = ["pkg.mod"], names = ["Cfg.?*"] }`). Where nothing the key takes selects the same
-  (an import list reads a glob as modules and names alike), the error says how the new entry
-  differs, and `--output-format json` lists each entry with `instead`, and `differs` where it
-  differs. The scopes naming lambdas or what a call passes (`m:f(param)`, `m:f(param)<lambda>`,
-  `m:<lambda>`) are removed too: a
-  [passed-to table](effects.md#functions-and-lambdas-a-call-passes) selects what the calls of every
-  module pass, functions and lambdas alike, with no argument filter, and `m:<lambda>` has no new
-  form. A call through a receiver (`m:registry.register(on)`) is written with the callable where it
-  is defined: the method in its class (`pkg.Registry.register`) for an instance, the function in
-  its module for a module, each with no argument filter. A scope that held only some of the calls
-  (the lambdas, the calls of its own module, or the calls whose other arguments match a filter)
-  has no equivalent table: a project test that reads the calls with `ast` can check their
-  arguments.
+- A name with a module part (`module:qualname`) is a configuration error, as `{,.*}` (now `.*`)
+  is, in every key and inside the tables. The error names each entry with what selects the same
+  code now: a plain module and name are the dotted name (`pkg.mod:run` is `pkg.mod.run`).
+  [Migrating contracts](migrating.md) lists every old form with its new one.
 - A name the project reads two ways is a configuration error that shows both readings: the
   package `pkg` binds `api` to an object (a class it defines, an assignment, an import of
   another name) and `pkg.api` is also a module, so `pkg.api` names both. Name the definition by
@@ -246,6 +217,9 @@ allowed-writers = [
   `typing.final`, and `functools.wraps` select nothing, as they return it unchanged.
 - `methods`: a glob of the member name, so `bump` selects every method called `bump`.
 - `exclude`: function patterns or tables whose functions the table leaves out.
+
+`<tests>` in any of these lists stands for a table selecting the code of the test modules
+([Tests and walls](ownership.md#tests-and-walls)).
 
 The keys of one table must all hold (AND), the entries of a list add up (OR), and `exclude`
 removes from its own table only. In `scopes`, `exclude`, and the lists of code a table also
@@ -421,6 +395,9 @@ references = "ignore"
   prefix (`[call-owners-defaults]`).
 - A table you add to the file from `heki recommend` takes the defaults like any other, and the
   recommender tries it with them.
+- `heki inspect --contracts` lists each defaults table with how many of its tables take each key
+  and which other values they set, and names the keys most of them set another value for
+  ([A summary of the contracts](governance.md#a-summary-of-the-contracts)).
 - An error about a value of a defaults table is reported at the defaults table. A word a key does
   not take and an entry in a removed form are errors there also when every table of its kind sets
   the key itself.

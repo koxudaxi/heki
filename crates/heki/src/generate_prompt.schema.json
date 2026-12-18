@@ -116,6 +116,7 @@
             "invalidation",
             "read-owners",
             "readonly-returns",
+            "walk-mirrors",
             "write-owners"
           ],
           "additionalProperties": false,
@@ -136,6 +137,9 @@
               "$ref": "#/$defs/contract_tables"
             },
             "readonly-returns": {
+              "$ref": "#/$defs/contract_tables"
+            },
+            "walk-mirrors": {
               "$ref": "#/$defs/contract_tables"
             },
             "write-owners": {

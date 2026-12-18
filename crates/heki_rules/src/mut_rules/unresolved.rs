@@ -12,9 +12,9 @@
 
 use super::call_owners::CallOwnerRule;
 use super::{
-    Accessed, Allowance, AllowedExamples, ClassMembers, ContractTarget, FamilyMembers, MemberNames,
-    Membership, MergedReports, Named, OwnerRule, ReadOwnerRule, UnresolvedMode, placed_functions,
-    project_classes, runs_inside_allowed, write_hits,
+    Accessed, Allowance, AllowedExamples, ClassMembers, ContractTarget, Entering, FamilyMembers,
+    MemberNames, Membership, MergedReports, Named, OwnerRule, ReadOwnerRule, UnresolvedMode,
+    placed_functions, project_classes, runs_inside_allowed, write_hits,
 };
 use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
@@ -211,7 +211,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                         continue;
                     }
                     // Named as the attribution charges the write.
-                    let (charged, hits) = write_hits(cx.decls, key, &rule.targets, w);
+                    let (charged, hits) = write_hits(cx, key, &rule.targets, w);
                     if !hits.is_empty() {
                         add_example(examples, contract, &charged.attr, (key, path));
                     }
@@ -627,6 +627,7 @@ fn add<'u>(
         note,
         message,
         Vec::new,
+        &Entering::default(),
     );
 }
 

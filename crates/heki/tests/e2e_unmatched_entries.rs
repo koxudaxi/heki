@@ -792,7 +792,7 @@ fn plugins(name: &str, init: &str, entry: &str) -> Project {
         &format!(
             "[project]\nname = \"t\"\n\n\
              [[tool.heki.import-boundaries]]\nname = \"plugins\"\nimporters = [\"{entry}\"]\n\
-             forbidden-imports = [\"plug.loader\"]\n\n\
+             forbid-imports = [\"plug.loader\"]\n\n\
              [[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"{entry}\"]\n\
              forbid = [\"reads-environment\"]\n\n\
              [[tool.heki.call-owners]]\nname = \"load\"\ntargets = [\"plug.loader.load\"]\n\
@@ -850,7 +850,7 @@ fn an_entry_naming_only_an_empty_package_names_nothing() {
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"empty\"\n\
-         importers = [\"plug.empty\"]\nforbidden-imports = [\"plug.loader\"]\n",
+         importers = [\"plug.empty\"]\nforbid-imports = [\"plug.loader\"]\n",
     )
     .write("plug/__init__.py", "")
     .write("plug/empty/__init__.py", "")
@@ -893,7 +893,7 @@ fn an_empty_package_entry_naming_a_function_too_names_it() {
          [[tool.heki.write-owners]]\nname = \"debug\"\ntargets = [\"main.Settings.debug\"]\n\
          allowed-writers = [\"app\"]\n\n\
          [[tool.heki.import-boundaries]]\nname = \"local\"\nimporters = [\"main\"]\n\
-         allowed-imports = [\"os\"]\nrelative-imports = [\"app\"]\n",
+         allow-imports = [\"os\"]\nrelative-imports = [\"app\"]\n",
     )
     .write("app/__init__.py", "")
     .write(
@@ -1337,7 +1337,7 @@ allowed-callers = ["pkg.store.Base.{op,c}", "pkg.zz.*", "pkg.gone_too.*", "@more
 [[import-boundaries]]
 name = "imports"
 importers = ["@modules"]
-allowed-imports = ["os"]
+allow-imports = ["os"]
 "#;
 
 /// An entry a group or an included file writes into a contract is judged as one written in the
@@ -1414,12 +1414,12 @@ exclude = [
     { importer = "pkg.gone_importer", imported = "os" },
     { importer = "pkg.store", imported = "pkg.gone_table" },
 ]
-allowed-imports = ["<stdlib>", "os", "pkg.store.Base", "pkg.zz.mod", "pkg.*", "pkg.gone_module.Name"]
+allow-imports = ["<stdlib>", "os", "pkg.store.Base", "pkg.zz.mod", "pkg.*", "pkg.gone_module.Name"]
 relative-imports = ["pkg.store", "pkg.gone_relative.*"]
 
 [[tool.heki.import-boundaries]]
 name = "forbidden"
-forbidden-imports = ["pkg.store", "pkg.gone_forbidden", "requests.sessions"]
+forbid-imports = ["pkg.store", "pkg.gone_forbidden", "requests.sessions"]
 entry-packages = ["pkg", "pkg.zz", "pkg.store", "pkg.gone_entry.*"]
 "#;
 
@@ -1453,9 +1453,9 @@ fn entries_whose_first_name_is_a_project_module_are_judged() {
         "`exclude` entry `{ importer = \"pkg.store\", imported = \"pkg.gone_pair\" }` of import-boundaries `imports` names no module in the analyzed files",
         "`exclude` entry `{ importer = \"pkg.gone_importer\", imported = \"os\" }` of import-boundaries `imports` names no module in the analyzed files",
         "`exclude` entry `{ importer = \"pkg.store\", imported = \"pkg.gone_table\" }` of import-boundaries `imports` names no module in the analyzed files",
-        "`allowed-imports` entry `pkg.gone_module.Name` of import-boundaries `imports` names no module in the analyzed files",
+        "`allow-imports` entry `pkg.gone_module.Name` of import-boundaries `imports` names no module in the analyzed files",
         "`relative-imports` entry `pkg.gone_relative.*` of import-boundaries `imports` names no module in the analyzed files",
-        "`forbidden-imports` entry `pkg.gone_forbidden` of import-boundaries `forbidden` names no module in the analyzed files",
+        "`forbid-imports` entry `pkg.gone_forbidden` of import-boundaries `forbidden` names no module in the analyzed files",
         "`entry-packages` entry `pkg.store` of import-boundaries `forbidden` names no package with modules below it in the analyzed files",
         "`entry-packages` entry `pkg.gone_entry.*` of import-boundaries `forbidden` names no package with modules below it in the analyzed files",
     ];

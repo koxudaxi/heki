@@ -414,7 +414,7 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
                            own receiver change these attributes after their object is \
                            constructed: change them there, or ask a maintainer to change this \
                            contract",
-               "unresolved": "ignore", "own-receiver": "allow", "fail": true})
+               "unresolved": "ignore", "own-receiver": "allow"})
     );
     assert_eq!(items["candidates"], json!(4));
     // `Order` and `Cart` both have the public `tags`, a name other code may be meant to use:
@@ -468,7 +468,7 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
                "message": "only the functions of `app.models.Order.*` and methods through their \
                            own receiver read these attributes: read them there, or ask a \
                            maintainer to change this contract",
-               "own-receiver": "allow", "fail": true})
+               "own-receiver": "allow"})
     );
     assert_eq!(
         level["evidence"]["functions"]["items"],
@@ -480,8 +480,7 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
                "targets": ["app.models.Order.kind", "app.models.Order.oid"],
                "message": "these attributes are set only while their object is constructed: \
                            pass the value when it is constructed, or ask a maintainer to change \
-                           this contract",
-               "fail": true})
+                           this contract"})
     );
     // A table allowing no writer gathers names other code may set by design: it is not ready to
     // enable as it is, whatever its confidence. A high table of any other shape is.
@@ -583,10 +582,21 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
              allowed-writers = [\"app.store.Store.*\"]\nmessage = \"only the functions of \
              `app.store.Store.*` and methods through their own receiver change these attributes \
              after their object is constructed: change them there, or ask a maintainer to change \
-             this contract\"\nunresolved = \"ignore\"\nown-receiver = \"allow\"\nfail = true\n"
+             this contract\"\nunresolved = \"ignore\"  # 1 write on an object of unknown class \
+             (MUT205): app/admin.py:14\nown-receiver = \"allow\"  # with app.models.Base.*, \
+             app.models.Cart.*, a method writing its own attributes through self stays allowed\n"
         ),
         "{block}"
     );
+    // The other tables say why they set the keys too: the read of unknown class, the method
+    // reading the target through its own receiver outside the module.
+    for line in [
+        "\nunresolved = \"ignore\"  # 1 read on an object of unknown class (MUT206): \
+         app/admin.py:18\n",
+        "\nown-receiver = \"allow\"  # app.rush.Rush.speed reads them through self\n",
+    ] {
+        assert!(block.contains(line), "{line}{block}");
+    }
 }
 
 #[test]
@@ -1077,6 +1087,14 @@ fn targets_whose_names_no_other_class_has_together_keep_their_table_medium() {
         ]),
         "{report:#}"
     );
+    let block = report["config_toml"].as_str().unwrap();
+    assert!(
+        block.contains(
+            "\nunresolved = \"ignore\"  # 2 reads on objects of unknown class (MUT206), first \
+             at app/peek.py:2\n"
+        ),
+        "{block}"
+    );
     // The block as recommend writes it reports nothing on the code as it is.
     p.write(
         "pyproject.toml",
@@ -1273,8 +1291,7 @@ fn effect_boundaries_cover_modules_and_packages_reaching_no_blocking_call() {
         block["entry"],
         json!({"name": "scopes without blocking calls",
                "scopes": ["app.domain.*", "app.payments", "app.pricing", "lib.*"],
-               "forbid": ["blocking"], "message": common::RECOMMEND_BLOCKING_MESSAGE,
-               "fail": true})
+               "forbid": ["blocking"], "message": common::RECOMMEND_BLOCKING_MESSAGE})
     );
     let declared = Project::new("recommend_contract_boundaries_declared");
     for file in ["lib/a.py", "lib/b.py"] {
@@ -1460,6 +1477,13 @@ fn a_file_heki_cannot_parse_makes_every_candidate_medium() {
             )),
         "{report:#}"
     );
+    assert!(
+        (report["config_toml"].as_str().unwrap()).contains(
+            "\nunresolved = \"ignore\"  # heki may not see every read: 1 Python file(s) could \
+             not be read or parsed\n"
+        ),
+        "{report:#}"
+    );
 }
 
 #[test]
@@ -1588,6 +1612,13 @@ fn files_the_paths_leave_out_make_every_candidate_medium() {
              MUT201 0, MUT205 0 (unresolved = \"ignore\", as for every medium candidate)\n"
         ),
         "{out}"
+    );
+    assert!(
+        (report["config_toml"].as_str().unwrap()).contains(
+            "\nunresolved = \"ignore\"  # heki may not see every write: Python files below the \
+             project root were not analyzed\n"
+        ),
+        "{report:#}"
     );
 }
 
@@ -1743,27 +1774,44 @@ fn a_rule_of_unresolved_accesses_the_configuration_ignores_stays_off() {
         ),
         "{out}"
     );
+    assert!(
+        (report["config_toml"].as_str().unwrap())
+            .contains("\nunresolved = \"ignore\"  # the configuration ignores MUT205\n"),
+        "{report:#}"
+    );
 }
 
 /// A high ownership candidate takes `unresolved = "unique"`, the default, so its entry leaves the
 /// key out, unless a defaults table of its kind in the configuration sets another value: then
-/// the entry writes `"unique"` out, as the trial judged it.
+/// the entry writes `"unique"` out, as the trial judged it. So it is with `fail`: an entry
+/// writes `fail = true` only over a defaults table that sets `fail = false`, and fails the run.
 #[test]
 fn a_high_candidate_writes_the_default_unresolved_only_over_a_defaults_table() {
     let p = owners("recommend_contract_unique_defaults");
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nignore = [\"EFF201\"]\n\n\
-         [tool.heki.write-owners-defaults]\nunresolved = \"ignore\"\n",
+         [tool.heki.write-owners-defaults]\nunresolved = \"ignore\"\nfail = false\n",
     );
     let report = recommend_json(&p, &[]);
     let entry = |kind: &str, target: &str| candidate(&report, kind, target)["entry"].clone();
     let kind = entry("write-owners", "app.models.Order.kind");
-    assert_eq!(kind["unresolved"], json!("unique"), "{report:#}");
+    assert_eq!(
+        (&kind["unresolved"], &kind["fail"]),
+        (&json!("unique"), &json!(true)),
+        "{report:#}"
+    );
     let level = entry("read-owners", "app.models.Order._level");
-    assert_eq!(level.get("unresolved"), None, "{report:#}");
+    assert_eq!(
+        (level.get("unresolved"), level.get("fail")),
+        (None, None),
+        "{report:#}"
+    );
     let (_, out, _) = p.heki(&["recommend"]);
-    assert!(out.contains("unresolved = \"unique\"\n"), "{out}");
+    assert!(
+        out.contains("unresolved = \"unique\"\n  fail = true\n"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -1867,6 +1915,13 @@ fn reports_an_inline_suppression_drops_are_counted_apart() {
                 "1 report(s) of the trial are suppressed inline, and each may be a crossing of \
                  the contract"
             ),
+        ),
+        "{report:#}"
+    );
+    assert!(
+        (report["config_toml"].as_str().unwrap()).contains(
+            "\nunresolved = \"ignore\"  # heki may not see every write: 1 report(s) are \
+             suppressed inline\n"
         ),
         "{report:#}"
     );
@@ -2202,7 +2257,7 @@ fn a_subclass_writing_through_its_own_receiver_is_of_the_class_family() {
                                 their own receiver change these attributes after their object \
                                 is constructed: change them there, or ask a maintainer to change \
                                 this contract",
-                    "own-receiver": "allow", "fail": true}),
+                    "own-receiver": "allow"}),
             &json!("high")
         )
     );
@@ -2219,7 +2274,7 @@ fn a_subclass_writing_through_its_own_receiver_is_of_the_class_family() {
                "message": "only methods through their own receiver change these attributes \
                            after their object is constructed: change them there, or ask a \
                            maintainer to change this contract",
-               "own-receiver": "allow", "fail": true})
+               "own-receiver": "allow"})
     );
     // Every private attribute of `Base` is read only by its methods: one pattern names them. It
     // also names those of the subclasses and those added later, which their own methods read
@@ -2285,7 +2340,10 @@ fn a_subclass_writing_through_its_own_receiver_is_of_the_class_family() {
         "pyproject.toml",
         &applied(
             "[project]\nname = \"t\"\n",
-            &block.replace("own-receiver = \"allow\"\n", ""),
+            &(block.lines())
+                .filter(|line| !line.starts_with("own-receiver = "))
+                .map(|line| format!("{line}\n"))
+                .collect::<String>(),
         ),
     );
     let without = reports(&p);
@@ -2528,7 +2586,7 @@ fn a_wall_against_environment_reads_surrounds_the_modules_reaching_none() {
                "scopes": [{"modules": ["app.core.*"],
                            "exclude": ["app.core.rules.<module>"]}],
                "forbid": ["reads-environment"],
-               "message": ENVIRONMENT_MESSAGE, "fail": true})
+               "message": ENVIRONMENT_MESSAGE})
     );
     assert_eq!(block["evidence"]["audience"]["items"], json!(["app.cli"]));
     let notes: Vec<&str> = (report["notes"].as_array().unwrap().iter())
@@ -2799,6 +2857,28 @@ fn call_blocks(report: &Value) -> Vec<&Value> {
         .collect()
 }
 
+/// Two methods of a subclass in another module call `Ledger.record` through their own receiver:
+/// the table allows them with `own-receiver = "allow"` and names them in a comment.
+#[test]
+fn a_call_owners_table_names_the_methods_calling_through_their_own_receiver() {
+    let p = ledger("recommend_call_owners_own_receiver");
+    p.write(
+        "app/special.py",
+        "from app.ledger import Ledger\n\n\nclass Special(Ledger):\n    \
+         def again(self) -> None:\n        self.record(\"again\")\n\n    \
+         def twice(self) -> None:\n        self.record(\"one\")\n        self.record(\"two\")\n",
+    );
+    let report = recommend_json(&p, &[]);
+    let block = report["config_toml"].as_str().unwrap();
+    assert!(
+        block.contains(
+            "\nown-receiver = \"allow\"  # app.special.Special.again and 1 more call them \
+             through self\n"
+        ),
+        "{block}"
+    );
+}
+
 #[test]
 fn call_owners_candidates_are_the_methods_changing_their_object_their_module_calls() {
     let p = ledger("recommend_call_owners");
@@ -2828,8 +2908,7 @@ fn call_owners_candidates_are_the_methods_changing_their_object_their_module_cal
             &json!({"name": "methods called by app.ledger",
                     "targets": ["app.ledger.Index.put", "app.ledger.Ledger._recount",
                                 "app.ledger.Ledger.record"],
-                    "allowed-callers": ["app.ledger"], "message": message,
-                    "fail": true}),
+                    "allowed-callers": ["app.ledger"], "message": message}),
             &json!("high"),
             &json!({"MUT204": 0, "MUT207": 0}),
         ),
@@ -2974,7 +3053,7 @@ fn a_subclass_calling_through_its_own_receiver_allows_the_receiver() {
                                 their own receiver call these methods, which change their \
                                 object: call them from there, or ask a maintainer to change \
                                 this contract",
-                    "own-receiver": "allow", "fail": true}),
+                    "own-receiver": "allow"}),
             &json!("high")
         ),
         "{report:#}"

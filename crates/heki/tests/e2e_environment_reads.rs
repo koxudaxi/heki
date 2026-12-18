@@ -910,6 +910,68 @@ def sibling() -> object:
     assert_eq!(reported, expected);
 }
 
+/// A by-name import of a value of the module's table of string constants, or of a parameter
+/// whose `Literal` annotation lists the names, imports the project's own module when every name
+/// is one. A table or a `Literal` naming a module outside the project, and a name a caller
+/// passes as any `str`, read the environment.
+#[test]
+fn importing_a_table_value_or_a_literal_parameter_of_own_modules_reads_no_environment() {
+    let tables = r#"from importlib import import_module
+from typing import Literal
+
+_OWN = {"config": "pkg.config", "base": "pkg.parser.base"}
+_SIBLINGS = {"steps": ".steps"}
+_OUTSIDE = {"yaml": "yaml"}
+Own = Literal["pkg.config", "pkg.parser.base"]
+
+
+def own(kind: str) -> object:
+    return import_module(_OWN[kind])
+
+
+def sibling(kind: str) -> object:
+    return import_module(_SIBLINGS[kind], __package__)
+
+
+def every_own() -> list[object]:
+    return [import_module(name) for name in _OWN.values()]
+
+
+def literal_own(name: Own) -> object:
+    return import_module(name)
+
+
+def outside(kind: str) -> object:
+    return import_module(_OUTSIDE.get(kind))
+
+
+def literal_outside(name: Literal["yaml"]) -> object:
+    return import_module(name)
+
+
+def any_name(name: str) -> object:
+    return import_module(name)
+"#;
+    let mut tree = OWN_MODULES.to_vec();
+    tree.extend([
+        ("pkg/generate/__init__.py", ""),
+        ("pkg/generate/tables.py", tables),
+    ]);
+    let found = reports(
+        "env_table_names",
+        "forbid = [\"reads-environment\"]\n",
+        &tree,
+    );
+    let reported: Vec<(u64, &str)> = found
+        .iter()
+        .map(|(line, _, message, _)| (*line, message.split('`').nth(1).unwrap()))
+        .collect();
+    assert_eq!(
+        reported,
+        [(27, "outside"), (31, "literal_outside"), (35, "any_name")]
+    );
+}
+
 #[test]
 fn calls_of_importlib_stay_calls_for_call_targets() {
     let found = reports(

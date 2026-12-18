@@ -17,8 +17,8 @@ use crate::allowance_uses::AllowanceUses;
 use crate::allowance_uses::par;
 use crate::patterns::{ModuleIndex, PartIndex};
 use crate::{
-    CheckContext, DottedPattern, RuleConfigError, SitesByCaller, def_spellings, last_name,
-    module_of, split_last_dot,
+    CheckContext, DottedPattern, RuleConfigError, def_spellings, last_name, module_of,
+    split_last_dot,
 };
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
@@ -859,6 +859,7 @@ fn add_call_report<'c>(
         rule.note,
         message,
         chain,
+        &r.entering,
     );
 }
 
@@ -970,7 +971,7 @@ pub(crate) fn mut204<'c>(
     let references = if rules.iter().any(|r| r.references != References::Ignored) {
         cx.reference_sites_by_caller()
     } else {
-        SitesByCaller::default()
+        Cow::default()
     };
     let mut callers: Vec<&FuncKey> = sites.keys().chain(references.keys()).copied().collect();
     callers.sort();

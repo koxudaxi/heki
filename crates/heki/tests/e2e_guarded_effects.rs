@@ -4785,6 +4785,383 @@ fn correlated_isinstance_guards() {
     );
 }
 
+/// An attribute holding the caller's file or a file opened from a path, the second stored only
+/// under `isinstance(self._input, PathLike)` with `_input` bound in `__init__` alone: a method
+/// called on it runs the opened file's method only where the call's own block establishes that
+/// test, wherever the caller calls it from, as 0.31.0 read such a call: also behind a flag stored
+/// beside the file (`elif self._owned:`) and on the file a tuple assignment takes out (`file,
+/// self._file = self._file, None`). A project class's method beside a buffer's runs wherever the
+/// call is made: only a library method is left out. Where the store tests only the truth of
+/// `_input`, which a change in place may alter, where another method binds `_input` again, where
+/// another store opens a file under no test (also on another instance), where the constructor binds
+/// the tested attribute twice or a copy's namespace (also through a local holding it) takes another
+/// value of it, and where a dataclass field declares the file's class, the call may run the opened
+/// file's method wherever it is made.
+const BOUND: &str = r#"import asyncio
+import io
+from copy import copy
+from dataclasses import dataclass
+from io import BufferedReader
+from os import PathLike
+from pathlib import Path
+from typing import IO, cast
+
+
+class Source:
+    def __init__(self, src: object) -> None:
+        self._input = src
+        self._file = cast("IO[bytes]", src) if hasattr(src, "read") else None
+        self._owned = False
+
+    def open(self):
+        if isinstance(self._input, PathLike) and self._file is None:
+            try:
+                file = Path(self._input).open("rb")
+            except OSError:
+                raise
+            self._file, self._owned = file, True
+        if self._file is not None:
+            self._file.seek(0)
+        return self
+
+    def rewind(self):
+        if self._file is not None:
+            self._file.seek(0)
+
+    def close(self):
+        file, self._file = self._file, None
+        if file is not None:
+            file.close()
+
+    async def aopen(self):
+        return await asyncio.to_thread(self.open) if isinstance(self._input, PathLike) else self.open()
+
+    async def arewind(self):
+        if isinstance(self._input, PathLike):
+            await asyncio.to_thread(self.rewind)
+        else:
+            self.rewind()
+
+    async def arewind_path(self):
+        if isinstance(self._input, PathLike):
+            self.rewind()
+
+    async def arewind_any(self):
+        self.rewind()
+
+    async def aseek_path(self):
+        if isinstance(self._input, PathLike) and self._file is not None:
+            self._file.seek(0)  # EFF105
+
+    async def aclose(self):
+        self.close()
+
+
+async def arewind_of(s: Source):
+    if not isinstance(s._input, PathLike):
+        s.rewind()
+
+
+class Retargeted:
+    def __init__(self, src: object) -> None:
+        self._input = src
+        self._file = cast("IO[bytes]", src) if hasattr(src, "read") else None
+
+    def open(self):
+        if isinstance(self._input, PathLike):
+            self._file = Path(self._input).open("rb")
+
+    def retarget(self, src: object):
+        self._input = src
+
+    def rewind(self):
+        if self._file is not None:
+            self._file.seek(0)
+
+    async def arewind(self):
+        if not isinstance(self._input, PathLike):
+            self.rewind()  # EFF105
+
+
+class Truthy:
+    def __init__(self, src: object) -> None:
+        self._input = src
+        self._file = cast("IO[bytes]", src) if hasattr(src, "read") else None
+
+    def open(self):
+        if self._input:
+            self._file = Path(str(self._input)).open("rb")
+
+    def rewind(self):
+        if self._file is not None:
+            self._file.seek(0)
+
+    async def arewind(self):
+        if not self._input:
+            self.rewind()  # EFF105
+
+
+class Unguarded:
+    def __init__(self, src: object) -> None:
+        self._input = src
+        self._file = cast("IO[bytes]", src) if hasattr(src, "read") else None
+
+    def open(self):
+        if isinstance(self._input, PathLike):
+            self._file = Path(self._input).open("rb")
+
+    def reopen(self, name: str):
+        self._file = Path(name).open("rb")
+
+    def rewind(self):
+        if self._file is not None:
+            self._file.seek(0)
+
+    async def arewind(self):
+        if not isinstance(self._input, PathLike):
+            self.rewind()  # EFF105
+
+
+class Copied:
+    def __init__(self, src: object) -> None:
+        self._input = src
+        self._file = cast("IO[bytes]", src) if hasattr(src, "read") else None
+
+    def open(self):
+        if isinstance(self._input, PathLike):
+            self._file = Path(self._input).open("rb")
+
+    def copy(self, name: str):
+        other = Copied(self._input)
+        other._file = Path(name).open("rb")
+        return other
+
+    def rewind(self):
+        if self._file is not None:
+            self._file.seek(0)
+
+    async def arewind(self):
+        if not isinstance(self._input, PathLike):
+            self.rewind()  # EFF105
+
+
+class Opened:
+    def __init__(self, name: object) -> None:
+        self._path = Path(name)
+
+    def seek(self, at: int) -> int:
+        return len(self._path.read_bytes()) + at
+
+
+class Buffered:
+    def __init__(self, src: object) -> None:
+        self._input = src
+        self._file = io.BytesIO()
+
+    def open(self):
+        if isinstance(self._input, PathLike):
+            self._file = Opened(self._input)
+
+    def rewind(self):
+        self._file.seek(0)
+
+    def release(self):
+        del self._file
+
+    async def arewind(self):
+        if not isinstance(self._input, PathLike):
+            self.rewind()  # EFF105
+
+    async def arewind_any(self):
+        self.rewind()  # EFF105
+
+    async def aseek_path(self):
+        if isinstance(self._input, PathLike):
+            self._file.seek(0)  # EFF105
+
+
+class Consumed:
+    def __init__(self, path: str | None = None) -> None:
+        self.path = path
+        self.stream = io.BytesIO()
+        self.connect()
+        self.path = None
+
+    def connect(self):
+        if self.path is not None:
+            self.stream = Path(self.path).open("rb")
+
+    def rewind(self):
+        self.stream.seek(0)
+
+    async def reset(self):
+        if self.path is None:
+            self.rewind()  # EFF105
+
+
+class Cloned:
+    def __init__(self, path: str | None = None) -> None:
+        self.path = path
+        self.stream = io.BytesIO()
+
+    def connect(self):
+        if self.path is not None:
+            self.stream = Path(self.path).open("rb")
+
+    def clone(self, path: str | None = None):
+        result = copy(self)
+        result.__dict__.update(path=path)
+        return result
+
+    def renamed(self, path: str | None = None):
+        result = copy(self)
+        state = vars(result)
+        state["path"] = path
+        return result
+
+    def rewind(self):
+        self.stream.seek(0)
+
+    async def reset(self):
+        if self.path is None:
+            self.rewind()  # EFF105
+
+
+class Owned:
+    def __init__(self, src: object) -> None:
+        self._input = src
+        self._file = cast("IO[bytes]", src) if hasattr(src, "read") else None
+        self._owned = False
+
+    def open(self):
+        if isinstance(self._input, PathLike) and self._file is None:
+            self._file, self._owned = Path(self._input).open("rb"), True
+
+    def read(self) -> bytes:
+        return self._file.read() if self._file is not None else b""
+
+    def close(self):
+        if self._owned and self._file is not None:
+            file, self._file = self._file, None
+            self._owned = False
+            file.close()
+
+    @property
+    def owned(self) -> bool:
+        return self._owned
+
+    async def aread(self) -> bytes:
+        if self._owned:
+            return await asyncio.to_thread(self.read)
+        return self.read()
+
+
+class Sources:
+    def __init__(self) -> None:
+        self._all: list[Owned] = []
+
+    def close(self):
+        for s in self._all:
+            s.close()
+
+    async def aclose(self):
+        if any(s.owned for s in self._all):
+            return await asyncio.to_thread(self.close)
+        return self.close()
+
+
+@dataclass
+class Field:
+    src: object
+    file: IO[bytes] | BufferedReader | None = None
+
+    def open(self):
+        if isinstance(self.src, PathLike):
+            self.file = Path(self.src).open("rb")
+
+    def rewind(self):
+        if self.file is not None:
+            self.file.seek(0)
+
+    async def arewind(self):
+        if not isinstance(self.src, PathLike):
+            self.rewind()  # EFF105
+"#;
+
+/// A client of one of two classes, the library session stored only under a test of the token:
+/// where the call's block does not establish the test the session's method is left out, yet a
+/// claim that every target waits still counts it, so a call whose other target waits too is
+/// exact, and one whose other target does not wait is not reported where the test is not made.
+/// Where the block makes the test fail, the session's method does not run at all.
+const BOUND_CLIENTS: &str = r#"import requests
+
+
+class Client:
+    def get(self, url):
+        return requests.get(url)
+
+
+class Quiet:
+    def get(self, url):
+        return url
+
+
+class Worker:
+    def __init__(self, token: str | None):
+        self.token = token
+        self.client = Client()
+
+    def configure(self):
+        if self.token is not None:
+            self.client = requests.Session()
+
+    async def run(self, url):
+        return self.client.get(url)  # EFF101
+
+    async def run_anonymous(self, url):
+        if self.token is None:
+            return self.client.get(url)  # EFF101
+        return None
+
+
+class Idle:
+    def __init__(self, token: str | None):
+        self.token = token
+        self.client = Quiet()
+
+    def configure(self):
+        if self.token is not None:
+            self.client = requests.Session()
+
+    async def run(self, url):
+        return self.client.get(url)
+
+    async def run_signed(self, url):
+        if self.token is not None:
+            return self.client.get(url)  # EFF101 [heuristic]
+        return None
+"#;
+
+#[test]
+fn a_left_out_library_target_still_counts_where_every_target_waits() {
+    check_marks(
+        "guards_bound_clients",
+        &[("pkg/__init__.py", ""), ("pkg/clients.py", BOUND_CLIENTS)],
+        &[],
+        &["EFF101"],
+    );
+}
+
+#[test]
+fn a_class_an_attribute_holds_only_under_a_test_of_a_fixed_attribute() {
+    check_marks(
+        "guards_bound_attribute",
+        &[("pkg/__init__.py", ""), ("pkg/bound.py", BOUND)],
+        &["--extend-select", "EFF105"],
+        &["EFF105"],
+    );
+}
+
 // =============================================================== paths or buffers
 
 /// Helpers taking a path or a buffer: the file is opened (or the URL fetched) only on the path
@@ -5664,5 +6041,46 @@ async def caller(obj: Base):
     assert_eq!(
         got,
         vec![(20, "exact", "socket.gethostbyname, urllib.request.urlopen")]
+    );
+}
+
+/// A lock a helper also stores through a receiver of no class (`target.lock = ...`): a read of
+/// the attribute may then hold that store's value, and holds the lock `__init__` stores on every
+/// other path. The `with` still holds the lock.
+const OPEN_LOCK: &str = r#"import threading
+import urllib.request
+
+
+class Browser:
+    def __init__(self):
+        self.lock = threading.Lock()
+
+    def hard_restart(self):
+        urllib.request.urlopen("http://example.com")
+
+
+def heal(browser: Browser):
+    with browser.lock:
+        browser.hard_restart()  # EFF106
+"#;
+
+const OPEN_LOCK_STORE: &str = r#"import threading
+
+
+def install(target):
+    target.lock = threading.Lock()
+"#;
+
+#[test]
+fn a_lock_also_stored_through_an_untyped_receiver_is_held() {
+    check_marks(
+        "guards_open_lock",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/app.py", OPEN_LOCK),
+            ("pkg/install.py", OPEN_LOCK_STORE),
+        ],
+        &["--select", "EFF106"],
+        &["EFF106"],
     );
 }
