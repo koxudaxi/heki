@@ -8535,6 +8535,199 @@ fn an_attribute_has_the_type_every_store_into_an_instance_binds() {
     );
 }
 
+/// An attribute `__init__` establishes, read on an instance that may hold no value of its own:
+/// `__init__` stores it on some paths only, a method deletes it, or `__new__` made the instance
+/// alone, in this module or another. The read then finds what the class binds: a call a class
+/// body or the class object binds the name to (an instance of `Quiet`, also one of the same
+/// class as the stores) or what `__getattr__` gives makes the stores' join one candidate, and
+/// so does a store of the name through a parameter of no class in another module. A class-level `None`, a store of the same class through an annotated parameter, a
+/// store under a name of unknown value through a receiver of no class, and a base outside the
+/// project bind nothing else (R1), and the report stays exact.
+const OWN_VALUES: &str = r#"import threading
+import time
+
+
+class Quiet:
+    def send(self):
+        return 1
+
+
+class Loud:
+    def send(self):
+        time.sleep(1)
+
+
+class OnePath:
+    client = Quiet()
+
+    def __init__(self, flag):
+        if flag:
+            self.client = Loud()
+
+    async def handle(self):
+        self.client.send()  # EFF101 [heuristic]
+
+
+class Deleted:
+    client = Quiet()
+
+    def __init__(self):
+        self.client = Loud()
+
+    def reset(self):
+        del self.client
+
+    async def handle(self):
+        self.client.send()  # EFF101 [heuristic]
+
+
+class MadeElsewhere:
+    client = Quiet()
+
+    def __init__(self):
+        self.client = Loud()
+
+    async def handle(self):
+        self.client.send()  # EFF101 [heuristic]
+
+
+class Copied:
+    client = Quiet()
+
+    def __init__(self):
+        self.client = Loud()
+
+
+async def copy_blank():
+    first = Copied.__new__(Copied)
+    second = Copied()
+    second.client = first.client
+    second.client.send()  # EFF101 [heuristic]
+
+
+class SameClass:
+    client = Loud()
+
+    def __init__(self, flag):
+        if flag:
+            self.client = Loud()
+
+    async def handle(self):
+        self.client.send()  # EFF101 [heuristic]
+
+
+class OnClassObject:
+    def __init__(self, flag):
+        if flag:
+            self.stored_on_class = Loud()
+
+    async def handle(self):
+        self.stored_on_class.send()  # EFF101 [heuristic]
+
+
+OnClassObject.stored_on_class = Quiet()
+
+
+class Missing:
+    def __init__(self, flag):
+        if flag:
+            self.client = Loud()
+
+    def __getattr__(self, name):
+        return Quiet()
+
+    async def handle(self):
+        self.client.send()  # EFF101 [heuristic]
+
+
+class Swapped:
+    def __init__(self):
+        self.swapped = Loud()
+
+    async def handle(self):
+        self.swapped.send()  # EFF101 [heuristic]
+
+
+class Plain:
+    def __init__(self):
+        self.client = Loud()
+
+    async def handle(self):
+        self.client.send()  # EFF101
+
+
+class NoneFirst:
+    client = None
+
+    def __init__(self):
+        self.client = Loud()
+
+    async def handle(self):
+        self.client.send()  # EFF101
+
+
+class TypedSwap:
+    def __init__(self):
+        self.typed = Loud()
+
+    async def handle(self):
+        self.typed.send()  # EFF101
+
+
+class Configured:
+    def __init__(self):
+        self.sink = Loud()
+
+    async def handle(self):
+        self.sink.send()  # EFF101
+
+
+class Threaded(threading.Thread):
+    def __init__(self, flag):
+        super().__init__()
+        if flag:
+            self.client = Loud()
+
+    async def handle(self):
+        self.client.send()  # EFF101
+"#;
+
+const OWN_VALUE_MAKERS: &str = r#"from pkg.own_values import MadeElsewhere, Quiet, TypedSwap
+
+
+def blank():
+    return MadeElsewhere.__new__(MadeElsewhere)
+
+
+def make():
+    return Quiet()
+
+
+def swap(owner):
+    owner.swapped = make()
+
+
+def swap_typed(owner: TypedSwap):
+    owner.typed = TypedSwap().typed
+
+
+def configure(target, **hooks):
+    for name, hook in hooks.items():
+        setattr(target, name, hook)
+"#;
+
+#[test]
+fn an_attribute_read_is_one_candidate_where_the_instance_may_hold_no_value_of_its_own() {
+    check_marks(
+        "own_values",
+        &[
+            ("pkg/own_values.py", OWN_VALUES),
+            ("pkg/own_value_makers.py", OWN_VALUE_MAKERS),
+        ],
+        &["EFF101"],
+    );
+}
+
 /// Attributes only methods other than `__init__` store (`setup_method`, `connect`), or only
 /// other receivers of the class: the join of every store types them where a read before the
 /// stores run finds nothing, also a store that reads the attribute another store of the same

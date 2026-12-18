@@ -18914,7 +18914,7 @@ impl Val {
     /// The value calls through the value resolve on: the one a [`Val::Open`] holds, any other
     /// as it is. Only resolution reads through: whether the targets found are every target is
     /// asked of the value itself, and an open one never has every target.
-    pub(crate) fn closed(&self) -> &Val {
+    pub fn closed(&self) -> &Val {
         match self {
             Val::Open(held) => held,
             _ => self,

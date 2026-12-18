@@ -7336,12 +7336,13 @@ impl ProjectDecls {
     /// instance without `__init__`), and the read then finds what the classes bind. So only
     /// where, over the classes of its family ([`Self::instance_family`]), each body binds the
     /// name to nothing but a constant or a display (`ClassDecl::code_attrs`) and defines neither
-    /// `__getattr__` nor `__getattribute__`, no code binds the name or one of those hooks on a
-    /// class object once the body has run ([`Self::bound_after_body`]), and no module stores the
-    /// name through a receiver of no class heki knows ([`Self::attr_stored_untyped_by_name`]).
-    /// A store under a name of unknown value binds none of them, and a base outside the project
-    /// or a metaclass binds none either (R1). The answer is kept for the life of the indexes, as
-    /// [`Self::found_before_stores`]'s.
+    /// `__getattr__` nor `__getattribute__`, no code binds one of those hooks once the body has
+    /// run ([`Self::bound_after_body`]), no store binds the name through a receiver that may be
+    /// a class object (`Owner.client = v`, `cls.client = v`, [`Self::bound_on_classes`]), and no
+    /// module stores the name through a receiver of no class heki knows
+    /// ([`Self::attr_stored_untyped_by_name`]). A store under a name of unknown value binds none
+    /// of them, and a base outside the project or a metaclass binds none either (R1). The answer
+    /// is kept for the life of the indexes, as [`Self::found_before_stores`]'s.
     pub(crate) fn reads_only_stored(&self, class: &str, attr: &str) -> bool {
         let class = self.canonical(class);
         let key = (class.clone(), attr.to_owned());
@@ -7352,8 +7353,8 @@ impl ProjectDecls {
                 d.code_attrs.contains(attr) || hooks.iter().any(|h| d.body_binds(h))
             };
             !self.attr_stored_untyped_by_name(attr)
-                && !(std::iter::once(attr).chain(hooks))
-                    .any(|name| self.bound_after_body(&family, name, Asker::Tests))
+                && !self.bound_on_classes(attr, Asker::Tests)
+                && !(hooks.iter()).any(|h| self.bound_after_body(&family, h, Asker::Tests))
                 && !(family.iter()).filter_map(|c| self.class(c)).any(binds_code)
         })
     }

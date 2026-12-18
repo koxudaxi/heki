@@ -812,9 +812,10 @@ fn attr_state(
     }
 }
 
-/// The builtin container kind of a value heki types as one.
+/// The builtin container kind of a value heki types as one, also as one candidate
+/// ([`Val::closed`]).
 fn container(types: &FxHashMap<VarId, Val>, var: VarId) -> Option<ContainerKind> {
-    match types.get(&var) {
+    match types.get(&var).map(Val::closed) {
         Some(Val::Inst(class, _)) => ContainerKind::of_class(class),
         _ => None,
     }
@@ -952,10 +953,10 @@ pub fn untaken_lazy_inits(
 }
 
 /// Whether `var` is a thread lock: typed as an instance of a catalog class flagged
-/// `sync_lock_or_tx`. A variable a closure reads is typed so when the enclosing function binds it
-/// to one and no nested scope rebinds it.
+/// `sync_lock_or_tx`, also as one candidate ([`Val::closed`]). A variable a closure reads is typed
+/// so when the enclosing function binds it to one and no nested scope rebinds it.
 fn is_thread_lock(tcx: &TypeCtx<'_>, types: &FxHashMap<VarId, Val>, var: VarId) -> bool {
-    match types.get(&var) {
+    match types.get(&var).map(Val::closed) {
         Some(Val::Inst(class, _)) => tcx.catalog(class).is_some_and(|e| e.sync_lock_or_tx),
         _ => false,
     }
