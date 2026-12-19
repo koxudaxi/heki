@@ -1266,6 +1266,572 @@ fn a_store_a_read_may_run_before_leaves_the_getter_one_candidate() {
     );
 }
 
+/// Classes of another module whose module body stores, past their bodies, on every path, what a
+/// call makes under the name of a getter of `Service`, and reads of them.
+const GETTERS_STORED_VALUES: &str = r#"import requests
+
+from pkg import service
+from pkg.service import Local, Remote, Service
+
+
+class Closer(Remote):
+    pass
+
+
+class Renewed(Remote):
+    def __new__(cls):
+        return Local()
+
+
+def make_remote() -> Remote:
+    return Remote()
+
+
+async def make_later() -> Remote:
+    return Remote()
+
+
+class Factory:
+    @staticmethod
+    def remote() -> Remote:
+        return Remote()
+
+
+RemoteClass = service.Remote
+
+
+class Shared(Service):
+    pass
+
+
+Shared.typed = Remote()
+
+
+class Near(Service):
+    pass
+
+
+Near.typed = Closer()
+
+
+class Dotted(Service):
+    pass
+
+
+Dotted.typed = service.Remote()
+
+
+class Via(Service):
+    pass
+
+
+Via.typed = RemoteClass()
+
+
+class Made(Service):
+    pass
+
+
+Made.typed = make_remote()
+
+
+class Built(Service):
+    pass
+
+
+Built.typed = Factory.remote()
+
+
+class Quieted(Service):
+    pass
+
+
+Quieted.typed = Local()
+
+
+class Fresh(Service):
+    pass
+
+
+Fresh.typed = Renewed()
+
+
+class Later(Service):
+    pass
+
+
+Later.typed = make_later()
+
+
+class Cleared(Service):
+    pass
+
+
+Cleared.typed = None
+
+
+class Held(Service):
+    def __init__(self):
+        self.typed = Local()
+
+
+Held.typed = Remote()
+
+
+class Owned:
+    def __init__(self):
+        self.typed = Local()
+
+    @property
+    def typed(self) -> Remote:
+        return Remote()
+
+
+Owned.typed = Remote()
+
+
+class Kept(Service):
+    pass
+
+
+Kept.typed = Remote()
+
+
+class Sessions:
+    @property
+    def session(self) -> requests.Session:
+        return requests.Session()
+
+
+class SharedSession(Sessions):
+    pass
+
+
+SharedSession.session = requests.Session()
+
+
+async def what_the_annotated_class_makes():
+    Shared().typed.send()  # EFF101
+
+
+async def what_a_subclass_of_it_makes():
+    Near().typed.send()  # EFF101
+
+
+async def through_its_module():
+    Dotted().typed.send()  # EFF101
+
+
+async def through_another_name_of_it():
+    Via().typed.send()  # EFF101
+
+
+async def what_a_function_returns():
+    Made().typed.send()  # EFF101
+
+
+async def what_a_static_method_returns():
+    Built().typed.send()  # EFF101
+
+
+async def what_the_annotated_library_class_makes(url):
+    SharedSession().session.get(url)  # EFF101
+
+
+async def what_another_class_makes():
+    Quieted().typed.send()
+
+
+async def what_a_class_defining_new_makes():
+    Fresh().typed.send()
+
+
+async def what_an_async_function_returns():
+    Later().typed.send()
+
+
+async def over_none():
+    Cleared().typed.send()
+
+
+async def what_its_init_stores():
+    Held().typed.send()
+
+
+async def what_the_init_of_the_getter_class_stores():
+    Owned().typed.send()  # EFF101 [heuristic]
+
+
+async def what_code_stores_on_the_instance():
+    kept = Kept()
+    kept.typed = Local()
+    kept.typed.send()  # EFF101 [heuristic]
+"#;
+
+/// A module that binds the name of the class it calls again in a function (`global`) before the
+/// store on the class object, so the call makes an instance of another class.
+const GETTERS_STORED_SWAPPED: &str = r#"from pkg.service import Local, Remote, Service
+
+
+def swap():
+    global Remote
+    Remote = Local
+
+
+swap()
+
+
+class Swapped(Service):
+    pass
+
+
+Swapped.typed = Remote()
+
+
+async def through_a_name_a_function_binds_again():
+    Swapped().typed.send()
+"#;
+
+/// A store on the class object past its body, on every path, of what a call of the class a
+/// getter's return annotation names makes, of a project subclass of it, or of a function its
+/// declarations say returns one, gives a read the annotation, as a class body binding it does.
+/// What a call of another class, of a class defining `__new__`, of an `async def`, or of a name
+/// code binds again makes, and `None`, hide the getter. Where code stores the name on an instance
+/// (in `__init__`, through a local), the instance's own value comes first: what `__init__` stores
+/// before the getter's class, else the annotation as one candidate.
+#[test]
+fn a_store_on_the_class_object_of_what_the_annotated_class_makes_keeps_the_annotation() {
+    check_marks(
+        "class_object_getters_values",
+        &[
+            ("pkg/service.py", GETTERS),
+            ("pkg/values.py", GETTERS_STORED_VALUES),
+            ("pkg/swapped.py", GETTERS_STORED_SWAPPED),
+        ],
+        &["EFF101"],
+    );
+}
+
+/// Classes whose module body stores what a call of the annotated class makes over a getter, whose
+/// instances may hold a value of their own under the name, and reads of them.
+const GETTERS_STORED_HELD: &str = r#"from dataclasses import dataclass, field
+
+from pkg.service import Local, Remote, Service
+
+
+class Base(Service):
+    pass
+
+
+Base.typed = Remote()
+
+
+@dataclass
+class Quiet(Base):
+    typed: Local = field(default_factory=Local)
+
+
+async def a_field_of_a_subclass(base: Base):
+    base.typed.send()  # EFF101 [heuristic]
+
+
+class Same(Service):
+    pass
+
+
+Same.typed = Remote()
+
+
+async def a_store_of_the_annotated_class():
+    same = Same()
+    same.typed = Remote()
+    same.typed.send()  # EFF101
+
+
+class Shared(Service):
+    pass
+
+
+Shared.typed = Remote()
+
+
+class Own(Shared):
+    def __init__(self):
+        self.typed = Local()
+
+    async def past_its_own(self):
+        super().typed.send()  # EFF101
+
+
+class Filled(Service):
+    pass
+
+
+Filled.typed = Remote()
+
+
+async def a_namespace_updated_from_a_mapping(values):
+    filled = Filled()
+    vars(filled).update({"typed": Local()})
+    filled.typed.send()  # EFF101 [heuristic]
+
+
+class Named(Service):
+    def __init__(self, host, port):
+        self.__dict__.update({"host": host, "port": port})
+
+
+Named.typed = Remote()
+
+
+async def a_namespace_updated_under_other_literal_keys(named: Named):
+    named.typed.send()  # EFF101
+
+
+class Listed(Service):
+    def __init__(self, host):
+        self.__dict__.update({"host": host, **host.options})
+
+
+Listed.typed = Remote()
+
+
+async def a_namespace_updated_from_an_unpacked_mapping(listed: Listed):
+    listed.typed.send()  # EFF101 [heuristic]
+
+
+class Shown(Service):
+    def __init__(self, host):
+        options = {"host": host}
+        self.shown = str(options)
+        self.__dict__.update(options)
+
+
+Shown.typed = Remote()
+
+
+async def a_namespace_updated_from_a_display_other_code_reads(shown: Shown):
+    shown.typed.send()  # EFF101 [heuristic]
+
+
+class Thawed(Service):
+    def __getstate__(self):
+        return {"typed": Local()}
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+
+
+Thawed.typed = Remote()
+
+
+async def a_state_that_adds_the_name(thawed: Thawed):
+    thawed.typed.send()  # EFF101 [heuristic]
+
+
+class Hooked(Service):
+    def __getattribute__(self, name):
+        return Local()
+
+
+Hooked.typed = Remote()
+
+
+def give(hooked: Hooked):
+    hooked.typed = Remote()
+
+
+async def past_a_hook(hooked: Hooked):
+    hooked.typed.send()  # EFF101 [heuristic]
+
+
+class Global(Service):
+    pass
+
+
+Global.typed = Remote()
+GLOBAL = Global()
+
+
+def refill(it: Global):
+    it.typed = Remote()
+
+
+async def a_store_through_a_global_of_the_module():
+    GLOBAL.typed.send()  # EFF101 [heuristic]
+
+
+class Tested(Service):
+    pass
+
+
+Tested.typed = Remote()
+
+
+def renew(tested: Tested):
+    tested.typed = Remote()
+
+
+async def what_only_tests_replace(tested: Tested):
+    tested.typed.send()  # EFF101
+
+
+class Patched(Service):
+    pass
+
+
+Patched.typed = Remote()
+
+
+async def what_only_a_test_updates(patched: Patched):
+    patched.typed.send()  # EFF101
+
+
+class Renewed(Service):
+    pass
+
+
+Renewed.typed = Remote()
+
+
+async def what_another_module_renews_and_a_test_replaces(renewed: Renewed):
+    renewed.typed.send()  # EFF101
+"#;
+
+/// Another module storing another class through the global of [`GETTERS_STORED_HELD`], and the
+/// annotated class on the instances of one of its classes.
+const GETTERS_STORED_HELD_GLOBAL: &str = r#"from pkg import held
+from pkg.service import Local, Remote
+
+
+def quiet():
+    held.GLOBAL.typed = Local()
+
+
+def renew(renewed: held.Renewed):
+    renewed.typed = Remote()
+"#;
+
+/// A test module whose stores and subclasses only its own code sees.
+const GETTERS_STORED_HELD_TEST: &str = r#"from pkg.held import Patched, Renewed, Tested
+from pkg.service import Local
+
+
+class Fake(Tested):
+    def __init__(self):
+        self.typed = Local()
+
+
+def test_replaces():
+    tested = Tested()
+    tested.typed = Local()
+    tested.typed.send()
+
+
+def test_updates():
+    patched = Patched()
+    patched.__dict__.update({"typed": Local()})
+    patched.typed.send()
+
+
+def test_replaces_what_production_stores():
+    renewed = Renewed()
+    renewed.typed = Local()
+    renewed.typed.send()
+"#;
+
+/// A store through a receiver of no class heki knows, which an `isinstance` test narrows.
+const GETTERS_STORED_UNTYPED: &str = r#"from pkg.service import Local, Remote, Service
+
+
+class Shared(Service):
+    def reset(self):
+        self.typed = Remote()
+
+
+Shared.typed = Remote()
+
+
+def offline(component: object):
+    if isinstance(component, Shared):
+        component.typed = Local()
+
+
+async def what_any_receiver_may_store(shared: Shared):
+    shared.typed.send()  # EFF101 [heuristic]
+"#;
+
+/// A store under a name heki cannot read through a receiver of no class heki knows.
+const GETTERS_STORED_UNNAMED: &str = r#"from pkg.service import Local, Remote, Service
+
+
+class Shared(Service):
+    pass
+
+
+Shared.typed = Remote()
+
+
+def fill(component, values):
+    for name, value in values.items():
+        setattr(component, name, value)
+
+
+async def what_any_receiver_may_store_under_any_name(shared: Shared):
+    fill(shared, {"typed": Local()})
+    shared.typed.send()  # EFF101 [heuristic]
+"#;
+
+/// The same stores in a test module alone.
+const GETTERS_STORED_UNTYPED_TEST: &str = r#"from pkg.service import Local
+
+
+def stub(component):
+    component.typed = Local()
+
+
+def fill(component, name):
+    setattr(component, name, Local())
+"#;
+
+/// Past a store on the class object over a getter, an instance's own value comes first, so a
+/// read has the getter's annotation joined with what code stores on the instances: exact where
+/// every store binds the annotated class, one candidate where one binds another class (a
+/// dataclass field of a subclass), a name heki cannot read, a state adding the name, through a
+/// global of another module, or through a receiver that may be any instance, and where a
+/// `__getattribute__` runs first. `super()` reads past the instance. Production code sees no store
+/// and no subclass of a test module.
+#[test]
+fn what_instances_hold_past_a_store_on_the_class_object_joins_the_annotation() {
+    check_marks(
+        "class_object_getters_held",
+        &[
+            ("pkg/service.py", GETTERS),
+            ("pkg/held.py", GETTERS_STORED_HELD),
+            ("pkg/quiet.py", GETTERS_STORED_HELD_GLOBAL),
+            ("tests/test_held.py", GETTERS_STORED_HELD_TEST),
+            ("tests/test_stub.py", GETTERS_STORED_UNTYPED_TEST),
+        ],
+        &["EFF101"],
+    );
+    check_marks(
+        "class_object_getters_untyped",
+        &[
+            ("pkg/service.py", GETTERS),
+            ("pkg/untyped.py", GETTERS_STORED_UNTYPED),
+        ],
+        &["EFF101"],
+    );
+    check_marks(
+        "class_object_getters_unnamed",
+        &[
+            ("pkg/service.py", GETTERS),
+            ("pkg/unnamed.py", GETTERS_STORED_UNNAMED),
+        ],
+        &["EFF101"],
+    );
+}
+
 /// A transaction class whose methods the module binds again past the class body: to a function
 /// on every path (of the module, or imported), which the calls then run instead of the body's
 /// `flush`, or to what a call returns, in a function, or on some paths, where they may still run

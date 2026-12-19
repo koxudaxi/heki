@@ -1534,6 +1534,42 @@ fn the_classes_storing_into_a_deep_subclass_chain_are_walked_once() {
     assert_eq!(blocking(check_linear(SCALE, shape)), 1);
 }
 
+/// A class whose module stores a shared object over an inherited getter and whose `__setstate__`
+/// restores the namespace, with many subclasses, and as many functions reading it on a value of
+/// the class, and on one of each subclass: what the instances may hold of their own is found once
+/// per class read (`ProjectDecls::held_on_instances`), not over every subclass for every read.
+#[test]
+fn what_the_instances_of_a_wide_family_hold_is_found_once_per_class() {
+    let shape = |k: usize| {
+        let n = 100 * k;
+        let mut lines = vec![
+            "import time\n\n\nclass Remote:\n    def send(self) -> None:\n        time.sleep(1)"
+                .to_owned(),
+            "\n\nclass Service:\n    @property\n    def client(self) -> Remote:\n        return Remote()"
+                .to_owned(),
+            "\n\nclass Shared(Service):\n    def __setstate__(self, state):\n        self.__dict__.update(state)\n\n\nShared.client = Remote()".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("\n\nclass Handler{i}(Shared):\n    pass"));
+        }
+        for i in 0..n {
+            for (name, class) in [
+                ("base", "Shared".to_owned()),
+                ("own", format!("Handler{i}")),
+            ] {
+                lines.push(format!(
+                    "\n\nasync def {name}{i}(s: {class}) -> None:\n    s.client.send()"
+                ));
+            }
+        }
+        let p = Project::new(&format!("bounds_held_on_instances_{k}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let blocking = |found: Vec<Value>| found.iter().filter(|d| d["rule_code"] == "EFF101").count();
+    assert_eq!(blocking(check_linear(SCALE, shape)), 1);
+}
+
 /// A base whose `__init__` gives `self` a new subclass of its own class, with many subclasses
 /// whose async methods each call a method of their own through `self`: whether making the new
 /// class may run code binding the method walks at most a bounded number of the subclasses per

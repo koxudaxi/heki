@@ -179,8 +179,9 @@ const NAMELESS_BASES: &[&str] = &[
 pub(super) const SETSTATE_KEY: &str = "__setstate__";
 
 /// The key of the declarations' read log ([`super::KeyKind::GrownGlobal`]) an answer of
-/// [`ProjectDecls::attr_stored_untyped`] or [`ProjectDecls::attr_stored_untyped_by_name`] notes:
-/// the attribute after a dot, which no fqn starts with.
+/// [`ProjectDecls::attr_stored_untyped`], [`ProjectDecls::attr_stored_untyped_by_name`] or
+/// [`ProjectDecls::stored_on_any_instance`] notes: the attribute after a dot, which no fqn starts
+/// with.
 fn untyped_key(attr: &str) -> String {
     format!(".{attr}")
 }
@@ -819,6 +820,7 @@ struct Foreign {
     attrs: BTreeMap<String, BTreeMap<String, ForeignStore>>,
     unnamed: BTreeSet<String>,
     untyped: BTreeSet<String>,
+    untyped_on_instances: BTreeSet<String>,
     untyped_callables: BTreeSet<String>,
     param_callables: BTreeSet<(String, u8, String)>,
     param_globals: BTreeMap<(String, u8, String), ForeignStore>,
@@ -909,6 +911,7 @@ impl Foreign {
                 .collect(),
             unnamed: self.unnamed,
             untyped_attrs: self.untyped,
+            untyped_on_instances: self.untyped_on_instances,
             untyped_callables: self.untyped_callables,
             param_callables: self.param_callables,
             untyped_any_callables: self.untyped_any_callables,
@@ -4217,6 +4220,24 @@ impl<'c, 'f> Classifier<'c, 'f> {
         self.traced(|def| key_name(self.cx, self.s.f, var, def, &self.vals))
     }
 
+    /// The names and the values `ns.update(other)` stores where `other` is a dict display
+    /// written in the call (`ns.update({"host": host})`), which no code changes before it, whose
+    /// keys are string literals: those of `ns.update(host=host)`.
+    fn display_entries(&self, other: VarId) -> Option<Vec<(String, VarId)>> {
+        let shape = &self.s.shape;
+        let InstKind::DictLiteral { entries, .. } = &shape.inst(other)?.kind else {
+            return None;
+        };
+        (entries.iter())
+            .map(|entry| match entry {
+                heki_ir::DictEntry::KeyValue { key, value, .. } => {
+                    Some((shape.str_const(*key)?.to_owned(), *value))
+                }
+                heki_ir::DictEntry::Unpack { .. } => None,
+            })
+            .collect()
+    }
+
     /// The names the keys of `other` name, stored by `ns.update(other)` ([`update_keys`]).
     fn update_keys(&self, other: VarId) -> AttrName<'static> {
         self.traced(|def| update_keys(self.cx, self.s.f, other, def, &self.vals))
@@ -4987,6 +5008,11 @@ impl<'c, 'f> Classifier<'c, 'f> {
             .filter(|_| self.s.f.owner_class_qualname.is_none());
         if holders.is_empty() {
             out.foreign.untyped.insert(attr.to_owned());
+            // Through a global, the store is filed under the classes the global holds
+            // ([`ProjectDecls::file_stores_through_globals`]).
+            if self.class_objects(obj).is_empty() && self.global_receiver(obj).is_none() {
+                (out.foreign.untyped_on_instances).insert(attr.to_owned());
+            }
             if guarded == Guard::Skipped {
                 out.foreign.untyped_past_guard.insert(attr.to_owned());
             }
@@ -5351,6 +5377,10 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 }
             }
             NamespaceOp::StoresAny { value } => {
+                if let Some(entries) = value.and_then(|other| self.display_entries(other)) {
+                    ops.named.extend(entries);
+                    return;
+                }
                 let name = value.map_or(AttrName::Unknown, |other| self.update_keys(other));
                 ops.unnamed.push((value, name));
             }
@@ -6336,22 +6366,29 @@ fn restore_stores(cx: &TypeCtx<'_>, f: &IrFunction) -> RestoreStores {
     }
 }
 
+/// What modules store into the attributes of the instances of another module's class, by the
+/// canonical class and the attribute.
+type StoredAttrs = FxHashMap<String, FxHashMap<String, StoredElsewhere>>;
+
 /// What project modules store into the globals of other modules and into the instances of
 /// their classes ([`ModuleDecls::stores_elsewhere`]), joined by what they store into, and the
 /// names whose [`ModuleDecls::store_fallbacks`] hold, by module, in each module they store into.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Elsewhere {
     globals: Metered<FxHashMap<String, StoredElsewhere>, tables::ElsewhereGlobals>,
-    attrs: Metered<FxHashMap<String, FxHashMap<String, StoredElsewhere>>, tables::ElsewhereAttrs>,
+    attrs: Metered<StoredAttrs, tables::ElsewhereAttrs>,
+    /// The same of the stores test modules make, which run only under the test runner
+    /// ([`ProjectDecls::attr_elsewhere`]).
+    attrs_in_tests: Metered<StoredAttrs, tables::ElsewhereAttrsInTests>,
     /// The attributes a module binds on the instances of a class of another module, by canonical
-    /// class, with the code that sees the store ([`seen_by`]): through a receiver the module
-    /// types with the class (`client = api.Service()`, `client.fetch = fake`), or through a
-    /// global holding an instance of it (`api.service.fetch = fake`,
-    /// [`ProjectDecls::file_stores_through_globals`]). A deletion or a change in place of the
-    /// object leaves what the class binds ([`ProjectDecls::bound_on_instances`]).
+    /// class, with the code that sees the stores ([`OnInstances`]). A deletion or a change in
+    /// place of the object leaves what the class binds ([`ProjectDecls::bound_on_instances`]).
     on_instances:
-        Metered<FxHashMap<String, FxHashMap<String, Asker>>, tables::ElsewhereOnInstances>,
-    unnamed: Metered<FxHashSet<String>, tables::ElsewhereUnnamed>,
+        Metered<FxHashMap<String, FxHashMap<String, OnInstances>>, tables::ElsewhereOnInstances>,
+    /// The modules and the classes of other modules some module stores into under a name heki
+    /// cannot read ([`StoresElsewhere::unnamed`]), with the code that sees the store
+    /// ([`seen_by`]): into a module, a test module's store is in [`Self::unnamed_in_tests`].
+    unnamed: Metered<FxHashMap<String, Asker>, tables::ElsewhereUnnamed>,
     /// The globals of other modules a test module stores into by name, or whose object it
     /// changes in place (`cfg.HANDLERS["run"] = f`), joined as [`Self::globals`] are: a store for
     /// the code of test modules alone ([`ProjectDecls::global_type`],
@@ -6369,6 +6406,10 @@ pub(super) struct Elsewhere {
     /// The attributes some module stores through a receiver of no class heki knows
     /// ([`StoresElsewhere::untyped_attrs`]).
     untyped_attrs: Metered<FxHashSet<String>, tables::ElsewhereUntypedAttrs>,
+    /// Those of them some module stores through a receiver that may be an instance
+    /// ([`StoresElsewhere::untyped_on_instances`]), with the code that sees the store
+    /// ([`seen_by`]).
+    untyped_on_instances: Metered<FxHashMap<String, Asker>, tables::ElsewhereUntypedOnInstances>,
     /// The attributes some module stores a named object to through a receiver of no class
     /// ([`StoresElsewhere::untyped_callables`]), with the code that sees the store ([`seen_by`]).
     untyped_callables: Metered<FxHashMap<String, Asker>, tables::ElsewhereUntypedCallables>,
@@ -6380,8 +6421,8 @@ pub(super) struct Elsewhere {
     /// ([`StoresElsewhere::untyped_past_guard`]).
     untyped_past_guard: Metered<FxHashSet<String>, tables::ElsewhereUntypedPastGuard>,
     /// Some module stores under a name heki cannot read through such a receiver
-    /// ([`StoresElsewhere::untyped_unnamed`]).
-    untyped_unnamed: bool,
+    /// ([`StoresElsewhere::untyped_unnamed`]), with the code that sees the store ([`also_by`]).
+    untyped_unnamed: Option<Asker>,
     /// One such store gets past the guard ([`StoresElsewhere::untyped_unnamed_past_guard`]).
     untyped_unnamed_past_guard: bool,
     /// The attributes some module deletes through such a receiver
@@ -6429,6 +6470,30 @@ pub(super) struct Elsewhere {
     /// ([`ProjectDecls::param_stored`]): a class statement reading its base through the name,
     /// and a value read through it, stay what the import gave.
     param_stores: Metered<FxHashMap<String, Asker>, tables::ElsewhereParamStores>,
+}
+
+/// The code that sees the stores of one attribute on the instances of a class of another module
+/// ([`seen_by`]), `None` where no module stores it so ([`Elsewhere::on_instances`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct OnInstances {
+    /// Through a receiver the module types with the class (`client = api.Service()`,
+    /// `client.fetch = fake`): [`Elsewhere::attrs`] holds the type of what it binds.
+    typed: Option<Asker>,
+    /// Through a global holding an instance of the class (`api.service.fetch = fake`,
+    /// [`ProjectDecls::file_stores_through_globals`]): no type of what it binds is kept.
+    through_global: Option<Asker>,
+}
+
+/// Whether the code `asker` names sees a store the code `by` sees makes ([`sees`]).
+fn seen(by: Option<Asker>, asker: Asker) -> bool {
+    by.is_some_and(|by| sees(by, asker))
+}
+
+/// `seen` with a store of a module whose code `by` names ([`seen_by`]).
+fn also_by(seen: &mut Option<Asker>, by: Asker) {
+    if by == Asker::Production || seen.is_none() {
+        *seen = Some(by);
+    }
 }
 
 /// The keys some module stores under, each with the code that sees the store ([`seen_by`]).
@@ -6620,17 +6685,22 @@ impl Elsewhere {
                 .into_iter()
                 .cloned(),
         );
-        for class in self.attrs.keys().chain(after.attrs.keys()) {
-            if self.attrs.get(class) != after.attrs.get(class) {
-                out.insert(class.clone());
-            }
-        }
+        out.extend(changed_keys(&self.attrs, &after.attrs).into_iter().cloned());
+        out.extend(
+            changed_keys(&self.attrs_in_tests, &after.attrs_in_tests)
+                .into_iter()
+                .cloned(),
+        );
         out.extend(
             changed_keys(&self.on_instances, &after.on_instances)
                 .into_iter()
                 .cloned(),
         );
-        out.extend(names_in_one(&self.unnamed, &after.unnamed).cloned());
+        out.extend(
+            changed_keys(&self.unnamed, &after.unnamed)
+                .into_iter()
+                .cloned(),
+        );
         out.extend(
             changed_keys(&self.handed_on, &after.handed_on)
                 .into_iter()
@@ -6639,6 +6709,8 @@ impl Elsewhere {
         out.extend(names_in_one(&self.unnamed_in_tests, &after.unnamed_in_tests).cloned());
         let untyped = names_in_one(&self.untyped_attrs, &after.untyped_attrs);
         out.extend(untyped.map(|attr| untyped_key(attr)));
+        let on_any = changed_keys(&self.untyped_on_instances, &after.untyped_on_instances);
+        out.extend(on_any.into_iter().map(|attr| untyped_key(attr)));
         let callables = changed_keys(&self.untyped_callables, &after.untyped_callables);
         out.extend(callables.into_iter().map(|attr| untyped_callable_key(attr)));
         let any = changed_keys(&self.untyped_any_callables, &after.untyped_any_callables);
@@ -6758,6 +6830,12 @@ impl ProjectDecls {
             };
             out.untyped_attrs
                 .extend(stores.untyped_attrs.iter().cloned());
+            for attr in &stores.untyped_on_instances {
+                seen_by(
+                    out.untyped_on_instances.entry(attr.clone()),
+                    Asker::of(m.test_module),
+                );
+            }
             for attr in &stores.untyped_callables {
                 seen_by(
                     out.untyped_callables.entry(attr.clone()),
@@ -6770,7 +6848,9 @@ impl ProjectDecls {
                     Asker::of(m.test_module),
                 );
             }
-            out.untyped_unnamed |= stores.untyped_unnamed;
+            if stores.untyped_unnamed {
+                also_by(&mut out.untyped_unnamed, Asker::of(m.test_module));
+            }
             out.untyped_past_guard
                 .extend(stores.untyped_past_guard.iter().cloned());
             out.untyped_unnamed_past_guard |= stores.untyped_unnamed_past_guard;
@@ -6866,13 +6946,18 @@ impl ProjectDecls {
                     // gives.
                     let binding = attrs.iter().filter(|(_, t)| !t.binds_no_value());
                     into.attrs.extend(binding.map(|(attr, _)| attr.clone()));
-                    let joins = out.attrs.entry(class.clone()).or_default();
+                    let joins = match by {
+                        Asker::Production => out.attrs.entry(class.clone()),
+                        Asker::Tests => out.attrs_in_tests.entry(class.clone()),
+                    }
+                    .or_default();
                     for (attr, t) in attrs {
                         joins.entry(attr.clone()).or_default().join(t);
                     }
                     let on_instances = out.on_instances.entry(class.clone()).or_default();
                     for (attr, _) in attrs.iter().filter(|(_, t)| t.binds()) {
-                        seen_by(on_instances.entry(attr.clone()), by);
+                        let seen = on_instances.entry(attr.clone()).or_default();
+                        also_by(&mut seen.typed, by);
                     }
                 }
             }
@@ -6889,7 +6974,7 @@ impl ProjectDecls {
                     } else {
                         into.any_attr = true;
                     }
-                    out.unnamed.insert(fqn.clone());
+                    seen_by(out.unnamed.entry(fqn.clone()), by);
                 }
             }
         }
@@ -7193,7 +7278,7 @@ impl ProjectDecls {
         let in_tests = asker == Asker::Tests;
         // A test's patch binds an object of no type heki knows (`monkeypatch.setattr(lib,
         // "client", fake)`), and so does a store under a name heki cannot read.
-        if self.elsewhere.unnamed.contains(&m.module_name)
+        if self.elsewhere.unnamed.contains_key(&m.module_name)
             || (in_tests
                 && (self.elsewhere.unnamed_in_tests.contains(&m.module_name)
                     || self.rebound_by_tests(&fqn, asker)))
@@ -7301,7 +7386,7 @@ impl ProjectDecls {
         self.read(|k| k.note(KeyKind::GrownGlobal, fqn));
         self.read(|k| k.note(KeyKind::GrownGlobal, &m.module_name));
         self.elsewhere.globals.contains_key(fqn)
-            || self.elsewhere.unnamed.contains(&m.module_name)
+            || self.elsewhere.unnamed.contains_key(&m.module_name)
             || self.stored_by_tests(m, fqn, asker)
     }
 
@@ -7325,7 +7410,7 @@ impl ProjectDecls {
         self.read(|k| k.note(KeyKind::GrownGlobal, &m.module_name));
         let bound = self.elsewhere.globals.get(fqn);
         bound.is_some_and(StoredElsewhere::binds)
-            || self.elsewhere.unnamed.contains(&m.module_name)
+            || self.elsewhere.unnamed.contains_key(&m.module_name)
             || (asker == Asker::Tests && self.elsewhere.unnamed_in_tests.contains(&m.module_name))
     }
 
@@ -7353,8 +7438,31 @@ impl ProjectDecls {
     /// Whether another module stores into `attr` of the instances of the canonical class
     /// `class` through a receiver of the class, by name.
     pub(super) fn attr_stored_elsewhere(&self, class: &str, attr: &str) -> bool {
+        self.attr_elsewhere(class, attr, Asker::Tests).is_some()
+    }
+
+    /// What other modules store into `attr` of the instances of the canonical class `class`
+    /// through a receiver of the class, by name, as far as the code `asker` names sees a store
+    /// of them: what test modules store too, for their own code.
+    fn attr_elsewhere(
+        &self,
+        class: &str,
+        attr: &str,
+        asker: Asker,
+    ) -> Option<Cow<'_, StoredElsewhere>> {
         self.read(|k| k.note(KeyKind::GrownGlobal, class));
-        (self.elsewhere.attrs.get(class)).is_some_and(|attrs| attrs.contains_key(attr))
+        let production = (self.elsewhere.attrs.get(class)).and_then(|attrs| attrs.get(attr));
+        let tests = (self.elsewhere.attrs_in_tests.get(class))
+            .and_then(|attrs| attrs.get(attr))
+            .filter(|_| asker == Asker::Tests);
+        match (production, tests) {
+            (Some(production), Some(tests)) => {
+                let mut stored = production.clone();
+                stored.join(tests);
+                Some(Cow::Owned(stored))
+            }
+            (stored, tests) => stored.or(tests).map(Cow::Borrowed),
+        }
     }
 
     /// Whether some module stores `attr`, by name or under a name heki cannot read, through a
@@ -7363,7 +7471,7 @@ impl ProjectDecls {
     /// decided, so the second leaves every attribute of every class open.
     pub(super) fn attr_stored_untyped(&self, attr: &str) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, UNTYPED_UNNAMED_KEY));
-        self.attr_stored_untyped_by_name(attr) || self.elsewhere.untyped_unnamed
+        self.attr_stored_untyped_by_name(attr) || self.elsewhere.untyped_unnamed.is_some()
     }
 
     /// Whether a module whose stores the code `asker` names sees stores a named object (a
@@ -7399,6 +7507,20 @@ impl ProjectDecls {
         self.elsewhere.untyped_attrs.contains(attr)
     }
 
+    /// Whether a module whose stores the code `asker` names sees stores `attr` through a receiver of
+    /// no class heki knows that is no class object, by name
+    /// ([`StoresElsewhere::untyped_on_instances`]) or under a name heki cannot read
+    /// ([`StoresElsewhere::untyped_unnamed`]): any instance may then hold it.
+    fn stored_on_any_instance(&self, attr: &str, asker: Asker) -> bool {
+        self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_key(attr)));
+        self.read(|k| k.note(KeyKind::GrownGlobal, UNTYPED_UNNAMED_KEY));
+        let named = self.elsewhere.untyped_on_instances.get(attr).copied();
+        [named, self.elsewhere.untyped_unnamed]
+            .into_iter()
+            .flatten()
+            .any(|by| sees(by, asker))
+    }
+
     /// Whether some module stores the name `name` through a value that may be any module
     /// (`m.stdout = x`, `setattr(m, "modules", x)` with `m` a `types.ModuleType`), which may
     /// rebind that variable of a module outside the project
@@ -7412,13 +7534,7 @@ impl ProjectDecls {
     /// through a receiver of the class, by name, past the `__setattr__` of the instance's class
     /// ([`StoredElsewhere::past_guard`]).
     pub(super) fn attr_stored_elsewhere_past_guard(&self, class: &str, attr: &str) -> bool {
-        self.read(|k| k.note(KeyKind::GrownGlobal, class));
-        let stored = self
-            .elsewhere
-            .attrs
-            .get(class)
-            .and_then(|attrs| attrs.get(attr));
-        stored.is_some_and(|s| s.past_guard)
+        (self.attr_elsewhere(class, attr, Asker::Tests)).is_some_and(|s| s.past_guard)
     }
 
     /// Whether some module stores `attr`, by name or under a name heki cannot read, through a
@@ -7585,8 +7701,9 @@ impl ProjectDecls {
             }
         }
         for (class, attr, by) in filed {
-            seen_by(
-                (self.elsewhere.on_instances.entry(class).or_default()).entry(attr),
+            let on_instances = self.elsewhere.on_instances.entry(class).or_default();
+            also_by(
+                &mut on_instances.entry(attr).or_default().through_global,
                 by,
             );
         }
@@ -7609,9 +7726,57 @@ impl ProjectDecls {
             return false;
         }
         self.read(|k| k.note(KeyKind::ClassFact, class));
+        let elsewhere = self.on_instances_elsewhere(class, name);
+        self.attr_store(class, decl, name).is_some()
+            || seen(elsewhere.typed, asker)
+            || seen(elsewhere.through_global, asker)
+    }
+
+    /// The stores of other modules of `name` on the instances of the canonical class `class`.
+    fn on_instances_elsewhere(&self, class: &str, name: &str) -> OnInstances {
         self.read(|k| k.note(KeyKind::GrownGlobal, class));
-        let elsewhere = (self.elsewhere.on_instances.get(class)).and_then(|attrs| attrs.get(name));
-        self.attr_store(class, decl, name).is_some() || elsewhere.is_some_and(|by| sees(*by, asker))
+        let attrs = self.elsewhere.on_instances.get(class);
+        (attrs.and_then(|attrs| attrs.get(name).copied())).unwrap_or_default()
+    }
+
+    /// What an instance of the project class `class` may hold of its own under `attr`, which a
+    /// read finds before what the class object holds, for a read in the code `asker` names:
+    /// `None` where no class whose code may store into such an instance
+    /// ([`Self::instance_family_for`]) declares the attribute (a dataclass field), stores it
+    /// through `self` or a receiver of the class ([`Self::bound_on_instances`]), or stores names
+    /// heki cannot read ([`Self::stores_any_attr_for`]), and no code stores it through a receiver
+    /// that may be any instance ([`Self::stored_on_any_instance`]); else the join of what those
+    /// stores bind ([`Self::join_family`]), `Some(None)` where one binds a value of unknown type
+    /// or a restored state may add the name ([`Self::state_holds`]). The answer is kept for the
+    /// life of the indexes, as [`Self::stored_attr_type`]'s.
+    pub(super) fn held_on_instances(
+        &self,
+        class: &str,
+        attr: &str,
+        asker: Asker,
+    ) -> Option<Option<Ty>> {
+        let class = self.canonical(class);
+        let key = (class.clone(), attr.to_owned(), asker);
+        self.kept(&self.instance_holds, key, || {
+            let family = self.instance_family_for(&class, asker);
+            let holds = |c: &String| {
+                self.class(c).is_some_and(|d| {
+                    d.attr_types.contains_key(attr)
+                        || d.rebound_attrs.contains(attr)
+                        || self.stores_any_attr_for(c, d, asker)
+                        || self.bound_on_instances(c, d, attr, asker)
+                })
+            };
+            let untyped =
+                |c: &String| seen(self.on_instances_elsewhere(c, attr).through_global, asker);
+            let restores = |c: &String| self.class(c).is_some_and(|d| d.restores_state);
+            let restored = || family.iter().any(restores) && !self.state_holds(&family, attr);
+            if self.stored_on_any_instance(attr, asker) || family.iter().any(untyped) || restored()
+            {
+                return Some(None);
+            }
+            (family.iter().any(holds)).then(|| self.join_family(&family, attr, asker))
+        })
     }
 
     /// Whether the MRO of the project class `class` finds a project method under `name` that is no
@@ -7715,10 +7880,7 @@ impl ProjectDecls {
                     || decl.attr_stores.iter().any(|(n, _)| &**n == name)
                     || decl.rebinds(name)
             };
-            let stored_elsewhere = |name: &str| {
-                self.read(|k| k.note(KeyKind::GrownGlobal, c));
-                (self.elsewhere.attrs.get(c)).is_some_and(|a| a.contains_key(name))
-            };
+            let stored_elsewhere = |name: &str| self.attr_stored_elsewhere(c, name);
             declares(attr)
                 || stored_elsewhere(attr)
                 || (UNLISTED_NAMES.iter()).any(|hook| declares(hook) || stored_elsewhere(hook))
@@ -7757,12 +7919,25 @@ impl ProjectDecls {
     }
 
     /// Whether the `__setstate__` restores of the project class `class` give its instances no
-    /// name `attr` they did not hold: they restore what an instance held
-    /// ([`Self::restores_held_state`]) under keys an instance has, as no `__getstate__` of its
-    /// family lists `attr` or keys heki cannot list ([`StateKeys::may_add`]).
+    /// name `attr` they did not hold ([`Self::state_holds`]).
     fn restores_held_names(&self, class: &str, attr: &str) -> bool {
-        self.restores_held_state(class)
-            && !(self.instance_family(&self.canonical(class)).iter()).any(|member| {
+        let class = self.canonical(class);
+        self.class(&class).is_some_and(|d| d.restores_state)
+            && self.state_holds(&self.instance_family(&class), attr)
+    }
+
+    /// Whether the `__setstate__` restores of the classes of `family` (canonical,
+    /// [`Self::instance_family`]) give an instance no name `attr` it did not hold: they restore
+    /// what an instance held ([`Self::restores_hold`]) under keys an instance has, as no
+    /// `__getstate__` of the family lists `attr` or keys heki cannot list
+    /// ([`StateKeys::may_add`]).
+    fn state_holds(&self, family: &[String], attr: &str) -> bool {
+        let of_self = |key: &crate::FuncKey| {
+            self.function_decl(key)
+                .is_some_and(|d| d.state_keys.of_self())
+        };
+        self.restores_hold(family, of_self)
+            && !family.iter().any(|member| {
                 (self.own_method(member, "__getstate__"))
                     .and_then(|key| self.function_decl(&key))
                     .is_some_and(|d| d.state_keys.may_add(attr))
@@ -7772,9 +7947,15 @@ impl ProjectDecls {
     /// Whether the code of the module of the canonical class `class` (`decl`) stores attributes
     /// heki cannot name in its instances, or another module's does.
     pub(super) fn stores_any_attr(&self, class: &str, decl: &ClassDecl) -> bool {
+        self.stores_any_attr_for(class, decl, Asker::Tests)
+    }
+
+    /// [`Self::stores_any_attr`] for a read in the code `asker` names: another module's store
+    /// counts where that code sees it ([`Elsewhere::unnamed`]).
+    pub(super) fn stores_any_attr_for(&self, class: &str, decl: &ClassDecl, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, class));
         decl.stores_any_attr
-            || self.elsewhere.unnamed.contains(class)
+            || (self.elsewhere.unnamed.get(class)).is_some_and(|by| sees(*by, asker))
             || self.split_module(class).is_some_and(|(m, qualname)| {
                 self.fallbacks_of(m)
                     .is_some_and(|(f, _)| f.any_attr.contains(qualname))
@@ -7951,9 +8132,9 @@ impl ProjectDecls {
     /// classes of `family` (canonical, [`Self::instance_family`]): each class's stores (an
     /// annotated attribute's declared type; a bare container annotation's class, `list`, is
     /// joined only where `__init__` does not establish the attribute), and what other modules
-    /// store into its instances; `None` for none or an unknown one, and when a class's instances
-    /// get attributes heki cannot name.
-    pub(super) fn join_family(&self, family: &[String], attr: &str) -> Option<Ty> {
+    /// store into its instances, as far as the code `asker` names sees a store of them; `None`
+    /// for none or an unknown one, and when a class's instances get attributes heki cannot name.
+    pub(super) fn join_family(&self, family: &[String], attr: &str, asker: Asker) -> Option<Ty> {
         let mut out = Stored::Nothing;
         let mut restoring = false;
         let mut in_place = false;
@@ -7962,7 +8143,7 @@ impl ProjectDecls {
             .iter()
             .filter_map(|class| Some((class, self.class(class)?)))
         {
-            if self.stores_any_attr(class, decl) {
+            if self.stores_any_attr_for(class, decl, asker) {
                 return None;
             }
             restoring |= decl.restores_state;
@@ -7986,7 +8167,7 @@ impl ProjectDecls {
             {
                 out.add(Some(Some(bare)));
             }
-            if let Some(stored) = self.elsewhere.attrs.get(class).and_then(|a| a.get(attr)) {
+            if let Some(stored) = self.attr_elsewhere(class, attr, asker) {
                 in_place |= stored.in_place;
                 if let Some(added) = &stored.changed {
                     join_added(&mut changed, added);
