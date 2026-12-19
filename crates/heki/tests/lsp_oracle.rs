@@ -8911,10 +8911,10 @@ fn steps_outside_targets() -> Vec<Step> {
 /// `parser._cache` a `MUT206`, and its removal clears it. The same write on an object of unknown
 /// class gives no class the name. A strict `write-owners` glob target and an effect boundary's
 /// glob read entry read the same names: the reader's untyped write is a `MUT205`, and its scope
-/// function's read an `EFF201`, while a parser has `_cache`. Another class gaining a name changes
-/// no other file's results, and no other file is analyzed again. A strict attribute table whose
-/// `exclude` takes `_cache` from the parser matches the read only while another class it selects
-/// has the name.
+/// function's read an `EFF201`, while a parser has `_cache`: written on one, listed in its
+/// `__slots__`, or bound by one of two `class` statements of it. Another class gaining a name
+/// changes no other file's results, and no other file is analyzed again. A strict attribute table whose `exclude` takes `_cache` from the parser
+/// matches the read only while another class it selects has the name.
 fn steps_glob_members() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"parser-state\"\ntargets = [\"pkg.glob_model.Parser._*\"]\nallowed-readers = [\"pkg.glob_model\"]\nunresolved = \"report\"\n"
@@ -8927,6 +8927,8 @@ fn steps_glob_members() -> Vec<Step> {
     );
     let poke = "def poke(parser):\n    parser._cache = 2\n";
     let model = "class Parser:\n    def __init__(self) -> None:\n        self._state = 1\n";
+    let slotted = "class Parser:\n    __slots__ = (\"_state\", \"_cache\")\n\n    def __init__(self) -> None:\n        self._state = 1\n";
+    let switched = "import os\n\nif os.getenv(\"CACHED\"):\n    class Parser:\n        _cache = None\nelse:\n    class Parser:\n        def __init__(self) -> None:\n            self._state = 1\n";
     let peek = "def peek(parser):\n    return parser._cache\n";
     let fill = |body: &str| {
         format!(
@@ -8984,6 +8986,30 @@ fn steps_glob_members() -> Vec<Step> {
         Step::new(
             "the write goes again",
             vec![save("pkg/glob_fill.py", &fill("return None"))],
+        )
+        .absent(&[
+            ("pkg/glob_poke.py", "MUT205"),
+            ("pkg/glob_peek.py", "EFF201"),
+        ]),
+        Step::new(
+            "the parser lists the name in its slots",
+            vec![save("pkg/glob_model.py", slotted)],
+        )
+        .present(&[
+            ("pkg/glob_poke.py", "MUT205"),
+            ("pkg/glob_peek.py", "EFF201"),
+        ]),
+        Step::new(
+            "one of two class statements of the parser binds the name",
+            vec![save("pkg/glob_model.py", switched)],
+        )
+        .present(&[
+            ("pkg/glob_poke.py", "MUT205"),
+            ("pkg/glob_peek.py", "EFF201"),
+        ]),
+        Step::new(
+            "the parser is one statement listing no slots again",
+            vec![save("pkg/glob_model.py", model)],
         )
         .absent(&[
             ("pkg/glob_poke.py", "MUT205"),

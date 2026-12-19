@@ -1442,6 +1442,15 @@ pub struct ClassDecl {
     /// The names the class defines: class-body names (methods, annotations, assignments) and
     /// the attributes its methods set or annotate on `self` (structural typing, `Protocol`).
     pub members: BTreeSet<String>,
+    /// The member names [`Self::members`] leaves out, which only contract targets read
+    /// ([`ProjectDecls::declared_names`]): the slots its `__slots__` lists, each a descriptor the
+    /// class makes whether or not code stores it, and the class-body names and slots of the
+    /// module's other running `class` statements of the qualname ([`Self::other_bases`]), any of
+    /// which may have made the class. What reading or calling a name runs is a question of the
+    /// last statement's body alone, which `members` keeps, and a slot no code stores holds no
+    /// value.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub extra_members: BTreeSet<String>,
     /// The class-body names bound to a `property` (`@property`, `@x.setter`, `@x.deleter`,
     /// `x = property(...)`): storing or deleting the attribute on an instance runs the
     /// property's setter or deleter, or raises without one, instead of changing the instance's
@@ -8337,12 +8346,13 @@ impl ProjectDecls {
     }
 
     /// The names the project class `class` declares itself: its members (class-body names and
-    /// the attributes its methods set or annotate on `self`), the attributes its module stores
+    /// the attributes its methods set or annotate on `self`), its slots and the names its other
+    /// `class` statements bind ([`ClassDecl::extra_members`]), the attributes its module stores
     /// on instances through other receivers, and those stored on the class object outside the
     /// class body. Empty for a name that is no project class.
     pub fn declared_names(&self, class: &str) -> Vec<&str> {
         let names = self.class(class).into_iter().flat_map(|c| {
-            (c.members.iter().map(String::as_str))
+            (c.members.iter().chain(&c.extra_members).map(String::as_str))
                 .chain(c.attr_types.keys().map(String::as_str))
                 .chain(c.attr_stores.iter().map(|(name, _)| &**name))
                 .chain(c.rebound_attrs.iter().map(String::as_str))
@@ -14042,6 +14052,9 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     let mut type_params: FxHashMap<&str, &[String]> = FxHashMap::default();
     // The qualnames a class statement run before this one made a class of.
     let mut stated: FxHashSet<&str> = FxHashSet::default();
+    // The class bodies by their classes, for the classes that bind `__slots__`.
+    let class_bodies: std::cell::OnceCell<FxHashMap<heki_semantic::ClassId, &IrFunction>> =
+        std::cell::OnceCell::new();
     // Resolve bases, class keywords, and annotations now that local names are known.
     for class in &semantic.classes {
         // A class statement under `if TYPE_CHECKING:` never runs: the class is the one a
@@ -14174,10 +14187,12 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         if replaces {
             c.other_bases.clear();
             c.other_custom_metaclass = false;
+            c.extra_members.clear();
         }
         if again && !replaces {
             c.other_bases.push(std::mem::replace(&mut c.bases, bases));
             c.other_custom_metaclass |= c.custom_metaclass;
+            c.extra_members.extend(std::mem::take(&mut c.members));
         } else {
             c.bases = bases;
         }
@@ -14192,6 +14207,17 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         c.model_frozen = model_frozen;
         c.closed_keyword = closed_keyword;
         c.opens_typed_dict_keys = opens_typed_dict_keys;
+        if runs && members.contains("__slots__") {
+            let bodies = class_bodies.get_or_init(|| {
+                (input.ir.functions.iter())
+                    .filter(|f| f.is_class_body)
+                    .filter_map(|f| Some((f.owner_class?, f)))
+                    .collect()
+            });
+            let body = bodies.get(&class.id).copied();
+            c.extra_members
+                .extend(body.into_iter().flat_map(class_slots));
+        }
         c.members = members;
     }
     // Class-body annotations without a value, and what methods set or annotate on `self`.
@@ -15522,6 +15548,38 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
         values,
         value_kinds,
     }
+}
+
+/// The slots the class body `f` lists in `__slots__` ([`ClassDecl::extra_members`]): a string
+/// names one slot, a tuple, list or set display its string items, and a dict display its string
+/// keys (the values document the slots). A value heki does not read lists none.
+fn class_slots(f: &IrFunction) -> Vec<String> {
+    let shape = FnShape::new(f);
+    let name = |v: &VarId| shape.str_const(shape.copy_root(*v)).map(str::to_owned);
+    // An unpacked dict is no string: it names none.
+    let key = |e: &DictEntry| match e {
+        DictEntry::KeyValue { key, .. } | DictEntry::Unpack { dict: key } => name(key),
+    };
+    // An assignment binds the name with a copy of its value.
+    let values = (f.blocks.iter().flat_map(|b| &b.insts)).filter_map(|inst| match &inst.kind {
+        InstKind::Copy { dst, src } if f.var_name(*dst) == Some("__slots__") => {
+            shape.inst(shape.copy_root(*src)).map(|i| &i.kind)
+        }
+        _ => None,
+    });
+    let mut slots = Vec::new();
+    for value in values {
+        match value {
+            InstKind::Const {
+                literal: ConstLiteral::Str(s),
+                ..
+            } => slots.push(s.clone()),
+            InstKind::AllocBuiltin { elems, .. } => slots.extend(elems.iter().filter_map(name)),
+            InstKind::DictLiteral { entries, .. } => slots.extend(entries.iter().filter_map(key)),
+            _ => {}
+        }
+    }
+    slots
 }
 
 /// By method name, sorted: the spans of the definitions a class body may leave bound
