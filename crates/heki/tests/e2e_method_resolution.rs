@@ -4397,7 +4397,7 @@ fn a_package_name_over_a_submodule_is_open_when_the_init_is_unread() {
 #[test]
 fn a_package_import_bound_again_is_open() {
     let p = Project::new("package_import_bound_again");
-    p.write("pyproject.toml", CONFIG);
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
     p.write("pkg/__init__.py", "");
     p.write("pkg/rebound/parse.py", PARSE_MODULE);
     p.write(

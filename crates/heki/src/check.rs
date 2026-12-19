@@ -2334,21 +2334,27 @@ fn refuse_update(fmt: OutputFormat, notices: &mut Notices, baseline: &Path, refu
 }
 
 /// The contract entries that match nothing in the analyzed files, and the groups no contract
-/// uses, as `lint.unmatched-contract-entries` says, each at the place it is written.
+/// uses, as `lint.unmatched-contract-entries` says, each at the place it is written. Unset, an
+/// entry of a contract's subject is an error ([`heki_rules::unmatched::UnmatchedEntry::fails_by_default`])
+/// and any other a warning.
 fn report_unmatched_entries(analyzed: &Analyzed, notices: &mut Notices) {
     let env = &analyzed.project.env;
-    let severity = match env.cfg.lint.unmatched_contract_entries.unwrap_or_default() {
-        UnmatchedEntries::Ignore => return,
-        UnmatchedEntries::Warning => Severity::Warning,
-        UnmatchedEntries::Error => Severity::Error,
+    let configured = env.cfg.lint.unmatched_contract_entries;
+    let severity = |fails_by_default: bool| match configured {
+        Some(UnmatchedEntries::Error) => Severity::Error,
+        None if fails_by_default => Severity::Error,
+        _ => Severity::Warning,
     };
+    if configured == Some(UnmatchedEntries::Ignore) {
+        return;
+    }
     let root = env.root.as_path();
     const SETTING: &str = "unmatched-contract-entries";
     // A group no contract uses names nothing whatever the paths are.
     for group in &env.cfg.sources.unused_groups {
         notices.entry(
             SETTING,
-            severity,
+            severity(false),
             Some((root, &group.file, group.line)),
             format!(
                 "the group `{}` ({}:{}) is used by no contract",
@@ -2359,6 +2365,7 @@ fn report_unmatched_entries(analyzed: &Analyzed, notices: &mut Notices) {
     for entry in analyzed.found.unmatched_entries.iter().flatten() {
         let at = entry.entry_at.iter().chain(&entry.contracts_at).next();
         let place = at.map(|at| (root, at.file.as_str(), at.line));
+        let severity = severity(entry.fails_by_default());
         notices.entry(SETTING, severity, place, entry.message());
     }
 }

@@ -7063,7 +7063,7 @@ fn names_like_entries_that_match_nothing_are_found_under_a_budget() {
         let (code, stdout, stderr) = p.heki(&["check", "."]);
         assert!(matches!(code, 0 | 1), "{stdout}{stderr}");
         let offers: Vec<bool> = (stderr.lines())
-            .filter(|l| l.starts_with("warning: `targets` entry"))
+            .filter(|l| l.starts_with("error: `targets` entry"))
             .map(|l| l.ends_with(" exist") || l.ends_with(" exists"))
             .collect();
         assert_eq!(offers.len(), lists - 1_000, "{stderr}");
@@ -10478,7 +10478,9 @@ fn parameters(params: usize) -> String {
 /// A function constructing an object and writing its attribute, then handing thousands of its
 /// parameters to a project helper: the construction walk takes a step per value it is asked
 /// about, each parameter too, and past its budget no object is known to be new, so the write is
-/// reported. With a few parameters the write constructs its object and is allowed.
+/// reported. With a few parameters the write constructs its object and is allowed. The contract
+/// judges the functions code hands on as values (`unresolved = "unique"`, its default), so the
+/// references of the call's thousands of arguments pass their budget too.
 #[test]
 fn objects_past_the_construction_budget_are_not_new() {
     let shape = |params: usize| {
@@ -10502,7 +10504,8 @@ fn objects_past_the_construction_budget_are_not_new() {
     };
     let writes = |found: &[Value]| found.iter().filter(|d| d["rule_code"] == "MUT201").count();
     assert_eq!(writes(&check(&shape(8))), 0);
-    let found = check_past_budgets(4_096, &["construction::Recorder"], shape);
+    let owners = ["construction::Recorder", "summary::reference_sites"];
+    let found = check_past_budgets(4_096, &owners, shape);
     assert_eq!(writes(&found), 1);
 }
 
