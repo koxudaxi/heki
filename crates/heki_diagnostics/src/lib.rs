@@ -17,7 +17,7 @@ use heki_ast::text::{KeyText, Sources, Text};
 use heki_ast::{Place, Span};
 use heki_env::Severity;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use style::paint;
@@ -1849,6 +1849,17 @@ pub struct Regression {
     pub joins: Vec<BaselineKey>,
 }
 
+/// Sites an entry that allows more than it matched gives a report key of its rule and target
+/// past its allowance ([`RatchetBaseline::moves`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Move {
+    /// The entry the sites leave.
+    pub entry: BaselineKey,
+    /// The report key they go to.
+    pub key: BaselineKey,
+    pub sites: Tally,
+}
+
 /// An entry that allows more than it matched.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaleEntry {
@@ -2505,15 +2516,22 @@ impl RatchetBaseline {
     /// format comes from, where the two differ: the entry of a module, for the reports of the
     /// names it covers, which `--update-baseline` writes per name, the entry of the other
     /// code of a report's family that supplies its allowance in the comparison
-    /// ([`Self::family_moves`]), which it writes under the report's code, and the entry of a
-    /// report's key in this file's format, which a rewrite keys again
-    /// ([`BaselineVersion::rewritten_keys`]).
+    /// ([`Self::family_moves`]), which it writes under the report's code, the first entry that
+    /// gave its sites to a report key without an entry of its own (`moves`, [`Self::moves`]),
+    /// and the entry of a report's key in this file's format, which a rewrite keys again
+    /// ([`BaselineVersion::rewritten_keys`]). `current` are the counts of `diags`
+    /// ([`Self::counts_of`]).
     pub fn entries_of(
         &self,
         diags: &[Diagnostic],
         key_path: &dyn Fn(&Path) -> String,
+        current: &BTreeMap<BaselineKey, Tally>,
+        moves: &[Move],
     ) -> BTreeMap<BaselineKey, BaselineKey> {
-        let supplier = self.suppliers(&self.counts_of(diags, key_path));
+        let mut supplier = self.suppliers(current);
+        for m in moves {
+            (supplier.entry(m.key.clone())).or_insert_with(|| m.entry.clone());
+        }
         self.entries_supplied(diags, key_path, &supplier, self.version.rewritten_keys())
     }
 
@@ -2618,7 +2636,7 @@ impl RatchetBaseline {
     }
 
     /// Keep the reports of `diags` that a baseline never holds and those of the `regressions`.
-    fn keep_regressed(
+    pub fn keep_regressed(
         &self,
         diags: &mut Vec<Diagnostic>,
         key_path: &dyn Fn(&Path) -> String,
@@ -3096,6 +3114,93 @@ impl RatchetBaseline {
             }
         }
         pairs
+    }
+
+    /// The moves `--update-baseline --accept-moves` records: the entries of `cmp` that allow
+    /// more sites than they matched and that `gives` accepts give their spare sites to the
+    /// report keys past their allowance of the same rule and target that `takes` accepts (a
+    /// function renamed, a file moved), one site for one, exact sites first where a report needs
+    /// exact ones. The written key keeps one group ([`Self::entries_of`]), so a report key takes
+    /// sites only from entries of one group: that of the entry that already supplies it, its own
+    /// or one of its family in `current` ([`Self::suppliers`]), else that of the first entry in
+    /// key order. Entries and reports go in key order. Only the moves of the reports they bring
+    /// within their allowance are returned: another report keeps its regression. Group entries
+    /// never move. Each entry and report is passed once, so the cost grows with their number.
+    pub fn moves(
+        &self,
+        cmp: &RatchetComparison,
+        current: &BTreeMap<BaselineKey, Tally>,
+        gives: &dyn Fn(&BaselineKey) -> bool,
+        takes: &dyn Fn(&BaselineKey) -> bool,
+    ) -> Vec<Move> {
+        type Spare<'a> = BTreeMap<Option<&'a String>, VecDeque<(&'a BaselineKey, Tally)>>;
+        let group = |key: &BaselineKey| self.groups.of.get(key);
+        let mut spare: BTreeMap<(&str, &str), Spare> = BTreeMap::new();
+        for e in (cmp.stale_entries.iter()).filter(|e| !e.key.is_group() && gives(&e.key)) {
+            let count = e.allowed.count.saturating_sub(e.found.count);
+            let exact = (e.allowed.exact().saturating_sub(e.found.exact())).min(count);
+            if count > 0 {
+                let left = Tally {
+                    count,
+                    heuristic: count - exact,
+                };
+                let of_target = spare.entry((&e.key.rule_code, &e.key.target)).or_default();
+                (of_target.entry(group(&e.key)).or_default()).push_back((&e.key, left));
+            }
+        }
+        let supplier = self.suppliers(current);
+        let mut out = Vec::new();
+        for r in (cmp.regressions.iter()).filter(|r| !r.key.is_group() && takes(&r.key)) {
+            let Some(of_target) = spare.get_mut(&(r.key.rule_code.as_str(), r.key.target.as_str()))
+            else {
+                continue;
+            };
+            let supplied = match self.counts.contains_key(&r.key) {
+                true => Some(&r.key),
+                false => supplier.get(&r.key),
+            };
+            let first = || {
+                of_target
+                    .iter()
+                    .filter_map(|(g, e)| Some((e.front()?.0, *g)))
+                    .min()
+            };
+            let Some(entries) = (match supplied {
+                Some(key) => of_target.get_mut(&group(key)),
+                None => first().and_then(|(_, g)| of_target.get_mut(&g)),
+            }) else {
+                continue;
+            };
+            let mut count = r.found.count.saturating_sub(r.allowed.count);
+            let mut exact = r.found.exact().saturating_sub(r.allowed.exact());
+            let mut given = Vec::new();
+            while let Some((entry, left)) = entries.front_mut().filter(|_| count > 0) {
+                let sites = count.min(left.count);
+                // Heuristic allowances go first where the report needs no more exact sites.
+                let exact_sites =
+                    (exact.min(sites).max(sites.saturating_sub(left.heuristic))).min(left.exact());
+                let moved = Tally {
+                    count: sites,
+                    heuristic: sites - exact_sites,
+                };
+                given.push(Move {
+                    entry: BaselineKey::clone(entry),
+                    key: r.key.clone(),
+                    sites: moved,
+                });
+                count -= sites;
+                exact = exact.saturating_sub(exact_sites);
+                left.count -= sites;
+                left.heuristic -= moved.heuristic;
+                if left.count == 0 {
+                    entries.pop_front();
+                }
+            }
+            if count == 0 && exact == 0 {
+                out.extend(given);
+            }
+        }
+        out
     }
 
     /// What an upgrade to `out` changed of this baseline's entries, the written keys `entries`
