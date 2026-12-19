@@ -5741,7 +5741,7 @@ symbol = "typing.MutableMapping.__setattr__"
 stores_on_instance = true
 opaque_to_layer3 = true
 
-# --- Process and thread starts (`heki inspect`) ---
+# --- Process and thread starts (`heki inspect`, `DATA105`) ---
 # A call that starts a party beside the code calling it: a child process, a program in place of
 # the running one (`os.exec*`), a thread, or the workers of a pool. `argv`, `env`, `cwd` and
 # `target` name the arguments handing the party its command line, environment, working
@@ -5749,7 +5749,9 @@ opaque_to_layer3 = true
 # handed: `[[calls_unawaited]]`). `waits` says the call waits for the party to end. Otherwise
 # `handle` names the object whose methods in `ends` end it (`__exit__`: the end of a `with`
 # over it). A process id (`os.fork`, `os.spawn*`) is no handle heki follows. `when_awaited` says
-# the call returns a coroutine that starts the party only once it runs.
+# the call returns a coroutine that starts the party only once it runs. `stdout` says where a
+# call that waits hands back the party's standard output: its result, or the result's `stdout`
+# attribute (`DATA105` follows the pathnames git lists there).
 
 [[starts]]
 symbol = "subprocess.Popen"
@@ -5769,6 +5771,7 @@ env = { param = "env" }
 # The argument limiting how long the call waits for the process (`heki inspect`'s `waits`).
 timeout = { param = "timeout" }
 waits = true
+stdout = "result-attribute"
 
 [[starts]]
 symbol = "subprocess.call"
@@ -5796,6 +5799,7 @@ cwd = { param = "cwd" }
 env = { param = "env" }
 timeout = { param = "timeout" }
 waits = true
+stdout = "result"
 
 [[starts]]
 symbol = "subprocess.getoutput"

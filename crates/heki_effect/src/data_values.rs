@@ -33,6 +33,8 @@
 //! and which parameters reach a site in it or in a callee ([`DataValueFacts::site_params`]). The
 //! rules read the same resolution ([`resolve`]).
 
+pub mod listed;
+
 use crate::resolver::Callee;
 use crate::types::{Args, Elem, Generic, Obj, Ty, generic};
 use crate::{EffectSummary, FuncKey, TypeCtx, Val};

@@ -2138,6 +2138,11 @@ pub struct EffectSummary {
     /// as most functions, and while no rule reads them: [`OptInFacts::data_values`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_values: Option<Box<data_values::DataValueFacts>>,
+    /// Where the pathnames git lists without `-z` flow in the function (`DATA105`; `None` when
+    /// none does, as most functions, and while the rule does not run:
+    /// [`OptInFacts::listed_paths`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_paths: Option<Box<data_values::listed::ListedFacts>>,
     /// What the function reads of the documents its parameters hold (`MUT209`; `None` while no
     /// `walk-mirrors` contract is declared, [`Contracts::walks`], and for a function without
     /// parameters that reads none).
@@ -2929,6 +2934,7 @@ impl EffectSummary {
             i.without_locations();
         }
         out.data_values = (out.data_values).map(|d| Box::new(d.without_locations()));
+        out.listed_paths = (out.listed_paths).map(|d| Box::new(d.without_locations()));
         out.walks = (out.walks).map(|w| Box::new(w.without_locations()));
         out.set_order = (out.set_order).map(|o| Box::new(o.without_locations()));
         out.retyped_param_changes = None;
@@ -5127,6 +5133,8 @@ pub struct OptInFacts {
     pub set_order: bool,
     /// [`EffectSummary::data_values`] (`DATA102`, `DATA103`).
     pub data_values: bool,
+    /// [`EffectSummary::listed_paths`] (`DATA105`).
+    pub listed_paths: bool,
     pub call_cycles: bool,
     /// [`OptInTables::unawaited_handoffs`] (`EFF115`, `EFF116`).
     pub unawaited_handoffs: bool,
@@ -5202,6 +5210,7 @@ impl OptInFacts {
         parameter_methods: false,
         set_order: true,
         data_values: true,
+        listed_paths: true,
         call_cycles: true,
         unawaited_handoffs: true,
         guarded: true,

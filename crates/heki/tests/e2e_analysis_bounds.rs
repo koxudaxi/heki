@@ -18436,6 +18436,97 @@ fn a_json_value_handed_around_a_cycle_is_decided_within_the_pass_limit() {
     assert_eq!(found, 1);
 }
 
+/// The `DATA105` reports of `heki check` with the default rules on the module `m.py` of
+/// `source(n)`, after checking that its cost grows about linearly from `source(n / SCALE)`
+/// ([`check_linear`]).
+fn git_listing_reports(name: &str, n: usize, source: impl Fn(usize) -> String) -> usize {
+    let found = check_linear(n, |n| {
+        module_project(
+            &format!("{name}_{n}"),
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"DATA105\"]\n",
+            &source(n),
+        )
+    });
+    found.iter().filter(|d| d["rule_code"] == "DATA105").count()
+}
+
+/// Four thousand wrappers each handing their words to the one below, the last running git with
+/// them, and a caller naming `ls-files` at the top and making a path of each line: each wrapper's
+/// returned command comes from its callee's summary once.
+#[test]
+fn a_git_command_handed_down_thousands_of_wrappers_is_decided_once_each() {
+    let found = git_listing_reports("bounds_git_chain", 4_000, |n| {
+        let mut lines = vec!["import subprocess\nfrom pathlib import Path\n\n".to_owned()];
+        lines.push("def g0(root, *args):".to_owned());
+        lines.push(
+            "    return subprocess.run([\"git\", *args], cwd=root, capture_output=True, text=True).stdout"
+                .to_owned(),
+        );
+        for i in 1..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("def g{i}(root, *args):"),
+                format!("    return g{}(root, *args)", i - 1),
+            ]);
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def top(root):".to_owned(),
+            format!(
+                "    return [Path(line) for line in g{}(root, \"ls-files\").splitlines()]",
+                n - 1
+            ),
+        ]);
+        lines.join("\n") + "\n"
+    });
+    assert_eq!(found, 1);
+}
+
+/// One listing's lines made paths at four hundred places of one function, and each line handed
+/// around a cycle of four hundred functions, one of which makes a path of it: the flow visits
+/// each use once, the cycle's parameter facts join within the call graph's pass limit, and each
+/// command is reported once, at its first use.
+#[test]
+fn a_git_listing_into_hundreds_of_uses_and_around_a_cycle_is_one_flow() {
+    let found = git_listing_reports("bounds_git_fanout", 400, |n| {
+        let mut lines = vec!["import subprocess\nfrom pathlib import Path\n\n".to_owned()];
+        for i in 0..n {
+            lines.extend([
+                format!("def c{i}(line, k):"),
+                "    if k:".to_owned(),
+                format!("        return c{}(line, k - 1)", (i + 1) % n),
+                if i == n - 1 {
+                    "    return Path(line)".to_owned()
+                } else {
+                    "    return None".to_owned()
+                },
+                String::new(),
+                String::new(),
+            ]);
+        }
+        lines.extend([
+            "def fan(root):".to_owned(),
+            "    out = subprocess.check_output([\"git\", \"ls-files\"], cwd=root, text=True)"
+                .to_owned(),
+            "    first = out.splitlines()[0]".to_owned(),
+            "    kept = [c0(first, 3)]".to_owned(),
+        ]);
+        lines.extend((0..n).map(|i| format!("    kept.append(Path(first + \"{i}\"))")));
+        lines.extend([
+            "    return kept".to_owned(),
+            String::new(),
+            String::new(),
+            "def cycle(root):".to_owned(),
+            "    out = subprocess.check_output([\"git\", \"diff\", \"--name-only\"], cwd=root, text=True)".to_owned(),
+            "    return [c0(line, 3) for line in out.splitlines()]".to_owned(),
+        ]);
+        lines.join("\n") + "\n"
+    });
+    assert_eq!(found, 2);
+}
+
 /// A JSON value handed down a chain of `links` calls of a function returning its parameter, the
 /// last result hashed, and as many copies of another JSON value, each with a test of its kind.
 fn data_value_chains(links: usize) -> String {

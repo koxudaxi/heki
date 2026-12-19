@@ -5101,15 +5101,32 @@ impl<'a> Extractor<'a> {
             );
             self.summary.set_order = set_order;
         }
+        let calls: Vec<data_values::DataCall<'_>> =
+            if self.opt_in.data_values || self.opt_in.listed_paths {
+                (self.project_calls.iter())
+                    .map(|c| data_values::DataCall {
+                        at: c.at,
+                        dst: c.dst,
+                        span: self.sites[c.site].span,
+                        candidates: &c.params,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        if self.opt_in.listed_paths {
+            self.summary.listed_paths = data_values::listed::local_facts(
+                data_values::listed::LocalInput {
+                    f,
+                    shape: self.shape,
+                    cx: self.cx,
+                    inferred: &self.inferred,
+                    callees: &self.callees,
+                },
+                &calls,
+            );
+        }
         if self.opt_in.data_values {
-            let calls: Vec<data_values::DataCall<'_>> = (self.project_calls.iter())
-                .map(|c| data_values::DataCall {
-                    at: c.at,
-                    dst: c.dst,
-                    span: self.sites[c.site].span,
-                    candidates: &c.params,
-                })
-                .collect();
             self.summary.data_values = data_values::local_facts(
                 data_values::LocalInput {
                     f,
