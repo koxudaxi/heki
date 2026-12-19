@@ -6549,11 +6549,7 @@ impl ProjectDecls {
     /// binds it ([`Self::late_star_binding`]: to the object it names, or to one heki cannot
     /// name).
     fn global_rebinding(&self, m: &ModuleDecls, fqn: &str, name: &str, asker: Asker) -> Rebinding {
-        if m.rebound_definitions.contains(name)
-            || self.rebound_elsewhere_canonical(fqn, asker)
-            || self.rebound_elsewhere_canonical(&format!("{fqn}.__code__"), asker)
-            || self.global_rebound_by_store(m, fqn, asker)
-        {
+        if self.global_bound_again(m, fqn, name, asker) {
             return Rebinding::Unknown;
         }
         match self.late_star_binding(m, name) {
@@ -6566,6 +6562,16 @@ impl ProjectDecls {
                 object => Rebinding::To(object),
             },
         }
+    }
+
+    /// Whether code binds the module global `name` of `m` (`fqn`, canonical), a definition of
+    /// the module, again past its statement other than by a star import
+    /// ([`Self::global_rebinding`]).
+    fn global_bound_again(&self, m: &ModuleDecls, fqn: &str, name: &str, asker: Asker) -> bool {
+        m.rebound_definitions.contains(name)
+            || self.rebound_elsewhere_canonical(fqn, asker)
+            || self.rebound_elsewhere_canonical(&format!("{fqn}.__code__"), asker)
+            || self.global_rebound_by_store(m, fqn, asker)
     }
 
     /// Whether what looking `name` up along `mro` (canonical classes) finds may be another
@@ -10881,6 +10887,62 @@ impl ProjectDecls {
         (!keys.iter().any(|k| self.binds_instances(k))).then_some(keys)
     }
 
+    /// The objects a class body binding a name to `name` holds, each with `is_static` (whether
+    /// `staticmethod` wraps the name): the object the name names, or, for a `classmethod` or a
+    /// `staticmethod` a project class inherits (`pkg.backend.Backend.flush` of `class
+    /// Backend(Base)`, `Base` defining `flush`), the functions reading it on that class finds
+    /// along its MRO ([`Self::inherited_methods`]), as for an attribute of a class of the module
+    /// ([`Self::member_objects`]). Where that lookup has no answer, the name, which calls
+    /// nothing heki names.
+    fn objects_named<'d>(
+        &self,
+        name: &'d str,
+        is_static: bool,
+        asker: Asker,
+    ) -> Vec<(Cow<'d, str>, bool)> {
+        match self.inherited_methods(name, asker) {
+            Some(keys) => (keys.into_iter())
+                .map(|k| (k.fqn().into(), is_static))
+                .collect(),
+            None => vec![(name.into(), is_static)],
+        }
+    }
+
+    /// The `classmethod`s and `staticmethod`s reading the attribute the name `name` names on its
+    /// project class finds along the class's MRO ([`Self::member_methods`]), when that class's
+    /// body binds no such name and its methods store none on `self` ([`ClassDecl::members`]):
+    /// it inherits the attribute. Its name holds it on every path, no class along the MRO names
+    /// a metaclass of its own, which may hook the read on the class object
+    /// ([`Self::has_custom_metaclass`]), no code binds the name again along the MRO
+    /// ([`Self::lookup_rebound`]: a store on a base, a decorator storing through `cls`), and every
+    /// MRO another `class` statement may give the class finds them alike
+    /// ([`Self::finds_on_every_path`]). A method found there is left out: an instance of the
+    /// class holding the copy binds it, which its code does not take for one of its own class.
+    /// For a read in the code `asker` names.
+    fn inherited_methods(&self, name: &str, asker: Asker) -> Option<Vec<FuncKey>> {
+        let (class, attr) = name.rsplit_once('.')?;
+        let class = self.canonical(class);
+        self.read(|k| k.note(KeyKind::ClassFact, &class));
+        // Bound again past its statement, or to other objects on some paths, the name may hold
+        // another class ([`Self::holds_class_alone`]; a late star import counts whatever it
+        // binds).
+        let (m, qualname) = self.split_module(&class)?;
+        if self.class(&class)?.members.contains(attr)
+            || self.global_bound_again(m, &class, qualname, asker)
+            || self.late_star_binding(m, qualname) != StarBinding::Unbound
+            || m.aliases.contains_key(qualname)
+            || m.alias_paths.contains_key(qualname)
+            || self.has_custom_metaclass(&class)
+            || self.lookup_rebound(&self.mro(&class), attr, asker)
+            || !self.finds_on_every_path((&class, &class), (attr, LookupOn::Class), None, asker)
+        {
+            return None;
+        }
+        let (mut keys, last) = self.member_methods(&class, attr)?;
+        keys.push(last);
+        (!keys.iter().any(|k| self.binds_instances(k))).then_some(keys)
+    }
+
     /// What the body of the project class `class` binds `name` to. A name it binds on every
     /// path to another method of its own (`flush = close`, [`NamedAttr::body_method`]) holds that
     /// method, and one it binds to an attribute of a class of the module is that class's member
@@ -12321,9 +12383,9 @@ impl ProjectDecls {
             }
             let named = decl.named_attrs.get(attr)?;
             let names: Vec<(Cow<'_, str>, bool)> = match &named.body {
-                Some(body) => vec![(body.as_str().into(), named.body_static)],
+                Some(body) => self.objects_named(body, named.body_static, asker),
                 None => (named.body_paths.iter())
-                    .map(|(name, is_static)| (name.as_str().into(), *is_static))
+                    .flat_map(|(name, is_static)| self.objects_named(name, *is_static, asker))
                     .chain(
                         (self.member_objects(c, attr).into_iter().flatten()).map(|k| {
                             // Read from its class, as one read from a class of another module.

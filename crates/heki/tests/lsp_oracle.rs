@@ -5270,6 +5270,13 @@ const CB_DIAMOND: &str = "from pkg.cb_base import Backend\nfrom pkg.cb_wrap impo
 const CB_INSTALL: &str =
     "def quiet(self):\n    return None\n\n\ndef install(obj):\n    obj.flush = quiet\n";
 const CB_STORE_CLASS_METHOD: &str = "import time\n\nfrom pkg.cb_base import Backend\n\n\nclass Waits:\n    @classmethod\n    def flush(cls):\n        time.sleep(1)\n\n\nclass Memory(Backend):\n    flush = Waits.flush\n";
+const CB_WAITS_BASE: &str =
+    "import time\n\n\nclass Base:\n    @classmethod\n    def flush(cls):\n        time.sleep(1)\n";
+const CB_WAITS_BASE_QUIET: &str =
+    "class Base:\n    @classmethod\n    def flush(cls):\n        return None\n";
+const CB_WAITS: &str = "from pkg.cb_wbase import Base\n\n\nclass Waits(Base):\n    pass\n";
+const CB_WAITS_OWN: &str = "from pkg.cb_wbase import Base\n\n\nclass Waits(Base):\n    @classmethod\n    def flush(cls):\n        return None\n";
+const CB_STORE_INHERITED: &str = "from pkg.cb_base import Backend\nfrom pkg.cb_waits import Waits\n\n\nclass Memory(Backend):\n    flush = Waits.flush\n";
 const CB_STORE_CLASS_METHOD_QUIET: &str = "from pkg.cb_base import Backend\n\n\nclass Waits:\n    @classmethod\n    def flush(cls):\n        return None\n\n\nclass Memory(Backend):\n    flush = Waits.flush\n";
 const CB_DECORATED: &str =
     "from pkg.cb_install import install\n\n\n@install\nclass Other:\n    pass\n";
@@ -5288,7 +5295,8 @@ const CB_DECORATED_HANDING: &str = "from pkg.cb_install import install\n\n\n@ins
 /// (`ProjectDecls::callable_stored_untyped`): the call keeps the method as a candidate only,
 /// unless the only project use of the function is a class decorator of another class (not one
 /// handing it to `map` too). A `classmethod` of another class of the module the subclass binds the
-/// name to is the object the call runs (`ProjectDecls::member_objects`).
+/// name to is the object the call runs (`ProjectDecls::member_objects`), and so is one a class of
+/// another module inherits from a base in a third (`ProjectDecls::inherited_methods`).
 fn steps_class_body_bindings() -> Vec<Step> {
     vec![
         Step::new(
@@ -5431,6 +5439,37 @@ fn steps_class_body_bindings() -> Vec<Step> {
             vec![save("pkg/cb_store.py", CB_STORE)],
         )
         .present(&[("pkg/cb_use.py", "EFF101")]),
+        Step::new(
+            "the subclass binds the name to a classmethod another module's class inherits",
+            vec![
+                Action::Create("pkg/cb_wbase.py", CB_WAITS_BASE.to_owned()),
+                Action::Create("pkg/cb_waits.py", CB_WAITS.to_owned()),
+                save("pkg/cb_store.py", CB_STORE_INHERITED),
+            ],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101")])
+        .absent(&[("pkg/cb_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "that class defines a classmethod of the name that returns at once",
+            vec![save("pkg/cb_waits.py", CB_WAITS_OWN)],
+        )
+        .absent(&[
+            ("pkg/cb_use.py", "EFF101"),
+            ("pkg/cb_use.py", "EFF101 [heuristic]"),
+        ]),
+        Step::new(
+            "that class inherits the classmethod again",
+            vec![save("pkg/cb_waits.py", CB_WAITS)],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101")]),
+        Step::new(
+            "the base's classmethod returns at once",
+            vec![save("pkg/cb_wbase.py", CB_WAITS_BASE_QUIET)],
+        )
+        .absent(&[
+            ("pkg/cb_use.py", "EFF101"),
+            ("pkg/cb_use.py", "EFF101 [heuristic]"),
+        ]),
     ]
 }
 
