@@ -436,6 +436,7 @@ pub(super) fn mut207(
                 // Asked for a call of a target only: it marks the protocol's entries.
                 if hits.is_empty()
                     || through_allowed_protocol(cx, &rule.allowance, a.protocol.as_deref(), &a.name)
+                    || (rule.allowance).allows_decorator_call(cx, key, a.span)
                 {
                     continue;
                 }

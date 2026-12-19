@@ -39,6 +39,7 @@ use heki_env::{
     FunctionEntry, FunctionTable, HekiConfig, ImportExclusion, NamesTable, PairTable, PassedTo,
     Problem, RemovedEntry, ScopeEntry, Setting, UnmatchedEntries, WalkEntry,
 };
+use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -1057,7 +1058,12 @@ impl<'a> ProjectNames<'a> {
     /// keys that may name code outside the project ([`JUDGED_BY_FIRST_NAME`]) names project
     /// code only then, or when it is a short name of a class or module of the project
     /// ([`Self::starts_like_project_code`]).
-    fn names_outside(&self, context: &'static str, entry: &str) -> Result<bool, RuleConfigError> {
+    fn names_outside(
+        &self,
+        kb: &EffectiveEcosystemKb,
+        context: &'static str,
+        entry: &str,
+    ) -> Result<bool, RuleConfigError> {
         let used = match context {
             "call-owners.targets" | "invalidation.invalidators" => &self.outside_calls,
             "read-owners.targets" => &self.outside_reads,
@@ -1075,14 +1081,22 @@ impl<'a> ProjectNames<'a> {
         if name.contains(':') || self.project_modules.contains(first) {
             return Ok(false);
         }
-        let matcher = FunctionMatcher::named(name, context)?;
-        // `<external>` is a form of the owner targets: an invalidator names code outside the
-        // project by its full name, as MUT208 matches the calls.
-        let external = matcher.names_outside_only() && context != "invalidation.invalidators";
+        // An invalidator names code outside the project by its full name, as MUT208 matches the
+        // calls: `<external>`, and the other names of a class, are forms of the owner targets.
+        let full_names = context == "invalidation.invalidators";
+        let matcher = if full_names {
+            FunctionMatcher::named(name, context)?
+        } else {
+            FunctionMatcher::outside_names(kb, name, context)?
+        };
+        let external = matcher.names_outside_only() && !full_names;
+        let used_module = |text: &str| {
+            let first = text.split('.').next().unwrap_or(text);
+            heki_env::is_stdlib_module(first) || self.imported_outside.contains(first)
+        };
         Ok(external
             || used.iter().any(|s| matcher.names_external(s))
-            || name.contains('.')
-                && (heki_env::is_stdlib_module(first) || self.imported_outside.contains(first)))
+            || name.contains('.') && matcher.wholes().any(|w| used_module(w.name().text())))
     }
 
     /// Whether a short entry of a key naming functions, methods, or attributes starts with a name
@@ -1109,6 +1123,7 @@ impl<'a> ProjectNames<'a> {
     /// about any use, now or later.
     fn only_called(
         &self,
+        kb: &EffectiveEcosystemKb,
         context: &'static str,
         entry: &str,
     ) -> Result<Option<Missing>, RuleConfigError> {
@@ -1116,7 +1131,7 @@ impl<'a> ProjectNames<'a> {
         if context != "read-owners.targets" || !self.strict || has_glob_syntax(name) {
             return Ok(None);
         }
-        let matcher = FunctionMatcher::named(name, context)?;
+        let matcher = FunctionMatcher::outside_names(kb, name, context)?;
         let used = |names: &FxHashSet<&str>| names.iter().any(|s| matcher.names_external(s));
         if used(&self.outside_reads) || !used(&self.outside_calls) {
             return Ok(None);
@@ -2002,7 +2017,9 @@ fn judge<'a>(
             }
             return Ok(None);
         }
-        _ if names.names_outside(context, entry)? => return names.only_called(context, entry),
+        _ if names.names_outside(cx.kb, context, entry)? => {
+            return names.only_called(cx.kb, context, entry);
+        }
         // An importer whose module imports nothing: a module of `relative-imports` is imported,
         // which an empty package is too.
         Shape::Module

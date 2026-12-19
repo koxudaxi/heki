@@ -2902,6 +2902,29 @@ impl EffectiveEcosystemKb {
             .flatten()
     }
 
+    /// The other dotted names of what `name`, a library class or a member of one, names: the
+    /// class under each other name an import gives it ([`EcosystemEntry::aliases`], and the
+    /// alias rows of the bundled stubs), with the rest of `name` as written, a glob included
+    /// (`json.JSONDecoder.*` of `json.decoder.JSONDecoder.*`). Sorted.
+    pub fn other_names(&self, name: &str) -> Vec<String> {
+        let a_class = |end: &usize| stubs::names_a_class(&name[..*end]);
+        let ends = std::iter::once(name.len()).chain(name.rmatch_indices('.').map(|(at, _)| at));
+        for end in ends.filter(a_class) {
+            let (class, member) = name.split_at(end);
+            let mut names = self.stubs().class_names(class);
+            let listed = (self.class_aliases.get(class)).map_or(class, String::as_str);
+            let aliases = (self.class_aliases.iter()).filter(|(_, of)| *of == listed);
+            names.extend(aliases.flat_map(|(alias, of)| [alias.clone(), of.clone()]));
+            names.sort_unstable();
+            names.dedup();
+            names.retain(|n| n != class && stubs::names_a_class(n));
+            if !names.is_empty() {
+                return names.iter().map(|n| format!("{n}{member}")).collect();
+            }
+        }
+        Vec::new()
+    }
+
     pub fn lookup(&self, symbol: &str) -> Option<&EcosystemEntry> {
         self.entries.get(symbol)
     }

@@ -708,6 +708,24 @@ forbidden-readers = ["pkg.parser.*"]
   (`*._getframe`), or a module part names project code only. A leading glob names project
   definitions by their qualified names (`*.split` names `pkg.refs.split` and
   `pkg.refs.Cutter.split`).
+- A library class an import gives more than one name is one class under each of them: the name
+  its package exports and that of the module defining it. `json.decoder.JSONDecoder.decode` also
+  names the calls through `json.JSONDecoder`, `openpyxl.Workbook.s*` those on a parameter annotated
+  `openpyxl.workbook.workbook.Workbook`, and the other way round. This holds for the targets of the
+  owner contracts and for `forbid-calls`, `allow-calls`, `forbid-reads`, and `allow-reads`. A report
+  names a target without a glob as written. A glob in the class name (`openpyxl.Work*.save`) matches
+  the names as written only. Names of different objects stay apart: `typing.Mapping` is not
+  `collections.abc.Mapping`. heki knows the names from the stubs it bundles, those of the standard
+  library and of some packages. A class of a package with types of its own has the name heki's
+  reports give it: a contract on the fixture `monkeypatch` names `pytest.MonkeyPatch`.
+- The methods of pytest-mock's `mocker` are `pytest_mock.MockerFixture.patch`, `spy`, and `stub`.
+  `mocker.patch.object`, `mocker.patch.dict`, and `mocker.patch.multiple` are methods of the
+  object `patch` holds, `pytest_mock.MockerFixture._Patcher.object` and so on, so a contract on
+  every patch call lists `"pytest_mock.MockerFixture.patch"` and
+  `"pytest_mock.MockerFixture._Patcher.*"`, and for `unittest.mock`, `"unittest.mock.patch"` and
+  `"unittest.mock.patch.*"`. The fixtures `class_mocker`, `module_mocker`, `package_mocker`, and
+  `session_mocker` have the same class. As in [Patch calls](#patch-calls), an unannotated
+  `mocker` has it where the project declares the `pytest-mock` distribution.
 - `<external>.<name>` names the members of every module and class outside the project whose last
   name `<name>` matches: `<external>._*` the private ones. A glob there leaves out the names that
   are public API although they start with an underscore: dunder (`__name__`) and sunder
@@ -1116,9 +1134,12 @@ written in, a class body's code (a class attribute's value, a decorator, a defau
 of the function running the class statement, and a nested `def` a function of its own. The code
 of a class statement the module body runs (its bases, keywords, and body outside its methods) is
 the class's, a nested class's included (`Outer.Inner`), so `allowed-callers = ["pkg.m.Cls"]`
-allows it. Its decorators stay with the module body, and a class made in a function stays that
-function's. The parameters of the function a lambda, comprehension, or generator expression reads
-are the function's, wherever it runs. For `write-owners`, a call handing a typed object to a
+allows it. Its decorators stay with the module body, as a function's do, and a class made in a
+function stays that function's. One entry takes a function's decorators in: an `allowed-callers`
+table with `decorated-with` allows the calls in the decorators of the functions it selects
+(`@patch("shop.api.run")` beside the mark), not those in the decorators of a class. The
+parameters of the function a lambda, comprehension, or generator expression reads are the
+function's, wherever it runs. For `write-owners`, a call handing a typed object to a
 helper that changes it without knowing its class is the caller's write. With
 `unresolved = "report"`, the callers binding a parameter only tell its object's class, allowed
 callers included. A class's own initialization stays allowed, a helper it passes `self` to

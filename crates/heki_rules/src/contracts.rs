@@ -289,7 +289,7 @@ impl ExternalNames {
         let matchers = |texts: Vec<&str>, context: &'static str| {
             let named = texts
                 .into_iter()
-                .filter_map(|t| FunctionMatcher::named(t, context).ok())
+                .filter_map(|t| FunctionMatcher::outside_names(kb, t, context).ok())
                 .collect();
             FunctionMatchers::new(named, context).ok()
         };

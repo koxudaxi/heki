@@ -289,6 +289,31 @@ fn extract_module(
             file.opt_in_tables_mut().main_guards = guards;
         }
     }
+    if opt_in.class_owners {
+        let called = input
+            .ir
+            .functions
+            .iter()
+            .filter(|f| !f.is_class_body && f.decorators.iter().any(|d| d.contains('(')));
+        let mut decorated: Vec<crate::DecoratedFunction> = called
+            .filter_map(|f| {
+                Some(crate::DecoratedFunction {
+                    decorators: Span {
+                        start: f.decorator_spans.first()?.start,
+                        end: f.decorator_spans.last()?.end,
+                    },
+                    function: FuncKey {
+                        module: input.module_name.clone(),
+                        qualname: f.qualname.clone(),
+                    },
+                })
+            })
+            .collect();
+        if !decorated.is_empty() {
+            decorated.sort_by_key(|d| d.decorators.start);
+            file.opt_in_tables_mut().decorated = decorated;
+        }
+    }
     let passed_scopes = contracts.map_or(&[][..], |c| c.passed_scopes());
     let callees = crate::lambdas::passed_callees(decls, passed_scopes.iter().map(|(to, _)| to));
     let lambdas = crate::lambdas::passed_lambdas(&cx, &callees);

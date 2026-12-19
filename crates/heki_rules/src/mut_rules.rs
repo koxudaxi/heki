@@ -2767,6 +2767,9 @@ pub(crate) struct FunctionMatcher {
     /// `<external>.<name>`: the last name of the symbols outside the project the text names,
     /// whatever module or class holds them ([`Self::names_external`]).
     outside: Option<DottedPattern>,
+    /// The text under the other names of the class outside the project it names
+    /// ([`Self::outside_names`]): they name symbols outside the project only.
+    other_names: Vec<FunctionMatcher>,
     /// A selector table's functions, in place of what the text names: `whole` is then
     /// [`TABLE_TEXT`], which names no definition.
     table: Option<TableMatch>,
@@ -2776,7 +2779,12 @@ pub(crate) struct FunctionMatcher {
 #[derive(Debug, Clone, PartialEq)]
 enum TableMatch {
     /// Listed against the project's functions when the contract is parsed.
-    Listed(Arc<FxHashSet<FuncKey>>),
+    Listed {
+        functions: Arc<FxHashSet<FuncKey>>,
+        /// The table gives `decorated-with`, so it takes the decorators of its functions in too
+        /// ([`Allowance::allows_decorator_call`]).
+        with_decorators: bool,
+    },
     /// Judged per function by the declarations ([`FunctionMatcher::overrides_in`]): the
     /// summaries are built before the project's functions are listed.
     ByDecls(Arc<FunctionSelector>),
@@ -2935,7 +2943,7 @@ impl FunctionMatcher {
         text: &str,
         context: &'static str,
     ) -> Result<Self, RuleConfigError> {
-        let mut out = Self::named(text, context)?;
+        let mut out = Self::outside_names(cx.kb, text, context)?;
         if let Some((holder, last)) = split_last_dot(text) {
             let holder = DottedPattern::new(holder, context)?;
             let owners = class_set(cx, &holder, all_classes, Subclasses::Covered);
@@ -2966,6 +2974,7 @@ impl FunctionMatcher {
             member: None,
             method: Vec::new(),
             outside: None,
+            other_names: Vec::new(),
             table: None,
         })
     }
@@ -2996,10 +3005,10 @@ impl FunctionMatcher {
                 selector()?;
                 TableMatch::Unknown
             }
-            Overrides::Project(cx) => {
-                let selected = selected_functions(cx, (entry.text(), table), context, nested)?;
-                TableMatch::Listed(selected)
-            }
+            Overrides::Project(cx) => TableMatch::Listed {
+                functions: selected_functions(cx, (entry.text(), table), context, nested)?,
+                with_decorators: !table.decorated_with.is_empty(),
+            },
             Overrides::ByBases => TableMatch::ByDecls(Arc::new(selector()?)),
         };
         Ok(Self {
@@ -3007,6 +3016,7 @@ impl FunctionMatcher {
             member: None,
             method: Vec::new(),
             outside: None,
+            other_names: Vec::new(),
             table: Some(table),
         })
     }
@@ -3030,6 +3040,7 @@ impl FunctionMatcher {
                 member: None,
                 method: Vec::new(),
                 outside: Some(DottedPattern::new(last, context)?),
+                other_names: Vec::new(),
                 table: None,
             });
         }
@@ -3048,12 +3059,50 @@ impl FunctionMatcher {
             member,
             method: Vec::new(),
             outside: None,
+            other_names: Vec::new(),
             table: None,
         })
     }
 
+    /// [`Self::named`], naming a class outside the project, or its members, under every name an
+    /// import gives the class ([`EffectiveEcosystemKb::other_names`]): `json.JSONDecoder.decode`
+    /// and `json.decoder.JSONDecoder.decode` are one method, and a call is recorded by
+    /// the name the code imports.
+    pub(crate) fn outside_names(
+        kb: &EffectiveEcosystemKb,
+        text: &str,
+        context: &'static str,
+    ) -> Result<Self, RuleConfigError> {
+        Self::named(text, context)?.with_other_names(kb, text, context)
+    }
+
+    /// The matcher of `text` with the other names of the library class `text` names.
+    pub(crate) fn with_other_names(
+        mut self,
+        kb: &EffectiveEcosystemKb,
+        text: &str,
+        context: &'static str,
+    ) -> Result<Self, RuleConfigError> {
+        for name in kb.other_names(text) {
+            self.other_names.push(Self::named(&name, context)?);
+        }
+        Ok(self)
+    }
+
+    /// Whether another name of the library class the text names ([`Self::outside_names`]) names
+    /// `symbol`, a symbol outside the project, or the class holding it.
+    pub(crate) fn encloses_outside(&self, symbol: &str) -> bool {
+        let mut held = crate::with_prefixes(symbol);
+        held.any(|s| self.other_names.iter().any(|m| m.names_external(s)))
+    }
+
     pub(crate) fn whole(&self) -> &DottedPattern {
         &self.whole
+    }
+
+    /// The whole text and those of its other names, which name symbols outside the project.
+    pub(crate) fn wholes(&self) -> impl Iterator<Item = &DottedPattern> {
+        std::iter::once(&self.whole).chain(self.other_names.iter().map(|m| &m.whole))
     }
 
     /// The name every function the entry [`Self::encloses`] has among the dotted names of its
@@ -3115,6 +3164,7 @@ impl FunctionMatcher {
         }
         let text = self.whole.name().text();
         !has_glob_syntax(text.split('.').next().unwrap_or(text)) && self.names_whole_name(symbol)
+            || self.other_names.iter().any(|m| m.names_external(symbol))
     }
 
     pub(crate) fn matches(&self, key: &FuncKey) -> bool {
@@ -3186,7 +3236,18 @@ impl FunctionMatcher {
     /// Whether `key` is a function the selector table selects, as listed when the contract
     /// was parsed.
     fn lists(&self, key: &FuncKey) -> bool {
-        matches!(&self.table, Some(TableMatch::Listed(keys)) if keys.contains(key))
+        matches!(&self.table, Some(TableMatch::Listed { functions, .. }) if functions.contains(key))
+    }
+
+    /// Whether the entry is a selector table giving `decorated-with`.
+    fn takes_decorators(&self) -> bool {
+        matches!(
+            &self.table,
+            Some(TableMatch::Listed {
+                with_decorators: true,
+                ..
+            })
+        )
     }
 
     /// Whether `key` is a method of the class family of `Class.method`, as the project's classes
@@ -3337,6 +3398,37 @@ impl Allowance {
         let allowed = self.admits(key);
         if allowed {
             self.mark(key);
+        }
+        allowed
+    }
+
+    /// Whether the call `func` makes at `span` is in a decorator of a function that an
+    /// `allowed-*` table selects by its decorators (`decorated-with`), marking the tables. The
+    /// decorators run in the code around the function, which the table does not name, but the
+    /// mark that selects the function stands among them
+    /// (`@pytest.mark.slow` above `@patch("pkg.api.run")`).
+    pub(crate) fn allows_decorator_call(
+        &self,
+        cx: &CheckContext<'_>,
+        func: &FuncKey,
+        span: Span,
+    ) -> bool {
+        let by_decorator: Vec<usize> = (self.allowed.iter().enumerate())
+            .filter(|(_, m)| m.takes_decorators())
+            .map(|(position, _)| position)
+            .collect();
+        if by_decorator.is_empty() {
+            return false;
+        }
+        let Some(decorated) = cx.index.decorated_at(func, span) else {
+            return false;
+        };
+        let mut allowed = false;
+        for position in by_decorator {
+            if self.allowed[position].lists(decorated) {
+                allowed = true;
+                self.marks.allowed.set(position);
+            }
         }
         allowed
     }
@@ -5448,7 +5540,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
             "write-owners.targets",
         )?;
         let external = (expanded_names(&rule.targets, &targets, external_name).into_iter())
-            .map(|name| FunctionMatcher::named(name, "write-owners.targets"))
+            .map(|name| FunctionMatcher::outside_names(cx.kb, name, "write-owners.targets"))
             .collect::<Result<_, _>>()?;
         let keys = AllowanceKeys {
             allowed: (&rule.allowed_writers, "write-owners.allowed-writers"),
@@ -8726,7 +8818,7 @@ pub(crate) fn mut203<'c>(
         // wrong.
         let targets = parse_read_targets(cx, &all_classes, &rule.targets, "read-owners", context)?;
         let external = (expanded_names(&rule.targets, &targets, read_name).into_iter())
-            .map(|name| FunctionMatcher::named(name, context))
+            .map(|name| FunctionMatcher::outside_names(cx.kb, name, context))
             .collect::<Result<_, _>>()?;
         rules.push(ReadOwnerRule {
             label: heki_env::contract_label(&rule.name),

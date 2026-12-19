@@ -321,6 +321,163 @@ fn plugins_imports_and_fixture_parameters() {
     );
 }
 
+const MARKED: &str = r#"from unittest.mock import patch
+
+import pytest
+
+
+@pytest.mark.slow
+@patch("pkg.db.Db")
+def test_mark_first(db):
+    pass
+
+
+@patch("pkg.db.Db")
+@pytest.mark.slow(reason="disk")
+def test_mark_last(db):
+    pass
+
+
+@patch("pkg.db.Db")
+def test_unmarked(db):
+    pass
+
+
+class TestGroup:
+    @pytest.mark.slow
+    @patch("pkg.db.Db")
+    def test_marked(self, db):
+        pass
+
+    @patch("pkg.db.Db")
+    def test_unmarked(self, db):
+        pass
+
+
+@pytest.mark.slow
+def test_default(db=patch("pkg.db.Db")):
+    pass
+
+
+@pytest.mark.slow
+@patch("pkg.db.Db")
+class TestMarked:
+    def test_one(self, db):
+        with patch("pkg.db.Db"):
+            pass
+"#;
+
+/// A `decorated-with` table in `allowed-callers` takes in the decorators of the functions it
+/// selects: `@patch` beside the mark is allowed, above or below it, and one on an unmarked test
+/// is the module body's, as are a default and the decorators of a class. A table selecting the
+/// same functions by name takes in their bodies alone.
+#[test]
+fn a_table_by_decorator_allows_the_decorators_of_its_functions() {
+    let p = project("pytest_marked_decorators", "[project]\nname = \"t\"\n");
+    p.write("tests/__init__.py", "")
+        .write("tests/test_marked.py", MARKED);
+    let lines = |allowed: &str| -> Vec<u64> {
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n\
+                 [[tool.heki.call-owners]]\nname = \"no-mocks\"\n\
+                 targets = [\"unittest.mock.patch\"]\nforbidden-callers = [\"tests.*\"]\n\
+                 allowed-callers = [{allowed}]\n"
+            ),
+        );
+        reports(&p).iter().map(|(_, line, _)| *line).collect()
+    };
+    assert_eq!(
+        lines("{ decorated-with = [\"pytest.mark.slow\"] }"),
+        [18, 29, 35, 40]
+    );
+    assert_eq!(
+        lines("{ names = [\"test_mark_*\", \"TestMarked.*\"] }"),
+        [7, 12, 18, 25, 29, 35, 40]
+    );
+}
+
+const MOCKER_FORMS: &str = r#"from unittest import mock
+
+import pytest
+
+from pkg.db import Db
+
+
+@pytest.fixture
+def prepared(module_mocker):
+    module_mocker.patch("pkg.db.Db.save")
+
+
+def test_forms(mocker):
+    mocker.patch("pkg.db.Db.save")
+    mocker.patch.object(Db, "save")
+    mocker.patch.dict("os.environ", {"A": "1"})
+    mocker.patch.multiple("pkg.db", Db=None)
+    mocker.spy(Db, "save")
+    mocker.stub()
+    mocker.stopall()
+
+
+def test_mock(prepared):
+    with mock.patch.object(Db, "save"):
+        pass
+"#;
+
+/// The project declares pytest-mock, and an unannotated `mocker` is its fixture: `patch` and
+/// `spy` are methods of `MockerFixture`, and `patch.object`, `patch.dict`, and `patch.multiple`
+/// of the object its `patch` holds. A fixture of the project named `mocker` is that fixture.
+#[test]
+fn each_form_of_a_mocker_call_has_a_target() {
+    let declared = "[project]\nname = \"t\"\n\n[dependency-groups]\ndev = [\"pytest-mock>=3\"]\n";
+    let targets = |p: &Project, targets: &str| {
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "{declared}\n{}",
+                CONTRACT.replace("\"pytest_mock.MockerFixture.patch\"", targets)
+            ),
+        );
+    };
+    let p = project("pytest_fixtures_mocker", declared);
+    p.write("tests/test_forms.py", MOCKER_FORMS);
+    let (file, test) = ("tests/test_forms.py", "test_forms");
+    let patch = "pytest_mock.MockerFixture.patch";
+    let plain = [
+        calls(file, 10, "prepared", patch),
+        calls(file, 14, test, patch),
+    ];
+    assert_eq!(reports(&p), plain);
+
+    targets(
+        &p,
+        "\"pytest_mock.MockerFixture.patch\", \"pytest_mock.MockerFixture._Patcher.*\", \
+         \"pytest_mock.MockerFixture.spy\", \"unittest.mock.patch.*\"",
+    );
+    let patch = "pytest_mock.MockerFixture.patch";
+    let patcher = |method: &str| format!("pytest_mock.MockerFixture._Patcher.{method}");
+    assert_eq!(
+        reports(&p),
+        [
+            calls(file, 10, "prepared", patch),
+            calls(file, 14, test, patch),
+            calls(file, 15, test, &patcher("object")),
+            calls(file, 16, test, &patcher("dict")),
+            calls(file, 17, test, &patcher("multiple")),
+            calls(file, 18, test, "pytest_mock.MockerFixture.spy"),
+            calls(file, 24, "test_mock", "unittest.mock.patch.object"),
+        ]
+    );
+
+    p.write(
+        "tests/conftest.py",
+        "import pytest\n\nfrom pkg.db import Other\n\n\n@pytest.fixture\ndef mocker() -> Other:\n    return Other()\n",
+    );
+    let lines: Vec<u64> = (reports(&p).iter()).map(|(_, line, _)| *line).collect();
+    assert_eq!(lines, [10, 24]);
+}
+
 #[test]
 fn another_fixture_of_the_name_joins_a_fixture_parameter() {
     let p = plugin_project("pytest_fixtures_join", "[project]\nname = \"t\"\n");

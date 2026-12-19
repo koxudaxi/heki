@@ -214,7 +214,8 @@ allowed-writers = [
   methods of the project classes carrying one. A subclass of such a class is not selected, as
   the decorator ran on the class it decorates only. `subclasses-of` names the subclasses. On a
   function, `staticmethod`, `classmethod`, `abc.abstractmethod`, `typing.override`,
-  `typing.final`, and `functools.wraps` select nothing, as they return it unchanged.
+  `typing.final`, and `functools.wraps` select nothing, as they return it unchanged. In
+  `allowed-callers`, the table takes in the calls the decorators of its functions make.
 - `methods`: a glob of the member name, so `bump` selects every method called `bump`.
 - `exclude`: function patterns or tables whose functions the table leaves out.
 

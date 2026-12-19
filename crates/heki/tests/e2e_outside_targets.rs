@@ -399,3 +399,327 @@ fn an_external_target_names_no_project_function() {
         ]
     );
 }
+
+/// Two library classes, each imported under its public name (`public`) and from the module that
+/// defines it (`defining`): one of the standard library, and one of a bundled package.
+const BOTH_NAMES: &str = r#"import json
+from json.decoder import JSONDecoder
+from pathlib import Path
+
+import openpyxl
+from openpyxl.workbook.workbook import Workbook
+
+
+def public(text: str, book: openpyxl.Workbook) -> None:
+    json.JSONDecoder().decode(text)
+    book.save(text)
+
+
+def defining(text: str, book: Workbook) -> None:
+    JSONDecoder().decode(text)
+    book.save(text)
+
+
+def other(path: Path, book: openpyxl.Workbook) -> None:
+    path.read_text()
+    book.close()
+    json.JSONEncoder().encode("x")
+"#;
+
+/// A project whose `pkg/uses.py` is [`BOTH_NAMES`], with `config` after the selection.
+fn both_names(name: &str, config: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\n\
+             select = [\"MUT203\", \"MUT204\", \"EFF201\"]\n\n{config}"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/api.py", "def run() -> None: ...\n")
+    .write("pkg/uses.py", BOTH_NAMES);
+    p
+}
+
+/// A target names a library class under each name an import gives it: the public name, also for a
+/// call through the defining module's, and the other way round, with a glob over its methods too.
+/// The report names a literal target as written, and for a glob the symbol the call resolves to.
+#[test]
+fn a_call_target_names_a_library_class_under_each_of_its_names() {
+    for (name, decoder, book) in [
+        (
+            "outside_class_public",
+            "json.JSONDecoder.decode",
+            "openpyxl.Workbook.s*",
+        ),
+        (
+            "outside_class_defining",
+            "json.decoder.JSONDecoder.decode",
+            "openpyxl.workbook.workbook.Workbook.s*",
+        ),
+    ] {
+        let p = both_names(
+            name,
+            &format!(
+                "[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"{decoder}\", \"{book}\"]\n\
+                 forbidden-callers = [\"pkg.uses\"]\nattribution = \"lexical\"\n"
+            ),
+        );
+        let (got, stderr) = found(&p);
+        assert_eq!(
+            got,
+            vec![
+                at(10, "MUT204", "public", decoder),
+                at(11, "MUT204", "public", "openpyxl.Workbook.save"),
+                at(15, "MUT204", "defining", decoder),
+                at(
+                    16,
+                    "MUT204",
+                    "defining",
+                    "openpyxl.workbook.workbook.Workbook.save"
+                ),
+            ],
+            "{stderr}"
+        );
+        assert!(!stderr.contains("names no"), "{stderr}");
+    }
+}
+
+/// A target naming the class itself names its construction, and an import binding it, under each
+/// of its names.
+#[test]
+fn a_target_naming_a_library_class_counts_each_name_of_it() {
+    let p = both_names(
+        "outside_class_itself",
+        "[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"json.JSONDecoder\"]\n\
+         forbidden-callers = [\"pkg.uses\"]\nattribution = \"lexical\"\n\n\
+         [[tool.heki.read-owners]]\nname = \"r\"\ntargets = [\"openpyxl.Workbook\"]\n\
+         forbidden-readers = [\"pkg.uses\"]\nattribution = \"lexical\"\n",
+    );
+    let (got, stderr) = found(&p);
+    let lines = |code: &str| -> Vec<u64> {
+        (got.iter().filter(|(_, c, _, _)| c == code))
+            .map(|(line, ..)| *line)
+            .collect()
+    };
+    assert_eq!(lines("MUT204"), vec![10, 15], "{got:?}{stderr}");
+    assert!(lines("MUT203").contains(&6), "{got:?}{stderr}");
+}
+
+/// `forbid-calls` and `allow-calls` of a boundary name a library class alike: a call allowed
+/// under one name of the class is allowed where the code imports the other.
+#[test]
+fn a_boundary_allows_a_library_class_under_each_of_its_names() {
+    let boundary = |name: &str, allow: &str| {
+        let p = both_names(
+            name,
+            &format!(
+                "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg.uses.*\"]\n\
+                 forbid-calls = [\"json.JSONDecoder.decode\"]\nallow-calls = [{allow}]\n"
+            ),
+        );
+        let (got, stderr) = found(&p);
+        let lines: Vec<u64> = got.iter().map(|(line, ..)| *line).collect();
+        (lines, stderr)
+    };
+    let (lines, stderr) = boundary("outside_class_boundary", "");
+    assert_eq!(lines, vec![10, 15], "{stderr}");
+    for (name, allow) in [
+        ("outside_class_allow_public", "\"json.JSONDecoder.decode\""),
+        (
+            "outside_class_allow_defining",
+            "\"json.decoder.JSONDecoder.decode\"",
+        ),
+    ] {
+        let (lines, stderr) = boundary(name, allow);
+        assert!(lines.is_empty(), "{lines:?}{stderr}");
+        assert!(!stderr.contains("names no"), "{stderr}");
+    }
+}
+
+/// A target whose class no import of the project gives under any name is still an unmatched
+/// entry, and so is a method of no class: another name of a class is no name of another.
+#[test]
+fn a_library_class_the_project_never_uses_is_unmatched_under_each_name() {
+    let config = "[[tool.heki.call-owners]]\nname = \"c\"\n\
+         targets = [\"openpyxl.workbook.workbook.Workbook.s*\", \"openpyxl.workbook.workbook.Worksheet.save\"]\n\
+         forbidden-callers = [\"pkg.*\"]\nattribution = \"lexical\"\n";
+    let p = both_names("outside_class_unused", config);
+    p.write(
+        "pkg/uses.py",
+        "def run(text: str) -> str:\n    return text\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    for entry in [
+        "`targets` entry `openpyxl.workbook.workbook.Workbook.s*`",
+        "`targets` entry `openpyxl.workbook.workbook.Worksheet.save`",
+    ] {
+        assert!(stderr.contains(entry), "{entry}: {stderr}");
+    }
+}
+
+/// The stubs join names that are other objects at run time, and a contract on one says nothing of
+/// the other: the classes of `collections.abc` and `re` and their `typing` names, and
+/// `multiprocessing.Queue`, a method making a `multiprocessing.queues.Queue`.
+#[test]
+fn names_of_different_objects_stay_apart() {
+    let targets = "[[tool.heki.read-owners]]\nname = \"r\"\n\
+         targets = [\"typing.Mapping\", \"typing.Pattern\", \"typing.NamedTuple\", \"multiprocessing.queues.Queue\"]\n\
+         forbidden-readers = [\"pkg.uses\"]\nattribution = \"lexical\"\n";
+    let p = both_names("outside_class_objects", targets);
+    p.write(
+        "pkg/uses.py",
+        "import multiprocessing\nimport re\nimport typing\nimport typing_extensions\nfrom collections.abc import Mapping\n\n\n\
+         def other(x: object) -> object:\n    return isinstance(x, (Mapping, re.Pattern)) or (multiprocessing.Queue, typing_extensions.NamedTuple)\n\n\n\
+         def named(x: object) -> bool:\n    return isinstance(x, typing.Mapping) or isinstance(x, typing.Pattern)\n",
+    );
+    let (got, stderr) = found(&p);
+    assert_eq!(
+        got,
+        vec![
+            at(13, "MUT203", "named", "typing.Mapping"),
+            at(13, "MUT203", "named", "typing.Pattern"),
+        ],
+        "{stderr}"
+    );
+}
+
+/// A glob in the class name matches the names as written, and neither a project class nor one of
+/// another package is the library class whose name theirs ends in: an `allow-calls` entry lets
+/// none through.
+#[test]
+fn an_allowed_library_class_is_no_other_class() {
+    let boundary = |forbid: &str, allow: &str| {
+        format!(
+            "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg.uses.*\", \"json.*\"]\n\
+             forbid-calls = [\"{forbid}\"]\nallow-calls = [\"{allow}\"]\n"
+        )
+    };
+    let p = both_names(
+        "outside_class_allow_glob",
+        &boundary("json.decoder.JSONDecoder.decode", "json.JSONDec*.decode"),
+    );
+    let (got, stderr) = found(&p);
+    let lines: Vec<u64> = got.iter().map(|(line, ..)| *line).collect();
+    assert_eq!(lines, vec![15], "{stderr}");
+
+    let p = both_names(
+        "outside_class_allow_vendored",
+        &boundary("vendor.json.decoder.JSONDecoder", "json.JSONDecoder"),
+    );
+    p.write(
+        "pkg/uses.py",
+        "from vendor.json.decoder import JSONDecoder\n\n\n\
+         def run() -> object:\n    return JSONDecoder()\n",
+    );
+    let (got, stderr) = found(&p);
+    let lines: Vec<u64> = got.iter().map(|(line, ..)| *line).collect();
+    assert_eq!(lines, vec![5], "{stderr}");
+
+    let p = both_names(
+        "outside_class_allow_project",
+        &boundary("json.JSONDecoder", "json.decoder.JSONDecoder"),
+    );
+    p.write("pkg/uses.py", "").write(
+        "json.py",
+        "class JSONDecoder:\n    def __init__(self) -> None:\n        self.active = True\n\n\n\
+         def run() -> JSONDecoder:\n    return JSONDecoder()\n",
+    );
+    let (got, stderr) = found(&p);
+    let lines: Vec<u64> = got.iter().map(|(line, ..)| *line).collect();
+    assert_eq!(lines, vec![7], "{stderr}");
+}
+
+/// `forbid-reads` and `allow-reads` of a boundary name a library class under each of its names.
+#[test]
+fn a_boundary_reads_a_library_class_under_each_of_its_names() {
+    let lines = |name: &str, allow: &str| {
+        let p = both_names(
+            name,
+            &format!(
+                "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg.uses.*\"]\n\
+                 forbid-reads = [\"json.decoder.JSONDecoder\"]\nallow-reads = [{allow}]\n"
+            ),
+        );
+        p.write(
+            "pkg/uses.py",
+            "import json\n\n\ndef handed() -> object:\n    return json.JSONDecoder\n",
+        );
+        let (got, stderr) = found(&p);
+        (
+            got.iter().map(|(line, ..)| *line).collect::<Vec<_>>(),
+            stderr,
+        )
+    };
+    let (found_lines, stderr) = lines("outside_class_reads", "");
+    assert_eq!(found_lines, vec![5], "{stderr}");
+    let (found_lines, stderr) = lines("outside_class_reads_allowed", "\"json.JSONDecoder\"");
+    assert!(found_lines.is_empty(), "{stderr}");
+}
+
+/// An `allow-calls` entry that allows a call under another name of its class is no unused
+/// allowance.
+#[test]
+fn an_allowance_used_under_another_name_of_the_class_is_used() {
+    let config = |allow: &str| {
+        format!(
+            "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg.uses.public\"]\n\
+             forbid-calls = [\"json.JSONDecoder.decode\"]\nallow-calls = [\"{allow}\"]\n\
+             unused-allowances = \"error\"\n"
+        )
+    };
+    for (name, allow, used) in [
+        (
+            "outside_class_used",
+            "json.decoder.JSONDecoder.decode",
+            true,
+        ),
+        (
+            "outside_class_not_used",
+            "json.encoder.JSONEncoder.encode",
+            false,
+        ),
+    ] {
+        let (got, stderr) = found(&both_names(name, &config(allow)));
+        assert_eq!(got.is_empty(), used, "{got:?}{stderr}");
+        assert_eq!(!stderr.contains("allowed no access"), used, "{stderr}");
+    }
+}
+
+/// With `unmatched-contract-entries = "error"`, a read target naming a method the files only call
+/// names no read, under the other name of its class too.
+#[test]
+fn a_read_target_only_called_under_another_name_of_the_class_is_unmatched() {
+    for (name, target) in [
+        ("outside_class_called_public", "json.JSONDecoder.decode"),
+        (
+            "outside_class_called_defining",
+            "json.decoder.JSONDecoder.decode",
+        ),
+    ] {
+        let p = both_names(
+            name,
+            &format!(
+                "[[tool.heki.read-owners]]\nname = \"r\"\ntargets = [\"{target}\"]\n\
+                 forbidden-readers = [\"pkg.uses\"]\n"
+            ),
+        );
+        let toml = p.read("pyproject.toml").replace(
+            "[tool.heki.lint]\n",
+            "[tool.heki.lint]\nunmatched-contract-entries = \"error\"\n",
+        );
+        p.write("pyproject.toml", &toml).write(
+            "pkg/uses.py",
+            "import json\n\n\ndef run(text: str) -> object:\n    return json.JSONDecoder().decode(text)\n",
+        );
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        assert!(
+            stderr.contains(&format!("`targets` entry `{target}`"))
+                && stderr.contains("only calls of it"),
+            "{stderr}"
+        );
+    }
+}
