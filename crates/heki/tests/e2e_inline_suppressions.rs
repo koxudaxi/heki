@@ -348,19 +348,25 @@ f = lambda: 4  # noqa: E731
         ),
         [at("core", 14), at("other", 1), at("other", 5)]
     );
-    // The error points at the key, as a table is no text of the file.
-    for table in [
-        "{ subclasses-of = [\"pkg.core.C\"] }",
-        "{ methods = \"meth\" }",
-        "{ decorated-with = [\"pkg.core.mark\"] }",
-        "{ modules = [\"pkg\"], exclude = [{ methods = \"meth\" }] }",
+    // The error points at the key, as a table is no text of the file. `<tests>` stands for a
+    // table selecting the test modules by the project's files.
+    for (table, written) in [
+        ("{ subclasses-of = [\"pkg.core.C\"] }", None),
+        ("{ methods = \"meth\" }", None),
+        ("{ decorated-with = [\"pkg.core.mark\"] }", None),
+        (
+            "{ modules = [\"pkg\"], exclude = [{ methods = \"meth\" }] }",
+            None,
+        ),
+        ("\"<tests>\"", Some("<tests>")),
     ] {
         let p = project("inline_scope_table_errors", &lint(table), &files);
         let (code, _, stderr) = p.heki(&["check"]);
         assert_eq!(code, 2, "{table}: {stderr}");
         assert!(
             stderr.contains(&format!(
-                "pyproject.toml:10:1: a table in the `scopes` of `lint.inline-suppressions.allow` takes `modules`, `names`, and `exclude`, not `subclasses-of`, `decorated-with`, or `methods`, as the comments of a file are judged without the declarations of the project: `{table}`"
+                "pyproject.toml:10:1: a table in the `scopes` of `lint.inline-suppressions.allow` takes `modules`, `names`, and `exclude`, not `subclasses-of`, `decorated-with`, `methods`, or `<tests>`, as the comments of a file are judged without the declarations of the project: `{}`",
+                written.unwrap_or(table)
             )),
             "{table}: {stderr}"
         );

@@ -4218,6 +4218,30 @@ impl CallSite {
         self.dispatch.as_ref()?.declared.as_ref()
     }
 
+    /// The methods of the type the receiver is typed with that the call runs through it: the
+    /// method a protocol declares ([`Self::declared`]), or, when some callees are overrides
+    /// in subclasses of the receiver's class that run only on instances of them
+    /// ([`Dispatch::providers`], [`Dispatch::item_overrides`]), the other callees, which the
+    /// class itself runs. None for a receiver of a union, and for one whose class no subclass
+    /// overrides the method of: the callees are what the call runs.
+    pub fn through_type(&self) -> impl Iterator<Item = &FuncKey> {
+        let dispatch = self.dispatch.as_deref();
+        let declared = dispatch.and_then(|d| d.declared.as_ref());
+        let overridden = dispatch.filter(|d| {
+            declared.is_none()
+                && !d.of_union
+                && (!d.providers.is_empty() || !d.item_overrides.is_empty())
+        });
+        let own = overridden.into_iter().flat_map(move |d| {
+            let callees = self.project_callees().iter();
+            (0u16..).zip(callees).filter_map(move |(i, bc)| {
+                let provided = d.providers.binary_search_by_key(&i, |(p, _)| *p).is_ok();
+                (!provided && d.item_overrides.binary_search(&i).is_err()).then_some(&bc.callee)
+            })
+        });
+        declared.into_iter().chain(own)
+    }
+
     /// Parameters of the caller the receiver of a class method's or a static method's call may be
     /// ([`Dispatch::recv_params`]).
     pub fn recv_params(&self) -> u64 {

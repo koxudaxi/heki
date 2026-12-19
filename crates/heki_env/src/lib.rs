@@ -37,7 +37,7 @@ pub use pytest_settings::{PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_ope
 pub use schema::{RemovedFrom, removed_contract_keys};
 pub use selector::{
     AttributeEntry, AttributeTable, CallOwnerTarget, ClassEntry, ClassTable, FunctionEntry,
-    FunctionTable, GroupEntry, ImportExclusion, NamesTable, PairTable, PassedTo, ScopeEntry,
+    FunctionTable, GroupEntry, ImportExclusion, NamesTable, PairTable, PassedTo, ScopeEntry, TESTS,
     names_table_text, takes_function_tables, takes_names_tables,
 };
 pub use stdlib::is_stdlib_module;

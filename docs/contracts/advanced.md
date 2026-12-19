@@ -247,6 +247,9 @@ allowed-writers = [
 - `methods`: a glob of the member name, so `bump` selects every method called `bump`.
 - `exclude`: function patterns or tables whose functions the table leaves out.
 
+`<tests>` in any of these lists stands for a table selecting the code of the test modules
+([Tests and walls](ownership.md#tests-and-walls)).
+
 The keys of one table must all hold (AND), the entries of a list add up (OR), and `exclude`
 removes from its own table only. In `scopes`, `exclude`, and the lists of code a table also
 selects the code nested in what it selects, and its `exclude` entries name code as a scope does:
