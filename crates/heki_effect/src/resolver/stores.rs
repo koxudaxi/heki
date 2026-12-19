@@ -6222,7 +6222,7 @@ fn handed_to<'g>(
 
 /// Whether the code `asker` names sees a store that the code `stored_by` names makes
 /// ([`seen_by`]).
-fn sees(stored_by: Asker, asker: Asker) -> bool {
+pub(super) fn sees(stored_by: Asker, asker: Asker) -> bool {
     stored_by == Asker::Production || asker == Asker::Tests
 }
 

@@ -215,6 +215,21 @@ pub(super) fn named_attrs(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
 }
 
 impl NamedAttr {
+    /// The members the class body binds the attribute to by reading them off an object, each
+    /// as the fqn of what it reads it off and the name it reads (`export = Store.export` of a
+    /// class of `module`, [`Self::body_member`], or one of an import, [`Self::body`] and
+    /// [`Self::body_paths`], also wrapped in `staticmethod`).
+    pub(super) fn taken_members<'s>(
+        &'s self,
+        module: &'s str,
+    ) -> impl Iterator<Item = (String, &'s str)> + 's {
+        let member =
+            (self.body_member.iter()).map(move |(of, attr)| (format!("{module}.{of}"), &**attr));
+        let named = (self.body.iter()).chain(self.body_paths.iter().map(|(name, _)| name));
+        let read = named.filter_map(|name| name.rsplit_once('.'));
+        member.chain(read.map(|(holder, attr)| (holder.to_owned(), attr)))
+    }
+
     /// Whether the class body binds the attribute to named objects, which a read of it on the
     /// class or an instance finds ([`super::ProjectDecls::class_aliases`]): one name, names on
     /// different paths, a `functools.partial` object or a getter object, and no field.
