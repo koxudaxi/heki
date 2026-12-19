@@ -939,6 +939,11 @@ def parser_entry_copy_through_property(model: Model) -> list[str]:
     return tags
 
 
+def parser_bad_through_the_class_object(model: Model) -> None:
+    # EXPECT: MUT201 (a store through the class object writes the class attribute)
+    type(model).fields = []
+
+
 class FieldView:
     def __init__(self, fields: list[str]) -> None:
         self.fields = fields

@@ -84,6 +84,8 @@ count as writes:
 - a write through a value typed with a project protocol, which writes the attribute of the
   classes implementing it, and a write of a module's name (`pkg.api.run = f`,
   [below](#names-of-a-modules-namespace)).
+- a write through a class object, which writes the class attribute (`Order.status = v`,
+  `cls.status = v` in a class method, a value typed `type[Order]`, `type(order).status = v`).
 - a change in place of a container that another attribute holds too. A class whose `__init__`
   binds an attribute to a parameter as passed (`self.abbrs = abbrs`) holds the container a
   construction hands it from a typed attribute (`AbbrProcessor(self.abbrs)`), so

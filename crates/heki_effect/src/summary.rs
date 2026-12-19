@@ -60,7 +60,7 @@ use crate::{
     SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite, TypedFieldWriteSite,
     UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
 };
-use crate::{ClassOwner, ConstArg, PassedFunctions, attempts};
+use crate::{ClassObjectOf, ClassOwner, ConstArg, PassedFunctions, attempts};
 use heki_ast::{Place, Span};
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use, Visit, reach};
 use heki_ir::{
@@ -6823,7 +6823,8 @@ impl<'a> Extractor<'a> {
     fn named_write(&mut self, var: VarId, attr: &str, kind: WriteKind, span: Span) {
         if let Some(class) = self.named_class(var) {
             let key = (None, EntryKey::Written);
-            return self.typed_site(class, attr, key, kind, span, Written::default());
+            let written = self.class_written(Some(var));
+            return self.typed_site(class, attr, key, kind, span, written);
         }
         match self.named_holder(var) {
             Some((module, true)) => {
@@ -6838,14 +6839,30 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// The project class `var` holds by name (`Client`, `pkg.api.Client`, a copy of either): a
-    /// write of an attribute through it writes the class attribute.
+    /// The project class `var` holds as a class object, by name (`Client`, `pkg.api.Client`, a
+    /// copy of either) or as one that is it or a subclass (`cls` of a class method, a parameter
+    /// typed `type[Client]`, `type(obj)`, `obj.__class__`): a write of an attribute through it
+    /// writes the class attribute.
     fn named_class(&self, var: VarId) -> Option<String> {
-        let Some(Val::Ref(fqn)) = self.val(var) else {
-            return None;
+        let project = self.cx.project;
+        let class = match self.val(var)? {
+            Val::Ref(fqn) => {
+                matches!(project.symbol(fqn), resolver::Symbol::Class(_)).then_some(fqn)
+            }
+            Val::Class(class) => project.is_project_class(class).then_some(class),
+            _ => None,
         };
-        let class = matches!(self.cx.project.symbol(fqn), resolver::Symbol::Class(_));
-        class.then(|| self.cx.project.canonical(fqn))
+        class.map(|c| project.canonical(c))
+    }
+
+    /// How a write through the class object `var` holds ([`Self::named_class`]) is written: an
+    /// object of the parameters it may be (a class method's `cls`), never a new one.
+    fn class_written(&self, var: Option<VarId>) -> Written {
+        let params = var.and_then(|v| self.may_params.get(&v)).copied();
+        Written {
+            params: params.unwrap_or(0),
+            ..Written::default()
+        }
     }
 
     /// Record a write of `kind` of `fqn`, a name outside the project (of the entry `key` under
@@ -10732,7 +10749,7 @@ impl<'a> Extractor<'a> {
     /// an object of an enclosing function, reached from a closure cell): the object counts as a
     /// parameter only when it is one on every path.
     fn unresolved(&mut self, what: Unresolved, obj: Option<VarId>, kind: WriteKind, span: Span) {
-        self.unresolved_named(what, obj, (kind, span), None, None);
+        self.unresolved_named(what, obj, (kind, span), None, None, None);
     }
 
     /// [`Self::unresolved`] of a computed name that is the parameter `name_param`.
@@ -10743,6 +10760,7 @@ impl<'a> Extractor<'a> {
         (kind, span): (WriteKind, Span),
         name_param: Option<u8>,
         entry: Option<(Option<String>, EntryKey)>,
+        class_object: Option<ClassObjectOf>,
     ) {
         if !self.ownership {
             return;
@@ -10761,6 +10779,7 @@ impl<'a> Extractor<'a> {
             protocol,
             name_param,
             entry: entry.map(Box::new),
+            class_object,
         };
         if let Some(query) = obj.and_then(|o| self.ask(o, None)) {
             self.pending_unresolved.push((site, query));
@@ -10809,17 +10828,36 @@ impl<'a> Extractor<'a> {
             } else {
                 Unresolved::Existing(class.clone())
             };
-            self.unresolved_named(what, owner.var, (kind, span), name_param, None);
+            self.unresolved_named(what, owner.var, (kind, span), name_param, None, None);
         }
+        // On an object of unknown class, any attribute of any object, also when the function's
+        // own parameter is declared a class object (`cls: type[T]`).
         if owner.typed_classes.is_empty() && owner.unknown_class {
+            let class_object = self
+                .class_object_param(owner)
+                .then_some(ClassObjectOf::Unnamed);
+            let what = Unresolved::Anything;
             self.unresolved_named(
-                Unresolved::Anything,
+                what,
                 owner.var,
                 (kind, span),
                 name_param,
                 None,
+                class_object,
             );
         }
+    }
+
+    /// Whether `owner`'s object is the function's own parameter, as itself, whose annotation
+    /// declares a class object ([`resolver::ModuleDecls::declares_class_object`]: `type[T]`,
+    /// `type[Any]`, `type`) of a class heki cannot name.
+    fn class_object_param(&self, owner: &Owner) -> bool {
+        let Some((i, None)) = owner.param else {
+            return false;
+        };
+        let annotation = (self.f.params.get(usize::from(i))).and_then(|p| p.annotation.as_deref());
+        owner.unknown_class
+            && annotation.is_some_and(|text| self.cx.module.declares_class_object(self.f, text))
     }
 
     /// Whether the function is the `__setstate__` of `class` storing into its own instance, and
@@ -11452,7 +11490,8 @@ impl<'a> Extractor<'a> {
             // as a store of it through the class or module object does.
             match held.holder {
                 AttrHolder::Class(class) => {
-                    self.typed_site(class, &held.attr, key, kind, span, Written::default());
+                    let written = self.class_written(obj);
+                    self.typed_site(class, &held.attr, key, kind, span, written);
                 }
                 AttrHolder::Untyped => {
                     let entry = (key.0.is_some() || key.1 != EntryKey::Written).then_some(key);
@@ -11462,6 +11501,7 @@ impl<'a> Extractor<'a> {
                         (kind, span),
                         None,
                         entry,
+                        None,
                     );
                 }
                 AttrHolder::AnyModule => {
@@ -15457,7 +15497,12 @@ impl<'a> Extractor<'a> {
             _ => Named::Unknown,
         };
         let Some(name) = name else {
-            return self.unresolved(Unresolved::Anything, None, kind, span);
+            let class_object = match named {
+                Named::Class(class) => Some(ClassObjectOf::Class(class)),
+                _ => None,
+            };
+            let what = Unresolved::Anything;
+            return self.unresolved_named(what, None, (kind, span), None, None, class_object);
         };
         self.loads_dynamically |=
             self.opt_in.imports && imports::patch_reaches_imports(&named, name);

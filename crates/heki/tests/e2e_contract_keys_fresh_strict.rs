@@ -5388,6 +5388,198 @@ fn a_class_variable_store_is_a_write_of_the_targets_naming_it() {
     );
 }
 
+const CLASS_OBJECT_PARSER: &str = r#"from typing import ClassVar
+
+
+class Parser:
+    mode = "a"
+    hooks: ClassVar[dict[str, object]]
+
+    def __init__(self) -> None:
+        self.results: list[str] = []
+
+    def parse(self) -> None:
+        self.results.append("x")
+
+    @classmethod
+    def set_mode(cls) -> None:
+        cls.mode = "d"
+
+    @classmethod
+    def add_hook(cls, name: str, hook: object) -> None:
+        cls.hooks[name] = hook
+"#;
+
+const CLASS_OBJECT_USE: &str = r#"from typing import Any, Optional, Type, TypeVar
+from unittest import mock
+
+from pkg.parser import Parser
+
+T = TypeVar("T")
+
+
+def typed_class(k: type[Parser]) -> None:
+    k.mode = "b"
+
+
+def of_instance(p: Parser) -> None:
+    type(p).mode = "c"
+
+
+def dunder_class(p: Parser) -> None:
+    p.__class__.mode = "e"
+
+
+def patched(name: str) -> None:
+    with mock.patch.object(Parser, name, 1):
+        pass
+
+
+def any_typevar(cls: type[T], name: str) -> type[T]:
+    setattr(cls, name, 1)
+    return cls
+
+
+def any_any(cls: type[Any], name: str) -> None:
+    setattr(cls, name, 1)
+
+
+def bare_type(cls: type, name: str) -> None:
+    delattr(cls, name)
+
+
+def typing_type(cls: Type[T], name: str) -> None:
+    setattr(cls, name, 1)
+
+
+def optional_type(cls: Optional[type[T]], name: str) -> None:
+    if cls is not None:
+        setattr(cls, name, 1)
+
+
+def union_none(cls: "type[T] | None", name: str) -> None:
+    if cls is not None:
+        setattr(cls, name, 1)
+
+
+def instance(obj: Parser, name: str) -> None:
+    setattr(obj, name, 1)
+
+
+def unknown(obj: Any, name: str) -> None:
+    setattr(obj, name, 1)
+
+
+def by_name() -> None:
+    Parser.mode = "f"
+"#;
+
+/// `[[write-owners]]` over the instance attribute `Parser.results` and the class attributes
+/// `Parser.mode` (bound in the body) and `Parser.hooks` (a `ClassVar`), with `keys` added.
+fn class_object_project(name: &str, targets: &str, keys: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n\
+             [[tool.heki.write-owners]]\nname = \"parser\"\ntargets = [{targets}]\n{keys}"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/parser.py", CLASS_OBJECT_PARSER)
+    .write("pkg/use.py", CLASS_OBJECT_USE);
+    p
+}
+
+/// A store through a class object that is a project class or a subclass (`cls` of a class
+/// method, a parameter typed `type[Parser]`, `type(p)`, `p.__class__`) writes the class
+/// attribute, as a store through the class by name does, also by changing the container it
+/// holds. A name computed at run time on a class object heki cannot name (`type[T]`,
+/// `type[Any]`, `type`, `Type[T]`, with `None` beside it, also `delattr`) or patched on a class
+/// by name may be any target, as on an object of unknown class, and the message names the class
+/// object.
+#[test]
+fn writes_through_a_class_object_are_writes_of_the_class_attribute() {
+    let (mode, hooks) = ("pkg.parser.Parser.mode", "pkg.parser.Parser.hooks");
+    let all = format!("\"pkg.parser.Parser.results\", \"{mode}\", \"{hooks}\"");
+    let allowed =
+        "allowed-writers = [\"pkg.parser.Parser.__init__\", \"pkg.parser.Parser.parse\"]\n";
+    let report = format!("{allowed}unresolved = \"report\"\n");
+    let p = class_object_project("class_object_writes", &all, &report);
+    let (m, u) = ("pkg/parser.py", "pkg/use.py");
+    let diags = diagnostics(&p, &[]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(m, 16, "MUT201", "Parser.set_mode", mode),
+            d(m, 20, "MUT201", "Parser.add_hook", hooks),
+            d(u, 10, "MUT201", "typed_class", mode),
+            d(u, 14, "MUT201", "of_instance", mode),
+            d(u, 18, "MUT201", "dunder_class", mode),
+            d(u, 22, "MUT205", "patched", "*"),
+            d(u, 27, "MUT205", "any_typevar", "*"),
+            d(u, 32, "MUT205", "any_any", "*"),
+            d(u, 36, "MUT205", "bare_type", "*"),
+            d(u, 40, "MUT205", "typing_type", "*"),
+            d(u, 45, "MUT205", "optional_type", "*"),
+            d(u, 50, "MUT205", "union_none", "*"),
+            d(u, 54, "MUT205", "instance", "Parser"),
+            d(u, 58, "MUT205", "unknown", "*"),
+            d(u, 62, "MUT201", "by_name", mode),
+        ]
+    );
+    let every = "heki cannot tell whether it writes `pkg.parser.Parser.results`, `pkg.parser.Parser.mode`, or 1 more";
+    assert_eq!(
+        message_at(&diags, u, 27),
+        format!(
+            "`any_typevar` writes an attribute named at run time (with `setattr`) on a class object of unknown class outside the write owners of `parser`: {every}"
+        )
+    );
+    assert_eq!(
+        message_at(&diags, u, 22),
+        format!(
+            "`patched` writes an attribute named at run time (with `setattr`) on the class object `Parser` outside the write owners of `parser`: {every}"
+        )
+    );
+    // The receiver of a class method is its own with `own-receiver = "allow"`; a parameter
+    // typed `type[Parser]` is not.
+    let own = format!("{report}own-receiver = \"allow\"\n");
+    let p = class_object_project("class_object_writes_own", &all, &own);
+    let own: Vec<_> = (found(&diagnostics(&p, &[])).into_iter())
+        .filter(|f| f.0 == m || f.3 == "typed_class")
+        .collect();
+    assert_eq!(own, vec![d(u, 10, "MUT201", "typed_class", mode)]);
+}
+
+/// Of the writes heki cannot tie to a class in one function, an effect boundary reports the
+/// first: a name computed at run time on a class object is one of them like a name on any
+/// object, whichever comes first.
+#[test]
+fn a_class_object_write_is_one_of_the_writes_a_boundary_cannot_tie() {
+    let p = Project::new("class_object_unjudged_writes");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"writes\"\nscopes = [\"pkg.m.write*\"]\n\
+         forbid-writes = [\"pkg.m.Parser.results\"]\nunresolved = \"report\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/m.py",
+        "class Parser:\n    def __init__(self) -> None:\n        self.results = []\n\n\n\
+         def write_class(cls: type, obj, name):\n    setattr(cls, name, 1)\n    setattr(obj, name, 1)\n\n\n\
+         def write_object(obj, cls: type, name):\n    setattr(obj, name, 1)\n    setattr(cls, name, 1)\n",
+    );
+    let (m, at) = ("pkg/m.py", "writes:unresolved-writes:*");
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            d(m, 7, "EFF201", "write_class", at),
+            d(m, 12, "EFF201", "write_object", at),
+        ]
+    );
+}
+
 /// Inside `__new__`, what `super().__new__(cls, ...)`, `object.__new__(cls)` and a library
 /// type's `Base.__new__(cls, ...)` give is an instance of the class: a write on it is the
 /// class's own, judged as a write of that class, not one on an object of unknown class

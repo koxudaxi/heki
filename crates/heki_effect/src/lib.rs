@@ -1264,6 +1264,21 @@ pub struct UnresolvedWriteSite {
     /// passes names it ([`BoundCallee::passed_key`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_param: Option<u8>,
+    /// For a computed name on an object of unknown class (`Anything`), the class object heki
+    /// knows the object is. Only the message names it: the rules judge the write as `Anything`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_object: Option<ClassObjectOf>,
+}
+
+/// The class object a computed name is written on ([`UnresolvedWriteSite::class_object`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClassObjectOf {
+    /// A project class (fqn) patched by name (`mock.patch.object(Parser, name, v)`).
+    Class(String),
+    /// A class heki cannot name: the function's own parameter annotated `type[T]`,
+    /// `type[Any]` or `type`.
+    Unnamed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

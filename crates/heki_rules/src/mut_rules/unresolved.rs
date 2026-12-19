@@ -19,7 +19,7 @@ use super::{
 use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
-use heki_effect::{Access, Construction, FuncKey, Unresolved};
+use heki_effect::{Access, ClassObjectOf, Construction, FuncKey, Unresolved};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::path::Path;
@@ -141,10 +141,22 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                         "writes an attribute named at run time ({}) on `{target}`",
                         w.kind.describe()
                     ),
-                    Unresolved::Anything => format!(
-                        "writes an attribute named at run time ({}) on an object of unknown class",
-                        w.kind.describe()
-                    ),
+                    Unresolved::Anything => {
+                        let object = match &w.class_object {
+                            None => "an object of unknown class".to_owned(),
+                            Some(ClassObjectOf::Unnamed) => {
+                                "a class object of unknown class".to_owned()
+                            }
+                            Some(ClassObjectOf::Class(class)) => format!(
+                                "the class object `{}`",
+                                cx.decls.class_qualname(class).unwrap_or(class)
+                            ),
+                        };
+                        format!(
+                            "writes an attribute named at run time ({}) on {object}",
+                            w.kind.describe()
+                        )
+                    }
                     Unresolved::Items(_) => format!(
                         "changes an item ({}) of an object of unknown class",
                         w.kind.describe()

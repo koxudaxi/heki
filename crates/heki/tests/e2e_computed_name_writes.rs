@@ -72,9 +72,13 @@ def put_any(obj: object, key: str, value: object) -> None:
 
 def put_raw(obj, key, value):
     setattr(obj, key, value)
+
+
+def put_class(kind: type, key: str, value: object) -> None:
+    setattr(kind, key, value)
 "#;
 
-const USE: &str = r#"from pkg.model import Node, put_any, put_raw, relay
+const USE: &str = r#"from pkg.model import Node, put_any, put_class, put_raw, relay
 
 
 def f01_dict_key_from_a_constant(node: Node) -> None:
@@ -152,6 +156,14 @@ def f18_unannotated_object_named_target(thing) -> None:
 
 def f19_name_on_a_new_object(key: str) -> None:
     Node().put(key, 1)
+
+
+def f20_class_object_constant() -> None:
+    put_class(Node, "flag", 1)  # unknown:flag
+
+
+def f21_class_object_run_time_name(key: str) -> None:
+    put_class(Node, key, 1)  # unknown:*
 "#;
 
 fn diagnostics(p: &Project) -> Vec<Value> {
