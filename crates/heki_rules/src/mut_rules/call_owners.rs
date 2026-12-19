@@ -408,7 +408,9 @@ impl FunctionMatchers {
             (matchers.iter().map(FunctionMatcher::whole).enumerate())
                 .filter(|(i, _)| outside.binary_search(i).is_err())
         };
-        let names = wholes()
+        let names = (matchers.iter().enumerate())
+            .filter(|(i, _)| outside.binary_search(i).is_err())
+            .flat_map(|(i, m)| m.wholes().map(move |w| (i, w)))
             .filter(|(_, w)| w.module().is_none())
             .map(|(i, w)| (i, w.name()));
         let modules = wholes().filter_map(|(i, w)| Some((i, w.module()?, w.name())));
@@ -1000,7 +1002,9 @@ pub(crate) fn mut204<'c>(
                 called.filter(|(c, _)| !reference || rules[*c].references.counts(site))
             {
                 let rule = &rules[c];
-                if through_allowed_protocol(cx, &rule.allowance, site) {
+                if through_allowed_protocol(cx, &rule.allowance, site)
+                    || (rule.allowance).allows_decorator_call(cx, key, site.span)
+                {
                     continue;
                 }
                 for group in groups {
@@ -1072,6 +1076,9 @@ pub(crate) fn mut204<'c>(
             }
             for (c, t) in contracts.naming_external(a) {
                 let rule = &rules[c];
+                if (rule.allowance).allows_decorator_call(cx, key, a.span) {
+                    continue;
+                }
                 let target = rule.targets.patterns[t].text.as_str();
                 let called = format!("`{}`", matched_name(target, || a.name.clone()));
                 let callee = || a.name.clone();

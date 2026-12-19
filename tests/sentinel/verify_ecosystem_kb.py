@@ -11,9 +11,9 @@ interpreter there:
      instance of the row's class gives an instance of exactly the row's `type` (`Self`: the class of the instance read). The instances
      come from the constructors below (`CONSTRUCTORS`, which do no I/O) and from the rows
      themselves, followed from them; a row no instance reaches fails.
-  2. Every `[[entries]]` row resolves. A method listed `async_safe` is a coroutine function,
-     unless it is a builder (3); one with a blocking effect is not, nor an async generator
-     function.
+  2. Every `[[entries]]` row resolves, and each of its `aliases` is the row's own object. A
+     method listed `async_safe` is a coroutine function, unless it is a builder (3); one with a
+     blocking effect is not, nor an async generator function.
   3. A method with `return_type = "Self"` returns an instance of the receiver's class, also on
      an instance of a subclass. A receiver the constructors cannot build comes from a chain of
      calls on a constructed root (`CHAINS`), and a subclass instance is that receiver re-classed.
@@ -276,6 +276,12 @@ for symbol, entry in rows["entries"].items():
                 pass
         failures.append(f"{symbol}: does not resolve: {e!r}")
         continue
+    for alias in entry.get("aliases", []):
+        try:
+            if resolve(alias) is not obj:
+                failures.append(f"{alias}: not {symbol}")
+        except Exception as e:
+            failures.append(f"{alias}: {e!r}")
     if inspect.isclass(obj):
         if entry.get("task_scope"):
             failures += task_scope_failures(symbol, obj)

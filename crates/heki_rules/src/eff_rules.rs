@@ -1923,7 +1923,24 @@ impl Boundary {
     /// constructed class), or what holds it: a string naming it, or a function table selecting
     /// the project class `name` is ([`FunctionMatcher::encloses_def`]).
     fn allows_named(&self, cx: &CheckContext<'_>, name: &str, qualname: &str) -> bool {
-        (self.allowances.allow_calls.iter()).any(|p| p.encloses_def(cx.decls, name, qualname))
+        self.naming_callee(cx, name, qualname).next().is_some()
+    }
+
+    /// The places of the `allow-calls` entries naming `name` ([`Self::allows_named`]): as written,
+    /// or, for a symbol outside the project (`name` and `qualname` are then one), under another
+    /// name of the library class the entry names ([`FunctionMatcher::outside_names`]).
+    fn naming_callee(
+        &self,
+        cx: &CheckContext<'_>,
+        name: &str,
+        qualname: &str,
+    ) -> impl Iterator<Item = usize> {
+        let outside = name == qualname;
+        (self.allowances.allow_calls.iter().enumerate())
+            .filter(move |(_, p)| {
+                p.encloses_def(cx.decls, name, qualname) || outside && p.encloses_outside(name)
+            })
+            .map(|(position, _)| position)
     }
 
     /// Whether `allow-calls` names everything `site` calls: the methods of the type its
@@ -1978,9 +1995,8 @@ impl Boundary {
     /// Mark the `allow-calls` entries naming `name` within `qualname` ([`Self::allows_named`]): a
     /// Layer 2 symbol ([`Self::allows_symbol`]), or a constructed class ([`Self::allows_call`]).
     fn mark_named(&self, cx: &CheckContext<'_>, name: &str, qualname: &str) {
-        let named = (self.allowances.allow_calls.iter().enumerate())
-            .filter(|(_, p)| p.encloses_def(cx.decls, name, qualname));
-        named.for_each(|(position, _)| self.marks.callees.set(position));
+        let named = self.naming_callee(cx, name, qualname);
+        named.for_each(|position| self.marks.callees.set(position));
     }
 
     /// Whether `allow-calls` names everything `site` calls ([`Self::allows_call`]), marking
@@ -2483,7 +2499,13 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             return Err(RuleConfigError::AllowReadsWithoutForbid(b.name.clone()));
         }
         let external_reads = (b.forbid_reads.iter())
-            .map(|t| FunctionMatcher::named(read_name(t), "effect-boundaries.forbid-reads"))
+            .map(|t| {
+                FunctionMatcher::outside_names(
+                    cx.kb,
+                    read_name(t),
+                    "effect-boundaries.forbid-reads",
+                )
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let external_reads =
             FunctionMatchers::new(external_reads, "effect-boundaries.forbid-reads")?;
@@ -2516,7 +2538,9 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         let forbid_reads = read_targets(&b.forbid_reads, "effect-boundaries.forbid-reads")?;
         let allow_reads = read_targets(&b.allow_reads, "effect-boundaries.allow-reads")?;
         let external_allow_reads = (b.allow_reads.iter())
-            .map(|t| FunctionMatcher::named(read_name(t), "effect-boundaries.allow-reads"))
+            .map(|t| {
+                FunctionMatcher::outside_names(cx.kb, read_name(t), "effect-boundaries.allow-reads")
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let call_texts: Vec<CallTargetText> = (b.forbid_calls.iter())
             .map(|t| CallTargetText::pattern(t))
@@ -2529,8 +2553,11 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             Subclasses::Covered,
         )?;
         let references = counts_references(b.references.as_deref());
-        let allow_calls =
-            scope_entries(&b.allow_calls, "effect-boundaries.allow-calls", overrides)?;
+        let context = "effect-boundaries.allow-calls";
+        let allow_calls = (scope_entries(&b.allow_calls, context, overrides)?.into_iter())
+            .zip(&b.allow_calls)
+            .map(|(matcher, entry)| matcher.with_other_names(cx.kb, entry.text(), context))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut contract = BoundaryContract {
             index,
             name: b.name.clone(),

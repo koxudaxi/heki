@@ -4518,6 +4518,11 @@ pub struct OptInTables {
     /// ([`OptInFacts::class_owners`]). Read through [`FileSummary::class_owner_at`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub class_owners: Vec<ClassOwner>,
+    /// The functions a decorator the module writes as a call decorates, in the order of their
+    /// decorators ([`OptInFacts::class_owners`]). Read through
+    /// [`ProjectIndex::decorated_at`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decorated: Vec<DecoratedFunction>,
     /// A function's references passed the budget of their walks, so the module hands on project
     /// functions its reference sites do not list ([`OptInFacts::task_scopes`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -4532,6 +4537,14 @@ pub struct OptInTables {
     /// Read through [`ProjectIndex::slot_classes`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot_stores: Option<Box<slots::SlotStores>>,
+}
+
+/// A function with its decorators ([`OptInTables::decorated`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecoratedFunction {
+    /// From the first decorator to the last.
+    pub decorators: Span,
+    pub function: FuncKey,
 }
 
 /// A class whose `class` statement the module body runs ([`OptInTables::class_owners`]).
@@ -5265,8 +5278,8 @@ pub struct OptInFacts {
     /// [`EffectSummary::dispatch`], which `heki inspect`'s registration contexts read and the
     /// language server keeps current.
     pub dispatch: bool,
-    /// [`OptInTables::class_owners`], which the contracts naming owners and `heki recommend`'s
-    /// contract candidates read.
+    /// [`OptInTables::class_owners`] and [`OptInTables::decorated`], which the contracts naming
+    /// owners and `heki recommend`'s contract candidates read.
     pub class_owners: bool,
     /// [`EffectSummary::raises`], which `heki inspect` shows and the language server keeps
     /// current.
@@ -6256,6 +6269,17 @@ impl ProjectIndex {
             })
             .flatten()
             .unwrap_or(func)
+    }
+
+    /// The function whose decorators hold `span`, the place of a call `func` makes: the code
+    /// running the `def` statement calls `patch` of `@patch("pkg.api.run")`.
+    pub fn decorated_at(&self, func: &FuncKey, span: Span) -> Option<&FuncKey> {
+        let file = self.files.get(self.func_files.get(func)?)?;
+        let decorated = &file.opt_in_tables.as_ref()?.decorated;
+        // The decorators of two functions never overlap.
+        let after = decorated.partition_point(|d| d.decorators.start <= span.start);
+        let last = after.checked_sub(1).map(|i| &decorated[i])?;
+        (span.end <= last.decorators.end).then_some(&last.function)
     }
 
     /// The file holding the code of `owner`: a summarized function's ([`Self::file_of`]), or

@@ -188,6 +188,20 @@ impl<'t> StubRows<'t> {
         self.get(tag, key).is_some()
     }
 
+    /// The names whose alias row gives `class`.
+    fn aliases_of(self, class: &str) -> Vec<String> {
+        fn giving<S: Borrow<str>>(rows: &Rows<S>, class: &str) -> Vec<String> {
+            (rows.aliases.iter())
+                .filter(|(_, named)| (*named).borrow() == class)
+                .map(|(alias, _)| alias.borrow().to_owned())
+                .collect()
+        }
+        match self.0 {
+            RowsOf::Embedded(rows) => giving(rows, class),
+            RowsOf::Owned(rows) => giving(rows, class),
+        }
+    }
+
     fn has_members_of(self, class: &str) -> bool {
         match self.0 {
             RowsOf::Embedded(rows) => rows.classes.contains(class),
@@ -349,6 +363,17 @@ impl OwnedStubTable {
     }
 }
 
+/// Whether a name the stubs or the catalog join to a class is that class at run time. They also
+/// join names of other objects: `typing.Pattern` is an alias object for annotations, not
+/// `re.Pattern`, and `multiprocessing.Queue` a method making a `multiprocessing.queues.Queue`.
+pub(crate) fn names_a_class(name: &str) -> bool {
+    !matches!(
+        name.rsplit_once('.'),
+        Some(("typing" | "typing_extensions", _))
+            | Some(("multiprocessing", "JoinableQueue" | "Queue" | "SimpleQueue"))
+    )
+}
+
 /// Lookups over layers of rows: each name is answered by the one layer [`StubLayers::layer`]
 /// picks for it, and a class's MRO may cross into other layers (a configured class with a
 /// standard-library base).
@@ -388,6 +413,20 @@ pub trait StubLayers {
         let class = self.canonical(class);
         let rows = self.layer(class).0;
         rows.has(Tag::Base, class) || rows.has_members_of(class)
+    }
+
+    /// Every name the rows join to the class `name` names, its own included: those a re-export or
+    /// an assignment gives it (`json.JSONDecoder` of `json.decoder.JSONDecoder`), and some of
+    /// other objects ([`names_a_class`]). Nothing for a name that is no class: an alias row of a
+    /// function may stand for another platform's (`ntpath.join` of `posixpath.join`).
+    fn class_names(&self, name: &str) -> Vec<String> {
+        if !self.holds_class(name) {
+            return Vec::new();
+        }
+        let class = self.canonical(name);
+        let mut names = self.layer(name).0.aliases_of(class);
+        names.push(class.to_owned());
+        names
     }
 
     /// The library class whose members an instance of `class` has: `class` itself, or the
@@ -635,6 +674,7 @@ mod tests {
         assert!(t.holds_class("m.Child"));
         assert!(t.holds_class("m.Public"));
         assert!(!t.holds_class("m.Unknown"));
+        assert!(t.class_names("m.Unknown").is_empty());
         assert!(!t.holds_class("m"));
         assert_eq!(t.variable("m.out"), Some("m.Child"));
         assert_eq!(t.variable("m._impl.out"), Some("m.Child"));
@@ -704,6 +744,8 @@ mod tests {
         assert_eq!((open.base, open.origin), (None, TypeOrigin::Configured));
         assert!(t.holds_class("cfg.Alias") && t.holds_class("cfg.Plain"));
         assert!(!t.holds_class("cfg.load"));
+        assert_eq!(t.class_names("cfg.Box"), ["cfg.Alias", "cfg.Box"]);
+        assert!(t.class_names("cfg.load").is_empty());
         let items = t.method("cfg.Box", "items").unwrap();
         assert_eq!(
             (items.base, items.origin),
