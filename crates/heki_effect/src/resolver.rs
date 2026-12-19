@@ -2738,6 +2738,13 @@ pub struct ModuleDecls {
     pub classes: BTreeMap<String, Box<ClassDecl>>,
     /// Function qualname -> declaration (module body excluded).
     pub functions: BTreeMap<String, Box<FunctionDecl>>,
+    /// The module-level functions of [`Self::functions`] every `def` statement of which stands
+    /// where no run goes (`if TYPE_CHECKING:`, the clauses after `if not TYPE_CHECKING:`): no
+    /// statement that runs binds the name to them, which a type checker alone reads (`def
+    /// register(name) -> Callable[...]: ...` there, beside a class `register` the module runs)
+    /// ([`ProjectDecls::decorator_result`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub type_checking_functions: BTreeSet<String>,
     /// Whether a class or function here is a member written with a private name (`def __run`
     /// in class `Parser`, held as `_Parser__run`): only then may a path name a definition by
     /// another spelling ([`Self::definition_path`]).
@@ -4691,6 +4698,17 @@ pub struct ClassDecorator {
     /// What a stdlib `@dataclass` decorator makes of `__hash__` (`None` for other decorators).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hash: Option<DataclassHash>,
+}
+
+/// What a class decorator makes the class's name hold ([`ProjectDecls::decorator_result`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Decorated {
+    /// The class the statement made.
+    Class,
+    /// Another object a project function returns.
+    Other,
+    /// What a decorator factory's call returns, which heki does not follow.
+    FactoryResult,
 }
 
 /// The `__init__` a class statement gives its instances, as far as the length checks
@@ -11257,17 +11275,37 @@ impl ProjectDecls {
             || self.lookup_rebound(mro, "__new__", asker)
     }
 
-    /// Whether a decorator of a project class along the MRO `mro` is a project function that
-    /// may return another object than the class it is handed (no [`FunctionDecl::returns_param`]
-    /// of its first parameter, as a decorator factory's call or one returning a subclass): the
-    /// class's name holds what the function returns.
+    /// Whether a decorator of a project class along the MRO `mro` may make the class's name hold
+    /// another object than the class ([`Self::decorator_result`]: what a project function returns
+    /// other than its parameter, or what a decorator factory's call returns, which heki does not
+    /// follow).
     fn decorated_away_along(&self, mro: &[String]) -> bool {
         (mro.iter().filter_map(|c| self.class(c))).any(|decl| {
-            decl.decorators.iter().any(|d| {
-                matches!(self.symbol(&self.canonical(&d.head)), Symbol::Function(_, f)
-                    if !f.is_method && f.returns_param != Some((0, None)))
-            })
+            (decl.decorators.iter()).any(|d| self.decorator_result(d) != Decorated::Class)
         })
+    }
+
+    /// What the class decorator `d` makes the class's name hold, the one home of the decision.
+    /// A project function, no method, that does not return its first parameter as itself
+    /// ([`FunctionDecl::returns_param`], read from the module's function of the name, also where
+    /// a class of the same name is defined on another path, unless no `def` of it runs,
+    /// [`ModuleDecls::type_checking_functions`]) gives another object (`def
+    /// offline(cls)` defining `class Offline(cls)` and returning it), whose class heki does not
+    /// follow and which may bind any name. A project function's call (`@tagged("local")`, a
+    /// decorator factory) gives what the function the call returns gives back, which heki does
+    /// not follow. Any other decorator keeps the class: one outside the project binds on it only
+    /// what the stores heki reads bind (R1).
+    pub(crate) fn decorator_result(&self, d: &ClassDecorator) -> Decorated {
+        let head = self.canonical(&d.head);
+        let function = (self.split_module(&head))
+            .filter(|(m, q)| !m.type_checking_functions.contains(*q))
+            .and_then(|(m, q)| m.functions.get(q))
+            .filter(|f| !f.is_method);
+        match function {
+            Some(_) if d.called => Decorated::FactoryResult,
+            Some(f) if f.returns_param != Some((0, None)) => Decorated::Other,
+            _ => Decorated::Class,
+        }
     }
 
     /// Whether calling the project class `class` may give an object heki does not type as a new
@@ -12882,8 +12920,13 @@ impl ProjectDecls {
     /// implements one) with no builtin type declaring it along its MRO, where no class an
     /// instance may be under R2 binds it, in its body or through a base outside the project
     /// ([`Self::method_not_overridden_for`]: `enum.Enum` in `class Color(str, Enum)` binds
-    /// neither) or after the body ([`Self::lookup_rebound`]: `Hook.__call__ = f`). A class with
-    /// more project subclasses than [`Self::every_instance_class`] reads may have one.
+    /// neither) or after the body ([`Self::lookup_rebound`]: `Hook.__call__ = f`). A value typed
+    /// with the class is what calling it gave only where its construction is known
+    /// ([`Self::construction_unknown`]: a project `__new__` may return a callable, a decorator
+    /// may make the name hold a subclass binding `__await__`), and an instance of a subclass is
+    /// of the class its statement made only where no decorator replaces it or a base
+    /// ([`Self::decorated_away`]). A class with more project subclasses than
+    /// [`Self::every_instance_class`] reads may have one.
     pub(crate) fn never_has(
         &self,
         class: &str,
@@ -12896,7 +12939,9 @@ impl ProjectDecls {
         self.kept(&self.never_has, key, || {
             let declares = |c: &String| !self.is_project_class(c) && library_declares(kb, c, name);
             let known = if self.is_project_class(&class) {
-                !self.is_protocol(&class) && !self.mro(&class).iter().any(declares)
+                !self.is_protocol(&class)
+                    && !self.mro(&class).iter().any(declares)
+                    && !self.construction_unknown(&class, asker)
             } else {
                 class.starts_with("builtins.") && class != "builtins.object" && !declares(&class)
             };
@@ -12904,6 +12949,7 @@ impl ProjectDecls {
                 && self.method_not_overridden_for(&class, name, false, kb, asker)
                 && self.every_instance_class(&class, Excluded::NONE, asker, |c| {
                     !self.lookup_rebound(&self.mro(c), name, asker)
+                        && !self.decorated_away(c, false)
                 })
         })
     }
@@ -13956,11 +14002,11 @@ impl ProjectDecls {
     /// whose class has the MRO `mro` (R3): a project class before the library class binds a
     /// name of [`replaceable_names`] (Django's `Manager.get_queryset`, `QuerySet._fetch_all`,
     /// the `__init__` of a subclass of `httpx.Client`), in its body or methods or by a store
-    /// elsewhere, also through an instance of it ([`Self::bound_on_instances`]), a decorator heki
-    /// follows binds its name to another value ([`Self::decorator_returns_other`]), a
-    /// decorator heki does not follow hands such a class to project code and a
-    /// store through a value that may be a class object binds one of the names
-    /// ([`Self::decorated_unfollowed`]), code may give an instance of such a class, or of the
+    /// elsewhere, also through an instance of it ([`Self::bound_on_instances`]), a project
+    /// function decorating it binds its name to another object ([`Self::decorator_result`]), a
+    /// decorator heki does not follow hands such a class to project code and a store through a
+    /// value that may be a class object binds one of the names ([`Self::decorated_unfollowed`]),
+    /// code may give an instance of such a class, or of the
     /// library class, a state the library's rows do not describe ([`Self::state_set_on`]: a
     /// transport passed to the inherited constructor, an adapter mounted on it), or a project
     /// class deriving from the base whose methods the call runs on an instance it makes binds
@@ -13997,11 +14043,13 @@ impl ProjectDecls {
         // A class a decorator hands to project code heki does not follow may get a name a store
         // through a value that may be a class object binds ([`Self::bound_on_classes`]).
         let unfollowed = |c: &String| self.class(c).is_some_and(|d| self.decorated_unfollowed(d));
-        // A store through an instance of the class (`session.request = f`), and a name a
-        // decorator binds to another value.
+        // A store through an instance of the class (`session.request = f`), and a name a project
+        // function binds to another object. A decorator factory's call is taken to keep the
+        // class unless a store binds one of the names (`unfollowed` below): a registering factory
+        // keeps the library's rows on every value of the library class.
         let on_instances = |c: &String| {
             (self.class(c)).is_some_and(|d| {
-                self.decorator_returns_other(d)
+                (d.decorators.iter()).any(|dec| self.decorator_result(dec) == Decorated::Other)
                     || names
                         .iter()
                         .any(|n| self.bound_on_instances(c, d, n, asker))
@@ -15019,11 +15067,21 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     for class in &semantic.classes {
         decls.classes.insert(class.qualname.clone(), Box::default());
     }
+    // Whether every `def` statement of a module-level function stands where no run goes.
+    let mut unrun: FxHashMap<&str, bool> = FxHashMap::default();
     for f in &input.ir.functions {
         if is_summarized_function(f) {
             decls.functions.insert(f.qualname.clone(), Box::default());
+            if !f.qualname.contains('.') {
+                *unrun.entry(&f.qualname).or_insert(true) &=
+                    semantic.in_type_checking(f.span.start);
+            }
         }
     }
+    decls.type_checking_functions = (unrun.into_iter())
+        .filter(|&(_, unrun)| unrun)
+        .map(|(qualname, _)| qualname.to_owned())
+        .collect();
     let made_in = made_in(input);
     decls.made_in = (!made_in.is_empty()).then(|| Box::new(made_in));
     let bindings = BodyBindings::of(input, &decls);
@@ -20754,6 +20812,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     type_checking_only: BTreeSet::new(),
     classes: BTreeMap::new(),
     functions: BTreeMap::new(),
+    type_checking_functions: BTreeSet::new(),
     private_members: false,
     global_types: BTreeMap::new(),
     tables: BTreeMap::new(),

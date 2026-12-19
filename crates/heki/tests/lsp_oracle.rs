@@ -6265,6 +6265,55 @@ fn steps_library_state_replaced() -> Vec<Step> {
     ]
 }
 
+/// A value stored under a method's name through a receiver of no class leaves the method the
+/// one that runs only while no instance of the value's class may be a callable
+/// (`ProjectDecls::never_has`): a decorator of another module returning a subclass binding
+/// `__call__` makes the class's name hold that subclass, and a `__new__` of the class may return
+/// a callable, so the stored value may be one and the call's claim is open.
+fn steps_stored_constructed() -> Vec<Step> {
+    const KEEPS: &str = "def hooked(cls):\n    return cls\n";
+    const AWAY: &str = "def hooked(cls):\n    class Hooked(cls):\n        def __call__(self):\n            pass\n\n    return Hooked\n";
+    const CLASSES: &str =
+        "from pkg.stcon_deco import hooked\n\n\n@hooked\nclass Sender:\n    pass\n";
+    const STORE: &str =
+        "from pkg.stcon_classes import Sender\n\n\ndef install(obj):\n    obj.send = Sender()\n";
+    const USE: &str = "import time\n\n\nclass Remote:\n    def send(self):\n        time.sleep(1)\n\n\nasync def run(remote: Remote):\n    remote.send()\n";
+    let new = CLASSES.replace(
+        "    pass\n",
+        "    def __new__(cls):\n        return print\n",
+    );
+    vec![
+        Step::new(
+            "the decorator returns its class",
+            vec![
+                Action::Create("pkg/stcon_deco.py", KEEPS.to_owned()),
+                Action::Create("pkg/stcon_classes.py", CLASSES.to_owned()),
+                Action::Create("pkg/stcon_store.py", STORE.to_owned()),
+                Action::Create("pkg/stcon_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/stcon_use.py", &[(10, "EFF101")]),
+        Step::new(
+            "the decorator returns a subclass binding `__call__`",
+            vec![save("pkg/stcon_deco.py", AWAY)],
+        )
+        .reported("pkg/stcon_use.py", &[(10, "EFF101 [heuristic]")]),
+        Step::new(
+            "the decorator returns its class and the class binds `__new__`",
+            vec![
+                save("pkg/stcon_deco.py", KEEPS),
+                save("pkg/stcon_classes.py", &new),
+            ],
+        )
+        .reported("pkg/stcon_use.py", &[(10, "EFF101 [heuristic]")]),
+        Step::new(
+            "the class binds no `__new__` again",
+            vec![save("pkg/stcon_classes.py", CLASSES)],
+        )
+        .reported("pkg/stcon_use.py", &[(10, "EFF101")]),
+    ]
+}
+
 fn steps_library_subclass_state() -> Vec<Step> {
     const SUBS: &str = "import httpx\nimport requests\n\n\nclass Offline(httpx.Client):\n    def describe(self):\n        return \"offline\"\n\n\nclass Lenient(requests.Session):\n    def describe(self):\n        return \"lenient\"\n";
     const USE: &str = "import time\n\nimport requests\n\nfrom pkg.libsub_classes import Offline\n\n\ndef read(client: Offline, url):\n    return client.get(url)\n\n\ndef wait(session: requests.Session, disabled):\n    with session:\n        if disabled:\n            raise ValueError()\n        time.sleep(1)\n\n\nasync def fetch(url):\n    read(Offline(), url)\n\n\nasync def pause(disabled):\n    wait(requests.Session(), disabled)\n";
@@ -19466,6 +19515,7 @@ sessions!(editing, Session::start, {
     library_state_handed: steps_library_state_handed,
     library_state_unfollowed: steps_library_state_unfollowed,
     library_state_replaced: steps_library_state_replaced,
+    stored_constructed: steps_stored_constructed,
     getter_constants: steps_getter_constants,
     getter_receivers: steps_getter_receivers,
     subscript_memos: steps_subscript_memos,
