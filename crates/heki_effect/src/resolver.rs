@@ -19855,6 +19855,9 @@ pub struct TypeCtx<'a> {
     pub(crate) sort_keys: crate::order_flow::SortKeys,
     /// The module's bindings for the path facts, built on first use.
     bindings: std::cell::OnceCell<heki_ir::ModuleBindings>,
+    /// The qualnames the module defines more than once, built on first use
+    /// ([`Self::defined_more_than_once`]).
+    repeated: std::cell::OnceCell<FxHashSet<String>>,
     /// [`ProjectDecls::function_taken`] by class and name, asked once per module (the module's
     /// summaries are one recording, which the first answer's reads join).
     taken: RefCell<FxHashMap<(String, String), Option<FuncKey>>>,
@@ -19963,6 +19966,20 @@ impl<'a> TypeCtx<'a> {
         Asker::of(self.test_module)
     }
 
+    /// Whether the module defines `qualname` more than once (conditional definitions, two
+    /// generator expressions or lambdas of one scope): its definitions share one summary.
+    pub(crate) fn defined_more_than_once(&self, qualname: &str) -> bool {
+        let repeated = self.repeated.get_or_init(|| {
+            let mut defined: FxHashSet<&str> = FxHashSet::default();
+            (self.ir.functions.iter())
+                .map(func_qualname)
+                .filter(|q| !defined.insert(q))
+                .map(str::to_owned)
+                .collect()
+        });
+        repeated.contains(qualname)
+    }
+
     /// Whether nested functions of the module's function `qualname` capture its variable
     /// `name` (a closure cell of it).
     pub(crate) fn captures(&self, qualname: &str, name: &str) -> bool {
@@ -20019,6 +20036,7 @@ impl<'a> TypeCtx<'a> {
             captured: std::sync::OnceLock::new(),
             sort_keys: crate::order_flow::SortKeys::default(),
             bindings: std::cell::OnceCell::new(),
+            repeated: std::cell::OnceCell::new(),
             taken: RefCell::default(),
             store_reads: None,
             seeded: None,

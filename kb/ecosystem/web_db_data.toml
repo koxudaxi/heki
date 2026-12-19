@@ -218,6 +218,35 @@ builds_receiver = { arg = 0, param = "obj", only_from_dict = true }
 return_type = "Self"
 opaque_to_layer3 = true
 
+# The other class methods validating input into a new instance, annotated `-> Self` too
+# (checked in pydantic 2.14.4, `main.py`): `model_validate_json` (JSON text),
+# `model_validate_strings` (a dict of strings), and pydantic 1's `parse_obj`, `parse_raw` and
+# `parse_file`, which pydantic 2 keeps as deprecated methods.
+[[entries]]
+symbol = "pydantic.BaseModel.model_validate_json"
+return_type = "Self"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic.BaseModel.model_validate_strings"
+return_type = "Self"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic.BaseModel.parse_obj"
+return_type = "Self"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic.BaseModel.parse_raw"
+return_type = "Self"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic.BaseModel.parse_file"
+return_type = "Self"
+opaque_to_layer3 = true
+
 # The fields a model declares (see `[[declared_fields]]` in stdlib.toml), each kept in the
 # instance's `__dict__`: dicts from each field's name to its `FieldInfo` (`ModelField` in
 # pydantic 1, also `pydantic.v1`), read on the class or an instance. `__pydantic_fields__` exists
