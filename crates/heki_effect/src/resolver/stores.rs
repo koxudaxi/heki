@@ -3769,7 +3769,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             }
             let op = attr_op(&inst.kind, |v| self.vals.get(&v), |v| self.key_name(v));
             if let Some(AttrOp::Store { obj, name, .. }) = &op {
-                self.on_class(&mut out, *obj, name, inst.span.start);
+                self.on_class(&mut out, *obj, name, inst.span);
                 self.library_state(&mut out, *obj, name);
             }
             // A store giving the method's `self` a new subclass of its own class binds the names
@@ -4158,7 +4158,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// namespace or a mapping, a value read from data) is noted only for the project classes
     /// `obj` is known to be the class object of ([`StoresElsewhere::unnamed_on_classes`]), as
     /// R1 takes a special method to be bound under its own name.
-    fn on_class(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>, start: u32) {
+    fn on_class(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>, span: heki_ast::Span) {
         if !self.may_be_class(obj) {
             return;
         }
@@ -4198,7 +4198,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
         for h in hooks {
             out.foreign.hook_sites.push(HookSite {
                 name: h.to_string(),
-                start,
+                span,
                 classes: classes.clone(),
                 through_param: through_param.clone(),
             });

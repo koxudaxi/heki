@@ -15649,8 +15649,106 @@ fn steps_relocations() -> Vec<Step> {
             vec![save("pkg/low.py", &format!("# network helpers\n{LOW}"))],
         )
         .absent(&[("pkg/top.py", "EFF101")]),
+        Step::new(
+            "a class with a property and its setter, made with __new__, and a module reading it",
+            vec![
+                Action::Create("pkg/picked.py", PICKED.to_owned()),
+                Action::Create("pkg/picked_use.py", PICKED_USE.to_owned()),
+            ],
+        )
+        .reported("pkg/picked.py", &[(8, "MUT121"), (15, "MUT121")]),
+        Step::new(
+            "a comment above the class",
+            vec![save("pkg/picked.py", &format!("# models\n{PICKED}"))],
+        )
+        .reported("pkg/picked.py", &[(9, "MUT121"), (16, "MUT121")])
+        .relocates()
+        .cutoff(),
+        Step::new(
+            "blank lines between the methods",
+            vec![save(
+                "pkg/picked.py",
+                &format!(
+                    "# models\n{}",
+                    PICKED.replace("\n    def label", "\n\n\n    def label")
+                ),
+            )],
+        )
+        .reported("pkg/picked.py", &[(9, "MUT121"), (18, "MUT121")])
+        .relocates()
+        .cutoff(),
+        // The server keeps the operations of each function, so a new statement changes its facts
+        // and the rules over the whole index are judged again. The readers of the module are still
+        // not analyzed again.
+        Step::new(
+            "a local assignment below the __new__ call",
+            vec![save(
+                "pkg/picked.py",
+                &format!(
+                    "# models\n{}",
+                    PICKED.replace("    return p\n", "    n = 1\n    return p\n")
+                ),
+            )],
+        )
+        .reported("pkg/picked.py", &[(9, "MUT121"), (16, "MUT121")])
+        .cutoff(),
+        Step::new(
+            "a call of print in the property",
+            vec![save(
+                "pkg/picked.py",
+                &format!(
+                    "# models\n{}",
+                    PICKED.replace("        return len", "        print()\n        return len")
+                ),
+            )],
+        )
+        .reported("pkg/picked.py", &[(10, "MUT121"), (17, "MUT121")])
+        .cutoff(),
+        Step::new(
+            "the class is as it was",
+            vec![save("pkg/picked.py", PICKED)],
+        )
+        .reported("pkg/picked.py", &[(8, "MUT121"), (15, "MUT121")])
+        .cutoff(),
     ]
 }
+
+/// A property with its setter (a name the class body binds twice), an instance made with
+/// `__new__` (`MUT121` names its line), and a special method bound after the class body.
+const PICKED: &str = "class Picked:
+    def __init__(self) -> None:
+        self.raw: dict[str, object] = {}
+        self.name = \"\"
+
+    @property
+    def size(self) -> int:
+        return len(self.raw)
+
+    @size.setter
+    def size(self, value: int) -> None:
+        self.count = value
+
+    def label(self) -> str:
+        return self.name
+
+
+def blank() -> Picked:
+    p = Picked.__new__(Picked)
+    return p
+
+
+Picked.__delattr__ = object.__delattr__
+";
+const PICKED_USE: &str = "from pkg.picked import Picked, blank
+
+
+def fill(p: Picked) -> None:
+    p.size = 2
+
+
+def show() -> str:
+    return blank().label()
+";
 
 const READS_LOW: &str = "def tally(values):\n    return len(values)\n";
 

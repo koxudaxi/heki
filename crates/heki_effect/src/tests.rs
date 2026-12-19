@@ -677,6 +677,230 @@ fn gate_5_update_file_early_cutoff() {
     );
 }
 
+/// A module with the declarations that hold places: a name a class body binds twice, a
+/// construction through `__new__`, special methods bound after a class body (through the class
+/// and through a parameter), a module `__getattr__` with `__all__`, and a `__dir__` listing.
+const DECLARED_PLACES: &str = r#"from functools import cached_property
+
+__all__ = ["Picked", "blank"]
+
+
+class Picked:
+    def __init__(self) -> None:
+        self.raw: dict[str, object] = {}
+
+    @property
+    def size(self) -> int:
+        return len(self.raw)
+
+    @size.setter
+    def size(self, value: int) -> None:
+        self.raw["size"] = value
+
+    @cached_property
+    def features(self) -> int:
+        return len(self.raw)
+
+
+def blank() -> Picked:
+    p = Picked.__new__(Picked)
+    p.raw = {}
+    return p
+
+
+def hook(target):
+    target.__delattr__ = object.__delattr__
+
+
+Picked.__setattr__ = object.__setattr__
+hook(Picked)
+
+_LAZY = {"extra": ".extra"}
+
+
+def __getattr__(name):
+    if name in _LAZY:
+        return name
+    raise AttributeError(name)
+
+
+def __dir__():
+    return sorted([*globals(), *_LAZY])
+
+
+def parse(flag: bool | int) -> int:
+    if flag:
+        return 1
+    return 0
+"#;
+
+/// Modules holding many shapes of facts and declarations: the semantic fixtures, the
+/// counterexamples of the differential tests, and [`DECLARED_PLACES`].
+const MOVED_SOURCES: [(&str, &str); 16] = [
+    ("declared.py", DECLARED_PLACES),
+    (
+        "fixtures.py",
+        include_str!("../../../tests/semantic/fixtures.py"),
+    ),
+    (
+        "cached.py",
+        include_str!("../../../tests/difftest/cached_result_counterexamples.py"),
+    ),
+    (
+        "abcs.py",
+        include_str!("../../../tests/difftest/container_abc_counterexamples.py"),
+    ),
+    (
+        "counter.py",
+        include_str!("../../../tests/difftest/counterexamples.py"),
+    ),
+    (
+        "ir.py",
+        include_str!("../../../tests/difftest/ir_counterexamples.py"),
+    ),
+    (
+        "lazy.py",
+        include_str!("../../../tests/difftest/lazy_listing_counterexamples.py"),
+    ),
+    (
+        "locks.py",
+        include_str!("../../../tests/difftest/lock_retaken_counterexamples.py"),
+    ),
+    (
+        "never.py",
+        include_str!("../../../tests/difftest/never_iterated_counterexamples.py"),
+    ),
+    (
+        "rewrites.py",
+        include_str!("../../../tests/difftest/opt_rewrites.py"),
+    ),
+    (
+        "accumulate.py",
+        include_str!("../../../tests/difftest/soundness_e2e_accumulate.py"),
+    ),
+    (
+        "soundness.py",
+        include_str!("../../../tests/difftest/soundness_e2e_counterexamples.py"),
+    ),
+    (
+        "deque.py",
+        include_str!("../../../tests/difftest/soundness_e2e_deque.py"),
+    ),
+    (
+        "hoist.py",
+        include_str!("../../../tests/difftest/soundness_e2e_hoist.py"),
+    ),
+    (
+        "interp.py",
+        include_str!("../../../tests/difftest/soundness_e2e_interp.py"),
+    ),
+    (
+        "suppress.py",
+        include_str!("../../../tests/difftest/suppression_fix_counterexamples.py"),
+    ),
+];
+
+/// A line put above a module moves every place its local facts and declarations hold by the
+/// line's length and changes nothing else ([`FileSummary::relocation_from`]): the final facts
+/// propagated from them are the ones of the module without the line, moved the same way, which
+/// [`ProjectIndex::update_file`] installs without solving them again. An offset kept in another
+/// form than a place would leave the facts unequal.
+#[test]
+fn a_line_above_a_module_moves_its_places_and_its_final_facts_alike() {
+    const NOTE: &str = "# a note\n";
+    let by = u32::try_from(NOTE.len()).unwrap();
+    for (rel, src) in MOVED_SOURCES {
+        let (before, after) = (
+            project(&[(rel, src)]),
+            project(&[(rel, &format!("{NOTE}{src}"))]),
+        );
+        let path = Path::new(rel);
+        let (old, new) = (&before.files[path], &after.files[path]);
+        let relocation = (new.relocation_from(old))
+            .unwrap_or_else(|| panic!("{rel}: the local facts differ in more than their places"));
+        for place in old.places() {
+            let moved = Span {
+                start: place.start + by,
+                end: place.end + by,
+            };
+            assert_eq!(relocation.span(place), Some(moved), "{rel}");
+        }
+        for (func, held) in &old.functions {
+            let moved = positions::relocated(&**held, path, path, &relocation)
+                .unwrap_or_else(|| panic!("{rel}: {func:?} holds an offset the facts do not"));
+            let moved = moved.as_ref().unwrap_or(&**held);
+            assert_eq!(moved, &*new.functions[func], "{rel}: {func:?}");
+        }
+    }
+}
+
+/// A module handing a queue to a function that waits on it is solved again when it only moves,
+/// since the capacities of queues are computed with the calls they reach. The callers in other
+/// modules that copied its places take them where they went, and nothing changed.
+#[test]
+fn a_queue_module_that_only_moves_moves_the_places_its_callers_copied() {
+    const DRAIN: &str = "import queue\n\n\ndef drain(q: queue.Queue):\n    q.put(1)\n";
+    const RUN: &str = "import queue\nimport time\n\nfrom pkg.drain import drain\n\n\ndef run():\n    time.sleep(1)\n    drain(queue.Queue(5))\n";
+    const MAIN: &str = "from pkg.q import run\n\n\ndef main():\n    run()\n";
+    let moved = format!("# a note\n{RUN}");
+    let files = |q: &str| {
+        project(&[
+            ("pkg/__init__.py", ""),
+            ("pkg/drain.py", DRAIN),
+            ("pkg/q.py", q),
+            ("pkg/main.py", MAIN),
+        ])
+    };
+    let mut index = files(RUN);
+    let q = &index.files[Path::new("pkg/q.py")];
+    assert!(index.param_capacities.touched_by([q]));
+    let before = summary(&index, "pkg.main", "main").clone();
+    let update = reanalyze(&mut index, "pkg/q.py", &moved);
+    assert!(
+        update.relocated.is_some() && update.changed.is_empty(),
+        "{update:?}"
+    );
+    let main = summary(&index, "pkg.main", "main");
+    assert_ne!(main, &before);
+    assert_eq!(main, summary(&files(&moved), "pkg.main", "main"));
+}
+
+/// A coroutine only another module's sync function drives by hand keeps that fact, which its
+/// callers decide, when an edit of its own module changes its facts.
+#[test]
+fn a_coroutine_driven_from_another_module_stays_driven_after_an_edit_of_its_own() {
+    const DRIVE_A: &str = "from pkg.drive_b import _cb\n\n\nasync def _ca():\n    return 1\n\n\ndef drive_b():\n    _cb().send(None)\n";
+    const DRIVE_B: &str = "from pkg.drive_a import _ca\n\n\nasync def _cb():\n    return 1\n\n\ndef drive_a():\n    _ca().send(None)\n";
+    let mut index = project(&[
+        ("pkg/__init__.py", ""),
+        ("pkg/drive_a.py", DRIVE_A),
+        ("pkg/drive_b.py", DRIVE_B),
+    ]);
+    assert!(summary(&index, "pkg.drive_a", "_ca").sync_driven_only);
+    let edited = DRIVE_A.replace("    return 1", "    print()\n    return 1");
+    let update = reanalyze(&mut index, "pkg/drive_a.py", &edited);
+    assert!(update.summary_changed, "{update:?}");
+    assert!(summary(&index, "pkg.drive_a", "_ca").sync_driven_only);
+}
+
+/// Every place a final summary holds, moved: the facts are the same ones, for the callers too,
+/// so an edit that only moves code reaches no caller ([`EffectSummary::same_facts_for_callers`]).
+/// The places are moved through the summary's serialized form, so a field holding one that
+/// the comparison does not clear fails here.
+#[test]
+fn a_summary_with_every_place_moved_has_the_same_facts() {
+    for (rel, src) in MOVED_SOURCES {
+        let index = project(&[(rel, src)]);
+        let file = &index.files[Path::new(rel)];
+        for (func, s) in &file.functions {
+            let moved: EffectSummary = positions::shifted(&**s, 7)
+                .unwrap_or_else(|| panic!("{rel}: {func:?} does not read back"));
+            assert!(s.same_facts(&moved), "{rel}: {func:?}");
+            assert!(s.same_facts_for_callers(&moved), "{rel}: {func:?}");
+        }
+    }
+}
+
 /// The registration facts (`EffectSummary::dispatch`) are read by the join over the whole index,
 /// never by callers: an edit changing only them changes the function's own record, and its
 /// callers are not propagated again.

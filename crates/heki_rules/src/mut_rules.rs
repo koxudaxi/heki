@@ -9258,7 +9258,7 @@ pub fn attr_hook_notes(index: &ProjectIndex) -> Vec<AttrHookNote> {
     if sites.is_empty() {
         return Vec::new();
     }
-    sites.sort_by_key(|(path, _, s)| (*path, s.start));
+    sites.sort_by_key(|(path, _, s)| (*path, s.span.start));
     let decls = index.project_decls();
     let mut cached: Vec<String> = (index.files.values())
         .flat_map(|f| f.functions.iter())
@@ -9291,7 +9291,7 @@ pub fn attr_hook_notes(index: &ProjectIndex) -> Vec<AttrHookNote> {
                 .collect();
             AttrHookNote {
                 path: path.to_path_buf(),
-                start: site.start,
+                start: site.span.start,
                 name: site.name.clone(),
                 classes,
                 test_classes,

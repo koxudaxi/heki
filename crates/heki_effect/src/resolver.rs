@@ -20,6 +20,7 @@ use crate::library_types::view::LibraryTypes;
 use crate::only_read::{LiteralAnnotation, ParamAnnotation};
 use crate::ownership;
 use crate::patches;
+use crate::positions;
 use crate::readonly::{ContainerFamily, ContainerKind, FamilyLevel, FamilyRole};
 use crate::types::{
     Added, Args, Elem, Excluded, Getter, Held, HeldKeywords, Obj, Ty, generic, typing_generic,
@@ -1084,8 +1085,8 @@ pub const ATTR_HOOKS: [&str; 2] = ["__setattr__", "__delattr__"];
 pub struct HookSite {
     /// The name (`__setattr__`, `__exit__`, `request`).
     pub name: String,
-    /// The byte offset of the store in its module.
-    pub start: u32,
+    /// The store, in its module.
+    pub span: Span,
     /// The project classes, by fqn, the receiver is the class object of or of a subclass of;
     /// empty when it may be any class (a parameter).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -14416,6 +14417,14 @@ impl DeclPasses {
         self.completed
     }
 
+    /// Put one module's completed declarations in place of the held ones, which they equal but
+    /// for where they are in its text.
+    fn install(&mut self, completed: ModuleDecls) -> Arc<ModuleDecls> {
+        let completed = Arc::new(completed);
+        self.completed.replace(Arc::clone(&completed));
+        completed
+    }
+
     /// Replace (or add) one module's completed declarations; returns what changed.
     pub fn replace(&mut self, completed: impl Into<Arc<ModuleDecls>>) -> DeclKeys {
         let completed = completed.into();
@@ -14516,17 +14525,32 @@ pub(crate) fn update_module_decls(
     passes: &mut DeclPasses,
 ) -> (DeclKeys, Arc<ModuleDecls>, DeclKeys, bool) {
     let name = &input.module_name;
+    // Declarations that only moved with the module's text are the held ones for every reader:
+    // they are installed, and nothing changed. The reports of other files that show their
+    // places are checked again as those of any place of the file are.
+    let moved = |held: Option<&ModuleDecls>, new: &ModuleDecls| {
+        held.is_some_and(|held| positions::relocation(&input.path, held, new).is_some())
+    };
     let (before, completed, reads) = match against_held(input, kb, passes) {
         Against::Held(completed, reads) => {
             return (DeclKeys::default(), Arc::new(completed), reads, false);
         }
+        Against::Completed(completed, reads)
+            if moved(passes.completed.module(name), &completed) =>
+        {
+            return (DeclKeys::default(), passes.install(completed), reads, false);
+        }
         Against::Completed(completed, reads) => (None, completed, reads),
         Against::Restructured(structural) => {
+            let structure_moved = moved(passes.structural.module(name), &structural);
             let before = passes.structural.indexes();
             passes.structural.replace(structural.clone());
             let (completed, reads) = complete_against(input, structural, &passes.structural, kb);
             if passes.completed.module(name) == Some(&completed) {
                 return (DeclKeys::default(), Arc::new(completed), reads, true);
+            }
+            if structure_moved && moved(passes.completed.module(name), &completed) {
+                return (DeclKeys::default(), passes.install(completed), reads, false);
             }
             (Some(before), completed, reads)
         }
