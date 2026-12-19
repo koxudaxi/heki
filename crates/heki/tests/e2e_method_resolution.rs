@@ -3510,6 +3510,26 @@ async def other(url):
     return Other().get(url)  # EFF101 [heuristic]
 "#;
 
+/// A module storing another module into the import name `backend` of `pkg.app`, or into another
+/// name, and a module reading a class through that import name.
+const UNTYPED_STORES_PATCH_STORED: &str = r#"import pkg.remote
+
+
+def switch():
+    from pkg import app
+
+    app.backend = pkg.remote
+"#;
+const UNTYPED_STORES_PATCH_OTHER: &str = r#"import pkg.remote
+
+
+def switch():
+    from pkg import app
+
+    app.other = pkg.remote
+"#;
+const UNTYPED_STORES_CHOICE: &str = "from pkg import app\n\nChosen = app.backend.Imported\n";
+
 /// A metaclass's `__call__` may hand back an instance without running `__init__` (a singleton's
 /// cache), also one another `class` statement of a base names, one bound in the metaclass body
 /// to another function, one bound after it, and one a metaclass defined in two statements may
@@ -3988,6 +4008,18 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
             "import requests\n\n\nclass Imported(requests.Session):\n    pass\n",
         ),
     ][..];
+    // `both`, and a module storing into an import name of `pkg.app` ([`UNTYPED_STORES_PATCH_STORED`]).
+    let patched = |patch: &'static str| vec![both[0], both[1], ("pkg/patch.py", patch)];
+    let stored = patched(UNTYPED_STORES_PATCH_STORED);
+    let stored_beside = patched(UNTYPED_STORES_PATCH_OTHER);
+    let mut chosen = stored.clone();
+    chosen.push(("pkg/choice.py", UNTYPED_STORES_CHOICE));
+    let switched = "import pkg.models as backend\nfrom pkg import patch\n\npatch.switch()\n";
+    let handed = format!("{switched}install(backend.Imported)");
+    let aliased = format!(
+        "{switched}Chosen = backend.Imported\n\n\ndef setup():\n    install(Chosen)\n\n\nsetup()"
+    );
+    let chosen_elsewhere = format!("{switched}from pkg.choice import Chosen\n\ninstall(Chosen)");
     let rebound = [
         (
             "switched",
@@ -4086,6 +4118,34 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
             heuristic,
             heuristic,
             both,
+        ),
+        (
+            "module_stored_elsewhere",
+            handed.as_str(),
+            heuristic,
+            heuristic,
+            &stored[..],
+        ),
+        (
+            "module_alias_stored_elsewhere",
+            aliased.as_str(),
+            heuristic,
+            heuristic,
+            &stored[..],
+        ),
+        (
+            "module_read_elsewhere_stored",
+            chosen_elsewhere.as_str(),
+            heuristic,
+            heuristic,
+            &chosen[..],
+        ),
+        (
+            "module_other_name_stored",
+            handed.as_str(),
+            "EFF101",
+            "EFF101",
+            &stored_beside[..],
         ),
     ];
     for (name, rebinding, other, third, modules) in rebound {

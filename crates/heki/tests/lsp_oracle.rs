@@ -5204,6 +5204,65 @@ fn steps_imported_constants() -> Vec<Step> {
     ]
 }
 
+const IN_MODELS: &str =
+    "import time\n\n\nclass Backend:\n    def get(self, url):\n        time.sleep(1)\n";
+const IN_REMOTE: &str = "class Backend:\n    def get(self, url):\n        return None\n";
+const IN_APP: &str =
+    "import pkg.in_models as backend\n\n\nasync def fetch(url):\n    backend.Backend().get(url)\n";
+const IN_USE: &str =
+    "from pkg.in_app import backend\n\n\nasync def fetch(url):\n    backend.Backend().get(url)\n";
+const IN_PATCH: &str = "import pkg.in_remote\nfrom pkg import in_app\n\n\ndef switch():\n    in_app.backend = pkg.in_remote\n";
+
+/// An import name another module stores another module into (`ProjectDecls::alias_rebound` of
+/// the import name, `ProjectDecls::import_name_stored`): the call through it in the importing
+/// module and in a module importing the name from it turn heuristic once the storing module is
+/// saved, exact again when it stores the imported module back and when it is deleted.
+fn steps_import_names_stored() -> Vec<Step> {
+    vec![
+        Step::new(
+            "two modules call a method of a class read through an import name",
+            vec![
+                Action::Create("pkg/in_models.py", IN_MODELS.to_owned()),
+                Action::Create("pkg/in_remote.py", IN_REMOTE.to_owned()),
+                Action::Create("pkg/in_app.py", IN_APP.to_owned()),
+                Action::Create("pkg/in_use.py", IN_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/in_app.py", "EFF101"), ("pkg/in_use.py", "EFF101")]),
+        Step::new(
+            "another module stores another module into the import name",
+            vec![Action::Create("pkg/in_patch.py", IN_PATCH.to_owned())],
+        )
+        .present(&[
+            ("pkg/in_app.py", "EFF101 [heuristic]"),
+            ("pkg/in_use.py", "EFF101 [heuristic]"),
+        ])
+        .absent(&[("pkg/in_app.py", "EFF101"), ("pkg/in_use.py", "EFF101")]),
+        Step::new(
+            "it stores the imported module back",
+            vec![save(
+                "pkg/in_patch.py",
+                &IN_PATCH.replace("in_remote", "in_models"),
+            )],
+        )
+        .present(&[("pkg/in_app.py", "EFF101"), ("pkg/in_use.py", "EFF101")]),
+        Step::new(
+            "it stores the other module again",
+            vec![save("pkg/in_patch.py", IN_PATCH)],
+        )
+        .present(&[
+            ("pkg/in_app.py", "EFF101 [heuristic]"),
+            ("pkg/in_use.py", "EFF101 [heuristic]"),
+        ])
+        .absent(&[("pkg/in_app.py", "EFF101"), ("pkg/in_use.py", "EFF101")]),
+        Step::new(
+            "the module storing into the name is deleted",
+            vec![Action::Delete("pkg/in_patch.py")],
+        )
+        .present(&[("pkg/in_app.py", "EFF101"), ("pkg/in_use.py", "EFF101")]),
+    ]
+}
+
 /// A helper of another module stops comparing its parameter with the literal the `async def`
 /// passes before its wait, and compares it again (`GuardTest::Equals`).
 fn steps_equality_guards() -> Vec<Step> {
@@ -18763,6 +18822,7 @@ sessions!(editing, Session::start, {
     helper_witnesses: steps_helper_witnesses,
     witness_ways: steps_witness_ways,
     imported_constants: steps_imported_constants,
+    import_names_stored: steps_import_names_stored,
     equality_guards: steps_equality_guards,
     walk_mirrors: steps_walk_mirrors,
     walk_filters: steps_walk_filters,

@@ -2736,6 +2736,13 @@ pub struct ModuleDecls {
     /// ([`Self::lookup`], [`TypeCtx::global`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub alias_paths: BTreeMap<String, Vec<String>>,
+    /// The import names of the module each alias of [`Self::aliases`] reads its object through,
+    /// by the alias's name (`Chosen = backend.Backend` after `import pkg.models as backend`:
+    /// `backend`; one per binding that may be the last of a name bound again), sorted. Another
+    /// module storing into such a name may bind the alias to what it stored
+    /// ([`ProjectDecls::import_name_stored`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub alias_imports: BTreeMap<String, Vec<String>>,
     /// Module-level names an annotation reads as a type they name, though they are no class, by
     /// name, with that type ([`type_names`]): a type alias (`Operation: TypeAlias = Added |
     /// Removed`, `type Operation = Added | Removed`, or an assignment of a subscript or a union
@@ -5661,9 +5668,12 @@ enum Holds {
 enum Chase {
     /// Through re-exports ([`ProjectDecls::canonical`]).
     Reexports,
-    /// Through re-exports, `None` past one its module binds again
-    /// ([`ProjectDecls::canonical_value`]).
+    /// Through re-exports, `None` past one its module binds again, or another module stores
+    /// into ([`ProjectDecls::canonical_value`]).
     Values,
+    /// Through re-exports, `None` past an import name another module stores into, for a read
+    /// in the code the [`Asker`] names ([`ProjectDecls::name_holds`]).
+    Held(Asker),
     /// Through re-exports and the module aliases they name ([`ProjectDecls::object_named`]), for
     /// a read in the code the [`Asker`] names.
     Objects(Asker),
@@ -5684,7 +5694,7 @@ impl Chase {
     /// declarations, asks as production code.
     fn asker(self) -> Asker {
         match self {
-            Chase::Objects(asker) => asker,
+            Chase::Objects(asker) | Chase::Held(asker) => asker,
             _ => Asker::Production,
         }
     }
@@ -5716,6 +5726,10 @@ struct Followed {
     /// The chase went past a binding that names only the class a type checker reads
     /// ([`Chase::reads_type_checking`]): at run time the name may hold another class.
     declared_only: bool,
+    /// The chase of a value ([`Chase::Objects`]) went past an import name another module stores
+    /// into (`app.backend = pkg.remote`): the name holds what the import bound or what a store
+    /// bound, one candidate ([`Ty::opened`]).
+    opened: bool,
 }
 
 /// `a`, `a.b`, and `a.b.c` of `a.b.c`.
@@ -6412,7 +6426,10 @@ impl ProjectDecls {
     }
 
     /// The canonical fqns of the module globals that a module `m` lists in `changed`, where
-    /// `counts(owner, m)` holds of the global's module.
+    /// `counts(owner, m)` holds of the global's module. A store into an import name, which
+    /// `canonical` reads as the module imported, is kept by the name
+    /// ([`Self::import_name_stored`]), unless `m`'s stores typed by their receiver say what it
+    /// binds ([`StoresElsewhere::globals`], which [`Self::stores_elsewhere`] files).
     fn globals_listed(
         &self,
         changed: impl Fn(&ModuleDecls) -> &BTreeSet<String>,
@@ -6420,16 +6437,59 @@ impl ProjectDecls {
     ) -> FxHashSet<String> {
         let mut out = FxHashSet::default();
         for m in self.modules.values() {
-            for fqn in changed(m) {
-                let fqn = self.canonical(fqn);
+            let typed = |written: &str| {
+                (m.stores_elsewhere.as_deref()).is_some_and(|s| s.globals.contains_key(written))
+            };
+            for written in changed(m) {
+                let fqn = self.canonical(written);
                 if (self.split_module(&fqn))
                     .is_some_and(|(owner, rest)| !rest.is_empty() && counts(owner, m))
                 {
                     out.insert(fqn);
                 }
+                if !typed(written)
+                    && let Some((owner, name)) = self.import_name_stored(written, None)
+                    && counts(owner, m)
+                {
+                    out.insert(name);
+                }
             }
         }
         out
+    }
+
+    /// The module whose import name a store into `written` (`app.backend`, as the storing
+    /// module's imports give it) binds again, with that name's fqn (`app.backend` for `import
+    /// pkg.models as backend`, which [`Self::canonical`] reads as the module it imported). A
+    /// store `stored` binding the module the import bound back (`app.backend = pkg.models`)
+    /// leaves it; `None` is a store or deletion of a value heki does not type.
+    pub(super) fn import_name_stored(
+        &self,
+        written: &str,
+        stored: Option<&StoredElsewhere>,
+    ) -> Option<(&ModuleDecls, String)> {
+        let (holder, name) = written.rsplit_once('.')?;
+        let holder = self.canonical(holder);
+        let (owner, rest) = self.split_module(&holder)?;
+        let imported = owner.imports.get(name).filter(|_| rest.is_empty())?;
+        if let Some(stored) = stored {
+            let back = StoredElsewhere {
+                ty: Some(Some(Ty::Ref(self.canonical(imported)))),
+                ..StoredElsewhere::default()
+            };
+            if *stored == back || !(stored.binds() || stored.deleted) {
+                return None;
+            }
+        }
+        Some((owner, format!("{}.{name}", owner.module_name)))
+    }
+
+    /// Whether the module alias `alias` of `m` may have read its object through an import name
+    /// another module stores into ([`ModuleDecls::alias_imports`], [`Self::alias_rebound`]), for a read
+    /// in the code `asker` names.
+    fn alias_through_rebound_import(&self, m: &ModuleDecls, alias: &str, asker: Asker) -> bool {
+        (m.alias_imports.get(alias).into_iter().flatten())
+            .any(|import| self.alias_rebound(&m.module_name, import, asker))
     }
 
     /// Whether another project module may grow or rebinds the module global `fqn` (a display
@@ -6524,12 +6584,15 @@ impl ProjectDecls {
     /// a class runs may be another than its MRO finds ([`Self::lookup_rebound`]). For a call in
     /// the code `asker` names.
     pub fn call_rebound(&self, fqn: &str, asker: Asker) -> bool {
-        let fqn = self.canonical(fqn);
-        if self.rebinding(&fqn, asker) != Rebinding::None {
-            return true;
-        }
-        self.split_module(&fqn).is_some_and(|(m, rest)| {
-            m.classes.contains_key(rest) && self.lookup_rebound(&self.mro(&fqn), "__init__", asker)
+        // Past an import name another module stores into, the name may hold what that store
+        // binds ([`Chase::Held`]).
+        let held = self.follow(fqn, Chase::Held(asker));
+        held.is_none_or(|Followed { name: fqn, .. }| {
+            self.rebinding(&fqn, asker) != Rebinding::None
+                || self.split_module(&fqn).is_some_and(|(m, rest)| {
+                    m.classes.contains_key(rest)
+                        && self.lookup_rebound(&self.mro(&fqn), "__init__", asker)
+                })
         })
     }
 
@@ -6539,7 +6602,11 @@ impl ProjectDecls {
     /// object another module's name holds, which is that module's definition while its own
     /// name holds nothing else.
     pub(crate) fn name_holds(&self, fqn: &str, asker: Asker) -> NameHolds {
-        let fqn = self.canonical(fqn);
+        // Past an import name another module stores into, the name holds what that store binds
+        // ([`Chase::Held`]).
+        let Some(Followed { name: fqn, .. }) = self.follow(fqn, Chase::Held(asker)) else {
+            return NameHolds::Unknown;
+        };
         match self.rebinding(&fqn, asker) {
             Rebinding::None => NameHolds::Definition,
             Rebinding::To(other) if self.rebinding(&other, asker) == Rebinding::None => {
@@ -6552,7 +6619,7 @@ impl ProjectDecls {
     /// Whether the project name `fqn` holds the object its statement made, and no other
     /// ([`Self::name_holds`]).
     pub(crate) fn holds_definition(&self, fqn: &str, asker: Asker) -> bool {
-        self.rebinding(&self.canonical(fqn), asker) == Rebinding::None
+        self.name_holds(fqn, asker) == NameHolds::Definition
     }
 
     /// Whether the name of the project class `class` holds that class on every path: nothing
@@ -6561,11 +6628,12 @@ impl ProjectDecls {
     /// TimeoutError` on Python 3.11 and later, `class Timeout(Exception)` before). An
     /// annotation names the class statement, while the code reads what the path bound.
     pub(crate) fn holds_class_alone(&self, class: &str, asker: Asker) -> bool {
-        let class = self.canonical(class);
-        self.holds_definition(&class, asker)
-            && self.split_module(&class).is_some_and(|(m, rest)| {
-                !m.aliases.contains_key(rest) && !m.alias_paths.contains_key(rest)
-            })
+        self.holds_definition(class, asker)
+            && self
+                .split_module(&self.canonical(class))
+                .is_some_and(|(m, rest)| {
+                    !m.aliases.contains_key(rest) && !m.alias_paths.contains_key(rest)
+                })
     }
 
     /// What binds the project name `fqn` (canonical) again, past its definition
@@ -7505,26 +7573,39 @@ impl ProjectDecls {
 
     /// [`Self::canonical`] for a value read through the name (a constant, a small display):
     /// `None` when a module on the way binds the name it re-exports again
-    /// ([`ModuleDecls::fixed_import`]).
+    /// ([`ModuleDecls::fixed_import`]) or another module stores into it.
     pub fn canonical_value(&self, fqn: &str) -> Option<String> {
         self.follow(fqn, Chase::Values).map(|found| found.name)
     }
 
     /// `fqn` chased as `how` says (at most `MAX_ALIAS_CHASE` steps).
     fn chase(&self, fqn: &str, how: Chase) -> String {
-        self.follow(fqn, how)
-            .map_or_else(|| fqn.to_owned(), |found| found.name)
+        self.chased(fqn, how).0
     }
 
-    /// [`Self::chase`]: `None` only for [`Chase::Values`]. A module alias names the object it
-    /// bound (`_orig = fetch`, then `fetch = _patched`), so a definition the module binds again
-    /// stays that definition past it ([`Followed::definition`]).
+    /// [`Self::chase`], and whether it went past an import name another module stores into
+    /// ([`Followed::opened`]).
+    fn chased(&self, fqn: &str, how: Chase) -> (String, bool) {
+        let found = self.follow(fqn, how);
+        let opened = found.as_ref().is_some_and(|found| found.opened);
+        (
+            found.map_or_else(|| fqn.to_owned(), |found| found.name),
+            opened,
+        )
+    }
+
+    /// [`Self::chase`]: `None` only for [`Chase::Values`] and [`Chase::Held`]. A module alias
+    /// names the object it bound (`_orig = fetch`, then `fetch = _patched`), so a definition the
+    /// module binds again stays that definition past it ([`Followed::definition`]).
     fn follow(&self, fqn: &str, how: Chase) -> Option<Followed> {
         let aliases = matches!(how, Chase::Objects(_) | Chase::Types | Chase::Declared);
         let values = how == Chase::Values;
+        let held = values || matches!(how, Chase::Held(_));
+        let objects = matches!(how, Chase::Objects(_));
         let mut cur = fqn.to_owned();
         let mut aliased_in: Option<String> = None;
         let mut declared_only = false;
+        let mut opened = false;
         for _ in 0..MAX_ALIAS_CHASE {
             let Some((m, rest)) = self.split_module(&cur) else {
                 break;
@@ -7541,13 +7622,17 @@ impl ProjectDecls {
             }
             // `imports` holds the names an import binds once the module has run
             // (`ModuleImport::rebound_at`): a class or function of the same name is shadowed by
-            // it.
+            // it. Another module storing into the name (`app.backend = pkg.remote`) may bind it
+            // to another object ([`Followed::opened`]).
             let bound_elsewhere;
+            let rebound = || self.alias_rebound(&m.module_name, first, how.asker());
             let target = match m.imports.get(first) {
                 Some(_) if values && m.fixed_import(first).is_none() => return None,
+                Some(_) if held && rebound() => return None,
                 // Another binding of the name on another path: one of them ([`Self::named_on_paths`]).
                 Some(_) if m.alias_paths.contains_key(first) => break,
                 Some(target) => {
+                    opened |= objects && rebound();
                     aliased_in = None;
                     target
                 }
@@ -7563,14 +7648,21 @@ impl ProjectDecls {
                                 name: cur,
                                 definition: true,
                                 declared_only,
+                                opened,
                             });
                         }
                     }
+                    // An alias read through an import name another module stores into holds the
+                    // object or what the store binds ([`Followed::opened`]).
+                    let through_rebound =
+                        || self.alias_through_rebound_import(m, first, how.asker());
                     match m.aliases.get(first) {
+                        Some(_) if held && through_rebound() => return None,
                         Some(target)
                             if aliases
                                 && !self.alias_rebound(&m.module_name, first, how.asker()) =>
                         {
+                            opened |= objects && through_rebound();
                             aliased_in = Some(m.module_name.clone());
                             target
                         }
@@ -7614,6 +7706,7 @@ impl ProjectDecls {
             name: cur,
             definition: false,
             declared_only,
+            opened,
         })
     }
 
@@ -7752,9 +7845,10 @@ impl ProjectDecls {
             .collect()
     }
 
-    /// Whether another module rebinds or deletes the module alias `name` of `module`
-    /// ([`ModuleDecls::aliases`]), for a read in the code `asker` names: it is then no longer the
-    /// object its module binds.
+    /// Whether another module rebinds or deletes the module alias or import name `name` of
+    /// `module` ([`ModuleDecls::aliases`], [`ModuleDecls::imports`],
+    /// [`Self::import_name_stored`]), for a read in the code `asker` names: it is then no longer
+    /// the object its module binds.
     fn alias_rebound(&self, module: &str, name: &str, asker: Asker) -> bool {
         self.rebound_elsewhere_canonical(&format!("{module}.{name}"), asker)
     }
@@ -7776,9 +7870,20 @@ impl ProjectDecls {
     /// The name `fqn` chased as `how` says, also past the class body binding it to another
     /// name ([`Self::class_aliased`]).
     fn named_through(&self, fqn: &str, how: Chase) -> String {
-        let named = self.chase(fqn, how);
-        self.class_aliased(&named, how.asker())
-            .map_or(named, |target| self.chase(&target, how))
+        self.followed_through(fqn, how).0
+    }
+
+    /// [`Self::named_through`], and whether the chase went past an import name another module
+    /// stores into ([`Followed::opened`]).
+    fn followed_through(&self, fqn: &str, how: Chase) -> (String, bool) {
+        let (named, opened) = self.chased(fqn, how);
+        match self.class_aliased(&named, how.asker()) {
+            Some(target) => {
+                let (named, again) = self.chased(&target, how);
+                (named, opened || again)
+            }
+            None => (named, opened),
+        }
     }
 
     /// The name `Class.attr` stands for when the class body defining `attr` binds it last to one
@@ -7843,11 +7948,19 @@ impl ProjectDecls {
     /// a module alias the object it names, a name bound to different objects on different paths
     /// one of them ([`Self::named_on_paths`]), anything else the object of that name. For a read
     /// in the code `asker` names.
+    /// Past an import name another module stores into, the value is one candidate
+    /// ([`Followed::opened`]).
     pub(crate) fn named_ty(&self, fqn: &str, asker: Asker) -> Ty {
-        if let Some(t) = self.named_on_paths(fqn, asker) {
-            return t;
-        }
-        let fqn = self.object_named(fqn, asker);
+        let (named, opened) = self.followed_through(fqn, Chase::Objects(asker));
+        let ty = match self.named_on_paths(fqn, asker) {
+            Some(t) => t,
+            None => self.object_ty(named, asker),
+        };
+        if opened { ty.opened() } else { ty }
+    }
+
+    /// [`Self::named_ty`] of the object `fqn` names ([`Self::object_named`]).
+    fn object_ty(&self, fqn: String, asker: Asker) -> Ty {
         let Symbol::Global(t) = self.symbol(&fqn) else {
             return Ty::Ref(fqn);
         };
@@ -14389,7 +14502,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     decls.made_in = (!made_in.is_empty()).then(|| Box::new(made_in));
     let bindings = BodyBindings::of(input, &decls);
     let stores = GlobalStores::of(&input.ir.functions);
-    (decls.aliases, decls.alias_paths) = module_aliases(input, &decls, &bindings, &stores);
+    (decls.aliases, decls.alias_paths, decls.alias_imports) =
+        module_aliases(input, &decls, &bindings, &stores);
     // Before the type names: a module global shadows the builtin of its name.
     decls.unknown_globals = unknown_globals(&stores, &decls);
     decls.type_checking_only = type_checking_only(semantic, &stores, &decls);
@@ -16887,6 +17001,14 @@ fn rebound_imports(
         .collect()
 }
 
+/// What [`module_aliases`] finds: [`ModuleDecls::aliases`], [`ModuleDecls::alias_paths`] and
+/// [`ModuleDecls::alias_imports`].
+type ModuleAliases = (
+    BTreeMap<String, String>,
+    BTreeMap<String, Vec<String>>,
+    BTreeMap<String, Vec<String>>,
+);
+
 /// [`ModuleDecls::aliases`]: the module-level names bound exactly once besides the imports
 /// that binding always replaces (`from . import parse`, then `parse = parse.parse`), to a name
 /// the module reads as another object at run time (an import, a builtin, a class or function
@@ -16897,13 +17019,13 @@ fn rebound_imports(
 ///
 /// A class or function the module body binds again ([`definitions_bound_again`]) is an alias of
 /// what binds it last on every path, and [`ModuleDecls::alias_paths`] when that differs by
-/// path.
+/// path. The third map is [`ModuleDecls::alias_imports`].
 fn module_aliases(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
     bindings: &BodyBindings<'_>,
     stores: &GlobalStores<'_>,
-) -> (BTreeMap<String, String>, BTreeMap<String, Vec<String>>) {
+) -> ModuleAliases {
     let module = module_scope(input.semantic);
     let module_imports = || {
         input
@@ -16913,9 +17035,14 @@ fn module_aliases(
             .filter(move |imp| Some(imp.scope) == module)
     };
     // What a runtime import binds; an `if TYPE_CHECKING:` import binds nothing at run time.
-    let imports: FxHashMap<Span, String> = module_imports()
+    let imports: FxHashMap<Span, (String, &str)> = module_imports()
         .filter(|imp| !imp.in_type_checking)
-        .filter_map(|imp| Some((imp.span, import_target(imp, input)?)))
+        .filter_map(|imp| {
+            Some((
+                imp.span,
+                (import_target(imp, input)?, imp.bound_name.as_str()),
+            ))
+        })
         .collect();
     // The number of imports binding each name, when a later statement always rebinds every one
     // of them at run time (`ModuleImport::rebound_at`).
@@ -16954,6 +17081,7 @@ fn module_aliases(
     };
     let mut known = FxHashMap::default();
     let mut out = BTreeMap::new();
+    let mut through = BTreeMap::new();
     for inst in insts() {
         let InstKind::StoreGlobal { name, value } = &inst.kind else {
             continue;
@@ -16968,21 +17096,27 @@ fn module_aliases(
         if !stores.exactly(name, imports_replaced + 1) {
             continue;
         }
-        let Some(target) = named.object(*value, &mut known) else {
+        let Some((target, import)) = named.read(*value, &mut known) else {
             continue;
         };
         // `def f` and `class C` bind their own name.
         if target != format!("{}.{name}", decls.module_name) {
+            if let Some((_, import)) = import.and_then(|span| imports.get(&span)) {
+                through.insert(name.clone(), vec![(*import).to_owned()]);
+            }
             out.insert(name.clone(), target);
         }
     }
     let mut paths = BTreeMap::new();
-    for (name, objects) in
+    for (name, objects, read_through) in
         definitions_bound_again(input, decls, bindings, stores, &named, &mut known)
     {
         match <[String; 1]>::try_from(objects) {
             Ok([target]) => {
                 if target != format!("{}.{name}", decls.module_name) {
+                    if !read_through.is_empty() {
+                        through.insert(name.to_owned(), read_through);
+                    }
                     out.insert(name.to_owned(), target);
                 }
             }
@@ -16991,7 +17125,7 @@ fn module_aliases(
             }
         }
     }
-    (out, paths)
+    (out, paths, through)
 }
 
 /// The module-level classes, functions, and imported names the module body binds again (`def
@@ -17006,15 +17140,16 @@ fn module_aliases(
 /// `typing_extensions` fallback), nor any name where a
 /// star import, `exec`, or `globals()` may bind any. A definition of the module among the
 /// objects is the object its statement made, whatever its name holds later
-/// ([`ProjectDecls::named_on_paths`]).
+/// ([`ProjectDecls::named_on_paths`]). Each comes with the names of the module's imports those
+/// bindings read their objects through ([`ModuleDecls::alias_imports`]), sorted.
 fn definitions_bound_again<'i>(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
     bindings: &BodyBindings<'i>,
     stores: &GlobalStores<'_>,
     named: &Named<'_>,
-    known: &mut FxHashMap<VarId, Option<String>>,
-) -> Vec<(&'i str, Vec<String>)> {
+    known: &mut Known,
+) -> Vec<(&'i str, Vec<String>, Vec<String>)> {
     let mut out = Vec::new();
     if input.ir.constants.dynamic || input.ir.has_star_import {
         return out;
@@ -17027,13 +17162,20 @@ fn definitions_bound_again<'i>(
         let (reaching, _) = bindings.last().last_of(&bindings.shape, &binds.at);
         // A binding under `if TYPE_CHECKING:` never runs.
         let runs = |i: &&usize| !input.semantic.in_type_checking(binds.at[**i].1);
-        let objects: Option<Vec<String>> = (reaching.iter().filter(runs))
+        let read: Option<Vec<(String, Option<Span>)>> = (reaching.iter().filter(runs))
             .map(|&i| match binds.values[i] {
-                Some(value) => named.object(value, known),
-                None => Some(format!("{}.{name}", decls.module_name)),
+                Some(value) => named.read(value, known),
+                None => Some((format!("{}.{name}", decls.module_name), None)),
             })
             .collect();
-        let Some(mut objects) = objects else { continue };
+        let Some(read) = read else { continue };
+        let mut through: Vec<String> = (read.iter())
+            .filter_map(|(_, span)| named.imports.get(span.as_ref()?))
+            .map(|(_, import)| (*import).to_owned())
+            .collect();
+        through.sort();
+        through.dedup();
+        let mut objects: Vec<String> = read.into_iter().map(|(object, _)| object).collect();
         objects.sort();
         objects.dedup();
         // `typing_extensions` gives the object `typing` does where both define it (a backport
@@ -17045,7 +17187,7 @@ fn definitions_bound_again<'i>(
         });
         let least = 1 + usize::from(decls.imports.contains_key(*name));
         if (least..=crate::types::MAX_NAMED).contains(&objects.len()) {
-            out.push((*name, objects));
+            out.push((*name, objects, through));
         }
     }
     out.sort();
@@ -17240,13 +17382,16 @@ fn made_in(input: &ModuleInput<'_>) -> BTreeMap<String, String> {
     out
 }
 
+/// What [`Named::read`] found each module-body variable to hold, and through which import.
+type Known = FxHashMap<VarId, Option<(String, Option<Span>)>>;
+
 /// What the module body knows of its names, for [`module_aliases`].
 struct Named<'n> {
     input: &'n ModuleInput<'n>,
     decls: &'n ModuleDecls,
     defs: &'n FxHashMap<VarId, &'n Inst>,
-    /// `Import` instruction span -> bound fqn.
-    imports: &'n FxHashMap<Span, String>,
+    /// `Import` instruction span -> bound fqn and the name it binds.
+    imports: &'n FxHashMap<Span, (String, &'n str)>,
     /// The names the module body reads as builtins.
     builtins: &'n FxHashSet<&'n str>,
 }
@@ -17256,8 +17401,9 @@ impl Named<'_> {
     /// attribute of one, or a builtin container class subscripted with types, an alias of the
     /// class (`Names = frozenset[str]`, [`crate::types::runtime_generic`]). Each variable is
     /// resolved once (`known`): a chain of aliases bound to one another (`a1 = a0`, `a2 = a1`,
-    /// ...) shares the walk.
-    fn object(&self, var: VarId, known: &mut FxHashMap<VarId, Option<String>>) -> Option<String> {
+    /// ...) shares the walk. With it, the span of the import the object is read through
+    /// (`backend.Backend` after `import pkg.models as backend`).
+    fn read(&self, var: VarId, known: &mut Known) -> Option<(String, Option<Span>)> {
         /// How a variable walked through holds what its operand does.
         enum Through<'a> {
             Copy,
@@ -17294,18 +17440,21 @@ impl Named<'_> {
                     cur = *obj;
                     continue;
                 }
-                InstKind::Import { .. } => self.imports.get(&inst.span).cloned(),
+                InstKind::Import { .. } => (self.imports.get(&inst.span))
+                    .map(|(target, _)| (target.clone(), Some(inst.span))),
                 // A module body loads the names it never binds (and lazily imported ones).
                 InstKind::LoadGlobal {
                     name,
                     is_lazy_import: false,
                     ..
-                } if self.builtins.contains(name.as_str()) => Some(format!("builtins.{name}")),
+                } if self.builtins.contains(name.as_str()) => {
+                    Some((format!("builtins.{name}"), None))
+                }
                 InstKind::MakeClosure {
                     func_id: Some(id), ..
                 } if self.defines(*id) => {
                     let f = self.input.ir.function(*id);
-                    Some(format!("{}.{}", self.decls.module_name, f.qualname))
+                    Some((format!("{}.{}", self.decls.module_name, f.qualname), None))
                 }
                 _ => None,
             };
@@ -17318,9 +17467,11 @@ impl Named<'_> {
                 // A name of more than a few dotted segments is no alias anyone writes; the cap
                 // keeps a chain of attribute loads (`a2 = a1.x`) linear.
                 Through::Attr(attr) => object
-                    .filter(|base| base.matches('.').count() < MAX_ALIAS_SEGMENTS)
-                    .map(|base| format!("{base}.{attr}")),
-                Through::Subscript => object.filter(|class| crate::types::runtime_generic(class)),
+                    .filter(|(base, _)| base.matches('.').count() < MAX_ALIAS_SEGMENTS)
+                    .map(|(base, import)| (format!("{base}.{attr}"), import)),
+                Through::Subscript => {
+                    object.filter(|(class, _)| crate::types::runtime_generic(class))
+                }
             };
             known.insert(v, object.clone());
         }
@@ -19843,6 +19994,8 @@ pub struct TypeCtx<'a> {
     pub(crate) semantic: &'a SemanticModel,
     /// `Import` instruction span -> bound fqn (relative imports resolved).
     import_by_span: FxHashMap<Span, String>,
+    /// The names the module body's runtime imports bind, by the import's span.
+    module_import_names: FxHashMap<Span, &'a str>,
     /// `Import` instruction span -> the module the statement names, of the statements in a
     /// function or class body ([`crate::imports::statement_module`]).
     imported_by_span: FxHashMap<Span, String>,
@@ -19921,6 +20074,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     declared_items: BTreeMap::new(),
     aliases: BTreeMap::new(),
     alias_paths: BTreeMap::new(),
+    alias_imports: BTreeMap::new(),
     type_names: BTreeMap::new(),
     nullable_type_names: BTreeSet::new(),
     metadata_type_names: BTreeSet::new(),
@@ -20008,12 +20162,16 @@ impl<'a> TypeCtx<'a> {
         kb: &'a EffectiveEcosystemKb,
     ) -> Self {
         let mut import_by_span = FxHashMap::default();
+        let mut module_import_names = FxHashMap::default();
         for imp in &input.semantic.imports {
             if imp.in_type_checking {
                 continue;
             }
             if let Some(t) = import_target(imp, input) {
                 import_by_span.insert(imp.span, t);
+                if imp.scope == heki_semantic::ScopeId(0) {
+                    module_import_names.insert(imp.span, imp.bound_name.as_str());
+                }
             }
         }
         let imported_by_span = (input.semantic.imports.iter())
@@ -20031,6 +20189,7 @@ impl<'a> TypeCtx<'a> {
             ir: input.ir,
             semantic: input.semantic,
             import_by_span,
+            module_import_names,
             imported_by_span,
             scopes: crate::infer::Scopes::default(),
             captured: std::sync::OnceLock::new(),
@@ -20215,7 +20374,7 @@ impl<'a> TypeCtx<'a> {
             return self.named(&own());
         }
         if let Some(t) = self.module.imports.get(name) {
-            return self.named(t);
+            return self.imported(name, t);
         }
         if self.module.classes.contains_key(name) || self.module.functions.contains_key(name) {
             // A definition the module body binds again holds what binds it last.
@@ -22465,9 +22624,25 @@ impl<'a> TypeCtx<'a> {
         self.imported_by_span.get(&span).map(String::as_str)
     }
 
-    /// Value bound by an `Import` instruction (needs the span-keyed semantic import).
+    /// Value bound by an `Import` instruction (needs the span-keyed semantic import): for an
+    /// import of the module body, what [`Self::imported`] reads under its name.
     pub(crate) fn import_type(&self, span: Span) -> Option<Ty> {
-        self.import_by_span.get(&span).map(|t| self.named(t))
+        let target = self.import_by_span.get(&span)?;
+        Some(match self.module_import_names.get(&span) {
+            Some(name) => self.imported(name, target),
+            None => self.named(target),
+        })
+    }
+
+    /// What the module's import name `name`, bound to `target`, gives where the module's code
+    /// reads it: the object the import bound, one candidate once another module stores into
+    /// the name (`app.backend = pkg.remote`, [`Ty::opened`]).
+    fn imported(&self, name: &str, target: &str) -> Ty {
+        let ty = self.named(target);
+        match (self.project).alias_rebound(self.module_name(), name, self.asker()) {
+            true => ty.opened(),
+            false => ty,
+        }
     }
 
     /// The package `value`, defined by `def`, names when it reads the module's own `__name__`

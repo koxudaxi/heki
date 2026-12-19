@@ -192,30 +192,37 @@ impl Fact {
 }
 
 /// The classes `isinstance`'s second argument names when it has type `t`: a class, or a tuple
-/// of classes (sorted, deduplicated), each named canonically.
-fn isinstance_classes(project: &ProjectDecls, t: &Ty) -> Option<Vec<String>> {
-    let class = |t: &Ty| match t {
+/// of classes (sorted, deduplicated), each named canonically; and whether one of them is only one
+/// candidate of what the argument holds (a class read through an import name another module
+/// stores into, [`Ty::opened`]).
+fn isinstance_classes(project: &ProjectDecls, t: &Ty) -> Option<(Vec<String>, bool)> {
+    let class = |t: &Ty| match t.through_open() {
         Ty::Ref(c) => project
             .declared_ty(&Ty::inst(c.as_str()))
             .and_then(|t| t.obj().map(|o| o.class.clone())),
         _ => None,
     };
-    let mut out = match t {
+    let (mut out, open) = match t {
         Ty::Inst(Obj {
             args: Args::Tuple(es),
             ..
-        }) => es
-            .iter()
-            .map(|e| match e {
-                Elem::Of(t) => class(t),
-                Elem::Empty | Elem::Unknown => None,
-            })
-            .collect::<Option<Vec<_>>>()?,
-        t => vec![class(t)?],
+        }) => {
+            let classes = (es.iter())
+                .map(|e| match e {
+                    Elem::Of(t) => class(t),
+                    Elem::Empty | Elem::Unknown => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            (
+                classes,
+                es.iter().any(|e| matches!(e, Elem::Of(t) if t.is_open())),
+            )
+        }
+        t => (vec![class(t)?], t.is_open()),
     };
     out.sort();
     out.dedup();
-    Some(out)
+    Some((out, open))
 }
 
 /// The classes a [`TypePredicate`] being `truth` tests, each named canonically (sorted,
@@ -747,7 +754,7 @@ impl Inferred {
             return None;
         };
         let named = (n == "builtins.isinstance").then(|| self.ty(arg))??;
-        Some((x, isinstance_classes(project, named)?, arg))
+        Some((x, isinstance_classes(project, named)?.0, arg))
     }
 
     /// Whether heki guessed the classes `var` holds ([`Inferred::guessed`]).
@@ -3800,7 +3807,8 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     /// What `isinstance(value, classes)` being `truth` gives the value `value` names, where the
     /// narrowed types at the entry of `from` hold. A true test of a class another class may pass
-    /// ([`ProjectDecls::instance_test_open`]) leaves the value open ([`Narrowed`]).
+    /// ([`ProjectDecls::instance_test_open`]), or of a class `classes` holds as one candidate
+    /// ([`isinstance_classes`]), leaves the value open ([`Narrowed`]).
     fn narrow_instance(
         &self,
         n: &Narrowing<'_>,
@@ -3810,14 +3818,15 @@ impl<'e, 'a> Engine<'e, 'a> {
         from: BlockId,
         out: &mut Narrowed,
     ) {
-        if let Some(classes) = self
+        if let Some((classes, candidate)) = self
             .need(classes)
             .ok()
             .flatten()
             .and_then(|t| isinstance_classes(self.cx.project, t))
         {
             let open = truth
-                && (classes.iter()).any(|k| self.cx.project.instance_test_open(k, self.cx.kb));
+                && (candidate
+                    || (classes.iter()).any(|k| self.cx.project.instance_test_open(k, self.cx.kb)));
             self.narrow_value(n, value, (&classes, truth, open), from, out);
         }
     }

@@ -6647,8 +6647,19 @@ impl ProjectDecls {
                     seen_by(out.handed_on.entry(fqn), by);
                 }
             }
-            for (fqn, t) in &stores.globals {
-                let fqn = self.canonical(fqn);
+            for (written, t) in &stores.globals {
+                // A store into an import name of another module binds that module's name again
+                // ([`Self::import_name_stored`]).
+                if let Some((owner, name)) = self.import_name_stored(written, Some(t))
+                    && owner.module_name != m.module_name
+                {
+                    let joined = match m.test_module {
+                        true => out.globals_in_tests.entry(name),
+                        false => out.globals.entry(name),
+                    };
+                    joined.or_default().join(t);
+                }
+                let fqn = self.canonical(written);
                 let Some((module, rest)) = owner(&fqn, m) else {
                     continue;
                 };
