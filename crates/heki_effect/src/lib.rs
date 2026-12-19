@@ -78,6 +78,7 @@ mod stub_types;
 mod summary;
 pub mod task_scopes;
 pub mod types;
+pub mod waits;
 pub mod walks;
 mod witness;
 
@@ -2162,6 +2163,12 @@ pub struct EffectSummary {
     /// [`ExecEffectKind::ProcessStart`] and [`ExecEffectKind::ThreadStart`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub party_starts: Vec<starts::PartyStart>,
+    /// Where the waits of the function's own body take their timeout from, and what its project
+    /// calls pass to their callees' parameters ([`waits::WaitFacts`]). `None` for none, and
+    /// while no reader asks for them ([`OptInFacts::waits`]). Never propagated: a caller reaches
+    /// them through the chains of the blocking effects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<Box<waits::WaitFacts>>,
     /// `EFF124`: what the function returns where its parameters are instances of some classes
     /// ([`attempts::ReturnsByClass`]); `None` when no value it returns tells anything, and while
     /// [`OptInFacts::raise_effects`] is off. Never propagated.
@@ -2913,6 +2920,8 @@ impl EffectSummary {
             }
         }
         out.param_inplace_sites.clear();
+        // Read only by `heki inspect`, never by a rule or a caller's summary.
+        out.waits = None;
         if let Some(r) = &mut out.raises {
             r.without_locations();
         }
@@ -3029,6 +3038,7 @@ impl EffectSummary {
             unresolved_access_sites: BTreeSet::new(),
             computed_reads: None,
             dispatch: None,
+            waits: None,
             ..s.clone()
         };
         without_local(self) == without_local(other) && self.same_facts(other)
@@ -5132,6 +5142,8 @@ pub struct OptInFacts {
     /// `ExecEffectKind::ThreadStart`, [`EffectSummary::party_starts`]), which `heki inspect`
     /// shows. No rule reads them yet.
     pub starts: bool,
+    /// [`EffectSummary::waits`], which `heki inspect` shows. No rule reads them.
+    pub waits: bool,
     /// [`EffectSummary::holds_task_scope`], and the references handing a project function on
     /// ([`FileSummary::reference_sites`]) with the ones that hand a generator function to a call
     /// making it a context manager ([`CallSite::into_wrapper`]) (`EFF119`).
@@ -5196,6 +5208,7 @@ impl OptInFacts {
         checkpoints: true,
         output: true,
         starts: true,
+        waits: true,
         task_scopes: true,
         fresh_returns: true,
         imports: true,

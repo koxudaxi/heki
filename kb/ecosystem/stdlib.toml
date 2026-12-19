@@ -5766,6 +5766,8 @@ party = "process"
 argv = { arg = 0, param = "args" }
 cwd = { param = "cwd" }
 env = { param = "env" }
+# The argument limiting how long the call waits for the process (`heki inspect`'s `waits`).
+timeout = { param = "timeout" }
 waits = true
 
 [[starts]]
@@ -5774,6 +5776,7 @@ party = "process"
 argv = { arg = 0, param = "args" }
 cwd = { param = "cwd" }
 env = { param = "env" }
+timeout = { param = "timeout" }
 waits = true
 
 [[starts]]
@@ -5782,6 +5785,7 @@ party = "process"
 argv = { arg = 0, param = "args" }
 cwd = { param = "cwd" }
 env = { param = "env" }
+timeout = { param = "timeout" }
 waits = true
 
 [[starts]]
@@ -5790,6 +5794,7 @@ party = "process"
 argv = { arg = 0, param = "args" }
 cwd = { param = "cwd" }
 env = { param = "env" }
+timeout = { param = "timeout" }
 waits = true
 
 [[starts]]

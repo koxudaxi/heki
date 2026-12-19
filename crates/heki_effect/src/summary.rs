@@ -46,6 +46,7 @@ use crate::slots::{COPYING_BUILTINS, SlotPart};
 use crate::starts;
 use crate::task_scopes;
 use crate::types::{Args, Elem, Getter, Held, HeldKeywords, Ty};
+use crate::waits;
 use crate::walks;
 use crate::witness;
 use crate::{
@@ -800,7 +801,15 @@ fn run_through(point: OnEveryReturn, body: OnEveryReturn) -> OnEveryReturn {
     }
 }
 
-/// Add the boxed local sites `more` to `into`.
+/// Add the waits `more` keeps ([`EffectSummary::waits`]) to `into`'s.
+fn join_waits(into: &mut EffectSummary, more: Option<&waits::WaitFacts>) {
+    if let Some(more) = more {
+        let waits = into.waits.get_or_insert_with(Box::default);
+        waits.calls.extend(more.calls.iter().cloned());
+        waits.handed.extend(more.handed.iter().cloned());
+    }
+}
+
 fn extend_boxed<C>(into: &mut Option<Box<C>>, more: Option<Box<C>>)
 where
     C: Default + IntoIterator + Extend<<C as IntoIterator>::Item>,
@@ -845,6 +854,7 @@ fn absorb_class_body(
     add_state_changes(into, body.shared_state.as_deref());
     into.capacity_waits.extend(body.capacity_waits);
     into.party_starts.extend(body.party_starts);
+    join_waits(into, body.waits.as_deref());
     let mut locks = body.locks;
     for acq in locks.iter_mut().flat_map(|l| l.acquires.values_mut()) {
         acq.on_every_return &= ran.returned;
@@ -1005,6 +1015,7 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     }
     // The parties either definition starts.
     into.party_starts.extend(other.party_starts.iter().cloned());
+    join_waits(into, other.waits.as_deref());
     into.environment_types |= other.environment_types;
     for p in (0..64u8).filter(|p| other.retains_params & (1u64 << p) != 0) {
         into.keep_params(1u64 << p, &other.retained_given(p));
@@ -2037,6 +2048,15 @@ struct Extractor<'a> {
     /// The calls starting a party, with the object ending each, before the uses of those
     /// objects are read ([`EffectSummary::party_starts`], with [`OptInFacts::starts`]).
     pending_starts: Vec<starts::Pending<'a>>,
+    /// The waits taking a timeout, `(call, symbol, what the call passes there)`, before the
+    /// values are read ([`EffectSummary::waits`], with [`OptInFacts::waits`]).
+    pending_waits: Vec<(Span, String, resolver::BoundArg)>,
+    /// The arguments of project calls, `(call, callee, parameter, argument)`, before the values
+    /// are read ([`waits::Handed`], with [`OptInFacts::waits`]).
+    pending_handed: Vec<(Span, FuncKey, u8, VarId)>,
+    /// The values of the clock calls the catalog tags (`time.monotonic()`), which a deadline
+    /// adds a budget to, with [`OptInFacts::waits`].
+    clock_values: FxHashSet<VarId>,
     /// The thread and process objects the function's calls make, each with the callable it
     /// runs once started (`threading.Thread(target=f)`, `[[calls_unawaited]]`), with
     /// [`OptInFacts::starts`].
@@ -2556,6 +2576,9 @@ impl<'a> Extractor<'a> {
             passed_values: Vec::new(),
             forwarding: false,
             pending_starts: Vec::new(),
+            pending_waits: Vec::new(),
+            pending_handed: Vec::new(),
+            clock_values: FxHashSet::default(),
             party_targets: FxHashMap::default(),
         };
         ex.ownership = contracts.is_some_and(|c| c.ownership());
@@ -5021,6 +5044,7 @@ impl<'a> Extractor<'a> {
             let pending = std::mem::take(&mut self.pending_starts);
             self.summary.party_starts = starts::with_handle_uses(self.shape, pending);
         }
+        self.wait_facts();
         let fresh_return = if self.opt_in.fresh_returns {
             self.fresh_return()
         } else {
@@ -12298,6 +12322,9 @@ impl<'a> Extractor<'a> {
                     .as_ref()
                     .map(|c| !self.cx.project.may_reuse_instances(c, self.cx.asker()));
                 let members = self.receiver_members(call);
+                // What the call binds to each callee parameter, with `OptInFacts::waits`.
+                let mut handed_waits: Vec<(Span, FuncKey, u8, VarId)> = Vec::new();
+                let mut handed_defaults: Vec<waits::Handed> = Vec::new();
                 for key in keys {
                     let cx = self.cx;
                     let decl = cx.project.function_decl(key).unwrap_or(&unknown);
@@ -12443,9 +12470,30 @@ impl<'a> Extractor<'a> {
                         }
                     }
                     let around = loops.iter().fold(0, |m, lp| m | guards::loop_bit(lp));
+                    if self.opt_in.waits {
+                        handed_waits
+                            .extend(bound.iter().map(|&(p, v)| (call.span, key.clone(), p, v)));
+                    }
                     for (pos, c) in passing.defaults(call, decl, offset) {
                         if params.len() <= pos {
                             params.resize(pos + 1, ArgOrigin::default());
+                        }
+                        if self.opt_in.waits
+                            && let Ok(param) = u8::try_from(pos)
+                            && let Some(from) = timeout_of_fact(c)
+                        {
+                            let value = waits::Timeout {
+                                from,
+                                text: fact_text(c),
+                                span: None,
+                                default: true,
+                            };
+                            handed_defaults.push(waits::Handed {
+                                span: call.span,
+                                callee: key.clone(),
+                                param,
+                                value,
+                            });
                         }
                         // A default is evaluated once, with the function: the same object at
                         // every call.
@@ -12579,6 +12627,11 @@ impl<'a> Extractor<'a> {
                     }
                 }
                 self.param_origins = buffer;
+                self.pending_handed.extend(handed_waits);
+                if !handed_defaults.is_empty() {
+                    let facts = self.summary.waits.get_or_insert_with(Box::default);
+                    facts.handed.extend(handed_defaults);
+                }
                 let inits: Vec<usize> = handovers.iter().map(|(_, i, _)| *i).collect();
                 self.project_alloc(call, returns, &inits);
                 if !handed_state.is_empty() {
@@ -15394,6 +15447,137 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// Keep the call of the catalog's `symbol` (`entry`) at `span` when it takes a timeout
+    /// ([`heki_kb::EcosystemEntry::timeout_slot`], [`heki_kb::Starts::timeout`]), with what it
+    /// passes there; and the value of a clock call the instruction at [`Self::pos`] makes
+    /// (`own`), which a deadline adds a budget to.
+    fn wait_call(
+        &mut self,
+        entry: &heki_kb::EcosystemEntry,
+        symbol: &str,
+        passed: Passed<'_>,
+        span: Span,
+        own: bool,
+    ) {
+        let row = || self.cx.kb.starts(symbol)?.timeout.as_ref();
+        let slot = (entry.timeout_slot()).or_else(|| row().map(|t| (t.arg, t.param.as_deref())));
+        if let Some(slot) = slot {
+            (self.pending_waits).push((span, symbol.to_owned(), passed.bound(slot)));
+        }
+        if own && entry.nondeterminism == Some(heki_kb::Nondeterminism::Clock) {
+            let (bb, index) = self.pos;
+            let made = self.f.block(bb).insts.get(index).and_then(|i| i.kind.dst());
+            self.clock_values.extend(made);
+        }
+    }
+
+    /// [`EffectSummary::waits`] from the waits and project calls the body makes, once every
+    /// clock call is known.
+    fn wait_facts(&mut self) {
+        let calls = std::mem::take(&mut self.pending_waits);
+        let handed = std::mem::take(&mut self.pending_handed);
+        if calls.is_empty() && handed.is_empty() {
+            return;
+        }
+        let calls: Vec<waits::WaitCall> = (calls.into_iter())
+            .map(|(span, symbol, bound)| waits::WaitCall {
+                span,
+                symbol,
+                timeout: match bound {
+                    resolver::BoundArg::Var(v) => self.timeout_value(v),
+                    resolver::BoundArg::Unbound => waits::Timeout::ABSENT,
+                    resolver::BoundArg::Unpacked => waits::Timeout {
+                        from: waits::TimeoutFrom::Other,
+                        ..waits::Timeout::ABSENT
+                    },
+                },
+            })
+            .collect();
+        // A value of no source the walk up a chain reads is not kept: its call is "not
+        // followed" all the same, and the language server keeps these facts for every call.
+        let handed: Vec<waits::Handed> = (handed.into_iter())
+            .map(|(span, callee, param, v)| waits::Handed {
+                span,
+                callee,
+                param,
+                value: self.timeout_value(v),
+            })
+            .filter(|h| h.value.from != waits::TimeoutFrom::Other)
+            .collect();
+        let facts = self.summary.waits.get_or_insert_with(Box::default);
+        facts.calls.extend(calls);
+        facts.handed.extend(handed);
+    }
+
+    /// Where the value `v` given as a timeout comes from ([`waits::TimeoutFrom`]), in this
+    /// order: a deadline it is computed from, the parameter it is on every path, the constant
+    /// it is (`None` for none), the parameters it is computed from or may be. The values it is
+    /// computed from are followed through copies, phis, operators, and the arguments and
+    /// receivers of calls, at most [`MAX_TIMEOUT_VALUES`] of them; an attribute's object is not
+    /// followed.
+    fn timeout_value(&self, v: VarId) -> waits::Timeout {
+        let root = self.shape.copy_root(v);
+        let mut derived = 0u64;
+        let mut deadline = None;
+        let mut seen: FxHashSet<VarId> = FxHashSet::from_iter([v]);
+        // Each value with the name of the nearest variable it is reached from: a deadline is
+        // named by the local holding the sum, not by the sum's own temporary.
+        let mut values = vec![(v, self.f.source_var_name(v))];
+        let mut at = 0;
+        while let Some(&(u, name)) = values.get(at).filter(|_| at < MAX_TIMEOUT_VALUES) {
+            at += 1;
+            derived |= self.may_params.get(&u).copied().unwrap_or(0);
+            let mut inputs = Vec::new();
+            if !self.phi_inputs(u, &mut inputs) {
+                match self.defs.get(&u).map(|i| &i.kind) {
+                    Some(InstKind::Copy { src, .. }) => inputs.push(*src),
+                    Some(InstKind::UnaryOp { operand, .. }) => inputs.push(*operand),
+                    Some(InstKind::BinOp { op, lhs, rhs, .. }) => {
+                        let clock = |x: VarId| self.clock_values.contains(&self.shape.copy_root(x));
+                        if *op == BinOpKind::Add && (clock(*lhs) || clock(*rhs)) {
+                            deadline = deadline.or(Some(name));
+                        }
+                        inputs.extend([*lhs, *rhs]);
+                    }
+                    Some(InstKind::Call { args, kwargs, .. }) => {
+                        inputs.extend(args.iter().chain(kwargs.iter().map(|(_, a)| a)));
+                    }
+                    Some(InstKind::MethodCall {
+                        recv, args, kwargs, ..
+                    }) => {
+                        inputs.push(*recv);
+                        inputs.extend(args.iter().chain(kwargs.iter().map(|(_, a)| a)));
+                    }
+                    _ => {}
+                }
+            }
+            let named = |x: VarId| (x, self.f.source_var_name(x).or(name));
+            values.extend(inputs.into_iter().filter(|x| seen.insert(*x)).map(named));
+        }
+        // The parameter itself on every path; one replaced on some path (`if timeout is None:
+        // timeout = 5`) is a value computed from it.
+        let whole = match self.param_alias.get(&v) {
+            Some((i, None)) if *i < 64 => 1u64 << i,
+            _ => 0,
+        };
+        let from = match deadline {
+            Some(name) => waits::TimeoutFrom::Deadline(name.map(str::to_owned)),
+            None if whole != 0 => waits::TimeoutFrom::Param(whole),
+            None => match timeout_of_fact(&self.arg_fact(v)) {
+                Some(from) => from,
+                None if derived != 0 => waits::TimeoutFrom::Derived(derived),
+                None => waits::TimeoutFrom::Other,
+            },
+        };
+        let name = (self.f.source_var_name(v)).or_else(|| self.f.source_var_name(root));
+        waits::Timeout {
+            from,
+            text: name.map(str::to_owned),
+            span: self.shape.inst(root).map(|i| i.span),
+            default: false,
+        }
+    }
+
     /// A value a call hands a party, by the name the source gives it or the expression
     /// computing it.
     fn party_value(&self, v: VarId) -> starts::PartyValue {
@@ -15514,6 +15698,9 @@ impl<'a> Extractor<'a> {
         };
         if let Some(row) = starts {
             self.party_start(row, &symbol, passed, span, own);
+        }
+        if self.opt_in.waits {
+            self.wait_call(entry, &symbol, passed, span, own);
         }
         // An excluded entry (logging) is never reported: of its effects it keeps only the write
         // to the output, and only while a reader of that runs (`heki inspect`).
@@ -17273,6 +17460,33 @@ fn join_reach(map: &mut FxHashMap<VarId, Reach>, var: VarId, r: Reach) -> bool {
     let grown = joined != *slot;
     *slot = joined;
     grown
+}
+
+/// The values [`Extractor::timeout_value`] follows, at most: realistic timeouts are computed from
+/// a handful.
+const MAX_TIMEOUT_VALUES: usize = 64;
+
+/// What a constant given as a timeout is: none (`None`), or a constant.
+fn timeout_of_fact(fact: &heki_kb::ArgFact) -> Option<waits::TimeoutFrom> {
+    if fact.literal.is_some() {
+        Some(waits::TimeoutFrom::Constant)
+    } else if fact.class.as_deref() == Some("builtins.NoneType") {
+        Some(waits::TimeoutFrom::Absent)
+    } else {
+        None
+    }
+}
+
+/// The text of the number or the `None` the constant `fact` is, as Python writes it; a string
+/// or a boolean, which no timeout is, has none.
+fn fact_text(fact: &heki_kb::ArgFact) -> Option<String> {
+    if let Some(heki_kb::LiteralValue::Int(i)) = fact.literal {
+        return Some(i.to_string());
+    }
+    if let Some(heki_kb::LiteralValue::Float(f)) = fact.literal {
+        return Some(format!("{f:?}"));
+    }
+    (fact.class.as_deref() == Some("builtins.NoneType")).then(|| "None".to_owned())
 }
 
 /// `map[var] |= bits`; whether it grew.

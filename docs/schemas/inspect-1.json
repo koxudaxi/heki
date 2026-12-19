@@ -1298,6 +1298,13 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "waits": {
+          "description": "The waits it reaches that take a timeout, with where each timeout comes from.",
+          "items": {
+            "$ref": "#/$defs/WaitInfo"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -1312,6 +1319,7 @@
         "purity",
         "effects",
         "starts",
+        "waits",
         "changes",
         "retains",
         "only_reads",
@@ -2540,6 +2548,69 @@
       ],
       "type": "object"
     },
+    "TimeoutInfo": {
+      "additionalProperties": false,
+      "description": "Where the timeout of a wait comes from: the call on the chain that decides it.",
+      "properties": {
+        "deadline": {
+          "description": "`deadline`: the local holding the deadline, when the source names it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default": {
+          "description": "`text` is the default of a parameter the deciding call leaves out.",
+          "type": "boolean"
+        },
+        "line": {
+          "description": "Its line.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "params": {
+          "description": "`parameter`, `derived`: the parameters of the function.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "The file of the deciding call, relative to the project root: the wait, or the call on\nthe chain passing the value on.",
+          "type": "string"
+        },
+        "source": {
+          "description": "`absent` (left out, or `None`: the call waits without a limit), `constant` (a literal or\na module constant), `parameter` (a parameter of the function, as it is), `derived`\n(computed from parameters of the function), `deadline` (computed from a local holding a\nclock reading plus a budget), or `other` (a value heki does not follow further).",
+          "enum": [
+            "absent",
+            "constant",
+            "parameter",
+            "derived",
+            "deadline",
+            "other"
+          ],
+          "type": "string"
+        },
+        "text": {
+          "description": "The value as the deciding call passes it: the variable's name, the expression, or the\nliteral default of a parameter the call leaves out, at most 80 characters. None for a\ntimeout left out.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "source",
+        "params",
+        "deadline",
+        "text",
+        "default",
+        "path",
+        "line"
+      ],
+      "type": "object"
+    },
     "UnknownAt": {
       "additionalProperties": false,
       "properties": {
@@ -2745,6 +2816,49 @@
         "function",
         "attribute",
         "kind"
+      ],
+      "type": "object"
+    },
+    "WaitInfo": {
+      "additionalProperties": false,
+      "description": "A wait the function reaches whose library call takes a timeout (`heki_effect::waits`).",
+      "properties": {
+        "call": {
+          "description": "The library call that waits (`subprocess.run`, `threading.Lock.acquire`).",
+          "type": "string"
+        },
+        "chain": {
+          "description": "The calls from the function to the wait.",
+          "items": {
+            "$ref": "#/$defs/Hop"
+          },
+          "type": "array"
+        },
+        "direct": {
+          "description": "Whether the function makes the call itself, not only through a callee.",
+          "type": "boolean"
+        },
+        "runs": {
+          "description": "When the body making the call runs: `called`, `awaited`, `iterated`, or\n`result_iterated`.",
+          "enum": [
+            "called",
+            "awaited",
+            "iterated",
+            "result_iterated"
+          ],
+          "type": "string"
+        },
+        "timeout": {
+          "$ref": "#/$defs/TimeoutInfo",
+          "description": "Where the timeout comes from, followed up the chain through the parameters it is."
+        }
+      },
+      "required": [
+        "call",
+        "direct",
+        "runs",
+        "chain",
+        "timeout"
       ],
       "type": "object"
     }

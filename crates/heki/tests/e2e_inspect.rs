@@ -5660,6 +5660,373 @@ fn a_started_process_or_thread_makes_the_function_impure() {
     assert_eq!(code, 0, "{out}\n{err}");
 }
 
+const WAITS: &str = r#"import queue
+import subprocess
+import sys
+import threading
+import time
+
+SLOTS = threading.BoundedSemaphore(1)
+DRAW_BUDGET = 1.0
+EVENTS = queue.Queue()
+
+
+def _child(seconds: float, timeout: float) -> int:
+    code = f"import time; time.sleep({seconds})"
+    return subprocess.run([sys.executable, "-c", code], timeout=timeout, check=False).returncode
+
+
+def _reserve() -> None:
+    SLOTS.acquire()
+
+
+def signature(timeout: float, work: float) -> int:
+    _reserve()
+    try:
+        return _child(work, timeout)
+    finally:
+        SLOTS.release()
+
+
+def draw(work: float) -> int:
+    return _child(work, DRAW_BUDGET)
+
+
+def unit(timeout: float, work: float) -> int:
+    deadline = time.monotonic() + timeout
+    code = draw(work)
+    if time.monotonic() > deadline:
+        raise TimeoutError
+    return code
+
+
+def bounded(timeout: float, work: float) -> int:
+    deadline = time.monotonic() + timeout
+    if not SLOTS.acquire(timeout=timeout):
+        raise TimeoutError
+    try:
+        return _child(work, max(0.0, deadline - time.monotonic()))
+    finally:
+        SLOTS.release()
+
+
+def half(timeout: float) -> object:
+    return EVENTS.get(timeout=timeout / 2)
+
+
+def probe(budget: float) -> int:
+    deadline = time.monotonic() + budget
+    found = subprocess.run(["nvidia-smi"], timeout=5, check=False).returncode
+    while time.monotonic() < deadline:
+        time.sleep(0.1)
+    return found
+
+
+def _wait(event: threading.Event, timeout: float | None = None) -> bool:
+    return event.wait(timeout)
+
+
+def forever(event: threading.Event) -> bool:
+    return _wait(event)
+
+
+def given_none(event: threading.Event) -> bool:
+    return _wait(event, None)
+
+
+def unpacked(cmd: list[str], **options: object) -> int:
+    return subprocess.run(cmd, **options).returncode
+
+
+def try_take() -> bool:
+    return SLOTS.acquire(blocking=False)
+
+
+class Worker:
+    def __init__(self, timeout: float) -> None:
+        self.timeout = timeout
+
+    def take(self) -> object:
+        return EVENTS.get(timeout=self.timeout)
+
+
+def via_star(args: tuple[float, float]) -> int:
+    return _child(*args)
+
+
+def _tool(cmd: list[str], timeout: int = 30) -> int:
+    return subprocess.run(cmd, timeout=timeout, check=False).returncode
+
+
+def tool(cmd: list[str]) -> int:
+    return _tool(cmd)
+
+
+def _settle(proc: subprocess.Popen, timeout: float = 2.5) -> int:
+    return proc.wait(timeout)
+
+
+def settle(proc: subprocess.Popen) -> int:
+    return _settle(proc)
+
+
+if sys.platform == "win32":
+
+    def stop(cmd: list[str]) -> None:
+        subprocess.run(cmd, timeout=5, check=False)
+
+else:
+
+    def stop(cmd: list[str]) -> None:
+        subprocess.run(cmd, check=False)
+
+
+def build_info() -> type:
+    class Info:
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], timeout=10)
+
+    return Info
+
+
+def _wait_or_five(event: threading.Event, timeout: float | None = None) -> bool:
+    if timeout is None:
+        timeout = 5
+    return event.wait(timeout)
+
+
+def wait_or_five(event: threading.Event) -> bool:
+    return _wait_or_five(event)
+
+
+def _at_least_one(event: threading.Event, timeout: float) -> bool:
+    bounded = max(1, timeout)
+    return event.wait(bounded)
+
+
+def at_least_one(event: threading.Event) -> bool:
+    return _at_least_one(event, 0)
+"#;
+
+/// The waits of `symbol`'s report, each as the compact JSON of `[call, source, params,
+/// deadline, text, line, default]` of its timeout.
+fn waits_of(r: &Value) -> Vec<String> {
+    (r["waits"].as_array().unwrap().iter())
+        .map(|w| {
+            let t = &w["timeout"];
+            json!([
+                w["call"],
+                t["source"],
+                t["params"],
+                t["deadline"],
+                t["text"],
+                t["line"],
+                t["default"]
+            ])
+            .to_string()
+        })
+        .collect()
+}
+
+/// Each wait a function reaches whose library call takes a timeout, with where the timeout
+/// comes from, followed up the chain through the parameters it is: none, a constant, the
+/// function's parameter as it is or computed from it, a deadline, or another value. A wait
+/// with a constant timeout keeps `constant` under a deadline the function makes. `heki check`
+/// computes none of it.
+#[test]
+fn a_wait_says_where_its_timeout_comes_from() {
+    let p = Project::new("inspect_waits");
+    p.write("w.py", WAITS);
+    let expected: [(&str, &[&str]); 19] = [
+        (
+            "w.signature",
+            &[
+                r#"["subprocess.run","parameter",["timeout"],null,"timeout",24,false]"#,
+                r#"["threading.BoundedSemaphore.acquire","absent",[],null,null,18,false]"#,
+            ],
+        ),
+        (
+            "w.unit",
+            &[r#"["subprocess.run","constant",[],null,"DRAW_BUDGET",30,false]"#],
+        ),
+        (
+            "w.bounded",
+            &[
+                r#"["threading.BoundedSemaphore.acquire","parameter",["timeout"],null,"timeout",43,false]"#,
+                r#"["subprocess.run","deadline",[],"deadline","max(0.0, deadline - time.monotonic())",46,false]"#,
+            ],
+        ),
+        (
+            "w.half",
+            &[r#"["queue.Queue.get","derived",["timeout"],null,"timeout / 2",52,false]"#],
+        ),
+        // The control: a constant probe under a deadline the function makes.
+        (
+            "w.probe",
+            &[r#"["subprocess.run","constant",[],null,"5",57,false]"#],
+        ),
+        // The default `None` of a parameter the call leaves out, or `None` passed.
+        (
+            "w.forever",
+            &[r#"["threading.Event.wait","absent",[],null,"None",68,true]"#],
+        ),
+        (
+            "w.given_none",
+            &[r#"["threading.Event.wait","absent",[],null,"None",72,false]"#],
+        ),
+        (
+            "w.unpacked",
+            &[r#"["subprocess.run","other",[],null,null,76,false]"#],
+        ),
+        (
+            "w.Worker.take",
+            &[r#"["queue.Queue.get","other",[],null,"self.timeout",88,false]"#],
+        ),
+        // A parameter bound through unpacking is not followed.
+        (
+            "w.via_star",
+            &[r#"["subprocess.run","other",[],null,null,92,false]"#],
+        ),
+        // The literal default of a parameter the call leaves out.
+        (
+            "w.tool",
+            &[r#"["subprocess.run","constant",[],null,"30",100,true]"#],
+        ),
+        (
+            "w.settle",
+            &[r#"["subprocess.Popen.wait","constant",[],null,"2.5",108,true]"#],
+        ),
+        // Either definition of a name defined twice, and a class body the function runs.
+        (
+            "w.stop",
+            &[
+                r#"["subprocess.run","constant",[],null,"5",114,false]"#,
+                r#"["subprocess.run","absent",[],null,null,119,false]"#,
+            ],
+        ),
+        (
+            "w.build_info",
+            &[r#"["subprocess.check_output","constant",[],null,"10",124,false]"#],
+        ),
+        // A parameter replaced on some path is a value computed from it; computed from a
+        // default or a constant, it is not followed further.
+        (
+            "w._wait_or_five",
+            &[r#"["threading.Event.wait","derived",["timeout"],null,"timeout",132,false]"#],
+        ),
+        (
+            "w.wait_or_five",
+            &[r#"["threading.Event.wait","other",[],null,"timeout",132,false]"#],
+        ),
+        (
+            "w.at_least_one",
+            &[r#"["threading.Event.wait","other",[],null,"bounded",141,false]"#],
+        ),
+        // `blocking=False` returns at once: no wait.
+        ("w.try_take", &[]),
+        (
+            "w._reserve",
+            &[r#"["threading.BoundedSemaphore.acquire","absent",[],null,null,18,false]"#],
+        ),
+    ];
+    let found: Vec<(&str, Vec<String>)> = (expected.iter())
+        .map(|(symbol, _)| (*symbol, waits_of(&report(&p, symbol))))
+        .collect();
+    let expected: Vec<(&str, Vec<String>)> = (expected.iter())
+        .map(|(symbol, waits)| (*symbol, waits.iter().map(|w| (*w).to_owned()).collect()))
+        .collect();
+    assert_eq!(found, expected);
+    let r = report(&p, "w.unit");
+    assert_eq!(
+        hops(&r["waits"][0]["chain"]),
+        [
+            (35, "w.draw".to_owned()),
+            (30, "w._child".to_owned()),
+            (14, "subprocess.run".to_owned())
+        ],
+        "{r:#}"
+    );
+    assert_eq!(r["waits"][0]["timeout"]["path"], "w.py", "{r:#}");
+    // The text form: one line per wait, with the chain under it.
+    let (code, out, err) = p.heki(&["inspect", "w.signature"]);
+    assert_eq!(code, 0, "{err}");
+    let section: Vec<&str> = (out.lines())
+        .skip_while(|l| !l.starts_with("waits"))
+        .take_while(|l| !l.is_empty())
+        .collect();
+    assert_eq!(
+        section,
+        [
+            "waits",
+            "  subprocess.run (called), 2 calls down, timeout is parameter `timeout` as given",
+            "    w.py:24             w._child",
+            "    w.py:14             subprocess.run",
+            "  threading.BoundedSemaphore.acquire (called), 2 calls down, no timeout",
+            "    w.py:22             w._reserve",
+            "    w.py:18             BoundedSemaphore.acquire",
+        ],
+        "{out}"
+    );
+    let expected = [
+        (
+            "w.unit",
+            "  subprocess.run (called), 3 calls down, timeout `DRAW_BUDGET` at w.py:30, a constant",
+        ),
+        (
+            "w.bounded",
+            "  threading.BoundedSemaphore.acquire (called), directly, timeout is parameter `timeout` as given\n  subprocess.run (called), 2 calls down, timeout left to the deadline `deadline`: `max(0.0, deadline - time.monotonic())` at w.py:46",
+        ),
+        (
+            "w.half",
+            "  queue.Queue.get (called), directly, timeout computed from parameter `timeout`: `timeout / 2` at w.py:52",
+        ),
+        (
+            "w.probe",
+            "  subprocess.run (called), directly, timeout `5` at w.py:57, a constant",
+        ),
+        (
+            "w.forever",
+            "  threading.Event.wait (called), 2 calls down, no timeout (left out at w.py:68, default `None`)",
+        ),
+        (
+            "w.given_none",
+            "  threading.Event.wait (called), 2 calls down, no timeout (`None` at w.py:72)",
+        ),
+        (
+            "w.tool",
+            "  subprocess.run (called), 2 calls down, timeout `30`, the default of a parameter left out at w.py:100",
+        ),
+        (
+            "w.unpacked",
+            "  subprocess.run (called), directly, timeout passed at w.py:76, not followed further",
+        ),
+        (
+            "w.via_star",
+            "  subprocess.run (called), 2 calls down, timeout passed at w.py:92, not followed further",
+        ),
+        (
+            "w.Worker.take",
+            "  queue.Queue.get (called), directly, timeout `self.timeout` at w.py:88, not followed further",
+        ),
+    ];
+    let found: Vec<(&str, String)> = (expected.iter())
+        .map(|(symbol, _)| {
+            let (code, out, err) = p.heki(&["inspect", symbol]);
+            assert_eq!(code, 0, "{err}");
+            let waits: Vec<&str> = (out.lines())
+                .skip_while(|l| !l.starts_with("waits"))
+                .skip(1)
+                .take_while(|l| !l.is_empty())
+                .filter(|l| !l.starts_with("    "))
+                .collect();
+            (*symbol, waits.join("\n"))
+        })
+        .collect();
+    assert_eq!(found, expected.map(|(s, l)| (s, l.to_owned())));
+    // heki check reports none of it.
+    let (code, out, err) = p.heki(&["check", "--heuristic", "."]);
+    assert_eq!(code, 0, "{out}\n{err}");
+}
+
 /// The slots of a holder class: what the project's changes in place add
 /// to the containers its instances' attributes hold, listed on each of its methods, also where
 /// an annotation names the items as `Any`. `self` added in a method is that method's class.
