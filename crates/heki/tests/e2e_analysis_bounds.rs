@@ -1275,6 +1275,40 @@ fn names_setattr_stores_are_read_from_a_table() {
     assert_eq!(blocking(check_linear(2000, shape)), 1);
 }
 
+/// The receivers of stores under a name the code does not give, each an item of the one before
+/// it, and class objects in displays nested in each other: where a receiver comes from and what
+/// reads a display are decided once per value.
+#[test]
+fn receivers_and_displays_of_class_objects_are_followed_once() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_unnamed_receivers_{n}"));
+        let mut lines = vec![
+            "class A:".to_owned(),
+            "    pass".to_owned(),
+            String::new(),
+            String::new(),
+            "def install(target, name):".to_owned(),
+            "    setattr(target, name, None)".to_owned(),
+            String::new(),
+            String::new(),
+            "def fill(rows, name):".to_owned(),
+            "    r0 = rows[0]".to_owned(),
+            "    d0 = [A]".to_owned(),
+        ];
+        for i in 1..=n {
+            let before = i - 1;
+            lines.push(format!("    r{i} = r{before}[0]"));
+            lines.push(format!("    setattr(r{i}, name, None)"));
+            lines.push(format!("    install(r{i}, name)"));
+            lines.push(format!("    d{i} = [A, d{before}]"));
+        }
+        lines.push(format!("    return d{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(2000, shape);
+}
+
 /// A class whose `__setstate__` hands its state through `copies` copies to `stores` stores under
 /// a name the code does not give, then pads and (with `namespace`) writes through its namespace;
 /// its `handle` calls a blocking method on the client `__init__` binds.

@@ -20619,8 +20619,92 @@ fn steps_public_api() -> Vec<Step> {
     ]
 }
 
+const STORES_IN_TARGET: &str =
+    "def install(target, name, value):\n    setattr(target, name, value)\n";
+
+/// `IMP107`: a module hands the package to a helper of another module, which stores under a name
+/// heki does not read: the package may have the name again, until the helper stores nothing or
+/// the package is handed to it no longer.
+fn steps_unread_store() -> Vec<Step> {
+    const GONE: &[(&str, &str)] = &[("lib/__init__.py", "IMP107")];
+    let patch = "import lib\nfrom lib._impl import parse\nfrom lib._tools import install\n\n\
+                 install(lib, \"parse\", parse)\n";
+    vec![
+        Step::new(
+            "the package stops exporting a function",
+            vec![
+                Action::Write("lib/_tools.py", STORES_IN_TARGET.to_owned()),
+                save("lib/__init__.py", "from lib._impl import fetch as fetch\n"),
+            ],
+        )
+        .present(GONE),
+        Step::new(
+            "another module hands the package to the helper",
+            vec![Action::Write("lib/_patch.py", patch.to_owned())],
+        )
+        .absent(GONE),
+        Step::new(
+            "the helper stores nothing",
+            vec![Action::Write(
+                "lib/_tools.py",
+                "def install(target, name, value):\n    pass\n".to_owned(),
+            )],
+        )
+        .present(GONE),
+        Step::new(
+            "it stores again",
+            vec![Action::Write("lib/_tools.py", STORES_IN_TARGET.to_owned())],
+        )
+        .absent(GONE),
+        Step::new(
+            "the module handing the package over is gone",
+            vec![Action::Delete("lib/_patch.py")],
+        )
+        .present(GONE),
+        Step::new(
+            "the helper stores in the module of what it gets",
+            vec![Action::Write(
+                "lib/_tools.py",
+                "import sys\n\n\ndef install(target, name, value):\n    \
+                 setattr(sys.modules[target.__module__], name, value)\n"
+                    .to_owned(),
+            )],
+        )
+        .absent(GONE),
+        Step::new(
+            "it stores in what it gets",
+            vec![Action::Write("lib/_tools.py", STORES_IN_TARGET.to_owned())],
+        )
+        .present(GONE),
+        Step::new(
+            "the package lists its names",
+            vec![save(
+                "lib/__init__.py",
+                "from lib._impl import fetch, parse\n\n__all__ = [\"fetch\"]\n",
+            )],
+        )
+        .present(GONE),
+        Step::new(
+            "the helper lists what it gets in its module",
+            vec![Action::Write(
+                "lib/_tools.py",
+                "import sys\n\n\ndef install(target):\n    \
+                 sys.modules[target.__module__].__all__.append(target.__name__)\n"
+                    .to_owned(),
+            )],
+        )
+        .absent(GONE),
+        Step::new(
+            "it lists nothing",
+            vec![Action::Write("lib/_tools.py", STORES_IN_TARGET.to_owned())],
+        )
+        .present(GONE),
+    ]
+}
+
 sessions!(interface, Session::start_interface, {
     public_api: steps_public_api,
+    unread_store: steps_unread_store,
 });
 
 // ------------------------------------------- a project below a Git working tree (session 3)

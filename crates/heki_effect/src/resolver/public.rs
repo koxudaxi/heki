@@ -385,7 +385,8 @@ fn public_member(name: &str) -> bool {
 pub struct PublicModule {
     /// The public names it exports, sorted.
     pub names: Vec<String>,
-    /// heki knows every name the module may export: it reads the module's `__all__`, or the
+    /// heki knows every name the module may export: it reads the module's `__all__`, which no
+    /// code changes through the module object ([`ProjectDecls::listing_changed`]), or the
     /// module binds none, binds no global its statements do not name
     /// ([`ModuleDecls::binds_unnamed`]), star-imports only project modules it knows the same of,
     /// and has no `__getattr__` that may serve a name heki does not know
@@ -406,7 +407,7 @@ pub(crate) fn exported(project: &ProjectDecls, m: &ModuleDecls) -> PublicModule 
         names.extend(listed.iter().filter(|n| public_name(n)).cloned());
         return PublicModule {
             names: names.into_iter().collect(),
-            decided: true,
+            decided: !project.listing_changed(m),
         };
     }
     if let Some(listed) = m
@@ -417,7 +418,7 @@ pub(crate) fn exported(project: &ProjectDecls, m: &ModuleDecls) -> PublicModule 
         names.extend(listed.into_iter().filter(|n| public_name(n)));
         return PublicModule {
             names: names.into_iter().collect(),
-            decided: !m.unread,
+            decided: !m.unread && !project.listing_changed(m),
         };
     }
     let imports = (m.imports.keys()).filter(|_| m.namespace_all);
@@ -434,26 +435,29 @@ pub(crate) fn exported(project: &ProjectDecls, m: &ModuleDecls) -> PublicModule 
     let stars_known = star_names(project, m, &mut names);
     PublicModule {
         names: names.into_iter().collect(),
-        decided: stars_known && names_known(m),
+        decided: stars_known && names_known(project, m),
     }
 }
 
-/// The names the module `m` binds itself, its imports left out.
+/// The names the module `m` binds itself, also through its own module object, its imports left
+/// out.
 fn own_globals(m: &ModuleDecls) -> impl Iterator<Item = &String> {
     let top = |q: &&String| !q.contains('.');
+    let stored = (m.stores_elsewhere.as_deref()).map(|s| &s.unnamed_stores.own_globals);
     (m.classes.keys().filter(top))
         .chain(m.functions.keys().filter(top))
         .chain(m.aliases.keys())
         .chain(m.unknown_globals.iter().filter(|n| m.binds(n)))
+        .chain(stored.into_iter().flatten())
 }
 
 /// Whether heki knows every name the module `m` binds and its `__getattr__` serves, its star
 /// imports aside ([`PublicModule::decided`]).
-fn names_known(m: &ModuleDecls) -> bool {
+fn names_known(project: &ProjectDecls, m: &ModuleDecls) -> bool {
     let hook_closed = !m.binds("__getattr__") || m.lazy_listing.as_ref().is_some_and(|l| l.closed);
     // An `__all__` its `__getattr__` serves is one heki reads only as the namespace's names.
     let all_read = m.namespace_all || !(m.binds("__all__") || m.hook_all);
-    !m.unread && !m.binds_unnamed && all_read && hook_closed
+    !m.unread && !m.binds_unnamed && all_read && hook_closed && !project.binds_unnamed_global(m)
 }
 
 /// The names an `__all__` built from other modules' `__all__` holds ([`ModuleDecls::all_from`]):
@@ -520,6 +524,8 @@ fn star_names(project: &ProjectDecls, m: &ModuleDecls, names: &mut BTreeSet<Stri
                 return Visit::<()>::Prune;
             };
             let added = (s.all_from.as_deref()).and_then(|all| listed_from(project, all));
+            let listed = s.exports.is_some() || added.is_some();
+            known &= !(listed && project.listing_changed(s));
             match (s.exports.as_deref(), added) {
                 (Some(listed), _) => {
                     names.extend(listed.iter().filter(|n| public_name(n)).cloned());
@@ -528,7 +534,7 @@ fn star_names(project: &ProjectDecls, m: &ModuleDecls, names: &mut BTreeSet<Stri
                     names.extend(listed.into_iter().filter(|n| public_name(n)));
                 }
                 (None, None) => {
-                    known &= names_known(s);
+                    known &= names_known(project, s);
                     let own = own_globals(s).chain(s.imports.keys());
                     names.extend(own.filter(|n| public_name(n)).cloned());
                 }
@@ -641,6 +647,7 @@ pub(super) fn members(project: &ProjectDecls, class: &str) -> PublicMembers {
         let hooks = ["__getattr__", "__getattribute__"];
         decided &= !d.custom_metaclass
             && !project.unnamed_on_class(k, Asker::Production)
+            && !project.unnamed_may_reach(k)
             && !d.unpacks_keywords
             && d.other_bases.is_empty()
             && !d.stores_any_attr

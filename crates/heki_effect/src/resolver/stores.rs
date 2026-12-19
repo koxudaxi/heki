@@ -10,6 +10,11 @@
 //! What another module stores into them through a receiver whose type the inference knows is
 //! joined where the type is read ([`ModuleDecls::stores_elsewhere`], [`Elsewhere`]).
 
+mod unnamed;
+
+pub use unnamed::UnnamedStores;
+use unnamed::{HandedArguments, NameFrom, Namespace, Objects, UnnamedReach, Walks, named_objects};
+
 use super::init_containers::Paths;
 use super::{
     ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, ClassDecorator, ClassStore,
@@ -34,7 +39,7 @@ use heki_ir::{
 use heki_kb::{EffectiveEcosystemKb, FieldItems};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::{Borrow, Cow};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -815,6 +820,9 @@ enum LoadOf<'f> {
     /// What an import statement in a function binds (`from pkg.rows import ROWS`), by the span
     /// of the statement's name ([`TypeCtx::import_target`]).
     Import(heki_ast::Span),
+    /// The `__all__` of a module by its name as a string: an item of a namespace
+    /// (`vars(module)["__all__"].append(name)`), or a `getattr` of it.
+    Listing,
 }
 
 /// What the stores of a function bind in other modules, by name.
@@ -847,6 +855,10 @@ struct Foreign {
     new_stores: BTreeSet<NewStore>,
     handed_classes: BTreeSet<(String, u8, String)>,
     state_set_on: BTreeSet<String>,
+    unnamed_stores: UnnamedStores,
+    /// The module binds a global through its own module object that its declarations do not name
+    /// ([`ModuleDecls::binds_unnamed`]).
+    binds_unnamed: bool,
 }
 
 /// What the stores of a function do to one name of another module.
@@ -955,6 +967,7 @@ impl Foreign {
                 .collect(),
             handed_params: BTreeSet::new(),
             state_set_on: self.state_set_on,
+            unnamed_stores: self.unnamed_stores,
         };
         let any = !(out.globals.is_empty()
             && out.attrs.is_empty()
@@ -977,7 +990,8 @@ impl Foreign {
             && out.param_callables.is_empty()
             && out.param_globals.is_empty()
             && out.param_any_callables.is_empty()
-            && out.state_set_on.is_empty());
+            && out.state_set_on.is_empty()
+            && out.unnamed_stores.is_empty());
         any.then_some(out)
     }
 }
@@ -1054,13 +1068,14 @@ fn record_stores(
     record_restore_facts(input, &cx, decls);
     record_construction_facts(input, &cx, decls);
     let handed = handed_params(input, &cx);
+    decls.binds_unnamed |= handed.replaces_module;
     let fns = storing_functions(input, &cx, false);
     if fns.is_empty() {
         decls.stores_elsewhere = with_handed(None, handed);
         return;
     }
     let unfixed = Unfixed::of(input, project, &fns);
-    let (mut decided, fallbacks, foreign, tables) = {
+    let (mut decided, fallbacks, binds_unnamed, foreign, tables) = {
         let decls: &ModuleDecls = decls;
         let first_reads = FirstReads::default();
         // The first round reads what the declarations give: its types are those the module's
@@ -1151,7 +1166,14 @@ fn record_stores(
             })
             .collect();
         let tables = (tables, key_tables, declaring, hook_cache_tables);
-        (decided, fallbacks, foreign.into_decl(), tables)
+        let binds_unnamed = foreign.binds_unnamed;
+        (
+            decided,
+            fallbacks,
+            binds_unnamed,
+            foreign.into_decl(),
+            tables,
+        )
     };
     // A global the configuration declares is what the catalog says of it, not the partial object
     // its module binds (`get = functools.partial(urlopen, timeout=5)` declared blocking).
@@ -1169,6 +1191,7 @@ fn record_stores(
         decls.hook_cache_tables,
     ) = tables;
     decls.store_fallbacks = fallbacks.map(Box::new);
+    decls.binds_unnamed |= binds_unnamed;
     decls.stores_elsewhere = with_handed(foreign, handed);
 }
 
@@ -1187,7 +1210,8 @@ fn with_handed(stores: Option<StoresElsewhere>, handed: Handed) -> Option<Box<St
         && handed.unknown.is_empty()
         && handed.classes.is_empty()
         && handed.modules.is_empty()
-        && handed.escaped.is_empty();
+        && handed.escaped.is_empty()
+        && handed.unnamed_stores.is_empty();
     if !none {
         let stores = stores.get_or_insert_with(StoresElsewhere::default);
         stores.handed_params = handed.params;
@@ -1195,6 +1219,7 @@ fn with_handed(stores: Option<StoresElsewhere>, handed: Handed) -> Option<Box<St
         stores.handed_classes.extend(handed.classes);
         stores.handed_modules = handed.modules;
         stores.escaped = handed.escaped;
+        stores.unnamed_stores.extend(handed.unnamed_stores);
     }
     stores.map(Box::new)
 }
@@ -1222,6 +1247,10 @@ struct Handed {
     modules: BTreeSet<(String, u8, String)>,
     /// [`StoresElsewhere::escaped`].
     escaped: BTreeSet<String>,
+    /// [`StoresElsewhere::unnamed_stores`] as the calls and the values of the module tell it.
+    unnamed_stores: UnnamedStores,
+    /// The module puts another object in its place (`sys.modules[__name__] = Api()`).
+    replaces_module: bool,
 }
 
 /// What the calls of the module hand the parameters of project functions, by position before
@@ -1473,12 +1502,73 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
             _ => None,
         };
         let storing = |v: VarId| escaping(v, false);
+        // A builtin, or a member of a library module, which names no project object.
+        let library = |v: VarId| {
+            let symbol = |root: VarId| match shape.inst(root).map(|i| &i.kind) {
+                Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. })
+                    if !defined(name) =>
+                {
+                    Some(format!("builtins.{name}"))
+                }
+                _ => match by_name(root)? {
+                    Ty::Ref(s) => Some(s),
+                    _ => None,
+                },
+            };
+            let root = shape.copy_root(v);
+            match shape.inst(root).map(|i| &i.kind) {
+                Some(InstKind::AttrLoad { obj, attr, .. }) => {
+                    Some(format!("{}.{attr}", symbol(shape.copy_root(*obj))?))
+                }
+                _ => symbol(root),
+            }
+        };
+        let symbol = |v: VarId| match named(v) {
+            Some(Ty::Ref(s)) => Some(s),
+            _ => library(v),
+        };
+        let walks = Walks::of(f);
+        let objects = Objects {
+            cx,
+            f,
+            shape: &shape,
+            walks: &walks,
+            symbol: &symbol,
+        };
+        // The project classes and modules `v` is.
+        let held = |v: VarId| {
+            let mut held = named(v).map_or_else(Vec::new, |t| named_objects(project, &t));
+            held.extend(objects.own_class(v));
+            held.extend(objects.own_module(v).then(|| cx.module_name().to_owned()));
+            held
+        };
         // The binding of a name to a value of its own name (a `def` or an import in the module
         // body, a join of two definitions of the name) reads nothing: another name is a copy of
         // it, which a join of values is too (`install if offline else wrap`).
         let other_name = |name: Option<&str>, v: VarId| f.var_name(v) != name;
         for inst in insts(f) {
             let mut operands = inst.kind.operands();
+            let callee = match &inst.kind {
+                InstKind::Call { callee_var, .. } => *callee_var,
+                InstKind::SubscriptStore { obj, index, .. } => {
+                    out.replaces_module |=
+                        objects.is_loaded_modules(*obj) && objects.names_itself(*index);
+                    None
+                }
+                _ => None,
+            };
+            for v in operands.iter().copied().filter(|v| Some(*v) != callee) {
+                let stores = objects.stores_attributes(v);
+                let held = held(v);
+                if (stores || !held.is_empty()) && objects.hands_on(input.ir, &inst.kind, v) {
+                    out.unnamed_stores.handed_on.extend(held);
+                    // Called with any object.
+                    if stores {
+                        let any = [Namespace::Class, Namespace::Module];
+                        out.unnamed_stores.untied.extend(any);
+                    }
+                }
+            }
             let member_of = match &inst.kind {
                 InstKind::Call {
                     callee_var: Some(callee),
@@ -1532,7 +1622,10 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
                 .filter(|(_, v)| other_name(f.var_name(phi.dst), *v))
                 .map(|(_, v)| *v)
         });
-        out.escaped.extend(joined.filter_map(storing));
+        for v in joined {
+            out.escaped.extend(storing(v));
+            out.unnamed_stores.handed_on.extend(held(v));
+        }
         // The cells of the function's names: a name one instruction or a parameter binds, which
         // no nested scope binds, holds that value wherever a nested scope reads it (a join of
         // the name's values joins that one, a read of the cell reads it); the values bound to
@@ -1557,24 +1650,33 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
                 .collect();
             let one = !free_writes[f.id.0 as usize].contains(name)
                 && heki_ir::comprehension_target_source(name).is_none();
-            let held = match bound[..] {
+            let cell = match bound[..] {
                 [v] if one => named(v),
                 _ => {
-                    out.escaped.extend(bound.into_iter().filter_map(storing));
+                    for v in bound {
+                        out.escaped.extend(storing(v));
+                        out.unnamed_stores.handed_on.extend(held(v));
+                    }
                     None
                 }
             };
-            cells.borrow_mut().insert((f.id, name), held);
+            cells.borrow_mut().insert((f.id, name), cell);
         }
         // A decorator of the function itself gets it and may call it with anything.
         if plain && !f.decorators.is_empty() {
             out.escaped.extend(storing_fqn(&own));
         }
-        let returned = (f.blocks.iter()).filter_map(|b| match &b.terminator {
-            heki_ir::Terminator::Return(v) | heki_ir::Terminator::Raise(v) => *v,
-            _ => None,
-        });
-        out.escaped.extend(returned.filter_map(storing));
+        for b in &f.blocks {
+            let (v, returned) = match &b.terminator {
+                Terminator::Return(Some(v)) => (*v, true),
+                Terminator::Raise(Some(v)) => (*v, false),
+                _ => continue,
+            };
+            out.escaped.extend(storing(v));
+            if returned {
+                out.unnamed_stores.handed_on.extend(held(v));
+            }
+        }
         for inst in insts(f) {
             // A call of a function by its name, or as a member of its module (`hooks.install`).
             let (callee, args, kwargs, star_from) = match &inst.kind {
@@ -1621,12 +1723,21 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
                 .collect();
             // The parameter the argument at `at` binds: `at` is a position before the keywords,
             // or a keyword after them.
+            let params = OnceCell::new();
             let param_at = |at: usize| {
-                let passes = match at.checked_sub(args.len()) {
-                    Some(i) => super::binding::Bound::Keyword(i),
-                    None => super::binding::Bound::Position(at),
-                };
-                (0..64u8).find(|k| arguments.bound(decl, *k) == passes)
+                let params = params.get_or_init(|| {
+                    let mut params: Vec<Option<u8>> = vec![None; passed.len()];
+                    for k in (0..64u8).rev() {
+                        let at = match arguments.bound(decl, k) {
+                            super::binding::Bound::Position(p) => p,
+                            super::binding::Bound::Keyword(i) => args.len() + i,
+                            _ => continue,
+                        };
+                        params[at] = Some(k);
+                    }
+                    params
+                });
+                params[at]
             };
             // The arguments that are parameters of the function, by their place in the call.
             let own_params = (passed.iter().enumerate())
@@ -1637,6 +1748,18 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
             for (at, from) in own_params {
                 out.params
                     .extend(param_at(at).map(|k| (callee.clone(), k, own.clone(), from)));
+            }
+            for (at, v) in passed.iter().enumerate() {
+                let looked_up = objects.looked_up(*v);
+                let modules = objects.modules_given(*v);
+                if looked_up.is_empty() && modules.is_empty() {
+                    continue;
+                }
+                let Some(k) = param_at(at) else { continue };
+                let handed = &mut out.unnamed_stores;
+                (handed.module_params).extend(modules.into_iter().map(|m| (callee.clone(), k, m)));
+                (handed.looked_up_params)
+                    .extend(looked_up.iter().map(|on| (callee.clone(), k, *on)));
             }
             // The project modules the call hands by a name: a name the callee stores through the
             // parameter, or through one it hands the parameter on to, binds a global of theirs.
@@ -2467,7 +2590,9 @@ fn changed_loads<'f>(
             })
         }
         LoadOf::Import(_) => true,
+        LoadOf::Listing => false,
     };
+    let names_all = |key: &VarId| shape.str_const(shape.copy_root(*key)) == Some("__all__");
     // A class body binds its names as attributes of the class, which any code may change
     // (`class P: from pkg.rows import ROWS`, then `P.ROWS.append(x)`): an import there binds
     // one, and a copy into a name binds its source to one (`R = ROWS`). The copy a starred
@@ -2512,6 +2637,14 @@ fn changed_loads<'f>(
                     (*dst, LoadOf::Import(inst.span), None)
                 }
                 InstKind::AttrLoad { dst, obj, attr } => (*dst, LoadOf::Attr(*obj, attr), None),
+                InstKind::SubscriptLoad { dst, index, .. } if names_all(index) => {
+                    (*dst, LoadOf::Listing, None)
+                }
+                InstKind::MethodCall { dst, args, .. } | InstKind::Call { dst, args, .. }
+                    if args.iter().take(2).any(names_all) =>
+                {
+                    (*dst, LoadOf::Listing, None)
+                }
                 _ => return None,
             };
             let handed_on = match changed(&dst) {
@@ -3850,11 +3983,13 @@ pub(crate) enum Guard {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Unnamed {
     Store(Guard),
+    /// A write through a namespace (`vars(obj)[key] = v`), which runs no `__setattr__`.
+    Namespace,
+    /// A namespace other code gets (`eval(source, vars(obj))`, `{**vars(obj)}`), which may write
+    /// through it.
+    NamespaceHandedOn,
     Delete,
 }
-
-/// A write through a namespace (`vars(obj)[key] = v`) runs no `__setattr__`.
-const NAMESPACE: Unnamed = Unnamed::Store(Guard::Skipped);
 
 /// The name a store binds: one replacing the namespace or the class (`__dict__`, `__class__`)
 /// stores every attribute, whichever spelling stores it.
@@ -3977,6 +4112,7 @@ struct Classifier<'c, 'f> {
     declared: &'c dyn Fn(&str) -> Option<Ty>,
     unfixed: &'c Unfixed<'c>,
     budget: Budget,
+    walks: Walks,
     /// The answers of [`Self::may_be_handed`] by value: many stores of one value walk it once.
     handed: RefCell<FxHashMap<VarId, bool>>,
 }
@@ -3999,6 +4135,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             declared,
             unfixed,
             budget: Budget::of_function("store targets", s.f),
+            walks: Walks::of(s.f),
             handed: RefCell::default(),
         }
     }
@@ -4086,7 +4223,13 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 && self.is_super(*recv)
             {
                 let this = f.params[0].var;
-                self.unnamed(&mut out, this, Some(args[0]), &AttrName::Unknown, NAMESPACE);
+                self.unnamed(
+                    &mut out,
+                    this,
+                    Some(args[0]),
+                    &AttrName::Unknown,
+                    Unnamed::Namespace,
+                );
             }
             match op {
                 Some(AttrOp::Store {
@@ -4322,7 +4465,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             .filter_map(|load| match load.of {
                 LoadOf::Name(name) => Some(name),
                 LoadOf::Attr(obj, attr) => own_module(obj).then_some(attr),
-                LoadOf::Import(_) => None,
+                LoadOf::Import(_) | LoadOf::Listing => None,
             })
             .collect()
     }
@@ -4385,7 +4528,12 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     }
                 }
             }
+            LoadOf::Listing => {
+                let listing = &mut out.foreign.unnamed_stores.listing;
+                listing.insert(unnamed::ANY_MODULE.to_owned());
+            }
             LoadOf::Attr(obj, attr) => {
+                self.changes_listing(out, obj, attr);
                 for holder in self.holders(obj) {
                     match holder {
                         Holder::Own { class, own_self } => {
@@ -4466,7 +4614,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 let fqns = fqns.map(|fqn| project.canonical(fqn));
                 out.foreign.handed_on.extend(fqns.filter(project_global));
             }
-            LoadOf::Name(_) => {}
+            LoadOf::Name(_) | LoadOf::Listing => {}
             LoadOf::Attr(obj, attr) => {
                 for holder in self.holders(obj) {
                     if let Holder::Module(m) = holder
@@ -4485,6 +4633,21 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 out.foreign.handed_on.extend(fqn.filter(project_global));
             }
         }
+    }
+
+    /// Notes a store or a change of the attribute `attr` of what `obj` holds, when it is the
+    /// `__all__` of the module itself or of one heki does not know ([`UnnamedStores::listing`]).
+    fn changes_listing(&self, out: &mut Sink<'_>, obj: VarId, attr: &str) {
+        if attr != "__all__" {
+            return;
+        }
+        let module = self.cx.module_name();
+        let holders = self.holders(obj);
+        let any = holders.is_empty() || holders.iter().any(|h| matches!(h, Holder::AnyModule));
+        let own = (holders.iter()).any(|h| matches!(h, Holder::Module(m) if m == module));
+        let changed = [(any, unnamed::ANY_MODULE), (own, module)];
+        (out.foreign.unnamed_stores.listing)
+            .extend((changed.iter()).filter(|c| c.0).map(|c| c.1.to_owned()));
     }
 
     /// What the changes of `changes` on the variable `v` itself add to its object
@@ -5434,6 +5597,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
         global: Option<Option<Ty>>,
         guarded: Guard,
     ) {
+        self.changes_listing(out, obj, attr);
         let module = self.cx.module_name();
         let holders = self.holders(obj);
         // Through a parameter of a function that is no method, of no class heki knows or typed
@@ -5540,6 +5704,15 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     out.own.store(target, establishing, value);
                 }
                 Holder::Module(m) if m == module => {
+                    if !self.decls.binds(attr) && !self.in_module_hook() {
+                        match is_special_name(attr) {
+                            true => out.foreign.binds_unnamed = true,
+                            false => {
+                                let own = &mut out.foreign.unnamed_stores.own_globals;
+                                own.insert(attr.to_owned());
+                            }
+                        }
+                    }
                     out.own.store(
                         StoreTarget::Global(attr.to_owned()),
                         false,
@@ -5695,6 +5868,10 @@ impl<'c, 'f> Classifier<'c, 'f> {
         how: Unnamed,
     ) {
         let deletes = how == Unnamed::Delete;
+        // Code gets the namespace of a module it looks up to read it.
+        if matches!(how, Unnamed::Store(_) | Unnamed::Namespace) {
+            self.unnamed_site(out, obj, name, how);
+        }
         let sources = match name {
             AttrName::KeyOf(sources) => Some(sources),
             _ => None,
@@ -5702,7 +5879,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
         let holders = self.holders(obj);
         if holders.is_empty() {
             out.foreign.untyped_unnamed = true;
-            if how == Unnamed::Store(Guard::Skipped) {
+            if !matches!(how, Unnamed::Store(Guard::Runs) | Unnamed::Delete) {
                 out.foreign.untyped_unnamed_past_guard = true;
             }
         }
@@ -5723,7 +5900,10 @@ impl<'c, 'f> Classifier<'c, 'f> {
                         out.own.adding.insert(class.to_owned());
                     }
                 }
-                Holder::Module(m) if m == self.cx.module_name() => out.own.any_global = true,
+                Holder::Module(m) if m == self.cx.module_name() => {
+                    out.own.any_global = true;
+                    out.foreign.binds_unnamed |= !deletes && !self.in_module_hook();
+                }
                 Holder::Module(fqn) | Holder::Class(fqn) => {
                     out.foreign.unnamed.insert(fqn);
                 }
@@ -5732,6 +5912,114 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 // project module's global reads a store through a module heki does not name.
                 Holder::AnyModule => {}
             }
+        }
+    }
+
+    /// Notes the receiver `obj` of a store of an attribute heki cannot name where it may be a
+    /// class object or a module heki does not know ([`UnnamedStores`]). A class has no namespace
+    /// to store into (`cls.__dict__` is read-only), and a name built at run time through a
+    /// receiver that may be a class object is noted by the text at its ends
+    /// ([`Self::on_class`]).
+    fn unnamed_site(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>, how: Unnamed) {
+        let f = self.s.f;
+        let project = self.cx.project;
+        let ty = self.types.ty(obj);
+        let built = matches!(name, AttrName::Built { .. });
+        // A project function, or an object of a library, by its name.
+        let definition = matches!(ty, Some(Ty::Ref(fqn)) if match project.split_module(fqn) {
+            Some((module, qualname)) => module.functions.contains_key(qualname),
+            None => true,
+        });
+        let class = how != Unnamed::Namespace
+            && !built
+            && !definition
+            && self.may_be_class(obj)
+            && !self.known_class_objects(obj);
+        let mut on: Vec<Namespace> = Vec::new();
+        on.extend(class.then_some(Namespace::Class));
+        on.extend(self.may_be_module(obj).then_some(Namespace::Module));
+        if on.is_empty() {
+            return;
+        }
+        let symbol = |v: VarId| match self.types.ty(v) {
+            Some(Ty::Ref(s)) => Some(s.clone()),
+            _ => None,
+        };
+        let objects = Objects {
+            cx: self.cx,
+            f,
+            shape: &self.s.shape,
+            walks: &self.walks,
+            symbol: &symbol,
+        };
+        let sites = &mut out.foreign.unnamed_stores;
+        // No class object is in `sys.modules`.
+        if let Some(name) = objects.loaded_name(obj) {
+            for from in objects
+                .names(name)
+                .iter()
+                .filter(|_| on.contains(&Namespace::Module))
+            {
+                match from {
+                    NameFrom::Module(module) => {
+                        sites.tied.insert(module.clone());
+                    }
+                    NameFrom::Any => {
+                        sites.looked_up.insert(Namespace::Module);
+                    }
+                    NameFrom::Param(v) if f.owner_class_qualname.is_none() => {
+                        let param = self.own_param_of(*v);
+                        (sites.through_params)
+                            .extend(param.map(|(fqn, k)| (fqn, k, Namespace::Module)));
+                    }
+                    NameFrom::Param(_) | NameFrom::Other => {
+                        sites.untied.insert(Namespace::Module);
+                    }
+                }
+            }
+            return;
+        }
+        let looked_up = objects.looked_up(obj);
+        if !looked_up.is_empty() {
+            (sites.looked_up).extend(on.iter().filter(|on| looked_up.contains(on)));
+            if looked_up.contains(&Namespace::Member) {
+                sites.looked_up.insert(Namespace::Member);
+            }
+            return;
+        }
+        let param = self
+            .own_param_of(obj)
+            .filter(|_| f.owner_class_qualname.is_none());
+        match param {
+            Some((fqn, k)) => {
+                (sites.through_params).extend(on.iter().map(|on| (fqn.clone(), k, *on)));
+            }
+            None => sites.untied.extend(on),
+        }
+    }
+
+    /// Whether the function is the module's `__getattr__`, which caches in the module only names
+    /// it serves.
+    fn in_module_hook(&self) -> bool {
+        self.s.f.qualname == "__getattr__"
+    }
+
+    /// Whether the receiver `obj` may be a module heki does not know: any value but a class
+    /// object, a method's `self`, and an instance of a class no module is one of.
+    fn may_be_module(&self, obj: VarId) -> bool {
+        let selfs = self.s.selfs.as_ref();
+        if selfs.is_some_and(|(_, selfs)| selfs.contains(&obj)) {
+            return false;
+        }
+        let holds_modules = |o: &Obj| {
+            is_any_module(&o.class)
+                || of_any_class(&o.class)
+                || self.cx.project.protocol(&o.class).is_some()
+        };
+        match self.types.ty(obj) {
+            Some(Ty::Super(_) | Ty::Ref(_) | Ty::Class(_) | Ty::OneOf(_)) => false,
+            Some(t) if !t.members().is_empty() => t.members().iter().any(holds_modules),
+            _ => true,
         }
     }
 
@@ -5765,7 +6053,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             Visit::<()>::Expand
         });
         if complete.is_open() {
-            return self.unnamed(out, obj, None, &AttrName::Unknown, NAMESPACE);
+            return self.unnamed(out, obj, None, &AttrName::Unknown, Unnamed::Namespace);
         }
         let mut ops = NamespaceUses::default();
         let mut sorted: Vec<VarId> = held.iter().copied().collect();
@@ -5773,21 +6061,17 @@ impl<'c, 'f> Classifier<'c, 'f> {
         for v in &sorted {
             for u in shape.readers(*v) {
                 if !self.budget.take(1) {
-                    return self.unnamed(out, obj, None, &AttrName::Unknown, NAMESPACE);
+                    return self.unnamed(out, obj, None, &AttrName::Unknown, Unnamed::Namespace);
                 }
                 match *u {
                     Use::Phi(b, i) => {
                         let phi = &f.blocks[b.0 as usize].phis[i as usize];
-                        if !phi.incoming.iter().all(|(_, x)| held.contains(x)) {
-                            ops.unnamed.push((None, AttrName::Unknown));
-                        }
+                        ops.handed_on |= !phi.incoming.iter().all(|(_, x)| held.contains(x));
                     }
                     Use::Terminator(b) => {
                         let branch =
                             matches!(f.blocks[b.0 as usize].terminator, Terminator::Branch { .. });
-                        if !branch {
-                            ops.unnamed.push((None, AttrName::Unknown));
-                        }
+                        ops.handed_on |= !branch;
                     }
                     Use::Inst(b, i) => {
                         let kind = &f.blocks[b.0 as usize].insts[i as usize].kind;
@@ -5800,7 +6084,11 @@ impl<'c, 'f> Classifier<'c, 'f> {
             self.named(out, obj, &attr, value, Guard::Skipped);
         }
         for (value, name) in ops.unnamed {
-            self.unnamed(out, obj, value, &name, NAMESPACE);
+            self.unnamed(out, obj, value, &name, Unnamed::Namespace);
+        }
+        if ops.handed_on {
+            let how = Unnamed::NamespaceHandedOn;
+            self.unnamed(out, obj, None, &AttrName::Unknown, how);
         }
         for name in ops.removed {
             self.deleted(out, obj, &name);
@@ -5847,7 +6135,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 let name = value.map_or(AttrName::Unknown, |other| self.update_keys(other));
                 ops.unnamed.push((value, name));
             }
-            NamespaceOp::HandsOn => ops.unnamed.push((None, AttrName::Unknown)),
+            NamespaceOp::HandsOn => ops.handed_on = true,
         }
     }
 
@@ -5923,6 +6211,8 @@ struct NamespaceUses {
     named: Vec<(String, VarId)>,
     /// The stores under a name heki cannot read, with the value when one is known.
     unnamed: Vec<(Option<VarId>, AttrName<'static>)>,
+    /// Other code gets the namespace, and may store any name.
+    handed_on: bool,
     /// The names removed.
     removed: Vec<AttrName<'static>>,
 }
@@ -6867,8 +7157,8 @@ pub(super) struct Elsewhere {
     handed_on: Metered<FxHashMap<String, Asker>, tables::ElsewhereHandedOn>,
     held: Metered<FxHashMap<String, FxHashSet<StoreTarget>>, tables::ElsewhereHeld>,
     /// The attributes some module stores through a receiver of no class heki knows
-    /// ([`StoresElsewhere::untyped_attrs`]).
-    untyped_attrs: Metered<FxHashSet<String>, tables::ElsewhereUntypedAttrs>,
+    /// ([`StoresElsewhere::untyped_attrs`]), with the code that sees the store ([`seen_by`]).
+    untyped_attrs: Metered<SeenBy<String>, tables::ElsewhereUntypedAttrs>,
     /// Those of them some module stores through a receiver that may be an instance
     /// ([`StoresElsewhere::untyped_on_instances`]), with the code that sees the store
     /// ([`seen_by`]).
@@ -6905,8 +7195,9 @@ pub(super) struct Elsewhere {
     /// of the class ([`StoresElsewhere::deleted_attrs`]).
     deleted_attrs: Metered<FxHashMap<String, FxHashSet<String>>, tables::ElsewhereDeletedAttrs>,
     /// The names some module stores by name through a value that may be any module
-    /// ([`StoresElsewhere::any_module_globals`]).
-    any_module_globals: Metered<FxHashSet<String>, tables::ElsewhereAnyModuleGlobals>,
+    /// ([`StoresElsewhere::any_module_globals`]), with the code that sees the store
+    /// ([`seen_by`]).
+    any_module_globals: Metered<SeenBy<String>, tables::ElsewhereAnyModuleGlobals>,
     /// The constant names some module stores under through a receiver that may be a class
     /// object ([`StoresElsewhere::on_classes`]), with the code that sees the store ([`seen_by`]).
     on_classes: Metered<FxHashMap<String, Asker>, tables::ElsewhereOnClasses>,
@@ -6953,6 +7244,7 @@ pub(super) struct Elsewhere {
     /// ([`NewStore::Any`]), a parameter whose uses heki may not all see, or the class object of
     /// a class a decorator may replace.
     new_on_any: Option<Asker>,
+    unnamed_reach: UnnamedReach,
 }
 
 /// The code that sees the stores of one attribute on the instances of a class of another module
@@ -7214,8 +7506,8 @@ impl Elsewhere {
                 .cloned(),
         );
         out.extend(names_in_one(&self.unnamed_in_tests, &after.unnamed_in_tests).cloned());
-        let untyped = names_in_one(&self.untyped_attrs, &after.untyped_attrs);
-        out.extend(untyped.map(|attr| untyped_key(attr)));
+        let untyped = changed_keys(&self.untyped_attrs, &after.untyped_attrs);
+        out.extend(untyped.into_iter().map(|attr| untyped_key(attr)));
         let on_any = changed_keys(&self.untyped_on_instances, &after.untyped_on_instances);
         out.extend(on_any.into_iter().map(|attr| untyped_key(attr)));
         let unfollowed = names_in_one(&self.unfollowed, &after.unfollowed);
@@ -7239,8 +7531,8 @@ impl Elsewhere {
         out.extend(deleted.map(|attr| untyped_deleted_key(attr)));
         let deleted_attrs = changed_keys(&self.deleted_attrs, &after.deleted_attrs);
         out.extend(deleted_attrs.into_iter().map(|c| deleted_attrs_key(c)));
-        let any_module = names_in_one(&self.any_module_globals, &after.any_module_globals);
-        out.extend(any_module.map(|name| any_module_key(name)));
+        let any_module = changed_keys(&self.any_module_globals, &after.any_module_globals);
+        out.extend(any_module.into_iter().map(|name| any_module_key(name)));
         let on_classes = changed_keys(&self.on_classes, &after.on_classes);
         out.extend(on_classes.iter().map(|name| on_classes_key(name)));
         if on_classes.iter().any(|name| name.starts_with('_')) {
@@ -7280,6 +7572,7 @@ impl Elsewhere {
         {
             out.insert(NEW_STORES_KEY.to_owned());
         }
+        self.unnamed_reach.changes(&after.unnamed_reach, &mut out);
         out
     }
 }
@@ -7347,8 +7640,12 @@ impl ProjectDecls {
             let Some(stores) = m.stores_elsewhere.as_deref() else {
                 continue;
             };
-            out.untyped_attrs
-                .extend(stores.untyped_attrs.iter().cloned());
+            for attr in &stores.untyped_attrs {
+                seen_by(
+                    out.untyped_attrs.entry(attr.clone()),
+                    Asker::of(m.test_module),
+                );
+            }
             for attr in &stores.untyped_on_instances {
                 seen_by(
                     out.untyped_on_instances.entry(attr.clone()),
@@ -7388,9 +7685,10 @@ impl ProjectDecls {
                 let deleted = out.deleted_attrs.entry(self.canonical(class)).or_default();
                 deleted.extend(attrs.iter().cloned());
             }
-            out.any_module_globals
-                .extend(stores.any_module_globals.iter().cloned());
             let by = Asker::of(m.test_module);
+            for name in &stores.any_module_globals {
+                seen_by(out.any_module_globals.entry(name.clone()), by);
+            }
             for name in &stores.on_classes {
                 match name {
                     StoredName::Named(n) => seen_by(out.on_classes.entry(n.clone()), by),
@@ -7520,6 +7818,12 @@ impl ProjectDecls {
                 }
             }
         }
+        out.unnamed_reach = self.unnamed_reach(&HandedArguments {
+            classes: &handed,
+            modules: &handed_modules,
+            handovers: &handovers,
+            params: &through_params,
+        });
         let joined = (&hook_params, &handovers, &through_params);
         self.join_hooked_classes(&mut out, joined, handed, &mut new);
         let into = (&mut out, &mut touched);
@@ -7739,25 +8043,11 @@ impl ProjectDecls {
                 }
             }
         }
-        // Whether heki may not see every project use of the function as a call handing the
-        // parameter a class by its name, or a class decorator: a call hands it anything else or
-        // leaves it its default, a function hands it a parameter of its own, or code reads the
-        // function otherwise. The calls noted are those of a parameter the function's own
-        // statements store on (`FunctionDecl::stores_on_params`): a store of another form leaves
-        // them unknown.
-        let uses_unseen = |key: &(String, u8)| {
-            let calls_noted = (self.split_module(&key.0))
-                .and_then(|(module, qualname)| module.functions.get(qualname))
-                .is_some_and(|d| d.stores_on_params & (1u64 << key.1) != 0);
-            // The function, or a module holding it, read otherwise than as a callee.
-            let mut holders = std::iter::successors(Some(key.0.as_str()), |p| {
-                p.rsplit_once('.').map(|(head, _)| head)
-            });
-            !calls_noted
-                || through_params.unknown.contains(key)
-                || holders.any(|p| through_params.escaped.contains(p))
+        // Whether the parameter may get a class heki does not see handed to it
+        // ([`Self::param_open`]); a decorator hands the class to the first parameter alone.
+        let uses_unseen = |key: &(String, u8), none: bool| {
+            self.param_open(key, none, through_params, handovers)
                 || (key.1 != 0 && decorating.contains(&key.0))
-                || handovers.contains_key(key)
         };
         // A `__new__` stored through a parameter of a function at module level that is no method,
         // whose uses heki all sees, binds on the classes they hand it, none for a function the
@@ -7768,7 +8058,7 @@ impl ProjectDecls {
             let module_level = (self.split_module(&key.0))
                 .and_then(|(module, qualname)| Some((qualname, module.functions.get(qualname)?)))
                 .is_some_and(|(qualname, d)| !qualname.contains('.') && !d.is_method);
-            if !module_level || uses_unseen(key) {
+            if !module_level || uses_unseen(key, false) {
                 seen_on_any(&mut out.new_on_any, *by);
                 continue;
             }
@@ -7789,7 +8079,7 @@ impl ProjectDecls {
         // class decorator ([`uses_unseen`] says when it is not).
         for (key, any_names) in &through_params.any_names {
             let classes = handed_to(&any, &budget, key, (&got, handovers), None);
-            let open = classes.is_empty() || uses_unseen(key);
+            let open = uses_unseen(key, classes.is_empty());
             if !open {
                 continue;
             }
@@ -7800,6 +8090,30 @@ impl ProjectDecls {
                 seen_by(out.untyped_callables.entry(name.clone()), *stored_by);
             }
         }
+    }
+
+    /// Whether the parameter `key` may get an object other than those the calls naming its
+    /// function hand it: none hands it one heki names (`none`), a call hands it another value or
+    /// a parameter of its caller, code reads the function otherwise than as a callee, or its
+    /// calls are not noted, as the function stores on it otherwise than its own statements do.
+    fn param_open(
+        &self,
+        key: &(String, u8),
+        none: bool,
+        params: &ParamStores,
+        handovers: &Handovers,
+    ) -> bool {
+        let calls_noted = (self.split_module(&key.0))
+            .and_then(|(module, qualname)| module.functions.get(qualname))
+            .is_some_and(|d| d.stores_on_params & (1u64 << key.1) != 0);
+        // The function, or a module holding it, read otherwise than as a callee.
+        let mut holders = std::iter::successors(Some(key.0.as_str()), |p| {
+            p.rsplit_once('.').map(|(head, _)| head)
+        });
+        none || !calls_noted
+            || params.unknown.contains(key)
+            || holders.any(|p| params.escaped.contains(p))
+            || handovers.contains_key(key)
     }
 
     /// The classes a hook stored through the parameter `site` names binds on
@@ -8094,7 +8408,8 @@ impl ProjectDecls {
     /// [`Self::attr_stored_untyped`] without the stores under a name heki cannot read.
     pub(super) fn attr_stored_untyped_by_name(&self, attr: &str) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_key(attr)));
-        self.elsewhere.untyped_attrs.contains(attr) || self.elsewhere.untyped_on.contains_key(attr)
+        self.elsewhere.untyped_attrs.contains_key(attr)
+            || self.elsewhere.untyped_on.contains_key(attr)
     }
 
     /// Whether some module stores `attr` by name through a receiver that may hold an instance of
@@ -8114,7 +8429,7 @@ impl ProjectDecls {
         let may_be = |classes: &FxHashSet<String>| {
             (classes.iter()).any(|c| self.library_object_may_be(c, family, kb))
         };
-        self.elsewhere.untyped_attrs.contains(attr)
+        self.elsewhere.untyped_attrs.contains_key(attr)
             || self.elsewhere.untyped_on.get(attr).is_some_and(may_be)
     }
 
@@ -8138,7 +8453,7 @@ impl ProjectDecls {
     /// ([`StoresElsewhere::any_module_globals`]).
     pub(super) fn global_stored_any_module(&self, name: &str) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, &any_module_key(name)));
-        self.elsewhere.any_module_globals.contains(name)
+        self.elsewhere.any_module_globals.contains_key(name)
     }
 
     /// Whether another module stores into `attr` of the instances of the canonical class `class`
@@ -9115,7 +9430,7 @@ pub(crate) fn slot_stores(
             .filter(|load| !load.handed_on)
             .filter_map(|load| match load.of {
                 LoadOf::Attr(obj, attr) => Some((load, obj, attr)),
-                LoadOf::Name(_) | LoadOf::Import(_) => None,
+                LoadOf::Name(_) | LoadOf::Import(_) | LoadOf::Listing => None,
             })
             .collect();
         let assigned: Vec<(&Inst, VarId, &str, VarId)> = (s.f.blocks.iter())

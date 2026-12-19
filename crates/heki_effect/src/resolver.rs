@@ -135,6 +135,10 @@ pub(crate) mod tables {
         pub(crate) ElsewhereStateSetOn = "index ProjectDecls::elsewhere.state_set_on";
         pub(crate) ElsewhereHookParamClasses = "index ProjectDecls::elsewhere.hook_param_classes";
         pub(crate) ElsewherePackageAttrs = "index ProjectDecls::elsewhere.package_attrs";
+        pub(crate) UnnamedTied = "index ProjectDecls::elsewhere.unnamed_reach.tied";
+        pub(crate) UnnamedReached = "index ProjectDecls::elsewhere.unnamed_reach.reached";
+        pub(crate) UnnamedHandedOn = "index ProjectDecls::elsewhere.unnamed_reach.handed_on";
+        pub(crate) UnnamedListing = "index ProjectDecls::elsewhere.unnamed_reach.listing";
         pub(crate) ElsewhereParamStores = "index ProjectDecls::elsewhere.param_stores";
         pub(crate) ElsewhereNewOnClasses = "index ProjectDecls::elsewhere.new_on_classes";
         pub(crate) ElsewhereNewOnLibrary = "index ProjectDecls::elsewhere.new_on_library";
@@ -1239,6 +1243,10 @@ pub struct StoresElsewhere {
     /// classes the case is for).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub state_set_on: BTreeSet<String>,
+    /// Its stores under a name heki cannot read through a receiver heki does not know, and what
+    /// they may reach ([`ProjectDecls::unnamed_may_reach`]).
+    #[serde(default, skip_serializing_if = "stores::UnnamedStores::is_empty")]
+    pub unnamed_stores: stores::UnnamedStores,
 }
 
 /// The names of the special methods a store on an instance runs
@@ -3180,8 +3188,9 @@ pub struct ModuleDecls {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hook_all: bool,
     /// The module may bind a global no statement names: through the dict `globals()` returns,
-    /// or `exec` (`heki_ir::ModuleConstants::dynamic`), other than its `__getattr__` caching a
-    /// name it serves.
+    /// or `exec` (`heki_ir::ModuleConstants::dynamic`), or through its own module object
+    /// (`setattr(sys.modules[__name__], name, f)`, or an object put in its place there), other
+    /// than its `__getattr__` caching a name it serves.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub binds_unnamed: bool,
     /// The modules the module's runtime star imports name (`from ._utils import *`), in source
@@ -8043,12 +8052,16 @@ impl ProjectDecls {
 
     /// Whether code heki reads may bind `name` on the project class `class`, or on a class along
     /// its MRO, once its body has run, for production code ([`Self::bound_after_body`]): through
-    /// the class object of one of them, or through a receiver that may be any class object. A
+    /// the class object of one of them, or through a receiver that may be any class object, also
+    /// under a name heki cannot read where the code gives the class by name
+    /// ([`Self::unnamed_tied_to`]). A
     /// member the `class` statements do not define, or another one than they define, that the
     /// class may have.
     pub fn bound_after_class_body(&self, class: &str, name: &str) -> bool {
         let class = self.canonical(class);
-        self.bound_after_body(&self.mro(&class), name, Asker::Production)
+        let mro = self.mro(&class);
+        self.bound_after_body(&mro, name, Asker::Production)
+            || mro.iter().any(|c| self.unnamed_tied_to(c))
     }
 
     /// Whether the member `name` of the project class `class` binds the instance to the first

@@ -154,7 +154,8 @@ fn rebound_method(m: &heki_effect::ModuleDecls, qualname: &str) -> bool {
 /// as an attribute (`read = _read`), which binds its first parameter to the instance as a
 /// method's unless `staticmethod` wraps it ([`ProjectDecls::member_binds_instance`]). `None`
 /// when the module that exports it under the name may bind that name to another object as well
-/// ([`several_objects`]), when code may bind the member on the class object after its body
+/// ([`several_objects`]), when code may bind the name through the module object
+/// ([`ProjectDecls::bound_after_module_body`]) or the member on the class object after its body
 /// ([`ProjectDecls::bound_after_class_body`]), or when heki cannot tell whether the class
 /// binds the instance.
 fn path_signature(
@@ -170,7 +171,9 @@ fn path_signature(
         .map(|(i, _)| (&path[..i], &path[i + 1..]))
         .find_map(|(module, rest)| decls.module(module).map(|m| (m, rest)))?;
     let name = rest.split_once('.').map_or(rest, |(name, _)| name);
-    if several_objects(module, name, &key.fqn()) {
+    if several_objects(module, name, &key.fqn())
+        || decls.bound_after_module_body(&module.module_name, name)
+    {
         return None;
     }
     // The class whose member the path names.
@@ -325,8 +328,9 @@ fn modules_gone(
 }
 
 /// The names `api` records for the module of `unit` that it no longer exports, when heki knows
-/// every name it exports ([`heki_effect::PublicModule::decided`]): reported at the statement
-/// binding its `__all__`, or at the top of the module.
+/// every name it exports ([`heki_effect::PublicModule::decided`]) and no code may bind the name
+/// through the module object ([`ProjectDecls::bound_after_module_body`]): reported at the
+/// statement binding its `__all__`, or at the top of the module.
 fn names_gone(
     cx: &CheckContext<'_>,
     api: &ApiSnapshot,
@@ -344,7 +348,10 @@ fn names_gone(
         InstKind::StoreGlobal { name, .. } if name == "__all__" => Some(i.span),
         _ => None,
     });
-    for name in recorded.iter().filter(|n| names.binary_search(n).is_err()) {
+    let lost = (recorded.iter()).filter(|n| {
+        names.binary_search(n).is_err() && !cx.decls.bound_after_module_body(module, n)
+    });
+    for name in lost {
         cx.emit(
             out,
             "IMP107",
