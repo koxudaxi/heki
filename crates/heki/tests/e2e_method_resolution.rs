@@ -12619,6 +12619,626 @@ fn what_is_read_or_called_down_from_such_an_attribute_is_one_candidate() {
     );
 }
 
+/// Stores of the names read below through instances of library classes: such a store binds on
+/// objects of that class, so a read on an instance of a project class deriving from none of them
+/// keeps its exact claim (`self._local.conn = v` with `self._local = threading.local()`, typed
+/// only once the fixpoint types `_local`; a `SimpleNamespace`; an `argparse.Namespace`
+/// parameter; a store through a project class's attribute). A class deriving from the
+/// receiver's class (also `_thread._local`, which `threading.local` is; `_threading_local.local`
+/// is another class), a class with a base heki names no class for, a builtin receiver (a store
+/// binds on a subclass's object), and a standard-library proxy (whose stores land on the object it
+/// refers to) leave the read one candidate.
+const LIBRARY_STORES: &str = r#"import _thread
+import _threading_local
+import argparse
+import sys
+import threading
+import time
+import types
+import weakref
+from collections import OrderedDict
+
+
+class Quiet:
+    def send(self):
+        return 1
+
+
+class Loud:
+    def send(self):
+        time.sleep(1)
+
+
+class Inner:
+    pass
+
+
+class Keeper:
+    def __init__(self):
+        self._local = threading.local()
+        self.inner = Inner()
+
+    def keep(self):
+        self._local.conn = Quiet()
+        self.inner.wire = Quiet()
+
+
+def scratch():
+    ns = types.SimpleNamespace()
+    ns.sink = Quiet()
+
+
+def parsed(args: argparse.Namespace):
+    args.peer = Quiet()
+
+
+class Pool:
+    def __init__(self):
+        self.conn = Loud()
+        self.sink = Loud()
+        self.peer = Loud()
+        self.wire = Loud()
+
+    async def handle(self):
+        self.conn.send()  # EFF101
+        self.sink.send()  # EFF101
+        self.peer.send()  # EFF101
+        self.wire.send()  # EFF101
+
+
+class Slot(threading.local):
+    def __init__(self):
+        self.slot = Loud()
+
+    async def handle(self):
+        self.slot.send()  # EFF101 [heuristic]
+
+
+def fill(local: threading.local):
+    local.slot = Quiet()
+
+
+Base = dict if sys.version_info >= (3, 7) else OrderedDict
+
+
+class Mixed(Base):
+    def __init__(self):
+        self.mixed = Loud()
+
+    async def handle(self):
+        self.mixed.send()  # EFF101 [heuristic]
+
+
+def mix(ns: types.SimpleNamespace):
+    ns.mixed = Quiet()
+
+
+class Bag(dict):
+    def __init__(self):
+        self.item = Loud()
+
+    async def handle(self):
+        self.item.send()  # EFF101 [heuristic]
+
+
+def stash(d: dict):
+    d.item = Quiet()
+
+
+class Held:
+    def __init__(self):
+        self.held = Loud()
+
+    async def handle(self):
+        self.held.send()  # EFF101 [heuristic]
+
+
+def touch(h: Held):
+    p = weakref.proxy(h)
+    p.held = Quiet()
+
+
+class Native(_thread._local):
+    def __init__(self):
+        self.native = Loud()
+
+    async def handle(self):
+        self.native.send()  # EFF101 [heuristic]
+
+
+def fill_native(local: threading.local):
+    local.native = Quiet()
+
+
+class Portable(_threading_local.local):
+    def __init__(self):
+        self.portable = Loud()
+
+    async def handle(self):
+        self.portable.send()  # EFF101
+
+
+def fill_portable(local: threading.local):
+    local.portable = Quiet()
+"#;
+
+#[test]
+fn a_store_through_an_instance_of_a_library_class_binds_on_its_own_objects() {
+    check_marks(
+        "library_stores",
+        &[("pkg/library_stores.py", LIBRARY_STORES)],
+        &["EFF101"],
+    );
+}
+
+/// Stores of the names read below through a receiver read from one attribute or one global. Where
+/// only the constructor of one class stores the attribute, or only the module the global, and
+/// binds it to an object at hand (one the code makes, a parameter, a literal), the store binds on
+/// an object of the class those stores give, and the read keeps its exact claim: also where
+/// `__getattr__` stands beside an attribute the constructor always stores, and where an
+/// annotation types the attribute.
+const ONE_LOAD: &str = r#"import argparse
+import time
+import types
+
+
+class Quiet:
+    def send(self):
+        return 1
+
+
+class Loud:
+    def send(self):
+        time.sleep(1)
+
+
+class Reads:
+    def __init__(self):
+        self.made = Loud()
+        self.given = Loud()
+        self.forwarded = Loud()
+        self.declared = Loud()
+        self.on_global = Loud()
+        self.on_param = Loud()
+
+    async def handle(self):
+        self.made.send()  # EFF101
+        self.given.send()  # EFF101
+        self.forwarded.send()  # EFF101
+        self.declared.send()  # EFF101
+        self.on_global.send()  # EFF101
+        self.on_param.send()  # EFF101
+
+
+class Made:
+    def __init__(self, given: types.SimpleNamespace | None = None):
+        self.ns_made = types.SimpleNamespace()
+        self.ns_given = given or types.SimpleNamespace()
+
+    def reset(self):
+        self.ns_made.made = Quiet()
+        self.ns_given.given = Quiet()
+
+
+class Forwards:
+    def __init__(self):
+        self.ns_forwards = types.SimpleNamespace()
+
+    def reset(self):
+        self.ns_forwards.forwarded = Quiet()
+
+    def __getattr__(self, name):
+        return getattr(self.ns_forwards, name)
+
+
+class Declares:
+    ns_declared: types.SimpleNamespace
+
+    def __init__(self, declared):
+        self.ns_declared = declared
+
+    def reset(self):
+        self.ns_declared.declared = Quiet()
+
+
+NS_FIXED = types.SimpleNamespace()
+
+
+def reset_global():
+    NS_FIXED.on_global = Quiet()
+
+
+class Holds:
+    def __init__(self):
+        self.ns_param = argparse.Namespace()
+
+
+def reset_param(holds: Holds):
+    holds.ns_param.on_param = Quiet()
+"#;
+
+/// The same stores where the name the receiver is read from may hold another object: a receiver
+/// of no known class binds it (`h.ns = other`), a value heki types by where it is read from is
+/// stored there (another object's attribute, also through `setattr`; a function's result), a
+/// method, a helper of another module, a patch or the constructor of a subclass stores there,
+/// the class the code makes it of is a name the module binds again, or the receiver is what another expression gives (a
+/// fallback, two attributes in a row, a loop, a class whose `__new__` returns another object). A
+/// `__getattribute__` answers every read, and `__getattr__` one of an attribute an instance may
+/// lack. The store then counts as one through a receiver of no class, and each read is one
+/// candidate. Three classes block, as more than ten reports of one cause show as one.
+const OPEN_LOADS: &str = r#"import argparse
+import time
+import types
+from types import SimpleNamespace as State
+from unittest import mock
+
+
+class Quiet:
+    def send(self):
+        return 1
+
+
+class Loud:
+    def send(self):
+        time.sleep(1)
+
+
+class Slow:
+    def send(self):
+        time.sleep(2)
+
+
+class Idle:
+    def send(self):
+        time.sleep(3)
+
+
+class Inner:
+    pass
+
+
+class Reads:
+    def __init__(self):
+        self.replaced = Loud()
+        self.fallback = Loud()
+        self.chained = Loud()
+        self.relayed = Loud()
+        self.copied = Loud()
+        self.named = Loud()
+        self.returned = Loud()
+        self.looped = Loud()
+        self.elsewhere = Loud()
+        self.swapped = Loud()
+        self.on_global = Slow()
+        self.hooked = Slow()
+        self.lacked = Slow()
+        self.odd = Slow()
+        self.on_class = Slow()
+        self.reopened = Slow()
+        self.patched = Slow()
+        self.extended = Slow()
+        self.rebound = Slow()
+        self.opened = Idle()
+
+    async def read_replaced(self):
+        self.replaced.send()  # EFF101 [heuristic]
+
+    async def read_fallback(self):
+        self.fallback.send()  # EFF101 [heuristic]
+
+    async def read_chained(self):
+        self.chained.send()  # EFF101 [heuristic]
+
+    async def read_relayed(self):
+        self.relayed.send()  # EFF101 [heuristic]
+
+    async def read_copied(self):
+        self.copied.send()  # EFF101 [heuristic]
+
+    async def read_named(self):
+        self.named.send()  # EFF101 [heuristic]
+
+    async def read_returned(self):
+        self.returned.send()  # EFF101 [heuristic]
+
+    async def read_looped(self):
+        self.looped.send()  # EFF101 [heuristic]
+
+    async def read_elsewhere(self):
+        self.elsewhere.send()  # EFF101 [heuristic]
+
+    async def read_swapped(self):
+        self.swapped.send()  # EFF101 [heuristic]
+
+    async def read_on_global(self):
+        self.on_global.send()  # EFF101 [heuristic]
+
+    async def read_hooked(self):
+        self.hooked.send()  # EFF101 [heuristic]
+
+    async def read_lacked(self):
+        self.lacked.send()  # EFF101 [heuristic]
+
+    async def read_odd(self):
+        self.odd.send()  # EFF101 [heuristic]
+
+    async def read_on_class(self):
+        self.on_class.send()  # EFF101 [heuristic]
+
+    async def read_reopened(self):
+        self.reopened.send()  # EFF101 [heuristic]
+
+    async def read_patched(self):
+        self.patched.send()  # EFF101 [heuristic]
+
+    async def read_extended(self):
+        self.extended.send()  # EFF101 [heuristic]
+
+    async def read_rebound(self):
+        self.rebound.send()  # EFF101 [heuristic]
+
+    async def read_opened(self):
+        self.opened.send()  # EFF101 [heuristic]
+
+
+class Holder:
+    def __init__(self):
+        self.ns = types.SimpleNamespace()
+        self.own = types.SimpleNamespace()
+        self.inner = Inner()
+
+    def reset(self):
+        self.ns.replaced = Quiet()
+        ns = self.own or types.SimpleNamespace()
+        ns.fallback = Quiet()
+        for each in [self.own]:
+            each.looped = Quiet()
+
+
+def rewire(holder, reads):
+    holder.ns = reads
+
+
+class Outer:
+    def __init__(self):
+        self.holder = Holder()
+        self.relay = Inner()
+
+    def reset(self):
+        self.holder.own.chained = Quiet()
+
+    def switch(self, reads):
+        self.relay.inner = reads
+
+
+def attach(outer, holder):
+    outer.relay = holder
+
+
+def reset_relayed(holder: Holder):
+    holder.inner.relayed = Quiet()
+
+
+def make(holder: Holder):
+    return holder.own
+
+
+class Copies:
+    def __init__(self, holder: Holder):
+        self.copy = holder.own
+        self.by_name = types.SimpleNamespace()
+        setattr(self, "by_name", holder.own)
+        self.result = make(holder)
+
+    def reset(self):
+        self.copy.copied = Quiet()
+        self.by_name.named = Quiet()
+        self.result.returned = Quiet()
+
+
+class Shared:
+    def __init__(self):
+        self.ns_shared = types.SimpleNamespace()
+        self.ns_typed = types.SimpleNamespace()
+
+    def reset(self):
+        self.ns_shared.elsewhere = Quiet()
+        self.ns_typed.swapped = Quiet()
+
+
+NS_GLOBAL = types.SimpleNamespace()
+
+
+def reset_global():
+    NS_GLOBAL.on_global = Quiet()
+
+
+class Hooks:
+    def __init__(self, target):
+        self.target = target
+        self.ns_hooked = types.SimpleNamespace()
+
+    def __getattribute__(self, name):
+        if name == "ns_hooked":
+            return self.target
+        return super().__getattribute__(name)
+
+    def reset(self):
+        self.ns_hooked.hooked = Quiet()
+
+
+class Lacks:
+    def __init__(self, target, own=False):
+        self.target = target
+        if own:
+            self.ns_lacked = types.SimpleNamespace()
+
+    def __getattr__(self, name):
+        return self.target
+
+    def reset(self):
+        self.ns_lacked.lacked = Quiet()
+
+
+READS = Reads()
+
+
+class Odd:
+    def __new__(cls):
+        return READS
+
+
+class Makes:
+    def __init__(self):
+        self.ns_odd = Odd()
+
+    def reset(self):
+        self.ns_odd.odd = Quiet()
+
+
+class OnClass:
+    ns_class = types.SimpleNamespace()
+
+    def reset(self):
+        self.ns_class.on_class = Quiet()
+
+
+class Reopens:
+    def __init__(self):
+        self.ns_reopened = None
+
+    def open(self):
+        self.ns_reopened = Inner()
+
+    def reset(self):
+        self.ns_reopened.reopened = Quiet()
+
+
+class Patched:
+    def __init__(self):
+        self.ns_patched = types.SimpleNamespace()
+
+    def reset(self):
+        self.ns_patched.patched = Quiet()
+
+
+def wire(patched, reads):
+    with mock.patch.object(patched, "ns_patched", reads):
+        patched.reset()
+
+
+class Base:
+    def __init__(self):
+        self.ns_extended = types.SimpleNamespace()
+
+    def reset(self):
+        self.ns_extended.extended = Quiet()
+
+
+class Extends(Base):
+    def __init__(self):
+        super().__init__()
+        self.ns_extended = argparse.Namespace()
+
+
+def configure():
+    global State
+    State = Reads
+
+
+def create():
+    state = State()
+    state.rebound = Quiet()
+    return state
+
+
+class Opens:
+    def open(self):
+        self.ns_opened = types.SimpleNamespace()
+
+    def reset(self):
+        self.ns_opened.opened = Quiet()
+"#;
+
+/// What another module does to [`OPEN_LOADS`]'s names: stores through a parameter of the class,
+/// of a value of no type and of an object at hand, into the module's global, and into a class
+/// whose instances may hold no value of their own yet.
+const OPEN_LOADS_OTHER: &str = r#"import pkg.open_loads
+from pkg.open_loads import Reads, Shared
+
+
+def use(shared: Shared, reads):
+    shared.ns_shared = reads
+
+
+def swap(shared: Shared):
+    shared.ns_typed = Reads()
+
+
+def rebind(reads):
+    pkg.open_loads.NS_GLOBAL = reads
+    pkg.open_loads.Opens.ns_opened = reads
+"#;
+
+/// Two attributes whose stores in the class only read each other, so that no store gives either a
+/// type: a store through one is one through a receiver of no class, also in a function that reads
+/// an attribute the other stores type.
+const CROSSED_LOADS: &str = r#"import time
+
+
+class Quiet:
+    def send(self):
+        return 1
+
+
+class Loud:
+    def send(self):
+        time.sleep(1)
+
+
+class Reads:
+    def __init__(self):
+        self.crossed = Loud()
+
+    async def handle(self):
+        self.crossed.send()  # EFF101 [heuristic]
+
+
+class Crosses:
+    def __init__(self):
+        self.first = Quiet()
+        self.last = None
+
+    def cross(self):
+        self.ns_left, self.ns_right = self.ns_right, self.ns_left
+
+    def reset(self):
+        self.last = self.first
+        self.ns_left.crossed = Quiet()
+
+
+def link(crosses, reads):
+    crosses.ns_left = reads
+"#;
+
+#[test]
+fn a_store_through_a_receiver_read_from_one_name_binds_on_what_its_stores_give() {
+    check_marks("one_load", &[("pkg/one_load.py", ONE_LOAD)], &["EFF101"]);
+}
+
+#[test]
+fn a_store_through_a_name_that_may_hold_another_object_leaves_the_read_one_candidate() {
+    check_marks(
+        "open_loads",
+        &[
+            ("pkg/open_loads.py", OPEN_LOADS),
+            ("pkg/open_loads_other.py", OPEN_LOADS_OTHER),
+            ("pkg/crossed_loads.py", CROSSED_LOADS),
+        ],
+        &["EFF101"],
+    );
+}
+
 /// Attributes only methods other than `__init__` store (`setup_method`, `connect`), or only
 /// other receivers of the class: the join of every store types them where a read before the
 /// stores run finds nothing, also a store that reads the attribute another store of the same

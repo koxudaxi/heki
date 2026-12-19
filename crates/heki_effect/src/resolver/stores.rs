@@ -13,8 +13,8 @@
 use super::init_containers::Paths;
 use super::{
     ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, ClassDecorator, ClassStore,
-    ConstructionFacts, ConstructionSite, HookSite, InitStep, KeyKind, ModuleDecls, NewStore,
-    ParamGlobal, ProjectDecls, RestoreStores, RestoredBy, StateKeys, StoreDependency,
+    ConstructionFacts, ConstructionSite, HookSite, InitStep, KeyKind, MemberRead, ModuleDecls,
+    NewStore, ParamGlobal, ProjectDecls, RestoreStores, RestoredBy, StateKeys, StoreDependency,
     StoreFallbacks, StoreTarget, StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx,
     UnsetPath, aliases_of, is_any_callable, is_any_module, is_summarized_function,
     kept_in_declarations, names_in_one, of_any_class, own_class_swap, self_aliases, tables,
@@ -825,6 +825,9 @@ struct Foreign {
     unnamed: BTreeSet<String>,
     untyped: BTreeSet<String>,
     untyped_on_instances: BTreeSet<String>,
+    untyped_on: BTreeMap<String, BTreeSet<String>>,
+    through_loads: BTreeMap<String, BTreeSet<(String, String)>>,
+    unfollowed: BTreeSet<String>,
     untyped_callables: BTreeSet<String>,
     param_callables: BTreeSet<(String, u8, String)>,
     param_globals: BTreeMap<(String, u8, String), ForeignStore>,
@@ -917,6 +920,9 @@ impl Foreign {
             unnamed: self.unnamed,
             untyped_attrs: self.untyped,
             untyped_on_instances: self.untyped_on_instances,
+            untyped_on: self.untyped_on,
+            through_loads: self.through_loads,
+            unfollowed: self.unfollowed,
             untyped_callables: self.untyped_callables,
             param_callables: self.param_callables,
             untyped_any_callables: self.untyped_any_callables,
@@ -954,6 +960,9 @@ impl Foreign {
             && out.attrs.is_empty()
             && out.unnamed.is_empty()
             && out.untyped_attrs.is_empty()
+            && out.untyped_on.is_empty()
+            && out.through_loads.is_empty()
+            && out.unfollowed.is_empty()
             && out.through_globals.is_empty()
             && !out.untyped_unnamed
             && out.untyped_deleted.is_empty()
@@ -1025,6 +1034,22 @@ pub(super) fn record(
     decls: &mut ModuleDecls,
     kept: &KeptTypes,
 ) {
+    let by_calls = decls.stores_elsewhere.take().map(|s| s.unfollowed);
+    record_stores(input, project, kb, decls, kept);
+    if let Some(names) = by_calls {
+        let stores = decls.stores_elsewhere.get_or_insert_default();
+        stores.unfollowed.extend(names);
+    }
+}
+
+/// [`record`], but for the names pass 1 lists in [`StoresElsewhere::unfollowed`].
+fn record_stores(
+    input: &ModuleInput<'_>,
+    project: &ProjectDecls,
+    kb: &EffectiveEcosystemKb,
+    decls: &mut ModuleDecls,
+    kept: &KeptTypes,
+) {
     let cx = TypeCtx::new(input, project, kb);
     record_restore_facts(input, &cx, decls);
     record_construction_facts(input, &cx, decls);
@@ -1062,12 +1087,18 @@ pub(super) fn record(
             };
             let mut own = Joins::default();
             let classifier = Classifier::new(&cx0, decls, s, &types, &declared, &unfixed);
-            classifier.classify(&mut own, &mut foreign);
+            let waiting = classifier.classify(&mut own, &mut foreign);
             changed.extend(classifier.changed_globals());
             let named = first_reads.consulted.take().into_iter().collect();
             let trace = first_reads.recorder.take();
             let trace = alone.then(|| earlier.iter().cloned().chain(trace).collect());
-            first.push(First { own, named, trace });
+            let waiting = waiting.then_some(types);
+            first.push(First {
+                own,
+                named,
+                trace,
+                waiting,
+            });
         }
         let (decided, fallbacks) = decide(
             input,
@@ -1860,11 +1891,15 @@ struct First {
     /// The reads its inference made ([`Trace`]), when they are all it made: `None` when it ran
     /// another function's inference, which an earlier one may have run and kept.
     trace: Option<Trace>,
+    /// Its types, when some of its stores wait for a receiver's type ([`Classifier::waits`]).
+    waiting: Option<Rc<Inferred>>,
 }
 
 /// The types the module's stores give, from their first round (`first`), and the first round's
 /// where they differ. What the functions reading names being decided store into other modules
-/// joins `foreign`, through receivers typed as the decided types type them.
+/// joins `foreign`, through receivers typed as the decided types type them. A store whose
+/// receiver waits for its type ([`Classifier::waits`]) joins it as the last inference of its
+/// function types the receiver, or as one through a receiver of no class where that types none.
 ///
 /// A function is inferred again only when a read it made gives something else: a visit of the
 /// fixpoint first asks the reads of the function's last inference (the first round's, for the
@@ -1900,6 +1935,16 @@ fn decide(
     let nodes: Vec<usize> = (0..fns.len())
         .filter(|&i| !first[i].named.is_disjoint(&targets))
         .collect();
+    let waited = |cx: &TypeCtx<'_>, i: usize, types: &Inferred, foreign: &mut Foreign| {
+        Classifier::new(cx, decls, &fns[i], types, declared, unfixed).classify_waiting(foreign);
+    };
+    let cx0 = TypeCtx::new(input, project, kb);
+    for (i, f) in first.iter().enumerate() {
+        let node = nodes.binary_search(&i).is_ok();
+        if let Some(types) = f.waiting.as_ref().filter(|_| !node) {
+            waited(&cx0, i, types, foreign);
+        }
+    }
     if nodes.is_empty() {
         return (round0.decide(decls), None);
     }
@@ -1960,6 +2005,9 @@ fn decide(
         .iter()
         .map(|&i| Some((first[i].trace.clone()?, first[i].own.clone())))
         .collect();
+    // The types of that inference, when some of the function's stores wait for a receiver's.
+    let mut waiting: Vec<Option<Rc<Inferred>>> =
+        nodes.iter().map(|&i| first[i].waiting.clone()).collect();
     // Each visit also joins what the function stores into other modules: a receiver a read of
     // a name being decided types (`self.base.client = v`) is typed only here.
     let solved = fixpoint(&budget, spec, |i, _: &Facts<Joins>| {
@@ -1970,7 +2018,9 @@ fn decide(
             _ => {
                 // The inference makes again the reads a replay stopping part way made.
                 deciding.consulted.borrow_mut().clear();
-                let own = infer_stores(&cx, decls, &fns[nodes[i]], declared, unfixed, foreign);
+                let own;
+                (own, waiting[i]) =
+                    infer_stores(&cx, decls, &fns[nodes[i]], declared, unfixed, foreign);
                 last[i] = Some((deciding.recorder.take(), own.clone()));
                 own
             }
@@ -2002,6 +2052,11 @@ fn decide(
             // they do, so the stores into other modules are classified once more under them,
             // past the functions an inference with the same reads classified already.
             deciding.joins.replace(round0.clone());
+            for (&i, types) in nodes.iter().zip(&waiting) {
+                for types in first[i].waiting.iter().chain(types) {
+                    waited(&cx, i, types, foreign);
+                }
+            }
             for (&i, last) in nodes.iter().zip(&last) {
                 let inferred = [first[i].trace.as_deref(), last.as_ref().map(|(t, _)| &**t)];
                 if !inferred
@@ -2009,13 +2064,21 @@ fn decide(
                     .flatten()
                     .any(|trace| deciding.replays(trace))
                 {
-                    infer_stores(&cx, decls, &fns[i], declared, unfixed, foreign);
+                    let (_, types) = infer_stores(&cx, decls, &fns[i], declared, unfixed, foreign);
+                    if let Some(types) = types {
+                        waited(&cx, i, &types, foreign);
+                    }
                     deciding.recorder.take();
                 }
             }
             return (round0.decide(decls), None);
         }
     };
+    for (&i, types) in nodes.iter().zip(&waiting) {
+        if let Some(types) = types {
+            waited(&cx, i, types, foreign);
+        }
+    }
     drop(cx);
     let joins = deciding.joins.into_inner();
     let decided = joins.decide(decls);
@@ -2033,7 +2096,8 @@ fn decide(
 }
 
 /// What `s` stores, inferred under what the reads of `cx` give now; what it stores into other
-/// modules joins `foreign`.
+/// modules joins `foreign`. Its types too, when some of its stores wait for a receiver's
+/// ([`Classifier::waits`]).
 fn infer_stores(
     cx: &TypeCtx<'_>,
     decls: &ModuleDecls,
@@ -2041,12 +2105,13 @@ fn infer_stores(
     declared: &dyn Fn(&str) -> Option<Ty>,
     unfixed: &Unfixed<'_>,
     foreign: &mut Foreign,
-) -> Joins {
+) -> (Joins, Option<Rc<Inferred>>) {
     cx.forget_inferred();
     let types = cx.infer_types(s.f);
     let mut own = Joins::default();
-    Classifier::new(cx, decls, s, &types, declared, unfixed).classify(&mut own, foreign);
-    own
+    let classifier = Classifier::new(cx, decls, s, &types, declared, unfixed);
+    let waiting = classifier.classify(&mut own, foreign);
+    (own, waiting.then_some(types))
 }
 
 /// What each function of the fixpoint stores into (its fact, `slots`) and the names being
@@ -3939,9 +4004,11 @@ impl<'c, 'f> Classifier<'c, 'f> {
     }
 
     /// Join the function's stores into the module's (`own`) and into what the module stores
-    /// into other modules (`foreign`).
-    fn classify(&self, own: &mut Joins, foreign: &mut Foreign) {
+    /// into other modules (`foreign`). Whether some of its stores wait for a receiver's type
+    /// ([`Self::waits`]): they join nothing ([`Self::classify_waiting`]).
+    fn classify(&self, own: &mut Joins, foreign: &mut Foreign) -> bool {
         let f = self.s.f;
+        let mut waiting = false;
         let mut out = Sink { own, foreign };
         let mut namespaces: Vec<(VarId, VarId)> = Vec::new();
         let blocks = f.blocks.iter();
@@ -3954,6 +4021,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     continue;
                 }
                 let rebinds = self.unfixed.rebinds(self.s, block, inst, name);
+                self.unfollowed_value(out.foreign, name, *value);
                 let value = self.global_value(name, *value, rebinds);
                 let value = value.as_ref().map(Option::as_ref);
                 out.own.store(target, f.is_module_body, value);
@@ -3990,6 +4058,10 @@ impl<'c, 'f> Classifier<'c, 'f> {
             }
             let op = attr_op(&inst.kind, |v| self.vals.get(&v), |v| self.key_name(v));
             if let Some(AttrOp::Store { obj, name, .. }) = &op {
+                if self.waits(*obj, name) {
+                    waiting = true;
+                    continue;
+                }
                 self.on_class(&mut out, *obj, name, inst.span);
                 self.library_state(&mut out, *obj, name);
             }
@@ -4022,15 +4094,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     name: AttrName::Named(attr),
                     value,
                     guarded,
-                }) => {
-                    let shape = &self.s.shape;
-                    let loads_it = |k: &InstKind| matches!(k, InstKind::AttrLoad { obj: o, attr: a, .. } if *a == attr && shape.copy_root(*o) == shape.copy_root(obj));
-                    if self.in_place(value, loads_it) {
-                        self.named_in_place(&mut out, obj, &attr, guarded);
-                    } else {
-                        self.named(&mut out, obj, &attr, value, guarded);
-                    }
-                }
+                }) => self.named_or_in_place(&mut out, obj, &attr, value, guarded),
                 Some(AttrOp::Store {
                     obj,
                     name: AttrName::OneOf(names),
@@ -4074,6 +4138,173 @@ impl<'c, 'f> Classifier<'c, 'f> {
             // type.
             let added = added.open_means(Rc::new(Added::unknown()));
             self.changed_in_place(&mut out, load, &added);
+        }
+        waiting
+    }
+
+    /// Joins the stores [`Self::classify`] leaves waiting, whose receivers the function's last
+    /// inference types as no value: each is one through a receiver of no class.
+    fn classify_waiting(&self, foreign: &mut Foreign) {
+        // A receiver of no class holds no instance of a class of the module.
+        let own = &mut Joins::default();
+        let mut out = Sink { own, foreign };
+        for inst in insts(self.s.f) {
+            let op = attr_op(&inst.kind, |v| self.vals.get(&v), |v| self.key_name(v));
+            if let Some(AttrOp::Store {
+                obj,
+                name: name @ AttrName::Named(attr),
+                value,
+                guarded,
+            }) = &op
+                && self.waits(*obj, name)
+            {
+                self.on_class(&mut out, *obj, name, inst.span);
+                self.library_state(&mut out, *obj, name);
+                self.named_or_in_place(&mut out, *obj, attr, *value, *guarded);
+            }
+        }
+    }
+
+    /// Whether a store of the attribute `name` of `obj` waits for the type of its receiver: one
+    /// read from one attribute or global ([`Self::one_load`]) the inference gives no value but
+    /// `None` yet. While the types of the names being decided are still found (`self._local`
+    /// before a store of it is typed) such a store would bind on any object.
+    fn waits(&self, obj: VarId, name: &AttrName<'_>) -> bool {
+        let project = self.cx.project;
+        // A global of a project module no store types yet is typed as its name.
+        let none = |t: &Ty| match t {
+            Ty::Ref(fqn) => project.module(fqn).is_none() && !project.is_project_class(fqn),
+            _ => {
+                let members = t.members();
+                !members.is_empty() && members.iter().all(|o| o.class == "builtins.NoneType")
+            }
+        };
+        matches!(name, AttrName::Named(_))
+            && self.types.ty(obj).is_none_or(none)
+            && self.one_load(obj).is_some()
+    }
+
+    /// The class `v` is an instance of when the function makes it by calling the class by its
+    /// name, or as a member of its module: one an annotation, a return or an attribute types
+    /// may be an instance of a subclass.
+    fn made(&self, v: VarId) -> Option<&str> {
+        let shape = &self.s.shape;
+        let Some(Ty::Inst(o)) = self.types.ty(v) else {
+            return None;
+        };
+        let class = o.class.as_str();
+        let named = match &shape.inst(shape.copy_root(v))?.kind {
+            InstKind::Call {
+                callee_var: Some(c),
+                ..
+            } => self.fixed_name(*c) && matches!(self.types.ty(*c), Some(Ty::Ref(c)) if c == class),
+            InstKind::MethodCall { recv, method, .. } => {
+                let member = format!(".{method}");
+                self.fixed_name(*recv)
+                    && matches!(self.types.ty(*recv), Some(Ty::Ref(m)) if class.strip_prefix(m.as_str()) == Some(&member))
+            }
+            _ => false,
+        };
+        named.then_some(class)
+    }
+
+    /// Whether `v` is read from no global an import of the module binds and the module binds
+    /// again ([`ModuleDecls::fixed_import`]), which may hold another object than the import's.
+    fn fixed_name(&self, v: VarId) -> bool {
+        match self
+            .s
+            .shape
+            .inst(self.s.shape.copy_root(v))
+            .map(|i| &i.kind)
+        {
+            Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => {
+                !self.decls.imports.contains_key(name) || self.decls.fixed_import(name).is_some()
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether the code at hand says which object `v` is: one the function makes
+    /// ([`Self::made`]), its own parameter, typed by its annotation (R2), or a literal, on each
+    /// side of one choice (`target or SimpleNamespace()`). What is read from an attribute, a
+    /// global or a container, or returned by a call, is what the types say only while no code
+    /// stores another object there.
+    fn at_hand(&self, v: VarId) -> bool {
+        let (f, shape, project) = (self.s.f, &self.s.shape, self.cx.project);
+        // A `__new__` of a project class may return another object.
+        let exact = |c: &str| {
+            !project.is_project_class(c) || project.constructs_exactly(c, self.cx.asker())
+        };
+        super::binding::choices(shape, f, v).all(|v| {
+            super::binding::own_param(f, v).is_some()
+                || matches!(shape.inst(v).map(|i| &i.kind), Some(InstKind::Const { .. }))
+                || self.made(v).is_some_and(exact)
+        })
+    }
+
+    /// The classes (canonical) of the receiver `obj` when it is an instance of project classes at
+    /// hand ([`Self::at_hand`]): the method's `self`, also in a function nested in it, a
+    /// parameter, or one the function makes.
+    fn project_instance(&self, obj: VarId) -> Option<Vec<String>> {
+        let project = self.cx.project;
+        if let Some((class, selfs)) = &self.s.selfs
+            && selfs.contains(&obj)
+        {
+            let class = format!("{}.{class}", self.cx.module_name());
+            return Some(vec![project.canonical(&class)]);
+        }
+        let members = self.types.ty(obj)?.members();
+        let of_project =
+            !members.is_empty() && members.iter().all(|o| project.is_project_class(&o.class));
+        (of_project && self.at_hand(obj)).then(|| {
+            members
+                .iter()
+                .map(|o| project.canonical(&o.class))
+                .collect()
+        })
+    }
+
+    /// What `obj` is read from, through copies, when that is one attribute of an instance of
+    /// project classes at hand (`self.target`), or a global of the module: the classes
+    /// (canonical) or the module, and the name ([`StoresElsewhere::through_loads`]).
+    fn one_load(&self, obj: VarId) -> Option<(Vec<String>, &str)> {
+        let shape = &self.s.shape;
+        match &shape.inst(shape.copy_root(obj))?.kind {
+            InstKind::AttrLoad { obj: on, attr, .. } => Some((self.project_instance(*on)?, attr)),
+            InstKind::LoadGlobal { name, .. } => {
+                Some((vec![self.cx.module_name().to_owned()], name))
+            }
+            _ => None,
+        }
+    }
+
+    /// Notes the name `name` of a global or an attribute bound to a value whose type heki reads
+    /// from where code may have stored another object ([`Self::at_hand`],
+    /// [`StoresElsewhere::unfollowed`]). A value of no type leaves the name none, and a
+    /// store through an instance of a builtin type raises.
+    fn unfollowed_value(&self, foreign: &mut Foreign, name: &str, value: VarId) {
+        let instance = |t: &Ty| (t.members().iter()).any(|o| !o.class.starts_with("builtins."));
+        if self.types.ty(value).is_some_and(instance) && !self.at_hand(value) {
+            foreign.unfollowed.insert(name.to_owned());
+        }
+    }
+
+    /// [`Self::named`], or [`Self::named_in_place`] where the value is the attribute's own
+    /// changed in place.
+    fn named_or_in_place(
+        &self,
+        out: &mut Sink<'_>,
+        obj: VarId,
+        attr: &str,
+        value: VarId,
+        guarded: Guard,
+    ) {
+        let shape = &self.s.shape;
+        let loads_it = |k: &InstKind| matches!(k, InstKind::AttrLoad { obj: o, attr: a, .. } if *a == attr && shape.copy_root(*o) == shape.copy_root(obj));
+        if self.in_place(value, loads_it) {
+            self.named_in_place(out, obj, attr, guarded);
+        } else {
+            self.named(out, obj, attr, value, guarded);
         }
     }
 
@@ -4695,33 +4926,6 @@ impl<'c, 'f> Classifier<'c, 'f> {
             (None, [instance, rest @ ..]) if through_class => (*instance, rest),
             _ => (recv, positional),
         };
-        // The class of an argument the function constructs by calling the class itself, by its
-        // name or as a member of its module: one an annotation, a return or an attribute types
-        // may be an instance of a subclass.
-        let shape = &self.s.shape;
-        let class_of = |v: VarId| {
-            let made = match shape.inst(shape.copy_root(v)).map(|i| &i.kind) {
-                Some(InstKind::Call {
-                    callee_var: Some(c),
-                    ..
-                }) => self.types.ty(*c).map(|t| (t, None)),
-                Some(InstKind::MethodCall { recv, method, .. }) => {
-                    self.types.ty(*recv).map(|t| (t, Some(method)))
-                }
-                _ => None,
-            };
-            match (self.types.ty(v), made) {
-                (Some(Ty::Inst(o)), Some((Ty::Ref(c), None))) if o.class == *c => {
-                    Some(o.class.clone())
-                }
-                (Some(Ty::Inst(o)), Some((Ty::Ref(m), Some(name))))
-                    if o.class.strip_prefix(m.as_str()) == Some(&format!(".{name}")) =>
-                {
-                    Some(o.class.clone())
-                }
-                _ => None,
-            }
-        };
         let passed = |case: &heki_kb::ArgCase| {
             let by_name = (case.param.as_ref())
                 .and_then(|p| kwargs.iter().find(|(k, _)| k.as_ref() == Some(p)))
@@ -4731,7 +4935,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
         let keeps = |case: &heki_kb::ArgCase| {
             let at = passed(case);
             let fact = heki_kb::ArgFact {
-                class: at.and_then(class_of),
+                class: at.and_then(|v| self.made(v)).map(str::to_owned),
                 ..heki_kb::ArgFact::default()
             };
             at.is_some() && case.holds(&fact, heki_kb::sqlite::UriFlag::Off)
@@ -4965,6 +5169,32 @@ impl<'c, 'f> Classifier<'c, 'f> {
         (self.types.ty(obj)).is_none_or(|t| !t.members().is_empty())
     }
 
+    /// The classes outside the project the receiver `obj` is an instance of, when inference
+    /// types it as an instance of such classes and nothing else (`threading.local()`,
+    /// `types.SimpleNamespace()`, an `argparse.Namespace` parameter) and it is at hand
+    /// ([`Self::at_hand`]) or read from one attribute or global ([`Self::one_load`]): no class
+    /// of any object (`Any`, `object`), no value whose class may be another (an open value:
+    /// [`Ty::is_open`]), and no value that may be a class object ([`Self::may_be_class`]:
+    /// `type`, `Callable`, a protocol). A store through it binds on an object of those classes,
+    /// which is an instance of a project class only where
+    /// [`ProjectDecls::library_object_may_be`] says one may be; `None` binds none (the store
+    /// raises).
+    fn library_instance(&self, obj: VarId) -> Option<Vec<String>> {
+        let project = self.cx.project;
+        let t = self.types.ty(obj).filter(|t| !t.is_open())?;
+        let outside = |o: &Obj| !project.is_project_class(&o.class) && !of_any_class(&o.class);
+        let members = t.members();
+        let classes: Vec<String> = (members.iter())
+            .filter(|o| o.class != "builtins.NoneType")
+            .map(|o| o.class.clone())
+            .collect();
+        let known = !classes.is_empty()
+            && members.iter().all(outside)
+            && !self.may_be_class(obj)
+            && (self.at_hand(obj) || self.one_load(obj).is_some());
+        known.then_some(classes)
+    }
+
     /// The fqn of the global of a project module the receiver `obj` reads, which inference
     /// types as no value: what the global holds is not known before every module's stores are
     /// ([`StoresElsewhere::through_globals`]).
@@ -5017,6 +5247,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             copy,
             var: value,
         };
+        self.unfollowed_value(out.foreign, attr, value);
         self.store_through(out, obj, attr, stored, global, guarded);
     }
 
@@ -5183,11 +5414,17 @@ impl<'c, 'f> Classifier<'c, 'f> {
 
     /// A store of a value `value` in the attribute `attr` of what `obj` holds; `global` is
     /// what it binds when `obj` is the module itself. A receiver of no class heki knows may be
-    /// an instance of any class ([`StoresElsewhere::untyped_attrs`]), also of one whose
+    /// an instance of any class ([`StoresElsewhere::untyped_attrs`]); one of classes outside the
+    /// project only binds on an object of them ([`StoresElsewhere::untyped_on`],
+    /// [`Self::library_instance`]). Either may be an instance of one whose
     /// `__setattr__` rejects stores when the store gets past it
     /// ([`StoresElsewhere::untyped_past_guard`]). One reading a global of a project module is
     /// noted by the global too, for the classes it holds to be found later
-    /// ([`StoresElsewhere::through_globals`]).
+    /// ([`StoresElsewhere::through_globals`]). One of a class heki types, read from one
+    /// attribute or global ([`Self::one_load`]), is noted with that name: code may have stored
+    /// another object there ([`StoresElsewhere::through_loads`]). One through any receiver but
+    /// the `self` of a constructor leaves the name one whose values heki does not follow
+    /// ([`StoresElsewhere::unfollowed`]).
     fn store_through(
         &self,
         out: &mut Sink<'_>,
@@ -5207,12 +5444,37 @@ impl<'c, 'f> Classifier<'c, 'f> {
             .then(|| self.own_param_of(obj))
             .flatten()
             .filter(|_| self.s.f.owner_class_qualname.is_none());
+        let library = (holders.is_empty()).then(|| self.library_instance(obj));
+        if library != Some(None)
+            && let Some((owners, read)) = self.one_load(obj)
+        {
+            let through = out
+                .foreign
+                .through_loads
+                .entry(attr.to_owned())
+                .or_default();
+            through.extend(owners.into_iter().map(|o| (o, read.to_owned())));
+        }
+        let own = |h: &Holder<'_>| matches!(h, Holder::Own { .. });
+        let on_self = |(_, selfs): &(&str, FxHashSet<VarId>)| selfs.contains(&obj);
+        let constructs = self.s.at_init && self.s.selfs.as_ref().is_some_and(on_self);
+        if !holders.is_empty() && !(holders.iter().all(own) && constructs) {
+            out.foreign.unfollowed.insert(attr.to_owned());
+        }
         if holders.is_empty() {
-            out.foreign.untyped.insert(attr.to_owned());
             // Through a global, the store is filed under the classes the global holds
             // ([`ProjectDecls::file_stores_through_globals`]).
             if self.class_objects(obj).is_empty() && self.global_receiver(obj).is_none() {
                 (out.foreign.untyped_on_instances).insert(attr.to_owned());
+            }
+            match library.flatten() {
+                Some(classes) => {
+                    let on = out.foreign.untyped_on.entry(attr.to_owned()).or_default();
+                    on.extend(classes);
+                }
+                None => {
+                    out.foreign.untyped.insert(attr.to_owned());
+                }
             }
             if guarded == Guard::Skipped {
                 out.foreign.untyped_past_guard.insert(attr.to_owned());
@@ -6611,6 +6873,16 @@ pub(super) struct Elsewhere {
     /// ([`StoresElsewhere::untyped_on_instances`]), with the code that sees the store
     /// ([`seen_by`]).
     untyped_on_instances: Metered<FxHashMap<String, Asker>, tables::ElsewhereUntypedOnInstances>,
+    /// The attributes some module stores through a receiver of classes outside the project
+    /// only, with those classes ([`StoresElsewhere::untyped_on`]).
+    untyped_on: Metered<FxHashMap<String, FxHashSet<String>>, tables::ElsewhereUntypedOn>,
+    /// The attributes some module stores through a receiver read from an attribute or a global,
+    /// with its class or module and its name ([`StoresElsewhere::through_loads`]).
+    through_loads:
+        Metered<FxHashMap<String, FxHashSet<(String, String)>>, tables::ElsewhereThroughLoads>,
+    /// The names some module stores a value in that heki does not follow
+    /// ([`StoresElsewhere::unfollowed`]).
+    unfollowed: Metered<FxHashSet<String>, tables::ElsewhereUnfollowed>,
     /// The attributes some module stores a named object to through a receiver of no class
     /// ([`StoresElsewhere::untyped_callables`]), with the code that sees the store ([`seen_by`]).
     untyped_callables: Metered<FxHashMap<String, Asker>, tables::ElsewhereUntypedCallables>,
@@ -6946,6 +7218,11 @@ impl Elsewhere {
         out.extend(untyped.map(|attr| untyped_key(attr)));
         let on_any = changed_keys(&self.untyped_on_instances, &after.untyped_on_instances);
         out.extend(on_any.into_iter().map(|attr| untyped_key(attr)));
+        let unfollowed = names_in_one(&self.unfollowed, &after.unfollowed);
+        out.extend(unfollowed.map(|name| untyped_key(name)));
+        let untyped_on = changed_keys(&self.untyped_on, &after.untyped_on);
+        let through = changed_keys(&self.through_loads, &after.through_loads);
+        out.extend((untyped_on.iter().chain(&through)).map(|attr| untyped_key(attr)));
         let callables = changed_keys(&self.untyped_callables, &after.untyped_callables);
         out.extend(callables.into_iter().map(|attr| untyped_callable_key(attr)));
         let any = changed_keys(&self.untyped_any_callables, &after.untyped_any_callables);
@@ -7078,6 +7355,15 @@ impl ProjectDecls {
                     Asker::of(m.test_module),
                 );
             }
+            for (attr, classes) in &stores.untyped_on {
+                let on = out.untyped_on.entry(attr.clone()).or_default();
+                on.extend(classes.iter().cloned());
+            }
+            for (attr, reads) in &stores.through_loads {
+                let through = out.through_loads.entry(attr.clone()).or_default();
+                through.extend(reads.iter().cloned());
+            }
+            out.unfollowed.extend(stores.unfollowed.iter().cloned());
             for attr in &stores.untyped_callables {
                 seen_by(
                     out.untyped_callables.entry(attr.clone()),
@@ -7803,12 +8089,33 @@ impl ProjectDecls {
         (self.elsewhere.untyped_any_callables.get(attr)).is_some_and(|by| sees(*by, asker))
     }
 
-    /// Whether some module stores `attr` by name through a receiver of no class heki knows
-    /// ([`StoresElsewhere::untyped_attrs`]): [`Self::attr_stored_untyped`] without the stores
-    /// under a name heki cannot read.
+    /// Whether some module stores `attr` by name through a receiver of no project class
+    /// ([`StoresElsewhere::untyped_attrs`], [`StoresElsewhere::untyped_on`]):
+    /// [`Self::attr_stored_untyped`] without the stores under a name heki cannot read.
     pub(super) fn attr_stored_untyped_by_name(&self, attr: &str) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_key(attr)));
+        self.elsewhere.untyped_attrs.contains(attr) || self.elsewhere.untyped_on.contains_key(attr)
+    }
+
+    /// Whether some module stores `attr` by name through a receiver that may hold an instance of
+    /// a class of `family` (project classes): one of no class heki knows
+    /// ([`StoresElsewhere::untyped_attrs`]), or one of classes outside the project an object of
+    /// which may be such an instance ([`StoresElsewhere::untyped_on`],
+    /// [`Self::library_object_may_be`]). As for a receiver of a project class, a store through
+    /// an object whose class or namespace code replaced with another's (`ns.__class__ = Store`,
+    /// `ns.__dict__ = store.__dict__`) binds on an object of the class heki types.
+    pub(super) fn attr_stored_untyped_on(
+        &self,
+        family: &[String],
+        attr: &str,
+        kb: &EffectiveEcosystemKb,
+    ) -> bool {
+        self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_key(attr)));
+        let may_be = |classes: &FxHashSet<String>| {
+            (classes.iter()).any(|c| self.library_object_may_be(c, family, kb))
+        };
         self.elsewhere.untyped_attrs.contains(attr)
+            || self.elsewhere.untyped_on.get(attr).is_some_and(may_be)
     }
 
     /// Whether a module whose stores the code `asker` names sees stores `attr` through a receiver of
@@ -8347,26 +8654,86 @@ impl ProjectDecls {
     /// `__getattr__` nor `__getattribute__`, no code binds one of those hooks once the body has
     /// run ([`Self::bound_after_body`]), no store binds the name through a receiver that may be
     /// a class object (`Owner.client = v`, `cls.client = v`, [`Self::bound_on_classes`]), and no
-    /// module stores the name through a receiver of no class heki knows
-    /// ([`Self::attr_stored_untyped_by_name`]). A store under a name of unknown value binds none
-    /// of them, and a base outside the project or a metaclass binds none either (R1). The answer
-    /// is kept for the life of the indexes, as [`Self::found_before_stores`]'s.
-    pub(crate) fn reads_only_stored(&self, class: &str, attr: &str) -> bool {
+    /// module stores the name through a receiver that may hold such an instance
+    /// ([`Self::attr_stored_untyped_on`], [`Self::stored_through_open_load`]). A store under a
+    /// name of unknown value binds none of them, and a base outside the project or a metaclass
+    /// binds none either (R1). The answer is kept for the life of the indexes, as
+    /// [`Self::found_before_stores`]'s.
+    pub(crate) fn reads_only_stored(
+        &self,
+        class: &str,
+        attr: &str,
+        kb: &EffectiveEcosystemKb,
+    ) -> bool {
         let class = self.canonical(class);
         let key = (class.clone(), attr.to_owned());
         self.kept(&self.reads_only_stored, key, || {
-            let hooks = ["__getattr__", "__getattribute__"];
             let family = self.instance_family(&class);
-            let binds_code = |d: &ClassDecl| {
-                d.code_attrs.contains(attr) || hooks.iter().any(|h| d.body_binds(h))
-            };
-            !self.attr_stored_untyped_by_name(attr)
-                && !self.bound_on_classes(attr, Asker::Tests)
-                && !(hooks.iter()).any(|h| self.bound_after_body(&family, h, Asker::Tests))
-                && !(family.iter())
-                    .filter_map(|c| self.class(c))
-                    .any(binds_code)
+            !self.attr_stored_untyped_on(&family, attr, kb)
+                && !self.bound_past_instances(&family, attr)
+                && !self.stored_through_open_load(attr)
         })
+    }
+
+    /// Whether a read of `attr` on an instance of a class of `family` that holds no value of its
+    /// own may find one: the body of one binds the name to more than a constant or a display, or
+    /// defines `__getattr__` or `__getattribute__`, code binds one of those hooks once the body
+    /// has run, or a store may bind the name through a class object.
+    fn bound_past_instances(&self, family: &[String], attr: &str) -> bool {
+        let hooks = ["__getattr__", "__getattribute__"];
+        let binds_code =
+            |d: &ClassDecl| d.code_attrs.contains(attr) || hooks.iter().any(|h| d.body_binds(h));
+        self.bound_on_classes(attr, Asker::Tests)
+            || (hooks.iter()).any(|h| self.bound_after_body(family, h, Asker::Tests))
+            || (family.iter())
+                .filter_map(|c| self.class(c))
+                .any(binds_code)
+    }
+
+    /// Whether some module stores `attr` through a receiver read from an attribute or a global
+    /// ([`StoresElsewhere::through_loads`]) where heki does not know every object that name may
+    /// hold: the receiver may then be any object, as one of no class heki knows. It knows them
+    /// for an attribute with an annotation (R2), for one only the constructor of one class of
+    /// the family stores, where every store of the name in the project is a constructor's
+    /// through `self`, and for a global only its module stores, each binding an object at hand
+    /// ([`StoresElsewhere::unfollowed`]). No `__getattribute__` may answer the read of an
+    /// attribute, and one an instance may lack ([`Self::held_once_built`]) must find nothing past
+    /// the instance ([`Self::bound_past_instances`]). The answer is kept for the life of the
+    /// indexes, as [`Self::found_before_stores`]'s.
+    fn stored_through_open_load(&self, attr: &str) -> bool {
+        self.kept(&self.through_open_loads, attr.to_owned(), || {
+            self.any_open_load(attr)
+        })
+    }
+
+    /// [`Self::stored_through_open_load`], found anew.
+    fn any_open_load(&self, attr: &str) -> bool {
+        self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_key(attr)));
+        let followed = |name: &str| {
+            !self.attr_stored_untyped_by_name(name) && !self.elsewhere.unfollowed.contains(name)
+        };
+        let open = |(owner, read): &(String, String)| {
+            if self.class(owner).is_none() {
+                return !followed(read);
+            }
+            match self.member_read(owner, read, false, Asker::Tests) {
+                Some(MemberRead::Declared(_)) => false,
+                Some(MemberRead::Stored) => {
+                    let family = self.instance_family(owner);
+                    let stores = |c: &&String| {
+                        self.class(c)
+                            .is_some_and(|d| d.attr_stores.iter().any(|(a, _)| **a == **read))
+                    };
+                    !followed(read)
+                        || family.iter().filter(stores).count() > 1
+                        || self.hooks_every_read(&family, Asker::Tests)
+                        || (self.bound_past_instances(&family, read)
+                            && !self.held_once_built(owner, read))
+                }
+                None => true,
+            }
+        };
+        (self.elsewhere.through_loads.get(attr)).is_some_and(|reads| reads.iter().any(open))
     }
 
     /// Whether every instance of the project class `class` holds its own `attr` once its
