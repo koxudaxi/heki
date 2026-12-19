@@ -276,6 +276,23 @@ containers with the original, so only rebinding its attributes constructs it
 (`copied.data_types = [...]`); `copied.data_types.append(x)` changes the original's list and is
 reported. `fresh-objects = "report"` reports these writes like any other.
 
+A change in place of a container that another attribute holds too writes that attribute. A
+class whose `__init__` binds an attribute to a parameter as passed (`self.abbrs = abbrs`, the one
+store of the attribute there) holds the container a construction hands it from a typed attribute
+(`AbbrProcessor(self.abbrs)`, by position or keyword): `self.abbrs[k] = v` in the processor writes
+`AbbrExtension.abbrs`, `ext.abbrs.clear()` writes `AbbrProcessor.abbrs`, and a second class handed
+the same attribute shares it with both. The report names the attribute written through. Instances
+of one class share the container when a construction that may run more than once for one holder
+hands it (outside the holder's own `__init__`, or in a loop), or when the class hands its own
+attribute to its constructor (`Node(self.registry)`). The class's own initialization,
+`own-receiver = "allow"`, and `fresh-objects = "allow"` allow none of these changes: the object
+changed is also another's. Rebinding the attribute changes the object holding it alone, and so
+does a change in the initialization of the object handing the container on, through its own
+`self`: it fills the container before it hands it on. Not
+followed: the constructor a `@dataclass` generates, an attribute bound to an entry or a copy of
+a parameter (`self.data = data[key]`, `dict(data)`), and a container handed on by a second
+construction.
+
 The help starts with the contract's `message` and then names up to three allowed writers that
 write the member the report names themselves: public functions and methods an `allowed-writers`
 pattern names (with `forbidden-writers`, every function outside them), by fully qualified name
@@ -311,6 +328,10 @@ Its premises:
   `__enter__`, a lock a helper takes for a call heki sees only as a call, a receiver heki cannot
   tie to the lock's object, a longer chain of private helpers, and a generator returned through
   two plain functions or relayed by another generator count as not holding it.
+- **Shared container**: a change in place through an attribute a construction binds to the
+  container another attribute holds is a write of that attribute (assumption: the attribute
+  keeps what its `__init__` stores while it is changed). Heuristic: one construction handing it is
+  enough.
 - **Through helpers**: a helper's write, read, or call counts at its caller (with
   `attribution = "lexical"`: only a helper changing a typed object it is handed without knowing
   its class). Open: one path of the helper is enough.

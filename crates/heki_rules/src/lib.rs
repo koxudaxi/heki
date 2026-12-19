@@ -1934,6 +1934,9 @@ pub struct ProjectShared {
     pub(crate) function_keys: OnceLock<FxHashMap<String, FuncKey>>,
     /// The functions `MUT201`'s reports can name as allowed writers.
     pub(crate) write_examples: OnceLock<mut_rules::KeptWriteExamples>,
+    /// The attributes that may hold one container at once, which the contracts' targets of
+    /// writes are matched through (read while judging the whole index).
+    pub(crate) shared_holders: OnceLock<mut_rules::SharedHolders>,
     /// `IMP101`'s groups of modules importing each other.
     pub(crate) cycle_groups: OnceLock<imp_rules::ClosedCycles>,
 }
@@ -1982,6 +1985,16 @@ impl ProjectShared {
         differ(&self.owner_rules, &before.owner_rules)
             || differ(&self.boundaries, &before.boundaries)
             || self.ambiguity.differs_from(&before.ambiguity)
+    }
+
+    /// The attribute names whose holders of shared containers ([`mut_rules::SharedHolders`])
+    /// differ between `before` and this state (none when either was never built). A check
+    /// judging the writes an effect boundary forbids reads them at the changes in place of those
+    /// attributes.
+    pub fn shared_holders_moved_from(&self, before: &Self) -> std::collections::BTreeSet<String> {
+        (self.shared_holders.get().zip(before.shared_holders.get()))
+            .map(|(now, then)| now.attrs_moved_from(then))
+            .unwrap_or_default()
     }
 
     /// Whether the targets of the project's imports resolved in `before` and in this state
@@ -2141,6 +2154,12 @@ impl ProjectShared {
                 })
             });
             let readonly = recorded(cx.decls, kept, || mut_rules::ReadOnlyReturns::new(cx));
+            // The holders of shared containers are read from the whole index, which no check
+            // records: built here, so that a keeper can compare them across states
+            // ([`Self::shared_holders_moved_from`]).
+            if cx.selection.is_enabled("EFF201") {
+                mut_rules::shared_holders(cx);
+            }
             let reports = match given {
                 Some(reports) => reports,
                 None => par::each(PROJECT_RULES, judge)

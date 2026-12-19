@@ -199,7 +199,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                         continue;
                     }
                     // Named as the attribution charges the write.
-                    let (charged, hits) = write_hits(cx.decls, key, &rule.targets, w);
+                    let (charged, hits) = write_hits(cx, key, &rule.targets, w);
                     if !hits.is_empty() {
                         add_example(examples, contract, &charged.attr, (key, path));
                     }

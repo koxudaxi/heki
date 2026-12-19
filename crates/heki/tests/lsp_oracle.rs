@@ -7150,6 +7150,110 @@ fn steps_property_writes() -> Vec<Step> {
     ]
 }
 
+const SC_PROC: &str = "class Processor:\n    def __init__(self, abbrs: dict[str, str]) -> None:\n        self.abbrs = abbrs\n\n    def run(self, key: str) -> None:\n        self.abbrs[key] = key\n\n\ndef clear(processor: Processor) -> None:\n    processor.abbrs.clear()\n";
+const SC_EXT: &str = "from pkg.sc_proc import Processor\n\n\nclass Ext:\n    def __init__(self) -> None:\n        self.abbrs: dict[str, str] = {}\n        self.processor = Processor(self.abbrs)\n";
+const SC_RENDER: &str = "from pkg.sc_proc import Processor, clear\n\n\ndef render(processor: Processor) -> None:\n    clear(processor)\n";
+
+/// A construction in another module decides which attributes hold one container: the
+/// processor's change of the dict it is handed writes the extension's attribute, and so does a
+/// helper a function an effect boundary scopes in a third module calls, while the extension
+/// hands it its own dict and the processor keeps it as passed.
+fn steps_shared_containers() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"sc\"\ntargets = [\"pkg.sc_ext.Ext.abbrs\"]\nallowed-writers = [\"pkg.sc_ext\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"sc-render\"\nscopes = [{{ modules = [\"pkg.sc_render\"] }}]\nforbid-writes = [\"pkg.sc_ext.Ext.abbrs\"]\n"
+    );
+    let copy_handed = SC_EXT.replace("Processor(self.abbrs)", "Processor(dict(self.abbrs))");
+    let copy_kept = SC_PROC.replace("self.abbrs = abbrs", "self.abbrs = dict(abbrs)");
+    let both = &[("pkg/sc_proc.py", "MUT201"), ("pkg/sc_render.py", "EFF201")];
+    vec![
+        Step::new(
+            "the extension hands its dict to the processor",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/sc_proc.py", SC_PROC.to_owned()),
+                Action::Create("pkg/sc_ext.py", SC_EXT.to_owned()),
+                Action::Create("pkg/sc_render.py", SC_RENDER.to_owned()),
+            ],
+        )
+        .present(both),
+        Step::new(
+            "the extension hands a copy",
+            vec![save("pkg/sc_ext.py", &copy_handed)],
+        )
+        .absent(both),
+        Step::new(
+            "the extension hands its dict again",
+            vec![save("pkg/sc_ext.py", SC_EXT)],
+        )
+        .present(both),
+        Step::new(
+            "the processor keeps a copy",
+            vec![save("pkg/sc_proc.py", &copy_kept)],
+        )
+        .absent(both),
+        Step::new(
+            "the processor keeps the dict again",
+            vec![save("pkg/sc_proc.py", SC_PROC)],
+        )
+        .present(both),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/sc_render.py"),
+                Action::Delete("pkg/sc_ext.py"),
+                Action::Delete("pkg/sc_proc.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
+const SB_PROC: &str = "class Processor:\n    def __init__(self, abbrs: dict[str, str]) -> None:\n        self.abbrs = abbrs\n\n\ndef clear(processor: Processor) -> None:\n    processor.abbrs.clear()\n";
+const SB_EXT: &str = "from pkg.sb_proc import Processor\n\n\nclass Ext:\n    def __init__(self) -> None:\n        self.abbrs: dict[str, str] = {}\n\n\ndef make(ext: Ext) -> Processor:\n    return Processor(ext.abbrs)\n";
+const SB_RENDER: &str = "from pkg.sb_proc import Processor, clear\n\n\ndef render(processor: Processor) -> None:\n    clear(processor)\n";
+
+/// An effect boundary reaches the change of a container through a helper in another module:
+/// a function handing the processor the extension's dict decides that the change writes the
+/// extension's attribute, and a function the boundary scopes calls the helper.
+fn steps_shared_boundary() -> Vec<Step> {
+    // The boundary alone: the project's other contracts and rules re-check the scope function
+    // on their own.
+    let contract = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"sb-render\"\nscopes = [{ modules = [\"pkg.sb_render\"] }]\nforbid-writes = [\"pkg.sb_ext.Ext.abbrs\"]\n".to_owned();
+    let copy_handed = SB_EXT.replace("Processor(ext.abbrs)", "Processor(dict(ext.abbrs))");
+    let render = &[("pkg/sb_render.py", "EFF201")];
+    vec![
+        Step::new(
+            "the extension hands its dict to the processor",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/sb_proc.py", SB_PROC.to_owned()),
+                Action::Create("pkg/sb_ext.py", SB_EXT.to_owned()),
+                Action::Create("pkg/sb_render.py", SB_RENDER.to_owned()),
+            ],
+        )
+        .present(render),
+        Step::new(
+            "the extension hands a copy",
+            vec![save("pkg/sb_ext.py", &copy_handed)],
+        )
+        .absent(render),
+        Step::new(
+            "the extension hands its dict again",
+            vec![save("pkg/sb_ext.py", SB_EXT)],
+        )
+        .present(render),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/sb_render.py"),
+                Action::Delete("pkg/sb_ext.py"),
+                Action::Delete("pkg/sb_proc.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 const RS_MODEL: &str = "from dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass Point:\n    x: int = 0\n";
 const RS_USE: &str =
     "from pkg.rs_model import Point\n\n\ndef move(p: Point) -> None:\n    p.x = 1\n";
@@ -19049,6 +19153,8 @@ sessions!(editing, Session::start, {
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,
     property_writes: steps_property_writes,
+    shared_containers: steps_shared_containers,
+    shared_boundary: steps_shared_boundary,
     refused_stores: steps_refused_stores,
     attribute_tables: steps_attribute_tables,
     contracts: steps_contracts,
