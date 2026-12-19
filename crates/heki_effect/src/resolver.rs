@@ -1029,12 +1029,13 @@ pub struct StoresElsewhere {
     /// stores through that parameter ([`HookSite::through_param`]) binds on those classes.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub handed_classes: BTreeSet<(String, u8, String)>,
-    /// The parameters of project functions its functions that are no methods hand their first
-    /// parameter to, as `(callee, position, function)`: the classes a class decorator or a call
-    /// hands the function as its first argument go on to that parameter
-    /// (`def quiet(cls): install(cls)`), whose stores bind on them ([`HookSite::through_param`]).
+    /// The parameters of project functions its functions that are no methods hand one of their
+    /// parameters to, as `(callee, position, function, its position)`: the classes a class
+    /// decorator or a call hands the function go on to that parameter
+    /// (`def quiet(cls): install(cls)`, `def register(mode, cls): install(cls)`), whose stores
+    /// bind on them ([`HookSite::through_param`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub handed_params: BTreeSet<(String, u8, String)>,
+    pub handed_params: BTreeSet<(String, u8, String, u8)>,
     /// The classes, by fqn, whose instances its code may give a state the catalog rows of their
     /// library base do not describe, which heki does not read: project classes, and the library
     /// class whose row sets the state for a value of the library class itself, which may be any
@@ -1343,6 +1344,11 @@ pub struct ClassDecl {
     /// The class's decorators: a decorator function carrying a `dataclass_transform` builds the
     /// class.
     pub decorators: Vec<ClassDecorator>,
+    /// A decorator of the class names no object heki resolves, which [`Self::decorators`] leaves
+    /// out: a method of an object a module global holds (`@registry.register`), or a name nothing
+    /// heki reads binds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unresolved_decorator: bool,
     /// The resolved `metaclass=` of the class statement.
     pub metaclass: Option<String>,
     /// The class statement names a metaclass other than `type` and `abc.ABCMeta`, also one heki
@@ -4566,6 +4572,10 @@ impl PassedFlag {
 pub struct ClassDecorator {
     /// The resolved head (`pkg.models.model` for `@model(frozen=True)`).
     pub head: String,
+    /// The decorator calls the head (`@model(frozen=True)`): what the call returns gets the
+    /// class.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub called: bool,
     /// The `frozen=` literal it passes.
     pub frozen: Option<bool>,
     /// The `kw_only=` it passes.
@@ -13004,9 +13014,11 @@ impl ProjectDecls {
     /// whose class has the MRO `mro` (R3): a project class before the library class binds a
     /// name of [`replaceable_names`] (Django's `Manager.get_queryset`, `QuerySet._fetch_all`,
     /// the `__init__` of a subclass of `httpx.Client`), in its body or methods or by a store
-    /// elsewhere, code may give an instance of such a class, or of the library class, a state
-    /// the library's rows do not describe ([`Self::state_set_on`]: a transport passed to the
-    /// inherited constructor, an adapter mounted on it), or a project
+    /// elsewhere, a decorator heki does not follow hands such a class to project code and a
+    /// store through a value that may be a class object binds one of the names
+    /// ([`Self::decorated_unfollowed`]), code may give an instance of such a class, or of the
+    /// library class, a state the library's rows do not describe ([`Self::state_set_on`]: a
+    /// transport passed to the inherited constructor, an adapter mounted on it), or a project
     /// class deriving from the base whose methods the call runs on an instance it makes binds
     /// one of them otherwise than as the catalog allows ([`Self::effect_methods_replaced`]:
     /// a model's `save` behind `QuerySet.create`). The call then runs that binding, which the
@@ -13038,10 +13050,15 @@ impl ProjectDecls {
                 .is_some_and(|d| names.iter().any(|n| d.members.contains(*n)))
         };
         let state_set = |c: &String| self.state_set_on(c, asker);
+        // A class a decorator hands to project code heki does not follow may get a name a store
+        // through a value that may be a class object binds ([`Self::bound_on_classes`]).
+        let unfollowed = |c: &String| self.class(c).is_some_and(|d| self.decorated_unfollowed(d));
         own.clone().any(binds)
             || names.iter().any(|n| self.lookup_rebound(before, n, asker))
-            || own.into_iter().any(state_set)
+            || own.clone().any(state_set)
             || self.state_set_on(library, asker)
+            || (own.into_iter().any(unfollowed)
+                && names.iter().any(|n| self.bound_on_classes(n, asker)))
     }
 
     /// Whether a project class deriving from the library class `base` may run code of its own,
@@ -17536,6 +17553,7 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         fields: BTreeSet<String>,
         readonly: BTreeSet<String>,
         decorators: Vec<ClassDecorator>,
+        unresolved_decorator: bool,
         transform: Option<Transform>,
     }
     let resolve = |name: &str| decls.resolve_dotted(name, true);
@@ -17564,15 +17582,19 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                 readonly.insert(ann.target.clone());
             }
         }
+        let mut unresolved_decorator = false;
         let decorators = body
             .decorators
             .iter()
             .filter_map(|d| {
                 let (head, args) = decorator_parts(d);
+                let resolved = resolve(head).or_else(|| head.is_empty().then(String::new));
+                unresolved_decorator |= resolved.is_none();
                 Some(ClassDecorator {
                     // A conditional decorator, of either branch, stays as one heki does not
                     // know: its empty head names nothing.
-                    head: resolve(head).or_else(|| head.is_empty().then(String::new))?,
+                    head: resolved?,
+                    called: !head.is_empty() && d.contains('('),
                     frozen: keyword_bool(args, "frozen"),
                     kw_only: PassedFlag::of_args(args, "kw_only"),
                     hash: dataclass_args(d, &resolve).map(|args| DataclassHash::of_args(&args)),
@@ -17590,6 +17612,7 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             fields,
             readonly,
             decorators,
+            unresolved_decorator,
             transform: body
                 .decorators
                 .iter()
@@ -17621,6 +17644,7 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                 fields: BTreeSet::new(),
                 readonly,
                 decorators: Vec::new(),
+                unresolved_decorator: false,
                 transform: None,
             });
         }
@@ -17632,6 +17656,7 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             c.container_fields.extend(f.fields);
             c.readonly_attrs.extend(f.readonly);
             c.decorators.extend(f.decorators);
+            c.unresolved_decorator |= f.unresolved_decorator;
             c.transform = Transform::join(c.transform.take(), f.transform);
         }
     }

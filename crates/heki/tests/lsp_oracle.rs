@@ -5807,6 +5807,71 @@ fn steps_library_state_handed() -> Vec<Step> {
     ]
 }
 
+/// What other modules do to library clients heki does not follow (`ClassDecorator::called`,
+/// `StoresElsewhere::state_set_on` of a receiver heki cannot type): a class a factory's call
+/// decorates keeps the claim while no module stores `request` through a parameter and loses it
+/// once the factory's decorator does (as does any session, which may be an instance of the
+/// class), and a helper mounting an adapter heki does not read on a parameter it cannot type
+/// leaves every session's request open until it mounts the library's own, once the edit is
+/// saved.
+fn steps_library_state_unfollowed() -> Vec<Step> {
+    const DECO: &str = "def tagged(name):\n    def decorate(cls):\n        cls.label = name\n        return cls\n\n    return decorate\n";
+    const STORES: &str = "import requests\n\n\ndef tagged(name):\n    def decorate(cls):\n        cls.request = lambda self, method, url, **kw: requests.Response()\n        return cls\n\n    return decorate\n";
+    const CLASSES: &str = "import requests\n\nfrom pkg.unfol_deco import tagged\n\n\n@tagged(\"local\")\nclass Tagged(requests.Session):\n    pass\n";
+    const USE: &str = "import requests\n\nfrom pkg.unfol_classes import Tagged\n\n\nasync def fetch(url):\n    return requests.Session().get(url)\n\n\nasync def tagged(url):\n    return Tagged().get(url)\n";
+    const MOUNT: &str = "import requests\n\n\nclass Fake(requests.adapters.BaseAdapter):\n    pass\n\n\ndef prepare(session):\n    session.mount(\"https://\", Fake())\n";
+    let pooled = MOUNT.replace("Fake()", "requests.adapters.HTTPAdapter()");
+    vec![
+        Step::new(
+            "the factory's decorator stores another name and no module mounts an adapter",
+            vec![
+                Action::Create("pkg/unfol_deco.py", DECO.to_owned()),
+                Action::Create("pkg/unfol_classes.py", CLASSES.to_owned()),
+                Action::Create("pkg/unfol_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/unfol_use.py", &[(7, "EFF101"), (11, "EFF101")]),
+        Step::new(
+            "the factory's decorator stores `request` through its parameter",
+            vec![save("pkg/unfol_deco.py", STORES)],
+        )
+        .reported(
+            "pkg/unfol_use.py",
+            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
+        ),
+        Step::new(
+            "a helper mounts an adapter heki does not read on a parameter it cannot type",
+            vec![Action::Create("pkg/unfol_mount.py", MOUNT.to_owned())],
+        )
+        .reported(
+            "pkg/unfol_use.py",
+            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
+        ),
+        Step::new(
+            "the decorator stores another name and the helper mounts the library's adapter",
+            vec![
+                save("pkg/unfol_deco.py", DECO),
+                save("pkg/unfol_mount.py", &pooled),
+            ],
+        )
+        .reported("pkg/unfol_use.py", &[(7, "EFF101"), (11, "EFF101")]),
+        Step::new(
+            "an unsaved edit mounts an adapter heki does not read again",
+            vec![Action::Change("pkg/unfol_mount.py", MOUNT.to_owned())],
+        )
+        .reported("pkg/unfol_use.py", &[(7, "EFF101"), (11, "EFF101")]),
+        Step::new("the edit is saved", vec![save("pkg/unfol_mount.py", MOUNT)]).reported(
+            "pkg/unfol_use.py",
+            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
+        ),
+        Step::new(
+            "the helper mounts the library's adapter again",
+            vec![save("pkg/unfol_mount.py", &pooled)],
+        )
+        .reported("pkg/unfol_use.py", &[(7, "EFF101"), (11, "EFF101")]),
+    ]
+}
+
 fn steps_library_subclass_state() -> Vec<Step> {
     const SUBS: &str = "import httpx\nimport requests\n\n\nclass Offline(httpx.Client):\n    def describe(self):\n        return \"offline\"\n\n\nclass Lenient(requests.Session):\n    def describe(self):\n        return \"lenient\"\n";
     const USE: &str = "import time\n\nimport requests\n\nfrom pkg.libsub_classes import Offline\n\n\ndef read(client: Offline, url):\n    return client.get(url)\n\n\ndef wait(session: requests.Session, disabled):\n    with session:\n        if disabled:\n            raise ValueError()\n        time.sleep(1)\n\n\nasync def fetch(url):\n    read(Offline(), url)\n\n\nasync def pause(disabled):\n    wait(requests.Session(), disabled)\n";
@@ -18214,6 +18279,7 @@ sessions!(editing, Session::start, {
     library_subclass_state: steps_library_subclass_state,
     library_state_set: steps_library_state_set,
     library_state_handed: steps_library_state_handed,
+    library_state_unfollowed: steps_library_state_unfollowed,
     getter_constants: steps_getter_constants,
     getter_receivers: steps_getter_receivers,
     subscript_memos: steps_subscript_memos,

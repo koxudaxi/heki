@@ -743,6 +743,10 @@ pub struct EcosystemEntry {
     /// class describes a call on an instance of the class, or of a project subclass, only while
     /// no code heki reads calls the method on one.
     pub sets_receiver_state: Option<Vec<ArgCase>>,
+    /// The method's parameters after the receiver, in order (`prefix`, `adapter` of
+    /// `requests.Session.mount`): a call whose receiver heki cannot type is taken for one of the
+    /// method's [`Self::sets_receiver_state`] only when its arguments bind to them.
+    pub params: Vec<String>,
     /// Other names an import gives the class by (a re-export: `django.db.models.QuerySet` of
     /// `django.db.models.query.QuerySet`): a project class deriving from one derives from this
     /// class ([`EffectiveEcosystemKb::class_aliases`]).
@@ -2982,15 +2986,18 @@ impl EffectiveEcosystemKb {
         self.state_names.contains(name)
     }
 
-    /// The cases keeping the state of each method named `name` that sets its receiver's state
-    /// ([`EcosystemEntry::sets_receiver_state`]), whatever its class.
-    pub fn receiver_state_cases<'k>(
+    /// The class, the cases keeping the state, and the parameters of each method named `name`
+    /// that sets its receiver's state ([`EcosystemEntry::sets_receiver_state`],
+    /// [`EcosystemEntry::params`]), whatever its class.
+    pub fn receiver_state_rows<'k>(
         &'k self,
         name: &'k str,
-    ) -> impl Iterator<Item = &'k [ArgCase]> {
-        (self.entries.values())
-            .filter(move |e| e.symbol.rsplit('.').next() == Some(name))
-            .filter_map(|e| e.sets_receiver_state.as_deref())
+    ) -> impl Iterator<Item = (&'k str, &'k [ArgCase], &'k [String])> {
+        (self.entries.values()).filter_map(move |e| {
+            let (class, method) = e.symbol.rsplit_once('.')?;
+            let kept = e.sets_receiver_state.as_deref()?;
+            (method == name).then_some((class, kept, &e.params[..]))
+        })
     }
 
     /// Whether a call of a function or method named `name` may be one of an entry with a
@@ -6545,6 +6552,7 @@ mod tests {
                         instance_of: s(&["requests.adapters.HTTPAdapter"]),
                         ..ArgCase::default()
                     }]),
+                    params: s(&["prefix", "adapter"]),
                     ..entry(&[])
                 },
             ),
