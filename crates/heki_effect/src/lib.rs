@@ -4875,8 +4875,8 @@ pub struct ModuleInput<'a> {
     /// The module's text.
     pub source: &'a str,
     pub is_package: bool,
-    /// [`ModuleLayout::root_is_package`] of the project.
-    pub root_is_package: bool,
+    /// [`ModuleLayout::root_package`] of the project.
+    pub root_package: Option<Arc<resolver::RootPackage>>,
     /// [`code_kind::is_test_module`] of the module's file: pytest runs it, production code
     /// never imports it.
     pub test_module: bool,

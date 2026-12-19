@@ -758,6 +758,7 @@ impl Extractor<'_> {
             qualname: self.key.qualname.clone(),
             form,
             modules,
+            by_root_name: false,
             spelling,
             timing: Answer::Known(self.timing_at(call.span)),
             handled: handlers.taken_at(bb),

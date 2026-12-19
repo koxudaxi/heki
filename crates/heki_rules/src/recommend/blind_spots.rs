@@ -20,7 +20,7 @@ use heki_effect::SlotRef;
 use heki_effect::code_kind::{is_sample, is_test_module, is_vendored};
 use heki_effect::{
     BLOCKING_EFFECTS, FuncKey, ModuleLayout, ProjectIndex, is_source_dir, is_stub,
-    module_name_for_path, module_precedence, module_prefix, resolve_relative_module,
+    module_name_for_path, module_precedence, module_prefix,
 };
 use heki_env::EcosystemOverride;
 use heki_env::HekiConfig;
@@ -990,22 +990,13 @@ impl Names {
     /// name `from` imports below its module, the module of a relative import resolved from the
     /// file's own (`None` when it climbs past the top).
     fn imported(&self, i: usize, imp: &ModuleImport) -> Option<String> {
-        if !imp.is_from {
-            return Some(imp.imported_name.clone());
-        }
         let (module, is_package) = &self.files[i];
-        let base = resolve_relative_module(
+        heki_semantic::imported_name(
             module,
             *is_package,
-            imp.level,
-            imp.module.as_deref(),
-            self.layout.root_is_package,
-        )?;
-        Some(if base.is_empty() {
-            imp.imported_name.clone()
-        } else {
-            format!("{base}.{}", imp.imported_name)
-        })
+            imp,
+            self.layout.root_package.as_deref(),
+        )
     }
 }
 

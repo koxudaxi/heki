@@ -131,6 +131,31 @@ are relative to the project root.
   top-level packages (`backend/config/env.py` imported as `config.env`) takes
   `src = ["backend"]`, and a `lib/` layout (`lib/matplotlib`) takes `src = ["lib"]`.
 
+#### A project root that is a package
+
+A directory with both a configuration file and an `__init__.py` (`scripts/heki.toml` beside
+`scripts/__init__.py`) is a project root and a package. Its modules are named below it, as in any
+other root: `scripts/a.py` is `a` in messages, contracts, and baselines. The code in it may import
+them in each way Python allows, and the import rules (`IMP101`, `IMP201` and the others) see the
+module each one loads:
+
+| Import in `scripts/b.py` | Module | Calls through it |
+| --- | --- | --- |
+| `from .a import f`, `from . import a` | `a`, relative to the package | followed |
+| `from a import f` | `a`, as a script run from the directory imports it | followed |
+| `from scripts.a import f`, `from scripts import a`, `import scripts.a` | `a`, by the name of the directory | not followed |
+
+A rule about calls, such as `EFF101`, says nothing about a call through the last form. Check the
+directory above (`heki check .` beside a configuration there) for these, or import relatively.
+
+When the directory above is a package too (`app/scripts/` beside `app/__init__.py`), the name is
+`app.scripts.a`. These imports name something else: one that goes on with no module of the
+directory (a library of the same name), one that takes a name `scripts/__init__.py` binds, one by
+a name of the standard library, and one by a name a module or directory inside the root has too.
+heki reads the name from the directory as it is checked out: in a repository whose top directory
+is the package, a clone under another name leaves such imports unresolved, as Python does. A
+module named in a string (`importlib.import_module("scripts.a")`) is not looked up by this name.
+
 #### Workspaces and monorepos
 
 In a workspace, each member is a package of its own, installed from its own directory. Without

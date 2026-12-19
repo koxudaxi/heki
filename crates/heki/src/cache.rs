@@ -436,6 +436,9 @@ impl Key {
             }
             run.finalize()
         };
+        // How the files' imports may name the root, the same for each of them.
+        let root_package = format!("{:?}", project.env.layout.root_package);
+        let root_package = blake3::hash(root_package.as_bytes());
         let digests = || -> Vec<blake3::Hash> {
             (project.files.par_iter())
                 .map(|f| {
@@ -448,7 +451,8 @@ impl Key {
                     ] {
                         file.update(&(part.len() as u64).to_le_bytes()).update(part);
                     }
-                    file.update(&[u8::from(f.is_package), u8::from(f.root_is_package)]);
+                    file.update(&[u8::from(f.is_package)])
+                        .update(root_package.as_bytes());
                     file.finalize()
                 })
                 .collect()

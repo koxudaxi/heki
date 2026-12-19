@@ -1417,6 +1417,42 @@ fn lsp_reloads_when_a_save_finds_the_module_layout_switched() {
     lsp.stop(true);
 }
 
+#[test]
+fn lsp_follows_imports_by_the_own_name_of_a_root_that_is_a_package() {
+    let p = Project::new("lsp_root_package_own_name");
+    let own = p.dir.file_name().unwrap().to_str().unwrap();
+    let caller = format!("from {own}.base import g\n\n\ndef f():\n    return g\n");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"IMP101\"]\n",
+    )
+    .write("__init__.py", "")
+    .write("caller.py", &caller);
+    let a = uri(&p.dir.join("caller.py"));
+    let mut lsp = ready_server(&p, json!({}));
+    lsp.open(&a, &caller);
+    lsp.diagnostics(&a, <[Value]>::is_empty);
+    let mut saved = |shown: fn(&[Value]) -> bool| {
+        lsp.notify("textDocument/didSave", json!({"textDocument": {"uri": a}}));
+        let diagnostics = lsp.diagnostics(&a, shown);
+        let (_, stdout, _) = p.check(&["--output-format", "concise"]);
+        assert_eq!(
+            stdout.contains("caller.py:1:") && stdout.contains(": IMP101 "),
+            !diagnostics.is_empty(),
+            "{stdout}"
+        );
+    };
+    // The module the import names appears, then the package marker of the root goes away.
+    p.write(
+        "base.py",
+        "from .caller import f\n\n\ndef g():\n    return f\n",
+    );
+    saved(|d| !d.is_empty());
+    std::fs::remove_file(p.dir.join("__init__.py")).unwrap();
+    saved(<[Value]>::is_empty);
+    lsp.stop(true);
+}
+
 /// A heuristic report: handing the list to `sink` blocks the proof of the rewrite.
 const API_BLOCKED: &str = "def build(items, sink):\n    x = []\n    for i in items:\n        x = x + [i]\n        sink(x)\n    return x\n";
 

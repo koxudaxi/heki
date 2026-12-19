@@ -498,9 +498,10 @@ pub struct ModuleLayout {
     /// installing the member names it. The member's other files (`main.py`, `tests/`) keep their
     /// names below the project root, where the same files of other members do not clash.
     pub member_packages: Vec<String>,
-    /// The project root is a package itself (`__init__.py`, and no other source root): heki names
-    /// its modules top-level, and relative imports may climb to it.
-    pub root_is_package: bool,
+    /// The project root as a package itself (`__init__.py`, and no other source root): heki names
+    /// its modules top-level, relative imports may climb to it, and absolute ones may start with
+    /// its own name.
+    pub root_package: Option<Arc<RootPackage>>,
     /// The project root holds a `setup.py`: a build script heki does not read decides which
     /// files the distribution ships besides the packages heki knows
     /// ([`crate::code_kind::code_kind`]).
@@ -588,10 +589,11 @@ impl ModuleLayout {
                 (roots, members.packages)
             }
         };
+        let root_is_package = source_roots.is_empty()
+            && member_packages.is_empty()
+            && is_file(&root.join("__init__.py"));
         Self {
-            root_is_package: source_roots.is_empty()
-                && member_packages.is_empty()
-                && is_file(&root.join("__init__.py")),
+            root_package: root_is_package.then(|| Arc::new(root_package(root, &is_file))),
             build_script: is_file(&root.join("setup.py")),
             distribution: Distribution::detect(root, cfg.build.as_ref(), &is_file),
             source_roots,
@@ -689,6 +691,67 @@ fn holds_python(dir: &Path, is_file: &dyn Fn(&Path) -> bool) -> bool {
     })
 }
 
+/// The project root `root`, a package, as the imports in it may name it.
+fn root_package(root: &Path, is_file: &dyn Fn(&Path) -> bool) -> RootPackage {
+    let mut modules: Vec<String> = (root.read_dir().into_iter().flatten().flatten())
+        .filter_map(|entry| {
+            let path = entry.path();
+            let module = if path.is_dir() {
+                path.file_name()
+            } else {
+                let python = path.extension().is_some_and(|e| e == "py" || e == "pyi");
+                path.file_stem().filter(|_| python && is_file(&path))
+            };
+            // A name an import can spell: neither a cache folder (`.heki_cache`) nor `my-data`.
+            let spelled = |name: &&str| {
+                *name != "__pycache__" && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+            };
+            module?.to_str().filter(spelled).map(str::to_owned)
+        })
+        .collect();
+    modules.sort_unstable();
+    modules.dedup();
+    let mut parts: Vec<&str> = (root.ancestors())
+        .take_while(|dir| is_file(&dir.join("__init__.py")))
+        .filter_map(|dir| dir.file_name()?.to_str())
+        .collect();
+    parts.reverse();
+    let taken = |first: &&str| {
+        heki_env::is_stdlib_module(first) || modules.iter().any(|module| module == first)
+    };
+    let name = (parts.first())
+        .filter(|first| !taken(first))
+        .map(|_| parts.join("."));
+    let children = match (&name, names_bound(&root.join("__init__.py"))) {
+        (Some(_), Some(bound)) => (modules.iter())
+            .filter(|module| !bound.contains(module.as_str()))
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    };
+    RootPackage {
+        name,
+        modules,
+        children,
+    }
+}
+
+/// The names the package whose `__init__.py` is `init` binds itself, in its body or under a
+/// `global` declaration. `None` when the file does not tell: a star import may bind any name, and
+/// one heki cannot read or parse binds names it does not know.
+fn names_bound(init: &Path) -> Option<FxHashSet<String>> {
+    let source = heki_ast::read_source(init).ok()?;
+    let parsed = heki_ast::parse_module(&source).ok()?;
+    let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
+    let semantic = heki_semantic::analyze_module(&parsed, &source, profile);
+    if !semantic.star_imports.is_empty() {
+        return None;
+    }
+    let declared = (semantic.scopes.iter()).flat_map(|scope| &scope.global_decls);
+    let bound = (semantic.scopes[0].bindings.iter()).map(|binding| &binding.name);
+    Some(bound.chain(declared).cloned().collect())
+}
+
 /// Module name of `rel`, a normalized path below a source root (or the project root):
 /// `pkg/mod.py` -> `pkg.mod`, `pkg/__init__.py` -> `pkg` (package). Returns
 /// `(module_name, is_package)`.
@@ -726,7 +789,7 @@ pub fn module_prefix(name: &str, mut is_module: impl FnMut(&str) -> bool) -> Opt
     }
 }
 
-pub use heki_semantic::resolve_relative_module;
+pub use heki_semantic::{RootPackage, loaded_module, resolve_relative_module};
 
 /// The module the star import `star` of the module `input` names (`from ._utils import *`).
 fn star_import_module(input: &ModuleInput<'_>, star: &StarImport) -> Option<String> {
@@ -735,7 +798,7 @@ fn star_import_module(input: &ModuleInput<'_>, star: &StarImport) -> Option<Stri
         input.is_package,
         star.level,
         star.module.as_deref(),
-        input.root_is_package,
+        input.root_package.is_some(),
     )
 }
 
@@ -758,7 +821,7 @@ fn import_target(imp: &ModuleImport, input: &ModuleInput<'_>) -> Option<String> 
         input.is_package,
         imp.level,
         imp.module.as_deref(),
-        input.root_is_package,
+        input.root_package.is_some(),
     )?;
     Some(if base.is_empty() {
         imp.imported_name.clone()

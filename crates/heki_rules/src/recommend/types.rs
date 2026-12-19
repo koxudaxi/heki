@@ -1052,7 +1052,7 @@ fn annotation_binder(cx: &Cx<'_>, c: &Candidate<'_>, name: &str) -> Option<Strin
             file.is_package,
             star.level,
             star.module.as_deref(),
-            file.root_is_package,
+            file.root_package.is_some(),
         )
     });
     scope.or_else(|| {
