@@ -3439,6 +3439,77 @@ async def decorated():
     Remote().decorated()  # EFF101
 "#;
 
+/// A class decorator's parameter handed a class by a name the module binds again (`{rebinding}`):
+/// a function's `global` statement on every path or on some, also of a name the module body binds
+/// to another class first and of a copy of that name, or the module body. After `global` the
+/// name is one of the objects it may hold, so the store may be on any class. Bound by the module
+/// body alone, the name holds the class it was bound to where the call reads it. The control binds
+/// the name once (a function's local of the same name binds nothing of the module) and keeps the
+/// other class's call exact.
+const UNTYPED_STORES_REBOUND: &str = r#"import requests
+
+
+class Named(requests.Session):
+    pass
+
+
+class Other(requests.Session):
+    pass
+
+
+class Third(requests.Session):
+    pass
+
+
+def install(cls):
+    cls.request = lambda self, method, url, **kw: requests.Response()
+
+
+{rebinding}
+
+
+async def other(url):
+    return Other().get(url)  # {other}
+
+
+async def third(url):
+    return Third().get(url)  # {third}
+"#;
+
+/// [`UNTYPED_STORES_REBOUND`] across modules: the class a module imports is rebound by a
+/// function of its own module.
+const UNTYPED_STORES_REBOUND_MODELS: &str = r#"import requests
+
+
+class Named(requests.Session):
+    pass
+
+
+class Other(requests.Session):
+    pass
+
+
+def switch():
+    global Named
+    Named = Other
+"#;
+const UNTYPED_STORES_REBOUND_APP: &str = r#"import requests
+
+from pkg.models import Named, Other, switch
+
+
+def install(cls):
+    cls.request = lambda self, method, url, **kw: requests.Response()
+
+
+switch()
+install(Named)
+
+
+async def other(url):
+    return Other().get(url)  # EFF101 [heuristic]
+"#;
+
 /// A metaclass's `__call__` may hand back an instance without running `__init__` (a singleton's
 /// cache), also one another `class` statement of a base names, one bound in the metaclass body
 /// to another function, one bound after it, and one a metaclass defined in two statements may
@@ -3895,6 +3966,145 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
             ("pkg/handed.py", UNTYPED_STORES_HANDED_MODULE),
             ("pkg/captured.py", UNTYPED_STORES_CAPTURED_MODULE),
             ("pkg/app.py", UNTYPED_STORES_HOOKED),
+        ],
+        &["EFF101"],
+    );
+    let heuristic = "EFF101 [heuristic]";
+    // What the rows below import: nothing, a class, the names of a star import, or two modules
+    // holding a class of the same name.
+    let alone: &[(&str, &str)] = &[];
+    let imported = &[(
+        "pkg/models.py",
+        "import requests\n\n\nclass Imported(requests.Session):\n    pass\n",
+    )][..];
+    let starred = &[(
+        "pkg/settings.py",
+        "import requests\n\n\nclass Backend(requests.Session):\n    pass\n",
+    )][..];
+    let both = &[
+        imported[0],
+        (
+            "pkg/remote.py",
+            "import requests\n\n\nclass Imported(requests.Session):\n    pass\n",
+        ),
+    ][..];
+    let rebound = [
+        (
+            "switched",
+            "def switch():\n    global Named\n    Named = Other\n\n\nswitch()\ninstall(Named)",
+            heuristic,
+            heuristic,
+            alone,
+        ),
+        (
+            "switched_on_some_paths",
+            "def pick(flag):\n    global Named\n    if flag:\n        Named = Other\n\n\npick(True)\ninstall(Named)",
+            heuristic,
+            heuristic,
+            alone,
+        ),
+        (
+            "alias_switched",
+            "Backend = Third\n\n\ndef configure():\n    global Backend\n    Backend = Other\n\n\nconfigure()\ninstall(Backend)",
+            heuristic,
+            heuristic,
+            alone,
+        ),
+        (
+            "alias_of_a_switched_alias",
+            "Backend = Third\n\n\ndef configure():\n    global Backend\n    Backend = Other\n\n\nconfigure()\nActive = Backend\ninstall(Active)",
+            heuristic,
+            heuristic,
+            alone,
+        ),
+        (
+            "bound_again_by_the_module",
+            "Backend = Third\ninstall(Backend)\nBackend = Other",
+            "EFF101",
+            heuristic,
+            alone,
+        ),
+        (
+            "bound_by_the_module",
+            "Named = Other\ninstall(Named)",
+            heuristic,
+            "EFF101",
+            alone,
+        ),
+        (
+            "bound_once",
+            "def local():\n    Named = Other\n    return Named\n\n\nlocal()\ninstall(Named)",
+            "EFF101",
+            "EFF101",
+            alone,
+        ),
+        (
+            "star_import_after_the_binding",
+            "Backend = Third\nfrom pkg.settings import *\ninstall(Backend)",
+            heuristic,
+            heuristic,
+            starred,
+        ),
+        (
+            "star_import_before_the_binding",
+            "from pkg.settings import *\nBackend = Third\ninstall(Backend)",
+            "EFF101",
+            heuristic,
+            starred,
+        ),
+        (
+            "imported",
+            "from pkg.models import Imported as Backend\n\ninstall(Backend)",
+            "EFF101",
+            "EFF101",
+            imported,
+        ),
+        (
+            "import_switched",
+            "from pkg.models import Imported as Backend\n\n\ndef configure():\n    global Backend\n    Backend = Other\n\n\nconfigure()\ninstall(Backend)",
+            heuristic,
+            heuristic,
+            imported,
+        ),
+        (
+            "import_switched_read_in_a_function",
+            "from pkg.models import Imported as Backend\n\n\ndef configure():\n    global Backend\n    Backend = Other\n\n\ndef setup():\n    install(Backend)\n\n\nconfigure()\nsetup()",
+            heuristic,
+            heuristic,
+            imported,
+        ),
+        (
+            "module_attribute",
+            "import pkg.models as backend\n\ninstall(backend.Imported)",
+            "EFF101",
+            "EFF101",
+            imported,
+        ),
+        (
+            "module_switched",
+            "import pkg.models as backend\n\n\ndef configure():\n    global backend\n    import pkg.remote as backend\n\n\nconfigure()\ninstall(backend.Imported)",
+            heuristic,
+            heuristic,
+            both,
+        ),
+    ];
+    for (name, rebinding, other, third, modules) in rebound {
+        let text = (UNTYPED_STORES_REBOUND.replace("{rebinding}", rebinding))
+            .replace("{other}", other)
+            .replace("{third}", third);
+        let mut files = modules.to_vec();
+        files.push(("pkg/app.py", text.as_str()));
+        check_marks(
+            &format!("lookup_untyped_stores_rebound_{name}"),
+            &files,
+            &["EFF101"],
+        );
+    }
+    check_marks(
+        "lookup_untyped_stores_rebound_elsewhere",
+        &[
+            ("pkg/models.py", UNTYPED_STORES_REBOUND_MODELS),
+            ("pkg/app.py", UNTYPED_STORES_REBOUND_APP),
         ],
         &["EFF101"],
     );

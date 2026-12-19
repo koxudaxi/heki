@@ -1164,6 +1164,48 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
             .is_some_and(|d| !d.is_method && d.stores_on_params != 0)
             .then_some(fqn)
     };
+    // The module's names code outside the module body's statements may bind: a store or a
+    // deletion after `global` in a function or a class body, `globals()` or `exec`, a star
+    // import after the body's first store of the name, which binds the names it imports when it
+    // runs, another module, or a star import after a definition
+    // ([`super::ProjectDecls::holds_definition`]).
+    let stored_in_scopes: FxHashSet<&str> = (input.ir.functions.iter())
+        .filter(|f| !f.is_module_body)
+        .flat_map(|f| f.blocks.iter().flat_map(|b| &b.insts))
+        .filter_map(|i| match &i.kind {
+            InstKind::StoreGlobal { name, .. }
+            | InstKind::Delete {
+                name, global: true, ..
+            } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let stars = super::runtime_star_imports(input);
+    let mut first_stores: FxHashMap<&str, u32> = FxHashMap::default();
+    let body_stores = (input.ir.functions.iter())
+        .filter(|f| f.is_module_body && !stars.is_empty())
+        .flat_map(|f| f.blocks.iter().flat_map(|b| &b.insts))
+        .filter_map(|i| match &i.kind {
+            InstKind::StoreGlobal { name, .. } => Some((name.as_str(), i.span.start)),
+            _ => None,
+        });
+    for (name, at) in body_stores {
+        let first = first_stores.entry(name).or_insert(at);
+        *first = (*first).min(at);
+    }
+    let star_bound = |name: &str| {
+        first_stores.get(name).is_some_and(|&at| {
+            (stars.iter()).any(|(span, source)| {
+                span.start > at && project.star_import_may_bind(cx.module_name(), source, name)
+            })
+        })
+    };
+    let rebindable = |name: &str| {
+        input.ir.constants.dynamic
+            || stored_in_scopes.contains(name)
+            || star_bound(name)
+            || !project.holds_definition(&format!("{}.{name}", cx.module_name()), cx.asker())
+    };
     for f in &input.ir.functions {
         let plain = !f.is_module_body && !f.is_class_body && f.owner_class_qualname.is_none();
         let shape = FnShape::new(f);
@@ -1187,8 +1229,40 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
         // Each attribute load is named once: a chain of loads (`a2 = a1.attr`) is walked down to
         // the first load named before.
         let paths = RefCell::new(FxHashMap::<VarId, Option<Ty>>::default());
+        // In the module body a name bound to the value of another (`Backend = Stub`) holds that
+        // value where the code reads it, unless code outside the body's statements may bind it
+        // (`rebindable`): then it is read as the module-level name, which holds one of its
+        // objects.
+        // Each copy is read once: a chain of copies (`b = a`, `c = b`) is walked down to the
+        // first copy read before.
+        let reads = RefCell::new(FxHashMap::<VarId, VarId>::default());
+        let read_as = |v: VarId| {
+            let root = shape.copy_root(v);
+            let mut chain = Vec::new();
+            let mut cur = v;
+            let mut read = root;
+            while f.is_module_body
+                && cur != root
+                && let Some(InstKind::Copy { src, .. }) = shape.inst(cur).map(|i| &i.kind)
+            {
+                if let Some(&known) = reads.borrow().get(&cur) {
+                    read = known;
+                    break;
+                }
+                chain.push(cur);
+                if f.var_name(cur).is_some_and(rebindable) {
+                    read = cur;
+                    break;
+                }
+                cur = *src;
+            }
+            reads
+                .borrow_mut()
+                .extend(chain.into_iter().map(|c| (c, read)));
+            read
+        };
         let named = |v: VarId| {
-            let mut root = shape.copy_root(v);
+            let mut root = read_as(v);
             let mut path = Vec::new();
             let mut ty = loop {
                 if let Some(ty) = paths.borrow().get(&root) {
@@ -1207,6 +1281,32 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
                 paths.borrow_mut().insert(load, ty.clone());
             }
             ty
+        };
+        // What `v` names when every name on its way holds its value alone: a module-level name
+        // code outside the body's statements may bind (`rebindable`) holds one of the objects
+        // they bind, also at the end of a chain of copies (`from models import Stub as
+        // Backend`, a `global Backend` store in a function) and as the module an attribute is
+        // read on (`backend.Client`, a `global backend` import in a function).
+        let named_alone = |v: VarId| {
+            let mut at = v;
+            loop {
+                let root = shape.copy_root(at);
+                let kind = shape.inst(root).map(|i| &i.kind);
+                let name = match kind {
+                    Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => {
+                        Some(name.as_str())
+                    }
+                    _ if f.is_module_body => f.var_name(root),
+                    _ => None,
+                };
+                if read_as(at) != root || name.is_some_and(rebindable) {
+                    return None;
+                }
+                match kind {
+                    Some(InstKind::AttrLoad { obj, .. }) => at = *obj,
+                    _ => return named(v),
+                }
+            }
         };
         // A function storing through its parameters read otherwise than as the callee of a call
         // (handed to `map` or `partial`, aliased into a class body, returned by a factory) may be
@@ -1325,14 +1425,20 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
             }
             let stored = (0..64u8).filter(|k| decl.stores_on_params & (1u64 << k) != 0);
             for k in stored {
-                // A default, or what an unpacking binds, is no class by its name.
+                // A default, or what an unpacking binds, is no class by its name. Nor is a name
+                // the project may bind to another object as well (`global` in a function, a
+                // store from another module, a star import, a path of the module body): it is
+                // one of them.
                 let value = match arguments.bound(decl, k) {
                     super::binding::Bound::Position(p) => passed.get(p),
                     super::binding::Bound::Keyword(i) => passed.get(args.len() + i),
                     _ => None,
                 };
-                match value.and_then(|v| named(*v)) {
-                    Some(Ty::Ref(class)) if project.is_project_class(&class) => {
+                match value.and_then(|v| named_alone(*v)) {
+                    Some(Ty::Ref(class))
+                        if project.is_project_class(&class)
+                            && project.holds_class_alone(&class, cx.asker()) =>
+                    {
                         let class = project.canonical(&class);
                         out.classes.insert((callee.clone(), k, class));
                     }
