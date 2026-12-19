@@ -586,7 +586,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "A mirror of a `walk-mirrors` contract does not read a place of the document that the contract's home walk reaches.",
+        summary: "A mirror of a `walk-mirrors` contract does not read a place of the document that the contract's home walk reaches, or does not apply a filter the home applies on the way.",
         doc: include_str!("../rule-docs/MUT209.md"),
     },
     RuleMeta {

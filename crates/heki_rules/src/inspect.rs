@@ -2490,7 +2490,7 @@ fn returns(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Returns
 }
 
 /// A literal of an equality guard as the JSON value of the same kind.
-fn literal_json(literal: &heki_kb::LiteralValue) -> serde_json::Value {
+pub(crate) fn literal_json(literal: &heki_kb::LiteralValue) -> serde_json::Value {
     match literal {
         heki_kb::LiteralValue::Bool(b) => (*b).into(),
         heki_kb::LiteralValue::Int(n) => (*n).into(),

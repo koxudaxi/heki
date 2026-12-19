@@ -14,7 +14,7 @@ own:
 | [`import-boundaries`](imports.md#import-boundaries) | which modules a module may import (experimental) | `IMP201` |
 | [`readonly-returns`](ownership.md#readonly-returns) | results every caller shares | `MUT202` |
 | [`invalidation`](ownership.md#invalidation) | writes that must be announced | `MUT208` |
-| [`walk-mirrors`](walk-mirrors.md#walk-mirrors) | functions that must read the places of a document another function reads | `MUT209` |
+| [`walk-mirrors`](walk-mirrors.md#walk-mirrors) | functions that must read the places of a document another function reads, with the same filters on the way | `MUT209` |
 
 A rule runs as soon as the configuration has a table of its kind, an experimental one too, and
 needs no `select`. The rules of the `unresolved` modes (`MUT205`, `MUT206`, `MUT207`, `IMP202`)

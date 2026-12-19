@@ -18415,6 +18415,53 @@ fn steps_walk_mirrors() -> Vec<Step> {
     ]
 }
 
+const WALK_FILTERS_CONTRACT: &str = r#"
+[[tool.heki.walk-mirrors]]
+name = "methods"
+home = "pkg.wf_gen.generate"
+mirrors = ["pkg.wf_stats.schemas"]
+ends-at = ["pkg.wf_gen.emit"]
+"#;
+const WF_SPEC: &str = "METHODS = frozenset({\"get\", \"put\", \"query\"})\n";
+const WF_SPEC_PATCH: &str = "METHODS = frozenset({\"get\", \"put\", \"query\", \"patch\"})\n";
+const WF_GEN: &str = "from pkg.wf_spec import METHODS\n\n\ndef emit(schema):\n    return schema\n\n\ndef generate(doc):\n    for item in doc.get(\"paths\", {}).values():\n        for method, operation in item.items():\n            if method not in METHODS:\n                continue\n            emit(operation[\"schema\"])\n";
+const WF_STATS: &str = "_METHODS = (\"get\", \"put\", \"query\")\n\n\ndef schemas(doc):\n    for item in doc[\"paths\"].values():\n        for method, operation in item.items():\n            if method in _METHODS:\n                yield operation[\"schema\"]\n";
+
+/// `MUT209` (`walk-mirrors`) filters: the home skips the methods a constant of a third module
+/// does not list, the mirror those its own tuple does not. The constant gains a member the tuple
+/// lacks, and loses it again: an edit of the module the constant is in moves the report in the
+/// mirror's. Between, the home's test changes its text and keeps its place: the report in the
+/// mirror's module quotes the new text.
+fn steps_walk_filters() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a walk-mirrors contract's mirror tests the members its home tests",
+            vec![
+                Action::Configure(format!("{CONFIG}{WALK_FILTERS_CONTRACT}")),
+                Action::Create("pkg/wf_spec.py", WF_SPEC.to_owned()),
+                Action::Create("pkg/wf_gen.py", WF_GEN.to_owned()),
+                Action::Create("pkg/wf_stats.py", WF_STATS.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/wf_stats.py", "MUT209")]),
+        Step::new(
+            "the home's constant gains a member the mirror's tuple lacks",
+            vec![save("pkg/wf_spec.py", WF_SPEC_PATCH)],
+        )
+        .present(&[("pkg/wf_stats.py", "MUT209")]),
+        Step::new(
+            "the home's test is written with another name of the same length",
+            vec![save("pkg/wf_gen.py", &WF_GEN.replace("method", "action"))],
+        )
+        .present(&[("pkg/wf_stats.py", "MUT209")]),
+        Step::new(
+            "the constant loses it again",
+            vec![save("pkg/wf_spec.py", WF_SPEC)],
+        )
+        .absent(&[("pkg/wf_stats.py", "MUT209")]),
+    ]
+}
+
 fn run_steps(mut s: Session, steps: &[Step]) {
     let mut failures = Vec::new();
     for step in steps {
@@ -18632,6 +18679,7 @@ sessions!(editing, Session::start, {
     imported_constants: steps_imported_constants,
     equality_guards: steps_equality_guards,
     walk_mirrors: steps_walk_mirrors,
+    walk_filters: steps_walk_filters,
     method_lookups: steps_method_lookups,
     class_body_bindings: steps_class_body_bindings,
     exact_instances: steps_exact_instances,

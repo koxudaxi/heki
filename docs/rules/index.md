@@ -45,7 +45,7 @@ Shared state written behind its owner's back: stale caches, write-ownership cont
 | MUT206 | [unresolved-guarded-read](unresolved-guarded-read.md) | Strict mode of a `read-owners` contract (`unresolved`, `"unique"` by default): reading an attribute named like a target on an object of unknown class. | ≈ 📜 |
 | MUT207 | [unresolved-guarded-call](unresolved-guarded-call.md) | Strict mode of a `call-owners` contract (`unresolved`, `"unique"` by default): calling a method named like a target on an object of unknown class. | ≈ 📜 |
 | MUT208 | [write-without-invalidation](write-without-invalidation.md) | Writing a declared `invalidation` target (directly, via alias, or via helper) without reaching one of its invalidators on every path to the function's return. | ≈ 📜 |
-| MUT209 | [walk-mirror-misses-place](walk-mirror-misses-place.md) | A mirror of a `walk-mirrors` contract does not read a place of the document that the contract's home walk reaches. | ≈ 📜 |
+| MUT209 | [walk-mirror-misses-place](walk-mirror-misses-place.md) | A mirror of a `walk-mirrors` contract does not read a place of the document that the contract's home walk reaches, or does not apply a filter the home applies on the way. | ≈ 📜 |
 
 ## Execution Effects (EFF)
 

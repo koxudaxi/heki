@@ -13,6 +13,17 @@
 //!   of the callee receives, constants among them (they decide the callee's tests of them), and a
 //!   generator expression, which receives the iterable it walks.
 //! - **Returns**: what the function returns, or yields when it is a generator.
+//! - **Filters**: the tests of a key or an item a branch makes when it decides whether the walk
+//!   goes on with them ([`WalkFilter`]): a branch one of whose ways, entered from it alone,
+//!   leads to a read, a call handing a place on, a yield, a return, the next turn of a loop, or
+//!   a fill of a container with a place (`if path.startswith("x-"): continue`, a
+//!   comprehension's condition). A branch one of whose ways only raises is validation, and a
+//!   condition testing a value's type (`isinstance`) only drops values that are no objects:
+//!   neither is a filter. A function returning such a test ([`WalkFacts::returns_test`]) is
+//!   compared by the tests it makes where a walk calls it as a predicate.
+//!
+//! Where a key is tested equal to a literal (`if key == "components":`, `case "components":`),
+//! the code that runs only then reads the place of that key, not of any key.
 //!
 //! The local flow is one pass over the blocks in reverse postorder: a phi joins what its inputs
 //! hold, and an input from later in the function (a loop's back edge) holds nothing then.
@@ -31,8 +42,8 @@ use crate::guards::{fact_outcome, literal_fact};
 use crate::{EffectSummary, FuncKey, GuardTest, InputGuard};
 use heki_ast::Span;
 use heki_env::WalkArgument;
-use heki_ir::walk::{Answer, Budget, Closure, FnShape, Join, KeySet};
-use heki_ir::{BinOpKind, FunctionId, Terminator, VarId};
+use heki_ir::walk::{Answer, Budget, Closure, FnShape, Join, KeySet, Use};
+use heki_ir::{BinOpKind, FunctionId, Terminator, UnaryOpKind, VarId};
 use heki_ir::{BlockId, BuiltinKind, CompareOpKind, ConstLiteral, InstKind, IrFunction};
 use heki_kb::{ArgFact, LiteralValue};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -40,6 +51,7 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::rc::Rc;
 
 /// The most steps a place has: deeper places are not followed.
 pub const MAX_DEPTH: usize = 16;
@@ -79,6 +91,31 @@ const SAME_BUILTINS: &[&str] = &[
     "copy.deepcopy",
     "types.MappingProxyType",
 ];
+
+/// Builtins whose result holds the items of their only argument, as a constant set does.
+const SET_BUILTINS: &[&str] = &[
+    "builtins.frozenset",
+    "builtins.set",
+    "builtins.tuple",
+    "builtins.list",
+];
+
+/// Builtins whose test of a value's type makes a condition a type guard, no filter.
+const TYPE_TESTS: &[&str] = &[
+    "builtins.isinstance",
+    "builtins.issubclass",
+    "builtins.callable",
+];
+
+/// Methods of a container that keep a value in it.
+const FILL_METHODS: &[&str] = &["append", "add", "extend", "insert", "appendleft", "update"];
+
+/// The most tests one condition keeps.
+const MAX_ATOMS: usize = 16;
+
+/// A generator expression receives its iterable as parameter 0, and the parameters of the
+/// function making it that it reads as the parameters from this one on.
+const CAPTURED_FROM: u8 = 1;
 
 /// Methods of a place that give it back (a copy, a string changed in case or space).
 const SAME_METHODS: &[&str] = &[
@@ -203,6 +240,42 @@ pub struct WalkCall {
     pub guards: u32,
 }
 
+/// A test of a key or an item, or of a place below one.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterTest {
+    /// `key.startswith(...)`: the prefixes, sorted.
+    Prefix(Vec<String>),
+    /// `key.endswith(...)`: the suffixes, sorted.
+    Suffix(Vec<String>),
+    /// `key == "a"`, or `key in ("a", "b")` with a display of literals: the literals, sorted.
+    OneOf(Vec<LiteralValue>),
+    /// `key in NAME` with a module's constant: its fully qualified name. The module's facts
+    /// hold its members ([`WalkFacts::constants`]).
+    InConstant(String),
+    /// A project function called with the key or the item, and the constants it is handed, by
+    /// the place of their parameters.
+    Call {
+        callee: FuncKey,
+        constants: Vec<(u8, ArgFact)>,
+    },
+}
+
+/// A test of a place where a branch decides whether the walk goes on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WalkFilter {
+    pub base: Base,
+    pub path: Vec<Step>,
+    pub test: FilterTest,
+    /// The test in the source.
+    pub span: Span,
+    /// The tests of the parameters that hold where it tests ([`WalkFacts::guards`]).
+    pub guards: u32,
+    /// The call of a [`FilterTest::Call`], by its place in [`WalkFacts::calls`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<u32>,
+}
+
 /// What a function reads of the documents its parameters hold (`walk-mirrors`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WalkFacts {
@@ -226,6 +299,17 @@ pub struct WalkFacts {
     /// The constants the parameters take when a call passes nothing for them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defaults: Vec<(u8, ArgFact)>,
+    /// The tests of places at the branches deciding whether the walk goes on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<WalkFilter>,
+    /// The function returns a test of its parameters (`return not key.startswith("x-")`): the
+    /// tests it makes, none when it tests a value's type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returns_test: Option<Vec<WalkFilter>>,
+    /// A module's constants bound to a display of literals (a set, a tuple, a list, or
+    /// `frozenset` of one), with their members, sorted: in the facts of the module's body.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constants: Vec<(String, Vec<LiteralValue>)>,
     /// A variable held more values than heki follows: what the function reads is not known.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open: bool,
@@ -242,6 +326,9 @@ static NO_WALK_FACTS: WalkFacts = WalkFacts {
     generator: false,
     guards: Vec::new(),
     defaults: Vec::new(),
+    filters: Vec::new(),
+    returns_test: None,
+    constants: Vec::new(),
     open: false,
     name: Span { start: 0, end: 0 },
 };
@@ -254,6 +341,8 @@ impl WalkFacts {
         for c in &mut self.calls {
             c.span = Span { start: 0, end: 0 };
         }
+        let tests = self.returns_test.iter_mut().flatten();
+        (self.filters.iter_mut().chain(tests)).for_each(|t| t.span = Span { start: 0, end: 0 });
         self.name = Span { start: 0, end: 0 };
         self
     }
@@ -282,6 +371,94 @@ pub(crate) struct LocalInput<'f, 'c> {
     pub guards_at: &'c dyn Fn(BlockId) -> Vec<InputGuard>,
     /// The function a generator expression the function makes runs.
     pub child: &'c dyn Fn(FunctionId) -> FuncKey,
+    /// The fully qualified name of the module global the function reads by a name.
+    pub global: &'c dyn Fn(&str) -> String,
+    /// Whether the module body binds the global of a name once, to a display
+    /// ([`heki_ir::ModuleConstants`]).
+    pub fixed_global: &'c dyn Fn(&str) -> bool,
+    /// The parameter of the function making this generator expression that the closure cell of
+    /// a name holds.
+    pub captured: &'c dyn Fn(&str) -> Option<u8>,
+    /// The parameters of the function that a generator expression it makes reads.
+    pub captures_of: &'c dyn Fn(FunctionId) -> Vec<u8>,
+}
+
+/// The tests a condition is made of.
+#[derive(Debug, Clone, Default)]
+struct Cond {
+    atoms: Vec<Atom>,
+    /// The condition tests a value's type: it only drops values that are no objects.
+    type_guard: bool,
+}
+
+impl Cond {
+    fn join(&mut self, other: &Self) {
+        self.type_guard |= other.type_guard;
+        let room = MAX_ATOMS.saturating_sub(self.atoms.len());
+        self.atoms.extend(other.atoms.iter().take(room).cloned());
+    }
+}
+
+/// One test of a condition.
+#[derive(Debug, Clone)]
+struct Atom {
+    /// The places tested.
+    tested: Vec<Sym>,
+    test: FilterTest,
+    span: Span,
+    call: Option<u32>,
+}
+
+/// A key tested equal to a literal on every way to a block: the places from `base` along
+/// `path`, whose last step is any key, are the places of `key` there.
+#[derive(Debug, Clone)]
+struct Keyed {
+    base: Base,
+    path: Vec<Step>,
+    key: String,
+}
+
+/// The base and the steps of a place.
+fn place_of(v: &Sym) -> Option<(Base, &[Step])> {
+    match v {
+        Sym::Place(base, path) => Some((*base, path)),
+        _ => None,
+    }
+}
+
+/// `v` with the keys `keyed` names in place of any key.
+fn keyed_sym(v: Sym, keyed: &[Keyed]) -> Sym {
+    match v {
+        Sym::Place(base, mut path) => {
+            for k in keyed.iter().filter(|k| k.base == base) {
+                if path.starts_with(&k.path) {
+                    path[k.path.len() - 1] = Step::Key(k.key.clone());
+                }
+            }
+            Sym::Place(base, path)
+        }
+        Sym::Iter(items) => Sym::Iter(items.into_iter().map(|v| keyed_sym(v, keyed)).collect()),
+        Sym::Tup(items) => Sym::Tup(
+            (items.into_iter())
+                .map(|item| item.into_iter().map(|v| keyed_sym(v, keyed)).collect())
+                .collect(),
+        ),
+        constant => constant,
+    }
+}
+
+/// The places among the arguments `args` at the deepest any key: the key or the item a
+/// predicate tests, not the document it also takes.
+fn deepest_places(args: &[(u8, Vec<Sym>)]) -> Vec<Sym> {
+    let depth = |path: &[Step]| path.iter().rposition(|s| *s == Step::Any);
+    let places: Vec<(Base, &[Step])> = (args.iter().flat_map(|(_, v)| v))
+        .filter_map(place_of)
+        .collect();
+    let deepest = places.iter().map(|(_, path)| depth(path)).max().flatten();
+    (places.into_iter())
+        .filter(|(_, path)| depth(path) == deepest)
+        .map(|(base, path)| Sym::Place(base, path.to_vec()))
+        .collect()
 }
 
 /// The walk facts of a function; `None` when it takes no parameter and reads no place, hands
@@ -300,6 +477,12 @@ pub(crate) fn local_facts(input: &LocalInput<'_, '_>) -> Option<Box<WalkFacts>> 
         reads: FxHashSet::default(),
         calls_at: input.calls.iter().map(|c| (c.at, c)).collect(),
         yields: Vec::new(),
+        conds: FxHashMap::default(),
+        sets: FxHashMap::default(),
+        sites: FxHashSet::default(),
+        keyed: FxHashMap::default(),
+        at: BlockId(0),
+        returned_conds: Vec::new(),
     };
     let f = input.f;
     for (i, p) in f.params.iter().enumerate() {
@@ -327,6 +510,7 @@ pub(crate) fn local_facts(input: &LocalInput<'_, '_>) -> Option<Box<WalkFacts>> 
     };
     let mut returns = Vec::new();
     for &bb in input.shape.rpo() {
+        local.enter(bb);
         let block = f.block(bb);
         for phi in &block.phis {
             let mut joined: Vec<Sym> = (phi.incoming.iter())
@@ -336,30 +520,88 @@ pub(crate) fn local_facts(input: &LocalInput<'_, '_>) -> Option<Box<WalkFacts>> 
                 local.facts.open |= !normalized(&mut joined);
                 local.values.insert(phi.dst, joined);
             }
+            local.join_conds(phi.dst, phi.incoming.iter().map(|(_, v)| *v));
         }
         for (i, inst) in block.insts.iter().enumerate() {
             local.visit_inst(bb, i, &inst.kind, inst.span);
         }
         if let Terminator::Return(Some(v)) = block.terminator {
-            returns.extend(local.held(v).iter().cloned());
+            let values = local.specialized(local.held(v).to_vec());
+            if values.iter().any(Sym::carries_place) {
+                local.sites.insert(bb);
+            }
+            returns.extend(values);
+            local.returned_conds.extend(local.conds.get(&v).cloned());
         }
     }
+    local.note_filters();
     let Local {
-        mut facts, yields, ..
+        mut facts,
+        yields,
+        returned_conds,
+        sets,
+        ..
     } = local;
     facts.generator = (f.blocks.iter().flat_map(|b| &b.insts))
         .any(|i| matches!(i.kind, InstKind::Yield { .. } | InstKind::YieldFrom { .. }));
     facts.returns = if facts.generator { yields } else { returns };
     facts.returns.retain(Sym::carries_place);
     facts.open |= !normalized(&mut facts.returns);
+    facts.returns_test = returned_test(&returned_conds);
+    if f.is_module_body {
+        facts.constants = module_constants(input, &sets);
+    }
     let empty = f.params.is_empty()
         && facts.reads.is_empty()
         && facts.calls.is_empty()
-        && facts.returns.is_empty();
+        && facts.returns.is_empty()
+        && facts.constants.is_empty();
     if facts.guards.len() == 1 {
         facts.guards.clear();
     }
     (!empty).then(|| Box::new(facts))
+}
+
+/// [`WalkFacts::returns_test`] of a function returning the conditions `conds`.
+fn returned_test(conds: &[Cond]) -> Option<Vec<WalkFilter>> {
+    let mut joined: Option<Cond> = None;
+    for c in conds {
+        joined.get_or_insert_with(Cond::default).join(c);
+    }
+    let joined = joined?;
+    let atoms = joined.atoms.iter().filter(|_| !joined.type_guard);
+    let filters = atoms.flat_map(|a| {
+        (a.tested.iter().filter_map(place_of))
+            .filter(|(base, _)| matches!(base, Base::Param(_)))
+            .map(|(base, path)| WalkFilter {
+                base,
+                path: path.to_vec(),
+                test: a.test.clone(),
+                span: a.span,
+                guards: 0,
+                call: None,
+            })
+    });
+    Some(filters.collect())
+}
+
+/// [`WalkFacts::constants`] of a module's body, whose displays of literals are `sets`.
+fn module_constants(
+    input: &LocalInput<'_, '_>,
+    sets: &FxHashMap<VarId, Vec<LiteralValue>>,
+) -> Vec<(String, Vec<LiteralValue>)> {
+    let mut out: Vec<(String, Vec<LiteralValue>)> = (input.f.blocks.iter())
+        .flat_map(|b| &b.insts)
+        .filter_map(|inst| match &inst.kind {
+            InstKind::StoreGlobal { name, value } if (input.fixed_global)(name) => {
+                Some((name.clone(), sets.get(value)?.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out.dedup_by(|a, b| a.0 == b.0);
+    out
 }
 
 /// The state of [`local_facts`].
@@ -372,6 +614,19 @@ struct Local<'i, 'f, 'c> {
     reads: FxHashSet<(Base, Vec<Step>, u32)>,
     calls_at: FxHashMap<(BlockId, usize), &'c LocalCall<'c>>,
     yields: Vec<Sym>,
+    /// The tests each condition is made of.
+    conds: FxHashMap<VarId, Cond>,
+    /// The literals of the displays of literals values hold, sorted.
+    sets: FxHashMap<VarId, Vec<LiteralValue>>,
+    /// The blocks where the function reads a place, hands one on, yields or returns one, or keeps
+    /// one in a container: what a filter's branch decides.
+    sites: FxHashSet<BlockId>,
+    /// The keys tested equal to a literal on every way to each block, where there are any.
+    keyed: FxHashMap<BlockId, Rc<Vec<Keyed>>>,
+    /// The block being read.
+    at: BlockId,
+    /// The conditions the function returns.
+    returned_conds: Vec<Cond>,
 }
 
 impl Local<'_, '_, '_> {
@@ -379,12 +634,292 @@ impl Local<'_, '_, '_> {
         self.values.get(&v).map_or(&[], Vec::as_slice)
     }
 
-    fn hold(&mut self, v: VarId, mut values: Vec<Sym>) {
+    fn hold(&mut self, v: VarId, values: Vec<Sym>) {
         if values.is_empty() {
             return;
         }
+        let mut values = self.specialized(values);
         self.facts.open |= !normalized(&mut values);
         self.values.insert(v, values);
+    }
+
+    /// Start reading the block `bb`: the keys tested equal to a literal on every way to it,
+    /// those of its nearest dominator and of the branch only leading to it.
+    fn enter(&mut self, bb: BlockId) {
+        self.at = bb;
+        let shape = self.input.shape;
+        let inherited = (shape.dominators().strict_dominator(bb))
+            .and_then(|d| self.keyed.get(&d))
+            .cloned();
+        let branch = self
+            .only_way_in(bb)
+            .map(|from| &shape.f.block(from).terminator);
+        let fixed = match branch {
+            Some(Terminator::Branch { cond, then_bb, .. }) => self.keyed_by(*cond, *then_bb == bb),
+            _ => Vec::new(),
+        };
+        let keyed = match inherited {
+            Some(k) if fixed.is_empty() => k,
+            k => Rc::new(
+                k.iter()
+                    .flat_map(|k| k.iter().cloned())
+                    .chain(fixed)
+                    .collect(),
+            ),
+        };
+        if !keyed.is_empty() {
+            self.keyed.insert(bb, keyed);
+        }
+    }
+
+    /// The block whose branch alone leads to `bb`: its one predecessor a run can reach.
+    fn only_way_in(&self, bb: BlockId) -> Option<BlockId> {
+        let shape = self.input.shape;
+        let mut preds = shape.preds(bb).iter().filter(|p| shape.reachable(**p));
+        match (preds.next(), preds.next()) {
+            (Some(p), None) => Some(*p),
+            _ => None,
+        }
+    }
+
+    /// The keys a branch on `cond` fixes where it is true (`holds`) or false: a key compared
+    /// with `==` (where it holds) or `!=` (where it fails) to a string literal.
+    fn keyed_by(&self, cond: VarId, holds: bool) -> Vec<Keyed> {
+        let Some(InstKind::Compare { op, lhs, rhs, .. }) =
+            self.input.shape.inst(cond).map(|i| &i.kind)
+        else {
+            return Vec::new();
+        };
+        let equal = match op {
+            CompareOpKind::Eq => holds,
+            CompareOpKind::NotEq => !holds,
+            _ => false,
+        };
+        let shape = self.input.shape;
+        let (key, tested) = match (shape.str_const(*lhs), shape.str_const(*rhs)) {
+            (None, Some(k)) => (k, *lhs),
+            (Some(k), None) => (k, *rhs),
+            _ => return Vec::new(),
+        };
+        (self.held(tested).iter().filter_map(place_of))
+            .filter(|(_, path)| equal && path.last() == Some(&Step::Any))
+            .map(|(base, path)| Keyed {
+                base,
+                path: path.to_vec(),
+                key: key.to_owned(),
+            })
+            .collect()
+    }
+
+    /// `values` with the keys tested equal to a literal where the block being read runs.
+    fn specialized(&self, values: Vec<Sym>) -> Vec<Sym> {
+        match self.keyed.get(&self.at) {
+            Some(keyed) => values.into_iter().map(|v| keyed_sym(v, keyed)).collect(),
+            None => values,
+        }
+    }
+
+    /// The condition a phi joins: the tests of its inputs (`a and b`, `a or b`).
+    fn join_conds(&mut self, dst: VarId, inputs: impl Iterator<Item = VarId>) {
+        let mut joined: Option<Cond> = None;
+        for v in inputs {
+            if let Some(c) = self.conds.get(&v) {
+                joined.get_or_insert_with(Cond::default).join(c);
+            }
+        }
+        if let Some(c) = joined {
+            self.conds.insert(dst, c);
+        }
+    }
+
+    /// The test `dst` makes of the places `tested` holds.
+    fn atom(&mut self, dst: VarId, tested: VarId, test: FilterTest, span: Span) {
+        let tested: Vec<Sym> = (self.held(tested).iter())
+            .filter(|v| matches!(v, Sym::Place(..)))
+            .cloned()
+            .collect();
+        if !tested.is_empty() {
+            let atom = Atom {
+                tested: self.specialized(tested),
+                test,
+                span,
+                call: None,
+            };
+            self.conds.insert(
+                dst,
+                Cond {
+                    atoms: vec![atom],
+                    type_guard: false,
+                },
+            );
+        }
+    }
+
+    /// The literal a value holds.
+    fn literal(&self, v: VarId) -> Option<LiteralValue> {
+        match self.held(v) {
+            [Sym::Const(fact)] => fact.literal.clone(),
+            _ => None,
+        }
+    }
+
+    /// The items of the constant set `v` holds: a display of literals, or a module's constant
+    /// (`METHODS`, `spec.METHODS`).
+    fn members(&self, v: VarId) -> Option<FilterTest> {
+        if let Some(items) = self.set_of(v) {
+            return Some(FilterTest::OneOf(items.to_vec()));
+        }
+        let shape = self.input.shape;
+        let global = |v: VarId| match &shape.inst(shape.copy_root(v))?.kind {
+            InstKind::LoadGlobal { name, .. } => Some((self.input.global)(name)),
+            _ => None,
+        };
+        match &shape.inst(shape.copy_root(v))?.kind {
+            InstKind::AttrLoad { obj, attr, .. } => {
+                Some(FilterTest::InConstant(format!("{}.{attr}", global(*obj)?)))
+            }
+            _ => global(v).map(FilterTest::InConstant),
+        }
+    }
+
+    /// The literals of the display of literals `v` holds.
+    fn set_of(&self, v: VarId) -> Option<&[LiteralValue]> {
+        let root = self.input.shape.copy_root(v);
+        (self.sets.get(&v).or_else(|| self.sets.get(&root))).map(Vec::as_slice)
+    }
+
+    /// The texts of a string, or of a tuple of strings (`startswith(("x-", "X-"))`).
+    fn texts(&self, v: VarId) -> Option<Vec<String>> {
+        let shape = self.input.shape;
+        if let Some(text) = shape.str_const(v) {
+            return Some(vec![text.to_owned()]);
+        }
+        match &shape.inst(v)?.kind {
+            InstKind::AllocBuiltin {
+                kind: BuiltinKind::Tuple,
+                elems,
+                ..
+            } => (elems.iter())
+                .map(|e| shape.str_const(*e).map(str::to_owned))
+                .collect(),
+            _ => None,
+        }
+    }
+
+    /// What a method call adds to the tests: `startswith` and `endswith` of a place. A fill of a
+    /// container with a place is a site.
+    fn note_method_call(
+        &mut self,
+        bb: BlockId,
+        (dst, recv): (VarId, VarId),
+        (method, synthesized): (&str, bool),
+        args: &[VarId],
+        span: Span,
+    ) {
+        // A comprehension keeps each element it reaches, whatever it is.
+        let keeps = |v: &VarId| self.held(*v).iter().any(Sym::carries_place);
+        if synthesized || FILL_METHODS.contains(&method) && args.iter().any(keeps) {
+            self.sites.insert(bb);
+        }
+        let test: fn(Vec<String>) -> FilterTest = match method {
+            "startswith" => FilterTest::Prefix,
+            "endswith" => FilterTest::Suffix,
+            _ => return,
+        };
+        if let Some(mut texts) = args.first().and_then(|a| self.texts(*a)) {
+            texts.sort();
+            self.atom(dst, recv, test(texts), span);
+        }
+    }
+
+    /// What a call of the library function `symbol` adds: a test of a value's type makes its
+    /// result a type guard, and `frozenset` of a display of literals holds its literals.
+    fn note_library_call(&mut self, symbol: &str, dst: VarId, args: &[VarId]) {
+        if TYPE_TESTS.contains(&symbol) {
+            let guard = Cond {
+                atoms: Vec::new(),
+                type_guard: true,
+            };
+            self.conds.insert(dst, guard);
+        } else if SET_BUILTINS.contains(&symbol)
+            && let [arg] = args
+            && let Some(items) = self.set_of(*arg).map(<[_]>::to_vec)
+        {
+            self.sets.insert(dst, items);
+        }
+    }
+
+    /// The filters of the function: the tests of places at the branches that decide whether
+    /// the walk goes on ([`WalkFacts::filters`]).
+    fn note_filters(&mut self) {
+        let shape = self.input.shape;
+        let f = shape.f;
+        let below = self.sites_below();
+        let raises = |b: BlockId| matches!(f.block(b).terminator, Terminator::Raise(_));
+        let mut seen: FxHashSet<(Base, Vec<Step>, FilterTest, u32)> = FxHashSet::default();
+        for &bb in shape.rpo() {
+            let Terminator::Branch {
+                cond,
+                then_bb,
+                else_bb,
+            } = f.block(bb).terminator
+            else {
+                continue;
+            };
+            let Some(c) = self.conds.get(&cond).filter(|c| !c.type_guard) else {
+                continue;
+            };
+            // An operand of `and` or `or` is tested with the others where their phi is.
+            let operand = (shape.readers(cond).iter()).any(|u| matches!(u, Use::Phi(..)));
+            let decides = |s: BlockId| below[s.0 as usize] && self.only_way_in(s) == Some(bb);
+            if operand
+                || raises(then_bb)
+                || raises(else_bb)
+                || !(decides(then_bb) || decides(else_bb))
+            {
+                continue;
+            }
+            let atoms = c.atoms.clone();
+            let guards = self.guard_set(bb);
+            for atom in atoms {
+                for (base, path) in atom.tested.iter().filter_map(place_of) {
+                    if seen.insert((base, path.to_vec(), atom.test.clone(), guards)) {
+                        self.facts.filters.push(WalkFilter {
+                            base,
+                            path: path.to_vec(),
+                            test: atom.test.clone(),
+                            span: atom.span,
+                            guards,
+                            call: atom.call,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// By block, whether it or a block it dominates is one of [`Self::sites`], returns, or goes
+    /// back to the head of a loop: the blocks in the order of the dominator tree's numbers, last
+    /// first, each telling its dominator.
+    fn sites_below(&self) -> Vec<bool> {
+        let shape = self.input.shape;
+        let dom = shape.dominators();
+        let mut order: Vec<(u32, BlockId)> = (shape.f.blocks.iter())
+            .filter_map(|b| Some((dom.number(b.id)?, b.id)))
+            .collect();
+        order.sort_unstable_by(|a, b| b.cmp(a));
+        let mut below = vec![false; shape.f.blocks.len()];
+        for (_, b) in order {
+            let exits = matches!(shape.f.block(b).terminator, Terminator::Return(_))
+                || shape.succs(b).any(|s| dom.dominates(s, b));
+            below[b.0 as usize] |= exits || self.sites.contains(&b);
+            if below[b.0 as usize]
+                && let Some(d) = dom.strict_dominator(b)
+            {
+                below[d.0 as usize] = true;
+            }
+        }
+        below
     }
 
     /// The tests of the parameters that hold in `bb` a constant can decide, as a set of
@@ -421,13 +956,17 @@ impl Local<'_, '_, '_> {
 
     fn note_read(&mut self, bb: BlockId, base: Base, path: &[Step], span: Span) {
         let guards = self.guard_set(bb);
-        if self.reads.insert((base, path.to_vec(), guards)) {
-            self.facts.reads.push(WalkRead {
-                base,
-                path: path.to_vec(),
-                span,
-                guards,
-            });
+        self.sites.insert(bb);
+        let place = self.specialized(vec![Sym::Place(base, path.to_vec())]);
+        for (base, path) in place.iter().filter_map(place_of) {
+            if self.reads.insert((base, path.to_vec(), guards)) {
+                self.facts.reads.push(WalkRead {
+                    base,
+                    path: path.to_vec(),
+                    span,
+                    guards,
+                });
+            }
         }
     }
 
@@ -488,9 +1027,30 @@ impl Local<'_, '_, '_> {
             | InstKind::Await { dst, value: src }
             | InstKind::MakeIter {
                 dst, iterable: src, ..
+            }
+            | InstKind::UnaryOp {
+                dst,
+                op: UnaryOpKind::Not,
+                operand: src,
             } => {
                 let values = self.held(*src).to_vec();
-                self.hold(*dst, values);
+                // `not` of a place is a boolean, which holds no place.
+                if !matches!(kind, InstKind::UnaryOp { .. }) {
+                    self.hold(*dst, values);
+                }
+                self.join_conds(*dst, std::iter::once(*src));
+            }
+            InstKind::LoadDeref { dst, name } => {
+                if let Some(p) = (self.input.captured)(name) {
+                    let place = Sym::Place(Base::Param(CAPTURED_FROM + p), Vec::new());
+                    self.hold(*dst, vec![place]);
+                }
+            }
+            InstKind::SubscriptStore { index, value, .. } => {
+                let keeps = |v: &VarId| self.held(*v).iter().any(Sym::carries_place);
+                if keeps(index) || keeps(value) {
+                    self.sites.insert(bb);
+                }
             }
             InstKind::IterNext { dst, iter, .. } => {
                 let values = self.held(*iter).to_vec();
@@ -528,25 +1088,53 @@ impl Local<'_, '_, '_> {
                 self.hold(*dst, out);
             }
             InstKind::Compare {
+                dst,
                 op: CompareOpKind::In | CompareOpKind::NotIn,
                 lhs,
                 rhs,
-                ..
             } => {
-                if let Some(k) = self
-                    .input
-                    .shape
-                    .str_const(*lhs)
-                    .filter(|k| looks_like_key(k))
-                {
-                    let places: Vec<Sym> = (self.held(*rhs).iter())
-                        .filter(|v| matches!(v, Sym::Place(..)))
-                        .cloned()
-                        .collect();
-                    self.stepped(bb, &places, &Step::Key(k.to_owned()), span);
+                // A reference is a string: `in` finds a part of it, no key.
+                let reference = Step::Key("$ref".to_owned());
+                let places: Vec<Sym> = (self.held(*rhs).iter())
+                    .filter(|v| matches!(v, Sym::Place(_, path) if path.last() != Some(&reference)))
+                    .cloned()
+                    .collect();
+                let keys = match self.input.shape.str_const(*lhs) {
+                    Some(k) => looks_like_key(k).then(|| vec![Step::Key(k.to_owned())]),
+                    None => self.key_steps(*lhs),
+                };
+                for k in keys.iter().flatten() {
+                    self.stepped(bb, &places, k, span);
+                }
+                if let Some(members) = self.members(*rhs) {
+                    self.atom(*dst, *lhs, members, span);
                 }
             }
+            InstKind::Compare {
+                dst,
+                op: CompareOpKind::Eq | CompareOpKind::NotEq,
+                lhs,
+                rhs,
+            } => {
+                let (tested, literal) = match (self.literal(*lhs), self.literal(*rhs)) {
+                    (None, Some(l)) => (*lhs, l),
+                    (Some(l), None) => (*rhs, l),
+                    _ => return,
+                };
+                self.atom(*dst, tested, FilterTest::OneOf(vec![literal]), span);
+            }
             InstKind::AllocBuiltin { dst, kind, elems } => {
+                let set = [BuiltinKind::Tuple, BuiltinKind::List, BuiltinKind::Set].contains(kind);
+                if set
+                    && let Some(mut literals) = (elems.iter())
+                        .map(|e| self.literal(*e))
+                        .collect::<Option<Vec<_>>>()
+                        .filter(|l| !l.is_empty())
+                {
+                    literals.sort();
+                    literals.dedup();
+                    self.sets.insert(*dst, literals);
+                }
                 let items: Vec<Vec<Sym>> = elems.iter().map(|e| self.held(*e).to_vec()).collect();
                 if !items.iter().flatten().any(Sym::carries_place) {
                     return;
@@ -575,13 +1163,14 @@ impl Local<'_, '_, '_> {
             InstKind::Yield {
                 value: Some(value), ..
             } => {
-                let values = self.held(*value).to_vec();
-                self.yields.extend(values);
+                let values = self.specialized(self.held(*value).to_vec());
+                self.yield_values(bb, values);
             }
             InstKind::YieldFrom { value, .. } => {
                 let values = self.held(*value).to_vec();
                 let items = self.stepped(bb, &values, &Step::Any, span);
-                self.yields.extend(items);
+                let items = self.specialized(items);
+                self.yield_values(bb, items);
             }
             InstKind::MakeGenExpr {
                 dst,
@@ -589,10 +1178,20 @@ impl Local<'_, '_, '_> {
                 outer_iter,
                 ..
             } => {
-                let iterable = self.held(*outer_iter).to_vec();
-                if iterable.iter().any(Sym::carries_place) {
+                // The parameters of this function it reads through closure cells besides.
+                let captured = ((self.input.captures_of)(*id).into_iter()).map(|p| {
+                    (
+                        CAPTURED_FROM + p,
+                        vec![Sym::Place(Base::Param(p), Vec::new())],
+                    )
+                });
+                let mut args: Vec<(u8, Vec<Sym>)> = Vec::new();
+                args.push((0, self.held(*outer_iter).to_vec()));
+                args.extend(captured);
+                args.retain(|(_, values)| !values.is_empty());
+                if args.iter().flat_map(|(_, v)| v).any(Sym::carries_place) {
                     let callee = (self.input.child)(*id);
-                    let call = self.record_call(bb, callee, vec![(0, iterable)], span);
+                    let call = self.record_call(bb, callee, args, span);
                     self.hold(*dst, vec![Sym::Place(Base::Call(call), Vec::new())]);
                 }
             }
@@ -600,15 +1199,21 @@ impl Local<'_, '_, '_> {
                 // A place is a dict or a list: its methods are theirs, whatever project methods
                 // of the same name the call may also reach.
                 let on_place = match kind {
-                    InstKind::MethodCall { recv, method, .. }
-                        if PLACE_METHODS.contains(&method.as_str())
-                            || SAME_METHODS.contains(&method.as_str()) =>
-                    {
+                    InstKind::MethodCall {
+                        recv,
+                        method,
+                        synthesized,
+                        ..
+                    } => {
+                        let call = (method.as_str(), *synthesized);
+                        self.note_method_call(bb, (*dst, *recv), call, args, span);
                         let places: Vec<Sym> = (self.held(*recv).iter())
                             .filter(|v| matches!(v, Sym::Place(..)))
                             .cloned()
                             .collect();
-                        (!places.is_empty()).then_some((places, method.as_str()))
+                        let of_place = PLACE_METHODS.contains(&method.as_str())
+                            || SAME_METHODS.contains(&method.as_str());
+                        (of_place && !places.is_empty()).then_some((places, method.as_str()))
                     }
                     _ => None,
                 };
@@ -619,9 +1224,13 @@ impl Local<'_, '_, '_> {
                             self.walk_project_call(bb, *dst, c);
                             return;
                         }
-                        None => (self.input.external)((bb, i))
-                            .map(|symbol| self.builtin_values(bb, symbol, args, span))
-                            .unwrap_or_default(),
+                        None => match (self.input.external)((bb, i)) {
+                            Some(symbol) => {
+                                self.note_library_call(symbol, *dst, args);
+                                self.builtin_values(bb, symbol, args, span)
+                            }
+                            None => Vec::new(),
+                        },
                     },
                 };
                 self.hold(*dst, out);
@@ -746,6 +1355,7 @@ impl Local<'_, '_, '_> {
     /// A project call: one [`WalkCall`] for each callee when it hands on a place.
     fn walk_project_call(&mut self, bb: BlockId, dst: VarId, c: &LocalCall<'_>) {
         let mut results = Vec::new();
+        let mut atoms = Vec::new();
         for (callee, params) in c.candidates {
             let args: Vec<(u8, Vec<Sym>)> = (params.iter())
                 .map(|(p, v)| (*p, self.held(*v).to_vec()))
@@ -754,10 +1364,41 @@ impl Local<'_, '_, '_> {
             if !args.iter().flat_map(|(_, v)| v).any(Sym::carries_place) {
                 continue;
             }
+            let tested = deepest_places(&args);
+            let constants: Vec<(u8, ArgFact)> = (args.iter())
+                .filter_map(|(p, values)| match values.as_slice() {
+                    [Sym::Const(fact)] => Some((*p, (**fact).clone())),
+                    _ => None,
+                })
+                .collect();
             let call = self.record_call(bb, callee.clone(), args, c.span);
             results.push(Sym::Place(Base::Call(call), Vec::new()));
+            // The call may test the key or the item it is handed, as a predicate.
+            let test = FilterTest::Call {
+                callee: callee.clone(),
+                constants,
+            };
+            atoms.push(Atom {
+                tested,
+                test,
+                span: c.span,
+                call: Some(call),
+            });
+        }
+        if !atoms.is_empty() {
+            let cond = Cond {
+                atoms,
+                type_guard: false,
+            };
+            self.conds.insert(dst, cond);
         }
         self.hold(dst, results);
+    }
+
+    /// Yield `values`: the walk goes on with an item, whatever it yields.
+    fn yield_values(&mut self, bb: BlockId, values: Vec<Sym>) {
+        self.sites.insert(bb);
+        self.yields.extend(values);
     }
 
     fn record_call(
@@ -768,6 +1409,10 @@ impl Local<'_, '_, '_> {
         span: Span,
     ) -> u32 {
         let guards = self.guard_set(bb);
+        self.sites.insert(bb);
+        let args = (args.into_iter())
+            .map(|(p, values)| (p, self.specialized(values)))
+            .collect();
         let at = u32::try_from(self.facts.calls.len()).unwrap_or(u32::MAX);
         self.facts.calls.push(WalkCall {
             callee,
@@ -792,7 +1437,8 @@ fn key_step(v: &Sym) -> Step {
 }
 
 /// Whether a string a walk tests membership of names a key (`"paths" in doc`), not a reference
-/// or a path (`"#/components"`, `"/pets"`).
+/// or a path (`"#/components"`, `"/pets"`): `"/v1/" in path` and `"/api" in server["url"]` test a
+/// part of a string as often as `"/pets" in paths` tests a key.
 fn looks_like_key(k: &str) -> bool {
     k.chars().any(char::is_alphanumeric) && !k.starts_with(['#', '/', '.'])
 }
@@ -952,19 +1598,23 @@ pub struct Walked {
     /// Each place a recursive call of the walk goes on at, with the first such call and the
     /// function it calls again.
     pub recursive: BTreeMap<Vec<Step>, (WalkSite, FuncKey)>,
+    /// Each test of a place where the walk decides whether it goes on with a key or an item,
+    /// with the first site making it. A predicate's call stands for the tests the predicate
+    /// makes, and drops out when it tests a value's type.
+    pub filters: BTreeMap<(Vec<Step>, FilterTest), WalkSite>,
     /// The walk reaches a function whose facts are open, or ran past its budget: what it reads
     /// is not known.
     pub open: bool,
 }
 
 /// [`keep_site`] of each entry of `from`: whether `into` changed.
-fn keep_first<V: Clone + Ord>(
-    into: &mut BTreeMap<Vec<Step>, V>,
-    from: &BTreeMap<Vec<Step>, V>,
+fn keep_first<K: Clone + Ord, V: Clone + Ord>(
+    into: &mut BTreeMap<K, V>,
+    from: &BTreeMap<K, V>,
 ) -> bool {
     let mut changed = false;
-    for (place, site) in from {
-        changed |= keep_site(into, place, site.clone());
+    for (key, site) in from {
+        changed |= keep_site(into, key.clone(), site.clone());
     }
     changed
 }
@@ -974,13 +1624,14 @@ impl Join for Walked {
         let reads = keep_first(&mut self.reads, &other.reads);
         let ends = keep_first(&mut self.ends, &other.ends);
         let recursive = keep_first(&mut self.recursive, &other.recursive);
+        let filters = keep_first(&mut self.filters, &other.filters);
         let open = other.open && !self.open;
         self.open |= other.open;
-        reads || ends || recursive || open
+        reads || ends || recursive || filters || open
     }
 
     fn weight(&self) -> usize {
-        1 + self.reads.len() + self.ends.len() + self.recursive.len()
+        1 + self.reads.len() + self.ends.len() + self.recursive.len() + self.filters.len()
     }
 }
 
@@ -1171,7 +1822,10 @@ impl<'i> Walks<'i> {
         };
         let mut next = Vec::new();
         let mut results: Vec<Vec<Sym>> = Vec::with_capacity(facts.calls.len());
-        for call in &facts.calls {
+        // The calls testing a key or an item, with the arguments they receive.
+        let tests: FxHashSet<u32> = facts.filters.iter().filter_map(|f| f.call).collect();
+        let mut predicates: FxHashMap<u32, Predicate> = FxHashMap::default();
+        for (call_at, call) in (0u32..).zip(&facts.calls) {
             let bound = Bound {
                 params: Some(&params),
                 results: &results,
@@ -1188,12 +1842,17 @@ impl<'i> Walks<'i> {
             let places = || (args.iter().flat_map(|(_, v)| v)).filter_map(Sym::root_place);
             if (self.is_end)(&call.callee) {
                 for place in places() {
-                    keep_site(&mut out.ends, place, site(call.span));
+                    keep_site(&mut out.ends, place.to_vec(), site(call.span));
                 }
                 results.push(Vec::new());
                 continue;
             }
             results.push(call_result(self.facts_of(&call.callee), &args));
+            if tests.contains(&call_at) {
+                let callee = self.facts_of(&call.callee);
+                let bound_args = args.iter().cloned().collect();
+                predicates.insert(call_at, (&call.callee, callee, bound_args));
+            }
             if !args.iter().flat_map(|(_, v)| v).any(Sym::carries_place) {
                 continue;
             }
@@ -1202,7 +1861,7 @@ impl<'i> Walks<'i> {
                 if node.entered.contains(&callee) {
                     for place in places() {
                         let at = (site(call.span), call.callee.clone());
-                        keep_site(&mut out.recursive, place, at);
+                        keep_site(&mut out.recursive, place.to_vec(), at);
                     }
                     continue;
                 }
@@ -1228,7 +1887,43 @@ impl<'i> Walks<'i> {
         for read in facts.reads.iter().filter(|r| may_hold(r.guards)) {
             for v in bound.place_values(read.base, &read.path) {
                 if let Some(place) = v.root_place() {
-                    keep_site(&mut out.reads, place, site(read.span));
+                    keep_site(&mut out.reads, place.to_vec(), site(read.span));
+                }
+            }
+        }
+        for filter in facts.filters.iter().filter(|f| may_hold(f.guards)) {
+            let tested: Vec<Vec<Step>> = (bound.place_values(filter.base, &filter.path).iter())
+                .filter_map(|v| v.root_place().map(<[Step]>::to_vec))
+                .collect();
+            let predicate = filter.call.and_then(|c| predicates.get(&c));
+            let Some((func, callee, args)) = predicate else {
+                for place in tested {
+                    keep_site(
+                        &mut out.filters,
+                        (place, filter.test.clone()),
+                        site(filter.span),
+                    );
+                }
+                continue;
+            };
+            // A predicate stands for the tests it makes of what it is handed: those it returns,
+            // or those deciding its own walk, which come with it.
+            match callee.returns_test.as_deref() {
+                Some(tests) => {
+                    for (test, at) in handed_tests(func, tests, args) {
+                        keep_site(&mut out.filters, test, at);
+                    }
+                }
+                None if (handed_tests(func, &callee.filters, args).iter())
+                    .any(|((place, _), _)| tested.contains(place)) => {}
+                None => {
+                    for place in tested {
+                        keep_site(
+                            &mut out.filters,
+                            (place, filter.test.clone()),
+                            site(filter.span),
+                        );
+                    }
                 }
             }
         }
@@ -1237,16 +1932,45 @@ impl<'i> Walks<'i> {
     }
 }
 
-/// Keep `at` for `place` unless an earlier site is kept: whether `into` changed.
-fn keep_site<V: Ord>(into: &mut BTreeMap<Vec<Step>, V>, place: &[Step], at: V) -> bool {
-    match into.get_mut(place) {
+/// A call of a predicate: the function, its facts and the values of its parameters.
+type Predicate<'a> = (&'a FuncKey, &'a WalkFacts, FxHashMap<u8, Vec<Sym>>);
+
+/// The tests `tests` of a predicate `func`'s parameters at the places a call hands it (`args`),
+/// each with where the predicate makes it.
+fn handed_tests(
+    func: &FuncKey,
+    tests: &[WalkFilter],
+    args: &FxHashMap<u8, Vec<Sym>>,
+) -> Vec<((Vec<Step>, FilterTest), WalkSite)> {
+    let bound = Bound {
+        params: Some(args),
+        results: &[],
+    };
+    let mut out = Vec::new();
+    for t in tests {
+        for v in bound.place_values(t.base, &t.path) {
+            if let Some(place) = v.root_place() {
+                let at = WalkSite {
+                    func: func.clone(),
+                    span: t.span,
+                };
+                out.push(((place.to_vec(), t.test.clone()), at));
+            }
+        }
+    }
+    out
+}
+
+/// Keep `at` for `key` unless an earlier site is kept: whether `into` changed.
+fn keep_site<K: Ord, V: Ord>(into: &mut BTreeMap<K, V>, key: K, at: V) -> bool {
+    match into.get_mut(&key) {
         Some(kept) if *kept <= at => false,
         Some(kept) => {
             *kept = at;
             true
         }
         None => {
-            into.insert(place.to_vec(), at);
+            into.insert(key, at);
             true
         }
     }
