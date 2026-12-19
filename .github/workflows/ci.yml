@@ -181,20 +181,33 @@ jobs:
         with:
           # install-action checks the download against the checksum it pins for this version.
           tool: cargo-nextest@0.9.152
-      # A pull request builds the workspace crates at `opt-level` 0: the dependencies stay at 3
-      # (`[profile.ci.package."*"]`) and come from the cache of main's build, only the crates of
-      # the workspace are compiled, in about half the time. `test-macos` and `test-windows` leave
-      # out the tests that need the optimized binary (`lsp_oracle`, which the coverage shards
-      # run). The variable is set on this step alone because `rust-cache` puts the `CARGO_*`
-      # variables into its key. `1` is what `Cargo.toml` says.
+      # The dependencies are at 3 (`[profile.ci.package."*"]`) and come from the cache of main's
+      # build; only the crates of the workspace are compiled. The test harnesses (the integration
+      # tests, and on macOS in a pull request the unit tests too) are built at `opt-level` 0 through
+      # the wrapper, because the code that drives `heki` and compares its output gains nothing from
+      # optimization: the libraries and the binary keep the level 1 of `Cargo.toml`, which the
+      # coverage job and every push run test. A pull request on macOS keeps the binary at 0 as
+      # before (`profile.ci.package.heki`), and on Windows it keeps the whole workspace at 0
+      # (`CARGO_PROFILE_CI_OPT_LEVEL`). `test-macos` and `test-windows` leave out the tests that
+      # need the optimized binary (`lsp_oracle`, which the coverage shards run) in a pull request.
+      # The variables are set on this step alone because `rust-cache` puts the `CARGO_*`
+      # variables into its key (the wrapper is exported by the sourced script for that reason).
+      # `1` is what `Cargo.toml` says.
       - name: Build and archive the tests
         shell: bash
         env:
           CARGO_NET_GIT_FETCH_WITH_CLI: ${{ runner.os == 'Windows' && 'true' || 'false' }}
-          CARGO_PROFILE_CI_OPT_LEVEL: ${{ github.event_name == 'pull_request' && '0' || '1' }}
-        run: >-
-          cargo nextest archive --workspace --locked --cargo-profile ci
-          --archive-file tests.tar.zst
+          CARGO_PROFILE_CI_OPT_LEVEL: ${{ github.event_name == 'pull_request' && runner.os == 'Windows' && '0' || '1' }}
+          CI_TEST_OPT0: ${{ github.event_name != 'pull_request' && 'tests' || runner.os == 'macOS' && 'all' || '' }}
+          BINARY_OPT_LEVEL: ${{ github.event_name == 'pull_request' && runner.os == 'macOS' && '0' || '' }}
+        run: |
+          . scripts/ci_test_wrapper.sh
+          config=()
+          if [ -n "$BINARY_OPT_LEVEL" ]; then
+            config=(--config "profile.ci.package.heki.opt-level=$BINARY_OPT_LEVEL")
+          fi
+          cargo nextest archive --workspace --locked --cargo-profile ci "${config[@]}" \
+            --archive-file tests.tar.zst
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-${{ matrix.os }}
@@ -331,11 +344,14 @@ jobs:
       # the report then shows them as uncovered (`label` in heki_diagnostics, `snapshot` in
       # heki_rules). Measured: the report is the same as at opt-level 0 only with this setting.
       # sccache refuses incremental builds, so this build compiles the workspace crates itself.
-      - run: >-
-          cargo llvm-cov nextest-archive --workspace --locked --cargo-profile ci-coverage
-          --manifest-path sdist-tree/Cargo.toml --archive-file coverage-tests.tar.zst
+      - shell: bash
+        run: |
+          . scripts/ci_test_wrapper.sh
+          cargo llvm-cov nextest-archive --workspace --locked --cargo-profile ci-coverage \
+            --manifest-path sdist-tree/Cargo.toml --archive-file coverage-tests.tar.zst
         env:
           CARGO_INCREMENTAL: 1
+          CI_TEST_OPT0: tests
       # A documentation pull request runs the tests of `docs-tests` from main's build when the code
       # is the same. A push to main archives those binaries of the build above (`-E` selects
       # binaries only, and `--no-clean` keeps cargo-llvm-cov from cleaning the workspace crates,
@@ -349,15 +365,18 @@ jobs:
         if: github.event_name == 'push'
         env:
           CARGO_INCREMENTAL: 1
+          CI_TEST_OPT0: tests
           BINARIES: >-
             (package(heki) & (binary(e2e_readme_examples) | binary(e2e_agent_skill)
             | binary(e2e_experimental) | binary(lsp_server) | binary(e2e_cli_errors)
             | binary(e2e_migrating_page)))
             | (package(heki_rules) & kind(lib))
-        run: >-
-          cargo llvm-cov nextest-archive --no-clean --workspace --locked
-          --cargo-profile ci-coverage --manifest-path sdist-tree/Cargo.toml -E "$BINARIES"
-          --archive-file docs-tests.tar.zst
+        shell: bash
+        run: |
+          . scripts/ci_test_wrapper.sh
+          cargo llvm-cov nextest-archive --no-clean --workspace --locked \
+            --cargo-profile ci-coverage --manifest-path sdist-tree/Cargo.toml -E "$BINARIES" \
+            --archive-file docs-tests.tar.zst
       - if: github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -365,7 +384,7 @@ jobs:
           key: &docs-tests-key >-
             docs-tests-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/**',
             '.cargo/**', 'kb/**', 'skills/**', 'tests/**', 'CHANGELOG.md', 'pyproject.toml',
-            '.github/workflows/ci.yml') }}
+            'scripts/ci_test_opt0.rs', 'scripts/ci_test_wrapper.sh', '.github/workflows/ci.yml') }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-tests
@@ -549,12 +568,15 @@ jobs:
         if: steps.archive.outputs.cache-hit != 'true'
         env:
           CARGO_INCREMENTAL: 1
-        run: >-
-          cargo llvm-cov nextest-archive --locked --cargo-profile ci-coverage
-          --manifest-path sdist-tree/Cargo.toml -p heki -p heki_rules --lib
-          --test e2e_readme_examples --test e2e_agent_skill --test e2e_experimental
-          --test lsp_server --test e2e_cli_errors --test e2e_migrating_page
-          --archive-file docs-tests.tar.zst
+          CI_TEST_OPT0: tests
+        shell: bash
+        run: |
+          . scripts/ci_test_wrapper.sh
+          cargo llvm-cov nextest-archive --locked --cargo-profile ci-coverage \
+            --manifest-path sdist-tree/Cargo.toml -p heki -p heki_rules --lib \
+            --test e2e_readme_examples --test e2e_agent_skill --test e2e_experimental \
+            --test lsp_server --test e2e_cli_errors --test e2e_migrating_page \
+            --archive-file docs-tests.tar.zst
       - id: python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
