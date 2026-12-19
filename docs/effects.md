@@ -360,7 +360,6 @@ name = "pure-render"
 scopes = ["app.render.*"]
 forbid = ["blocking"]
 message = "render from data the caller already loaded"
-fail = true
 ```
 
 `exclude` beside `scopes` leaves part of a package out, the functions added to it later included: `scopes = ["app.*"]` with `exclude = ["app.settings"]` keeps the code of `app.settings` out of the boundary, and a call of it from the scope is still reported. A function table in `scopes` has an `exclude` that takes code out of that table only (`{ modules = ["app.*"], exclude = ["app.settings"] }`, [Leaving part of a scope out](contracts/effects.md#leaving-part-of-a-scope-out)).
@@ -381,7 +380,7 @@ A `effect-boundaries` contract that lists every allowed site itself can keep its
 
 ```console
 $ heki check
-app/render.py:5:19: EFF201 (effect-boundary-violation) [error, heuristic] `render_page` reaches blocking_net (`requests.get` via `app.loader.load_title`), which effect boundary `pure-render` forbids
+app/render.py:5:19: EFF201 (effect-boundary-violation) [error, heuristic] `render_page` reaches blocking-net (`requests.get` via `app.loader.load_title`), which effect boundary `pure-render` forbids
   |
 5 |     return f"<h1>{load_title(page_id)}</h1>"
   |                   ^

@@ -859,7 +859,7 @@ fn a_cached_run_warns_about_an_import_contract_whose_walks_stop_early() {
     let p = Project::new("cache_oracle_reach_budget");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"c.*\"]\nforbidden-imports = [\"json\"]\nreach = \"all\"\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"c.*\"]\nforbid-imports = [\"json\"]\nreach = \"all\"\n",
     )
     .write("c/__init__.py", "");
     let modules = 400;

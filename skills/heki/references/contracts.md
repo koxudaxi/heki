@@ -29,9 +29,9 @@ say what to write instead.
 
 ## 3. Declare the ideal wall, and put the old violations in a baseline
 
-Write the wall as the team wants it to hold: `fail = true` on the table (contract reports are
-heuristic, so without it `heki check` does not fail on them) and a `message` that tells the
-reader what to do instead. `fail-on = "warning"` would also make every other warning fail the
+Write the wall as the team wants it to hold, with a `message` that tells the reader what to do
+instead. A contract's reports fail `heki check` whatever their tier, unless the table sets
+`fail = false`. `fail-on = "warning"` would also make every other warning fail the
 run; use it only when you want that.
 
 Say in the `message` why the wall exists and where the code goes instead: heki adds up to three
@@ -46,7 +46,6 @@ name = "generation-store"
 targets = ["pkg.model.DataModel.fields"]
 allowed-writers = ["Store.*"]
 message = "fields change only through GenerationStore, which keeps the index in step: use GenerationStore.set_fields()"
-fail = true
 ```
 
 When `heki check` then reports code that already crosses the wall, record those reports once:
@@ -64,12 +63,12 @@ Set `baseline = "heki-baseline.toml"` in `heki.toml`. The old violations can the
 a new one fails at once.
 
 Never add an old or undesired writer, reader, caller, or import to `allowed-writers`,
-`allowed-readers`, `allowed-callers`, `allowed-imports`, or another `allowed-*` list to turn
+`allowed-readers`, `allowed-callers`, `allow-imports`, or another allowed list to turn
 `heki check` green: that writes today's debt into the architecture, and nothing reports it again.
 
 ## 4. Never weaken a wall silently
 
-Do not widen an `allowed-*` list, loosen `forbid`, grow a baseline, or add `# heki: ignore[...]`,
+Do not widen an allowed list (`allowed-*`, `allow-*`), loosen `forbid`, grow a baseline, or add `# heki: ignore[...]`,
 `# noqa`, or `ignore` to make a check pass, unless the maintainer has approved that exact change.
 
 Present a change to `heki.toml` as a small diff the maintainer can review. Say what each wall

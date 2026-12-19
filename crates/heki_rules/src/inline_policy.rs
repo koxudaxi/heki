@@ -114,6 +114,13 @@ impl Scope {
     }
 }
 
+/// Whether the `scopes` entry `entry` of an allow table holds the comments of some of `code`, as
+/// the policy reads it: what it names, or code nested in that. An entry that does not compile
+/// holds none: the policy's own error names it.
+pub(crate) fn scope_holds_any(entry: &FunctionEntry, code: &[&FuncKey]) -> bool {
+    Scope::new(entry).is_ok_and(|scope| code.iter().any(|key| scope.holds_comments_of(key)))
+}
+
 /// Whether `table`, or a table of its `exclude` at any depth, selects by the declarations of
 /// the project: `subclasses-of`, `decorated-with`, `methods`, or `<tests>` (the modules the
 /// project's files and pytest settings make test modules).

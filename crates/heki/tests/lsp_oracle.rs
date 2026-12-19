@@ -33,7 +33,7 @@ name = "t"
 extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "EFF121", "EFF124", "EFF125", "DATA104", "MUT115", "MUT118", "MUT119", "MUT120", "MUT121", "OPT112", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130", "DATA102", "DATA103"]
 
 [tool.heki.lint.exceptions]
-entries = ["pkg.escaping_cli:main"]
+entries = ["pkg.escaping_cli.main"]
 
 [[tool.heki.write-owners]]
 name = "registry"
@@ -118,35 +118,35 @@ invalidators = ["Index.refresh"]
 [[tool.heki.import-boundaries]]
 name = "imports"
 importers = ["pkg.imp_user"]
-forbidden-imports = ["pkg.imp_db", "pkg.imp_pkg.sub"]
+forbid-imports = ["pkg.imp_db", "pkg.imp_pkg.sub"]
 
 [[tool.heki.import-boundaries]]
 name = "startup"
 importers = ["pkg.imp_cli"]
-forbidden-imports = ["pkg.imp_heavy"]
+forbid-imports = ["pkg.imp_heavy"]
 reach = "import-time"
 
 [[tool.heki.import-boundaries]]
 name = "private"
 importers = ["pkg.imp_priv"]
-forbidden-imports = ["pkg.imp_privmod._*", "pkg.imp_banned"]
+forbid-imports = ["pkg.imp_privmod._*", "pkg.imp_banned"]
 unresolved = "report"
 
 [[tool.heki.import-boundaries]]
 name = "private-modules"
 importers = ["pkg.imp_pv_user"]
-forbidden-imports = ["<private>"]
+forbid-imports = ["<private>"]
 
 [[tool.heki.import-boundaries]]
 name = "copied"
 importers = ["pkg.imp_rt.*"]
-allowed-imports = ["<stdlib>"]
+allow-imports = ["<stdlib>"]
 relative-imports = ["pkg.imp_rt.*"]
 
 [[tool.heki.import-boundaries]]
 name = "shared-startup"
 importers = ["pkg.imp_sh_a", "pkg.imp_sh_b"]
-forbidden-imports = ["pkg.imp_sh_heavy"]
+forbid-imports = ["pkg.imp_sh_heavy"]
 reach = "import-time"
 
 [[tool.heki.invalidation]]
@@ -16686,7 +16686,7 @@ invalidators = [\"pkg.dials.recalibrate\"]
 [[import-boundaries]]
 name = \"dial-layers\"
 importers = [\"pkg.dial_user\"]
-forbidden-imports = [\"pkg.imp_db\", \"pkg.dial_o*\"]
+forbid-imports = [\"pkg.imp_db\", \"pkg.dial_o*\"]
 ";
 
 const DIAL_CONTRACT_REPORTS: &[(&str, &str)] = &[
@@ -17498,7 +17498,7 @@ const SHARED_STARTUP: &[(&str, &str)] =
 /// is a read of a module only while another file defines that submodule.
 fn steps_module_reads() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"reads\"\nimporters = [\"pkg.mr_user\"]\nforbidden-imports = [\"pkg.mr_pkg.private\"]\nmodule-reads = \"report\"\n"
+        "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"reads\"\nimporters = [\"pkg.mr_user\"]\nforbid-imports = [\"pkg.mr_pkg.private\"]\nmodule-reads = \"report\"\n"
     );
     let using = "import pkg.mr_pkg\n\n\ndef f():\n    return pkg.mr_pkg.private\n";
     vec![

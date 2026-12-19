@@ -252,8 +252,8 @@ allowed-callers = ["pkg.store.Store.save", "pkg.store.Store"]
 [[tool.heki.import-boundaries]]
 name = "layers"
 importers = ["pkg.store"]
-forbidden-imports = ["pkg.web.*"]
-allowed-imports = ["pkg.web.helper", "pkg.web", "requests", "pkg.web.*", "pkg.w*"]
+forbid-imports = ["pkg.web.*"]
+allow-imports = ["pkg.web.helper", "pkg.web", "requests", "pkg.web.*", "pkg.w*"]
 exclude = ["pkg.cli", { importer = "pkg.store", imported = "pkg.web" }]
 
 [[tool.heki.invalidation]]

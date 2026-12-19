@@ -336,10 +336,11 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](#suppressions-that-name-no-rule). |
 | `inline-suppressions` | `"allow"` | `"report"`: every comment that suppresses heki rules is reported, so that the exceptions stay in the baseline. A table denies the suppression comments of other tools too (`# noqa`, `# type: ignore`, `# pragma: no cover`), except where its `allow` tables allow them. See [Denying inline suppressions](#denying-inline-suppressions). |
 | `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](cli-reference.md#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A directory among PATHS with no analyzed file below it (no Python file, or every one excluded) counts too, so a mistyped `extend-exclude` cannot turn a CI check into a run over nothing. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
-| `unmatched-contract-entries` | in a run over the whole project, an error for an entry of `targets`, `scopes`, `importers`, or `producers`, else a warning | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files. An error fails the run. See [Entries that match nothing](contracts/governance.md#entries-that-match-nothing). |
+| `unmatched-contract-entries` | in a run over the whole project, an error for an entry of `targets`, `scopes`, `importers`, or `producers`, else a warning | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files, and with a `scopes` entry of an [inline-suppression `allow` table](#denying-inline-suppressions) that does, which the default makes a warning. An error fails the run. See [Entries that match nothing](contracts/governance.md#entries-that-match-nothing). |
 | `set-order-output-warnings` | `false` | `true`: [`EFF112`](rules/set-order-output.md) also counts the text of `warnings.warn` as an output, as it counts the message of a raised exception: a warning built from a set's order is reported where it is written. |
 | `baseline-exact` | `false` | `true`: a [baseline](adoption.md#ratchet-baselines) entry that can shrink fails `heki check` with exit code 1, as one that matched no report does with `report-unused-suppressions`: a smaller count, fewer exact sites, a group of fewer modules. See [Exact baselines](adoption.md#exact-baselines). |
 | `baseline-reasons` | `"optional"` | `"required"`: a [baseline](adoption.md#ratchet-baselines) entry in no group fails `heki check` with exit code 1. Groups of version 4 baselines give entries a reason. See [Reasons for entries](adoption.md#reasons-for-entries). |
+| `exceptions` | none | A table with `entries`: the functions [`EFF121`](rules/input-error-escapes-entry.md) takes as entry points besides the `[project.scripts]` the project declares and its `__main__` blocks, by their dotted names, as contracts name them (`entries = ["pkg.api.generate", "pkg.cli.App.run"]`). A name with a colon is a configuration error that names its dotted spelling. |
 
 - A rule is named by its code (`EFF101`), its name (`async-blocking-call`), a code prefix
   (`EFF`, `MUT2`), or `ALL`. An unknown rule is a configuration error. Its help offers the nearest
@@ -873,9 +874,13 @@ places as a contract's `allowed-*` entries do:
 - `app.io.load_untyped`: the function and everything nested in it.
 - `app.models.Store`: the class body and its methods. `app.models.Store.save`: that method.
 - `app.legacy.<module>`: the module body alone, outside every function and class.
-- A dotted name also matches any dotted suffix (`legacy` names `app.legacy`), and globs work as
-  in contracts. The forms with a colon (`app.legacy:*`, `app.io:load_untyped`) are a configuration
+- A name that starts with a class or a function names it in every module (`Store.save`), never
+  a part of a module's name (`legacy` does not name `app.legacy`), and globs work as in
+  contracts. The forms with a colon (`app.legacy:*`, `app.io:load_untyped`) are a configuration
   error that names the dotted spelling of each.
+- An entry that names nothing in the analyzed files allows the comments nowhere. heki warns about
+  it as about a contract entry that names nothing
+  ([`unmatched-contract-entries`](#rule-selection-toolhekilint)).
 - A [function table](contracts/advanced.md#function-tables) of `modules`, `names`, and `exclude`
   selects as in contracts, with what is nested in what it selects:
   `{ modules = ["app.legacy"], exclude = ["app.legacy.<module>"] }` is every function and class of

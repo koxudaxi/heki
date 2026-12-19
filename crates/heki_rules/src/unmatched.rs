@@ -57,7 +57,8 @@ const MAX_NAMED: usize = 3;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct UnmatchedEntry {
-    /// The contracts' kind (`write-owners`), or `lambda-parameters` for such a table.
+    /// The contracts' kind (`write-owners`), `lambda-parameters` for such a table, or
+    /// `lint.inline-suppressions.allow` for a scope of an inline-suppression allow table.
     pub kind: String,
     /// The key holding the entry (`targets`, `allowed-writers`), or `passed-to` for a
     /// `lambda-parameters` table.
@@ -66,7 +67,8 @@ pub struct UnmatchedEntry {
     /// (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`).
     pub entry: String,
     /// The names of the contracts holding it, in configuration order. Empty for a
-    /// `lambda-parameters` table, which is no contract.
+    /// `lambda-parameters` table and for a scope of an inline-suppression allow table, which
+    /// belong to no contract.
     pub contracts: Vec<String>,
     /// What it names none of, in the words of the message (`function or method`).
     pub names_no: String,
@@ -108,12 +110,17 @@ pub struct UnmatchedEntry {
 /// nothing leaves the contract guarding nothing there.
 const SUBJECT_KEYS: [&str; 4] = ["targets", "scopes", "importers", "producers"];
 
+/// The table whose `scopes` say where other tools' suppression comments are allowed: an entry
+/// naming nothing allows them nowhere, as an allowed list of a contract does.
+const INLINE_ALLOW: &str = "lint.inline-suppressions.allow";
+
 impl UnmatchedEntry {
     /// Whether a run over the whole project fails on the entry when
     /// `lint.unmatched-contract-entries` is unset: an entry of a contract's subject, which names
-    /// nothing wholly or in part. The entries of the other keys only warn.
+    /// nothing wholly or in part. The entries of the other keys, and the scopes of an
+    /// inline-suppression allow table, only warn.
     pub fn fails_by_default(&self) -> bool {
-        SUBJECT_KEYS.contains(&self.key.as_str())
+        self.kind != INLINE_ALLOW && SUBJECT_KEYS.contains(&self.key.as_str())
     }
 
     /// The entry in one line, as `heki check` warns about it and `heki recommend` lists it.
@@ -129,19 +136,23 @@ impl UnmatchedEntry {
         };
         let (entries, tables) = (shown(&self.entry_at), shown(&self.contracts_at));
         let mut places = Vec::new();
+        let (key, entry, kind) = (&self.key, &self.entry, &self.kind);
         let named = match self.contracts.as_slice() {
             // A `lambda-parameters` table is no contract: it is named by itself, at its place.
-            [] => {
+            [] if *kind != INLINE_ALLOW => {
                 places.push(format!("at {}", entries.join(", ")));
-                format!("`{}` table `{}`", self.kind, self.entry)
+                format!("`{kind}` table `{entry}`")
             }
             contracts => {
                 if !entries.is_empty() {
                     places.push(format!("from {}", entries.join(", ")));
                 }
-                let contracts = listed(contracts, |c| format!("`{c}`"));
-                let (key, entry, kind) = (&self.key, &self.entry, &self.kind);
-                format!("`{key}` entry `{entry}` of {kind} {contracts}")
+                // A scope of an inline-suppression allow table belongs to no contract.
+                let of = match contracts {
+                    [] => format!("`{kind}`"),
+                    _ => format!("{kind} {}", listed(contracts, |c| format!("`{c}`"))),
+                };
+                format!("`{key}` entry `{entry}` of {of}")
             }
         };
         match tables.as_slice() {
@@ -240,8 +251,8 @@ const JUDGED_BY_FIRST_NAME: [&str; 10] = [
     "readonly-returns.producers",
     "import-boundaries.importers",
     "import-boundaries.exclude",
-    "import-boundaries.allowed-imports",
-    "import-boundaries.forbidden-imports",
+    "import-boundaries.allow-imports",
+    "import-boundaries.forbid-imports",
     "import-boundaries.relative-imports",
 ];
 
@@ -716,13 +727,13 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Module,
             ),
             (
-                "import-boundaries.allowed-imports",
-                Listed::Texts(&r.allowed_imports),
+                "import-boundaries.allow-imports",
+                Listed::Texts(&r.allow_imports),
                 Imported,
             ),
             (
-                "import-boundaries.forbidden-imports",
-                Listed::Texts(&r.forbidden_imports),
+                "import-boundaries.forbid-imports",
+                Listed::Texts(&r.forbid_imports),
                 Imported,
             ),
             (
@@ -1344,7 +1355,14 @@ pub(crate) fn unmatched_entries(
 ) -> Result<Vec<UnmatchedEntry>, RuleConfigError> {
     let keys = judged_keys(cx.config, Some(cx.selection));
     let lambda_tables = &cx.config.lambda_parameters;
-    if lambda_tables.is_empty() && keys.iter().all(|k| k.entries.is_empty()) {
+    let inline = cx.config.lint.inline_suppression_table();
+    // Each text once, whatever the tables writing it.
+    let mut seen: FxHashSet<&str> = FxHashSet::default();
+    let mut scopes: Vec<&FunctionEntry> = (inline.iter().flat_map(|t| &t.allow))
+        .flat_map(|a| a.scopes.iter().flatten())
+        .collect();
+    scopes.retain(|scope| seen.insert(scope.text()));
+    if lambda_tables.is_empty() && scopes.is_empty() && keys.iter().all(|k| k.entries.is_empty()) {
         return Ok(Vec::new());
     }
     let mut names = ProjectNames::new(cx);
@@ -1438,7 +1456,83 @@ pub(crate) fn unmatched_entries(
             found[i].entry_at.extend(at.map(|at| at.place.clone()));
         }
     }
+    // The scopes of the inline-suppression allow tables name code as a list of code does. A
+    // scope names something when it holds the comments of some code as the policy reads it
+    // ([`crate::inline_policy::scope_holds_any`]): a function, a module body, or a class body,
+    // or what it is nested in (`outer.<locals>`). The configuration keeps no place of them
+    // ([`place_inline_scopes`]).
+    let classes: Vec<FuncKey> = (cx.index.files.values())
+        .flat_map(|f| {
+            (f.decls.classes.keys()).map(|q| FuncKey {
+                module: f.module_name.clone(),
+                qualname: q.clone(),
+            })
+        })
+        .collect();
+    let code: Vec<&FuncKey> = cx.code_keys().into_iter().chain(&classes).collect();
+    for scope in scopes {
+        if crate::inline_policy::scope_holds_any(scope, &code) {
+            continue;
+        }
+        let (entry, table) = function_entry(scope);
+        let shape = Shape::Definition(Definition::Function);
+        let unmatched = match table {
+            Some(TableOf::Function(table)) => {
+                unmatched_functions(cx, &names, shape, INLINE_SCOPES, table)?
+            }
+            _ => unmatched_names(cx, &mut names, shape, (INLINE_ALLOW, INLINE_SCOPES), entry)?,
+        };
+        record(&mut found, (INLINE_ALLOW, "scopes"), entry, unmatched);
+    }
     Ok(found)
+}
+
+/// Write into `found` where the configuration `lint` rooted at `root`, read from `config_file`,
+/// writes each scope of an inline-suppression allow table that names nothing: at the `scopes`
+/// key of each table listing it. The configuration keeps no place of them, and only the main
+/// configuration file holds `lint`, so the `n`th table writing `scopes` there is the `n`th of
+/// `lint` that has them.
+pub(crate) fn place_inline_scopes(
+    found: &mut [UnmatchedEntry],
+    root: &Path,
+    config_file: Option<&Path>,
+    lint: &heki_env::LintConfig,
+) {
+    let mut unmatched: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
+    for (i, entry) in found.iter().enumerate() {
+        if entry.kind == INLINE_ALLOW {
+            unmatched.entry(entry.entry.as_str()).or_default().push(i);
+        }
+    }
+    if unmatched.is_empty() {
+        return;
+    }
+    let setting = Setting {
+        table: INLINE_ALLOW.to_owned(),
+        entry: None,
+        key: Some("scopes".to_owned()),
+        value: None,
+    };
+    let written = config_file.map(|main| heki_env::problem::find_settings(main, &setting));
+    let tables = lint.inline_suppression_table();
+    let scopes = (tables.iter().flat_map(|t| &t.allow)).filter_map(|a| a.scopes.as_ref());
+    let mut places: Vec<(usize, EntryPlace)> = Vec::new();
+    for (scopes, (path, (line, _))) in scopes.zip(written.into_iter().flatten()) {
+        let listed = scopes.iter().filter_map(|s| unmatched.get(s.text()));
+        for i in listed.flatten() {
+            let file = heki_env::shown_path(&path, root);
+            let place = EntryPlace {
+                file,
+                line,
+                group: None,
+                reason: None,
+            };
+            places.push((*i, place));
+        }
+    }
+    for (i, place) in places {
+        found[i].entry_at.push(place);
+    }
 }
 
 /// Add the names of `entry` (of `kind` under `key`) that name nothing to `found`, one entry for
@@ -2709,9 +2803,13 @@ fn selector_table(modules: &str, names: &[&str]) -> String {
 /// The key of the scopes of the allow tables of `lint.inline-suppressions`.
 const INLINE_SCOPES: &str = "lint.inline-suppressions.allow.scopes";
 
-/// Every entry of the contracts of `config` and of its defaults tables, and every scope of its
-/// inline-suppression allow tables, written in an [`OldForm`], each written place once: a scope
-/// once for each table. The names inside a selector table count too ([`Key::written`]).
+/// The key of the functions `EFF121` takes as entry points besides the declared ones.
+const EXCEPTION_ENTRIES: &str = "lint.exceptions.entries";
+
+/// Every entry of the contracts of `config` and of its defaults tables, every scope of its
+/// inline-suppression allow tables, and every entry of `lint.exceptions.entries`, written in an
+/// [`OldForm`], each written place once: a scope once for each table. The names inside a
+/// selector table count too ([`Key::written`]).
 pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     let mut out: Vec<OldForm> = Vec::new();
     let mut push = |key: &str, entry: &str, form: NewForm, place: Option<EntryPlace>| {
@@ -2753,12 +2851,20 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     for entry in (tables.iter().flat_map(|t| &t.allow)).flat_map(|a| a.scopes.iter().flatten()) {
         function_patterns(entry, &mut scopes);
     }
-    for scope in scopes {
-        // The scopes are read as a list of code, which takes function tables.
-        if let Some(form) = dotted_form(scope, Reading::Code) {
+    // The scopes are read as a list of code, which takes function tables. The configuration
+    // keeps no place of them or of the entries of `lint.exceptions`: the error finds them in the
+    // configuration file by their value.
+    let settings = (scopes.into_iter())
+        .map(|s| (INLINE_SCOPES, s, dotted_form(s, Reading::Code)))
+        .chain((config.lint.exceptions.entries.iter()).map(|e| {
+            let form = exception_entry_form(e);
+            (EXCEPTION_ENTRIES, e.as_str(), form)
+        }));
+    for (key, written, form) in settings {
+        if let Some(form) = form {
             let entry = RemovedEntry {
-                key: INLINE_SCOPES.to_owned(),
-                entry: scope.to_owned(),
+                key: key.to_owned(),
+                entry: written.to_owned(),
                 instead: form.instead,
                 differs: form.differs,
                 place: None,
@@ -2770,6 +2876,14 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
         }
     }
     out
+}
+
+/// The dotted name of an entry of `lint.exceptions.entries` written `module:object`, which
+/// named the function `module.object` whatever its object (`pkg.cli:main.<locals>.run`).
+fn exception_entry_form(entry: &str) -> Option<NewForm> {
+    let (module, object) = entry.split_once(':')?;
+    let dotted = format!("{}.{}", module.trim(), object.trim());
+    Some(NewForm::same(OldFormKind::ModulePart, vec![dotted]))
 }
 
 /// How `written`, a name written in an entry of the key `context`, is written now, when it is

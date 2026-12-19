@@ -86,13 +86,13 @@ extend-select = [
 | [`EFF117`](rules/unlocked-write-of-guarded-state.md) | heuristic | changes state its threads share without the lock its other writers hold |
 
 Their reports can be wrong about the code: they are printed, and fail the run only with
-`fail-on = "warning"`. A [contract](contracts/index.md) can make its own reports fail it with
-`fail = true`, and `fail = ["IMP101"]` in `[tool.heki.lint]` does so for the reports of the rules it lists. Before adding a rule, [`heki recommend`](recommend.md) counts the reports
+`fail-on = "warning"`. A [contract](contracts/index.md)'s own reports fail it unless the table
+sets `fail = false`, and `fail = ["IMP101"]` in `[tool.heki.lint]` makes the reports of the rules it lists fail it. Before adding a rule, [`heki recommend`](recommend.md) counts the reports
 it would add on your code ("Rules to turn on"). `relax-async-in-tests`, on by default,
 leaves `EFF101`, `EFF105`, and `EFF106` out of test code.
 
 Two contracts keep the rest of the service in line: handlers that never block, and database
-writes that only the repository layer makes. `fail = true` makes their reports fail the run.
+writes that only the repository layer makes. Their reports fail the run, as every contract's do.
 
 ```toml
 # heki.toml
@@ -101,14 +101,12 @@ name = "handlers-do-not-block"
 scopes = ["app.web.*"]
 forbid = ["blocking"]
 message = "await an async client, or move the call to app.repo and run it in a thread"
-fail = true
 
 [[call-owners]]
 name = "db-writes-in-repo"
 targets = ["app.db.Session.add", "app.db.Session.commit"]
 allowed-callers = ["app.repo.*"]
 message = "write through a function of app.repo"
-fail = true
 ```
 
 The first reports a `time.sleep` two calls below an `async def` in `app.web` (`EFF201`). The
@@ -126,15 +124,13 @@ from being changed in place:
 [[import-boundaries]]   # experimental
 name = "domain-is-a-leaf"
 importers = ["app.domain.*"]
-forbidden-imports = ["app.web.*", "app.infra.*"]
+forbid-imports = ["app.web.*", "app.infra.*"]
 message = "pass what the domain needs in as an argument"
-fail = true
 
 [[readonly-returns]]
 name = "shared-settings"
 producers = ["app.settings.get_settings"]
 deep = true
-fail = true
 ```
 
 A module of `app.domain` that imports `app.infra` is reported as `IMP201`, and a view that
@@ -145,8 +141,8 @@ assigns to `get_settings().debug` or appends to `get_settings().hosts` as `MUT20
 ### Walls for a team or a coding agent
 
 The walls the code already keeps come from `heki init --contracts high`. Declare the rest of the
-architecture as contracts, make their reports fail the run with `fail = true`, and give the file an
-owner, so that a wall moves only in a reviewed change:
+architecture as contracts, whose reports fail the run, and give the file an owner, so that a wall
+moves only in a reviewed change:
 
 ```toml
 # heki.toml
@@ -161,19 +157,16 @@ name = "order-store"
 targets = ["app.models.Order.items"]
 allowed-writers = ["app.store.*"]
 message = "change Order.items through app.store"
-fail = true   # the default: the contract's reports fail the run
 
 [[effect-boundaries]]
 name = "pure-domain"
 scopes = ["app.domain.*"]
 forbid = ["blocking"]
-fail = true
 
 [[import-boundaries]]   # experimental
 name = "domain-without-web"
 importers = ["app.domain.*"]
-forbidden-imports = ["app.web.*"]
-fail = true
+forbid-imports = ["app.web.*"]
 ```
 
 ```text
@@ -185,7 +178,7 @@ fail = true
 
 - heki reads the first of `heki.toml`, `.heki.toml`, and `pyproject.toml` it finds at the
   project root, without merging them: move every `[tool.heki]` setting into `heki.toml`.
-- `fail = true` makes the reports of that contract fail the run and leaves every other warning
+- A contract's reports fail the run unless it sets `fail = false`, and leave every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
   that wants that can still set. Record today's findings in the baseline once the walls are in
   (`uvx heki==0.33.0 check --update-baseline`, after `heki init --no-baseline`), so that only new
@@ -224,24 +217,21 @@ baseline = "heki-baseline.toml"
 
 [[call-owners]]
 targets = ["app.legacy.fetch_user", "datetime.datetime.utcnow"]
-allowed-callers = []
 targets-call-each-other = "report"
 message = "call app.users.get_user instead, and datetime.now(timezone.utc) for the time"
-fail = true
 ```
 
 ```console
 $ uvx heki==0.33.0 check --update-baseline   # record the calls that exist today
 ```
 
-- `allowed-callers = []` lets no function call the targets. A target can be a function of the project
-  or of a library.
+- Without `allowed-callers`, no function may call the targets. A target can be a function of the
+  project or of a library.
 - `targets-call-each-other = "report"` treats the targets as separate APIs, so a new call of one from
   inside another is reported too. By default the targets of one contract may call each other.
 - The `message` is the help of every report. Name the replacement, so that the agent writes it
   instead.
-- `fail = true`, the default, makes a new call fail the run. `fail = false` would keep the
-  contract advisory.
+- A new call fails the run. `fail = false` would keep the contract advisory.
 - The baseline records each function that calls a target today. A baseline refuses new findings
   once it exists: when `heki init` wrote one, record the calls into it with
   `--update-baseline --record-contract` and the contract's name, which `heki inspect --contracts`

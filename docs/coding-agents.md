@@ -267,7 +267,6 @@ name = "generation-store"
 targets = ["pkg.model.DataModel.fields"]
 allowed-writers = ["Store.*"]
 message = "fields change only through GenerationStore, which keeps the index in step: use GenerationStore.set_fields()"
-fail = true
 ```
 
 Put the contracts and the baseline path in `heki.toml`, and give that file an owner
@@ -306,23 +305,20 @@ baseline = "heki-baseline.toml"
 [[import-boundaries]]   # experimental
 name = "package-entries"
 entry-packages = ["app.billing", "app.shipping"]
-forbidden-imports = ["<private>"]
+forbid-imports = ["<private>"]
 message = "import what the package's __init__.py exports, and export a name there before using it outside"
-fail = true
 
 [[call-owners]]
 name = "process-and-sleep"
 targets = ["time.sleep", "subprocess.*"]
 allowed-callers = ["app.system"]
 message = "run commands with app.system.run_command() and wait with app.system.wait()"
-fail = true
 
 [[effect-boundaries]]
 name = "core-is-pure"
 scopes = ["app.core.*"]
 forbid = ["blocking", "nondeterminism"]
 message = "pass the time and the data in as arguments: app.core computes, its callers do the I/O"
-fail = true
 ```
 
 - `entry-packages` lets the rest of the project import `app.billing` and the names its
@@ -357,9 +353,10 @@ maintainers want kept.
 
 `heki recommend` lists the contracts the code already keeps. They are invariants of today, not
 architectural intent, and an agent that copies every one of them, or every existing writer,
-caller, or import into an `allowed-*` list, writes today's debt into the architecture. Declare the
-wall the team wants, and record what already crosses it in a [Ratchet baseline](adoption.md#ratchet-baselines),
-so that the old violations can only shrink and a new one fails at once.
+caller, or import into an allowed list (`allowed-*`, `allow-imports`), writes today's debt into
+the architecture. Declare the wall the team wants, and record what already crosses it in a
+[Ratchet baseline](adoption.md#ratchet-baselines), so that the old violations can only shrink and
+a new one fails at once.
 
 [`heki init --contracts high`](getting-started.md#set-up-a-repository-heki-init) (experimental)
 takes the candidates as they are, but only those the code keeps with high confidence, and only
@@ -384,9 +381,9 @@ To stop agents from copying a legacy API into new code, see
 
 1. The agent inspects the code with `heki recommend`, `heki inspect`, and `heki inspect
    --imports`.
-2. It proposes a thin ideal wall in `heki.toml`, with `fail = true` on each table and a `message` that
-   says what to write instead. The old and undesired writers, readers, callers, and imports stay
-   out of `allowed-*`.
+2. It proposes a thin ideal wall in `heki.toml`, with a `message` on each table that says what to
+   write instead. The old and undesired writers, readers, callers, and imports stay
+   out of the allowed lists.
 3. The maintainer approves the change to `heki.toml`, which is protected by `CODEOWNERS`.
 4. The maintainer records the violations that exist today in the baseline with one command:
    `heki check --baseline heki-baseline.toml --update-baseline --record-contract <name>` over a
@@ -395,7 +392,7 @@ To stop agents from copying a legacy API into new code, see
    `--record-contract` writes the first one.
 
 The agent presents the change as a small diff: what each wall protects, why, and how many old
-violations enter the baseline. It never widens an `allowed-*` list, loosens `forbid`, grows the
+violations enter the baseline. It never widens an allowed list, loosens `forbid`, grows the
 baseline, or adds a suppression without the maintainer's approval. The
 [Agent Skill](#agent-skill-experimental) carries this protocol in `references/contracts.md`.
 
@@ -403,8 +400,8 @@ baseline, or adds a suppression without the maintainer's approval. The
 
 Before approving a pull request that adds or changes contracts:
 
-1. No `allowed-*` list holds a legacy workaround: every entry is a function or module that should
-   write, read, call, or import the target.
+1. No allowed list (`allowed-*`, `allow-imports`) holds a legacy workaround: every entry is a
+   function or module that should write, read, call, or import the target.
 2. Every `message` says what to write instead, so that an agent can act on it.
 3. `heki.toml`, the baseline, and the CI configuration are protected by `CODEOWNERS`.
 4. The baseline did not grow, and no new suppression comment hides a report. With
@@ -475,7 +472,7 @@ against them. Replace `app` with your package.
 
     Look over `heki.toml` before you commit it. Each enabled table is a decision once you keep it.
 
-2. Add the walls the team wants beyond those to `heki.toml`, with `fail = true` on each wall.
+2. Add the walls the team wants beyond those to `heki.toml`. Their reports fail the run.
    heki reads the first of `heki.toml`, `.heki.toml`, and `pyproject.toml` it finds and does not
    merge them: a project that already has `[tool.heki]` in `pyproject.toml` must move every
    setting into `heki.toml` (without the `tool.heki` prefix), or they stop applying:
@@ -493,7 +490,6 @@ against them. Replace `app` with your package.
     targets = ["app.models.Order.items"]
     allowed-writers = ["app.store.*"]
     message = "change Order.items through app.store"
-    fail = true   # the default: the contract's reports fail the run
     ```
 
 3. Record today's findings, the old crossings of the walls and the suppression comments there

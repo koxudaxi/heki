@@ -405,7 +405,7 @@ fail = true
 [[import-boundaries]]
 name = "layers"
 importers = ["pkg.*"]
-forbidden-imports = ["json"]
+forbid-imports = ["json"]
 reach = "import-time"
 
 [imports]
@@ -1257,7 +1257,7 @@ allowed-writers = ["@store", "pkg.store.Store.*", "pkg.store.Store.pay", "pkg.go
 
 [[tool.heki.import-boundaries]]
 importers = ["pkg.store"]
-allowed-imports = ["pkg.model"]
+allow-imports = ["pkg.model"]
 
 [[tool.heki.readonly-returns]]
 producers = ["pkg.store.Store.save"]

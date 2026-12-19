@@ -22,9 +22,10 @@ code no longer needs, and removes only what is proved unused.
 
 1. Entries that match nothing. `heki check` warns about each contract entry that names nothing
    (`unmatched-contract-entries` in `lint`: set `"warning"` for the pass if it is `"ignore"`).
-   An `allowed-*` or `exempt-*` entry that matches nothing allows nothing: remove it. A target,
-   scope, or `forbidden-*` entry that matches nothing is a wall that lost what it guarded, often
-   through a rename: list it with the names the warning offers, and ask.
+   An entry of an allowed list (`allowed-*`, `allow-*`) that matches nothing allows nothing:
+   remove it. A target, scope, or `forbidden-*` or `forbid-*` entry that matches nothing is a
+   wall that lost what it guarded, often through a rename: list it with the names the warning
+   offers, and ask.
 2. Unused allowances. Set `unused-allowances = "warning"` in the defaults table of each kind the
    configuration declares that takes the key (`write-owners`, `read-owners`, `call-owners`,
    `import-boundaries`, `invalidation`, `effect-boundaries`): `[call-owners-defaults]`, or

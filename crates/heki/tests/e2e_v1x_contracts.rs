@@ -610,13 +610,13 @@ fn eff201_reaches_forbidden_effects_through_calls() {
     assert_eq!(page["help"], "render entry points must stay pure");
     assert_eq!(
         page["message"],
-        "`Page.render` reaches blocking_net (`requests.get`), which effect boundary `pure-render` forbids"
+        "`Page.render` reaches blocking-net (`requests.get`), which effect boundary `pure-render` forbids"
     );
     assert_eq!(related(page), ["`Page.render` calls `requests.get`"]);
     let card = &diags[8];
     assert_eq!(
         card["message"],
-        "`Card.render` reaches blocking_net (`requests.get` via `pkg.views.Card.body`), which effect boundary `pure-render` forbids"
+        "`Card.render` reaches blocking-net (`requests.get` via `pkg.views.Card.body`), which effect boundary `pure-render` forbids"
     );
     assert_eq!(
         related(card),
@@ -632,7 +632,7 @@ fn eff201_reaches_forbidden_effects_through_calls() {
     assert_eq!(card["related"][4]["line"], 6);
     assert_eq!(
         diags[0]["message"],
-        "`check` reaches blocking_net (`requests.get` via `pkg.io.fetch`), which effect boundary `domain` forbids"
+        "`check` reaches blocking-net (`requests.get` via `pkg.io.fetch`), which effect boundary `domain` forbids"
     );
     assert!(diags.iter().all(|x| x["fix"].is_null()));
 }

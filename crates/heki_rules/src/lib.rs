@@ -1391,7 +1391,7 @@ pub enum RuleConfigError {
         pattern: String,
         context: &'static str,
     },
-    /// A group that only names imports to forbid (`<private>`) in `allowed-imports`.
+    /// A group that only names imports to forbid (`<private>`) in `allow-imports`.
     #[error("group `{pattern}` in {context}: the group names imports a contract forbids")]
     AllowedGroup {
         pattern: String,
@@ -1432,9 +1432,10 @@ pub enum RuleConfigError {
         expected: &'static str,
         values: &'static [&'static str],
     },
-    /// A `module:name` in an import contract list that takes none, or with an empty part.
+    /// A colon in a module pattern of an import contract that no dotted spelling replaces
+    /// (`pkg.a:`, `a:b:c`).
     #[error(
-        "invalid name `{pattern}` in {context} (a module and a name of it, `module:name`, only in `allowed-imports`, `forbidden-imports` and the imported side of an import pair of `exclude`)"
+        "invalid name `{pattern}` in {context} (expected a module or a dotted name a module binds, without a colon)"
     )]
     ImportName {
         pattern: String,
@@ -1574,7 +1575,7 @@ impl Explain for RuleConfigError {
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::AllowedGroup { pattern, context } => (
-                problem.help(format!("move `{pattern}` to `forbidden-imports`, and allow a module of it by name in `allowed-imports` or an import pair of `exclude`")),
+                problem.help(format!("move `{pattern}` to `forbid-imports`, and allow a module of it by name in `allow-imports` or an import pair of `exclude`")),
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::EntryPackage { pattern, context } => (
@@ -1586,11 +1587,11 @@ impl Explain for RuleConfigError {
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::ImporterGroup { pattern, context } => (
-                problem.help("name the importing modules by a module or a glob: `\"pkg.views\"`, `\"pkg.views.*\"`; a group goes in `allowed-imports`, `forbidden-imports`, or the imported side of an import pair of `exclude`"),
+                problem.help("name the importing modules by a module or a glob: `\"pkg.views\"`, `\"pkg.views.*\"`; a group goes in `allow-imports`, `forbid-imports`, or the imported side of an import pair of `exclude`"),
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::ImportName { pattern, context } => (
-                problem.help("write the module, one colon, and the name: `\"pkg.db:Session\"` in `allowed-imports`"),
+                problem.help("write a module and a name it binds as one dotted name: `\"pkg.db.Session\"` in `allow-imports`"),
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::ImportPair { pattern, context } => (
@@ -2487,8 +2488,9 @@ pub fn contract_roles<'a>(
     ContractRoles::new(&cx)
 }
 
-/// The entries of the contracts of `env`'s configuration that match nothing in the files of
-/// `index` (`heki check`, `heki recommend`), whose declarations are `decls`
+/// The entries of the contracts of `env`'s configuration, and the scopes of its inline-suppression
+/// allow tables, that match nothing in the files of `index` (`heki check`, `heki recommend`), whose
+/// declarations are `decls`
 /// ([`project::Indexed::decls`]).
 pub fn unmatched_entries(
     env: &project::ProjectEnv,
@@ -2498,7 +2500,10 @@ pub fn unmatched_entries(
 ) -> Result<Vec<unmatched::UnmatchedEntry>, RuleConfigError> {
     let (config, kb, soundness) = (&env.cfg, &env.kb, &env.soundness_kb);
     let cx = CheckContext::of_declarations(config, kb, soundness, index, decls, selection);
-    unmatched::unmatched_entries(&cx)
+    let mut found = unmatched::unmatched_entries(&cx)?;
+    let config_file = env.config_file.as_deref();
+    unmatched::place_inline_scopes(&mut found, &env.root, config_file, &config.lint);
+    Ok(found)
 }
 
 /// The `import-boundaries` contracts of `env`'s configuration whose walks leave importers of the

@@ -54,7 +54,7 @@ forbid = ["reads-environment", "import-probes"]
 
 | `forbid` token | Forbids |
 | -------------- | ------- |
-| `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`, `blocking-sync`, `sleep` | that blocking effect |
+| `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`, `blocking-sync`, `sleep` | that blocking effect, as the ecosystem catalog tags the calls: `requests.get` is `blocking-net`, `sqlite3.Connection.execute` `blocking-db`, `open` `blocking-fs`, `subprocess.run` `blocking-subprocess`, `threading.Lock.acquire` `blocking-sync`, `time.sleep` `sleep` |
 | `blocking` | all six blocking effects |
 | `mutates-params` | changing a parameter in place (for a method, `self` is a parameter) |
 | `reads-environment` | reading the environment the program runs in: calling or reading what the ecosystem catalog tags `environment` (below), such as the environment variables, the platform, the interpreter, and the installed packages. It does not include import probes (`import-probes`) |
@@ -83,6 +83,11 @@ call of another scope function is reported in that function only. Boundaries tak
 - a write of what `forbid-writes` names, a read of what `forbid-reads` names, and a call of what
   `forbid-calls` names, as `write-owners`, `read-owners` and `call-owners` see them.
 - an import probe, only when `forbid` holds `import-probes`.
+
+A run without a report of the boundary says that no function of its scopes reaches what it
+forbids through the calls heki resolves, in the code heki reads. With `unresolved = "report"`,
+a call heki resolves to no function is reported too. Code run from a string (`exec`) is outside
+it, with these:
 
 These are not seen by default:
 
