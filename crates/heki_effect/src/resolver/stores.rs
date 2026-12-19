@@ -7274,7 +7274,7 @@ impl ProjectDecls {
     /// class it gets (`FunctionDecl::returns_param`): the class's name then holds that value
     /// (`def offline(cls)` defining `class Offline(cls)` and returning it), whose class heki does
     /// not follow and which may bind any name.
-    pub(super) fn decorated_away(&self, decl: &ClassDecl) -> bool {
+    pub(super) fn decorator_returns_other(&self, decl: &ClassDecl) -> bool {
         let away = |d: &ClassDecorator| {
             let head = self.canonical(&d.head);
             let function = (self.split_module(&head)).and_then(|(m, q)| m.functions.get(q));

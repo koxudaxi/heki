@@ -10947,13 +10947,62 @@ impl ProjectDecls {
     /// class decorator's or an `__init_subclass__`'s store on the class it is handed), or it is
     /// an enumeration (`Color("red")` returns a member).
     fn reuses_instances_along(&self, mro: &[String], asker: Asker) -> bool {
-        mro.iter().any(|c| {
-            self.read(|k| k.note(KeyKind::ClassFact, c));
-            ENUMS.contains(&c.as_str())
-                || self.own_method(c, "__new__").is_some()
-                || (self.class(c)).is_some_and(|decl| decl.members.contains("__new__"))
+        mro.iter().any(|c| ENUMS.contains(&c.as_str())) || self.binds_new_along(mro, asker)
+    }
+
+    /// Whether a project class along the MRO `mro` binds `__new__`, in its body (a `def` only
+    /// type checkers see binds nothing, [`Self::body_binding`]) or after it
+    /// ([`Self::lookup_rebound`]; [`Self::bound_after_body`], also a class decorator's or an
+    /// `__init_subclass__`'s store on the class it is handed): heki does not follow what it
+    /// returns, an object of another class or an instance an earlier call made.
+    fn binds_new_along(&self, mro: &[String], asker: Asker) -> bool {
+        (mro.iter()).any(|c| {
+            !matches!(
+                self.body_binding(c, "__new__"),
+                Own::Unbound | Own::Declared(_)
+            )
         }) || self.bound_after_body(mro, "__new__", asker)
             || self.lookup_rebound(mro, "__new__", asker)
+    }
+
+    /// Whether a decorator of a project class along the MRO `mro` is a project function that
+    /// may return another object than the class it is handed (no [`FunctionDecl::returns_param`]
+    /// of its first parameter, as a decorator factory's call or one returning a subclass): the
+    /// class's name holds what the function returns.
+    fn decorated_away_along(&self, mro: &[String]) -> bool {
+        (mro.iter().filter_map(|c| self.class(c))).any(|decl| {
+            decl.decorators.iter().any(|d| {
+                matches!(self.symbol(&self.canonical(&d.head)), Symbol::Function(_, f)
+                    if !f.is_method && f.returns_param != Some((0, None)))
+            })
+        })
+    }
+
+    /// Whether calling the project class `class` may give an object heki does not type as a new
+    /// instance of it, on some MRO it may have at run time: a project class along it binds
+    /// `__new__` ([`Self::binds_new_along`]), unless it is an enumeration, whose call gives one
+    /// of its members, or its name or a base's holds what a project decorator returns
+    /// ([`Self::decorated_away_along`]). A value of the class, however typed, may be what such
+    /// a call gave ([`TypeCtx::of_unknown_construction`]). The classes past a base naming only
+    /// what a type checker reads ([`Self::declared_only_base`]) are no project classes: what
+    /// they bind is a library's, as for a library base. For a call in the code `asker` names.
+    pub(crate) fn construction_unknown(&self, class: &str, asker: Asker) -> bool {
+        self.decorated_away(class, false)
+            || (self.mros_on_paths(class, Chase::Reexports).all().iter()).any(|mro| {
+                let project = mro.iter().position(|c| self.declared_only_base(c));
+                let project = &mro[..project.unwrap_or(mro.len())];
+                !mro.iter().any(|c| ENUMS.contains(&c.as_str()))
+                    && self.binds_new_along(project, asker)
+            })
+    }
+
+    /// Whether the name of the project class `class` or of a base along an MRO it may have
+    /// holds what a project decorator returns ([`Self::decorated_away_along`]), with
+    /// `bases_only` of a base only: `super()` in a method of a class a decorator replaces
+    /// follows the MRO the class statement made.
+    pub(crate) fn decorated_away(&self, class: &str, bases_only: bool) -> bool {
+        (self.mros_on_paths(class, Chase::Reexports).all().iter())
+            .any(|mro| self.decorated_away_along(&mro[usize::from(bases_only).min(mro.len())..]))
     }
 
     /// The type of the value of a member of the project enumeration `class` (`value`,
@@ -13486,8 +13535,8 @@ impl ProjectDecls {
     /// name of [`replaceable_names`] (Django's `Manager.get_queryset`, `QuerySet._fetch_all`,
     /// the `__init__` of a subclass of `httpx.Client`), in its body or methods or by a store
     /// elsewhere, also through an instance of it ([`Self::bound_on_instances`]), a decorator heki
-    /// follows binds its name to another value ([`Self::decorated_away`]), a decorator heki
-    /// does not follow hands such a class to project code and a
+    /// follows binds its name to another value ([`Self::decorator_returns_other`]), a
+    /// decorator heki does not follow hands such a class to project code and a
     /// store through a value that may be a class object binds one of the names
     /// ([`Self::decorated_unfollowed`]), code may give an instance of such a class, or of the
     /// library class, a state the library's rows do not describe ([`Self::state_set_on`]: a
@@ -13530,7 +13579,7 @@ impl ProjectDecls {
         // decorator binds to another value.
         let on_instances = |c: &String| {
             (self.class(c)).is_some_and(|d| {
-                self.decorated_away(d)
+                self.decorator_returns_other(d)
                     || names
                         .iter()
                         .any(|n| self.bound_on_instances(c, d, n, asker))
@@ -13601,7 +13650,8 @@ impl ProjectDecls {
     /// calls it ([`Self::metaclass_runs_init`]), and the call makes a new instance of it on each
     /// of those MROs ([`Self::reuses_instances_along`]): `type.__call__` runs `__init__` only on
     /// an instance of the class that `__new__` returns, which a project `__new__` may make of
-    /// another class. For a call in the code `asker` names.
+    /// another class. No class along them is decorated away ([`Self::decorated_away_along`]):
+    /// its name holds another object. For a call in the code `asker` names.
     pub(crate) fn init_targets_complete(&self, class: &str, callee: &Callee, asker: Asker) -> bool {
         let keys = match callee {
             Callee::Project(keys, _) => &keys[..],
@@ -13611,8 +13661,9 @@ impl ProjectDecls {
             let lookup = self.first_lookup(class, "__init__", false, Chase::Bases);
             self.method_alike_on_paths(class, ("__init__", LookupOn::Class), None, asker)
                 && self.metaclass_runs_init(class, asker)
-                && !(self.mros_on_paths(class, Chase::Reexports).all().iter())
-                    .any(|mro| self.reuses_instances_along(mro, asker))
+                && !(self.mros_on_paths(class, Chase::Reexports).all().iter()).any(|mro| {
+                    self.reuses_instances_along(mro, asker) || self.decorated_away_along(mro)
+                })
                 && lookup.declared.is_none()
                 && lookup.candidates().all(|k| keys.contains(k))
                 && match lookup.own {
@@ -21253,7 +21304,9 @@ impl<'a> TypeCtx<'a> {
     /// can run (`CallSite::complete`), `val` giving what its operands hold: what it resolves to
     /// ([`Self::resolve_method`], [`Self::resolve_call`], [`Self::resolve_attr_load`]) judged as
     /// [`Self::method_targets_complete`], [`Self::call_targets_complete`], and
-    /// [`Self::getter_targets_complete`] judge it. Any other instruction runs no target.
+    /// [`Self::getter_targets_complete`] judge it. Any other instruction runs no target. A method
+    /// called on what may be an instance of a class whose call heki does not type as a new
+    /// instance has none as every one ([`Self::of_unknown_construction`]).
     ///
     /// A call of a bound method a variable holds ([`Self::held_method`] in the function of
     /// `shape`, whose variables have the inferred values `types`) is judged as the call of the
@@ -21303,8 +21356,10 @@ impl<'a> TypeCtx<'a> {
                     }
                     _ => false,
                 };
-                self.method_targets_complete(recv, method, &callee)
+                !self.of_unknown_construction(recv)
+                    && self.method_targets_complete(recv, method, &callee)
                     && !self.stored_callable_on(recv, method)
+                    && !self.calls_unknown_property_value(recv, method)
                     && getter != Some(false)
                     && !replaced
             }
@@ -21320,6 +21375,7 @@ impl<'a> TypeCtx<'a> {
             {
                 let recv = val(read.obj);
                 matches!(getters, Callee::Project(keys, _) if self.getter_targets_complete(recv, &read.attr, &keys))
+                    && !self.of_unknown_construction(recv)
             }
             InstKind::Call {
                 callee_var: Some(getter),
@@ -21343,7 +21399,8 @@ impl<'a> TypeCtx<'a> {
             InstKind::Call { callee_var, .. } => {
                 let value = callee_var.and_then(&val);
                 let callee = self.resolve_call(value);
-                self.call_site_targets_complete(value, &callee)
+                !self.of_unknown_construction(value)
+                    && self.call_site_targets_complete(value, &callee)
             }
             // A generator expression runs the code written there and no other.
             InstKind::MakeGenExpr {
@@ -21505,7 +21562,8 @@ impl<'a> TypeCtx<'a> {
         };
         let getters = self.resolve_attr_load(val(obj), &name)?;
         Some(
-            matches!(getters, Callee::Project(keys, _) if self.getter_targets_complete(val(obj), &name, &keys)),
+            matches!(getters, Callee::Project(keys, _) if self.getter_targets_complete(val(obj), &name, &keys))
+                && !self.of_unknown_construction(val(obj)),
         )
     }
 
@@ -21651,6 +21709,41 @@ impl<'a> TypeCtx<'a> {
         !method.default
             && self.method_targets_complete(recv, &method.name, callee)
             && !self.stored_callable_on(recv, &method.name)
+            && !self.of_unknown_construction(recv)
+    }
+
+    /// Whether `recv` may be another object than heki takes it for where a class call heki does
+    /// not type as a new instance is involved ([`ProjectDecls::construction_unknown`]: a project
+    /// `__new__`, a project class decorator replacing the class): an instance of such a class,
+    /// however heki typed it, may be what such a call gave, an object of another class, and a
+    /// class object or `super()` of a class a decorator replaces, or one of its bases, is another
+    /// class ([`ProjectDecls::decorated_away`]). A call through it (a method, a property's
+    /// getter, `__call__`) has none of its targets as every one. Only the calls' claim reads
+    /// it: the value stays what heki typed for what is read of it. A method read on such a class
+    /// object (`check = C.check`) is one too.
+    pub fn of_unknown_construction(&self, recv: Option<&Val>) -> bool {
+        let unknown = |c: &String| self.project.construction_unknown(c, self.asker());
+        match recv {
+            Some(Val::Inst(class, _)) => unknown(class),
+            Some(Val::Union(classes)) => classes.iter().any(unknown),
+            Some(Val::Ref(name) | Val::Class(name)) => {
+                let owner = name.rsplit_once('.').map(|(owner, _)| owner);
+                ([Some(name.as_str()), owner].into_iter().flatten())
+                    .find(|c| self.project.is_project_class(c))
+                    .is_some_and(|c| self.project.decorated_away(c, false))
+            }
+            Some(Val::Super(class)) => self.project.decorated_away(class, true),
+            _ => false,
+        }
+    }
+
+    /// Whether calling `method` on `recv` calls the value a property of the class gives
+    /// ([`Self::property_value`]) and that value may be another object than heki types it as
+    /// ([`Self::of_unknown_construction`]).
+    fn calls_unknown_property_value(&self, recv: Option<&Val>, method: &str) -> bool {
+        (recv.and_then(Val::recv))
+            .and_then(|recv| self.property_value(recv, method))
+            .is_some_and(|value| self.of_unknown_construction(value.as_ref()))
     }
 
     /// Whether calling the name `fqn` runs only what [`Self::call_targets`] resolves it to: the

@@ -3866,9 +3866,17 @@ async def abstract_metaclass_calling_the_next_call():
 /// `type.__call__` runs `__init__` only on an instance of the class that `__new__` returns: a
 /// project `__new__`, also one a base defines on one of its `class` statements, may return an
 /// object of another class. A class taking `__new__` from `object` or a library base runs its
-/// `__init__`.
-const NEW_METHODS: &str = r#"import sys
+/// `__init__`. A method called on what a project `__new__` returns has its class's method as one
+/// candidate only, on any value of the class (one it keeps, one a function, an attribute or a
+/// function handing it back gives, one an annotation types, `self`), and so do its property, its
+/// `__call__` (also of what a property gives), a bound method a variable holds or a partial object
+/// or a helper calls, while an enumeration's call gives one of its members and a `__new__` only
+/// type checkers see binds none.
+const NEW_METHODS: &str = r#"import enum
+import functools
+import sys
 import time
+from typing import TYPE_CHECKING
 
 
 class LocalClient:
@@ -3938,6 +3946,293 @@ async def object_new():
 
 async def new_of_a_library_base():
     return Failure()  # EFF101
+
+
+class LocalWriter:
+    def save(self):
+        pass
+
+
+class Writer:
+    def __new__(cls, offline=False):
+        if offline:
+            return LocalWriter()
+        return super().__new__(cls)
+
+    def save(self):
+        time.sleep(1)
+
+    @property
+    def size(self):
+        time.sleep(1)
+        return 0
+
+    def __call__(self):
+        time.sleep(1)
+
+    def close(self):
+        time.sleep(1)
+
+
+class Registry:
+    _instance = None
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def save(self):
+        time.sleep(1)
+
+    async def flush(self):
+        self.save()  # EFF101 [heuristic]
+
+
+class Color(enum.Enum):
+    RED = "red"
+
+    def save(self):
+        time.sleep(1)
+
+
+def make_writer():
+    return Writer(offline=True)
+
+
+class Exporter:
+    def __init__(self):
+        self.writer = Writer(offline=True)
+
+    async def flush(self):
+        self.writer.save()  # EFF101 [heuristic]
+
+
+async def method_of_what_new_returns():
+    Writer(offline=True).save()  # EFF101 [heuristic]
+
+
+async def method_of_an_instance_new_keeps():
+    Registry().save()  # EFF101 [heuristic]
+
+
+async def method_through_a_function_returning_it():
+    make_writer().save()  # EFF101 [heuristic]
+
+
+async def method_of_an_enumeration_member():
+    Color("red").save()  # EFF101
+
+
+writers = []
+
+
+def track(writer):
+    writers.append(writer)
+    return writer
+
+
+def keep(writer: Writer) -> Writer:
+    return writer
+
+
+class Declared:
+    if TYPE_CHECKING:
+
+        def __new__(cls, path: str) -> "Declared": ...
+
+    def __init__(self, path):
+        self.path = path
+
+    def save(self):
+        time.sleep(1)
+
+
+async def method_through_a_function_handing_it_back():
+    track(writer=Writer(offline=True)).save()  # EFF101 [heuristic]
+    keep(Writer(offline=True)).save()  # EFF101 [heuristic]
+
+
+async def new_only_type_checkers_see():
+    Declared("log").save()  # EFF101
+
+
+class Holder:
+    writer: Writer
+
+    @property
+    def current(self) -> Writer:
+        return self.writer
+
+
+def made() -> Writer:
+    return Writer(offline=True)
+
+
+async def method_of_an_annotated_value(writer: Writer, holder: Holder):
+    writer.save()  # EFF101 [heuristic]
+    holder.writer.save()  # EFF101 [heuristic]
+    made().save()  # EFF101 [heuristic]
+    holder.current()  # EFF101 [heuristic]
+
+
+def run_now(f):
+    f()
+
+
+async def property_call_or_held_method(writer: Writer):
+    writer.size  # EFF101 [heuristic]
+    writer()  # EFF101 [heuristic]
+    close = writer.close
+    close()  # EFF101 [heuristic]
+    functools.partial(writer.close)()  # EFF101 [heuristic]
+    run_now(writer.close)  # EFF101 [heuristic]
+    run_now(writer)  # EFF101 [heuristic]
+"#;
+
+/// A class decorator that is a project function returning another object than the class it is
+/// handed (a subclass overriding a method, also through a decorator factory) leaves the class's
+/// name holding that object: a call of the class, of a class deriving from it, a method called on
+/// what it gives, a method read on either class object (also held in a variable) and `super()` in
+/// the deriving class have their definitions as candidates only, while `super()` in the decorated
+/// class follows the MRO its `class` statement made. One returning its parameter keeps them.
+const CLASS_DECORATORS: &str = r#"import requests
+
+
+def offline(cls):
+    class Offline(cls):
+        def save(self):
+            pass
+
+    return Offline
+
+
+def offline_when(flag):
+    def wrap(cls):
+        class Offline(cls):
+            def save(self):
+                pass
+
+        return Offline if flag else cls
+
+    return wrap
+
+
+def mocked(status):
+    def wrap(cls):
+        class Offline(cls):
+            def request(self, method, url, **kwargs):
+                return requests.Response()
+
+        return Offline
+
+    return wrap
+
+
+REGISTRY = []
+
+
+def register(cls):
+    REGISTRY.append(cls)
+    return cls
+"#;
+
+const DECORATED_CLASSES: &str = r#"import time
+
+import requests
+
+from pkg.decorators import mocked, offline, offline_when, register
+
+
+@offline
+class Writer:
+    def save(self):
+        time.sleep(1)
+
+
+@offline_when(True)
+class Exporter:
+    def save(self):
+        time.sleep(1)
+
+
+class Child(Writer):
+    pass
+
+
+@offline
+class Connection:
+    def __init__(self):
+        time.sleep(1)
+
+
+@mocked(200)
+class Local(requests.Session):
+    pass
+
+
+@register
+class Kept:
+    def save(self):
+        time.sleep(1)
+
+
+@register
+class Opened:
+    def __init__(self):
+        time.sleep(1)
+
+
+async def method_of_a_class_a_decorator_replaces():
+    Writer().save()  # EFF101 [heuristic]
+
+
+async def through_a_decorator_factory():
+    Exporter().save()  # EFF101 [heuristic]
+
+
+async def of_a_class_deriving_from_one():
+    Child().save()  # EFF101 [heuristic]
+
+
+async def init_of_one():
+    Connection()  # EFF101 [heuristic]
+
+
+async def of_a_library_subclass():
+    return Local().get("https://example.org")  # EFF101 [heuristic]
+
+
+async def decorator_returning_the_class():
+    Opened()  # EFF101
+    Kept().save()  # EFF101
+
+
+class Saving:
+    def save(self):
+        time.sleep(1)
+
+
+@offline
+class Replaced(Saving):
+    @staticmethod
+    def check():
+        time.sleep(1)
+
+    async def run(self):
+        super().save()  # EFF101
+
+
+class Derived(Replaced):
+    async def run(self):
+        super().save()  # EFF101 [heuristic]
+
+
+async def on_the_class_object():
+    Replaced.check()  # EFF101 [heuristic]
+    Derived.check()  # EFF101 [heuristic]
+    check = Replaced.check
+    check()  # EFF101 [heuristic]
 "#;
 
 /// `super()` in a class one of whose `class` statements derives from `Local` passes `Local`,
@@ -4479,6 +4774,14 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
     check_marks(
         "lookup_new_methods",
         &[("pkg/new.py", NEW_METHODS)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_class_decorators",
+        &[
+            ("pkg/decorators.py", CLASS_DECORATORS),
+            ("pkg/app.py", DECORATED_CLASSES),
+        ],
         &["EFF101"],
     );
     check_marks(

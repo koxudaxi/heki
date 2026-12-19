@@ -2854,7 +2854,8 @@ async def tp_final(url):
             ),
         ]
     );
-    // A factory's decorator storing another name, where no module stores `request`, keeps it.
+    // A factory's decorator storing another name, where no module stores `request`, keeps it:
+    // heuristic, as the class a decorator factory's call decorates may be another object.
     assert_eq!(
         check(
             "cat_client_factory_other_name",
@@ -2880,12 +2881,18 @@ async def tp_tagged(url):
 "#,
             "EFF101",
         ),
-        vec![d(18, "EFF101", "tp_tagged", "requests.Session.get")]
+        vec![d(
+            18,
+            "EFF101 [heuristic]",
+            "tp_tagged",
+            "requests.Session.get"
+        )]
     );
     // A factory's decorator storing `__exit__` may swallow what the `with` body raises. A class a
     // registering factory decorates keeps its own `request` method where another function
     // stores `request` on a value of unknown class: only the names a library client's methods
-    // look up, and special methods, are taken as bound on such a class.
+    // look up, and special methods, are taken as bound on such a class. Its call stays
+    // heuristic, as the class a decorator factory's call decorates may be another object.
     assert_eq!(
         check(
             "cat_client_factory_exit",
@@ -2954,7 +2961,7 @@ async def tp_remote(url):
 "#,
             "EFF101",
         ),
-        vec![d(25, "EFF101", "tp_remote", "requests.get")]
+        vec![d(25, "EFF101 [heuristic]", "tp_remote", "requests.get")]
     );
     // A decorator handing its class to a helper through the dotted path of the helper's module.
     assert_eq!(

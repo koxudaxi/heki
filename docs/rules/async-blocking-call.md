@@ -171,10 +171,18 @@ Each step of the chain is established, not assumed:
 - every implementation the call can run is followed, and each one makes the next call: all the
   overrides in project subclasses of the receiver's class (none for an object the caller
   constructs by calling the class by name, which is exactly that class when no project class
-  along its MRO binds `__new__`, in its body or after it, no metaclass is custom, and no module
-  on the way binds the name again: `global Base; Base = Sub`, another store, or a star import
-  that may bind it), every class that inherits a mixin method calling `self`, every member of a
-  union. A class the module defines in more than one `class` statement it runs (both
+  along its MRO binds `__new__`, in its body or after it, no metaclass is custom, no project
+  function decorating a class along it may return another object than its parameter, and no
+  module on the way binds the name again: `global Base; Base = Sub`, another store, or a star
+  import that may bind it), every class that inherits a mixin method calling `self`, every
+  member of a union. A call of a class along whose MRO a project class binds `__new__` (which
+  may return an object of another class, or an instance an earlier call made) or that such a
+  decorator replaces (with a subclass overriding a method) has its `__init__` as a candidate
+  only, and so does a method, a property or `__call__` run on any instance of such a class,
+  however heki typed it: an enumeration's call gives one of its members. A method read on a
+  class such a decorator replaces, on a class deriving from it, or through `super()` in a class
+  deriving from it is a candidate only too.
+  A class the module defines in more than one `class` statement it runs (both
   branches of an `if`, an `ImportError` fallback, also with the same bases) is the class the
   statement that ran made, and heki reads the body of the last statement only: a method call,
   a property read, a property's value, a call of the class, and what a method returns on an
