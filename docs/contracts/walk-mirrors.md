@@ -226,7 +226,8 @@ mirrors = [{ function = "pkg.report.measure", arguments = { kind = "openapi", sc
 - Whether a filter keeps or skips the items it selects: `key == "get"` and `key != "get"`, `and`
   and `or`, are the same filter.
 - Which branch runs for a given document: conditions on anything but the constants of `arguments`
-  are taken both ways.
+  are taken both ways. A value heki cannot read that a call hands to a parameter with a default
+  counts as that default, so only the branch of the default is followed.
 - What a walk does at a place (convert it, count it, copy it): only whether it reads it.
 - A mirror that reaches more places than the home (an index that also reads examples): write that
   table the other way round, the over-reaching walk as the home.

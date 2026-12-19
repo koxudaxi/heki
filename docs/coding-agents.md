@@ -716,7 +716,11 @@ With `--output-format json`, an object (an array of them with `-` for the name, 
   its scope, each looked up from the test as pytest does, then the fixtures they request.
 - A parametrized test is listed once: its node ID runs every parameter set.
 - A call heki does not resolve reaches nothing. Run the `open` tests too when the list must be
-  complete.
+  complete. Neither list names a `@staticmethod` test that reaches the function only through a
+  fixture, or, with `collect_imported_tests = false`, a test bound to another name of its module
+  (`test_alias = helper`).
+- A flag set on a method in its class body (`test_x.__test__ = False`) is not read: the method is
+  listed.
 
 ## Facts of every function for project tests (experimental)
 

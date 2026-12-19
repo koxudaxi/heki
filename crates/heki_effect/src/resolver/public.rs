@@ -601,9 +601,9 @@ pub struct PublicMembers {
     pub names: Vec<String>,
     /// heki knows every member the class gives: each class along its MRO is a project class or
     /// one of [`MEMBERLESS_BASES`], none has a metaclass but `type` and `abc.ABCMeta`, another
-    /// `class` statement, a decorator outside [`PLAIN_CLASS_DECORATORS`], an attribute set on an
-    /// instance or on the class object by a name heki does not know, or a `__getattr__` or
-    /// `__getattribute__`.
+    /// `class` statement, a decorator outside [`PLAIN_CLASS_DECORATORS`] or one heki cannot
+    /// resolve, an attribute set on an instance or on the class object by a name heki does not
+    /// know, or a `__getattr__` or `__getattribute__`.
     pub decided: bool,
 }
 
@@ -652,6 +652,7 @@ pub(super) fn members(project: &ProjectDecls, class: &str) -> PublicMembers {
             && d.other_bases.is_empty()
             && !d.stores_any_attr
             && !d.adds_unnamed_attrs
+            && !d.unresolved_decorator
             && (d.decorators.iter()).all(|c| PLAIN_CLASS_DECORATORS.contains(&c.head.as_str()))
             && !hooks.iter().any(|h| d.members.contains(*h));
     }

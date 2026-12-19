@@ -821,6 +821,27 @@ fn tests_names_the_code_of_the_test_modules() {
     }
 }
 
+/// `<tests>` in the `targets` of `call-owners` names the functions of the test modules.
+#[test]
+fn tests_names_the_call_targets_of_the_test_modules() {
+    let p = Project::new("selectors_tests_targets");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"test-helpers\"\ntargets = [\"<tests>\"]\nallowed-callers = [\"<tests>\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/use.py",
+        "from tests.test_store import make\n\n\ndef use():\n    return make()\n",
+    )
+    .write("tests/__init__.py", "")
+    .write(
+        "tests/test_store.py",
+        "def make():\n    return 1\n\n\ndef test_make():\n    assert make()\n",
+    );
+    assert_eq!(reports_lines(&p, "MUT204"), [("pkg/use.py".to_owned(), 5)]);
+}
+
 /// `<tests>` where the analyzed files hold no test module names nothing.
 #[test]
 fn tests_with_no_test_module_is_an_unmatched_entry() {

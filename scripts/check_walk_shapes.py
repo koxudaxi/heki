@@ -1243,14 +1243,15 @@ FAMILIES = [
     # Three loops the bounds tests hold, each at its test's size: a scan of a local table per member
     # (no allocation, so the heap does not see it), a lookup per state of what a class's MRO holds,
     # and a copy of the call's constants per argument.
-    # The `--watch` engine took 6.04 s of its 6.67 s limit on a CI runner, and 4.38 s of 4.19 s on a slower one,
-    # 2.09 s scaled to the machine of the limits. The limit leaves a quarter above that.
+    # Its cached run took 4.38 s of a 4.62 s limit on a CI runner and 3.07 s of 3.03 s on a local machine, 2.63 s
+    # scaled to the machine of the limits, with a heap that grows linearly (2.01x). The limit leaves a quarter above
+    # that.
     Family(
         "ring_closed_by_overrides",
         project=ring_closed_by_overrides,
         placements=("project",),
         size=2000,
-        limit_seconds=2.6,
+        limit_seconds=3.3,
     ),
     Family(
         "unrelated_classes_guarding_one_attribute",

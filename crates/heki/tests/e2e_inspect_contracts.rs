@@ -929,6 +929,35 @@ Defaults tables (a table that leaves a key out takes its value from here):
     );
 }
 
+#[test]
+fn the_defaults_table_of_walk_mirrors_is_listed() {
+    let p = Project::new("inspect_contracts_walk_mirrors_defaults");
+    p.write(
+        "heki.toml",
+        "[walk-mirrors-defaults]\nmessage = \"Read every schema.\"\n\n[[walk-mirrors]]\nname = \"schemas\"\nhome = \"shop.gen.generate\"\nmirrors = [\"shop.stats.schemas\"]\nends-at = [\"shop.gen.write_model\"]\n",
+    )
+    .write("shop/__init__.py", "")
+    .write(
+        "shop/gen.py",
+        "def generate(d):\n    for s in d[\"schemas\"]:\n        write_model(s)\n\n\ndef write_model(s):\n    return s\n",
+    )
+    .write(
+        "shop/stats.py",
+        "def schemas(d):\n    return [s for s in d[\"schemas\"]]\n",
+    );
+    let (report, _) = json_of(&p, &[]);
+    assert_eq!(
+        report["defaults"],
+        json!([{
+            "kind": "walk-mirrors", "at": { "file": "heki.toml", "line": 1 }, "tables": 1,
+            "keys": [{
+                "key": "message", "value": "Read every schema.", "tables": 1, "take": 1,
+                "others": [],
+            }],
+        }])
+    );
+}
+
 /// An entry naming the package `shop.core` by its dotted name names only the code of its
 /// `__init__.py`, not the module below it that calls the target: the summary says so and gives
 /// the glob. Entries of a module or a class that allow nothing (`shop.models`,

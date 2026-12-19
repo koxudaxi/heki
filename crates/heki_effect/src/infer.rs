@@ -5710,7 +5710,15 @@ impl<'e, 'a> Engine<'e, 'a> {
         // different paths, the call gives what one of them returns, of no one type.
         if !skip_self && let Some(alias) = cx.project.class_aliases(class, method, cx.asker()) {
             return match (&alias.names[..], alias.defined, alias.partial) {
-                ([(named, _)], None, None) => self.called(&cx.named(named), call),
+                ([(named, is_static)], None, None) => {
+                    // The instance is the first argument of a function it binds, which shifts
+                    // the others: they are not followed.
+                    let shifted = matches!(recv, Ty::Inst(_))
+                        && !is_static
+                        && cx.project.instance_binds(named);
+                    let call = if shifted { Passed::unknown() } else { call };
+                    self.called(&cx.named(named), call)
+                }
                 // Whether it binds the instance or not, the partial object calls the callable it
                 // holds, which gives what it returns.
                 ([], None, Some(partial)) => {

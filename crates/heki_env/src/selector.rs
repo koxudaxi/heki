@@ -688,7 +688,7 @@ impl<'de> Deserialize<'de> for CallOwnerTarget {
             }
 
             fn visit_str<E: serde::de::Error>(self, pattern: &str) -> Result<Self::Value, E> {
-                Ok(CallOwnerTarget::Entry(FunctionEntry::Pattern(
+                Ok(CallOwnerTarget::Entry(FunctionEntry::from_text(
                     pattern.to_owned(),
                 )))
             }

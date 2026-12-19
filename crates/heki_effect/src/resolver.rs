@@ -12137,17 +12137,29 @@ impl ProjectDecls {
         (self.function_decl(key)).is_none_or(|d| !d.is_classmethod && !d.is_staticmethod)
     }
 
+    /// Whether an instance of a class whose body binds a name to the object `name` names passes
+    /// itself to it as the first argument: the object is a project function, also one a
+    /// `staticmethod` holds (read from its class, it is a plain function), but no `classmethod`,
+    /// which stays bound to the class it is read from.
+    pub(crate) fn instance_binds(&self, name: &str) -> bool {
+        matches!(self.symbol(name), Symbol::Function(_, d) if !d.is_classmethod)
+    }
+
     /// The functions the body of the project class `class` binds `name` to when it binds it to an
     /// attribute of a class of its module (`flush = Backend.flush`, [`NamedAttr::body_member`])
     /// whose methods along that class's MRO ([`Self::member_methods`]) are all a `classmethod` or
     /// a `staticmethod`. Read from its class, a `classmethod` is bound to that class and a
     /// `staticmethod` is a plain function: the class holds each as it is, and reading it on the
     /// class or an instance gives that object, which the class alias lookup names
-    /// ([`Self::class_aliases`]), as it names one read from a class of another module.
+    /// ([`Self::class_aliases`]), as it names one read from a class of another module. A metaclass
+    /// of its own may hook the read on that class ([`Self::has_custom_metaclass`]).
     fn member_objects(&self, class: &str, name: &str) -> Option<Vec<FuncKey>> {
         let Own::Member(of, attr) = self.body_binding(class, name) else {
             return None;
         };
+        if self.has_custom_metaclass(&of) {
+            return None;
+        }
         let (mut keys, last) = self.member_methods(&of, &attr)?;
         keys.push(last);
         (!keys.iter().any(|k| self.binds_instances(k))).then_some(keys)

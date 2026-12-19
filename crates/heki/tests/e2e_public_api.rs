@@ -1259,6 +1259,30 @@ def plain(width, height):
 }
 
 #[test]
+fn a_class_under_a_decorator_of_an_object_may_keep_its_members() {
+    for (row, decorator) in [
+        ("method", "registry.register"),
+        ("call", "registry.named(\"client\")"),
+    ] {
+        let p = package(&format!("public_api_class_decorator_{row}"));
+        let module = |members: &str| {
+            format!(
+                "from plugins import Registry\n\nregistry = Registry()\n\n__all__ = [\"Client\"]\n\n\n@{decorator}\n\
+                 class Client:\n    def get(self):\n        return 1\n{members}"
+            )
+        };
+        p.write(
+            "pkg/__init__.py",
+            &module("\n    def close(self):\n        return 2\n"),
+        );
+        write_snapshot(&p);
+        // The decorator may give the class the method the body no longer defines.
+        p.write("pkg/__init__.py", &module(""));
+        assert_eq!(targets(&p), Vec::<String>::new(), "{row}");
+    }
+}
+
+#[test]
 fn private_test_and_undistributed_modules_are_not_recorded() {
     let p = package("public_api_private");
     p.write("pkg/__init__.py", "")

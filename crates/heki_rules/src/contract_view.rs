@@ -480,7 +480,7 @@ fn defaults_report(config: &HekiConfig) -> Vec<DefaultsReport> {
 type JsonTables = Vec<serde_json::Map<String, serde_json::Value>>;
 
 /// The tables of each contract kind of `config`, in [`HekiConfig::CONTRACT_KEYS`] order.
-fn tables_by_kind(config: &HekiConfig) -> [JsonTables; 7] {
+fn tables_by_kind(config: &HekiConfig) -> [JsonTables; 8] {
     fn object<T: Serialize>(table: &T) -> serde_json::Map<String, serde_json::Value> {
         serde_json::from_value(serde_json::json!(table)).expect("a contract table is an object")
     }
@@ -495,6 +495,7 @@ fn tables_by_kind(config: &HekiConfig) -> [JsonTables; 7] {
         of(&config.readonly_returns),
         of(&config.invalidation),
         of(&config.import_boundaries),
+        of(&config.walk_mirrors),
     ]
 }
 
