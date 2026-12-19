@@ -10267,6 +10267,309 @@ fn an_attribute_has_the_type_every_store_into_an_instance_binds() {
     );
 }
 
+/// An attribute `__init__` establishes, read on an instance that may hold no value of its own:
+/// `__init__` stores it on some paths only, a method deletes it, or `__new__` made the instance
+/// alone, in this module or another. The read then finds what the class binds: a call a class
+/// body or the class object binds the name to (an instance of `Quiet`, also one of the same
+/// class as the stores) or what `__getattr__` gives makes the stores' join one candidate, and
+/// so does a store of the name through a parameter of no class in another module. A class-level `None`, a store of the same class through an annotated parameter, a
+/// store under a name of unknown value through a receiver of no class, and a base outside the
+/// project bind nothing else (R1), and the report stays exact.
+const OWN_VALUES: &str = r#"import threading
+import time
+
+
+class Quiet:
+    def send(self):
+        return 1
+
+
+class Loud:
+    def send(self):
+        time.sleep(1)
+
+
+class OnePath:
+    client = Quiet()
+
+    def __init__(self, flag):
+        if flag:
+            self.client = Loud()
+
+    async def handle(self):
+        self.client.send()  # EFF101 [heuristic]
+
+
+class Deleted:
+    client = Quiet()
+
+    def __init__(self):
+        self.client = Loud()
+
+    def reset(self):
+        del self.client
+
+    async def handle(self):
+        self.client.send()  # EFF101 [heuristic]
+
+
+class MadeElsewhere:
+    client = Quiet()
+
+    def __init__(self):
+        self.client = Loud()
+
+    async def handle(self):
+        self.client.send()  # EFF101 [heuristic]
+
+
+class Copied:
+    client = Quiet()
+
+    def __init__(self):
+        self.client = Loud()
+
+
+async def copy_blank():
+    first = Copied.__new__(Copied)
+    second = Copied()
+    second.client = first.client
+    second.client.send()  # EFF101 [heuristic]
+
+
+class SameClass:
+    client = Loud()
+
+    def __init__(self, flag):
+        if flag:
+            self.client = Loud()
+
+    async def handle(self):
+        self.client.send()  # EFF101 [heuristic]
+
+
+class OnClassObject:
+    def __init__(self, flag):
+        if flag:
+            self.stored_on_class = Loud()
+
+    async def handle(self):
+        self.stored_on_class.send()  # EFF101 [heuristic]
+
+
+OnClassObject.stored_on_class = Quiet()
+
+
+class Missing:
+    def __init__(self, flag):
+        if flag:
+            self.client = Loud()
+
+    def __getattr__(self, name):
+        return Quiet()
+
+    async def handle(self):
+        self.client.send()  # EFF101 [heuristic]
+
+
+class Swapped:
+    def __init__(self):
+        self.swapped = Loud()
+
+    async def handle(self):
+        self.swapped.send()  # EFF101 [heuristic]
+
+
+class Plain:
+    def __init__(self):
+        self.client = Loud()
+
+    async def handle(self):
+        self.client.send()  # EFF101
+
+
+class NoneFirst:
+    client = None
+
+    def __init__(self):
+        self.client = Loud()
+
+    async def handle(self):
+        self.client.send()  # EFF101
+
+
+class TypedSwap:
+    def __init__(self):
+        self.typed = Loud()
+
+    async def handle(self):
+        self.typed.send()  # EFF101
+
+
+class Configured:
+    def __init__(self):
+        self.sink = Loud()
+
+    async def handle(self):
+        self.sink.send()  # EFF101
+
+
+class Threaded(threading.Thread):
+    def __init__(self, flag):
+        super().__init__()
+        if flag:
+            self.client = Loud()
+
+    async def handle(self):
+        self.client.send()  # EFF101
+"#;
+
+const OWN_VALUE_MAKERS: &str = r#"from pkg.own_values import MadeElsewhere, Quiet, TypedSwap
+
+
+def blank():
+    return MadeElsewhere.__new__(MadeElsewhere)
+
+
+def make():
+    return Quiet()
+
+
+def swap(owner):
+    owner.swapped = make()
+
+
+def swap_typed(owner: TypedSwap):
+    owner.typed = TypedSwap().typed
+
+
+def configure(target, **hooks):
+    for name, hook in hooks.items():
+        setattr(target, name, hook)
+"#;
+
+#[test]
+fn an_attribute_read_is_one_candidate_where_the_instance_may_hold_no_value_of_its_own() {
+    check_marks(
+        "own_values",
+        &[
+            ("pkg/own_values.py", OWN_VALUES),
+            ("pkg/own_value_makers.py", OWN_VALUE_MAKERS),
+        ],
+        &["EFF101"],
+    );
+}
+
+/// The same read where what `__init__` stores is an instance of one of several classes: two
+/// imports may bind the class, one from a module heki does not see. A store through a receiver
+/// of no class leaves the call one candidate, still followed into the project's class.
+const OWN_VALUES_OF_SEVERAL: &str = r#"if __package__:
+    from pkg.own_several_sessions import Session
+else:
+    from sessions import Session
+
+
+class Several:
+    def __init__(self):
+        self.session = Session()
+
+    async def handle(self):
+        self.session.send()  # EFF101 [heuristic]
+
+
+def swap(owner):
+    owner.session = make()
+"#;
+
+const OWN_SEVERAL_SESSIONS: &str = r#"import time
+
+
+class Session:
+    def send(self):
+        time.sleep(1)
+"#;
+
+#[test]
+fn a_call_on_one_of_several_classes_an_instance_may_hold_no_value_of_its_own_is_followed() {
+    check_marks(
+        "own_values_of_several",
+        &[
+            ("pkg/own_values_of_several.py", OWN_VALUES_OF_SEVERAL),
+            ("pkg/own_several_sessions.py", OWN_SEVERAL_SESSIONS),
+        ],
+        &["EFF101"],
+    );
+}
+
+/// What is read from, called on, or subscripted from such a read in turn: an attribute of the
+/// value, a method's result, an item, through a local name, and a bound method held in a name.
+/// Each call through it is one candidate.
+const OWN_VALUE_CHAINS: &str = r#"import time
+
+
+class Session:
+    def send(self):
+        time.sleep(1)
+
+
+class Loud:
+    def __init__(self):
+        self.session = Session()
+        self.sessions = [Session()]
+
+    def open(self) -> Session:
+        return Session()
+
+
+class Quiet:
+    pass
+
+
+class Owner:
+    client = Quiet()
+
+    def __init__(self, flag):
+        if flag:
+            self.client = Loud()
+
+    async def by_attr(self):
+        self.client.session.send()  # EFF101 [heuristic]
+
+    async def by_call(self):
+        self.client.open().send()  # EFF101 [heuristic]
+
+    async def by_item(self):
+        self.client.sessions[0].send()  # EFF101 [heuristic]
+
+    async def by_local(self):
+        c = self.client
+        c.session.send()  # EFF101 [heuristic]
+
+    async def by_held(self):
+        m = self.client.open
+        m().send()  # EFF101 [heuristic]
+
+
+class Kept:
+    def __init__(self):
+        self.client = Loud()
+
+    async def by_attr(self):
+        self.client.session.send()  # EFF101
+
+    async def by_call(self):
+        self.client.open().send()  # EFF101
+"#;
+
+#[test]
+fn what_is_read_or_called_down_from_such_an_attribute_is_one_candidate() {
+    check_marks(
+        "own_value_chains",
+        &[("pkg/own_value_chains.py", OWN_VALUE_CHAINS)],
+        &["EFF101"],
+    );
+}
+
 /// Attributes only methods other than `__init__` store (`setup_method`, `connect`), or only
 /// other receivers of the class: the join of every store types them where a read before the
 /// stores run finds nothing, also a store that reads the attribute another store of the same
@@ -10919,7 +11222,9 @@ def swap(owner: Owner) -> None:
 "#;
 
 /// Instances another module keeps in an attribute or a global, which only the stores of that
-/// attribute or global type.
+/// attribute or global type. Those stores go through receivers heki does not type when it
+/// reads them (a global, an attribute past the rounds), so a read of the name on any instance
+/// is one candidate (`Kept`).
 const HELD: &str = r#"import httpx
 
 
@@ -10952,7 +11257,7 @@ class Kept:
         self.client = httpx.Client()
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")  # EFF101
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 "#;
 
 const KEEPERS: &str = r#"import httpx
@@ -11000,6 +11305,7 @@ class Holder:
         self.kept.other = httpx.AsyncClient()
 "#;
 
+// Two projects: past a number of sites, one report names the others.
 #[test]
 fn stores_into_an_instance_through_any_receiver_the_inference_types() {
     check_marks(
@@ -11008,6 +11314,12 @@ fn stores_into_an_instance_through_any_receiver_the_inference_types() {
             ("pkg/receivers.py", RECEIVERS),
             ("pkg/elsewhere.py", ELSEWHERE),
             ("pkg/other_owner.py", OTHER_OWNER),
+        ],
+        &["EFF101"],
+    );
+    check_marks(
+        "receivers_held",
+        &[
             ("pkg/held.py", HELD),
             ("pkg/keepers.py", KEEPERS),
             ("pkg/keeper_past_the_rounds.py", KEEPER_PAST_THE_ROUNDS),
@@ -12325,7 +12637,7 @@ class Spelled:
         self.pool += [httpx.Client()]
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")  # EFF101
+        self.client.get("https://example.com")  # EFF101 [heuristic]
         for c in self.items:
             c.get("https://example.com")  # EFF101
 

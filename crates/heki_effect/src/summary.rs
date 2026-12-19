@@ -1908,6 +1908,8 @@ struct Extractor<'a> {
     /// The ways each mapping a call reads the entries of may be built, by its copy root
     /// ([`Self::mapping`]).
     mappings: RefCell<FxHashMap<VarId, keywords::Ways>>,
+    /// What [`Self::may_hold_unstored`] found for each value it walked through.
+    unstored: RefCell<FxHashMap<VarId, bool>>,
     /// The budget of the walks over the function's values ([`Self::global_roots`],
     /// [`Self::mapping`], [`Self::element_paths`], [`Self::entry_params`]) and of the mapping
     /// entries calls bind ([`Self::keyword_ways`]).
@@ -2520,6 +2522,7 @@ impl<'a> Extractor<'a> {
             global_reach: Closure::new(),
             object_changes: Vec::new(),
             mappings: RefCell::default(),
+            unstored: RefCell::default(),
             walk_budget: Budget::of_function("summary::walks", f),
             getter_budget: OnceCell::new(),
             receiver_paths: OnceCell::new(),
@@ -8971,8 +8974,9 @@ impl<'a> Extractor<'a> {
                 // A member of one of several objects (`_http.get(url)`), or a method of an
                 // instance of one of several classes: each object's or class's.
                 let alternatives = match (&callee, self.val(*recv)) {
-                    (Callee::Unresolved, Some(recv)) if !calls_property => {
-                        self.cx.alternative_method_callees(recv, method)
+                    (Callee::Unresolved, Some(recv_val)) if !calls_property => {
+                        let other = self.may_hold_unstored(*recv);
+                        self.cx.alternative_method_callees(recv_val, method, other)
                     }
                     _ => None,
                 };
@@ -14418,9 +14422,14 @@ impl<'a> Extractor<'a> {
         let inst = self.f.block(bb).insts.get(index);
         // A receiver or callable of an open type may be another value than its call declares
         // ([`Ty::is_open`]): the call may run another implementation, as a call of a rebound
-        // method does. A held callable too (`m = obj.method; m()` goes through `obj`).
-        let through = inst.and_then(|i| self.resolved_through(&i.kind));
-        if through.is_some_and(Ty::is_open) {
+        // method does. A held callable too (`m = obj.method; m()` goes through `obj`). So may
+        // one an attribute read gives where the instance may hold no value of its own
+        // ([`Self::may_hold_unstored`]).
+        let through_var = inst.and_then(|i| self.resolved_through_var(&i.kind));
+        let through = through_var.and_then(|v| self.inferred.ty(v));
+        if through.is_some_and(Ty::is_open)
+            || through_var.is_some_and(|v| self.may_hold_unstored(v))
+        {
             return Targets::Incomplete;
         }
         if let Some(&complete) = self.held_calls_complete.get(&(bb, index)) {
@@ -14435,23 +14444,28 @@ impl<'a> Extractor<'a> {
         Targets::of(complete, complete && through.is_some_and(Ty::is_unlocked))
     }
 
-    /// The type of the receiver or the callable the call `kind` was resolved through. An
-    /// [`Obj::unlocked`] one was typed by a declaration the Python environment holds.
+    /// The receiver or the callable the call `kind` was resolved through. An
+    /// [`Obj::unlocked`] type of it was typed by a declaration the Python environment holds.
     ///
     /// [`Obj::unlocked`]: crate::types::Obj::unlocked
-    fn resolved_through(&self, kind: &InstKind) -> Option<&Ty> {
-        let resolved_through = match kind {
-            InstKind::MethodCall { recv, .. } => *recv,
+    fn resolved_through_var(&self, kind: &InstKind) -> Option<VarId> {
+        match kind {
+            InstKind::MethodCall { recv, .. } => Some(*recv),
             // A bound method (`m = obj.method; m()`) calls through its receiver, as
             // `obj.method()` does.
             InstKind::Call {
                 callee_var: Some(callee),
                 ..
-            } => self.bound_method(*callee).map_or(*callee, |(recv, _)| recv),
-            InstKind::AttrLoad { obj, .. } | InstKind::SubscriptLoad { obj, .. } => *obj,
-            _ => return None,
-        };
-        self.inferred.ty(resolved_through)
+            } => Some(self.bound_method(*callee).map_or(*callee, |(recv, _)| recv)),
+            InstKind::AttrLoad { obj, .. } | InstKind::SubscriptLoad { obj, .. } => Some(*obj),
+            _ => None,
+        }
+    }
+
+    /// [`crate::TypeCtx::reads_unstored`] in the function, each value walked through once.
+    fn may_hold_unstored(&self, var: VarId) -> bool {
+        let shape = (self.shape, &self.types);
+        (self.cx).reads_unstored(var, shape, &|v| self.val(v), &self.unstored)
     }
 
     /// Whether `v` is a phi, with its inputs pushed on `next`.

@@ -7557,6 +7557,37 @@ impl ProjectDecls {
         })
     }
 
+    /// Whether every value a read of `attr` on an instance of the project class `class` finds is
+    /// one the stores into the instances bind, when it finds one. An instance may lack its own
+    /// value (`__init__` stores it on some paths only, a `del` removed it, `__new__` made the
+    /// instance without `__init__`), and the read then finds what the classes bind. So only
+    /// where, over the classes of its family ([`Self::instance_family`]), each body binds the
+    /// name to nothing but a constant or a display (`ClassDecl::code_attrs`) and defines neither
+    /// `__getattr__` nor `__getattribute__`, no code binds one of those hooks once the body has
+    /// run ([`Self::bound_after_body`]), no store binds the name through a receiver that may be
+    /// a class object (`Owner.client = v`, `cls.client = v`, [`Self::bound_on_classes`]), and no
+    /// module stores the name through a receiver of no class heki knows
+    /// ([`Self::attr_stored_untyped_by_name`]). A store under a name of unknown value binds none
+    /// of them, and a base outside the project or a metaclass binds none either (R1). The answer
+    /// is kept for the life of the indexes, as [`Self::found_before_stores`]'s.
+    pub(crate) fn reads_only_stored(&self, class: &str, attr: &str) -> bool {
+        let class = self.canonical(class);
+        let key = (class.clone(), attr.to_owned());
+        self.kept(&self.reads_only_stored, key, || {
+            let hooks = ["__getattr__", "__getattribute__"];
+            let family = self.instance_family(&class);
+            let binds_code = |d: &ClassDecl| {
+                d.code_attrs.contains(attr) || hooks.iter().any(|h| d.body_binds(h))
+            };
+            !self.attr_stored_untyped_by_name(attr)
+                && !self.bound_on_classes(attr, Asker::Tests)
+                && !(hooks.iter()).any(|h| self.bound_after_body(&family, h, Asker::Tests))
+                && !(family.iter())
+                    .filter_map(|c| self.class(c))
+                    .any(binds_code)
+        })
+    }
+
     /// Whether every instance of the project class `class` holds its own `attr` once its
     /// construction has returned, bound by no store heki sees bind `None`: `getattr(obj, "attr",
     /// None)` gives the attribute and `hasattr(obj, "attr")` is true on it. What the stores

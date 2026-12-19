@@ -5368,6 +5368,9 @@ pub struct ProjectDecls {
     /// The answers of [`Self::found_before_stores`] so far, by class and attribute; cleared
     /// with the indexes.
     found_before_stores: KeptAnswers<(String, String), bool>,
+    /// The answers of [`Self::reads_only_stored`] so far, by class and attribute; cleared with
+    /// the indexes.
+    reads_only_stored: KeptAnswers<(String, String), bool>,
     /// The answers of [`Self::held_attr`] so far, by class and attribute; cleared with the
     /// indexes.
     held_attrs: KeptAnswers<(String, String), Option<Ty>>,
@@ -5945,6 +5948,7 @@ impl ProjectDecls {
             attr_joins: Default::default(),
             attr_candidates: Default::default(),
             found_before_stores: Default::default(),
+            reads_only_stored: Default::default(),
             held_attrs: Default::default(),
             binds: Default::default(),
             constructed_values: Default::default(),
@@ -6198,6 +6202,7 @@ impl ProjectDecls {
         self.attr_joins.clear();
         self.attr_candidates.clear();
         self.found_before_stores.clear();
+        self.reads_only_stored.clear();
         self.held_attrs.clear();
         self.binds.clear();
         self.constructed_values.clear();
@@ -11401,11 +11406,22 @@ impl ProjectDecls {
     /// finds nothing ([`Self::found_before_stores`]). The getter's module is a declaration read
     /// like any other (`KeyKind::Module`).
     pub(crate) fn member_type(&self, class: &str, attr: &str, skip_self: bool) -> Option<Ty> {
+        match self.member_read(class, attr, skip_self)? {
+            MemberRead::Declared(t) => t,
+            MemberRead::Stored => self.stored_attr_type(class, attr),
+        }
+    }
+
+    /// Where [`Self::member_type`] takes the type of reading `attr` on an instance of `class`.
+    fn member_read(&self, class: &str, attr: &str, skip_self: bool) -> Option<MemberRead> {
         self.read(|k| k.note(KeyKind::PropertyName, attr));
         let property = self.property_names.contains(attr);
         for c in self.mro(class).iter().skip(usize::from(skip_self)) {
             if property && let Some(key) = self.own_method(c, attr) {
-                return self.function_decl(&key)?.property_type.clone();
+                let getter = self.function_decl(&key);
+                return Some(MemberRead::Declared(
+                    getter.and_then(|d| d.property_type.clone()),
+                ));
             }
             let Some(decl) = self.class(c) else {
                 continue;
@@ -11414,10 +11430,12 @@ impl ProjectDecls {
             let established = || matches!(store(), Some(AttrStore::Established(_)));
             if let Some(t) = decl.attr_types.get(attr) {
                 if !t.is_bare_container() {
-                    return Some(t.clone());
+                    return Some(MemberRead::Declared(Some(t.clone())));
                 }
                 let stored = established().then(|| self.stored_attr_type(class, attr));
-                return Some(t.holding_stored(stored.flatten()));
+                return Some(MemberRead::Declared(Some(
+                    t.holding_stored(stored.flatten()),
+                )));
             }
             let typed = match store() {
                 Some(AttrStore::Established(_)) => true,
@@ -11425,10 +11443,21 @@ impl ProjectDecls {
                 Some(AttrStore::Open) | None => false,
             };
             if typed {
-                return self.stored_attr_type(class, attr);
+                return Some(MemberRead::Stored);
             }
         }
         None
+    }
+
+    /// Whether a read of `attr` on an instance of `class` has the type of what the project's
+    /// code stores into the instances ([`Self::member_type`]) and may also find a value none of
+    /// those stores binds ([`Self::reads_only_stored`]): a call on what it gives may run another
+    /// implementation than that type's.
+    pub(crate) fn read_may_find_unstored(&self, class: &str, attr: &str) -> bool {
+        matches!(
+            self.member_read(class, attr, false),
+            Some(MemberRead::Stored)
+        ) && !self.reads_only_stored(class, attr)
     }
 
     /// The join of what the project's code stores in `attr` of the instances of the classes
@@ -19799,6 +19828,16 @@ impl Ty {
     }
 }
 
+/// Where a read of an attribute on an instance takes its type ([`ProjectDecls::member_type`]).
+enum MemberRead {
+    /// A declaration: the return annotation of a property getter, none for a getter heki has no
+    /// declaration of, or the attribute's annotation (a bare container one holding what the
+    /// stores bind).
+    Declared(Option<Ty>),
+    /// What the project's code stores into the instances ([`ProjectDecls::stored_attr_type`]).
+    Stored,
+}
+
 /// Where a member no project class of an MRO defines comes from
 /// ([`ProjectDecls::inherited_external`]).
 enum Inherited {
@@ -20770,13 +20809,15 @@ impl<'a> TypeCtx<'a> {
     /// implementation the call can run as [`Self::method_targets_complete`] judges each object
     /// or class: a protocol's implementations, a project subclass's override of a library
     /// class's method, a class heki finds no such method on, or a library class with catalog
-    /// states leave them open.
+    /// states leave them open, and so does a receiver that may hold another value than `recv`
+    /// (`may_hold_other`, [`Self::reads_unstored`]).
     ///
     /// Each target comes with the classes whose method it is ([`Alternative::classes`]).
     pub(crate) fn alternative_method_callees(
         &self,
         recv: &Val,
         method: &str,
+        may_hold_other: bool,
     ) -> Option<Vec<Alternative>> {
         let has = |owner: &&String| !self.project.lacks_member(owner, method, self.kb);
         let (callees, complete): (Vec<(Callee, Option<UnionMember>)>, bool) = match recv {
@@ -20819,7 +20860,7 @@ impl<'a> TypeCtx<'a> {
                 (callees, complete)
             }
         };
-        alternatives(callees.into_iter(), complete)
+        alternatives(callees.into_iter(), complete && !may_hold_other)
     }
 
     /// The classes a call or a property read on `value` dispatches on, class by class: the
@@ -21633,6 +21674,55 @@ impl<'a> TypeCtx<'a> {
             name: read.attr,
             default: read.default,
         })
+    }
+
+    /// Whether `var` holds what a read of an attribute gives that may find a value no store
+    /// into the instance binds ([`ProjectDecls::read_may_find_unstored`]), or what is read
+    /// from, subscripted from, or returned by a call on such a value in turn
+    /// (`self.owner.client`, `self.client.session()`, `m = self.client.open; m()`): a call
+    /// through it may run another implementation than its type's. The value keeps its type for
+    /// every other use. Each step goes to a variable defined before, so the walk ends. `known`
+    /// keeps the answer of each variable walked through, so the calls of a function walk each
+    /// variable once.
+    pub(crate) fn reads_unstored<'v>(
+        &self,
+        var: VarId,
+        (shape, types): (&FnShape<'_>, &FxHashMap<VarId, Val>),
+        val: &dyn Fn(VarId) -> Option<&'v Val>,
+        known: &RefCell<FxHashMap<VarId, bool>>,
+    ) -> bool {
+        let mut walked = Vec::new();
+        let mut at = var;
+        let found = loop {
+            if let Some(&found) = known.borrow().get(&at) {
+                break found;
+            }
+            walked.push(at);
+            let kind = shape.inst(shape.copy_root(at)).map(|i| &i.kind);
+            if let Some(read) =
+                kind.and_then(|k| self.attr_read_of(k, &|v| shape.inst(v), types, val))
+            {
+                let classes = val(read.obj).map_or(&[][..], Val::instance_classes);
+                if (classes.iter()).any(|c| self.project.read_may_find_unstored(c, &read.attr)) {
+                    break true;
+                }
+                at = read.obj;
+                continue;
+            }
+            at = match kind {
+                Some(InstKind::MethodCall { recv, .. }) => *recv,
+                Some(InstKind::SubscriptLoad { obj, .. }) => *obj,
+                Some(InstKind::Call {
+                    callee_var: Some(f),
+                    ..
+                }) => *f,
+                _ => break false,
+            };
+        };
+        known
+            .borrow_mut()
+            .extend(walked.into_iter().map(|v| (v, found)));
+        found
     }
 
     /// The attribute read the instruction `kind` makes (`def` giving each variable's defining

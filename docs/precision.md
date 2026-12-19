@@ -199,24 +199,26 @@ cost estimate such as "(N+1)", and no advice (that goes into the help).
 
 Exact claims hold in every run consistent with ten assumptions:
 
-- **R1**: the functions and classes on a call chain are not replaced at run time. A special
-  method bound on a class after its body (`__setattr__`, `__delattr__`, `__getattribute__`,
-  `__getattr__`, a copy hook) is bound under its own name: a store under a constant name (a
-  string literal, or a module or class name bound once to one), or under a name the storing
-  function builds with constant text that can still spell it, may bind it, and a store under a
-  name of unknown value (a parameter, a loop variable over `dir()`, `vars()`, or a mapping's keys,
-  a value read from data, a module name bound to a built string) is taken to bind none. This
-  gives up `setattr(cls, name, hook)` binding `__setattr__` through such a `name`. A store under
-  a name of unknown value is taken to bind no other name either: `setattr(obj, name, hook)` in a
-  loop over a mapping's items binds no method. Code heki
-  does not read is taken to bind none either: a class decorator outside the project, and a call
-  or a closure the class is handed to, bind on it only what the stores heki reads bind. A class
-  decorator in the project binds the class's name to what it returns, which is the class only
-  where every return of the decorator returns its parameter, and a project `__new__` along the
-  class's MRO may return an object of another class or one an earlier call made: a method,
-  property or `__call__` run on an instance of such a class, however it is typed, makes no
-  exact claim, nor does a method read on a class such a decorator replaces, on a class deriving
-  from it, or through `super()` in a class deriving from it.
+-  **R1**: the functions and classes on a call chain are not replaced at run time. A special method
+  bound on a class after its body (`__setattr__`, `__delattr__`, `__getattribute__`, `__getattr__`,
+  a copy hook) is bound under its own name: a store under a constant name (a string literal, or a
+  module or class name bound once to one), or under a name the storing function builds with constant
+  text that can still spell it, may bind it, and a store under a name of unknown value (a parameter,
+  a loop variable over `dir()`, `vars()`, or a mapping's keys, a value read from data, a module name
+  bound to a built string) is taken to bind none. So is a store of any other name under a name of
+  unknown value through a receiver heki cannot tie to a class (`setattr(obj, name, hook)` in a loop
+  over a mapping's items): it binds no method and no attribute a call chain reads. This gives up
+  `setattr(cls, name, hook)` binding `__setattr__`, and `setattr(obj, name, fake)` binding a method
+  or an attribute, through such a `name`. Code heki does not read is taken to bind none either: a
+  class decorator outside the project, and a call or a closure the class is handed to, bind on it
+  only what the stores heki reads bind, and a base class or a metaclass outside the project binds no
+  attribute that the project stores into the instances of a subclass. A class decorator in the
+  project binds the class's name to what it returns, which is the class only where every return of
+  the decorator returns its parameter, and a project `__new__` along the class's MRO may return an
+  object of another class or one an earlier call made: a method, property or `__call__` run on an
+  instance of such a class, however it is typed, makes no exact claim, nor does a method read on a
+  class such a decorator replaces, on a class deriving from it, or through `super()` in a class
+  deriving from it.
 - **R2**: a value annotated `C` is an instance of `C` or of a project subclass. For code outside
   test modules the subclass is one in a module that is no test module, as production code runs
   without the tests, and for test code it is any subclass. A premise that goes through a method
