@@ -125,7 +125,7 @@ impl<'a> Rule<'a> {
         for (source, _, site) in
             (r.sites.iter()).filter(|(_, _, s)| (s.kind == SiteKind::Truth) == truth)
         {
-            let (source, opened) = from(source, site.opened);
+            let (source, opened) = from(source, site.value.opened);
             out.push(Found {
                 span: site.span,
                 how: How::Site(site.kind),
@@ -133,8 +133,9 @@ impl<'a> Rule<'a> {
                 opened,
             });
         }
-        for a in (r.args.iter()).filter(|a| if truth { a.truth } else { a.hashed }) {
-            let (source, opened) = from(a.source, a.opened);
+        for a in (r.args.iter()).filter(|a| !(if truth { &a.truth } else { &a.hashed }).is_empty())
+        {
+            let (source, opened) = from(a.source, a.passed.opened);
             let child = (self.children.contains(a.callee))
                 .then(|| self.facts(a.callee))
                 .flatten();
@@ -150,8 +151,11 @@ impl<'a> Rule<'a> {
             let mut own = Vec::new();
             self.found_in(child, self.live, None, &mut own);
             let own: FxHashSet<Span> = own.iter().map(|f| f.span).collect();
+            // The child's sites take what it is handed as the creator hands it: the index of
+            // `enumerate()` it unpacks is no data value.
             let mut found = Vec::new();
-            self.found_in(child, Live::Param(0), Some((source, opened)), &mut found);
+            let handed = Live::Param(0, a.passed);
+            self.found_in(child, handed, Some((source, opened)), &mut found);
             out.extend(found.into_iter().filter(|f| !own.contains(&f.span)));
         }
     }

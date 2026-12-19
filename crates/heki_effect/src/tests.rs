@@ -3173,7 +3173,7 @@ fn data_flows(
     module: &str,
     qualname: &str,
 ) -> Vec<String> {
-    use data_values::{DataEnd, DataSource, Holder, SiteKind};
+    use data_values::{DataEnd, DataSource, SiteKind};
     let built: Vec<Built> = files.iter().map(|(rel, src)| build(rel, src)).collect();
     let inputs: Vec<ModuleInput<'_>> = built.iter().map(input).collect();
     let kb = EffectiveEcosystemKb::load_builtin(patches).unwrap();
@@ -3206,14 +3206,9 @@ fn data_flows(
             };
             let ends: Vec<String> = (flow.ends.iter())
                 .map(|end| match end {
-                    DataEnd::Return(kind) => format!(
-                        "return{}",
-                        if kind.holder == Holder::Yes {
-                            " (holder)"
-                        } else {
-                            ""
-                        }
-                    ),
+                    DataEnd::Return(kind) => {
+                        format!("return{}", if kind.is_holder() { " (holder)" } else { "" })
+                    }
                     DataEnd::Arg { callee, param, .. } => {
                         format!("arg {}#{param}", callee.qualname)
                     }
@@ -3224,7 +3219,7 @@ fn data_flows(
                             SiteKind::Compared { literal: false } => "compared",
                             SiteKind::Truth => "truth",
                         };
-                        let holder = site.holder == Holder::Yes;
+                        let holder = site.value.is_holder();
                         format!("{kind}{}", if holder { " (holder)" } else { "" })
                     }
                 })
@@ -3281,7 +3276,7 @@ def returned(text):
     let held = data_flows(&files, &[], "pkg.m", "held");
     assert_eq!(
         held,
-        ["load tomllib.loads: hashed, hashed (holder), hashed (holder), hashed (holder), compared"],
+        ["load tomllib.loads: hashed, hashed (holder), hashed, hashed (holder), compared"],
         "{held:#?}"
     );
     let returned = data_flows(&files, &[], "pkg.m", "returned");
@@ -3397,7 +3392,15 @@ def members(text):
     let ident = facts("ident", "pkg.kinds");
     assert_eq!(ident.returns_params.len(), 1);
     assert!(!ident.returns_param(0).is_empty());
-    assert_eq!(facts("hashes", "pkg.kinds").hash_params, 1);
+    let hashes = facts("hashes", "pkg.kinds");
+    assert_eq!(
+        hashes
+            .hash_params
+            .iter()
+            .map(|(p, _)| *p)
+            .collect::<Vec<_>>(),
+        [0]
+    );
     assert!(ident.returns.is_empty());
     let resolved = data_values::resolve(
         &|k| index.summary(k),
@@ -3405,7 +3408,7 @@ def members(text):
         data_values::Live::Loaded,
     );
     assert_eq!(resolved.sites.len(), 2, "{resolved:#?}");
-    assert!(resolved.args.iter().any(|a| a.hashed));
+    assert!(resolved.args.iter().any(|a| !a.hashed.is_empty()));
     // Without the callee rows nothing is reached.
     let none = data_values::resolve(
         &|_| None,

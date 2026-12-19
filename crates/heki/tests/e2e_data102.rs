@@ -1263,3 +1263,286 @@ fn a_generator_returns_what_it_yields() {
         assert_eq!(found(&p, &[]), want, "{requires}");
     }
 }
+
+/// Each project of `fixtures` (`(path, source)`) on Python 3.11 and 3.12 gives the reports its
+/// markers ask for.
+fn reports_as_marked(name: &str, fixtures: &[(&str, &str)]) {
+    let mut want = Vec::new();
+    for (rel, src) in fixtures {
+        want.extend(marked(rel, src, &["DATA102", "DATA103"]));
+    }
+    let want = sorted(want);
+    for requires in ["3.11", "3.12"] {
+        let p = Project::new(&format!("{name}_{}", requires.replace('.', "")));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\nrequires-python = \">={requires}\"\n\n[tool.heki.lint]\nselect = [\"DATA102\", \"DATA103\"]\n"
+            ),
+        )
+        .write("pkg/__init__.py", "");
+        for (rel, src) in fixtures {
+            p.write(rel, src);
+        }
+        assert_eq!(found(&p, &[]), want, "{requires}");
+    }
+}
+
+const POSITIONS: &str = r#"import json
+
+
+def indexed(text):
+    out = {}
+    for i, v in enumerate(json.loads(text)):
+        out[i] = v
+    return out
+
+
+def by_item(text):
+    out = {}
+    for i, v in enumerate(json.loads(text)):
+        out[v] = i  # DATA102
+    return out
+
+
+def index_set(text):
+    return {i for i, v in enumerate(json.loads(text))}
+
+
+def item_set(text):
+    return {v for i, v in enumerate(json.loads(text))}  # DATA102
+
+
+def by_position(text):
+    return dict(enumerate(json.loads(text)))
+
+
+def by_value(text):
+    return dict(zip(json.loads(text), range(3)))  # DATA102
+
+
+def pair(text):
+    return ("chunk", json.loads(text))
+
+
+def first(text):
+    a, b = pair(text)
+    return 1 if a else 0
+
+
+def second(text):
+    a, b = pair(text)
+    return 1 if b else 0  # DATA103
+
+
+def pairs(text):
+    for v in json.loads(text):
+        yield "chunk", v
+
+
+def chunks(text):
+    return [a for a, b in pairs(text) if a]
+
+
+def chunk_values(text):
+    return [b for a, b in pairs(text) if b]  # DATA103
+
+
+def keys(text):
+    return {k for k, v in json.loads(text).items()}
+
+
+def item_values(text):
+    return {v for k, v in json.loads(text).items()}  # DATA102
+
+
+def zipped(names: list[str], text):
+    return {n: v for v, n in zip(json.loads(text), names)}
+
+
+def zipped_values(names: list[str], text):
+    return {v for v, n in zip(json.loads(text), names)}  # DATA102
+
+
+def retained(values):
+    return [index for index, value in enumerate(values) if value is not None]
+
+
+def intersect(values):
+    return [values[index] for index in retained(values)]
+
+
+def intersected(text):
+    return intersect(json.loads(text))
+
+
+def head(pair):
+    a, b = pair
+    return 1 if a else 0
+
+
+def headed(text):
+    return head(("chunk", json.loads(text)))
+
+
+def tail(pair):
+    a, b = pair
+    return 1 if b else 0
+
+
+def tailed(text):
+    return tail(("chunk", json.loads(text)))  # DATA103
+
+
+def counts(text):
+    rows = [{"name": name, **entry} for name, entry in json.loads(text).items()]
+    total = 0
+    for row in rows:
+        total += row.get("count") or 0  # DATA103
+    return total
+
+
+def fade(clip):
+    start = clip.get("fade_in", 0)
+    return 1 if start else 0
+
+
+def faded(text):
+    return fade({**json.loads(text), "at": 0})  # DATA103
+
+
+def recorded(text):
+    result = {"ok": True, "data": json.loads(text)}
+    return 1 if result.get("ok") else 0
+
+
+def sliced(text):
+    first = list(enumerate(json.loads(text)))[1:][0]
+    index = first[0] == 1
+    return index, first[1] == 1  # DATA102
+
+
+def rest(text):
+    pair = ("chunk", json.loads(text))
+    return pair[1:][0] == 1  # DATA102
+
+
+def columns(text):
+    keys, values = zip(*json.loads(text).items())
+    seen = {keys[0]}
+    return seen, values[0] == 1  # DATA102
+
+
+def payload(record):
+    return record[1:]
+
+
+def sliced_on(text):
+    value = payload(("event", json.loads(text)))[0]
+    return value == 1  # DATA102
+
+
+def zipped_after(history, text):
+    before, after = zip(*history, json.loads(text).items())
+    return before[-1][1] == 1  # DATA102
+
+
+def fifth(text):
+    return json.loads(text)[4] == 1  # DATA102
+
+
+def wide(text):
+    for _, _, _, _, value in zip(text, text, text, text, json.loads(text)):
+        return value == 1  # DATA102
+"#;
+
+/// A tuple keeps the position of a JSON value apart from its other items: the index
+/// `enumerate()` pairs with an item, the other item of a pair a function returns, yields, or is
+/// handed, and the key `.items()` pairs with a value are no JSON values, also through a
+/// comprehension's own scope before 3.12. The item at the value's own position still is one, and
+/// so is a value read out of a copy a dict display unpacks (`{"name": name, **entry}`). A dict
+/// display keeps no keys apart: `.get()` of one holding a JSON value is none. A slice holds items
+/// of what it slices, also returned from a helper, and `zip(*pairs)` gives the column at the
+/// value's position as its holder. Past the fourth position an item is any item.
+#[test]
+fn a_tuple_keeps_the_position_of_a_json_value_apart() {
+    reports_as_marked("data102_positions", &[("pkg/pos.py", POSITIONS)]);
+}
+
+const LEAVING: &str = r#"import json
+
+
+def name_of(text) -> str | None:
+    value = json.loads(text)
+    return value if isinstance(value, str) else None
+
+
+def checked(text):
+    value = json.loads(text)
+    if isinstance(value, str):
+        return value
+    return None
+
+
+def seen(name):
+    return name in {"a": 1}
+
+
+def tested(name):
+    return 1 if name else 0
+
+
+def use_declared(text):
+    return seen(name_of(text))
+
+
+def use_narrowed(text):
+    return {checked(text)}
+
+
+def use_raw(text):
+    return seen(json.loads(text))  # DATA102
+
+
+def text_passed(text):
+    value = json.loads(text)
+    if isinstance(value, str):
+        return seen(value)
+    return None
+
+
+def number_passed(text):
+    value = json.loads(text)
+    if isinstance(value, int):
+        return seen(value)  # DATA102
+    return None
+
+
+def empty_name(text):
+    return tested(checked(text))  # DATA103
+
+
+def names(text) -> list[str]:
+    return list(json.loads(text))
+
+
+def use_names(text):
+    return set(names(text))
+
+
+def numbers(text) -> list[int]:
+    return list(json.loads(text))
+
+
+def use_numbers(text):
+    return set(numbers(text))  # DATA102
+"#;
+
+/// A value leaving a function (returned, passed on) where its type, or the declared return type,
+/// holds no boolean and no number is not followed to a hashing or equality site. A truthiness
+/// test still takes it (`""` reads as absent), and a value of a type admitting a number is still
+/// followed.
+#[test]
+fn a_value_leaving_a_function_as_text_merges_nothing() {
+    reports_as_marked("data102_leaving", &[("pkg/leave.py", LEAVING)]);
+}
