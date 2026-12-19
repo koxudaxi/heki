@@ -999,6 +999,121 @@ fn calls_through_the_own_name_of_a_root_are_not_followed() {
     );
 }
 
+/// A store by the root's own name, in each way Python has to name the object, may replace what a
+/// call runs: the call is no exact report. One of another class stays exact, and so does every
+/// call when the module only reads by the own name.
+#[test]
+fn a_store_by_the_own_name_of_a_root_lowers_the_calls_it_may_replace() {
+    let slow = "import time\n\n\ndef wait():\n    time.sleep(1)\n\n\nclass Client:\n    def get(self):\n        time.sleep(1)\n\n\nclass Other:\n    def send(self):\n        time.sleep(1)\n\n\nclass Quiet:\n    def get(self):\n        pass\n\n\ndef quiet(*args):\n    return Quiet()\n";
+    let reader = "from . import slow\nfrom .slow import Client, Other\n\n\nasync def function():\n    slow.wait()\n\n\nasync def method():\n    Client().get()\n\n\nasync def other():\n    Other().send()\n";
+    // The lines of the calls, with `e` for an exact report and `h` for a heuristic one.
+    let calls = |init: &str, patches: &str| {
+        let p = Project::new("disc_root_package_stores");
+        p.write("tools/__init__.py", init)
+            .write("tools/heki.toml", "")
+            .write("tools/slow.py", slow)
+            .write("tools/reader.py", reader)
+            .write("tools/patches.py", patches);
+        let (_, stdout) = concise_in(&p.dir, &["tools"]);
+        (stdout.lines())
+            .filter(|l| l.starts_with("tools/reader.py:") && l.contains(": EFF101 "))
+            .map(|l| {
+                let exact = if l.contains("heuristic") { 'h' } else { 'e' };
+                format!("{}{exact}", l.split(':').nth(1).unwrap())
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let (kept, function, method, both) = ("6e 10e 14e", "6h 10e 14e", "6e 10h 14e", "6h 10h 14e");
+    for (patches, expected) in [
+        (
+            "import tools.slow\n\nclient = tools.slow.Client()\nclient.get()\n",
+            kept,
+        ),
+        (
+            "from tools.slow import Client, wait\n\nrun = wait\n\n\ndef use(client: Client):\n    client.get()\n    run()\n",
+            kept,
+        ),
+        (
+            "import tools.slow\n\ntools.slow.wait = tools.slow.quiet\n",
+            function,
+        ),
+        (
+            "from tools import slow\n\nslow.wait = slow.quiet\n",
+            function,
+        ),
+        ("import tools.slow as m\n\nm.wait = m.quiet\n", function),
+        (
+            "import importlib\n\nm = importlib.import_module(\"tools.slow\")\nm.wait = m.quiet\n",
+            function,
+        ),
+        (
+            "import tools.slow\n\nsetattr(tools.slow, \"wait\", tools.slow.quiet)\n",
+            function,
+        ),
+        (
+            "from unittest import mock\n\nmock.patch(\"tools.slow.wait\").start()\n",
+            function,
+        ),
+        (
+            "import tools.slow\n\ntools.slow.Client.get = tools.slow.quiet\n",
+            method,
+        ),
+        (
+            "from tools.slow import Client, quiet\n\nsetattr(Client, \"get\", quiet)\n",
+            method,
+        ),
+        (
+            "import tools.slow\n\ntools.slow.Client.__new__ = tools.slow.quiet\n",
+            method,
+        ),
+        (
+            "from tools.slow import Client, quiet\n\nClient.__new__ = quiet\n",
+            method,
+        ),
+        (
+            "def patch():\n    import tools.slow\n\n    tools.slow.wait = tools.slow.quiet\n    tools.slow.Client.get = tools.slow.quiet\n\n\npatch()\n",
+            both,
+        ),
+        (
+            "import tools.slow\n\n\nclass Registry:\n    @classmethod\n    def install(cls):\n        cls.done = True\n        tools.slow.wait = tools.slow.quiet\n\n\nRegistry.install()\n",
+            function,
+        ),
+    ] {
+        assert_eq!(calls("", patches), expected, "{patches}");
+    }
+    // Through a parameter, the store binds on the class handed over.
+    let helper = "from tools.slow import Client, quiet\n\n\ndef patch(cls):\n    cls.get = quiet\n\n\npatch(Client)\n";
+    assert_eq!(calls("", helper), method);
+    // What the package's own file binds is what its name gives.
+    for (init, patches, expected) in [
+        (
+            "from .slow import Client\n",
+            "from tools import Client, slow\n\nClient.get = slow.quiet\n",
+            method,
+        ),
+        (
+            "from . import slow\n",
+            "from tools import slow\n\nslow.wait = slow.quiet\n",
+            function,
+        ),
+        (
+            "from .slow import *\n",
+            "import tools.slow\n\ntools.wait = 1\ntools.slow.wait = tools.slow.quiet\n",
+            function,
+        ),
+    ] {
+        assert_eq!(calls(init, patches), expected, "{init}{patches}");
+    }
+    // One of two classes, and one handed as a class: both may be the receiver.
+    for patches in [
+        "import sys\n\nfrom tools.slow import Client, Quiet, quiet\n\ncls = Client if sys.argv else Quiet\ncls.__new__ = quiet\n",
+        "from tools.slow import Client, quiet\n\n\ndef install(cls: type[Client]):\n    cls.__new__ = quiet\n\n\ninstall(Client)\n",
+    ] {
+        assert!(calls("", patches).contains("10h"), "{patches}");
+    }
+}
+
 /// `from tools import cache` takes what the root's `__init__.py` binds to the name, and the module
 /// `cache` when the file binds nothing to it.
 #[test]

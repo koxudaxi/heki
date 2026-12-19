@@ -1319,9 +1319,6 @@ pub struct ImportGraph<'i> {
     reads: OnceCell<ReadIndex<'i>>,
 }
 
-/// The module heki takes the `__init__.py` of a project root that is a package for.
-const ROOT_PACKAGE_FILE: &str = "__init__";
-
 /// The submodule `from package import name` loads when `package` is a namespace package of the
 /// project, a directory without `__init__.py` holding the project module `package.name`
 /// (`from tests import helpers` beside `tests/helpers.py`): no code of the package binds `name`,
@@ -1463,7 +1460,7 @@ impl<'i> ImportGraph<'i> {
         if let (ImportForm::From(name), [Named::Module(package)]) = (&site.form, &named[..])
             && package.is_empty()
         {
-            return match decls.from_import(ROOT_PACKAGE_FILE, name) {
+            return match decls.from_import(heki_semantic::RootPackage::FILE, name) {
                 FromImport::Submodule if decls.holds_module(name) => {
                     self.module_target(name, decls)
                 }

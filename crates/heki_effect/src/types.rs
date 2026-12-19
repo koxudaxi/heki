@@ -4,6 +4,7 @@
 //! unpacked have a class too. Types are hints for finding call targets and the classes of
 //! accessed attributes; they never reach the Soundness lane.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use heki_ir::walk::Join;
@@ -792,6 +793,25 @@ impl Ty {
             | Ty::OneOf(_)
             | Ty::Open(_) => Some(self.clone()),
         }
+    }
+
+    /// The type under the names `renamed` gives, `None` when it gives none of its names one.
+    pub(crate) fn renamed(&self, renamed: &dyn Fn(&str) -> Option<String>) -> Option<Ty> {
+        let new = |name: &String| renamed(name).unwrap_or_else(|| name.clone());
+        let out = match self {
+            Ty::Ref(name) => Ty::Ref(new(name)),
+            Ty::Class(name) => Ty::Class(new(name)),
+            Ty::Open(t) => Ty::Open(Box::new(t.renamed(renamed)?)),
+            Ty::OneOf(names) => {
+                let names: BTreeSet<String> = names.iter().map(new).collect();
+                Ty::OneOf(names.into_iter().collect())
+            }
+            _ => self.map_members(|o| {
+                let class = new(&o.class);
+                Some(Obj { class, ..o.clone() })
+            })?,
+        };
+        (out != *self).then_some(out)
     }
 
     /// The type of another instance of the same classes: the fields of every instance hold

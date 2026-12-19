@@ -16635,6 +16635,12 @@ fn foreign_grown_globals(
                 .map(|(_, fqn)| fqn),
         );
     }
+    // A store by the own name of the project root binds the project's object too.
+    let own = |fqn: &String| input.root_package.as_ref()?.own_object(fqn);
+    for names in [&mut out, &mut rebound] {
+        let by_own_name: Vec<String> = names.iter().filter_map(own).collect();
+        names.extend(by_own_name);
+    }
     // A test's store or patch never runs in production: the display stays fixed there.
     if !input.test_module {
         out.extend(rebound.iter().cloned());
@@ -21977,6 +21983,8 @@ pub struct TypeCtx<'a> {
     /// may be the declarations of another file of the same module name.
     test_module: bool,
     ir: &'a ModuleIr,
+    /// [`ModuleInput::root_package`].
+    root: Option<&'a RootPackage>,
     pub(crate) semantic: &'a SemanticModel,
     /// `Import` instruction span -> bound fqn (relative imports resolved).
     import_by_span: FxHashMap<Span, String>,
@@ -22180,6 +22188,7 @@ impl<'a> TypeCtx<'a> {
             module_name: input.module_name.clone(),
             test_module: input.test_module,
             ir: input.ir,
+            root: input.root_package.as_deref(),
             semantic: input.semantic,
             import_by_span,
             module_import_names,
@@ -24771,6 +24780,18 @@ impl<'a> TypeCtx<'a> {
             Some(name) => self.imported(name, target),
             None => self.named(target),
         })
+    }
+
+    /// The project object `name` names by the own name of a project root that is a package
+    /// ([`RootPackage::own_object`]). A module directly in the root is what the `__init__.py`
+    /// binds under its name, where that binds one. Only a store asks: heki follows no call
+    /// through such a name.
+    pub(crate) fn stored_by_own_name(&self, name: &str) -> Option<String> {
+        let named = self.root?.own_object(name)?;
+        let bound = format!("{}.{named}", RootPackage::FILE);
+        let found = self.project.canonical(&bound);
+        let takes_module = found == bound || named.contains('.');
+        Some(if takes_module { named } else { found })
     }
 
     /// What the module's import name `name`, bound to `target`, gives where the module's code
