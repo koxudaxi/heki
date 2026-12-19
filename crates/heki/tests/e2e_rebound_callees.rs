@@ -370,7 +370,9 @@ fn a_name_its_own_module_binds_again_is_no_exact_target() {
     );
 }
 
-/// The calls within the module defining the names see its stores too.
+/// The calls within the module defining the names see its stores too: a store on the class
+/// object past its body, on every path, binds the method to the function stored (`C.stored =
+/// fast`), which waits for nothing.
 const IN_MODULE: &str = r#"import time
 
 
@@ -407,7 +409,7 @@ async def calls_kept():
 
 
 async def calls_stored(c: C):
-    c.stored()  # EFF101 [heuristic]
+    c.stored()
 
 
 async def calls_method_kept(c: C):
@@ -759,7 +761,8 @@ async def stored_by_a_test(url):
 /// a class or a function read through one, and a class statement reading its base so. A value
 /// of a class such a statement may derive from is an instance of a subclass the statement makes
 /// only where its base is that class, which the lookup reads. A subclass whose other base was
-/// read so may find the method in that base first.
+/// read so finds the method in its first base, but the other base may bind `__new__`, so a
+/// value of the subclass may be what that `__new__` returned.
 const IMPORT_NAMES_READ: &str = r#"from pkg import app
 from pkg.app import backend, kept
 from pkg.models import Backend, Other
@@ -843,7 +846,7 @@ class Mixed(kept.Backend, backend.Helper):
 
 
 async def through_a_first_base(url):
-    Mixed().get(url)  # EFF101
+    Mixed().get(url)  # EFF101 [heuristic]
 
 
 class KeptAdapter(kept.Backend):

@@ -223,7 +223,7 @@ fn lookup_requires_key(
     attr: &str,
 ) -> bool {
     let ty = decls
-        .member_type(receiver, attr, false)
+        .member_type(receiver, attr, false, crate::resolver::Asker::Tests)
         .and_then(|t| decls.declared_ty(&t));
     ty.as_ref()
         .and_then(crate::types::Ty::obj)

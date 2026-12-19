@@ -517,7 +517,7 @@ fn the_kept_analysis_of_a_file_does_not_depend_on_the_order_files_are_analyzed_i
         assert_eq!(run.0, 0, "{run:?}");
         (entries(&cache).into_iter())
             .map(|entry| std::fs::read(entry).unwrap())
-            .filter(|bytes| bytes.windows(13).any(|w| w == b"pkg/m_user.py"))
+            .filter(|bytes| bytes.windows(9).any(|w| w == b"m_user.py"))
             .collect::<Vec<_>>()
     };
     let first = kept("first");

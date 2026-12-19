@@ -712,7 +712,7 @@ impl ProjectDecls {
             };
             // A store on the class object goes through a receiver of no class heki knows.
             let stored = others == OtherStores::None
-                && (d.rebound_attrs.contains(attr) || self.attr_store(c, d, attr).is_some());
+                && (d.rebinds(attr) || self.attr_store(c, d, attr).is_some());
             (!d.members.contains(attr) || !d.properties.contains(attr) && binding_is_field())
                 && !stored
                 && !self.stores_any_attr(c, d)

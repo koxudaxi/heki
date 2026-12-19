@@ -45,7 +45,9 @@ no step counter meters, such as a copy of a table made per argument or per class
 else in the gate notices at the sizes it models: the time stays under the limit and the peak is
 short-lived. It does not see a loop that only reads (a scan of a local table per node allocates
 nothing), which stays with review (docs/development.md, "Analysis cost"). `KNOWN_HEAP` lists the
-shapes known to ask for more.
+shapes known to ask for more. A shape listed in `KNOWN_STEPS` or `KNOWN_HEAP` is asked to leave
+its list only once it grows `REMOVAL_BAND` less than the limit, so a shape measuring at the limit
+does not pass on one run and fail on the next.
 
 `KNOWN_OVER` lists the shapes known to cost more than the limits; the list only shrinks: a shape
 listed there that costs less than a quarter of the limits fails the gate until it is removed. The
@@ -120,6 +122,9 @@ MAX_STEP_GROWTH = 2.5
 # (a lookup per class that reads the MRO of every class of a name: 2.6, though it spends 1.8 GiB
 # for 2,000 classes). A margin under 2.6 sees that loop, and 2.5 is that of the steps.
 MAX_HEAP_GROWTH = 2.5
+# A shape in `KNOWN_STEPS` or `KNOWN_HEAP` must grow this much less than the limit before the gate
+# asks to remove it: merged_flag_loop/module measures 2.496 to 2.503 against 2.5.
+REMOVAL_BAND = 0.2
 # A shape whose heap past an empty module is under this at n is not compared: a few allocations
 # that grow in steps (a table doubling) move such a heap by more than its growth.
 MIN_GROWN_HEAP_MIB = 8.0
@@ -170,8 +175,9 @@ KNOWN_STEPS: dict[tuple[str, str], str] = {
 # placement). The list only shrinks: a listed shape whose heap grows linearly fails the gate.
 KNOWN_HEAP: dict[tuple[str, str], str] = {
     **{
-        ("merged_flag_loop", p): "the heap grows about 2.8 times per doubling, cause not found"
-        for p in ("function", "method")
+        ("merged_flag_loop", p): "the heap grows about 2.8 times per doubling (2.5 in a module "
+        "body), cause not found"
+        for p in PLACED
     },
     ("initialization_steps", "project"): "n methods each run a helper of n statements, so the "
     "initializer's callees hold n^2 facts (3.3 times per doubling)",
@@ -1664,18 +1670,18 @@ def main() -> int:
                                 "failed)")
                 continue
             if steps_wanted:
-                steps = step_growth(family, placement, n, full, half)
                 if shape not in KNOWN_STEPS:
-                    problems += steps
-                elif not steps:
+                    problems += step_growth(family, placement, n, full, half, MAX_STEP_GROWTH)
+                elif not step_growth(family, placement, n, full, half,
+                                     MAX_STEP_GROWTH - REMOVAL_BAND):
                     problems.append(f"{family.name}/{placement} takes linear steps and spends no "
                                     "budget: remove it from KNOWN_STEPS")
             if listed:
                 continue
-            heap = heap_growth(family, placement, n, base_heap, full, half)
             if shape not in KNOWN_HEAP:
-                problems += heap
-            elif not heap:
+                problems += heap_growth(family, placement, n, base_heap, full, half, MAX_HEAP_GROWTH)
+            elif not heap_growth(family, placement, n, base_heap, full, half,
+                                 MAX_HEAP_GROWTH - REMOVAL_BAND):
                 problems.append(f"{family.name}/{placement} asks the heap for linearly many "
                                 "bytes: remove it from KNOWN_HEAP")
     for problem in problems:
@@ -1683,13 +1689,15 @@ def main() -> int:
     return 1 if problems and not args.report else 0
 
 
-def step_growth(family: Family, placement: str, n: int, full: Walks, half: Walks) -> list[str]:
-    """The owners whose steps grow more than `MAX_STEP_GROWTH` times from n / 2 to n, and the
-    budgets spent on a family shaped like real code."""
+def step_growth(
+    family: Family, placement: str, n: int, full: Walks, half: Walks, limit: float
+) -> list[str]:
+    """The owners whose steps grow more than `limit` times from n / 2 to n, and the budgets spent
+    on a family shaped like real code."""
     out = []
     for key, (taken, spent) in sorted(full.steps.items()):
         before = half.steps.get(key, (0, False))[0]
-        if before and taken / before > MAX_STEP_GROWTH:
+        if before and taken / before > limit:
             out.append(f"{family.name}/{placement}: {key[0]} {key[1]} takes {before} steps at "
                        f"n={n // 2} and {taken} at n={n}")
         if spent and family.real_code:
@@ -1698,10 +1706,10 @@ def step_growth(family: Family, placement: str, n: int, full: Walks, half: Walks
 
 
 def heap_growth(
-    family: Family, placement: str, n: int, base_heap: int, full: Walks, half: Walks
+    family: Family, placement: str, n: int, base_heap: int, full: Walks, half: Walks, limit: float
 ) -> list[str]:
     """The shape when the bytes its heap was asked for in all, past an empty module's, grow more
-    than `MAX_HEAP_GROWTH` times from n / 2 to n."""
+    than `limit` times from n / 2 to n."""
     before, grown = half.heap - base_heap, full.heap - base_heap
     if grown < MIN_GROWN_HEAP_MIB * MIB or before <= 0:
         print(f"{family.name}/{placement} n={n} heap: {grown / MIB:.1f} MiB past an empty module "
@@ -1710,7 +1718,7 @@ def heap_growth(
     growth = grown / before
     print(f"{family.name}/{placement} n={n} heap: {before / MIB:.1f} MiB at n={n // 2}, "
           f"{grown / MIB:.1f} MiB at n={n} ({growth:.2f}x)", flush=True)
-    if growth <= MAX_HEAP_GROWTH:
+    if growth <= limit:
         return []
     return [f"{family.name}/{placement}: the heap asked for {before / MIB:.1f} MiB past an empty "
             f"module at n={n // 2} and {grown / MIB:.1f} MiB at n={n} ({growth:.1f}x)"]

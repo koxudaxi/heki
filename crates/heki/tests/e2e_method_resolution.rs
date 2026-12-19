@@ -986,6 +986,451 @@ fn a_name_a_class_body_binds_hides_the_getters_of_its_bases() {
     );
 }
 
+/// Classes of another module whose names code binds on the class object past the body, or whose
+/// reads a `__getattribute__` answers, and reads of them.
+const GETTERS_STORED: &str = r#"from pkg.service import Local, Remote, Service
+
+LOCAL = Local()
+
+
+class Offline(Service):
+    pass
+
+
+Offline.client = LOCAL
+Offline.typed = LOCAL
+
+
+class Configured(Service):
+    pass
+
+
+def configure():
+    Configured.client = Local()
+
+
+def restore():
+    Configured.client = Remote()
+
+
+def local(cls):
+    cls.client = Local()
+    return cls
+
+
+@local
+class Decorated(Service):
+    pass
+
+
+class Set(Service):
+    pass
+
+
+setattr(Set, "client", Local())
+
+
+class Hooked(Service):
+    def __getattribute__(self, name):
+        if name == "client":
+            return Local()
+        return super().__getattribute__(name)
+
+
+class Switched(Service):
+    @classmethod
+    def go_offline(cls):
+        cls.client = Local()
+
+
+class Registry:
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        cls.client = Local()
+
+
+class Registered(Service, Registry):
+    pass
+
+
+class Dropped(Service):
+    pass
+
+
+def drop():
+    del Dropped.client
+
+
+class Elsewhere(Service):
+    pass
+
+
+class Patched(Service):
+    pass
+
+
+class Kept(Service):
+    pass
+
+
+class Settable:
+    def __init__(self):
+        self._client = Remote()
+
+    @property
+    def client(self) -> Remote:
+        return self._client
+
+    @client.setter
+    def client(self, value: Remote) -> None:
+        self._client = value
+
+    def reset(self):
+        self.client = Remote()
+
+
+class Pool:
+    @property
+    def conn(self):
+        return Remote()
+
+
+class Unpooled(Pool):
+    pass
+
+
+Unpooled.conn = Local()
+
+
+async def a_store_past_the_body_hides_the_getter():
+    Offline().client.send()
+
+
+async def a_store_past_the_body_hides_the_annotated_getter():
+    Offline().typed.send()
+
+
+async def a_store_in_a_function():
+    Configured().client.send()  # EFF101 [heuristic]
+
+
+async def a_store_in_a_class_decorator():
+    Decorated().client.send()  # EFF101 [heuristic]
+
+
+async def a_store_through_setattr():
+    Set().client.send()  # EFF101 [heuristic]
+
+
+async def a_getattribute_answers_the_read():
+    Hooked().client.send()  # EFF101 [heuristic]
+
+
+async def a_store_through_cls():
+    Switched().client.send()  # EFF101 [heuristic]
+
+
+async def a_store_through_cls_in_a_base_past_the_getter():
+    Registered().client.send()  # EFF101 [heuristic]
+
+
+async def a_deletion_in_a_function():
+    Dropped().client.send()  # EFF101 [heuristic]
+
+
+async def a_store_on_a_subclass_of_the_declared_class(pool: Pool):
+    pool.conn.send()
+
+
+async def a_store_in_another_module():
+    Elsewhere().client.send()  # EFF101 [heuristic]
+
+
+async def a_store_in_a_test_module():
+    Patched().client.send()  # EFF101
+
+
+async def no_code_stores_it():
+    Kept().client.send()  # EFF101
+
+
+async def no_code_stores_the_annotated_one():
+    Kept().typed.send()  # EFF101
+
+
+async def a_store_through_the_setter():
+    Settable().client.send()  # EFF101
+"#;
+
+/// A store of a property's name on the class object of the getter's class or of a subclass
+/// past its body hides the getter: in the module body on every path past the `class` statement
+/// no read finds the getter, and in a function, a class decorator, `setattr`, through `cls`, in
+/// another module or through a `__getattribute__` a read may find another object, so a call on
+/// what the getter returns runs its methods only on some paths. A test module's store counts
+/// for test code only, and a store through `self` runs the property's setter.
+#[test]
+fn a_name_code_stores_on_the_class_object_hides_the_getters_of_its_bases() {
+    check_marks(
+        "class_object_getters",
+        &[
+            ("pkg/service.py", GETTERS),
+            ("pkg/stored.py", GETTERS_STORED),
+            (
+                "pkg/elsewhere.py",
+                "from pkg import stored\n\nstored.Elsewhere.client = stored.Local()\n",
+            ),
+            (
+                "tests/test_stored.py",
+                "from pkg.stored import Local, Patched\n\n\ndef test_patched():\n    Patched.client = Local()\n",
+            ),
+        ],
+        &["EFF101"],
+    );
+}
+
+/// Stores on the class object of a subclass of `Service` that a read may run before, or not
+/// at all: in a `try` body, beside a deletion, past a call of the module body, and through
+/// `type(self)` or `self.__class__` in a method.
+const GETTERS_STORED_SOME_PATHS: &str = r#"from pkg.service import Local, Service
+
+LOCAL = Local()
+
+
+class Fallback(Service):
+    pass
+
+
+try:
+    Fallback.client = Local()
+except OSError:
+    pass
+
+
+class Restored(Service):
+    pass
+
+
+Restored.client = LOCAL
+del Restored.client
+
+
+class Early(Service):
+    pass
+
+
+print("loading")
+Early.client = LOCAL
+
+
+class Retyped(Service):
+    def go_offline(self):
+        type(self).client = Local()
+
+
+class Reclassed(Service):
+    def go_offline(self):
+        self.__class__.client = Local()
+
+
+async def a_store_in_a_try_body():
+    Fallback().client.send()  # EFF101 [heuristic]
+
+
+async def a_store_and_a_deletion():
+    Restored().client.send()  # EFF101 [heuristic]
+
+
+async def a_store_past_a_call_of_the_module_body():
+    Early().client.send()  # EFF101 [heuristic]
+
+
+async def a_store_through_the_class_of_self():
+    Retyped().client.send()  # EFF101 [heuristic]
+    Reclassed().client.send()  # EFF101 [heuristic]
+"#;
+
+/// A store on the class object that a read may run before (past a call the module body makes
+/// between the `class` statement and the store), or that may not run (in a `try` body, or
+/// beside a deletion of the name), leaves a getter's value one candidate, as one through
+/// `type(self)` or `self.__class__` in a method does, which binds the name on the class of the
+/// instance the method runs on.
+#[test]
+fn a_store_a_read_may_run_before_leaves_the_getter_one_candidate() {
+    check_marks(
+        "class_object_getters_some_paths",
+        &[
+            ("pkg/service.py", GETTERS),
+            ("pkg/stored.py", GETTERS_STORED_SOME_PATHS),
+        ],
+        &["EFF101"],
+    );
+}
+
+/// A transaction class whose methods the module binds again past the class body: to a function
+/// on every path (of the module, or imported), which the calls then run instead of the body's
+/// `flush`, or to what a call returns, in a function, or on some paths, where they may still run
+/// it.
+const REBOUND_METHODS: &str = r#"import os
+
+from pkg import helpers
+from pkg.helpers import done
+
+
+class Transaction:
+    def flush(self):
+        pass
+
+    commit = flush
+    close = flush
+    abort = flush
+    rollback = flush
+    retry = flush
+    release = flush
+    early = flush
+
+    def finish(self):
+        self.flush()  # MUT204
+
+
+def noop(self):
+    pass
+
+
+def wrap(method):
+    def inner(self):
+        return method(self)
+
+    return inner
+
+
+Transaction.commit = noop
+Transaction.close = done
+Transaction.release = helpers.done
+Transaction.finish = noop
+Transaction.abort = wrap(Transaction.abort)
+if os.environ.get("DRY_RUN"):
+    Transaction.retry = noop
+
+
+def configure():
+    Transaction.rollback = noop
+
+
+def save():
+    pass
+
+
+def commit(tx: Transaction):
+    tx.commit()
+
+
+def close(tx: Transaction):
+    tx.close()
+
+
+def release(tx: Transaction):
+    tx.release()
+
+
+def finish(tx: Transaction):
+    tx.finish()
+
+
+def abort(tx: Transaction):
+    tx.abort()  # MUT204
+
+
+def rollback(tx: Transaction):
+    tx.rollback()  # MUT204
+
+
+def retry(tx: Transaction):
+    tx.retry()  # MUT204
+
+
+def start(tx: Transaction):
+    tx.early()  # MUT204
+
+
+start(Transaction())
+Transaction.early = noop
+"#;
+
+/// A method the module body binds again on the class object past the class statement, on every
+/// path, to a function (`Transaction.commit = noop`) runs that function: a call of it does not
+/// call what the class body bound (`commit = flush`). A value a call makes
+/// (`wrap(Transaction.abort)`), a store in a function, one on some paths, and one past code
+/// the module body runs (a call, a method call, a class body calling, a decorator, a base's
+/// `__init_subclass__`, a property, a `__setitem__`, a `__bool__`), which may run the body's
+/// binding first, leave it a target.
+#[test]
+fn a_method_the_module_binds_again_past_the_class_runs_what_it_binds() {
+    // A module whose body runs `code` (a method call, a class body, a decorator, the
+    // `__init_subclass__` of a base, a property, a `__setitem__`, a `__bool__`) that calls the
+    // body's binding before the store replaces it, past the classes and objects `before` makes.
+    let boot = |before: &str, code: &str| {
+        format!(
+            "{before}class Boot:\n    def flush(self):\n        pass\n\n    begin = flush\n\n\ndef noop(self):\n    pass\n\n\ndef begins(boot: Boot):\n    boot.begin()  # MUT204\n\n\n{code}\n\n\nBoot.begin = noop\n"
+        )
+    };
+    let startup = boot(
+        "",
+        "class Startup:\n    @staticmethod\n    def check():\n        begins(Boot())\n\n\nStartup.check()",
+    );
+    let defaults = boot("", "class Defaults:\n    receipt = begins(Boot())");
+    let register = boot(
+        "",
+        "def register(fn):\n    fn(Boot())\n    return fn\n\n\n@register\ndef bootstrap(boot):\n    begins(boot)",
+    );
+    let plugins = boot(
+        "",
+        "class Plugin:\n    def __init_subclass__(cls):\n        begins(Boot())\n\n\nclass Service(Plugin):\n    pass",
+    );
+    let settings = boot(
+        "class Settings:\n    @property\n    def receipt(self):\n        return begins(Boot())\n\n\nsettings = Settings()\n\n\n",
+        "receipt = settings.receipt",
+    );
+    let registry = boot(
+        "class Registry(dict):\n    def __setitem__(self, key, value):\n        begins(Boot())\n        super().__setitem__(key, value)\n\n\nregistry = Registry()\n\n\n",
+        "registry[\"boot\"] = Boot",
+    );
+    let flags = boot(
+        "from typing import TYPE_CHECKING\n\n\nclass Flags:\n    def __bool__(self):\n        begins(Boot())\n        return True\n\n\nflags = Flags()\n\n\n",
+        "if TYPE_CHECKING:\n    pass\nif flags:\n    pass",
+    );
+    let targets = [
+        "tx.Transaction",
+        "startup.Boot",
+        "defaults.Boot",
+        "register.Boot",
+        "plugins.Boot",
+        "settings.Boot",
+        "registry.Boot",
+        "flags.Boot",
+    ]
+    .map(|t| format!("\"pkg.{t}.flush\""))
+    .join(", ");
+    let config = format!(
+        "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"transactions\"\ntargets = [{targets}]\nallowed-callers = [\"pkg.tx.save\"]\n"
+    );
+    check_marks_in(
+        "rebound_methods",
+        &config,
+        &[
+            ("pkg/tx.py", REBOUND_METHODS),
+            ("pkg/helpers.py", "def done(self):\n    pass\n"),
+            ("pkg/startup.py", startup.as_str()),
+            ("pkg/defaults.py", defaults.as_str()),
+            ("pkg/register.py", register.as_str()),
+            ("pkg/plugins.py", plugins.as_str()),
+            ("pkg/settings.py", settings.as_str()),
+            ("pkg/registry.py", registry.as_str()),
+            ("pkg/flags.py", flags.as_str()),
+        ],
+        &["MUT204"],
+    );
+}
+
 const QUIET: &str = r#"class Quiet:
     def flush(self):
         return None
@@ -2000,8 +2445,9 @@ async def direct(lock: Lock):
 
 /// What heki reads of the last `class` statement only (its body, an instance store, a store after
 /// a base's body) gives no exact claim on a class defined in both branches of an `if`: an
-/// instance store, a rebinding after a base's body reached through `super()` and the class
-/// object, and constructing the class leave heuristic reports. An alias in the other
+/// instance store and constructing the class leave heuristic reports. A rebinding after a
+/// base's body on every path of the module, to a function the module defines, is what
+/// `super()` and the class object reach on either branch (`Backend.flush = noop`): no report. An alias in the other
 /// statement's body binds the name there, to a value heki does not follow: no report, as on a
 /// class defined once. A value of a class defined once keeps its claim where the other branch's
 /// class derives from another class (`client: Remote`). A class defined twice reaching a
@@ -2067,14 +2513,14 @@ else:
 class Child(Client):
     async def close(self):
         try:
-            super().flush()  # EFF101 [heuristic]
+            super().flush()
         except AttributeError:
             pass
 
 
 async def close(client: Client):
     try:
-        Client.flush(client)  # EFF101 [heuristic]
+        Client.flush(client)
     except AttributeError:
         pass
 "#,

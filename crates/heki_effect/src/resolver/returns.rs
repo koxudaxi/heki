@@ -634,7 +634,8 @@ impl ProjectDecls {
             {
                 return None;
             }
-            let t = self.declared_ty(&self.member_type(&class, attr, false)?)?;
+            let t =
+                self.declared_ty(&self.member_type(&class, attr, false, super::Asker::Tests)?)?;
             matches!(t, Ty::Inst(_)).then_some(t)
         })
     }
