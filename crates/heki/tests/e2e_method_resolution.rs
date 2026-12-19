@@ -1378,7 +1378,7 @@ class Local:
 
 
 class Slow:
-    def get(self):
+    def get(self, key=None):
         time.sleep(1)
 
 
@@ -4725,6 +4725,303 @@ fn a_method_two_classes_of_a_union_share_runs_on_either() {
     check_marks(
         "union_shared_methods",
         &[("pkg/shared.py", SHARED_METHODS)],
+        &["EFF101"],
+    );
+}
+
+/// An instance of one class of a union may run a method heki lists for no class of it alone: a
+/// subclass of both taking it from its other base, a function bound to the name after the class
+/// body or on the instance, a subclass binding it to a class that lacks it, or a class binding
+/// another subclass's method. A method only such an instance runs runs on any class of the
+/// union. A class sharing none of them keeps its callers apart: an argument of a class no
+/// instance of which runs the method runs none of it.
+const MEMBER_TAKES_ELSEWHERE: &str = r#"import time
+
+
+def sync(self):
+    time.sleep(1)
+
+
+class Disk:
+    def flush(self):
+        time.sleep(1)
+
+
+class Memory:
+    def flush(self):
+        pass
+
+    async def handle(self):
+        save(self)  # EFF101 [heuristic]
+
+
+class Cached(Disk, Memory):
+    pass
+
+
+def save(dest: Disk | Memory):
+    dest.flush()
+
+
+class Ram:
+    def flush(self):
+        pass
+
+    async def handle(self):
+        save_ram(self)
+
+
+def save_ram(dest: Disk | Ram):
+    dest.flush()
+
+
+class Service:
+    def __init__(self, cache: Memory):
+        self.cache = cache
+
+    async def handle(self):
+        save(self.cache)  # EFF101 [heuristic]
+
+
+class Buffer:
+    def flush(self):
+        pass
+
+
+Buffer.flush = sync
+
+
+def drain(obj: Disk | Buffer):
+    obj.flush()
+
+
+async def patched():
+    drain(Buffer())  # EFF101 [heuristic]
+
+
+class Sink:
+    def flush(self):
+        pass
+
+
+class DiskSink(Sink):
+    def flush(self):
+        time.sleep(1)
+
+
+class SyncedSink(Sink):
+    flush = sync
+
+
+class Adapter:
+    def flush(self):
+        pass
+
+    def __init__(self, backend: DiskSink):
+        self.flush = backend.flush
+
+
+def commit(obj: Sink | Adapter):
+    obj.flush()
+
+
+async def delegated():
+    commit(Adapter(DiskSink()))  # EFF101 [heuristic]
+
+
+class Stream:
+    pass
+
+
+class FileStream(Stream):
+    flush = sync
+
+
+def finish(obj: Sink | Stream):
+    if hasattr(obj, "flush"):
+        obj.flush()
+
+
+async def optional():
+    finish(FileStream())  # EFF101 [heuristic]
+
+
+class Store:
+    def flush(self):
+        pass
+
+
+class Local(Store):
+    def flush(self):
+        time.sleep(1)
+
+
+class Backup(Store):
+    flush = Local.flush
+
+
+def persist(obj: Store | Ram):
+    obj.flush()
+
+
+async def shared():
+    persist(Backup())  # EFF101 [heuristic]
+
+
+async def unrelated():
+    persist(Ram())
+"#;
+
+#[test]
+fn a_union_member_may_run_a_method_another_class_brings_in() {
+    check_marks(
+        "union_member_takes_elsewhere",
+        &[("pkg/members.py", MEMBER_TAKES_ELSEWHERE)],
+        &["EFF101"],
+    );
+}
+
+/// A class of a union whose listed targets leave out what a subclass runs (an override of a
+/// method it takes from a library) is judged class by class, up to the dispatch limit: past it
+/// another class's method runs on it too.
+#[test]
+fn a_union_member_with_more_subclasses_than_the_limit_may_run_any_method() {
+    let mut source = String::from(
+        r#"import time
+
+
+class DiskCache:
+    def clear(self):
+        time.sleep(1)
+
+
+class Many(dict):
+    pass
+
+
+class SyncedMany(Many):
+    def clear(self):
+        time.sleep(1)
+        super().clear()
+
+
+def reset(cache: DiskCache | Many):
+    cache.clear()
+
+
+async def reset_many():
+    reset(Many())  # EFF101 [heuristic]
+"#,
+    );
+    for i in 0..64 {
+        source.push_str(&format!("\n\nclass Many{i}(Many):\n    pass\n"));
+    }
+    check_marks(
+        "union_member_past_the_limit",
+        &[("pkg/many.py", &source)],
+        &["EFF101"],
+    );
+}
+
+/// An awaited call on a value of one of several classes runs none of their plain methods whose
+/// result cannot be awaited, as an awaited call of one class's method drops such overrides: the
+/// `await` raises on it. So does an awaited call of one of several named functions. Not
+/// awaited, or where every one of them is such a method, the call runs each.
+const AWAITED_ONE_OF: &str = r#"import asyncio
+import time
+from contextlib import asynccontextmanager
+from typing import Any, AsyncGenerator, Optional, Union
+
+
+class Created:
+    pass
+
+
+class ArtifactClient:
+    def create_artifact(self) -> Created:
+        time.sleep(1)
+        return Created()
+
+
+class ArtifactAsyncClient:
+    async def create_artifact(self) -> Created:
+        return Created()
+
+
+class AsyncClient(ArtifactAsyncClient):
+    async def __aenter__(self) -> "AsyncClient":
+        return self
+
+    async def __aexit__(self, *exc_info: Any) -> Optional[bool]:
+        return None
+
+
+class SyncClient(ArtifactClient):
+    def __enter__(self) -> "SyncClient":
+        return self
+
+    def __exit__(self, *exc_info: Any) -> None:
+        pass
+
+
+def get_client(sync_client: bool = False) -> Union["SyncClient", "AsyncClient"]:
+    if sync_client:
+        return SyncClient()
+    return AsyncClient()
+
+
+@asynccontextmanager
+async def asyncnullcontext(value: Any = None) -> AsyncGenerator[Any, None]:
+    yield value
+
+
+async def acreate(client: "AsyncClient | None" = None) -> Created:
+    local_client_context = asyncnullcontext(client) if client else get_client()
+    async with local_client_context as c:
+        return await c.create_artifact()
+
+
+async def awaited(sync_client: bool) -> Created:
+    c = SyncClient() if sync_client else AsyncClient()
+    return await c.create_artifact()
+
+
+async def unawaited(sync_client: bool) -> None:
+    c = SyncClient() if sync_client else AsyncClient()
+    c.create_artifact()  # EFF101 [heuristic]
+
+
+class BlockingClient:
+    def create_artifact(self) -> Created:
+        time.sleep(1)
+        return Created()
+
+
+async def every_one_sync(blocking: bool) -> Created:
+    c = BlockingClient() if blocking else SyncClient()
+    return await c.create_artifact()  # EFF101
+
+
+def offline_connect(host: str, port: int) -> tuple:
+    time.sleep(1)
+    return (None, None)
+
+
+async def connect(offline: bool) -> None:
+    open_connection = offline_connect if offline else asyncio.open_connection
+    await open_connection("localhost", 8080)
+
+
+async def connect_unawaited(offline: bool) -> None:
+    open_connection = offline_connect if offline else asyncio.open_connection
+    open_connection("localhost", 8080)  # EFF101 [heuristic]
+"#;
+
+#[test]
+fn an_awaited_call_on_one_of_several_classes_runs_no_method_it_cannot_await() {
+    check_marks(
+        "awaited_one_of",
+        &[("pkg/clients.py", AWAITED_ONE_OF)],
         &["EFF101"],
     );
 }
