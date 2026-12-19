@@ -12287,7 +12287,25 @@ a subclass puts before the method, a mixin whose own MRO finds no method, more c
 call names, and more than 32 different such MROs (whose classes are then not looked at) leave the
 call with no exact claim. Where the class's own MRO reaches a library method
 (`requests.Session.get`) that a subclass's MRO replaces, the library method stays the target, with
-no exact claim.
+no exact claim. Each MRO a subclass may have counts, also one another `class` statement of it gives
+(`Store(Wrapper, Offline)` on one platform only).
+
+A call also keeps its method as a candidate only, with no exact claim, where the lookup meets a step
+heki does not follow. A base outside the project before the class defining the method may define
+it first: `dict.get` runs on a `class Store(dict, Base)`, while a name the standard library's stubs
+do not declare on a builtin base (`Store().load()`), or a public one on another standard-library
+base, finds `Base.load`. A function or a class stored
+under the name through a receiver of no class (`obj.save = fake` in a helper) may be bound on any
+class or instance. Through a function's parameter (`cls.get = quiet` in a class decorator) it is
+bound on the classes the project's class decorators and calls hand that parameter by name. It may
+be bound on any class where a call hands the parameter anything else, leaves it its default or
+fills it from an unpacking, a function hands it a parameter of its own, or code uses the function
+otherwise than as a callee or a class decorator (an alias, `partial`, `map`, a return). A name a
+module binds past a class body (`Local.value = 1`) holds that object on every MRO through the
+class, also one another `class` statement gives. Calling a class runs its `__init__` only where no class along its MROs
+names a metaclass that binds `__call__` (a singleton that hands back its cached instance) other
+than a `def` calling `super().__call__(...)` on every path, one heki cannot read, or one on another
+`class` statement.
 
 Two more cases stay quiet by design:
 
