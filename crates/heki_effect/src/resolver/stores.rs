@@ -13,11 +13,11 @@
 use super::init_containers::Paths;
 use super::{
     ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, ClassDecorator, ClassStore,
-    ConstructionFacts, ConstructionSite, HookSite, InitStep, KeyKind, ModuleDecls, ParamGlobal,
-    ProjectDecls, RestoreStores, RestoredBy, StateKeys, StoreDependency, StoreFallbacks,
-    StoreTarget, StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx, UnsetPath,
-    aliases_of, is_any_callable, is_any_module, is_summarized_function, kept_in_declarations,
-    names_in_one, of_any_class, own_class_swap, self_aliases, tables,
+    ConstructionFacts, ConstructionSite, HookSite, InitStep, KeyKind, ModuleDecls, NewStore,
+    ParamGlobal, ProjectDecls, RestoreStores, RestoredBy, StateKeys, StoreDependency,
+    StoreFallbacks, StoreTarget, StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx,
+    UnsetPath, aliases_of, is_any_callable, is_any_module, is_summarized_function,
+    kept_in_declarations, names_in_one, of_any_class, own_class_swap, self_aliases, tables,
 };
 use crate::ModuleInput;
 use crate::infer::{Inferred, Keeping, KeptTypes};
@@ -268,6 +268,10 @@ fn state_set_key(class: &str) -> String {
 fn unnamed_on_class_key(class: &str) -> String {
     format!("@{class}")
 }
+
+/// The key an answer of [`ProjectDecls::new_stored_along`] notes: it changes when what a store
+/// binding `__new__` may bind it on changes.
+const NEW_STORES_KEY: &str = ":__new__*";
 
 /// The key an answer of [`ProjectDecls::private_bound_on_classes`] notes: it changes when a
 /// store under a constant name starting with an underscore appears or goes.
@@ -837,6 +841,7 @@ struct Foreign {
     unnamed_on_classes: BTreeSet<String>,
     handed_on: BTreeSet<String>,
     hook_sites: Vec<HookSite>,
+    new_stores: BTreeSet<NewStore>,
     handed_classes: BTreeSet<(String, u8, String)>,
     state_set_on: BTreeSet<String>,
 }
@@ -929,6 +934,7 @@ impl Foreign {
             unnamed_on_classes: self.unnamed_on_classes,
             handed_on: self.handed_on,
             hook_sites: self.hook_sites,
+            new_stores: self.new_stores,
             handed_classes: self.handed_classes,
             handed_modules: BTreeSet::new(),
             param_globals: (self.param_globals.into_iter())
@@ -957,6 +963,7 @@ impl Foreign {
             && out.unnamed_on_classes.is_empty()
             && out.handed_on.is_empty()
             && out.hook_sites.is_empty()
+            && out.new_stores.is_empty()
             && out.handed_classes.is_empty()
             && out.param_callables.is_empty()
             && out.param_globals.is_empty()
@@ -1250,7 +1257,75 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
             || star_bound(name)
             || !project.holds_definition(&format!("{}.{name}", cx.module_name()), cx.asker())
     };
-    for f in &input.ir.functions {
+    // The names each function, or a scope nested in it, reads from an enclosing function's
+    // scope, and those it binds there (`nonlocal`). A function's id is taken before its body is
+    // lowered, so the scopes nested in one come after it.
+    let functions = &input.ir.functions;
+    let mut free_reads: Vec<FxHashSet<&str>> = vec![FxHashSet::default(); functions.len()];
+    let mut free_writes: Vec<FxHashSet<&str>> = vec![FxHashSet::default(); functions.len()];
+    for f in functions.iter().rev() {
+        let at = f.id.0 as usize;
+        let mut own_writes = FxHashSet::default();
+        for inst in insts(f) {
+            match &inst.kind {
+                InstKind::LoadDeref { name, .. } => free_reads[at].insert(name.as_str()),
+                InstKind::StoreDeref { name, .. } => own_writes.insert(name.as_str()),
+                _ => continue,
+            };
+        }
+        // A nested scope's `nonlocal` binds the function's own name where the function binds
+        // it (a cell of its own, `captured_vars`), and one further out otherwise.
+        let owns = |n: &str| !own_writes.contains(n) && f.captured_vars.iter().any(|c| c == n);
+        let outward: Vec<&str> = (free_writes[at].iter().copied())
+            .filter(|n| !owns(n))
+            .chain(own_writes.iter().copied())
+            .collect();
+        free_writes[at].extend(own_writes.iter().copied());
+        if let Some(outer) = f.enclosing {
+            let reads = std::mem::take(&mut free_reads[at]);
+            free_reads[outer.0 as usize].extend(reads.iter().copied());
+            free_reads[at] = reads;
+            free_writes[outer.0 as usize].extend(outward);
+        }
+    }
+    // What a cell of a function's name (`captured_vars`) holds wherever a nested scope reads
+    // it, filed under the function: the value of the name's one binding there, when no nested
+    // scope binds it (`import app.jobs` in a function, before or after the `def` of a closure
+    // calling `app.jobs.run(...)`). `None` for any other cell, whose values escape.
+    let cells = RefCell::new(FxHashMap::<(heki_ir::FunctionId, &str), Option<Ty>>::default());
+    // The cell of its function a scope's `def` captures for a name the scope (or one in it)
+    // reads, by the scope: the function's name itself, or an inlined comprehension's iteration
+    // variable of the name, which the function files under another name (`None` where the
+    // captures name both).
+    let captures = RefCell::new(FxHashMap::<(heki_ir::FunctionId, &str), Option<&str>>::default());
+    let cell = |f: &IrFunction, name: &str| {
+        let mut scope = f;
+        loop {
+            let id = scope.enclosing?;
+            let owner = input.ir.function(id);
+            let mut of_name = (owner.captured_vars.iter())
+                .map(String::as_str)
+                .filter(|c| *c == name || heki_ir::comprehension_target_source(c) == Some(name));
+            // The cell the scope's `def` captured, else (one bound after the `def`) the
+            // function's one cell of the name.
+            let captured = captures.borrow().get(&(scope.id, name)).copied();
+            let held = match captured {
+                Some(var) => var,
+                None => {
+                    let Some(only) = of_name.next() else {
+                        scope = owner;
+                        continue;
+                    };
+                    of_name.next().is_none().then_some(only)
+                }
+            };
+            return match held {
+                Some(var) if var == name => cells.borrow().get(&(id, name)).cloned().flatten(),
+                _ => None,
+            };
+        }
+    };
+    for f in functions {
         let plain = !f.is_module_body && !f.is_class_body && f.owner_class_qualname.is_none();
         let shape = FnShape::new(f);
         let own = project.canonical(&format!("{}.{}", cx.module_name(), super::func_qualname(f)));
@@ -1265,6 +1340,7 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
                     name.as_str()
                 }
                 Some((InstKind::Import { .. }, span)) => return cx.import_type(span),
+                Some((InstKind::LoadDeref { name, .. }, _)) => return cell(f, name),
                 _ if f.is_module_body => f.var_name(root)?,
                 _ => return None,
             };
@@ -1356,7 +1432,10 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
         // (handed to `map` or `partial`, aliased into a class body, returned by a factory) may be
         // called with anything.
         // So is a project module read otherwise than for a member (handed to a helper, kept on
-        // an instance, captured by a closure): code heki does not follow may call its functions.
+        // an instance): code heki does not follow may call its functions. A closure reading it
+        // from a cell of the function is read as the function is (`cell`): the capture of the
+        // cell, once among the captures of the scope it makes (not also a parameter's default),
+        // is no other read.
         let escaping = |v: VarId, member: bool| match named(v) {
             Some(Ty::Ref(fqn)) => storing_fqn(&fqn)
                 .or_else(|| (!member && project.module(&fqn).is_some()).then_some(fqn)),
@@ -1385,6 +1464,31 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
                 | InstKind::AttrStore { obj, .. }
                 | InstKind::AttrDelete { obj, .. } => Some(*obj),
                 InstKind::MethodCall { recv, .. } => Some(*recv),
+                InstKind::MakeClosure {
+                    func_id: Some(id),
+                    captured,
+                    ..
+                } => {
+                    let reads = &free_reads[id.0 as usize];
+                    for v in captured {
+                        let Some(var) = f.var_name(*v) else {
+                            continue;
+                        };
+                        let read = heki_ir::comprehension_target_source(var).unwrap_or(var);
+                        if reads.contains(read) && f.captured_vars.iter().any(|c| c == var) {
+                            let mut captures = captures.borrow_mut();
+                            let was = captures.entry((*id, read)).or_insert(Some(var));
+                            *was = was.filter(|w| *w == var);
+                        }
+                    }
+                    operands.retain(|v| {
+                        let cell = (f.var_name(*v)).is_some_and(|n| {
+                            reads.contains(n) && f.captured_vars.iter().any(|c| c == n)
+                        });
+                        !cell || captured.iter().filter(|c| *c == v).count() != 1
+                    });
+                    None
+                }
                 _ => None,
             };
             let escaped = operands
@@ -1398,6 +1502,39 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
                 .map(|(_, v)| *v)
         });
         out.escaped.extend(joined.filter_map(storing));
+        // The cells of the function's names: a name one instruction or a parameter binds, which
+        // no nested scope binds, holds that value wherever a nested scope reads it (a join of
+        // the name's values joins that one, a read of the cell reads it); the values bound to
+        // another may be what a read heki cannot name gets.
+        let defined: Vec<VarId> = match f.captured_vars.is_empty() {
+            true => Vec::new(),
+            false => (insts(f))
+                .filter(|i| {
+                    !matches!(
+                        i.kind,
+                        InstKind::LoadCell { .. } | InstKind::LoadDeref { .. }
+                    )
+                })
+                .filter_map(|i| i.kind.dst())
+                .chain(f.params.iter().map(|p| p.var))
+                .collect(),
+        };
+        for name in &f.captured_vars {
+            let name = name.as_str();
+            let bound: Vec<VarId> = (defined.iter().copied())
+                .filter(|v| f.var_name(*v) == Some(name))
+                .collect();
+            let one = !free_writes[f.id.0 as usize].contains(name)
+                && heki_ir::comprehension_target_source(name).is_none();
+            let held = match bound[..] {
+                [v] if one => named(v),
+                _ => {
+                    out.escaped.extend(bound.into_iter().filter_map(storing));
+                    None
+                }
+            };
+            cells.borrow_mut().insert((f.id, name), held);
+        }
         // A decorator of the function itself gets it and may call it with anything.
         if plain && !f.decorators.is_empty() {
             out.escaped.extend(storing_fqn(&own));
@@ -4305,6 +4442,20 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 through_param: through_param.clone(),
             });
         }
+        let may_be_new = match name {
+            AttrName::Named(n) => n == "__new__",
+            AttrName::OneOf(names) => names.iter().any(|n| n == "__new__"),
+            AttrName::Built { head, tail } => {
+                "__new__".len() >= head.len() + tail.len()
+                    && "__new__".starts_with(&**head)
+                    && "__new__".ends_with(&**tail)
+            }
+            AttrName::KeyOf(_) | AttrName::Unknown => false,
+        };
+        if may_be_new {
+            let tie = self.new_store_tie(obj, known);
+            out.foreign.new_stores.insert(tie);
+        }
         let foreign = &mut out.foreign;
         match name {
             AttrName::Named(n) => {
@@ -4343,6 +4494,56 @@ impl<'c, 'f> Classifier<'c, 'f> {
             Some(Ty::OneOf(names)) => names.iter().filter_map(|c| class(c)).collect(),
             _ => Vec::new(),
         }
+    }
+
+    /// What the receiver `obj` of a store binding `__new__` may be ([`NewStore`]), `known` when
+    /// it is established as the class object of project classes ([`Self::known_class_objects`]):
+    /// those classes; a name outside the project; the function's own parameter; else any class.
+    /// `type(self)` and `self.__class__` in a method that gets an instance first may be the class
+    /// of any instance the method runs on, also one of a class whose body borrows the method
+    /// (`patch = Mixin.patch`): any class too.
+    fn new_store_tie(&self, obj: VarId, known: bool) -> NewStore {
+        let project = self.cx.project;
+        if known {
+            return match self.own_class_read(obj) {
+                true => NewStore::Any,
+                false => NewStore::Classes(self.class_objects(obj)),
+            };
+        }
+        match self.types.ty(obj) {
+            Some(Ty::Ref(c) | Ty::Class(c))
+                if project.split_module(c).is_none() && project.module(c).is_none() =>
+            {
+                NewStore::Library(c.clone())
+            }
+            _ => (self.own_param_of(obj)).map_or(NewStore::Any, |(fqn, k)| NewStore::Param(fqn, k)),
+        }
+    }
+
+    /// Whether `obj` is `type(inst)` or `inst.__class__` of the instance a method gets first
+    /// (`self`, not in the methods Python hands a class first, [`CLASS_FIRST_METHODS`]).
+    fn own_class_read(&self, obj: VarId) -> bool {
+        let Some((_, selfs)) = self.s.selfs.as_ref() else {
+            return false;
+        };
+        let shape = &self.s.shape;
+        let inst = |v: VarId| shape.inst(shape.copy_root(v)).map(|i| &i.kind);
+        let read = match inst(obj) {
+            Some(InstKind::Call {
+                callee_var: Some(f),
+                args,
+                ..
+            }) if args.len() == 1
+                && matches!(inst(*f), Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. })
+                    if name == "type") =>
+            {
+                args[0]
+            }
+            Some(InstKind::AttrLoad { obj, attr, .. }) if attr == "__class__" => *obj,
+            _ => return false,
+        };
+        !CLASS_FIRST_METHODS.contains(&self.s.f.name.as_str())
+            && (selfs.contains(&read) || selfs.contains(&shape.copy_root(read)))
     }
 
     /// The function, by fqn, and the position of its own parameter `obj` is
@@ -6470,6 +6671,16 @@ pub(super) struct Elsewhere {
     /// ([`ProjectDecls::param_stored`]): a class statement reading its base through the name,
     /// and a value read through it, stay what the import gave.
     param_stores: Metered<FxHashMap<String, Asker>, tables::ElsewhereParamStores>,
+    /// The canonical project classes a store binding `__new__` may bind it on, with the code that
+    /// sees it ([`StoresElsewhere::new_stores`]): through their class object, or through a
+    /// parameter the project hands them.
+    new_on_classes: Metered<FxHashMap<String, Asker>, tables::ElsewhereNewOnClasses>,
+    /// The names outside the project such a store binds it through ([`NewStore::Library`]).
+    new_on_library: Metered<FxHashMap<String, Asker>, tables::ElsewhereNewOnLibrary>,
+    /// The code that sees such a store through a receiver that may be any class
+    /// ([`NewStore::Any`]), a parameter whose uses heki may not all see, or the class object of
+    /// a class a decorator may replace.
+    new_on_any: Option<Asker>,
 }
 
 /// The code that sees the stores of one attribute on the instances of a class of another module
@@ -6543,6 +6754,30 @@ struct ParamStores {
     unknown: FxHashSet<(String, u8)>,
     /// [`StoresElsewhere::escaped`].
     escaped: FxHashSet<String>,
+}
+
+/// The stores binding `__new__` the modules make through the class object of project classes and
+/// through parameters ([`StoresElsewhere::new_stores`]), each with the code that sees it.
+#[derive(Default)]
+struct NewStores {
+    classes: FxHashMap<String, Asker>,
+    params: FxHashMap<(String, u8), Asker>,
+}
+
+/// What [`ProjectDecls::join_hooked_classes`] reads of the modules' stores: the names stored
+/// through each parameter, the handovers, and the stores of named objects through parameters.
+type JoinedStores<'a> = (
+    &'a FxHashMap<(String, u8), FxHashMap<String, Asker>>,
+    &'a Handovers,
+    &'a ParamStores,
+);
+
+/// [`seen_by`] for the one slot of a store that may bind on any class.
+fn seen_on_any(slot: &mut Option<Asker>, by: Asker) {
+    let seen = slot.get_or_insert(by);
+    if by == Asker::Production {
+        *seen = Asker::Production;
+    }
 }
 
 /// The classes the parameter `key` gets: those handed to it and to every parameter handed on to
@@ -6762,6 +6997,12 @@ impl Elsewhere {
                 .into_iter()
                 .cloned(),
         );
+        if self.new_on_classes != after.new_on_classes
+            || self.new_on_library != after.new_on_library
+            || self.new_on_any != after.new_on_any
+        {
+            out.insert(NEW_STORES_KEY.to_owned());
+        }
         out
     }
 }
@@ -6819,6 +7060,7 @@ impl ProjectDecls {
         let mut param_globals: ParamGlobals = FxHashMap::default();
         let mut handovers: Handovers = FxHashMap::default();
         let mut through_params = ParamStores::default();
+        let mut new = NewStores::default();
         // The module `fqn` is in (or names), and the rest of it, when that is not `m`.
         let owner = |fqn: &str, m: &ModuleDecls| {
             let (owner, rest) = self.split_module(fqn)?;
@@ -6882,6 +7124,20 @@ impl ProjectDecls {
                 if let Some((fqn, k)) = &site.through_param {
                     let on_param = hook_params.entry((self.canonical(fqn), *k)).or_default();
                     seen_by(on_param.entry(site.name.clone()), by);
+                }
+            }
+            for tie in &stores.new_stores {
+                match tie {
+                    NewStore::Classes(classes) => {
+                        for class in classes {
+                            seen_by(new.classes.entry(self.canonical(class)), by);
+                        }
+                    }
+                    NewStore::Param(fqn, k) => {
+                        seen_by(new.params.entry((self.canonical(fqn), *k)), by);
+                    }
+                    NewStore::Library(name) => seen_by(out.new_on_library.entry(name.clone()), by),
+                    NewStore::Any => seen_on_any(&mut out.new_on_any, by),
                 }
             }
             for class in &stores.state_set_on {
@@ -6978,9 +7234,24 @@ impl ProjectDecls {
                 }
             }
         }
-        self.join_hooked_classes(&mut out, &hook_params, handed, &handovers, &through_params);
+        let joined = (&hook_params, &handovers, &through_params);
+        self.join_hooked_classes(&mut out, joined, handed, &mut new);
         let into = (&mut out, &mut touched);
         self.join_param_modules(into, &param_globals, handed_modules, &handovers);
+        // A store through the class object of a class whose name a decorator may bind to another
+        // object (a registry returning a class it holds) may land on any class, and so may one a
+        // decorator or a call hands such a class.
+        for (class, by) in new.classes {
+            let replaced = (self.class(&class)).is_some_and(|d| {
+                (d.decorators.iter())
+                    .any(|dec| self.decorator_result(dec) == super::Decorated::Other)
+                    || self.decorated_unfollowed(d)
+            });
+            match replaced {
+                true => seen_on_any(&mut out.new_on_any, by),
+                false => seen_by(out.new_on_classes.entry(class), by),
+            }
+        }
         out.held = touched
             .into_iter()
             .filter_map(|(module, into)| {
@@ -7123,19 +7394,19 @@ impl ProjectDecls {
     fn join_hooked_classes(
         &self,
         out: &mut Elsewhere,
-        hook_params: &FxHashMap<(String, u8), FxHashMap<String, Asker>>,
+        (hook_params, handovers, through_params): JoinedStores<'_>,
         handed: HandedClasses,
-        handovers: &Handovers,
-        through_params: &ParamStores,
+        new: &mut NewStores,
     ) {
-        if hook_params.is_empty() && through_params.any_names.is_empty() {
+        if hook_params.is_empty() && through_params.any_names.is_empty() && new.params.is_empty() {
             return;
         }
         let mut got = handed;
         let handing: FxHashSet<&(String, u8)> = handovers.values().flat_map(|h| h.keys()).collect();
-        // The functions storing named objects through a parameter that a class decorator
-        // applies: it leaves every parameter but the first its default.
+        // The functions storing named objects, or `__new__`, through a parameter that a class
+        // decorator applies: it leaves every parameter but the first its default.
         let storing: FxHashSet<&str> = (through_params.any_names.keys())
+            .chain(new.params.keys())
             .map(|k| k.0.as_str())
             .collect();
         let mut decorating: FxHashSet<String> = FxHashSet::default();
@@ -7147,7 +7418,10 @@ impl ProjectDecls {
                     if storing.contains(key.0.as_str()) {
                         decorating.insert(key.0.clone());
                     }
-                    if hook_params.contains_key(&key) || handing.contains(&key) {
+                    if hook_params.contains_key(&key)
+                        || handing.contains(&key)
+                        || new.params.contains_key(&key)
+                    {
                         let class = self.canonical(&format!("{}.{qualname}", m.module_name));
                         seen_by(got.entry(key).or_default().entry(class), class_by);
                     }
@@ -7179,14 +7453,13 @@ impl ProjectDecls {
                 }
             }
         }
-        // A named object stored through a parameter binds on those classes alone where every
-        // project use of the function is a call handing the parameter a class by its name, or a
-        // class decorator: no call hands it anything else or leaves it its default, no function
-        // hands it a parameter of its own, and no code reads the function otherwise. The calls
-        // noted are those of a parameter the function's own statements store on
-        // (`FunctionDecl::stores_on_params`): a store of another form leaves them unknown.
-        for (key, any_names) in &through_params.any_names {
-            let classes = handed_to(&any, &budget, key, (&got, handovers), None);
+        // Whether heki may not see every project use of the function as a call handing the
+        // parameter a class by its name, or a class decorator: a call hands it anything else or
+        // leaves it its default, a function hands it a parameter of its own, or code reads the
+        // function otherwise. The calls noted are those of a parameter the function's own
+        // statements store on (`FunctionDecl::stores_on_params`): a store of another form leaves
+        // them unknown.
+        let uses_unseen = |key: &(String, u8)| {
             let calls_noted = (self.split_module(&key.0))
                 .and_then(|(module, qualname)| module.functions.get(qualname))
                 .is_some_and(|d| d.stores_on_params & (1u64 << key.1) != 0);
@@ -7194,12 +7467,43 @@ impl ProjectDecls {
             let mut holders = std::iter::successors(Some(key.0.as_str()), |p| {
                 p.rsplit_once('.').map(|(head, _)| head)
             });
-            let open = classes.is_empty()
-                || !calls_noted
+            !calls_noted
                 || through_params.unknown.contains(key)
                 || holders.any(|p| through_params.escaped.contains(p))
                 || (key.1 != 0 && decorating.contains(&key.0))
-                || handovers.contains_key(key);
+                || handovers.contains_key(key)
+        };
+        // A `__new__` stored through a parameter of a function at module level that is no method,
+        // whose uses heki all sees, binds on the classes they hand it, none for a function the
+        // project does not use (as a special method stored through a parameter, R1 for code
+        // outside the project). Through any other parameter it may bind on any class: heki does
+        // not note the calls of a method or a nested function.
+        for (key, by) in &new.params {
+            let module_level = (self.split_module(&key.0))
+                .and_then(|(module, qualname)| Some((qualname, module.functions.get(qualname)?)))
+                .is_some_and(|(qualname, d)| !qualname.contains('.') && !d.is_method);
+            if !module_level || uses_unseen(key) {
+                seen_on_any(&mut out.new_on_any, *by);
+                continue;
+            }
+            let classes = handed_to(&any, &budget, key, (&got, handovers), None);
+            let in_production = Some(Asker::Production);
+            let seen_in_production =
+                handed_to(&production, &budget, key, (&got, handovers), in_production);
+            for class in classes.iter() {
+                let class_by = match seen_in_production.contains(class) {
+                    true => Asker::Production,
+                    false => Asker::Tests,
+                };
+                seen_by(new.classes.entry(class.clone()), both(*by, class_by));
+            }
+        }
+        // A named object stored through a parameter binds on those classes alone where every
+        // project use of the function is a call handing the parameter a class by its name, or a
+        // class decorator ([`uses_unseen`] says when it is not).
+        for (key, any_names) in &through_params.any_names {
+            let classes = handed_to(&any, &budget, key, (&got, handovers), None);
+            let open = classes.is_empty() || uses_unseen(key);
             if !open {
                 continue;
             }
@@ -7580,6 +7884,38 @@ impl ProjectDecls {
         };
         (self.elsewhere.on_classes.get(name)).is_some_and(|by| sees(*by, asker))
             || self.elsewhere.on_classes_built.iter().any(built)
+    }
+
+    /// Whether a store binding `__new__` after a class body ([`StoresElsewhere::new_stores`]),
+    /// which Python looks up along the MRO of the class it calls, may bind it on a class along
+    /// the MRO `mro`, for a construction in the code `asker` names: a store through the class
+    /// object of a project class along it (or a parameter the project hands one,
+    /// [`NewStore::Classes`], [`NewStore::Param`]); a store through a name outside the project
+    /// (`zeroconf.Zeroconf.__new__ = f`), when a class outside the project along it may be the
+    /// class the name holds or derive from it: any class but a builtin one for a name of the
+    /// standard library, any but a standard library one for another name (the standard library
+    /// derives from no other package; every builtin class, and a store through one, rejects the
+    /// store); a store through a receiver that may be any class, along any MRO but one of
+    /// builtin classes alone. A base heki knows nothing of ([`super::is_unknown_base`]) may be
+    /// any class.
+    pub(super) fn new_stored_along(&self, mro: &[String], asker: Asker) -> bool {
+        self.read(|k| k.note(KeyKind::GrownGlobal, NEW_STORES_KEY));
+        let e = &self.elsewhere;
+        let seen = |by: &Asker| sees(*by, asker);
+        let builtin = |c: &str| c.starts_with("builtins.");
+        if e.new_on_any.as_ref().is_some_and(seen) {
+            return !mro.iter().all(|c| builtin(c));
+        }
+        let outside = |c: &String| !builtin(c) && !self.is_project_class(c);
+        let mut names = (e.new_on_library.iter()).filter(|(name, by)| seen(by) && !builtin(name));
+        mro.iter()
+            .any(|c| e.new_on_classes.get(c).is_some_and(seen))
+            || (mro.iter().any(|c| super::is_unknown_base(c))
+                && e.new_on_classes.values().any(seen))
+            || names.any(|(name, _)| {
+                let stdlib = heki_env::is_stdlib_module(name);
+                (mro.iter()).any(|c| outside(c) && (stdlib || !heki_env::is_stdlib_module(c)))
+            })
     }
 
     /// Whether code heki reads may bind `name` on the project class `class` (canonical) or on an

@@ -133,6 +133,8 @@ pub(crate) mod tables {
         pub(crate) ElsewhereHookParamClasses = "index ProjectDecls::elsewhere.hook_param_classes";
         pub(crate) ElsewherePackageAttrs = "index ProjectDecls::elsewhere.package_attrs";
         pub(crate) ElsewhereParamStores = "index ProjectDecls::elsewhere.param_stores";
+        pub(crate) ElsewhereNewOnClasses = "index ProjectDecls::elsewhere.new_on_classes";
+        pub(crate) ElsewhereNewOnLibrary = "index ProjectDecls::elsewhere.new_on_library";
     }
 }
 
@@ -1102,6 +1104,12 @@ pub struct StoresElsewhere {
     /// stores filed under the classes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hook_sites: Vec<HookSite>,
+    /// What the receiver of each of its stores that may bind `__new__` may be, here or in its
+    /// own module: a store through a receiver that may be a class object under `__new__`, a
+    /// choice of names holding it, or a name built at run time that may be it
+    /// ([`ProjectDecls::new_stored_along`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub new_stores: BTreeSet<NewStore>,
     /// The project classes, by fqn, its calls hand as class objects to a parameter of a project
     /// function, with the function's fqn and the parameter's position: a hook the function
     /// stores through that parameter ([`HookSite::through_param`]) binds on those classes.
@@ -1178,6 +1186,23 @@ pub struct HookSite {
     /// hands to that parameter take the method ([`StoresElsewhere::handed_classes`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub through_param: Option<(String, u8)>,
+}
+
+/// What the receiver of a store binding `__new__` may be ([`StoresElsewhere::new_stores`]).
+/// Python looks `__new__` up along the MRO of the class it calls, so the store reaches that
+/// class and its subclasses only.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum NewStore {
+    /// The class object of one of these project classes, by fqn, or of a subclass: a class's
+    /// name, `cls` of a class method, a value annotated `type[C]`.
+    Classes(Vec<String>),
+    /// The function's own parameter at this position, by the function's fqn: the classes the
+    /// project hands it.
+    Param(String, u8),
+    /// A name outside the project (`zeroconf.Zeroconf`), by its dotted name.
+    Library(String),
+    /// Any class: a value of no class heki ties the store to.
+    Any,
 }
 
 /// A name a store binds ([`StoresElsewhere::on_classes`]), as far as heki reads it.
@@ -5754,6 +5779,22 @@ pub struct ProjectDecls {
     /// are cleared with the reads along the bases ([`Self::forget_class_reads`]), and the stubs
     /// and the catalog they read are the project's, fixed while the indexes are.
     never_has: KeptAnswers<(String, String, Asker), bool>,
+    /// What calling each class may give ([`NewInstance`]), by question, class and the code that
+    /// asks; cleared with the reads along the bases ([`Self::forget_class_reads`]). Every call on
+    /// an instance and every construction asks, and an answer walks the MROs of the class.
+    new_instances: KeptAnswers<(NewInstance, String, Asker), bool>,
+}
+
+/// What the code reading a construction asks of the class ([`ProjectDecls::new_instances`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum NewInstance {
+    /// [`ProjectDecls::may_reuse_instances`].
+    Reused,
+    /// Whether its call runs `__init__` on no new instance of it, on some MRO it may have
+    /// ([`ProjectDecls::init_targets_complete`]).
+    NotInitialized,
+    /// [`ProjectDecls::construction_unknown`].
+    Unknown,
 }
 
 /// Why an attribute (or `TypedDict` key) of a project class is read-only (`MUT108`, `MUT120`).
@@ -6311,6 +6352,7 @@ impl ProjectDecls {
             outside_instances: Default::default(),
             own_class_reads: Default::default(),
             never_has: Default::default(),
+            new_instances: Default::default(),
         }
     }
 
@@ -6596,6 +6638,7 @@ impl ProjectDecls {
         self.outside_instances.clear();
         self.own_class_reads.clear();
         self.never_has.clear();
+        self.new_instances.clear();
     }
 
     fn build_indexes(&mut self) {
@@ -11672,30 +11715,33 @@ impl ProjectDecls {
     /// class, instead of a new one of it ([`Self::reuses_instances_along`] its MRO). For a call in
     /// the code `asker` names.
     pub fn may_reuse_instances(&self, class: &str, asker: Asker) -> bool {
-        self.reuses_instances_along(&self.mro(class), asker)
+        let key = (NewInstance::Reused, class.to_owned(), asker);
+        self.kept(&self.new_instances, key, || {
+            self.reuses_instances_along(&self.mro(class), asker)
+        })
     }
 
     /// Whether calling a class of the MRO `mro` may return an existing instance, or one of
-    /// another class, instead of a new one of it: a project class along `mro` binds `__new__`,
-    /// in its body or after it ([`Self::lookup_rebound`]; [`Self::bound_after_body`], also a
-    /// class decorator's or an `__init_subclass__`'s store on the class it is handed), or it is
-    /// an enumeration (`Color("red")` returns a member).
+    /// another class, instead of a new one of it: a class along `mro` binds `__new__` in its
+    /// body or after it ([`Self::binds_new_along`]), or it is an enumeration (`Color("red")`
+    /// returns a member).
     fn reuses_instances_along(&self, mro: &[String], asker: Asker) -> bool {
         mro.iter().any(|c| ENUMS.contains(&c.as_str())) || self.binds_new_along(mro, asker)
     }
 
     /// Whether a project class along the MRO `mro` binds `__new__`, in its body (a `def` only
     /// type checkers see binds nothing, [`Self::body_binding`]) or after it
-    /// ([`Self::lookup_rebound`]; [`Self::bound_after_body`], also a class decorator's or an
-    /// `__init_subclass__`'s store on the class it is handed): heki does not follow what it
-    /// returns, an object of another class or an instance an earlier call made.
+    /// ([`Self::lookup_rebound`]; [`Self::bound_on_class`], also a class decorator's or an
+    /// `__init_subclass__`'s store on the class it is handed), or a store whose receiver may be
+    /// a class along `mro` binds it there ([`Self::new_stored_along`]): heki does not follow
+    /// what it returns, an object of another class or an instance an earlier call made.
     fn binds_new_along(&self, mro: &[String], asker: Asker) -> bool {
         (mro.iter()).any(|c| {
             !matches!(
                 self.body_binding(c, "__new__"),
                 Own::Unbound | Own::Declared(_)
-            )
-        }) || self.bound_after_body(mro, "__new__", asker)
+            ) || self.bound_on_class(c, "__new__", asker)
+        }) || self.new_stored_along(mro, asker)
             || self.lookup_rebound(mro, "__new__", asker)
     }
 
@@ -11741,13 +11787,16 @@ impl ProjectDecls {
     /// what a type checker reads ([`Self::declared_only_base`]) are no project classes: what
     /// they bind is a library's, as for a library base. For a call in the code `asker` names.
     pub(crate) fn construction_unknown(&self, class: &str, asker: Asker) -> bool {
-        self.decorated_away(class, false)
-            || (self.mros_on_paths(class, Chase::Reexports).all().iter()).any(|mro| {
-                let project = mro.iter().position(|c| self.declared_only_base(c));
-                let project = &mro[..project.unwrap_or(mro.len())];
-                !mro.iter().any(|c| ENUMS.contains(&c.as_str()))
-                    && self.binds_new_along(project, asker)
-            })
+        let key = (NewInstance::Unknown, class.to_owned(), asker);
+        self.kept(&self.new_instances, key, || {
+            self.decorated_away(class, false)
+                || (self.mros_on_paths(class, Chase::Reexports).all().iter()).any(|mro| {
+                    let project = mro.iter().position(|c| self.declared_only_base(c));
+                    let project = &mro[..project.unwrap_or(mro.len())];
+                    !mro.iter().any(|c| ENUMS.contains(&c.as_str()))
+                        && self.binds_new_along(project, asker)
+                })
+        })
     }
 
     /// Whether the name of the project class `class` or of a base along an MRO it may have
@@ -14732,13 +14781,17 @@ impl ProjectDecls {
             Callee::Project(keys, _) => &keys[..],
             _ => &[],
         };
+        let not_initialized = || {
+            (self.mros_on_paths(class, Chase::Reexports).all().iter()).any(|mro| {
+                self.reuses_instances_along(mro, asker) || self.decorated_away_along(mro)
+            })
+        };
+        let key = || (NewInstance::NotInitialized, class.to_owned(), asker);
         !self.is_project_class(class) || {
             let lookup = self.first_lookup(class, "__init__", false, Chase::Bases);
             self.method_alike_on_paths(class, ("__init__", LookupOn::Class), None, asker)
                 && self.metaclass_runs_init(class, asker)
-                && !(self.mros_on_paths(class, Chase::Reexports).all().iter()).any(|mro| {
-                    self.reuses_instances_along(mro, asker) || self.decorated_away_along(mro)
-                })
+                && !self.kept(&self.new_instances, key(), not_initialized)
                 && lookup.declared.is_none()
                 && lookup.candidates().all(|k| keys.contains(k))
                 && match lookup.own {

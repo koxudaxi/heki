@@ -179,9 +179,15 @@ Each step of the chain is established, not assumed:
   another class, or an instance an earlier call made) or that such a decorator replaces (with a
   subclass overriding a method) has its `__init__` as a candidate only, and so does a method, a
   property or `__call__` run on any instance of such a class, however heki typed it: an
-  enumeration's call gives one of its members. A method read on a class such a decorator replaces,
-  on a class deriving from it, or through `super()` in a class deriving from it is a candidate only
-  too. A receiver read from an attribute of an instance (`self.client.send()`) holds what the
+  enumeration's call gives one of its members. A `__new__` stored after a class body binds it on
+  the classes its receiver may be and their subclasses: the class a name or `cls` holds, the
+  classes the project hands a parameter of a helper at module level (none where it hands it none),
+  and for a name outside the project the classes outside it, but the standard library's for a
+  third-party name. A receiver heki cannot tie to a class (`type(obj)`, `type(self)` in a method,
+  a parameter of a method or of a nested function, a class a decorator may replace) binds it on
+  every class but the builtin ones, which reject the store. A method read on a class such a
+  decorator replaces, on a class deriving from it, or through `super()` in a class deriving from
+  it is a candidate only too. A receiver read from an attribute of an instance (`self.client.send()`) holds what the
   project's stores into the instances bind only where nothing else can reach the read: a call or a
   function a class body of the instance's family binds the name to (`client = Quiet()`), a binding
   on the class object after its body, or what `__getattr__` gives, is read on an instance holding no
