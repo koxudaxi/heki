@@ -14,7 +14,7 @@ use crate::color::stdout_styles;
 use crate::{InspectArgs, OutputFormat, ReportFormat};
 use anyhow::{Context, Result};
 use heki_diagnostics::{Diagnostic, path_text};
-use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
+use heki_effect::{FixtureCallers, FuncKey, ProjectDecls, ProjectIndex};
 use heki_env::{Docs, Problem};
 use heki_rules::allowance_uses::AllowanceUses;
 use heki_rules::contract_view::{Judged, contracts_report, render_contracts_text};
@@ -936,10 +936,12 @@ fn build<'p>(
         }
     };
     let mut calls = index.calls_by_caller();
+    let inputs = files.files.iter().map(ParsedFile::input);
+    let fixtures = FixtureCallers::new(decls, &env.kb, inputs);
     for (_, key, _) in asked {
         files.of(key).into_iter().for_each(&mut add);
         if args.callers {
-            let found = index.callers_within(&mut calls, key, depth, MAX_CALLERS);
+            let found = index.callers_within(&mut calls, key, depth, MAX_CALLERS, Some(&fixtures));
             found
                 .sites
                 .iter()
@@ -971,6 +973,7 @@ fn build<'p>(
         reports,
         contracts: &contracts,
         errors: errors.to_vec(),
+        fixtures: Some(&fixtures),
     };
     let inspector = Inspector::new(&inputs);
     Ok(asked

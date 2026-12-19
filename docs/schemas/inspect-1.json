@@ -78,6 +78,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "fixture": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FixtureUse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a test or a fixture that requests the function as a pytest fixture, which pytest\ncalls for it: the name it requests and how."
+        },
         "fqn": {
           "description": "The caller.",
           "type": "string"
@@ -723,6 +734,30 @@
         "help",
         "kind",
         "message"
+      ],
+      "type": "object"
+    },
+    "FixtureUse": {
+      "additionalProperties": false,
+      "description": "The request of a test or a fixture for which pytest calls a fixture function.",
+      "properties": {
+        "by": {
+          "description": "`parameter` (a parameter of that name), `usefixtures` (a mark of the test, its class, or\nits module), or `autouse` (an autouse fixture of that name in the test's scope).",
+          "enum": [
+            "parameter",
+            "usefixtures",
+            "autouse"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "description": "The fixture name requested.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "by"
       ],
       "type": "object"
     },
