@@ -3653,6 +3653,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             let op = attr_op(&inst.kind, |v| self.vals.get(&v), |v| self.key_name(v));
             if let Some(AttrOp::Store { obj, name, .. }) = &op {
                 self.on_class(&mut out, *obj, name, inst.span.start);
+                self.library_state(&mut out, *obj, name);
             }
             // A store giving the method's `self` a new subclass of its own class binds the names
             // its namespace binds on that class, which the class's facts keep
@@ -4385,6 +4386,42 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     && sets(kept)
             });
             (out.foreign.state_set_on).extend(rows.map(|(library, ..)| library.to_owned()));
+        }
+    }
+
+    /// Notes the library classes whose instances a store under `name` through `obj` may give a
+    /// state their catalog rows do not describe ([`StoresElsewhere::state_set_on`]), when `obj`
+    /// is an instance or the class object of a library class and its catalogued methods look
+    /// the name up ([`super::replaceable_names`] of the class's rows: `session.request = f`,
+    /// `requests.Session.send = f`): the class itself, and each class whose state a case of its
+    /// rows keeps with an argument of the class (`adapter.send = f` of an adapter
+    /// `requests.Session.mount` keeps the state with). A store of data the methods do not run
+    /// (`adapter.max_retries = Retry(3)`, `session.verify = False`) keeps it. A name heki cannot
+    /// read may be any.
+    fn library_state(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>) {
+        let (project, kb) = (self.cx.project, self.cx.kb);
+        let classes: Vec<&str> = match self.types.ty(obj) {
+            Some(Ty::Ref(c) | Ty::Class(c)) => vec![c.as_str()],
+            t => (t.map_or(&[][..], Ty::members).iter())
+                .map(|o| o.class.as_str())
+                .collect(),
+        };
+        let names: Option<Vec<&str>> = match name {
+            AttrName::Named(n) => Some(vec![n.as_ref()]),
+            AttrName::OneOf(names) => Some(names.iter().map(String::as_str).collect()),
+            _ => None,
+        };
+        let looks_up = |symbol: &str| {
+            let replaceable = super::replaceable_names(kb, symbol);
+            (names.as_deref()).map_or(!replaceable.is_empty(), |names| {
+                names.iter().any(|n| replaceable.contains(n))
+            })
+        };
+        for class in classes.into_iter().filter(|c| !project.is_project_class(c)) {
+            if kb.rows_of(class).any(looks_up) {
+                out.foreign.state_set_on.insert(class.to_owned());
+                (out.foreign.state_set_on).extend(kb.states_kept_by(class).map(str::to_owned));
+            }
         }
     }
 
@@ -7009,6 +7046,21 @@ impl ProjectDecls {
             None => d.head.is_empty(),
         };
         decl.unresolved_decorator || decl.decorators.iter().any(unfollowed)
+    }
+
+    /// Whether a decorator of the class `decl` that heki follows, a module-level function of the
+    /// project ([`Self::decorated_unfollowed`] takes the others), returns another value than the
+    /// class it gets (`FunctionDecl::returns_param`): the class's name then holds that value
+    /// (`def offline(cls)` defining `class Offline(cls)` and returning it), whose class heki does
+    /// not follow and which may bind any name.
+    pub(super) fn decorated_away(&self, decl: &ClassDecl) -> bool {
+        let away = |d: &ClassDecorator| {
+            let head = self.canonical(&d.head);
+            let function = (self.split_module(&head)).and_then(|(m, q)| m.functions.get(q));
+            !d.called
+                && function.is_some_and(|f| !f.is_method && f.returns_param != Some((0, None)))
+        };
+        decl.decorators.iter().any(away)
     }
 
     /// The project class, canonical, a store through an instance of the class `class` stores

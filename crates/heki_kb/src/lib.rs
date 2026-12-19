@@ -2553,6 +2553,12 @@ pub struct EffectiveEcosystemKb {
     /// ([`Self::may_set_state`]).
     #[serde(default)]
     pub state_names: BTreeSet<String>,
+    /// A class some case keeping a receiver's state tests an argument for
+    /// ([`EcosystemEntry::sets_receiver_state`]: `requests.adapters.HTTPAdapter` of
+    /// `requests.Session.mount`) -> the classes whose state such an argument keeps
+    /// ([`Self::states_kept_by`]).
+    #[serde(default)]
+    pub kept_states: BTreeMap<String, BTreeSet<String>>,
     /// The classes and the flags some case tests an argument for ([`ArgCase::instance_of`],
     /// [`ArgCase::flag`]), with the catalog classes of [`Self::api_classes`]: what of an
     /// argument's class and flags can decide a case or a method ([`Self::decides_class`]).
@@ -2630,10 +2636,24 @@ impl EffectiveEcosystemKb {
                 method.into_iter().chain(params)
             })
             .collect();
+        let mut kept_states: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for e in entries.values() {
+            let class = (e.symbol.rsplit_once('.')).map_or(e.symbol.as_str(), |(class, _)| class);
+            let cases = e.sets_receiver_state.iter().flatten();
+            let tested = cases.flat_map(|c| {
+                c.instance_of
+                    .iter()
+                    .chain(c.also.iter().flat_map(|a| &a.instance_of))
+            });
+            for arg in tested {
+                (kept_states.entry(arg.clone()).or_default()).insert(class.to_owned());
+            }
+        }
         Self {
             class_aliases,
             effect_method_names,
             state_names,
+            kept_states,
             entries,
             opaque_packages,
             user_symbols: BTreeSet::new(),
@@ -3020,6 +3040,28 @@ impl EffectiveEcosystemKb {
             .iter()
             .filter(move |(_, l)| *l == library)
             .map(|(class, _)| class.as_str())
+    }
+
+    /// The classes whose state an argument of the class `class` keeps, by a case of their rows
+    /// that tests it ([`Self::kept_states`]): code replacing what such an instance's methods
+    /// look up after the library made it (an adapter's `send`) gives them a state the case does
+    /// not describe.
+    pub fn states_kept_by<'k>(&'k self, class: &str) -> impl Iterator<Item = &'k str> + 'k {
+        (self.kept_states.get(class).into_iter().flatten()).map(String::as_str)
+    }
+
+    /// The symbols of the rows of the catalog class `class`: its own and its methods'
+    /// (`requests.Session`, `requests.Session.get`).
+    pub fn rows_of<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
+        let method = move |s: &str| {
+            (s.strip_prefix(class).and_then(|m| m.strip_prefix('.')))
+                .is_some_and(|m| !m.contains('.'))
+        };
+        let from = (std::ops::Bound::Included(class), std::ops::Bound::Unbounded);
+        (self.entries.range::<str, _>(from))
+            .map(|(s, _)| s.as_str())
+            .take_while(move |s| s.starts_with(class))
+            .filter(move |s| *s == class || method(s))
     }
 
     /// Whether an argument's class can select a case, or a method of a catalog class.
@@ -6540,6 +6582,25 @@ mod tests {
                 ]
                 .concat(),
                 entry(&[BlockingNet]),
+            ),
+            // The names `HTTPAdapter.send` looks up on the adapter while a session sends through
+            // it: a store of one replaces what the session's requests run.
+            (
+                s(&["requests.adapters.HTTPAdapter"]),
+                EcosystemEntry {
+                    delegates_to: s(&[
+                        "add_headers",
+                        "build_connection_pool_key_attributes",
+                        "build_response",
+                        "cert_verify",
+                        "get_connection_with_tls_context",
+                        "proxy_headers",
+                        "proxy_manager_for",
+                        "request_url",
+                        "send",
+                    ]),
+                    ..entry(&[])
+                },
             ),
             // Mounting an adapter gives the session's requests of its prefix to it. The library's
             // own `HTTPAdapter` keeps what they wait on.
