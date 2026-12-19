@@ -194,6 +194,21 @@ def attach_relayed(node: Node, keep: bool) -> None:
 
 def set_flag(node: Node) -> None:
     node.flag = True
+
+
+def make_holder(*, keep: bool = False) -> Node:
+    holder = Node()
+    if keep:
+        KEPT.append(holder)
+    return holder
+
+
+def copy_held(node: Node, *, keep: bool = False, link: bool = False) -> Node:
+    copied = copy_node(node)
+    holder = make_holder(keep=keep)
+    if link:
+        holder.parent = copied
+    return copied
 "#;
 
 /// The scope functions: those whose names end in `_kept` are reported at their `set_flag` call.
@@ -204,6 +219,7 @@ from pkg.model import (
     attach,
     attach_relayed,
     copy_after_changing_flags_here,
+    copy_held,
     copy_if_flags,
     copy_into,
     copy_kept_twice,
@@ -357,6 +373,24 @@ def attach_relayed_without_keeping(node: Node) -> Node:
 def attach_relayed_keeping_kept(node: Node, keep: bool) -> Node:
     copied = copy_node(node)
     attach_relayed(copied, keep)
+    set_flag(copied)
+    return copied
+
+
+def held_but_not_linked(node: Node) -> Node:
+    copied = copy_held(node, keep=True)
+    set_flag(copied)
+    return copied
+
+
+def linked_but_not_held(node: Node) -> Node:
+    copied = copy_held(node, link=True)
+    set_flag(copied)
+    return copied
+
+
+def held_and_linked_kept(node: Node) -> Node:
+    copied = copy_held(node, keep=True, link=True)
     set_flag(copied)
     return copied
 "#;

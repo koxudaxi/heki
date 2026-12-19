@@ -141,14 +141,16 @@ pub enum FieldDefault {
 /// `@dataclass` that leaves `init` on, and a class a `dataclass_transform` of the project may
 /// build ([`Generated::Transform`]), each defining none of the methods that would make or change
 /// an instance otherwise (`__init__`, `__new__`, `__post_init__`, `__setattr__`) or hook its
-/// reads (`__getattr__`, `__getattribute__`).
+/// reads (`__getattr__`, `__getattribute__`). A class statement under `if TYPE_CHECKING:` never
+/// runs: it makes no class, whatever the name is bound to when the code runs (another class
+/// statement, `make_dataclass(...)`, an import), so it gives no fields.
 pub(super) fn init_fields(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     let stores = GlobalStores::of(&input.ir.functions);
     let found: Vec<(String, InitFields, Vec<CallableAnnotation>)> = input
         .ir
         .functions
         .iter()
-        .filter(|f| f.is_class_body)
+        .filter(|f| f.is_class_body && !input.semantic.in_type_checking(f.span.start))
         .filter_map(|body| {
             let (fields, callable) = class_fields(body, decls, &stores)?;
             Some((body.qualname.clone(), fields, callable))

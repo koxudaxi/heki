@@ -6827,6 +6827,48 @@ fn steps_property_writes() -> Vec<Step> {
     ]
 }
 
+const RS_MODEL: &str = "from dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass Point:\n    x: int = 0\n";
+const RS_USE: &str =
+    "from pkg.rs_model import Point\n\n\ndef move(p: Point) -> None:\n    p.x = 1\n";
+
+/// A store a frozen dataclass of another module refuses raises and writes nothing: the write
+/// comes and goes as the class is thawed and frozen again.
+fn steps_refused_stores() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"rs\"\ntargets = [\"Point.x\"]\nallowed-writers = [\"pkg.rs_model\"]\n"
+    );
+    let thawed = RS_MODEL.replace("frozen=True", "frozen=False");
+    vec![
+        Step::new(
+            "a store on a field of a frozen dataclass",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/rs_model.py", RS_MODEL.to_owned()),
+                Action::Create("pkg/rs_use.py", RS_USE.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/rs_use.py", "MUT201")]),
+        Step::new(
+            "the dataclass is no longer frozen",
+            vec![save("pkg/rs_model.py", &thawed)],
+        )
+        .present(&[("pkg/rs_use.py", "MUT201")]),
+        Step::new(
+            "the dataclass is frozen again",
+            vec![save("pkg/rs_model.py", RS_MODEL)],
+        )
+        .absent(&[("pkg/rs_use.py", "MUT201")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/rs_use.py"),
+                Action::Delete("pkg/rs_model.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 const FN_BASE: &str = "class FnBase:\n    def __init__(self) -> None:\n        self.count = 0\n";
 
 /// A method a function table allows, in a module of its own: the help of the reports names it
@@ -18428,6 +18470,7 @@ sessions!(editing, Session::start, {
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,
     property_writes: steps_property_writes,
+    refused_stores: steps_refused_stores,
     attribute_tables: steps_attribute_tables,
     contracts: steps_contracts,
     allowed_examples: steps_allowed_examples,

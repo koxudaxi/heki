@@ -4689,6 +4689,14 @@ impl<'a> Extractor<'a> {
         stores::update_keys(self.cx, self.f, other, &def, &self.types)
     }
 
+    /// Whether the call of `symbol` storing or deleting the attribute `name` on `obj`'s object
+    /// raises: `setattr` or `delattr` where a plain store would ([`Self::refuses_store`]), not
+    /// `object.__setattr__`, which gets past the class's own refusal.
+    fn refused(&self, symbol: &str, obj: VarId, name: &AttrName<'_>) -> bool {
+        matches!(symbol, "builtins.setattr" | "builtins.delattr")
+            && matches!(name, AttrName::Named(attr) if self.refuses_store(obj, attr))
+    }
+
     /// A store (`removes`: a deletion) of the attribute `name` names on `owner`'s object through
     /// its namespace or `setattr`: a write of each name a constant gives, or of a name heki
     /// cannot read ([`Self::computed_name`]).
@@ -8756,7 +8764,12 @@ impl<'a> Extractor<'a> {
                 ..
             } => self.change_cell(name, true, span),
             InstKind::AttrStore { obj, attr, value } => {
-                self.write_attr(*obj, attr, WriteKind::DirectAttr, span);
+                if self.may_change_before_store(*value) {
+                    let owner = self.owner_of(*obj);
+                    self.write_owner_attr(owner, attr, WriteKind::DirectAttr, span);
+                } else {
+                    self.write_attr(*obj, attr, WriteKind::DirectAttr, span);
+                }
                 self.note_escape(*value);
             }
             InstKind::AttrDelete { obj, attr } => {
@@ -10792,24 +10805,68 @@ impl<'a> Extractor<'a> {
     }
 
     fn write_attr(&mut self, obj: VarId, attr: &str, kind: WriteKind, span: Span) {
+        if self.refuses_store(obj, attr) {
+            return;
+        }
         let owner = self.owner_of(obj);
         self.write_owner_attr(owner, attr, kind, span);
     }
 
+    /// Whether storing or deleting `attr` on `var`'s object raises on every class it may be
+    /// (`None`, [`ProjectDecls::store_raises`]): the store writes nothing.
+    fn refuses_store(&self, var: VarId, attr: &str) -> bool {
+        let classes: &[String] = match self.val(var) {
+            Some(Val::Inst(c, _)) => std::slice::from_ref(c),
+            Some(Val::Union(cs)) => cs,
+            _ => return false,
+        };
+        let project = self.cx.project;
+        classes
+            .iter()
+            .all(|c| c == "builtins.NoneType" || project.store_raises(c, attr, self.cx.asker()))
+    }
+
     /// Whether the augmented assignment `lhs op= ...` (defining `dst`) changes the container
     /// `lhs` holds in place: a built-in container whose class does so for `op`, bound to a name
-    /// (a store of the result to an attribute or item is a write of its own).
+    /// (a store of the result to an attribute or item is a write of its own), or stored to an
+    /// attribute the class refuses, whose store raises after the change ([`Self::refuses_store`]).
     fn changes_in_place(&self, dst: VarId, lhs: VarId, op: BinOpKind) -> bool {
         let stored = self.uses.get(&dst).into_iter().flatten().any(|u| {
-            matches!(u, InstKind::AttrStore { value, .. } | InstKind::SubscriptStore { value, .. } if *value == dst)
+            matches!(u, InstKind::SubscriptStore { value, .. } if *value == dst)
+                || matches!(u, InstKind::AttrStore { obj, attr, value } if *value == dst && !self.refuses_store(*obj, attr))
         });
         !stored && self.has_in_place_operator(lhs, op)
     }
 
+    /// Whether `value` is what `lhs op= ...` gives where `lhs` may hold a container the operator
+    /// changes in place, but not every class it may be does (`list[str] | tuple[str, ...]`): no
+    /// change in place is recorded, so the store of the result is the write, also where the
+    /// class refuses it, since the list changed before the store raised.
+    fn may_change_before_store(&self, value: VarId) -> bool {
+        let Some(InstKind::BinOp {
+            op,
+            lhs,
+            in_place: true,
+            ..
+        }) = self.defs.get(&value).map(|inst| &inst.kind)
+        else {
+            return false;
+        };
+        let changes = |c: &String| self.cx.project.operator_changes_in_place(c, *op);
+        matches!(self.val(*lhs), Some(Val::Union(cs)) if cs.iter().any(changes))
+            && !self.has_in_place_operator(*lhs, *op)
+    }
+
     /// Whether `lhs op= ...` changes the built-in container `lhs` holds in place, whatever the
-    /// result is stored to.
+    /// result is stored to: each class `lhs` may be does (`list[int] | deque[int]`), but `None`,
+    /// on which the operator raises.
     fn has_in_place_operator(&self, lhs: VarId, op: BinOpKind) -> bool {
-        matches!(self.val(lhs), Some(Val::Inst(class, _)) if self.cx.project.operator_changes_in_place(class, op))
+        let changes = |c: &String| self.cx.project.operator_changes_in_place(c, op);
+        match self.val(lhs) {
+            Some(Val::Inst(class, _)) => changes(class),
+            Some(Val::Union(cs)) => (cs.iter().filter(|c| *c != "builtins.NoneType")).all(changes),
+            _ => false,
+        }
     }
 
     /// Whether the checked container of `self` that `obj` holds has the key `key` at instruction
@@ -15392,6 +15449,9 @@ impl<'a> Extractor<'a> {
         if symbol == "builtins.setattr" || symbol == "builtins.object.__setattr__" {
             let Some(obj) = args.first() else { return };
             let name = args.get(1).map_or(AttrName::Unknown, |a| self.key_name(*a));
+            if self.refused(&symbol, *obj, &name) {
+                return;
+            }
             let owner = self.owner_of(*obj);
             let name = (&name, args.get(1).copied());
             self.write_named(owner, name, false, WriteKind::SetAttr, span);
@@ -15400,6 +15460,9 @@ impl<'a> Extractor<'a> {
         if symbol == "builtins.delattr" || symbol == "builtins.object.__delattr__" {
             let Some(obj) = args.first() else { return };
             let name = args.get(1).map_or(AttrName::Unknown, |a| self.key_name(*a));
+            if self.refused(&symbol, *obj, &name) {
+                return;
+            }
             let owner = self.owner_of(*obj);
             let name = (&name, args.get(1).copied());
             self.write_named(owner, name, true, WriteKind::AttrDelete, span);

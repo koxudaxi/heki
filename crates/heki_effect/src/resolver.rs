@@ -9055,6 +9055,66 @@ impl ProjectDecls {
         open.then_some(WriteHook::Open)
     }
 
+    /// Whether storing or deleting `attr` on a value of the project class `class` raises instead
+    /// of writing, on the class and on each project subclass the code `asker` names. A class
+    /// along its MRO declares `attr` as a field of a `NamedTuple` or of a frozen stdlib
+    /// dataclass, which refuse it, or its pydantic configuration is frozen and a class along
+    /// the MRO annotates `attr`, which is no private name (a frozen model stores `_cache`). The
+    /// configuration is read at each store, so no class along the MRO may bind `model_config`
+    /// after its body. No project class along the MRO binds `attr` to code without annotating
+    /// it (a property, a `cached_property`, `ClassDecl::code_attrs`, where an annotated field's
+    /// specifier call is no code) or binds `__setattr__` or `__delattr__`, in its body or after
+    /// it, and none has another `class` statement that may make it instead (`if TYPE_CHECKING:`
+    /// around a frozen one, `ClassDecl::other_bases`). `object.__setattr__` gets past the
+    /// class's own refusal, so this is the answer for a plain store, `setattr` and `delattr`
+    /// only.
+    pub fn store_raises(&self, class: &str, attr: &str, asker: Asker) -> bool {
+        let class = self.canonical(class);
+        if !self.is_project_class(&class) {
+            return false;
+        }
+        let refuses = |member: &String| {
+            let mro = self.mro(member);
+            let field = mro.iter().any(|c| {
+                self.read(|k| k.note(KeyKind::ClassFact, c));
+                let own = self.class(c).and_then(|d| d.init_fields.as_deref());
+                own.is_some_and(|own| {
+                    matches!(
+                        own.by,
+                        Generated::NamedTuple | Generated::Dataclass { frozen: true }
+                    ) && own.fields.iter().any(|f| &*f.name == attr)
+                })
+            });
+            let annotated = |c: &String| {
+                self.class(c)
+                    .is_some_and(|d| d.attr_types.contains_key(attr))
+            };
+            let frozen_model = || {
+                !attr.starts_with('_')
+                    && mro.iter().any(annotated)
+                    && mro.iter().any(|c| PYDANTIC_MODELS.contains(&c.as_str()))
+                    && self.model_setting_of(member, PYDANTIC_MODELS, |d| &d.model_frozen)
+                        == MergedSetting::Set(Some("True"))
+                    && !mro
+                        .iter()
+                        .any(|c| self.bound_on_class(c, "model_config", asker))
+            };
+            let hooked = |c: &String| {
+                self.read(|k| k.note(KeyKind::ClassFact, c));
+                self.class(c).is_some_and(|d| {
+                    d.properties.contains(attr)
+                        || d.code_attrs.contains(attr) && !d.attr_types.contains_key(attr)
+                        || !d.other_bases.is_empty()
+                        || self.bound_on_class(c, attr, asker)
+                        || (ATTR_HOOKS.iter())
+                            .any(|n| d.members.contains(*n) || self.bound_on_class(c, n, asker))
+                })
+            };
+            (field || frozen_model()) && !mro.iter().any(hooked)
+        };
+        refuses(&class) && self.subclasses_of(&class, asker).iter().all(refuses)
+    }
+
     /// Whether `class` is a project class and every class a value of it may be under R2
     /// ([`Self::value_classes`], each once) is a project class that binds none of `names`, in
     /// its body or after it ([`Self::bound_after_body`]), and has no metaclass heki does not

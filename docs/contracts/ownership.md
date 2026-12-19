@@ -82,6 +82,12 @@ These are not seen by default:
 - a change in place of an item of a target that a property returns (`order.opts.append(1)` with
   `opts` returning `self.data["options"]`), which no setting reports. A property returning the
   target itself (`return self.data`) is followed.
+- a store or deletion the class refuses, which raises and writes nothing: a field of a
+  `NamedTuple` or a frozen dataclass (also through `setattr` and `delattr`), and an annotated
+  public field of a frozen pydantic model. A subclass that unfreezes the model or defines
+  `__setattr__` makes it a write again, and so does a second `class` statement of the same name
+  (`if TYPE_CHECKING:`) or a `model_config` replaced after the class body. `object.__setattr__`,
+  a `cached_property` and a change in place of what the field holds (also by `+=`) are writes.
 
 ### Removed keys
 
