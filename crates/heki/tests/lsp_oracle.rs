@@ -5932,6 +5932,10 @@ const XN_HUB: &str = "from pkg.xn_core import Notes, prepare\n";
 const XN_HUB_REBOUND: &str = "from pkg.xn_core import Notes, prepare\nfrom pkg.xn_gate import Gate\n\n\ndef use_gate() -> None:\n    global Notes\n    Notes = Gate\n";
 const XN_VIA: &str = "from pkg import xn_hub\n\n\nasync def via_hub() -> int:\n    return xn_hub.prepare(xn_hub.Notes())\n";
 const XN_PATCH: &str = "from pkg.xn_base import Root\n\n\ndef make(cls: type) -> object:\n    return object.__new__(cls)\n\n\nRoot.__new__ = staticmethod(make)\n";
+const XN_HAND: &str = "def make(cls, *args):\n    return object.__new__(cls)\n\n\ndef install(cls):\n    cls.__new__ = staticmethod(make)\n";
+const XN_HANDED_OWN: &str =
+    "from pkg.xn_hand import install\n\n\nclass Own:\n    pass\n\n\ninstall(Own)\n";
+const XN_HANDED_ROOT: &str = "from pkg.xn_base import Root\nfrom pkg.xn_hand import install\n\n\nclass Own:\n    pass\n\n\ninstall(Root)\n";
 const XN_MARK: &str = "def mark(cls):\n    return cls\n";
 const XN_MARK_SUBCLASS: &str = "def mark(cls):\n    class Marked(cls):\n        def save(self):\n            pass\n\n    return Marked\n";
 const XN_MARKED: &str = "import time\n\nfrom pkg.xn_mark import mark\n\n\n@mark\nclass Slow:\n    def save(self):\n        time.sleep(1)\n\n\nasync def marked():\n    Slow().save()\n";
@@ -5998,7 +6002,9 @@ fn steps_override_cycles() -> Vec<Step> {
 /// to a base in a third module, in its body or by a store on the class object, makes the
 /// construction no exact instance, and so does a module the class is read through binding the
 /// name again; a test module's store of `__new__` does so for test modules alone. A store under a
-/// name heki cannot read on a model's class object makes its manager's queries unknown. A class
+/// name heki cannot read on a model's class object makes its manager's queries unknown. A helper
+/// storing `__new__` on its parameter makes the construction no exact instance while a module
+/// hands it the base, and gives the claim back when the module hands it another class. A class
 /// decorator in another module edited to return a subclass, and back, takes the exact claim from
 /// a method called on the class's construction and gives it back.
 fn steps_exact_instances() -> Vec<Step> {
@@ -6060,6 +6066,32 @@ fn steps_exact_instances() -> Vec<Step> {
         Step::new(
             "the test module storing the `__new__` is deleted",
             vec![Action::Delete("tests/xn_patch.py")],
+        )
+        .absent(&[("pkg/xn_exact.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "a helper storing `__new__` on its parameter is handed a class of another module",
+            vec![
+                Action::Create("pkg/xn_hand.py", XN_HAND.to_owned()),
+                Action::Create("pkg/xn_handed.py", XN_HANDED_OWN.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/xn_exact.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the helper is handed the base instead",
+            vec![save("pkg/xn_handed.py", XN_HANDED_ROOT)],
+        )
+        .present(&[("pkg/xn_exact.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the helper is handed the other class again",
+            vec![save("pkg/xn_handed.py", XN_HANDED_OWN)],
+        )
+        .absent(&[("pkg/xn_exact.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the helper and its caller are deleted",
+            vec![
+                Action::Delete("pkg/xn_handed.py"),
+                Action::Delete("pkg/xn_hand.py"),
+            ],
         )
         .absent(&[("pkg/xn_exact.py", "EFF101 [heuristic]")]),
         Step::new(

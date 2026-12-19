@@ -71,8 +71,8 @@ fn check_marks(name: &str, files: &[(&str, &str)], rules: &[&str]) {
     check_marks_in(name, CONFIG, files, rules);
 }
 
-/// [`check_marks`] under the configuration `config`.
-fn check_marks_in(name: &str, config: &str, files: &[(&str, &str)], rules: &[&str]) {
+/// [`check_marks`] under the configuration `config`, giving back the project checked.
+fn check_marks_in(name: &str, config: &str, files: &[(&str, &str)], rules: &[&str]) -> Project {
     let rules = common::with_tiers(rules);
     let rules = rules.as_slice();
     let p = Project::new(name);
@@ -82,6 +82,7 @@ fn check_marks_in(name: &str, config: &str, files: &[(&str, &str)], rules: &[&st
         p.write(path, text);
     }
     assert_eq!(reported(&p, rules), marked(files, rules));
+    p
 }
 
 /// `Leaf(Left, Right)` finds `Right.read` before `Root.read`, which `Left` inherits.
@@ -10790,6 +10791,337 @@ class Hooked:
         cls.__new__ = staticmethod(make_sub)
 "#;
 
+/// The store of `Hooked.__init_subclass__` lands on its subclasses alone: `Base()` is a `Base`.
+const NEW_HOOK_USE: &str = r#"from pkg.hook import Hooked
+from pkg.model import Base, call
+
+
+class Child(Hooked, Base):
+    pass
+
+
+async def made():
+    call(Base())
+
+
+async def hooked():
+    call(Child())  # EFF101 [heuristic]
+"#;
+
+/// Python looks `__new__` up along the MRO of the class it calls, so a `__new__` stored after a
+/// class body reaches the classes its receiver may be and their subclasses alone
+/// ([`heki_effect::ProjectDecls::new_stored_along`]). Each store below goes with [`new_scope_use`].
+const NEW_SCOPE_MODEL: &str = r#"import time
+
+
+class Plain:
+    def run(self):
+        time.sleep(1)
+
+
+class Target:
+    def run(self):
+        time.sleep(1)
+
+
+class TargetSub(Target):
+    pass
+
+
+class Starts:
+    def __init__(self):
+        time.sleep(1)
+
+
+class Local:
+    def run(self):
+        pass
+
+
+def other_new(cls, *args, **kwargs):
+    return Local()
+"#;
+
+/// A row of [`a_new_stored_after_a_body_reaches_the_classes_its_receiver_may_be`]: its name, the
+/// files storing `__new__`, and the marked use with the certainty of the report on `Path(p)`.
+type NewScopeRow<'r> = (&'r str, &'r [(&'r str, &'r str)], &'r (String, &'r str));
+
+/// The constructions a store may reach, with the marks of the classes no store names and of
+/// `Target` and its subclass. `Path(p)` is reported either way, of the certainty the row names.
+fn new_scope_use(plain: &str, target: &str) -> String {
+    format!(
+        r#"from pathlib import Path
+
+from pkg.model import Plain, Starts, Target, TargetSub
+
+
+async def direct(p: str):
+    return Path(p).exists()  # EFF105
+
+
+async def plain():
+    Plain().run()  # EFF101{plain}
+
+
+async def starts():
+    Starts()  # EFF101{plain}
+
+
+async def target():
+    Target().run()  # EFF101{target}
+
+
+async def target_sub():
+    TargetSub().run()  # EFF101{target}
+"#
+    )
+}
+
+/// `Target.__new__` bound by name, by a loop over the names of special methods, by a helper the
+/// project hands `Target`, and by a helper no project code calls (only a test calls it).
+const NEW_SCOPE_ON_TARGET: &str = r#"from pkg.model import Target, other_new
+
+Target.__new__ = staticmethod(other_new)
+"#;
+
+const NEW_SCOPE_ONE_OF_NAMES: &str = r#"from pkg.model import Target, other_new
+
+for name in ("__new__", "__copy__"):
+    setattr(Target, name, staticmethod(other_new))
+"#;
+
+const NEW_SCOPE_HANDED: &str = r#"from pkg.model import Target, other_new
+
+
+def install(cls):
+    cls.__new__ = staticmethod(other_new)
+
+
+install(Target)
+"#;
+
+const NEW_SCOPE_UNUSED: &str = r#"from pkg.model import other_new
+
+
+def add_type_dispatch(model_cls):
+    model_cls.__new__ = staticmethod(other_new)
+    return model_cls
+"#;
+
+const NEW_SCOPE_TEST_CALL: &str = r#"from pkg.model import Target
+from pkg.store import add_type_dispatch
+
+
+def test_dispatch():
+    add_type_dispatch(Target)
+"#;
+
+/// A closure reading the package from its function's scope: for a member, calling the helper
+/// with `Target`, and handing the package on, which may call the helper with any class.
+const NEW_SCOPE_CLOSURE_MEMBER: &str = r#"def run(items):
+    import pkg.store
+
+    def key(item):
+        return pkg.store.__name__
+
+    return sorted(items, key=key)
+"#;
+
+const NEW_SCOPE_CLOSURE_CALL: &str = r#"def run():
+    import pkg.store
+    from pkg.model import Target
+
+    def go():
+        pkg.store.add_type_dispatch(Target)
+
+    return go
+"#;
+
+const NEW_SCOPE_CLOSURE_HANDED: &str = r#"def run(register):
+    import pkg.store
+
+    def go():
+        register(pkg)
+
+    return go
+"#;
+
+/// A cell bound once holds that value wherever the closure reads it, also when the import comes
+/// after the `def`; one a nested scope binds again (`nonlocal`) may hold another class.
+const NEW_SCOPE_CLOSURE_LATE: &str = r#"def run():
+    from pkg.model import Target
+
+    def go():
+        hooks.add_type_dispatch(Target)
+
+    import pkg.store as hooks
+
+    return go
+"#;
+
+/// A cell read in a branch, a nested scope's `nonlocal` binding a parameter of its own of the
+/// same name, and a comprehension's iteration variable of the name leave the cell the one class
+/// bound; a lambda in a comprehension reading the iteration variable may read any class.
+const NEW_SCOPE_CLOSURE_OWN_CELLS: &str = r#"from pkg.model import Target
+from pkg.store import add_type_dispatch
+
+
+def run(debug, other, rows):
+    chosen = Target
+    if debug:
+        print(chosen)
+
+    def go():
+        add_type_dispatch(chosen)
+
+    def session(chosen):
+        def swap(new):
+            nonlocal chosen
+            chosen = new
+
+        return swap
+
+    counts = {chosen: sum(isinstance(row, chosen) for row in rows) for chosen in (int, str)}
+    go()
+    return session(other), counts
+"#;
+
+const NEW_SCOPE_CLOSURE_COMPREHENSION: &str = r#"from pkg.model import Plain
+from pkg.store import add_type_dispatch
+
+
+def run(classes):
+    chosen = Plain
+
+    def fallback():
+        add_type_dispatch(chosen)
+
+    return [lambda: add_type_dispatch(chosen) for chosen in classes] or [fallback]
+"#;
+
+/// A cell bound after the `def` beside a comprehension's captured iteration variable of the name:
+/// the closure may read either.
+const NEW_SCOPE_CLOSURE_LATE_COMPREHENSION: &str = r#"from pkg.model import Plain
+from pkg.store import add_type_dispatch
+
+
+def run(classes, rows):
+    def go():
+        add_type_dispatch(chosen)
+
+    chosen = Plain
+    counts = {chosen: sum(isinstance(row, chosen) for row in rows) for chosen in classes}
+    go()
+    return counts
+"#;
+
+const NEW_SCOPE_CLOSURE_REBOUND: &str = r#"from pkg.model import Plain
+from pkg.store import add_type_dispatch
+
+
+def run(other):
+    chosen = Plain
+
+    def go():
+        add_type_dispatch(chosen)
+
+    def pick():
+        nonlocal chosen
+        chosen = other
+
+    pick()
+    go()
+"#;
+
+/// Receivers that may be any class: a helper handed a loop variable, a nested helper, a class
+/// whose name a decorator binds to another class, and `type(self)` or `self.__class__` in a
+/// method another class may borrow.
+const NEW_SCOPE_LOOP: &str = r#"from pkg.model import other_new
+
+
+def install(cls):
+    cls.__new__ = staticmethod(other_new)
+
+
+def setup(classes):
+    for c in classes:
+        install(c)
+"#;
+
+const NEW_SCOPE_NESTED: &str = r#"from pkg.model import Target, other_new
+
+
+def outer(other):
+    def install(cls):
+        cls.__new__ = staticmethod(other_new)
+
+    install(Target)
+    install(other)
+"#;
+
+const NEW_SCOPE_REPLACED: &str = r#"from pkg.model import Plain, other_new
+
+
+def replace(cls):
+    return Plain
+
+
+@replace
+class Alias:
+    pass
+
+
+Alias.__new__ = staticmethod(other_new)
+"#;
+
+const NEW_SCOPE_OWN_CLASS: &str = r#"from pkg.model import other_new
+
+
+class Mixin:
+    def patch(self):
+        type(self).__new__ = staticmethod(other_new)
+"#;
+
+const NEW_SCOPE_OWN_CLASS_READ: &str = r#"from pkg.model import other_new
+
+
+class Mixin:
+    def patch(self):
+        self.__class__.__new__ = staticmethod(other_new)
+"#;
+
+/// Names outside the project: a third-party class and its project subclass, a standard library
+/// class, and a builtin class, which rejects the store.
+const NEW_SCOPE_THIRD_PARTY: &str = r#"import time
+
+import zeroconf
+
+from pkg.model import other_new
+
+zeroconf.Zeroconf.__new__ = other_new
+
+
+class Shared(zeroconf.Zeroconf):
+    def run(self):
+        time.sleep(1)
+
+
+async def shared():
+    Shared().run()  # EFF101 [heuristic]
+"#;
+
+const NEW_SCOPE_STDLIB: &str = r#"import pathlib
+
+from pkg.model import other_new
+
+pathlib.Path.__new__ = other_new
+"#;
+
+const NEW_SCOPE_BUILTIN: &str = r#"from pkg.model import other_new
+
+int.__new__ = other_new
+"#;
+
 #[test]
 fn an_override_on_one_parameter_reaching_one_on_another_needs_both() {
     check_marks(
@@ -10843,9 +11175,165 @@ fn a_new_bound_on_a_class_makes_no_exact_instance() {
     );
     check_marks(
         "exact_new_hook",
-        &[model, used, ("pkg/hook.py", NEW_HOOK)],
+        &[
+            model,
+            ("pkg/use.py", NEW_HOOK_USE),
+            ("pkg/hook.py", NEW_HOOK),
+        ],
         &["EFF101"],
     );
+}
+
+#[test]
+fn a_new_stored_after_a_body_reaches_the_classes_its_receiver_may_be() {
+    let model = ("pkg/model.py", NEW_SCOPE_MODEL);
+    let tied = (new_scope_use("", " [heuristic]"), "exact");
+    let none = (new_scope_use("", ""), "exact");
+    let any = (new_scope_use(" [heuristic]", " [heuristic]"), "heuristic");
+    let stdlib = (new_scope_use("", ""), "heuristic");
+    let rows: &[NewScopeRow] = &[
+        (
+            "new_scope_on_target",
+            &[("pkg/store.py", NEW_SCOPE_ON_TARGET)],
+            &tied,
+        ),
+        (
+            "new_scope_one_of_names",
+            &[("pkg/store.py", NEW_SCOPE_ONE_OF_NAMES)],
+            &tied,
+        ),
+        (
+            "new_scope_handed",
+            &[("pkg/store.py", NEW_SCOPE_HANDED)],
+            &tied,
+        ),
+        (
+            "new_scope_unused",
+            &[("pkg/store.py", NEW_SCOPE_UNUSED)],
+            &none,
+        ),
+        (
+            "new_scope_test_call",
+            &[
+                ("pkg/store.py", NEW_SCOPE_UNUSED),
+                ("tests/__init__.py", ""),
+                ("tests/test_store.py", NEW_SCOPE_TEST_CALL),
+            ],
+            &none,
+        ),
+        (
+            "new_scope_closure_member",
+            &[
+                ("pkg/store.py", NEW_SCOPE_UNUSED),
+                ("pkg/cli.py", NEW_SCOPE_CLOSURE_MEMBER),
+            ],
+            &none,
+        ),
+        (
+            "new_scope_closure_call",
+            &[
+                ("pkg/store.py", NEW_SCOPE_UNUSED),
+                ("pkg/cli.py", NEW_SCOPE_CLOSURE_CALL),
+            ],
+            &tied,
+        ),
+        (
+            "new_scope_closure_handed",
+            &[
+                ("pkg/store.py", NEW_SCOPE_UNUSED),
+                ("pkg/cli.py", NEW_SCOPE_CLOSURE_HANDED),
+            ],
+            &any,
+        ),
+        (
+            "new_scope_closure_late",
+            &[
+                ("pkg/store.py", NEW_SCOPE_UNUSED),
+                ("pkg/cli.py", NEW_SCOPE_CLOSURE_LATE),
+            ],
+            &tied,
+        ),
+        (
+            "new_scope_closure_rebound",
+            &[
+                ("pkg/store.py", NEW_SCOPE_UNUSED),
+                ("pkg/cli.py", NEW_SCOPE_CLOSURE_REBOUND),
+            ],
+            &any,
+        ),
+        (
+            "new_scope_closure_own_cells",
+            &[
+                ("pkg/store.py", NEW_SCOPE_UNUSED),
+                ("pkg/cli.py", NEW_SCOPE_CLOSURE_OWN_CELLS),
+            ],
+            &tied,
+        ),
+        (
+            "new_scope_closure_comprehension",
+            &[
+                ("pkg/store.py", NEW_SCOPE_UNUSED),
+                ("pkg/cli.py", NEW_SCOPE_CLOSURE_COMPREHENSION),
+            ],
+            &any,
+        ),
+        (
+            "new_scope_closure_late_comprehension",
+            &[
+                ("pkg/store.py", NEW_SCOPE_UNUSED),
+                ("pkg/cli.py", NEW_SCOPE_CLOSURE_LATE_COMPREHENSION),
+            ],
+            &any,
+        ),
+        ("new_scope_loop", &[("pkg/store.py", NEW_SCOPE_LOOP)], &any),
+        (
+            "new_scope_nested",
+            &[("pkg/store.py", NEW_SCOPE_NESTED)],
+            &any,
+        ),
+        (
+            "new_scope_replaced",
+            &[("pkg/store.py", NEW_SCOPE_REPLACED)],
+            &any,
+        ),
+        (
+            "new_scope_own_class",
+            &[("pkg/store.py", NEW_SCOPE_OWN_CLASS)],
+            &any,
+        ),
+        (
+            "new_scope_own_class_read",
+            &[("pkg/store.py", NEW_SCOPE_OWN_CLASS_READ)],
+            &any,
+        ),
+        (
+            "new_scope_third_party",
+            &[("pkg/store.py", NEW_SCOPE_THIRD_PARTY)],
+            &none,
+        ),
+        (
+            "new_scope_stdlib",
+            &[("pkg/store.py", NEW_SCOPE_STDLIB)],
+            &stdlib,
+        ),
+        (
+            "new_scope_builtin",
+            &[("pkg/store.py", NEW_SCOPE_BUILTIN)],
+            &none,
+        ),
+    ];
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF105\"]\n";
+    for (name, stores, (used, path)) in rows {
+        let mut files = vec![model, ("pkg/use.py", used.as_str())];
+        files.extend_from_slice(stores);
+        let p = check_marks_in(name, config, &files, &["EFF101", "EFF105"]);
+        let (_, stdout, _) = p.check(&["--output-format", "json"]);
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let certainty = (diags.iter())
+            .find(|d| d["rule_code"] == "EFF105" && d["path"] == "pkg/use.py")
+            .map(|d| d["certainty"].as_str().unwrap());
+        assert_eq!(certainty, Some(*path), "{name}");
+    }
 }
 
 /// A class whose bases C3 cannot linearize keeps the depth-first, left-to-right order: a base
