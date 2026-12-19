@@ -80,44 +80,29 @@ set that a cached function returned:
   class with its own `get`, or a `dict` subclass, read the item without that call.
 - that function is every implementation the call can run: the receiver is not typed by a
   protocol, no base class heki knows nothing of may define the method, every member of a union
-  resolves, and the project binds no name the call goes through to another object. The receiver
-  is what the checks before the call leave of it (a failed `isinstance` test, an identity test
-  with a sentinel, a true `isinstance` test). A true test, or a class pattern, of a class whose
-  metaclass is `abc.ABCMeta` or derives from it (an ABC, also through a standard library base
-  whose stubs name such a metaclass or `Protocol`, or a library base heki does not know), which
-  passes the classes any code registers with it, or a metaclass that may decide the test itself,
-  leaves the receiver one candidate only, also past later tests on the same path, and the report
-  is heuristic. So does a value the tested one flows into, whatever its declarations say: a join
-  of it with another value, what a method call, an attribute or item read, iteration, an
-  operator, `await`, or `with` gives from it, a display holding it (an unpacking takes the item
-  at its position, also of what `zip` yields), a list it is appended to (as a comprehension's
-  elements are), what a builtin or library function or method gives when handed it by position
-  or by keyword (`next(iter(...))`, `enumerate`, `zip`, `found.get(key, default)`, also as a
-  method a `dict` subclass inherits) unless it fixes a builtin scalar class for it (`str(...)`,
-  `len(...)`), a display handed beside it to a function of the project that stores what it is
-  handed or hands it on (`found.append(item)`), a closure cell a lambda or nested function reads,
-  what a generator expression iterates of it, and what a function returns of a value its own test
-  left open, until a true test of an ordinary class that leaves only its instances decides its
-  class (`if not isinstance(p, Provider): p = Provider()` too). Class patterns of several classes
-  (`case Fast() | Live():`, also bound with `as`) decide only that it is one of them. A value of
-  a builtin scalar class (`str`, `int`), or holding only such values, passes nothing on. A receiver
-  that an unpacking or a sequence pattern without `*_` takes from a subject is of the class
-  iterating the subject yields: a stored item of a builtin container, also of a subclass that
-  defines `__getitem__`, what `__getitem__` gives where the class takes `__iter__` from
-  `Sequence`, or what the class's own `__iter__` returns. Where a subclass's own `__iter__` may
-  run instead, what it yields is a heuristic guess, and so is the call of `__getitem__` an item
-  iterating the subject takes. A value a mapping pattern takes from a `dict`
-  subclass with its own `__getitem__` is of the class its base declares
-  (`class Headers(dict[str, Header])`), the value `dict.get` reads. From a class with its own
-  `get`, the value is what the call of that `get` gives. An own `get` without a return annotation
-  that hands back what `super().get(key, default)` or `dict.get(self, key, default)` reads gives
-  the class its `dict` base declares (also an `OrderedDict`, `defaultdict` or `Counter` base),
-  joined with the class of the default the call passes: none or `None` adds nothing, a default of
-  another class makes the report heuristic, and one of no known class leaves the value unknown.
-  A default annotated `Any`, `object` or a type variable, which names no class, counts as an
-  unannotated one. A value of a `get` or `pop` given an `object()` sentinel as its default
-  (`rows.get(key, MISSING)`) is the stored value once an identity test with the sentinel fails,
-  as after `if value is MISSING: return`.
+  resolves, and the project binds no name the call goes through to another object. The code at
+  the call establishes the class of the receiver (the object the method is looked up on, or the
+  module or class the function is read from), never what heki infers has flowed into the value:
+  - no receiver: a function or class the call names directly;
+  - the `self` or `cls` the method binds;
+  - a module, class or function the code names, or a name read from one (`Configs.cached(k)`,
+    `settings.load(k)`);
+  - an instance the function constructs by calling its class by name, and `super()`;
+  - a parameter whose annotation names classes that only they and their subclasses pass to
+    `isinstance` (R2), also a union of them or `type[C]`;
+  - a value a true `isinstance` test, or a class pattern, of such classes decides, where its
+    class before the test is unknown or established itself (class patterns of several classes,
+    `case Fast() | Live():`, decide only that it is one of them);
+  - a copy of one of these, or a join of them alone (a loop passing the value around keeps it).
+
+  The receiver is what the checks before the call leave of it (a failed `isinstance` test, a
+  true one). Any other receiver leaves the report heuristic: an item of a container (a
+  subscript, an unpacking, a loop, a pattern, `get`), an attribute, what another call returns,
+  a closure cell, a global, a parameter with no annotation or one naming a class another class
+  may pass (an ABC, a protocol, a class whose metaclass may decide the test), and a value a true
+  test of such a class narrows. What code put into a container, an attribute or a return decides
+  their class, and that code may be code heki does not follow. An annotation holds whatever
+  reaches the parameter, a value read from an object an ABC test let through included (R2).
 - the line is an in-place change of a container of that kind: an item store or delete on a list
   or dict, a method that changes it (`append`, `update`, `pop`, `add`, ...), or an augmented
   assignment that changes it in place (`+=` on a list, `|=` on a dict or set), and no project
@@ -199,8 +184,9 @@ Its premises:
   Established.
 - **Every implementation**: the call has as its targets every implementation it can run
   (assumptions R1, R2, and R5, as for `EFF101`): the receiver is no protocol, no base class heki
-  knows nothing of may define the method, every member of a union resolves, and the project
-  binds no name the call goes through to another object. Established.
+  knows nothing of may define the method, every member of a union resolves, the project binds
+  no name the call goes through to another object, and the code at the call establishes the
+  class of the receiver. Established.
 - **Changed in place**: the line is an in-place change of a container of that kind. When only
   the return annotation names the kind, no project subclass of that container overrides the
   method or operator, derives from a class outside the project that may define it (a library's
@@ -211,7 +197,8 @@ Its premises:
 
 A heuristic report states that the function changes an object that a cached function returned,
 or an object below it. Open: the value may be the cached one on some paths only, the call may
-run another implementation that caches nothing, the object may be a class instance whose
+run another implementation that caches nothing (also where the receiver's class rests on what
+heki infers has flowed into it), the object may be a class instance whose
 change heki cannot tell from a memo fill, and a memo may be a registry of state its callers
 share on purpose.
 

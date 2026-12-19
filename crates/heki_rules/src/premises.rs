@@ -155,6 +155,7 @@ pub const EVERY_IMPLEMENTATION: Premise = Premise {
     decided_in: &[
         "heki_effect::summary::Extractor::targets_complete",
         "heki_effect::resolver::TypeCtx::inst_targets_complete",
+        "heki_effect::infer::established_values",
         "heki_effect::resolver::ProjectDecls::lookup_rebound",
         "heki_effect::resolver::ProjectDecls::replaces_delegate",
         "heki_effect::resolver::ProjectDecls::effect_methods_replaced",
@@ -170,6 +171,13 @@ pub const INCOMPLETE_TARGETS: OpenCause = OpenCause {
     id: "incomplete-targets",
     premise: &EVERY_IMPLEMENTATION,
     states: "the call's targets may not be every implementation it can run: a receiver typed by a protocol (R5), a base class heki knows nothing of that may define the method, a project subclass of a library class binding a name the ecosystem catalog says the library's method looks up on the instance (R3: a Django manager's `get_queryset` or `_queryset_class`, a queryset's `_fetch_all` or `get`, an `httpx.Client`'s or a `requests.Session`'s `request` or `send`) or, where the catalog tells states of the class apart (an `httpx.Client`'s transport), its constructor or the method, also called through the library class with the instance first, an instance of such a subclass, or of the library class itself, the project gives a state the catalog does not describe (a `transport` passed to the inherited constructor, an adapter it does not construct mounted on it, also through a mixin, the library class, or a receiver heki cannot type), a project model whose `save` may return without calling `super().save(...)` behind a Django `create`, a base another module binds only under `if TYPE_CHECKING:`, more than 64 classes to dispatch over, a member of a union that does not resolve, or a name the project binds to another object (R1: a store or `del` of the function, the class, or the method in its module or another, also through `setattr`, its `__code__`, a class's `__bases__`, or the parameter of a class decorator or of a helper it hands the class to, and for a class a decorator heki does not follow gets, such as a factory's call or a method, a store of a special method, or of a name the library's method looks up, through any value that may be a class object), or a patch the function making the call applies, in force at the call (`@mock.patch(...)`, `with mock.patch(...)`, `monkeypatch.setattr(...)` before it), which may bind any name the call rests on to a double while it lasts",
+    closer: Closer::None,
+};
+
+pub const RECEIVER_CLASS_NOT_ESTABLISHED: OpenCause = OpenCause {
+    id: "receiver-class-not-established",
+    premise: &EVERY_IMPLEMENTATION,
+    states: "the code at the call does not establish the class of the object the call runs a method of: heki takes it from what it infers has flowed into the value (an item of a container, an attribute, what another call returns, a closure cell, a global, a parameter whose annotation names a class another class may pass, or a value a true test of such a class narrows), and code it does not follow may hand on an object of another class. The class is established for `self` and `cls`, a module, class or function the code names, an instance the function constructs by calling its class by name, `super()`, a parameter annotated with classes only they and their subclasses pass to `isinstance` (R2), a value a true `isinstance` test of such classes decides, and a copy of one of these",
     closer: Closer::None,
 };
 
@@ -1603,6 +1611,7 @@ pub const CAUSES: &[&OpenCause] = &[
     &NOT_MADE_ON_EVERY_RETURN,
     &NEVER_RETURNS,
     &INCOMPLETE_TARGETS,
+    &RECEIVER_CLASS_NOT_ESTABLISHED,
     &UNLOCKED_LIBRARY_TYPE,
     &IMPLEMENTATION_WITHOUT_THE_FACT,
     &NOT_RUN_AT_THE_CALL,
