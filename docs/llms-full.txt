@@ -8202,13 +8202,29 @@ are dotted names, as in contracts. For a configuration that heki 0.33 reads:
 1. Write each entry of the [table below](https://heki.koxudaxi.dev/contracts/migrating/#renamed-keys-and-forms) in its new spelling. A renamed
    key is an error that names its new spelling, one at a time. The entries with a colon come out
    together in one error, with the new spelling of each.
-2. Run `heki check`. Baseline entries do not move: an `IMP201` entry is keyed by the module
+2. If the project commits a summary snapshot (`.heki-summary-snapshot.json`), run
+   `heki snapshot --write` over the whole project and commit the file. heki 0.33 wrote version 1,
+   and 0.34.0 reads version 2. Until then `heki check` and `heki baseline upgrade` stop with exit
+   code 2. A project that uses `MUT103` enables it in the configuration before writing, as the
+   file holds the effect summaries only then
+   ([Effect snapshots](https://heki.koxudaxi.dev/adoption/#effect-snapshots-mut103)). Where CI compares with a file
+   given to `--snapshot`, write that file with heki 0.34.0 too. A script that reads the file finds
+   its schema under the name `summary-snapshot-2`
+   (`heki check --output-format-json-schema summary-snapshot-2`).
+3. Run `heki check`. Baseline entries do not move: an `IMP201` entry is keyed by the module
    imported, not by the key that forbids it. Two changes of 0.34.0 may add reports. An owner
    table that leaves out `unresolved` takes `"unique"`, which reports an access of a target's
    name on an object of unknown class when only the targets' classes have the name
    (`unresolved = "ignore"` keeps the old reports). An entry of `targets`, `scopes`,
    `importers`, or `producers` that names nothing in the analyzed files is an error: fix or
    remove the entry.
+4. An entry that names only a package whose `__init__.py` holds no code names nothing too. The
+   name of a module never named the modules below it, so such an entry guarded or allowed
+   nothing, and heki 0.33 did not say so. Where the package has modules below it, write
+   `pkg.plugins.*` for `pkg.plugins`, which names the package and those modules. Otherwise
+   remove the entry. In a list of functions, such as `allowed-writers` and `allowed-callers`, it
+   is a warning, and the run goes on. The contract guards the modules below the package from
+   then on, so it may report code there for the first time.
 
 ### Renamed keys and forms
 
@@ -8217,6 +8233,14 @@ are dotted names, as in contracts. For a configuration that heki 0.33 reads:
 | `allowed-imports` | `import-boundaries` | `allow-imports`, with the same entries |
 | `forbidden-imports` | `import-boundaries` | `forbid-imports`, with the same entries |
 | `module:name` | `lint.exceptions.entries` | `module.name`, the dotted name contracts use |
+
+### Other changes that stop a run
+
+| In the project | Exit code | The error says | What to do |
+| -------------- | --------- | -------------- | ---------- |
+| `.heki-summary-snapshot.json` of version 1 | 2 | `the summary snapshot has version 1` | `heki snapshot --write` |
+| `importers = ["pkg.plugins"]` over an empty `pkg/plugins/__init__.py` | 1 | `names only the package` | `importers = ["pkg.plugins.*"]` |
+| `scopes = ["pkg.plugins"]` over an empty `pkg/plugins/__init__.py` | 1 | `names only the package` | `scopes = ["pkg.plugins.*"]` |
 
 ## From heki 0.29
 

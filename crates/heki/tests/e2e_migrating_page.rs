@@ -3,7 +3,8 @@
 //! cell names, fails `heki check` with exit code 2, and the help of the error names the code of
 //! the row's `Write now` cell: the help in each place names a part of it, and the helps of one
 //! form in all the places name all of it. A help text that changes without the page fails here,
-//! at the line of its row.
+//! at the line of its row. The table of the other changes that stop a run is read the same way:
+//! each project it describes fails as its row says, and passes once the row's step is done.
 
 mod common;
 
@@ -20,6 +21,9 @@ const HEADINGS: [&str; 3] = [
     "### Renamed keys, values, and forms",
     "### Removed forms and keys",
 ];
+
+/// The heading of the table of what else stops a run of 0.34.0 on a project 0.33 checked.
+const STOPS: &str = "### Other changes that stop a run";
 
 /// The code spans of a row's cells: every span of `Written before` is a form, and every span
 /// of `Where` a place the form is written in. `every_contract` is whether `Where` says the form
@@ -42,17 +46,8 @@ fn rows(page: &str) -> Vec<Row> {
 
 /// The rows of the first table after `heading`.
 fn table_rows(page: &str, heading: &str) -> Vec<Row> {
-    let lines: Vec<&str> = page.lines().collect();
-    let at = (lines.iter().position(|l| *l == heading))
-        .unwrap_or_else(|| panic!("{PAGE} has no `{heading}`"));
-    let start = at
-        + (lines[at..].iter().position(|l| l.starts_with('|')))
-            .unwrap_or_else(|| panic!("{PAGE} has no table after `{heading}`"));
-    let table = lines[start..].iter().take_while(|l| l.starts_with('|'));
-    // The header and the line under it.
-    (table.enumerate().skip(2))
-        .map(|(i, line)| {
-            let at = start + i + 1;
+    (table_lines(page, heading).into_iter())
+        .map(|(at, line)| {
             let cells = cells(line);
             let every_contract = (cells.get(1)).is_some_and(|w| w.starts_with(EVERY_CONTRACT));
             let [written, places, now]: [Vec<String>; 3] = (cells.into_iter())
@@ -68,6 +63,21 @@ fn table_rows(page: &str, heading: &str) -> Vec<Row> {
                 now,
             }
         })
+        .collect()
+}
+
+/// The lines of the first table after `heading`, below its header, with their line numbers.
+fn table_lines<'p>(page: &'p str, heading: &str) -> Vec<(usize, &'p str)> {
+    let lines: Vec<&str> = page.lines().collect();
+    let at = (lines.iter().position(|l| *l == heading))
+        .unwrap_or_else(|| panic!("{PAGE} has no `{heading}`"));
+    let start = at
+        + (lines[at..].iter().position(|l| l.starts_with('|')))
+            .unwrap_or_else(|| panic!("{PAGE} has no table after `{heading}`"));
+    let table = lines[start..].iter().take_while(|l| l.starts_with('|'));
+    // The header and the line under it.
+    (table.enumerate().skip(2))
+        .map(|(i, line)| (start + i + 1, *line))
         .collect()
 }
 
@@ -399,4 +409,61 @@ fn every_removed_contract_key_has_a_row() {
         missing.is_empty(),
         "{PAGE}: no row under {HEADINGS:?} writes the removed keys {missing:?} where they were written"
     );
+}
+
+/// Each row of [`STOPS`] holds: the project its first cell describes fails `heki check` with the
+/// exit code and the error of the row, and passes once the last cell is done, a command run or a
+/// line of the configuration written in place of the one the first cell names.
+#[test]
+fn each_other_stop_ends_with_the_step_its_row_shows() {
+    let page = repo_file(PAGE);
+    let table = table_lines(&page, STOPS);
+    assert!(
+        !table.is_empty(),
+        "{PAGE}: the table under `{STOPS}` has no rows"
+    );
+    for (line, row) in table {
+        let at = format!("{PAGE}:{line}");
+        let [project, exit, error, step] = cells(row)[..] else {
+            panic!("{at}: a row has four cells: {row}");
+        };
+        let one = |cell: &str| code_spans(cell).into_iter().next().expect("a code span");
+        let (found, error, step) = (one(project), one(error), one(step));
+        let p = Project::new(&format!("migrating_page_stop_{line}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/plugins/__init__.py", "")
+            .write("pkg/plugins/one.py", "def load():\n    pass\n")
+            .write("pkg/db.py", "def rows():\n    return []\n");
+        let configuration = |entry: &str| {
+            let (kind, rest) = match entry.split(' ').next() {
+                Some("importers") => ("import-boundaries", "forbid-imports = [\"pkg.db\"]"),
+                Some("scopes") => ("effect-boundaries", "forbid = [\"blocking\"]"),
+                _ => panic!("{at}: no configuration holds `{entry}`"),
+            };
+            format!("[project]\nname = \"pkg\"\n\n[[tool.heki.{kind}]]\n{entry}\n{rest}\n")
+        };
+        let snapshot = found.ends_with(".json");
+        if snapshot {
+            p.write("pyproject.toml", "[project]\nname = \"pkg\"\n")
+                .write(&found, "{\"version\": 1, \"functions\": {}}");
+        } else {
+            p.write("pyproject.toml", &configuration(&found));
+        }
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        assert_eq!(code.to_string(), exit, "{at}: {stdout}{stderr}");
+        assert!(stderr.contains(&error), "{at}: {stderr}");
+        if snapshot {
+            let mut command = step.split(' ');
+            assert_eq!(command.next(), Some("heki"), "{at}: `{step}` is no command");
+            let (code, stdout, stderr) = p.heki(&command.collect::<Vec<_>>());
+            assert_eq!(code, 0, "{at}: `{step}`: {stdout}{stderr}");
+        } else {
+            // The error names the entry the row writes instead.
+            let entry = step.split('"').nth(1).expect("an entry");
+            assert!(stderr.contains(&format!("`{entry}`")), "{at}: {stderr}");
+            p.write("pyproject.toml", &configuration(&step));
+        }
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        assert_eq!(code, 0, "{at}: after `{step}`: {stdout}{stderr}");
+    }
 }
