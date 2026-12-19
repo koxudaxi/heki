@@ -1086,7 +1086,7 @@ def generate(doc: dict) -> None:
             if method not in OPERATION_METHODS:
                 continue
             for parameter in operation.get("parameters", []):
-                if not isinstance(parameter, dict) or parameter.get("in") == "cookie":
+                if not isinstance(parameter, dict):
                     continue
                 if parameter.get("in") == "header" and parameter.get("name", "").lower() in IGNORED_HEADERS:
                     continue
@@ -1650,6 +1650,275 @@ fn filters_of_each_kind_are_compared_where_the_mirror_iterates() {
                 84,
                 r#"codes:items/*/enabled:item.get("enabled") not in (True, "yes")"#,
                 r#"`codes_too` tests `items/*/enabled` with `item.get("enabled") == "yes"`, `codes` with `item.get("enabled") not in (True, "yes")` (pkg/m.py:74): `True` is missing (contract `codes`)"#
+            ),
+        ],
+        "{found:#?}"
+    );
+}
+
+const TOGETHER_TABLES: &str = r#"[project]
+name = "t"
+
+[[tool.heki.walk-mirrors]]
+name = "typed"
+home = "pkg.m.typed"
+mirrors = ["pkg.m.typed_too", "pkg.m.typed_by_helper", "pkg.m.typed_only"]
+
+[[tool.heki.walk-mirrors]]
+name = "methods"
+home = "pkg.m.methods"
+mirrors = ["pkg.m.methods_and", "pkg.m.methods_less"]
+
+[[tool.heki.walk-mirrors]]
+name = "skips"
+home = "pkg.m.skips"
+mirrors = ["pkg.m.skips_ifs"]
+
+[[tool.heki.walk-mirrors]]
+name = "prefixes"
+home = "pkg.m.prefixes"
+mirrors = ["pkg.m.prefixes_or", "pkg.m.prefixes_less"]
+
+[[tool.heki.walk-mirrors]]
+name = "guarded"
+home = "pkg.m.guarded"
+mirrors = ["pkg.m.guarded_too", "pkg.m.unguarded"]
+ends-at = ["pkg.m.write"]
+
+[[tool.heki.walk-mirrors]]
+name = "floats"
+home = "pkg.m.floats"
+mirrors = ["pkg.m.floats_too", "pkg.m.floats_less"]
+ends-at = ["pkg.m.write"]
+"#;
+
+const TOGETHER: &str = r#"def write(value: object) -> None:
+    print(value)
+
+
+def keep(key: str, item: object) -> bool:
+    return key.startswith("x-") or not isinstance(item, dict)
+
+
+def typed(doc: dict) -> list:
+    out = []
+    for key, item in doc["paths"].items():
+        if key.startswith("x-"):
+            continue
+        out.append(item["summary"])
+    return out
+
+
+def typed_too(doc: dict) -> list:
+    out = []
+    for key, item in doc["paths"].items():
+        if key.startswith("x-") or not isinstance(item, dict):
+            continue
+        out.append(item["summary"])
+    return out
+
+
+def typed_by_helper(doc: dict) -> list:
+    out = []
+    for key, item in doc["paths"].items():
+        if keep(key, item):
+            continue
+        out.append(item["summary"])
+    return out
+
+
+def typed_only(doc: dict) -> list:
+    out = []
+    for key, item in doc["paths"].items():
+        if not isinstance(item, dict):
+            continue
+        out.append(item["summary"])
+    return out
+
+
+def methods(doc: dict) -> list:
+    out = []
+    for method, op in doc["ops"].items():
+        if method not in ("get", "post"):
+            continue
+        out.append(op["id"])
+    return out
+
+
+def methods_and(doc: dict) -> list:
+    out = []
+    for method, op in doc["ops"].items():
+        if method != "get" and method != "post":
+            continue
+        out.append(op["id"])
+    return out
+
+
+def methods_less(doc: dict) -> list:
+    out = []
+    for method, op in doc["ops"].items():
+        if method != "get" and method != "put":
+            continue
+        out.append(op["id"])
+    return out
+
+
+def skips(doc: dict) -> list:
+    out = []
+    for method, op in doc["ops"].items():
+        if method in ("get", "post"):
+            continue
+        out.append(op["id"])
+    return out
+
+
+def skips_ifs(doc: dict) -> list:
+    out = []
+    for method, op in doc["ops"].items():
+        if method == "get":
+            continue
+        if method == "post":
+            continue
+        out.append(op["id"])
+    return out
+
+
+def prefixes(doc: dict) -> list:
+    out = []
+    for name, schema in doc["schemas"].items():
+        if name.startswith(("x-", "X-")):
+            continue
+        out.append(schema["title"])
+    return out
+
+
+def prefixes_or(doc: dict) -> list:
+    out = []
+    for name, schema in doc["schemas"].items():
+        if name.startswith("x-") or name.startswith("X-"):
+            continue
+        out.append(schema["title"])
+    return out
+
+
+def prefixes_less(doc: dict) -> list:
+    out = []
+    for name, schema in doc["schemas"].items():
+        if name.startswith("x-") or name.endswith("X-"):
+            continue
+        out.append(schema["title"])
+    return out
+
+
+def guarded(doc: dict) -> None:
+    for path, item in doc.get("paths", {}).items():
+        if path.startswith("x-") or not isinstance(item, dict):
+            continue
+        for parameter in item.get("parameters", []):
+            if isinstance(parameter, dict) and parameter.get("in") == "header":
+                continue
+            write(parameter["schema"])
+
+
+def guarded_too(doc: dict) -> None:
+    for path, item in doc.get("paths", {}).items():
+        if not path.startswith("x-"):
+            for parameter in item.get("parameters", []):
+                if parameter.get("in") != "header":
+                    write(parameter["schema"])
+
+
+def unguarded(doc: dict) -> None:
+    for path, item in doc.get("paths", {}).items():
+        for parameter in item.get("parameters", []):
+            write(parameter["schema"])
+
+
+def above(item: dict, minimum: float) -> bool:
+    return item.get("score", 0) >= minimum
+
+
+def floats(doc: dict) -> None:
+    for item in doc["items"]:
+        if item.get("version") != 2.0:
+            continue
+        if item.get("level") not in (1.5, 2.5):
+            continue
+        if item.get("rate") not in (-1.5, 0.5) or not above(item, 2.0):
+            continue
+        write(item["body"])
+
+
+def floats_too(doc: dict) -> None:
+    low = -1.5
+    for item in doc["items"]:
+        if item.get("rate") != 0.5 and item.get("rate") != low:
+            continue
+        if item.get("version") == 2 and item.get("level") in (1.5, 2.5) and above(item, 2):
+            write(item["body"])
+
+
+def floats_less(doc: dict) -> None:
+    for item in doc["items"]:
+        if item.get("version") in (2.0, 3.0) and item.get("rate") == 0.5:
+            if item.get("level") in (1.5,) and above(item, 2.0):
+                write(item["body"])
+"#;
+
+#[test]
+fn the_tests_of_one_place_count_together_and_a_type_test_keeps_the_others() {
+    // A type test is no filter, and the tests beside it in its condition (or in a predicate's
+    // result) are: a mirror writing the home's test with one is not reported, one with only the
+    // type test is, and a home's test beside one is compared. A mirror's tests of one place make
+    // a set together: `!=` joined by `and`, two `if` statements, two `startswith` joined by `or`.
+    // One lacking a member or a prefix is reported. Float literals are members, `2.0` the same
+    // as `2`, `-1.5` and a local holding it too, and a float handed to a predicate is no
+    // constant of it.
+    let p = Project::new("walk_filters_together");
+    p.write("pyproject.toml", TOGETHER_TABLES);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/m.py", TOGETHER);
+    let found = reports(&p);
+    let shown: Vec<(u64, &str, &str)> = (found.iter())
+        .map(|(_, line, target, message)| (*line, target.as_str(), message.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (
+                38,
+                r#"typed:paths/*:key.startswith("x-")"#,
+                r#"`typed_only` iterates `paths` without the filter `typed` applies there: `key.startswith("x-")` (pkg/m.py:12) (contract `typed`)"#
+            ),
+            (
+                66,
+                r#"methods:ops/*:method not in ("get", "post")"#,
+                r#"`methods_less` tests `ops/*` with `method != "get"`, `methods` with `method not in ("get", "post")` (pkg/m.py:48): `post` is missing (contract `methods`)"#
+            ),
+            (
+                112,
+                r#"prefixes:schemas/*:name.startswith(("x-", "X-"))"#,
+                r#"`prefixes_less` iterates `schemas` without the filter `prefixes` applies there: `name.startswith(("x-", "X-"))` (pkg/m.py:95) (contract `prefixes`)"#
+            ),
+            (
+                138,
+                r#"guarded:paths/*:path.startswith("x-")"#,
+                r#"`unguarded` iterates `paths` without the filter `guarded` applies there: `path.startswith("x-")` (pkg/m.py:121) (contract `guarded`)"#
+            ),
+            (
+                139,
+                r#"guarded:paths/*/parameters/*/in:parameter.get("in") == "header""#,
+                r#"`unguarded` iterates `paths/*/parameters` without the filter `guarded` applies there: `parameter.get("in") == "header"` (pkg/m.py:124) (contract `guarded`)"#
+            ),
+            (
+                169,
+                r#"floats:items/*/rate:item.get("rate") not in (-1.5, 0.5)"#,
+                r#"`floats_less` tests `items/*/rate` with `item.get("rate") == 0.5`, `floats` with `item.get("rate") not in (-1.5, 0.5)` (pkg/m.py:153): `-1.5` is missing (contract `floats`)"#
+            ),
+            (
+                170,
+                r#"floats:items/*/level:item.get("level") not in (1.5, 2.5)"#,
+                r#"`floats_less` tests `items/*/level` with `item.get("level") in (1.5,)`, `floats` with `item.get("level") not in (1.5, 2.5)` (pkg/m.py:151): `2.5` is missing (contract `floats`)"#
             ),
         ],
         "{found:#?}"

@@ -17,10 +17,11 @@
 //!   goes on with them ([`WalkFilter`]): a branch one of whose ways, entered from it alone,
 //!   leads to a read, a call handing a place on, a yield, a return, the next turn of a loop, or
 //!   a fill of a container with a place (`if path.startswith("x-"): continue`, a
-//!   comprehension's condition). A branch one of whose ways only raises is validation, and a
-//!   condition testing a value's type (`isinstance`) only drops values that are no objects:
-//!   neither is a filter. A function returning such a test ([`WalkFacts::returns_test`]) is
-//!   compared by the tests it makes where a walk calls it as a predicate.
+//!   comprehension's condition). A branch one of whose ways only raises is validation, no
+//!   filter. A test of a value's type (`isinstance`) only drops values that are no objects: it
+//!   is no test of its own, and the other tests of its condition are. A function returning such
+//!   a test ([`WalkFacts::returns_test`]) is compared by the tests it makes where a walk calls it
+//!   as a predicate.
 //!
 //! Where a key is tested equal to a literal (`if key == "components":`, `case "components":`),
 //! the code that runs only then reads the place of that key, not of any key.
@@ -100,7 +101,7 @@ const SET_BUILTINS: &[&str] = &[
     "builtins.list",
 ];
 
-/// Builtins whose test of a value's type makes a condition a type guard, no filter.
+/// Builtins testing a value's type: no test of a key or an item, whatever condition holds them.
 const TYPE_TESTS: &[&str] = &[
     "builtins.isinstance",
     "builtins.issubclass",
@@ -303,7 +304,7 @@ pub struct WalkFacts {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filters: Vec<WalkFilter>,
     /// The function returns a test of its parameters (`return not key.startswith("x-")`): the
-    /// tests it makes, none when it tests a value's type.
+    /// tests it makes, none for a test of a value's type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returns_test: Option<Vec<WalkFilter>>,
     /// A module's constants bound to a display of literals (a set, a tuple, a list, or
@@ -383,17 +384,15 @@ pub(crate) struct LocalInput<'f, 'c> {
     pub captures_of: &'c dyn Fn(FunctionId) -> Vec<u8>,
 }
 
-/// The tests a condition is made of.
+/// The tests a condition is made of. A test of a value's type is a condition of no tests: it
+/// only drops values that are no objects.
 #[derive(Debug, Clone, Default)]
 struct Cond {
     atoms: Vec<Atom>,
-    /// The condition tests a value's type: it only drops values that are no objects.
-    type_guard: bool,
 }
 
 impl Cond {
     fn join(&mut self, other: &Self) {
-        self.type_guard |= other.type_guard;
         let room = MAX_ATOMS.saturating_sub(self.atoms.len());
         self.atoms.extend(other.atoms.iter().take(room).cloned());
     }
@@ -569,8 +568,7 @@ fn returned_test(conds: &[Cond]) -> Option<Vec<WalkFilter>> {
         joined.get_or_insert_with(Cond::default).join(c);
     }
     let joined = joined?;
-    let atoms = joined.atoms.iter().filter(|_| !joined.type_guard);
-    let filters = atoms.flat_map(|a| {
+    let filters = joined.atoms.iter().flat_map(|a| {
         (a.tested.iter().filter_map(place_of))
             .filter(|(base, _)| matches!(base, Base::Param(_)))
             .map(|(base, path)| WalkFilter {
@@ -745,22 +743,38 @@ impl Local<'_, '_, '_> {
                 span,
                 call: None,
             };
-            self.conds.insert(
-                dst,
-                Cond {
-                    atoms: vec![atom],
-                    type_guard: false,
-                },
-            );
+            self.conds.insert(dst, Cond { atoms: vec![atom] });
         }
     }
 
-    /// The literal a value holds.
+    /// The literal a value holds: a constant, or a float literal (`2.5`, `-1.5`), which only a
+    /// test of a key or an item reads (a float handed to a call decides nothing). A float holding
+    /// an integer is that integer, as Python's `==` compares them (`2.0 == 2`).
     fn literal(&self, v: VarId) -> Option<LiteralValue> {
-        match self.held(v) {
-            [Sym::Const(fact)] => fact.literal.clone(),
-            _ => None,
+        // Every float below 2**63 that holds an integer converts to it exactly.
+        const INTEGERS: f64 = 9_223_372_036_854_775_808.0;
+        if let [Sym::Const(fact)] = self.held(v) {
+            return fact.literal.clone();
         }
+        let shape = self.input.shape;
+        let (sign, number) = match &shape.inst(shape.copy_root(v))?.kind {
+            InstKind::UnaryOp {
+                op: UnaryOpKind::USub,
+                operand,
+                ..
+            } => (-1.0, *operand),
+            _ => (1.0, v),
+        };
+        let InstKind::Const {
+            literal: ConstLiteral::Float(text),
+            ..
+        } = &shape.inst(shape.copy_root(number))?.kind
+        else {
+            return None;
+        };
+        let f = sign * text.parse::<f64>().ok()?;
+        let int = (f.fract() == 0.0 && f.abs() < INTEGERS).then_some(LiteralValue::Int(f as i64));
+        Some(int.unwrap_or(LiteralValue::Float(f)))
     }
 
     /// The items of the constant set `v` holds: a display of literals, or a module's constant
@@ -832,15 +846,11 @@ impl Local<'_, '_, '_> {
         }
     }
 
-    /// What a call of the library function `symbol` adds: a test of a value's type makes its
-    /// result a type guard, and `frozenset` of a display of literals holds its literals.
+    /// What a call of the library function `symbol` adds: a test of a value's type is a
+    /// condition of no tests, and `frozenset` of a display of literals holds its literals.
     fn note_library_call(&mut self, symbol: &str, dst: VarId, args: &[VarId]) {
         if TYPE_TESTS.contains(&symbol) {
-            let guard = Cond {
-                atoms: Vec::new(),
-                type_guard: true,
-            };
-            self.conds.insert(dst, guard);
+            self.conds.insert(dst, Cond::default());
         } else if SET_BUILTINS.contains(&symbol)
             && let [arg] = args
             && let Some(items) = self.set_of(*arg).map(<[_]>::to_vec)
@@ -866,7 +876,7 @@ impl Local<'_, '_, '_> {
             else {
                 continue;
             };
-            let Some(c) = self.conds.get(&cond).filter(|c| !c.type_guard) else {
+            let Some(c) = self.conds.get(&cond).filter(|c| !c.atoms.is_empty()) else {
                 continue;
             };
             // An operand of `and` or `or` is tested with the others where their phi is.
@@ -1386,11 +1396,7 @@ impl Local<'_, '_, '_> {
             });
         }
         if !atoms.is_empty() {
-            let cond = Cond {
-                atoms,
-                type_guard: false,
-            };
-            self.conds.insert(dst, cond);
+            self.conds.insert(dst, Cond { atoms });
         }
         self.hold(dst, results);
     }
