@@ -640,6 +640,7 @@ const WRITING_PASSES: &str = r#"from pkg.model import (
     add_checked_after,
     add_child,
     add_counted,
+    add_flagged,
     add_registered,
     add_validated,
     checked_relay,
@@ -648,6 +649,7 @@ const WRITING_PASSES: &str = r#"from pkg.model import (
     relay,
     relay_checking_after,
     relay_testing_first,
+    validate,
 )
 
 
@@ -770,6 +772,28 @@ def rows_read_by_four_helpers(parent: Node, rows: list[str]) -> Node:
     child = Node()
     read_four_times(parent, child, rows)
     return child
+
+
+def made_here_filled_before_a_helper_testing_them_kept(
+    parent: Node, errors: list[str]
+) -> Node | None:
+    if errors:
+        return None
+    child = Node()
+    validate(child, errors)
+    add_flagged(parent, child, errors=errors)
+    return child
+
+
+def made_here_filled_after_a_helper_testing_them(
+    parent: Node, errors: list[str]
+) -> Node | None:
+    if errors:
+        return None
+    child = Node()
+    add_flagged(parent, child, errors=errors)
+    validate(child, errors)
+    return child
 "#;
 
 /// A helper storing its parameter only where a flag is true and writing it after the store: a
@@ -781,7 +805,8 @@ def rows_read_by_four_helpers(parent: Node, rows: list[str]) -> Node:
 /// even where the relay tested the list before the fill, or kept it where a method fills it; a
 /// test made before a call that only reads the list, or before the fill, still decides it;
 /// one filled only after the write or the relayed call, or handed before the test to a call only
-/// reading it, still decides the test.
+/// reading it, still decides the test. A node the caller makes after testing its own list, which a
+/// call fills before the helper tests it, is kept there too.
 #[test]
 fn a_write_after_a_store_a_call_turns_off_constructs_what_the_call_hands_over() {
     let p = Project::new("guarded_keeps_writing_helpers");
