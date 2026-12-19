@@ -6529,9 +6529,12 @@ impl<'a> Extractor<'a> {
     /// receiver's origin bound to `self`). An instance of a class defining `__call__` is no
     /// function or class handed on.
     fn reference_site(&self, var: VarId, bb: BlockId, span: Span) -> Option<CallSite> {
-        let constructs = self.class_called(var);
+        // An open value is a reference to the object it may hold ([`Val::closed`]).
+        let held = self.val(var).map(Val::closed);
+        let constructs = held.and_then(|v| v.class_object(self.cx.project));
+        let constructs = constructs.map(str::to_owned);
         let (callee, recv) = self.callable_callee(var);
-        if constructs.is_none() && recv.is_none() && !matches!(self.val(var), Some(Val::Ref(_))) {
+        if constructs.is_none() && recv.is_none() && !matches!(held, Some(Val::Ref(_))) {
             return None;
         }
         // A bound method binds its receiver to the method's `self`, as calling it does: the
@@ -6668,8 +6671,9 @@ impl<'a> Extractor<'a> {
 
     /// Record `inst` when it reads an attribute of a module outside the project that a contract
     /// names (`sys.platform`, or `platform` bound by `from sys import platform`). The value
-    /// read must be that object by name: a value of unknown origin reads nothing, nor does a
-    /// closure cell (`LoadDeref`), whose value is not typed. A name loaded only to be called
+    /// read must be that object by name, an open one ([`Val::closed`]) the object it may hold, as
+    /// a call through it is the call of that object: a value of unknown origin reads nothing, nor
+    /// does a closure cell (`LoadDeref`), whose value is not typed. A name loaded only to be called
     /// there (`getframe(1)` of an imported function) is the call's, as `sys._getframe(1)` is,
     /// unless a library object's `__getattr__` serves the name (`@pytest.mark.skip(...)`): the
     /// read runs the hook, which makes the object the call calls.
@@ -6678,7 +6682,7 @@ impl<'a> Extractor<'a> {
             InstKind::AttrLoad { dst, .. }
             | InstKind::LoadGlobal { dst, .. }
             | InstKind::LoadName { dst, .. }
-            | InstKind::Import { dst, .. } => match self.types.get(dst) {
+            | InstKind::Import { dst, .. } => match self.types.get(dst).map(Val::closed) {
                 Some(Val::Ref(fqn))
                     if matches!(inst, InstKind::Import { .. }) || !self.only_called(*dst) =>
                 {
@@ -6688,12 +6692,14 @@ impl<'a> Extractor<'a> {
             },
             // `pytest.mark.skip(...)`, also with `*args`, looks the name up on the object as it
             // calls it, with no load of its own.
-            InstKind::MethodCall { recv, method, .. } => match self.types.get(recv) {
-                Some(Val::Ref(object)) if self.cx.kb.getattr_object_serves(object, method) => {
-                    Cow::Owned(format!("{object}.{method}"))
+            InstKind::MethodCall { recv, method, .. } => {
+                match self.types.get(recv).map(Val::closed) {
+                    Some(Val::Ref(object)) if self.cx.kb.getattr_object_serves(object, method) => {
+                        Cow::Owned(format!("{object}.{method}"))
+                    }
+                    _ => return,
                 }
-                _ => return,
-            },
+            }
             _ => return,
         };
         if (self.contracts.is_some_and(|c| c.external_read(&read))
@@ -6774,13 +6780,14 @@ impl<'a> Extractor<'a> {
     /// by name is an import ([`Self::import_by_name`]), and a load of a name or a copy reaches
     /// nothing: the import or the read binding it does.
     fn module_read(&mut self, inst: &InstKind, span: Span) {
-        let Some(Val::Ref(module)) = inst.dst().and_then(|d| self.val(d)) else {
+        let held = |v: VarId| self.val(v).map(Val::closed);
+        let Some(Val::Ref(module)) = inst.dst().and_then(held) else {
             return;
         };
         let project = self.cx.project;
         let of_project = || matches!(project.symbol(module), resolver::Symbol::Module);
         let reached = match inst {
-            InstKind::SubscriptLoad { obj, .. } if matches!(self.val(*obj), Some(Val::Ref(h)) if h == "sys.modules") => {
+            InstKind::SubscriptLoad { obj, .. } if matches!(held(*obj), Some(Val::Ref(h)) if h == "sys.modules") => {
                 true
             }
             InstKind::Import { .. } => {
@@ -6818,10 +6825,11 @@ impl<'a> Extractor<'a> {
 
     /// The project module (`Some(true)`) or the module or class outside the project
     /// (`Some(false)`) `var` holds by name (`pkg.api`, `sys`, `pathlib.Path`), whose names an
-    /// access through it reads or writes.
+    /// access through it reads or writes. An open value is read as the object it may hold
+    /// ([`Val::closed`]): the contracts judging the access claim nothing exact.
     fn named_holder(&self, var: VarId) -> Option<(&str, bool)> {
         let c = self.contracts?;
-        let Some(Val::Ref(fqn)) = self.val(var) else {
+        let Some(Val::Ref(fqn)) = self.val(var).map(Val::closed) else {
             return None;
         };
         if !c.names_namespaces() && !c.writes_external() {
@@ -10471,7 +10479,7 @@ impl<'a> Extractor<'a> {
         .filter(|p| project.protocol_declares(p, attr));
         let class_object = (owner.var.and_then(|v| self.val(v)))
             .or(owner.value.as_deref())
-            .and_then(|v| v.class_object(project))
+            .and_then(|v| v.closed().class_object(project))
             .map(str::to_owned);
         // A class object typed `type[P]` reads the attribute of the class implementing `P` it
         // is, judged by `P` as a read through an instance of `P` is (an instance's classes
@@ -10507,7 +10515,7 @@ impl<'a> Extractor<'a> {
         }
         let class_object = (owner.var.and_then(|v| self.val(v)))
             .or(owner.value.as_deref())
-            .and_then(|v| v.class_object(self.cx.project))
+            .and_then(|v| v.closed().class_object(self.cx.project))
             .map(str::to_owned);
         let classes = (owner.typed_classes.iter().cloned())
             .chain(class_object)
@@ -11956,7 +11964,7 @@ impl<'a> Extractor<'a> {
         if !self.contracts.is_some_and(|c| c.module_members()) {
             return None;
         }
-        let Some(Val::Ref(module)) = self.val(obj) else {
+        let Some(Val::Ref(module)) = self.val(obj).map(Val::closed) else {
             return None;
         };
         self.cx.project.module(module)?;

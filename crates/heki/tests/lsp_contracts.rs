@@ -179,3 +179,37 @@ fn lsp_contract_diagnostics_follow_callee_and_helper_edits() {
     lsp.diagnostics(&app, <[Value]>::is_empty);
     lsp.stop(true);
 }
+
+/// A function that starts to store into the dict of module globals leaves the reads through the
+/// module's import names reported.
+#[test]
+fn lsp_keeps_a_read_through_an_import_name_the_module_starts_to_bind_again() {
+    const READS: &str = "import os\n\n\ndef home():\n    return os.environ[\"HOME\"]\n";
+    let p = Project::new("lsp_contracts_rebound_import");
+    p.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.*\"]\nforbid = [\"reads-environment\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/lazy.py", READS);
+    let lazy = uri(&p.dir.join("pkg/lazy.py"));
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({"processId": null, "rootUri": uri(&p.dir), "capabilities": {}}),
+    );
+    lsp.notify("initialized", json!({}));
+    lsp.ready();
+    lsp.open(&lazy, READS);
+    lsp.diagnostics(&lazy, |d| codes(d) == ["EFF201"]);
+    // A line above moves the read, so the diagnostics awaited are those of the edited module.
+    let stores = format!(
+        "# cached\n{READS}\n\ndef __getattr__(name):\n    globals()[name] = 1\n    return 1\n"
+    );
+    save(&mut lsp, &p, "pkg/lazy.py", 2, &stores);
+    let diags = lsp.diagnostics(&lazy, |d| {
+        d.iter().any(|d| d["range"]["start"]["line"] == 5)
+    });
+    assert_eq!(codes(&diags), ["EFF201"], "{diags:#?}");
+    lsp.stop(true);
+}
