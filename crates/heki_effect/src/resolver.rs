@@ -129,6 +129,8 @@ pub(crate) mod tables {
         pub(crate) ElsewhereHookedClasses = "index ProjectDecls::elsewhere.hooked_classes";
         pub(crate) ElsewhereStateSetOn = "index ProjectDecls::elsewhere.state_set_on";
         pub(crate) ElsewhereHookParamClasses = "index ProjectDecls::elsewhere.hook_param_classes";
+        pub(crate) ElsewherePackageAttrs = "index ProjectDecls::elsewhere.package_attrs";
+        pub(crate) ElsewhereParamStores = "index ProjectDecls::elsewhere.param_stores";
     }
 }
 
@@ -1080,6 +1082,19 @@ pub struct StoresElsewhere {
     /// stores through that parameter ([`HookSite::through_param`]) binds on those classes.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub handed_classes: BTreeSet<(String, u8, String)>,
+    /// The project modules, by fqn, its calls hand by a name to a parameter of a project
+    /// function (`install(api)`, `api.install(api, remote)`), with the function's fqn and the
+    /// parameter's position: a name the function stores through that parameter
+    /// ([`Self::param_globals`]) binds an import name of those modules
+    /// (`ProjectDecls::join_param_modules`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub handed_modules: BTreeSet<(String, u8, String)>,
+    /// What its functions that are no methods store by name through a parameter of no class
+    /// heki knows, or one typed as any module (`def install(module): module.backend = remote`):
+    /// an import name of each project module a call hands the parameter
+    /// ([`Self::handed_modules`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_globals: Vec<ParamGlobal>,
     /// The parameters of project functions its functions that are no methods hand one of their
     /// parameters to, as `(callee, position, function, its position)`: the classes a class
     /// decorator or a call hands the function go on to that parameter
@@ -1106,6 +1121,20 @@ pub struct StoresElsewhere {
 /// The names of the special methods a store on an instance runs
 /// ([`ProjectDecls::attr_write_hook`]).
 pub const ATTR_HOOKS: [&str; 2] = ["__setattr__", "__delattr__"];
+
+/// The stores of a function by one name through one of its parameters
+/// ([`StoresElsewhere::param_globals`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParamGlobal {
+    /// The function's fqn.
+    pub function: String,
+    /// The parameter's position.
+    pub param: u8,
+    /// The name stored.
+    pub name: String,
+    /// What the stores bind.
+    pub stored: StoredElsewhere,
+}
 
 /// A store binding a special method, or any name through a parameter, after a class body
 /// ([`StoresElsewhere::hook_sites`]).
@@ -5631,7 +5660,7 @@ pub struct ProjectDecls {
     catalog_attributes: SharedMemo<(String, String), Option<String>, DeclKeys>,
     /// The answers of [`Self::class_object_attribute`] so far, by class, name, and whether a
     /// subclass may be read; cleared with the indexes.
-    class_object_attributes: SharedMemo<(String, String, bool, Asker), Option<String>, DeclKeys>,
+    class_object_attributes: SharedMemo<(String, String, bool, Asker), Option<ClassRow>, DeclKeys>,
     /// The answers of [`Self::effect_methods_replaced`] so far, by library base; cleared with
     /// the indexes.
     effect_methods_replaced: SharedMemo<(String, Asker), bool, DeclKeys>,
@@ -5943,6 +5972,25 @@ impl Chase {
     fn reads_annotations(self) -> bool {
         matches!(self, Chase::Types | Chase::Declared)
     }
+}
+
+/// The class of what reading an attribute on a class object gives, and whether it is one
+/// candidate ([`ProjectDecls::class_object_attribute`]).
+pub(crate) type ClassRow = (String, bool);
+
+/// Whether what looking a name up along an MRO finds may be another object than the class
+/// bodies bind ([`ProjectDecls::lookup_rebound`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LookupRebound {
+    /// It is what the class bodies bind.
+    No,
+    /// Only because a class body read its binding of the name, or a class statement a base the
+    /// lookup passes, through an import name that may hold another object
+    /// ([`ProjectDecls::body_read_through_rebound_import`],
+    /// [`ProjectDecls::passes_rebound_base`]): what it finds along the classes is one candidate.
+    ThroughImport,
+    /// The name may be bound otherwise.
+    Yes,
 }
 
 /// What [`ProjectDecls::follow`] finds.
@@ -6764,6 +6812,20 @@ impl ProjectDecls {
             .any(|import| self.import_rebound(m, import, asker))
     }
 
+    /// Whether a store through a parameter binds the import name `name` of `m`
+    /// ([`Self::param_stored`]): a call through the name reads it as one candidate, for a call
+    /// in the code `asker` names.
+    pub(crate) fn import_param_stored(&self, m: &ModuleDecls, name: &str, asker: Asker) -> bool {
+        self.param_stored(&format!("{}.{name}", m.module_name), asker)
+    }
+
+    /// [`Self::import_param_stored`] for an import name the module alias `alias` of `m` read its
+    /// object through ([`ModuleDecls::alias_imports`]).
+    fn alias_through_param_store(&self, m: &ModuleDecls, alias: &str, asker: Asker) -> bool {
+        (m.alias_imports.get(alias).into_iter().flatten())
+            .any(|import| self.import_param_stored(m, import, asker))
+    }
+
     /// Whether the import name `name` of the module `m` may hold another object than its import
     /// where code reads it, for a read in the code `asker` names: the module binds the name
     /// again ([`ModuleDecls::rebound_imports`]: a store or deletion besides the import, also
@@ -6772,6 +6834,12 @@ impl ProjectDecls {
     /// project may bind it to any, and one of the project what the name it reads holds then,
     /// [`Self::origin_rebound`]), or another module stores into it ([`Self::alias_rebound`]).
     pub(crate) fn import_rebound(&self, m: &ModuleDecls, name: &str, asker: Asker) -> bool {
+        self.import_rebound_here(m, name, asker) || self.alias_rebound(&m.module_name, name, asker)
+    }
+
+    /// Whether the module `m` itself may bind its import name `name` to another object
+    /// ([`Self::import_rebound`] but for the stores of other modules).
+    fn import_rebound_here(&self, m: &ModuleDecls, name: &str, asker: Asker) -> bool {
         let star_rebinds = || match self.late_star_binding(m, name) {
             StarBinding::Unbound => false,
             // A star import binding the object the import bound leaves it.
@@ -6782,9 +6850,22 @@ impl ProjectDecls {
             }
             StarBinding::BoundOrUnbound { .. } | StarBinding::Open => true,
         };
-        (m.rebound_imports.as_deref()).is_some_and(|names| names.contains(name))
-            || star_rebinds()
-            || self.alias_rebound(&m.module_name, name, asker)
+        (m.rebound_imports.as_deref()).is_some_and(|names| names.contains(name)) || star_rebinds()
+    }
+
+    /// Whether the attribute of a project package naming its submodule `m` may hold another
+    /// object than the submodule, for a read in the code `asker` names: the package binds the
+    /// name again after its import ([`Self::import_rebound_here`]), or another module stores
+    /// into it (`pkg.model = remote`, [`Self::package_attr_stored`]). Python sets the attribute
+    /// when it loads the submodule, and `from pkg.model import Backend` reads the submodule
+    /// itself.
+    fn submodule_rebound(&self, m: &ModuleDecls, asker: Asker) -> bool {
+        (m.module_name.rsplit_once('.')).is_some_and(|(package, name)| {
+            self.module(package).is_some_and(|p| {
+                (p.imports.contains_key(name) && self.import_rebound_here(p, name, asker))
+                    || self.package_attr_stored(&m.module_name, asker)
+            })
+        })
     }
 
     /// Whether the name `origin` a star import reads (`conf.backend` for `from conf import *`)
@@ -7027,7 +7108,7 @@ impl ProjectDecls {
     /// ([`Self::read_through_rebound_import`]), before a class binding the name. For a read or a
     /// call in the code `asker` names.
     pub(crate) fn lookup_rebound(&self, mro: &[String], name: &str, asker: Asker) -> bool {
-        self.lookup_rebound_below(mro, None, name, asker)
+        self.lookup_rebound_below(mro, None, name, asker) != LookupRebound::No
     }
 
     /// [`Self::lookup_rebound`] for an instance of `mro[0]` that is an instance of the class
@@ -7041,8 +7122,9 @@ impl ProjectDecls {
         through: Option<&str>,
         name: &str,
         asker: Asker,
-    ) -> bool {
+    ) -> LookupRebound {
         let mut found = false;
+        let mut through_import = false;
         let mut below = through;
         // Asked once for the whole MRO: a store through a receiver of no class names no class.
         let untyped = std::cell::OnceCell::new();
@@ -7053,14 +7135,13 @@ impl ProjectDecls {
                 .and_then(|(m, q)| Some((m, q, m.classes.get(q)?)))
             else {
                 if !found && self.declared_only_base(c) {
-                    return true;
+                    return LookupRebound::Yes;
                 }
                 continue;
             };
             let stored = |attr: &str| self.bound_on_class(c, attr, asker);
             let rebinds_name = || {
                 stored(name)
-                    || self.body_read_through_rebound_import(decl, name, asker)
                     || *untyped.get_or_init(|| self.callable_stored_untyped(name, asker))
                     || (!m.rebound_definitions.is_empty()
                         && m.rebound_definitions
@@ -7073,18 +7154,23 @@ impl ProjectDecls {
                 || stored("__class__")
                 || self.swap_rebinds(c, decl, name, asker)
             {
-                return true;
+                return LookupRebound::Yes;
             }
+            // What the body binds the name to, read through an import name that may hold another
+            // object (`Client = backend.Backend`), may be another object.
+            through_import |= !found && self.body_read_through_rebound_import(decl, name, asker);
             // A `def` some paths through the body pass none of leaves the next class's binding.
             found |= decl.members.contains(name) && decl.defined_on(name) == DefinedOn::Every;
             // A base the class statement read through an import name that may hold another
             // object (`class Client(backend.Backend)`) may be another class: so may what the
-            // lookup finds past the class.
-            if !found && self.passes_rebound_base(decl, name, below, asker) {
-                return true;
-            }
+            // lookup finds past the class. The classes after it are still asked for the other
+            // reasons.
+            through_import |= !found && self.passes_rebound_base(decl, name, below, asker);
         }
-        false
+        match through_import {
+            true => LookupRebound::ThroughImport,
+            false => LookupRebound::No,
+        }
     }
 
     /// Whether looking `name` up past the project class `decl` may reach a base its statement
@@ -7213,7 +7299,9 @@ impl ProjectDecls {
         let mro = &mro[usize::from(skip_self).min(mro.len())..];
         match on {
             LookupOn::Instance => self.instance_lookup_rebound(mro, through, method, asker),
-            LookupOn::Class => self.lookup_rebound_below(mro, through, method, asker),
+            LookupOn::Class => {
+                self.lookup_rebound_below(mro, through, method, asker) != LookupRebound::No
+            }
         }
     }
 
@@ -7236,7 +7324,7 @@ impl ProjectDecls {
                     .is_some_and(|decl| self.bound_on_instances(c, decl, name, asker))
             })
         };
-        self.lookup_rebound_below(mro, through, name, asker)
+        self.lookup_rebound_below(mro, through, name, asker) != LookupRebound::No
             || (bound_on_instances() && mro.first().is_some_and(|m| self.plain_method(m, name)))
     }
 
@@ -8149,6 +8237,18 @@ impl ProjectDecls {
                 break;
             };
             if rest.is_empty() {
+                // A submodule read as an attribute of its package (`from pkg import model`,
+                // `pkg.model`) is what the package's attribute holds, which code may bind to
+                // another object (`pkg.model = remote`, [`Self::submodule_rebound`]).
+                if (held || objects) && self.submodule_rebound(m, how.asker()) {
+                    if held {
+                        return None;
+                    }
+                    opened = true;
+                }
+                // A store through a parameter handed the package: a call through it alone reads
+                // it ([`Self::param_stored`]).
+                opened |= objects && self.param_stored(&m.module_name, how.asker());
                 break;
             }
             let (first, tail) = match rest.split_once('.') {
@@ -8165,13 +8265,27 @@ impl ProjectDecls {
             // ([`Self::import_rebound`], [`Followed::opened`]).
             let bound_elsewhere;
             let rebound = || self.import_rebound(m, first, how.asker());
+            // An import of a submodule reads its package's attribute (`from pkg import model`,
+            // `import pkg.model as m`), which may hold another object ([`Self::submodule_rebound`]).
+            // One the chase ends at is asked above.
+            let swapped = |target: &str| {
+                tail.is_some()
+                    && (self.module(target)).is_some_and(|t| self.submodule_rebound(t, how.asker()))
+            };
+            // What a store through a parameter binds a call through the name alone reads
+            // ([`Self::param_stored`]).
+            let param_stored = |target: &str| {
+                self.import_param_stored(m, first, how.asker())
+                    || (tail.is_some() && self.param_stored(target, how.asker()))
+            };
             let target = match m.imports.get(first) {
                 Some(_) if values && m.fixed_import(first).is_none() => return None,
                 Some(_) if held && rebound() => return None,
                 // Another binding of the name on another path: one of them ([`Self::named_on_paths`]).
                 Some(_) if m.alias_paths.contains_key(first) => break,
+                Some(target) if held && swapped(target) => return None,
                 Some(target) => {
-                    opened |= objects && rebound();
+                    opened |= objects && (rebound() || swapped(target) || param_stored(target));
                     aliased_in = None;
                     target
                 }
@@ -8201,7 +8315,9 @@ impl ProjectDecls {
                             if aliases
                                 && !self.alias_rebound(&m.module_name, first, how.asker()) =>
                         {
-                            opened |= objects && through_rebound();
+                            opened |= objects
+                                && (through_rebound()
+                                    || self.alias_through_param_store(m, first, how.asker()));
                             aliased_in = Some(m.module_name.clone());
                             target
                         }
@@ -12877,7 +12993,11 @@ impl ProjectDecls {
     /// another name ([`Self::may_bind_instance_of`]: the base then gives no such attribute).
     /// `None` when a class on the way binds the name otherwise or stores it outside its body,
     /// in its module or another ([`Self::lookup_rebound`]), has a metaclass heki does not know,
-    /// a project class follows the base, or no row applies.
+    /// a project class follows the base, or no row applies. With `true` beside the class when
+    /// a class body read its binding of `attr`, or a class statement a base the lookup passes,
+    /// through an import name that may hold another object (`objects = models.Manager()`,
+    /// `class Item(models.Model)`): either may be another object, so the row is one candidate
+    /// ([`Ty::opened`]).
     ///
     /// The answer is kept per class, name and asker (the code of the read, [`Asker`]) for the
     /// life of the indexes, as [`Self::catalog_attribute`]'s.
@@ -12888,7 +13008,7 @@ impl ProjectDecls {
         subclasses: bool,
         kb: &EffectiveEcosystemKb,
         asker: Asker,
-    ) -> Option<String> {
+    ) -> Option<ClassRow> {
         let class = self.canonical(class);
         if !self.is_project_class(&class) {
             return None;
@@ -12902,10 +13022,18 @@ impl ProjectDecls {
             || {
                 let along = |mro: &[String]| self.class_row_along(mro, attr, kb, asker);
                 match subclasses {
-                    true => self
-                        .row_of_every_value(&class, asker, along)
-                        .map(str::to_owned),
-                    false => along(&mro).map(str::to_owned),
+                    // Every class the value may be gives the class. The row is one candidate when
+                    // it is for one of them.
+                    true => {
+                        let open = std::cell::Cell::new(false);
+                        let row = self.row_of_every_value(&class, asker, |mro| {
+                            let (row, one_of) = along(mro)?;
+                            open.set(open.get() || one_of);
+                            Some(row)
+                        })?;
+                        Some((row.to_owned(), open.get()))
+                    }
+                    false => along(&mro).map(|(row, open)| (row.to_owned(), open)),
                 }
             },
         )
@@ -12918,15 +13046,19 @@ impl ProjectDecls {
         attr: &str,
         kb: &'s EffectiveEcosystemKb,
         asker: Asker,
-    ) -> Option<&'s str> {
+    ) -> Option<(&'s str, bool)> {
         let at = mro.iter().position(|c| !self.is_project_class(c))?;
         let base = &mro[at];
-        // A store of the name on a class along the MRO, in any module, replaces the manager.
-        if mro[at..].iter().any(|c| self.is_project_class(c))
-            || self.lookup_rebound(mro, attr, asker)
-        {
+        if mro[at..].iter().any(|c| self.is_project_class(c)) {
             return None;
         }
+        // A store of the name on a class along the MRO, in any module, replaces the manager. A
+        // binding or a base read through an import name that may hold another object leaves the
+        // row one candidate.
+        let open = match self.lookup_rebound_below(mro, None, attr, asker) {
+            LookupRebound::Yes => return None,
+            rebound => rebound == LookupRebound::ThroughImport,
+        };
         let kept: Vec<&str> = kb
             .class_attributes_of(base)
             .map(|r| r.class.as_str())
@@ -12940,7 +13072,8 @@ impl ProjectDecls {
             }
             if d.members.contains(attr) {
                 let callee = d.named_attrs.get(attr)?.body_call.as_deref()?;
-                return (kept.iter().any(|t| self.derives_from(callee, t))).then_some(callee);
+                return (kept.iter().any(|t| self.derives_from(callee, t)))
+                    .then_some((callee, open));
             }
             may_bind |= self.may_bind_instance_of(c, d, &kept);
         }
@@ -12949,7 +13082,7 @@ impl ProjectDecls {
         }
         (kb.class_attributes_of(base))
             .find(|r| r.attribute == attr)
-            .map(|r| r.class.as_str())
+            .map(|r| (r.class.as_str(), open))
     }
 
     /// Whether the body of the project class `class` (`decl`) may bind a name to an instance of
@@ -23779,10 +23912,14 @@ impl<'a> TypeCtx<'a> {
 
     /// What the module's import name `name`, bound to `target`, gives where the module's code
     /// reads it: the object the import bound, one candidate once something may bind the name
-    /// again (`app.backend = pkg.remote`, [`ProjectDecls::import_rebound`], [`Ty::opened`]).
+    /// again (`app.backend = pkg.remote`, [`ProjectDecls::import_rebound`], also through a
+    /// parameter, [`ProjectDecls::import_param_stored`], [`Ty::opened`]).
     fn imported(&self, name: &str, target: &str) -> Ty {
         let ty = self.named(target);
-        match (self.project).import_rebound(self.module, name, self.asker()) {
+        let (project, asker) = (self.project, self.asker());
+        match project.import_rebound(self.module, name, asker)
+            || project.import_param_stored(self.module, name, asker)
+        {
             true => ty.opened(),
             false => ty,
         }

@@ -1157,6 +1157,442 @@ fn import_names_their_module_binds_once_are_exact_targets() {
     );
 }
 
+/// A module whose import names helpers of another module store into through a parameter, one
+/// of them its own helper, and a function they store another object into the same way.
+const HANDED_IMPORTS: &str = r#"import time
+
+import pkg.models as models
+import pkg.models as by_call
+import pkg.models as by_keyword
+import pkg.models as by_default
+import pkg.models as handed_on
+import pkg.models as by_setattr
+import pkg.models as by_own_helper
+import pkg.models as typed
+import pkg.models as kept
+import pkg.models as by_a_test
+from pkg.models import Backend
+
+
+def slow(url):
+    time.sleep(1)
+
+
+fetch = slow
+
+
+class Client:
+    def send(self, url):
+        time.sleep(1)
+
+
+client = Client()
+
+
+def install_here(module, value):
+    module.by_own_helper = value
+
+
+async def through_by_call(url):
+    by_call.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_by_keyword(url):
+    by_keyword.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_by_default(url):
+    by_default.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_handed_on(url):
+    handed_on.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_by_setattr(url):
+    by_setattr.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_by_own_helper(url):
+    by_own_helper.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_typed(url):
+    typed.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_kept(url):
+    kept.Backend().get(url)  # EFF101
+
+
+async def through_by_a_test(url):
+    by_a_test.Backend().get(url)  # EFF101
+
+
+async def through_fetch(url):
+    fetch(url)  # EFF101
+
+
+async def through_a_reexported_class(url):
+    Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_its_own_module(url):
+    models.Backend().get(url)  # EFF101
+
+
+async def through_a_client_of_the_same_class(url):
+    client.send(url)  # EFF101
+"#;
+
+/// The helpers storing through their parameter, by name and through `setattr`, one through a
+/// default naming [`HANDED_IMPORTS`], one reached through another function handing its own
+/// parameter on, one typed as any module, and the calls handing them the module by position, by
+/// keyword, and not at all. One replaces a class the module imports from another module, one
+/// stores the function the module's own alias holds into it, and one stores a client of the class
+/// the module's own client is of.
+/// One stores into another name, and one is handed another module.
+const HANDED_HELPERS: &str = r#"from types import ModuleType
+
+from pkg import handed, remote
+
+
+def install(module):
+    module.by_call = remote
+
+
+def install_by_keyword(*, module):
+    module.by_keyword = remote
+
+
+def install_by_default(module=handed):
+    module.by_default = remote
+
+
+def install_on(module):
+    module.handed_on = remote
+
+
+def hand_on(module):
+    install_on(module)
+
+
+def set_by_name(module):
+    setattr(module, "by_setattr", remote)
+
+
+def install_typed(module: ModuleType):
+    module.typed = remote
+
+
+def restore_fetch(module):
+    module.fetch = handed.slow
+
+
+def store_other(module):
+    module.other = remote
+
+
+def replace_backend(module):
+    module.Backend = remote.Backend
+
+
+def configure(module):
+    module.client = handed.Client()
+
+
+def keep(module):
+    module.kept = remote
+
+
+def install_for_tests(module):
+    module.by_a_test = remote
+
+
+install(handed)
+install_by_keyword(module=handed)
+install_by_default()
+hand_on(handed)
+set_by_name(handed)
+install_typed(handed)
+restore_fetch(handed)
+store_other(handed)
+replace_backend(handed)
+configure(handed)
+keep(remote)
+handed.install_here(handed, remote)
+"#;
+
+/// A test module handing a helper the module, which production code never runs.
+const HANDED_IN_A_TEST: &str = r#"from pkg import handed, helpers
+
+
+def test_install():
+    helpers.install_for_tests(handed)
+"#;
+
+/// A module's import name holds what a helper of another module stores through its parameter
+/// (untyped or typed as any module) once a call hands the helper the module by name, by keyword,
+/// as the parameter's default, or through a parameter of another function handed on to it, also
+/// a helper of the module itself: a call through the name is then no exact target. A store into
+/// another name, a store into another module, and a test module's handover keep it, as do the
+/// module a replaced import name was imported from, and a store into a global the module binds
+/// by assignment: one restoring the function it held, or one of a value of the class it held.
+#[test]
+fn a_name_a_helper_stores_into_through_its_parameter_is_no_exact_target() {
+    check_marks(
+        "import_names_handed",
+        &[
+            ("pkg/models.py", IMPORTED_MODELS),
+            ("pkg/remote.py", IMPORTED_REMOTE),
+            ("pkg/handed.py", HANDED_IMPORTS),
+            ("pkg/helpers.py", HANDED_HELPERS),
+            ("tests/test_handed.py", HANDED_IN_A_TEST),
+        ],
+    );
+}
+
+/// Without the calls handing the helpers the module, every call keeps its exact report.
+#[test]
+fn names_no_helper_is_handed_are_exact_targets() {
+    let exact = |text: &str| text.replace("# EFF101 [heuristic]", "# EFF101");
+    let helpers = HANDED_HELPERS
+        .split("\n\n\ninstall(handed)")
+        .next()
+        .unwrap();
+    let helpers = helpers.replace("module=handed", "module=remote");
+    check_marks(
+        "import_names_not_handed",
+        &[
+            ("pkg/models.py", IMPORTED_MODELS),
+            ("pkg/remote.py", IMPORTED_REMOTE),
+            ("pkg/handed.py", &exact(HANDED_IMPORTS)),
+            ("pkg/helpers.py", &format!("{helpers}\n")),
+        ],
+    );
+}
+
+/// A module importing a model base class, another module deriving a model from it through its
+/// import name, and a helper storing another module into that name through its parameter.
+const HANDED_BASE_COMPAT: &str = "from django.db import models\n";
+
+const HANDED_BASE_SERVICE: &str = r#"from django.db import models as dj
+
+from pkg.compat import models
+
+
+class Item(models.Model):
+    pass
+
+
+class Entry(models.Model):
+    @classmethod
+    async def load(cls, pk):
+        return cls.objects.get(pk=pk)  # EFF101
+
+
+class Special(Entry):
+    objects = dj.Manager()
+
+
+class Order(models.Model):
+    objects = models.Manager()
+
+
+async def load(pk):
+    return Item.objects.get(pk=pk)  # EFF101
+
+
+async def load_order(pk):
+    return Order.objects.get(pk=pk)  # EFF101
+"#;
+
+const HANDED_BASE_STORE: &str = r#"from django.contrib.gis.db import models
+
+from pkg import compat
+
+
+def enable_gis(module):
+    module.models = models
+
+
+enable_gis(compat)
+"#;
+
+const HANDED_BASE_STORED: &str = r#"from django.contrib.gis.db import models
+
+from pkg import compat
+
+compat.models = models
+"#;
+
+/// A store through a parameter is read by a call through the name alone: a class statement
+/// reading its base through the name keeps the lookups its bases give, as before.
+#[test]
+fn a_base_read_through_a_name_a_helper_stores_into_keeps_its_lookups() {
+    check_marks(
+        "base_through_a_handed_name",
+        &[
+            ("pkg/compat.py", HANDED_BASE_COMPAT),
+            ("pkg/service.py", HANDED_BASE_SERVICE),
+            ("pkg/store.py", HANDED_BASE_STORE),
+        ],
+    );
+}
+
+/// A module storing another module into the import name directly (`compat.models = models`):
+/// the base, and a manager a class body reads through the name, may be another class, so the
+/// manager is one candidate.
+#[test]
+fn a_base_read_through_a_name_another_module_stores_into_gives_one_candidate_manager() {
+    let service = HANDED_BASE_SERVICE.replace("# EFF101", "# EFF101 [heuristic]");
+    check_marks(
+        "base_through_a_stored_name",
+        &[
+            ("pkg/compat.py", HANDED_BASE_COMPAT),
+            ("pkg/service.py", &service),
+            ("pkg/store.py", HANDED_BASE_STORED),
+        ],
+    );
+}
+
+const SWAPPED_BACKEND: &str = r#"from django.contrib.gis.db import models
+
+import pkg.backend
+
+pkg.backend = models
+"#;
+
+/// A model deriving from a class read through a submodule its package binds to another module
+/// (`pkg.backend = models`), and a subclass binding the same manager itself: the manager of
+/// `cls` is one candidate.
+#[test]
+fn a_manager_past_a_swapped_submodule_base_gives_one_candidate() {
+    let service = r#"from django.db import models
+
+from pkg.api import backend
+
+
+class Item(backend.Model):
+    @classmethod
+    async def load(cls, pk):
+        return cls.objects.get(pk=pk)  # EFF101 [heuristic]
+
+
+class Child(Item):
+    objects = models.Manager()
+"#;
+    check_marks(
+        "manager_past_a_swapped_submodule",
+        &[
+            (
+                "pkg/backend.py",
+                "from django.db.models import Manager, Model\n",
+            ),
+            ("pkg/api.py", "from pkg import backend\n"),
+            ("pkg/setup.py", SWAPPED_BACKEND),
+            ("pkg/service.py", service),
+        ],
+    );
+}
+
+/// A module replacing a submodule on its package (`pkg.models = remote`).
+const SUBMODULE_SWAP: &str = r#"import pkg.models
+from pkg import remote
+
+pkg.models = remote
+
+
+async def through_the_package_here(url):
+    pkg.models.Backend().get(url)  # EFF101 [heuristic]
+"#;
+
+/// Reads of the submodule [`SUBMODULE_SWAP`] replaces: through the package's attribute, an
+/// import of it by another name, and a from-import of it from the package. A from-import of its
+/// class reads the submodule itself.
+const SUBMODULE_READ: &str = r#"from pkg import swap
+import pkg.models
+import pkg.models as aliased
+from pkg import models
+from pkg.models import Backend
+
+
+async def through_the_package(url):
+    pkg.models.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_an_alias(url):
+    aliased.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_a_from_import(url):
+    models.Backend().get(url)  # EFF101 [heuristic]
+
+
+async def through_the_submodule(url):
+    Backend().get(url)  # EFF101
+"#;
+
+/// A package's attribute naming its submodule holds what code stores into it: a read of the
+/// submodule through the package, in the storing module and in another one, is then no exact
+/// target. A from-import of a name of the submodule reads the submodule itself and keeps it.
+#[test]
+fn a_submodule_its_package_holds_another_object_for_is_no_exact_target() {
+    check_marks(
+        "submodule_swapped",
+        &[
+            ("pkg/models.py", IMPORTED_MODELS),
+            ("pkg/remote.py", IMPORTED_REMOTE),
+            ("pkg/swap.py", SUBMODULE_SWAP),
+            ("pkg/reader.py", SUBMODULE_READ),
+        ],
+    );
+}
+
+/// A helper storing into the attribute through its parameter, handed the package
+/// (`def swap_models(package): package.models = remote`, then `swap_models(pkg)`), binds it
+/// the same way.
+#[test]
+fn a_submodule_a_helper_swaps_through_its_parameter_is_no_exact_target() {
+    let swap = r#"import pkg
+from pkg import remote
+
+
+def swap_models(package):
+    package.models = remote
+
+
+swap_models(pkg)
+"#;
+    check_marks(
+        "submodule_swapped_through_a_parameter",
+        &[
+            ("pkg/models.py", IMPORTED_MODELS),
+            ("pkg/remote.py", IMPORTED_REMOTE),
+            ("pkg/swap.py", swap),
+            ("pkg/reader.py", SUBMODULE_READ),
+        ],
+    );
+}
+
+/// Without the store, every read of the submodule keeps its exact report.
+#[test]
+fn a_submodule_its_package_holds_alone_is_an_exact_target() {
+    let exact = |text: &str| text.replace("# EFF101 [heuristic]", "# EFF101");
+    check_marks(
+        "submodule_kept",
+        &[
+            ("pkg/models.py", IMPORTED_MODELS),
+            ("pkg/remote.py", IMPORTED_REMOTE),
+            (
+                "pkg/swap.py",
+                &exact(SUBMODULE_SWAP).replace("pkg.models = remote\n", ""),
+            ),
+            ("pkg/reader.py", &exact(SUBMODULE_READ)),
+        ],
+    );
+}
+
 const CACHED: &str = r#"from functools import lru_cache
 
 
