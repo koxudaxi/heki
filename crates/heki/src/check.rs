@@ -28,8 +28,8 @@ use heki_rules::project::{
     canonical_allowing_missing, imports_left_out, loaded_left_out, paths_leave_out, rel_posix,
 };
 use heki_rules::{
-    RuleSelection, SNAPSHOT_FILE, Selectors, SummarySnapshot, find_rule, fixes_unconditionally,
-    fold_root_causes, recommend,
+    ProjectLayout, RuleSelection, SNAPSHOT_FILE, SNAPSHOT_RULES, Selectors, SummarySnapshot,
+    find_rule, fixes_unconditionally, fold_root_causes, recommend,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
@@ -74,37 +74,67 @@ pub(crate) fn any_failing(diags: &[Diagnostic], fail_on: Severity) -> bool {
     diags.iter().any(|d| d.fails_run(fail_on))
 }
 
-/// The summary snapshot `MUT103` compares with: the file `--snapshot` names, which must load
-/// and needs `MUT103` enabled, else the saved one at the project root (`None` with a warning if
-/// missing) when `MUT103` is enabled.
+/// The summary snapshot `MUT103` and `IMP107` compare with: the file `--snapshot` names, which
+/// must load and needs one of them enabled, else the saved one at the project root when one of
+/// them is enabled (`None` if missing, with a warning when `MUT103` is enabled).
 fn snapshot_for(
     selection: &RuleSelection,
     root: &Path,
     explicit: Option<&Path>,
     format: OutputFormat,
 ) -> Result<Option<SummarySnapshot>> {
+    let enabled = SNAPSHOT_RULES.iter().any(|code| selection.is_enabled(code));
     if let Some(path) = explicit {
-        if !selection.is_enabled("MUT103") {
+        if !enabled {
             bail!(
-                "`--snapshot {}` is given but `MUT103` is not enabled; select it with `--select MUT103`",
+                "`--snapshot {}` is given but neither `MUT103` nor `IMP107` is enabled; select one with `--select`",
                 path.display()
             );
         }
-        return Ok(Some(SummarySnapshot::load(path)?));
+        return Ok(Some(loaded_snapshot(path, selection, format)?));
     }
-    if !selection.is_enabled("MUT103") {
+    if !enabled {
         return Ok(None);
     }
     let path = root.join(SNAPSHOT_FILE);
     if path.exists() {
-        return Ok(Some(SummarySnapshot::load(&path)?));
+        return Ok(Some(loaded_snapshot(&path, selection, format)?));
     }
-    log!(
-        format,
-        "warning: `MUT103` is enabled but `{}` does not exist; run `heki snapshot --write` first",
-        path.display()
-    );
+    if selection.is_enabled("MUT103") {
+        log!(
+            format,
+            "warning: `MUT103` is enabled but `{}` does not exist; run `heki snapshot --write` first",
+            path.display()
+        );
+    }
     Ok(None)
+}
+
+/// The summary snapshot at `path`, with a warning when another version of heki wrote it, and
+/// when `MUT103` is enabled in `selection` and the file holds no effect summaries.
+fn loaded_snapshot(
+    path: &Path,
+    selection: &RuleSelection,
+    format: OutputFormat,
+) -> Result<SummarySnapshot> {
+    let snapshot = SummarySnapshot::load(path)?;
+    if snapshot.functions.is_none() && selection.is_enabled("MUT103") {
+        log!(
+            format,
+            "warning: `MUT103` is enabled but the summary snapshot `{}` holds no effect summaries: `MUT103` was not enabled where it was written; enable it in the configuration and run `heki snapshot --write`",
+            path.display()
+        );
+    }
+    if snapshot.heki != heki_env::VERSION {
+        log!(
+            format,
+            "warning: heki {} wrote the summary snapshot `{}`, and this is heki {}: a report may come from how the two versions read the code; `heki snapshot --write` writes it again",
+            snapshot.heki,
+            path.display(),
+            heki_env::VERSION
+        );
+    }
+    Ok(snapshot)
 }
 
 /// The project at `paths` (with `overrides` in place of files' text), with the rule selection of
@@ -2531,7 +2561,13 @@ pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
     ));
     let index = project.index(IndexFacts::snapshot());
     let units = project.units();
-    let snap = SummarySnapshot::build(&units, &index);
+    // The effect summaries are written for `MUT103` as the configuration enables it.
+    let effects = selection(&Selectors::default(), &project)?.is_enabled("MUT103");
+    let layout = ProjectLayout {
+        root: &project.env.root,
+        modules: &project.env.layout,
+    };
+    let snap = SummarySnapshot::build(&units, &index, layout, &project.env.cfg, effects);
     drop(spinner);
     if args.write {
         let path = project.env.root.join(SNAPSHOT_FILE);
@@ -2573,7 +2609,7 @@ pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
             .docs(Docs::Snapshots)
             .into());
         }
-        let written = snap.functions.len();
+        let written = snap.functions.as_ref().map_or(0, BTreeMap::len);
         // A run over part of the project knows nothing of the other modules' functions: it
         // decides the records of the modules it analyzed and keeps the others.
         let snap = if project.scope().covered()("") || !path.exists() {
@@ -2585,13 +2621,16 @@ pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
             )
         };
         snap.save(&path)?;
+        let effects = (snap.functions.as_ref()).map_or(String::new(), |functions| {
+            let kept = kept_note(functions.len() - written);
+            format!(", {} function(s){kept}", functions.len())
+        });
         eprintln!(
             "{}",
             stderr_styles(args.color.color).heading(format_args!(
-                "Wrote summary snapshot {} ({} function(s){}).",
+                "Wrote summary snapshot {} ({} public module(s){effects}).",
                 path.display(),
-                snap.functions.len(),
-                kept_note(snap.functions.len() - written)
+                snap.api.modules.len(),
             ))
         );
     } else {
@@ -2774,12 +2813,14 @@ fn not_failing_hint(diags: &[Diagnostic], fail_on: Severity, baseline: bool) -> 
 }
 
 /// What a run that shows nothing checked ([`heki_rules::checked_line`]): the analyzed files and
-/// their functions, and the rules that ran without a contract.
+/// their functions, and the rules that ran without a contract. A rule comparing with the summary
+/// snapshot runs only when the run has one.
 fn checked_note(analyzed: &Analyzed) -> String {
     let rules: Vec<&heki_rules::RuleMeta> = (heki_rules::CORE_RULES.iter())
         .filter(|r| {
             r.activation != heki_rules::Activation::Contract
                 && analyzed.selection.is_enabled(r.code)
+                && (analyzed.snapshot || !SNAPSHOT_RULES.contains(&r.code))
         })
         .collect();
     let contracts = analyzed.project.env.cfg.declares_contracts();

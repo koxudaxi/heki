@@ -1082,18 +1082,48 @@ Two contract defaults changed, so a configuration can report more than before:
 
 ## Effect snapshots (`MUT103`)
 
-For a library, a change in what a public function *does* is worth reviewing even when no rule
-fires: it starts mutating an argument, or doing network I/O. Save the effect summaries of the
-public functions and check against them:
+For a library, a change of its public interface is worth reviewing: a name, a method, or a
+parameter its users call that goes away breaks them on upgrade. So is a change in what a public
+function *does*, even when no rule fires: it starts mutating an argument, or doing network I/O.
+`heki snapshot --write` saves the public interface of the package, and, with `MUT103` enabled in
+the configuration, the effect summaries of its public functions. `heki check` compares with
+them:
+
+```toml
+[tool.heki.lint]
+extend-select = ["MUT103"]   # also record and compare the effects
+```
 
 ```console
 $ heki snapshot --write                        # writes .heki-summary-snapshot.json
-$ heki check --extend-select MUT103            # reports functions that gained effects
+$ heki check                                   # IMP107: what code outside the project can no longer use
+$ heki check --select MUT103 --fail-on warning # fails the build on functions that gained effects
 ```
 
+[`IMP107`](rules/public-api-removed.md) is a default rule, which runs once the project has a
+snapshot: it reports a public module that is gone, a name a module no longer exports, a public
+member a class no longer has, and a public function whose parameters no longer take every call
+they took. The snapshot records the modules of the packages the project distributes (see
+[`IMP104`](rules/development-code-import.md) for how heki tells them from tests and scripts),
+each class and function under the public paths that reach it, and the parameters as Python
+writes them, so its diff reads like the code.
+
+A function is public as the typing specification reads a library's interface. A public module
+is one whose dotted name has no part starting with an underscore and that is no test module. It
+exports the names its `__all__` lists, or, without one, its own functions, classes, and other
+names, the imports written `import X as X`, `from m import X as X`, or `from . import X`, and
+what its star imports bind; a plain import is not exported. heki reads an `__all__` bound to a
+list or tuple of string literals and changed only by `+=`, `.extend`, `.append`, and `.remove`
+with literals, on every path through the module body; any other `__all__` counts as none. A
+function a public module exports is public, also when a private module defines it (`from
+pkg._impl import run as run`). So is each method of an exported class whose name has no leading
+underscore or that is a special method (`__init__`, `__call__`), a method the class inherits
+from a private base included. A name with a leading underscore is never exported, and the code
+of test modules is never public.
+
 1. Commit `.heki-summary-snapshot.json`.
-2. When a new effect is intended, refresh the snapshot in the same pull request: the diff of the
-   JSON file shows reviewers what changed.
+2. When a new effect or an interface change is intended, refresh the snapshot in the same pull
+   request: the diff of the JSON file shows reviewers what changed.
 
 A run that cannot analyze every file (a syntax error, an unreadable file) does not write the
 snapshot: it reports the errors and exits with code 2, so the entries of those files are not
@@ -1101,9 +1131,9 @@ lost. `heki snapshot` without `--write` prints the records of the files that par
 file that does not parse by its `invalid-syntax` report, as `heki check` does.
 
 `heki snapshot --write` with directories below the project root (`heki snapshot orders --write`)
-updates part of the snapshot. Each record is keyed by `module:qualname`: the run rewrites the
-records of the modules it analyzes, so a function removed from one of them loses its record, and
-keeps every other record as it is. A module deleted from those directories keeps its records
+updates part of the snapshot. Each effect record is keyed by `module:qualname`, and each entry
+of the interface by its public module: the run rewrites the records of the modules it analyzes,
+so a function removed from one of them loses its record, and keeps every other record as it is. A module deleted from those directories keeps its records
 until a write over the whole project (`heki snapshot --write` from the root, or with a file
 argument, which names its project), which rebuilds the file from the code alone. When the
 analyzed files import project modules the directories leave out (with an import statement, or
@@ -1122,15 +1152,15 @@ pull request, then check the whole project against it:
 $ git switch --detach origin/main
 $ heki snapshot > ../base.json
 $ git switch --detach "$PR_HEAD"
-$ heki check --select MUT103 --fail-on warning --no-baseline --snapshot ../base.json
+$ heki check --select MUT103,IMP107 --fail-on warning --no-baseline --snapshot ../base.json
 ```
 
 `--no-baseline` keeps the comparison out of the Ratchet baseline: an entry it already holds for a
-`MUT103` report would hide the function that gained that effect, and the step would pass.
+`MUT103` or `IMP107` report would hide the change, and the step would pass.
 
 `--snapshot PATH` replaces `.heki-summary-snapshot.json` at the project root. A path that does
 not exist, a file that is not a snapshot, a snapshot of an unsupported version, and a run in
-which `MUT103` is not enabled all exit with code 2: the check never passes without having
-compared. A snapshot at the root is ignored while `--snapshot` is given. Run the whole project,
+which neither `MUT103` nor `IMP107` is enabled all exit with code 2: the check never passes
+without having compared. A snapshot at the root is ignored while `--snapshot` is given. Run the whole project,
 not `--touched` on the files of the pull request: a public function gains an effect through a
 private helper in another module, and the report is on the public function.

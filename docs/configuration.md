@@ -354,7 +354,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 - The defaults, a prefix, and `ALL` select the default rules and the contract rules, and never
   an opt-in rule. `select = ["ALL"]` selects the same rules as no `select`. `heki check` warns
   about `ALL` in `select` or `extend-select`, and about a prefix that matches opt-in rules and
-  no default rule (`IMP`).
+  no default rule (`IMP3`).
 - An experimental rule's behavior may still change
   ([Experimental Features](experimental.md)). Its `experimental` field in
   `heki rule --output-format json` says why.

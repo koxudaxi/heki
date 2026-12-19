@@ -19,9 +19,9 @@ use heki_rules::project::{
 };
 use heki_rules::{
     CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, FoldedCount, ModuleUnit,
-    ProjectLayout, ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE, SelectionError,
-    SentinelTestKey, SharedSites, SnapshotError, StaleWriteKey, SummarySnapshot, chain_facts,
-    check_project, circular_failure_files, deep_copy_files, dependency_report_files,
+    ProjectLayout, ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE, SNAPSHOT_RULES,
+    SelectionError, SentinelTestKey, SharedSites, SnapshotError, StaleWriteKey, SummarySnapshot,
+    chain_facts, check_project, circular_failure_files, deep_copy_files, dependency_report_files,
     development_import_files, example_digest, example_digests, family_readers, import_cycle_files,
     kept_removals_in, lazy_setup_files, sentinel_tests_in, stale_writes_by_file,
 };
@@ -77,7 +77,7 @@ impl heki_env::Explain for EngineError {
 
 /// The files of a project root whose change reloads the whole workspace: the configuration, the
 /// `hatch.toml` whose workspace members are source roots, pytest's settings files
-/// (`heki_env::PYTEST_SETTINGS_FILES`), and the summary snapshot (`MUT103`).
+/// (`heki_env::PYTEST_SETTINGS_FILES`), and the summary snapshot (`MUT103`, `IMP107`).
 pub const CONFIG_FILES: &[&str] = &[
     "pyproject.toml",
     "heki.toml",
@@ -859,7 +859,8 @@ impl Workspace {
         let selection =
             RuleSelection::resolve(&env_cfg.lint, selectors).map_err(EngineError::Selection)?;
         let snapshot_path = project.env.root.join(SNAPSHOT_FILE);
-        let snapshot = if selection.is_enabled("MUT103") && snapshot_path.exists() {
+        let compares = SNAPSHOT_RULES.iter().any(|code| selection.is_enabled(code));
+        let snapshot = if compares && snapshot_path.exists() {
             Some(SummarySnapshot::load(&snapshot_path).map_err(EngineError::Snapshot)?)
         } else {
             None
@@ -945,6 +946,7 @@ impl Workspace {
         let extras = CheckExtras {
             soundness_kb: &env.soundness_kb,
             snapshot: snapshot.as_ref(),
+            covered: None,
             decls: Some(decls.completed()),
             project_patches_builtins: Some(false),
             texts: Some(texts),
@@ -1550,6 +1552,7 @@ impl Workspace {
         CheckExtras {
             soundness_kb: &self.env.soundness_kb,
             snapshot: self.snapshot.as_ref(),
+            covered: None,
             decls: Some(self.decls.completed()),
             project_patches_builtins: Some(!self.patching_builtins.is_empty()),
             texts: Some(texts),

@@ -350,28 +350,35 @@ class Cache:
 
 #[test]
 fn the_summary_snapshot_meets_its_schema() {
-    let schema = schema("summary-snapshot-1");
-    assert_closed_and_described("summary-snapshot-1", &schema);
+    let schema = schema("summary-snapshot-2");
+    assert_closed_and_described("summary-snapshot-2", &schema);
     let empty = project("schema_snapshot_empty", "", &[("a.py", "x = 1\n")]);
     assert_eq!(empty.heki(&["snapshot", "--write"]).0, 0);
     let none: Value = serde_json::from_str(&empty.read(".heki-summary-snapshot.json")).unwrap();
-    assert_eq!(none["functions"], json!({}));
+    // Without `MUT103` enabled, no effect summaries.
+    assert_eq!(none.get("functions"), None);
+    assert_eq!(
+        none["api"],
+        json!({"modules": {}, "classes": {}, "functions": {}})
+    );
     assert_valid(&schema, &none);
     let (code, printed, _) = empty.heki(&["snapshot"]);
     assert_eq!(code, 0);
     assert_valid(&schema, &serde_json::from_str(&printed).unwrap());
 
-    let p = project("schema_snapshot", "", &[("m.py", MUTATING)]);
+    // The package `t`, which the project distributes.
+    let p = project(
+        "schema_snapshot",
+        "[tool.heki.lint]\nextend-select = [\"MUT103\"]\n",
+        &[("t/__init__.py", ""), ("t/m.py", MUTATING)],
+    );
     assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
     let snapshot: Value = serde_json::from_str(&p.read(".heki-summary-snapshot.json")).unwrap();
     assert_valid(&schema, &snapshot);
-    assert_all_used(
-        &schema,
-        std::slice::from_ref(&snapshot),
-        "SnapshotEntry",
-        &[],
-    );
-    assert_eq!(declared_top(&schema).len(), 2);
+    for name in ["ApiSnapshot", "SnapshotEntry"] {
+        assert_all_used(&schema, std::slice::from_ref(&snapshot), name, &[]);
+    }
+    assert_eq!(declared_top(&schema).len(), 4);
 }
 
 /// A configuration that sets keys of every kind: the file the schema must accept and the reader

@@ -107,6 +107,7 @@ fn check_analyzed(
     let extras = CheckExtras {
         soundness_kb: &soundness_kb,
         snapshot: None,
+        covered: None,
         decls: None,
         project_patches_builtins: None,
         texts: None,
@@ -550,6 +551,7 @@ fn mut201_glob_writers_and_bad_targets() {
             &CheckExtras {
                 soundness_kb: &EffectiveSoundnessKb::load_builtin(PythonVersion::PY315).unwrap(),
                 snapshot: None,
+                covered: None,
         decls: None,
         project_patches_builtins: None,
         texts: None,
@@ -1052,6 +1054,7 @@ fn check_declared(
     let extras = CheckExtras {
         soundness_kb: &soundness_kb,
         snapshot: None,
+        covered: None,
         decls: Some(&decls),
         project_patches_builtins: None,
         texts: None,

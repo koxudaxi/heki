@@ -1183,9 +1183,48 @@ pub const ENGINE_REFUSES: Premise = Premise {
     decided_in: &["heki_env::regex::rust_regex_refusal"],
 };
 
+pub const PUBLIC_MODULE: Premise = Premise {
+    name: "Public module",
+    states: "the module is code of a package the project distributes, no part of its dotted name starts with an underscore, and it is no test module",
+    decided_in: &[
+        "heki_effect::code_kind::code_kind",
+        "heki_effect::resolver::public::public_module",
+    ],
+};
+
+pub const EVERY_EXPORT_KNOWN: Premise = Premise {
+    name: "Every export known",
+    states: "heki knows every name the module exports: it reads the module's `__all__` (a list or tuple of string literals, changed only by `+=`, `.extend`, `.append`, and `.remove` with literals, or the public names of its namespace), or the module has none, binds no global through `globals()` or `exec`, star-imports only project modules heki knows the same of, and its `__getattr__` raises for every name its tests do not decide",
+    decided_in: &["heki_effect::resolver::public::exported"],
+};
+
+pub const EVERY_MEMBER_KNOWN: Premise = Premise {
+    name: "Every member known",
+    states: "each class along the MRO of the class is a project class or one of `object`, `abc.ABC`, `typing.Generic`, and `typing.Protocol`, and none has a metaclass other than `type` and `abc.ABCMeta`, another decorator than `dataclass`, `total_ordering`, `unique`, `final`, and `runtime_checkable`, an attribute set by a name heki does not know, or a `__getattr__` or `__getattribute__`",
+    decided_in: &["heki_effect::resolver::public::members"],
+};
+
+pub const PARAMETERS_KNOWN: Premise = Premise {
+    name: "Parameters known",
+    states: "the function's name is bound to one definition, which no decorator that may change its parameters wraps, and which is no property or overload",
+    decided_in: &[
+        "heki_effect::ProjectDecls::binds_call_arguments",
+        "crate::snapshot::api::unit_api",
+    ],
+};
+
+pub const RECORDED_AND_GONE: Premise = Premise {
+    name: "Recorded",
+    states: "the summary snapshot records the module, the name, the member, or the parameters under the public path, and the project no longer gives it: no module of the project has the name, the module does not export the name, the class does not have the member, or a call the recorded parameters took fails or binds an argument to another parameter",
+    decided_in: &[
+        "crate::snapshot::api::imp107",
+        "crate::snapshot::signature::breaks",
+    ],
+};
+
 pub const LAZY_SERVED: Premise = Premise {
     name: "Served by the hook",
-    states: "the module's own `__getattr__` returns a value for the name, which no statement of the module binds: a test of the name against literals or a table, or a read of a table by the name, decides it (L1); or a hook a project factory makes serves it as a key of the table the call passes; a hook that may call `warn` gives no names a factory makes",
+    states: "the module's own `__getattr__` returns a value for the name, which no statement of the module binds: a test of the name against literals or a table (the string keys of a dict display, or the string literals of a tuple, list, or set display or of `frozenset` of a set display, bound once and changed nowhere), or a read of a table by the name, decides it (L1); or a hook a project factory makes serves it as a key of the table the call passes; a hook that may call `warn` gives no names a factory makes",
     decided_in: &[
         "heki_effect::resolver::getattr_exports::lazy_listing",
         "heki_effect::ProjectDecls::lazy_listing",
@@ -1209,8 +1248,8 @@ pub const LAZY_JOINED_AS_LIST: Premise = Premise {
 
 pub const LAZY_IN_ALL: Premise = Premise {
     name: "Listed in `__all__`",
-    states: "the module binds `__all__` once, on every path, to a tuple or an unchanged list of at most 4,096 string literals naming the name (L4)",
-    decided_in: &["heki_effect::resolver::stores::exported_names"],
+    states: "the module binds `__all__` once, on every path, to a tuple or list of at most 4,096 string literals naming the name, which only `+=` or `extend` of such a display, `append`, or `remove` on every path change (L4)",
+    decided_in: &["heki_effect::resolver::public::exported_names"],
 };
 
 pub const LAZY_NO_DIR: Premise = Premise {
@@ -1530,6 +1569,11 @@ pub const READONLY_PARAMETER: &[&Premise] = &[
 ];
 
 pub const ALL: &[&Premise] = &[
+    &PUBLIC_MODULE,
+    &EVERY_EXPORT_KNOWN,
+    &EVERY_MEMBER_KNOWN,
+    &PARAMETERS_KNOWN,
+    &RECORDED_AND_GONE,
     &LAZY_SERVED,
     &LAZY_BOUND_ON_READ,
     &LAZY_JOINED_AS_LIST,
@@ -1931,6 +1975,13 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
             &NO_DYNAMIC_LOADING,
         ],
         "IMP105" => &[&LAZY_SERVED, &LAZY_BOUND_ON_READ, &LAZY_JOINED_AS_LIST],
+        "IMP107" => &[
+            &PUBLIC_MODULE,
+            &EVERY_EXPORT_KNOWN,
+            &EVERY_MEMBER_KNOWN,
+            &PARAMETERS_KNOWN,
+            &RECORDED_AND_GONE,
+        ],
         "IMP106" => &[&LAZY_SERVED, &LAZY_IN_ALL, &LAZY_NO_DIR, &LAZY_NOT_HIDDEN],
         "IMP104" => &[
             &PACKAGE_CODE,

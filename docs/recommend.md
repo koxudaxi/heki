@@ -252,7 +252,8 @@ other rules are listed with the reason they stay out:
   published measurement covers only its heuristic reports;
 - experimental rules are listed apart, under "Optional", and never enabled;
 - a rule the configuration ignores stays ignored;
-- `MUT103` compares with a summary snapshot you save with `heki snapshot --write`;
+- `MUT103` compares with a summary snapshot you save with `heki snapshot --write` while the
+  configuration enables `MUT103`;
 - contract rules run when their contract is declared, so they are not listed here.
 
 ## Which contracts the block declares

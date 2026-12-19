@@ -357,7 +357,7 @@ fn named_rules(
 
 /// The selectors of `select` / `extend-select` that leave out opt-in rules they match, where
 /// that is likely not what was meant: `ALL`, which selects what no `select` selects, and a
-/// prefix that matches opt-in rules and no default rule (`IMP`).
+/// prefix that matches opt-in rules and no default rule (`IMP3`).
 fn unnamed_opt_in(rules: &'static [RuleMeta], lint: &LintConfig, cli: &Selectors) -> Vec<String> {
     let (select, extend) = selecting(lint, cli);
     select
@@ -925,10 +925,10 @@ mod tests {
         };
         let all = "Selection `ALL` selects the default rules, as no `select` does. Name an \
                    opt-in rule by its code or name to run it (`heki rule --all` lists them)";
-        // `IMP` matches opt-in and contract rules only; `ALL` selects the default set.
-        let imp = sel(&plain, &["IMP"], &["ALL"], &[]);
-        assert!(!imp.is_enabled("IMP101") && imp.is_enabled("IMP201"));
-        assert_eq!(imp.warnings(), [hint("IMP"), all.to_owned()]);
+        // `IMP3` matches opt-in rules only; `ALL` selects the default set.
+        let imp = sel(&plain, &["IMP3"], &["ALL"], &[]);
+        assert!(!imp.is_enabled("IMP302") && imp.is_enabled("IMP107"));
+        assert_eq!(imp.warnings(), [hint("IMP3"), all.to_owned()]);
         assert_eq!(sel(&plain, &[], &["all"], &[]).warnings().len(), 1);
         // A prefix that selects a default rule, one that matches no opt-in rule (`MUT2`, the
         // contract rules), a code, a name, and `ignore` do not warn.

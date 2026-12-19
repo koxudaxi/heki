@@ -93,12 +93,12 @@ fn all_and_a_prefix_that_selects_no_default_rule_warn() {
         ),
         "{err}"
     );
-    // `IMP` matches opt-in and contract rules only.
-    let (code, out, err) = check(&["--select", "IMP"]);
+    // `IMP3` matches opt-in rules only.
+    let (code, out, err) = check(&["--select", "IMP3"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(
         err.contains(
-            "warning: Selection `IMP` selects no default rule: `IMP` and other prefixes select \
+            "warning: Selection `IMP3` selects no default rule: `IMP3` and other prefixes select \
              only the default rules and the contract rules."
         ),
         "{err}"

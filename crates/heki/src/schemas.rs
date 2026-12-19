@@ -53,8 +53,8 @@ pub(crate) fn json_schema(target: JsonSchemaTarget) -> String {
             published_schema::<Vec<Diagnostic>>("check-1", "heki check --output-format json")
         }
         T::ReportSuppressed1 => crate::suppressed::schema(),
-        T::SummarySnapshot1 => published_schema::<SummarySnapshot>(
-            "summary-snapshot-1",
+        T::SummarySnapshot2 => published_schema::<SummarySnapshot>(
+            "summary-snapshot-2",
             "heki snapshot, the summary snapshot file",
         ),
         T::Baseline1 => heki_diagnostics::baseline_schema(BaselineVersion::V1),

@@ -431,7 +431,12 @@ An `allow-calls`, `allow-writes`, or `allow-reads` entry can say why it is allow
 
 ## 📸 Public API effect changes across pull requests
 
-A change in what a public function does is worth a review even when no rule fires: it starts changing an argument, or doing network I/O. `heki snapshot` saves the effect summaries of the project, and `MUT103` ([`summary-effect-regression`](rules/summary-effect-regression.md), heuristic, opt-in) reports each function that gained an effect since.
+A change in what a public function does is worth a review even when no rule fires: it starts changing an argument, or doing network I/O. With `MUT103` ([`summary-effect-regression`](rules/summary-effect-regression.md), heuristic, opt-in) enabled in the configuration, `heki snapshot` saves the effect summaries of the project's public functions (what its packages export and the methods of their exported classes, as [Effect snapshots](adoption.md#effect-snapshots-mut103) defines them), and `MUT103` reports each function that gained an effect since.
+
+```toml
+[tool.heki.lint]
+extend-select = ["MUT103"]
+```
 
 ```console
 $ heki snapshot --write    # writes .heki-summary-snapshot.json

@@ -18702,6 +18702,16 @@ impl Session {
         Self::start_with(name, EDGE_CONFIG, edge_files(), true)
     }
 
+    /// A project distributing the package `lib`, with the summary snapshot of its public
+    /// interface (`IMP107`).
+    fn start_interface(name: &str) -> Self {
+        let files = vec![
+            ("lib/__init__.py", INTERFACE_INIT.to_owned()),
+            ("lib/_impl.py", INTERFACE_IMPL.to_owned()),
+        ];
+        Self::start_with(name, "[project]\nname = \"lib\"\n", files, true)
+    }
+
     /// A session over `files` with the configuration `config`; `snapshot`: the effect summaries
     /// are saved (`heki snapshot --write`) before the server starts, for `MUT103`.
     fn start_with(
@@ -19642,6 +19652,10 @@ const PING: &str = "from app import pong\n\n\ndef f(n, seen):\n    if n:\n      
 const PONG: &str = "from app import ping\n\n\ndef g(n, seen):\n    if n:\n        return ping.f(n - 1, seen)\n    return 0\n";
 // A public function writing to the output, in the effect snapshot.
 const SAY: &str = "def say(text):\n    print(text)\n";
+// Two functions of a private module a public one exports, in the effect snapshot.
+const EXPORTED_API: &str = "from app._shapes import grow as grow, shrink as shrink\n";
+const EXPORTED_IMPL: &str =
+    "def grow(items):\n    return list(items)\n\n\ndef shrink(items):\n    return list(items)\n";
 // An `async def` reaching a blocking call in another file, with a comment above the call.
 const SLOW: &str = "import time\n\n\ndef wait():\n    #x\n    time.sleep(1)\n";
 const HANDLER: &str = "from app.slow import wait\n\n\nasync def handle():\n    wait()\n";
@@ -19689,6 +19703,8 @@ fn edge_files() -> Vec<(&'static str, String)> {
         ("app/ping.py", PING),
         ("app/pong.py", PONG),
         ("app/say.py", SAY),
+        ("app/api.py", EXPORTED_API),
+        ("app/_shapes.py", EXPORTED_IMPL),
         ("app/slow.py", SLOW),
         ("app/handler.py", HANDLER),
         ("app/dup.py", DUP_MODULE),
@@ -19922,6 +19938,61 @@ fn steps_recursive_snapshot() -> Vec<Step> {
             vec![save("app/say.py", &format!("{SAY}    print(text)\n"))],
         )
         .absent(&[("app/say.py", "MUT103")]),
+    ]
+}
+
+/// `MUT103` on a function of a private module, public while another module exports it: the
+/// server checks the function's file again when the exporting module starts or stops exporting
+/// it, by its imports or by its `__all__` alone.
+fn steps_exported_snapshot() -> Vec<Step> {
+    // The package imports both functions and lists some in `__all__`: only the list changes.
+    let listed =
+        |names: &str| format!("from app._shapes import grow, shrink\n\n__all__ = {names}\n");
+    let changed = EXPORTED_IMPL.replace(
+        "def shrink(items):\n    return list(items)\n",
+        "def shrink(items):\n    items.pop()\n    return list(items)\n",
+    );
+    vec![
+        Step::new(
+            "the package stops exporting a function",
+            vec![save("app/api.py", "from app._shapes import grow as grow\n")],
+        )
+        .absent(&[("app/_shapes.py", "MUT103")]),
+        Step::new(
+            "the function no package exports starts changing its argument",
+            vec![save("app/_shapes.py", &changed)],
+        )
+        .absent(&[("app/_shapes.py", "MUT103")]),
+        Step::new(
+            "the package exports it again",
+            vec![save("app/api.py", EXPORTED_API)],
+        )
+        .present(&[("app/_shapes.py", "MUT103")]),
+        Step::new(
+            "it stops changing its argument",
+            vec![save("app/_shapes.py", EXPORTED_IMPL)],
+        )
+        .absent(&[("app/_shapes.py", "MUT103")]),
+        Step::new(
+            "it changes its argument again",
+            vec![save("app/_shapes.py", &changed)],
+        )
+        .present(&[("app/_shapes.py", "MUT103")]),
+        Step::new(
+            "the package's `__all__` leaves it out",
+            vec![save("app/api.py", &listed(r#"["grow"]"#))],
+        )
+        .absent(&[("app/_shapes.py", "MUT103")]),
+        Step::new(
+            "the package's `__all__` lists it again",
+            vec![save("app/api.py", &listed(r#"["grow", "shrink"]"#))],
+        )
+        .present(&[("app/_shapes.py", "MUT103")]),
+        Step::new(
+            "the package's `__all__` leaves it out once more",
+            vec![save("app/api.py", &listed(r#"["grow"]"#))],
+        )
+        .absent(&[("app/_shapes.py", "MUT103")]),
     ]
 }
 
@@ -20160,6 +20231,7 @@ sessions!(layout, Session::start_layout, {
     unread_module: steps_unread_module,
     boundary_calls: steps_boundary_calls,
     recursive_snapshot: steps_recursive_snapshot,
+    exported_snapshot: steps_exported_snapshot,
     moved_lines: steps_moved_lines,
     discarded_buffer: steps_discarded_buffer,
     src_layout: steps_src_layout,
@@ -20168,6 +20240,49 @@ sessions!(layout, Session::start_layout, {
     forwarded_generator: steps_forwarded_generator,
     swapped_calls: steps_swapped_calls,
     baseline: steps_baseline,
+});
+
+// ------------------------------------------------ the public interface of a package (`IMP107`)
+
+const INTERFACE_INIT: &str = "from lib._impl import fetch as fetch, parse as parse\n";
+const INTERFACE_IMPL: &str =
+    "def fetch(url, timeout=None):\n    return url\n\n\ndef parse(text):\n    return text\n";
+
+/// `IMP107`: the server reports what the summary snapshot records and the package no longer
+/// gives, in the file that lost it, and drops the report once it is back.
+fn steps_public_api() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a parameter loses its default",
+            vec![save(
+                "lib/_impl.py",
+                &INTERFACE_IMPL.replace("timeout=None", "timeout"),
+            )],
+        )
+        .present(&[("lib/_impl.py", "IMP107")]),
+        Step::new(
+            "the default is back",
+            vec![save("lib/_impl.py", INTERFACE_IMPL)],
+        )
+        .absent(&[("lib/_impl.py", "IMP107")]),
+        Step::new(
+            "the package stops exporting a function",
+            vec![save(
+                "lib/__init__.py",
+                "from lib._impl import fetch as fetch\nfrom lib._impl import parse\n",
+            )],
+        )
+        .present(&[("lib/__init__.py", "IMP107")]),
+        Step::new(
+            "it exports the function again",
+            vec![save("lib/__init__.py", INTERFACE_INIT)],
+        )
+        .absent(&[("lib/__init__.py", "IMP107")]),
+    ]
+}
+
+sessions!(interface, Session::start_interface, {
+    public_api: steps_public_api,
 });
 
 // ------------------------------------------- a project below a Git working tree (session 3)
