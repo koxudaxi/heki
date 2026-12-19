@@ -11700,15 +11700,36 @@ impl ProjectDecls {
     }
 
     /// Where [`Self::member_type`] takes the type of reading `attr` on an instance of `class`.
+    /// A read finds the first binding of the name along the MRO: a class body before a
+    /// getter's class binding it otherwise than with its own `def` ([`Self::own_binding`],
+    /// `client = Local()` in a subclass or a mixin) hides the getter as far as
+    /// [`Self::hiding_binding_value`] says.
     fn member_read(&self, class: &str, attr: &str, skip_self: bool) -> Option<MemberRead> {
         self.read(|k| k.note(KeyKind::PropertyName, attr));
         let property = self.property_names.contains(attr);
-        for c in self.mro(class).iter().skip(usize::from(skip_self)) {
-            if property && let Some(key) = self.own_method(c, attr) {
-                let getter = self.function_decl(&key);
-                return Some(MemberRead::Declared(getter.and_then(|d| {
-                    self.getter_value(d, class, attr, skip_self).cloned()
-                })));
+        let mut hiding: Option<&str> = None;
+        let mro = self.mro(class);
+        for c in mro.iter().skip(usize::from(skip_self)) {
+            if property {
+                match self.own_binding(c, attr) {
+                    Own::Method(key) | Own::Partly(key) | Own::Declared(key)
+                        if self.own_method(c, attr).as_ref() == Some(&key) =>
+                    {
+                        let getter = self.function_decl(&key);
+                        let value = getter.and_then(|d| {
+                            let value = self.getter_value(d, class, attr, skip_self)?;
+                            match hiding {
+                                None => Some(value.clone()),
+                                Some(h) => self.hiding_binding_value(h, attr, &key, d, value),
+                            }
+                        });
+                        return Some(MemberRead::Declared(value));
+                    }
+                    Own::Unbound => {}
+                    _ => {
+                        hiding.get_or_insert(c);
+                    }
+                }
             }
             let Some(decl) = self.class(c) else {
                 continue;
@@ -11734,6 +11755,54 @@ impl ProjectDecls {
             }
         }
         None
+    }
+
+    /// What a read finds through the getter `key` (`getter`, giving `value`) where the body of
+    /// the project class `binder` binds `attr` before it along the MRO. A binding naming that
+    /// getter (`client = Base.client`, also through a subclass of `Base` or from another module)
+    /// holds the same property. Otherwise a getter without a return annotation gives nothing:
+    /// what it returns says nothing of the other object. An annotated one gives its annotation,
+    /// which type checkers hold a class attribute over the property to, unless the binding is
+    /// a call of a project class that does not derive from the annotated project class
+    /// (`client = Local()` over `-> Remote`) and whose instances are what the call makes and
+    /// what a read of the attribute gives: no class of its MRO defines `__new__` or `__get__`
+    /// (a lazy descriptor), has a metaclass heki does not know, or is a base outside the
+    /// project but a plain one.
+    fn hiding_binding_value(
+        &self,
+        binder: &str,
+        attr: &str,
+        key: &FuncKey,
+        getter: &FunctionDecl,
+        value: &Ty,
+    ) -> Option<Ty> {
+        let named = self.class(binder).and_then(|d| d.named_attrs.get(attr));
+        let fqn = key.fqn();
+        let names_getter = matches!(self.own_binding(binder, attr), Own::Method(k) if k == *key)
+            || (named.and_then(|n| n.body.as_deref())).is_some_and(|n| self.canonical(n) == fqn);
+        if names_getter {
+            return Some(value.clone());
+        }
+        let declared = getter.property_type.as_ref()?;
+        let plain = |class: &str| {
+            ["__new__", "__get__"].into_iter().all(|name| {
+                let read = self.attr_read(class, name);
+                read.bases_known && !read.declared && !read.custom_metaclass
+            })
+        };
+        let callee = named.and_then(|n| n.body_call.as_deref());
+        let other = callee
+            .zip(declared.obj())
+            .is_some_and(|(callee, annotated)| {
+                let (callee, annotated) =
+                    (self.canonical(callee), self.canonical(&annotated.class));
+                self.is_project_class(&callee)
+                    && plain(&callee)
+                    && self.is_project_class(&annotated)
+                    && !self.is_protocol(&annotated)
+                    && !self.derives_from(&callee, &annotated)
+            });
+        (!other).then(|| value.clone())
     }
 
     /// Whether a read of `attr` on an instance of `class` has the type of what the project's
