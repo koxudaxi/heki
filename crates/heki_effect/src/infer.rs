@@ -639,6 +639,11 @@ impl Inferred {
         }
     }
 
+    /// The variables whose type heki knows ([`Self::ty`]).
+    pub(crate) fn typed(&self) -> impl Iterator<Item = (VarId, &Ty)> {
+        ((0u32..).map(VarId).take(self.facts.len())).filter_map(|v| Some((v, self.ty(v)?)))
+    }
+
     /// The type of a read in a guarded block, preserving a narrower copy just
     /// as the transfer for an explicit attribute load does.
     pub(crate) fn ty_in(&self, bb: BlockId, var: VarId) -> Option<&Ty> {

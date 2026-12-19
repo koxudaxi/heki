@@ -2153,6 +2153,9 @@ pub struct RootPackage {
 }
 
 impl RootPackage {
+    /// The module heki takes the package's `__init__.py` for.
+    pub const FILE: &'static str = "__init__";
+
     /// The module of the package that the absolute name `name` gives by the package's own name:
     /// `a.b` for `tools.a.b`. `None` when `name` does not start with it or goes on with no module
     /// of the package: the package itself, or another package of its name (a library).
@@ -2160,6 +2163,16 @@ impl RootPackage {
         let module = (name.strip_prefix(self.name.as_deref()?)?).strip_prefix('.')?;
         let first = module.split('.').next().unwrap_or(module);
         listed(&self.modules, first).then_some(module)
+    }
+
+    /// The name heki gives the object the absolute name `name` names by the package's own name:
+    /// `a.f` for `tools.a.f`, and a name of its `__init__.py` ([`Self::FILE`]) for the package
+    /// itself and for one that goes on with no module of it. `None` for any other name.
+    pub fn own_object(&self, name: &str) -> Option<String> {
+        let rest = name.strip_prefix(self.name.as_deref()?)?;
+        (rest.is_empty() || rest.starts_with('.')).then(|| {
+            (self.own_module(name)).map_or_else(|| format!("{}{rest}", Self::FILE), str::to_owned)
+        })
     }
 
     /// Whether `from <package> import <name>` takes a module of this package: `package` is its

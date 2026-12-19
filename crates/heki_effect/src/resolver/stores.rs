@@ -4106,7 +4106,7 @@ struct Classifier<'c, 'f> {
     cx: &'c TypeCtx<'c>,
     decls: &'c ModuleDecls,
     s: &'c StoringFn<'f>,
-    types: &'c Inferred,
+    types: StoreTypes<'c>,
     /// The inferred values: the callees, and the string constants naming attributes.
     vals: FxHashMap<VarId, crate::resolver::Val>,
     declared: &'c dyn Fn(&str) -> Option<Ty>,
@@ -4115,6 +4115,28 @@ struct Classifier<'c, 'f> {
     walks: Walks,
     /// The answers of [`Self::may_be_handed`] by value: many stores of one value walk it once.
     handed: RefCell<FxHashMap<VarId, bool>>,
+}
+
+/// The types the classifier reads: those inferred, but that of `receivers` for what one of them
+/// holds ([`Classifier::by_own_names`]). The value a store binds keeps its own
+/// ([`Inferred::stored`]).
+struct StoreTypes<'c> {
+    inferred: &'c Inferred,
+    receivers: FxHashMap<VarId, Ty>,
+}
+
+impl std::ops::Deref for StoreTypes<'_> {
+    type Target = Inferred;
+
+    fn deref(&self) -> &Inferred {
+        self.inferred
+    }
+}
+
+impl StoreTypes<'_> {
+    fn ty(&self, v: VarId) -> Option<&Ty> {
+        (self.receivers.get(&v)).or_else(|| Inferred::ty(self.inferred, v))
+    }
 }
 
 impl<'c, 'f> Classifier<'c, 'f> {
@@ -4130,7 +4152,10 @@ impl<'c, 'f> Classifier<'c, 'f> {
             cx,
             decls,
             s,
-            types,
+            types: StoreTypes {
+                inferred: types,
+                receivers: FxHashMap::default(),
+            },
             vals: types.vals(),
             declared,
             unfixed,
@@ -4140,10 +4165,41 @@ impl<'c, 'f> Classifier<'c, 'f> {
         }
     }
 
+    /// This classifier reading what the function names by the own name of a project root that is
+    /// a package as the project's ([`TypeCtx::stored_by_own_name`]), which inference takes for a
+    /// library's: what it stores there is stored in the project too. `None` when the function
+    /// names nothing so.
+    fn by_own_names(&self) -> Option<Self> {
+        self.cx.root?;
+        let own = |name: &str| self.cx.stored_by_own_name(name);
+        let receivers: FxHashMap<VarId, Ty> = (self.types.typed())
+            .filter_map(|(v, t)| Some((v, t.renamed(&own)?)))
+            .collect();
+        (!receivers.is_empty()).then(|| Self {
+            types: StoreTypes {
+                receivers,
+                ..self.types
+            },
+            vals: self.vals.clone(),
+            budget: Budget::of_function("store targets by the root's name", self.s.f),
+            walks: Walks::of(self.s.f),
+            handed: RefCell::default(),
+            ..*self
+        })
+    }
+
     /// Join the function's stores into the module's (`own`) and into what the module stores
     /// into other modules (`foreign`). Whether some of its stores wait for a receiver's type
     /// ([`Self::waits`]): they join nothing ([`Self::classify_waiting`]).
     fn classify(&self, own: &mut Joins, foreign: &mut Foreign) -> bool {
+        if let Some(by_own_names) = self.by_own_names() {
+            by_own_names.join_stores(own, foreign);
+        }
+        self.join_stores(own, foreign)
+    }
+
+    /// [`Self::classify`] for the receivers as this classifier reads them.
+    fn join_stores(&self, own: &mut Joins, foreign: &mut Foreign) -> bool {
         let f = self.s.f;
         let mut waiting = false;
         let mut out = Sink { own, foreign };
@@ -4663,7 +4719,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     if changes.aliased_by.contains_key(&dst)
             );
             let change = Change::of(&inst.kind).filter(|_| !changed_again);
-            added.join(&change.map_or_else(Added::unknown, |(_, c)| Added::of(&c, self.types)));
+            added.join(
+                &change.map_or_else(Added::unknown, |(_, c)| Added::of(&c, self.types.inferred)),
+            );
         }
         added
     }

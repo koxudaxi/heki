@@ -20781,6 +20781,51 @@ fn lsp_diagnostics_equal_a_full_check_in_a_root_that_is_a_package() {
     run_steps(s, &steps);
 }
 
+// A store by the name of the root package reads the module it names: an edit of that module, or of
+// what the `__init__.py` binds, changes what the store replaces.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_with_stores_by_the_name_of_the_root_package() {
+    let client = "import time\n\n\nclass Base:\n    def get(self):\n        time.sleep(1)\n\n\nclass Client(Base):\n    pass\n\n\ndef quiet(self):\n    pass\n";
+    let files = vec![
+        ("__init__.py", String::new()),
+        ("slow.py", client.to_owned()),
+        (
+            "patches.py",
+            "import proj\nimport proj.slow\n\nproj.slow.Client.get = proj.slow.quiet\n".to_owned(),
+        ),
+        (
+            "reader.py",
+            "from .slow import Client\n\n\nasync def handler():\n    Client().get()\n".to_owned(),
+        ),
+    ];
+    let config = [("repo/proj/heki.toml", "[lint]\nheuristic = true\n")];
+    let s = Session::start_below_working_tree("lsp_oracle_root_package_stores", &config, files);
+    let by_package = "import proj\n\nproj.Client.get = print\n";
+    let steps = [
+        Step::new("initial index", Vec::new()).present(&[("reader.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the class is another module's",
+            vec![save("slow.py", "from .fast import Client, quiet\n")],
+        ),
+        Step::new(
+            "that module appears",
+            vec![Action::Create("fast.py", client.to_owned())],
+        ),
+        Step::new("the class is back", vec![save("slow.py", client)]),
+        Step::new(
+            "the store names the package alone",
+            vec![save("patches.py", by_package)],
+        ),
+        Step::new(
+            "the package binds the class",
+            vec![save("__init__.py", "from .slow import Client\n")],
+        )
+        .present(&[("reader.py", "EFF101 [heuristic]")]),
+        Step::new("it binds it no more", vec![save("__init__.py", "")]),
+    ];
+    run_steps(s, &steps);
+}
+
 // Deleting the configuration the folder was loaded with reloads it with the one `heki check`
 // finds now, above the folder, and a new one in the folder takes over again.
 #[test]

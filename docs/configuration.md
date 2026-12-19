@@ -146,7 +146,8 @@ module each one loads:
 | `from scripts.a import f`, `from scripts import a`, `import scripts.a` | `a`, by the name of the directory | not followed |
 
 A rule about calls, such as `EFF101`, says nothing about a call through the last form. Check the
-directory above (`heki check .` beside a configuration there) for these, or import relatively.
+directory above (`heki check .` beside a configuration there) for these, or import relatively. A store
+through it counts: after `scripts.a.f = g`, a call of `f` that heki follows is no exact report.
 
 When the directory above is a package too (`app/scripts/` beside `app/__init__.py`), the name is
 `app.scripts.a`. These imports name something else: one that goes on with no module of the
