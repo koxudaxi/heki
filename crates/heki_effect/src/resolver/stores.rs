@@ -7037,7 +7037,7 @@ impl ProjectDecls {
     /// holds: it stores into the name or changes its object in place
     /// ([`Self::global_stored_elsewhere`]), deletes it, or binds it again
     /// ([`Self::rebound_elsewhere`]). A display its own module fixes is then fixed no longer.
-    pub(super) fn table_changed_elsewhere(&self, m: &ModuleDecls, fqn: &str, asker: Asker) -> bool {
+    pub(crate) fn table_changed_elsewhere(&self, m: &ModuleDecls, fqn: &str, asker: Asker) -> bool {
         self.global_stored_elsewhere(m, fqn, asker)
             || self.rebound_elsewhere(fqn, asker)
             || self.handed_on_elsewhere(fqn, asker)

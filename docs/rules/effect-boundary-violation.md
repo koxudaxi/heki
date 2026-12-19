@@ -86,7 +86,8 @@ count for a read.
     attribute read the ecosystem catalog tags `environment` (`os.getenv`, `platform.system`,
     `importlib.util.find_spec`, `os.environ`, `sys.platform`, `sys.version_info`, ...). A call of `importlib.import_module` or
     `importlib.util.find_spec` that imports a module of the project reads no environment: every
-    text its name may hold names a project module (`"pkg.config"`, a module constant), or
+    text its name may hold names a project module (`"pkg.config"`, a module constant, a value of
+    a module's table of strings, a string the parameter's `Literal` annotation allows), or
     starts with a project package and a dot (`f"pkg.parser.{name}"`, `"pkg.parser." + name`),
     and the packages along the name lead the import to the project's module, or under the
     package to the project's directories alone: a package whose `__path__` a module of the

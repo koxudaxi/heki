@@ -231,6 +231,10 @@ Exact claims hold in every run consistent with ten assumptions:
   A function declared `-> TypeIs[C]` or `-> TypeGuard[C]` is an annotation of its first
   positional argument where a call of it is true (`C`), and for `TypeIs` where it is false (no
   `C`, read only when `C` names whole classes): heki does not check its body.
+  A parameter annotated with a `Literal` of strings holds one of them: the names a write under
+  a computed name (`setattr(obj, name, v)`) may take, and those a by-name import
+  (`importlib.import_module(name)`) may take, there also through a type alias the module binds
+  once (`Kind = Literal["a", "b"]`).
   Rewrites never rely on annotations.
 - **R3**: the ecosystem catalog describes the library, an effect with its condition.
 - **R4**: imports resolve as configured.

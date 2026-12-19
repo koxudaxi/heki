@@ -150,7 +150,7 @@ app/domain/orders.py:2:31: IMP201 (import-boundary-violation) [error, heuristic]
 Found 1 error(s) in 5 file(s) (1 heuristic).
 ```
 
-The run exits with code 1. A table can also list `allow-imports` (with `<stdlib>` for the standard library) so that everything else is forbidden. With `unresolved = "report"` (`heki check` warns when `IMP202` does not run), an import whose module heki cannot name is reported as `IMP202`.
+The run exits with code 1. A table can also list `allow-imports` (with `<stdlib>` for the standard library) so that everything else is forbidden. With `unresolved = "report"` (`heki check` warns when `IMP202` does not run), an import whose module heki cannot name is reported as `IMP202`. A by-name import of an item of a module's table of module names (`importlib.import_module(_LOADERS[kind])`), or of a parameter annotated with a `Literal` of them, names those modules.
 
 With `module-reads = "report"`, a contract also counts a module that the importer reaches by value without importing it: a submodule read through its package (`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, `sys.modules["pkg._impl"]`, or a call returning the module. Each is reported under `IMP201` as a read (`` `f` reads `pkg._impl` by value ``), with the module as its target, so an import and a read of it in one function share one baseline entry. A read keeps the timing an import in its place has: under `if TYPE_CHECKING:` it counts only with `type-checking = "report"`, and `reach = "import-time"` counts only the reads of the module body. Tier: heuristic, experimental, contract ([Modules reached by value](contracts/imports.md#modules-reached-by-value)).
 

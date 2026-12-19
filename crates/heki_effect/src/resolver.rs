@@ -2812,6 +2812,11 @@ pub struct ModuleDecls {
     /// [`ProjectDecls::metadata_type_name`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub metadata_type_names: BTreeSet<String>,
+    /// The type aliases of the module that allow only strings, a `Literal` of them (`Kind =
+    /// Literal["a", "b"]`), by name, with the strings ([`type_names`]): what a parameter
+    /// annotated with the name holds.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub literal_type_names: BTreeMap<String, Box<[String]>>,
     /// The module globals the module stores or deletes (in its body, or in a function after
     /// `global name`) that are no runtime import, class, or function of it: its own objects,
     /// of a value heki may not know ([`Symbol::Unknown`]), never a builtin of the same name.
@@ -20666,6 +20671,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     type_names: BTreeMap::new(),
     nullable_type_names: BTreeSet::new(),
     metadata_type_names: BTreeSet::new(),
+    literal_type_names: BTreeMap::new(),
     unknown_globals: BTreeSet::new(),
     rebound_imports: None,
     small_globals: BTreeMap::new(),

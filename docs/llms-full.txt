@@ -3769,7 +3769,7 @@ app/render.py:5:19: EFF201 (effect-boundary-violation) [error, heuristic] `rende
 Found 1 error(s) in 3 file(s) (1 heuristic).
 ```
 
-The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-net`, `blocking-db`, `sleep`, `mutates-params`, `reads-environment`, `reads-environment-variables` (its part reading the environment variables), `import-probes`, `writes-environment-variables` (calling `os.putenv`, or changing an entry of `os.environ`, directly, through a callee, or with `monkeypatch.setenv`), and `nondeterminism` (calling what reads the clock or draws a random value, such as `datetime.datetime.now` or `uuid.uuid4`). [`effect-boundaries`](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries) lists them all with their extra keys.
+The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-net`, `blocking-db`, `sleep`, `mutates-params`, `reads-environment`, `reads-environment-variables` (its part reading the environment variables), `import-probes`, `writes-environment-variables` (calling `os.putenv`, or changing an entry of `os.environ`, directly, through a callee, or with `monkeypatch.setenv`), and `nondeterminism` (calling what reads the clock or draws a random value, such as `datetime.datetime.now` or `uuid.uuid4`). An `importlib.import_module` call reads no environment when every name it may take is one of the project's modules: a string constant, a value of a module's table of strings (`_LOADERS[kind]`), or a string the parameter's `Literal` annotation allows. [`effect-boundaries`](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries) lists them all with their extra keys.
 
 A blocking call in an `async def` that the boundary forbids and that `EFF101` or `EFF105` reports too through the same calls is one report: the boundary's `EFF201` report of that call takes the place of theirs at that place, exact and an error where theirs is, also under `fail = false`, for a call the `async def` makes itself. An exact report through helpers stays beside the boundary's, as another implementation or an allowed helper may make the call, and so does another blocking call at the same place. A comment suppressing only `EFF201` there, or a run in which `EFF201` does not run on the file, leaves their reports as with no contract. Tier: heuristic, contract ([`EFF201`](https://heki.koxudaxi.dev/rules/effect-boundary-violation/)), with the tier of the reports it takes the place of.
 
@@ -4044,7 +4044,7 @@ app/domain/orders.py:2:31: IMP201 (import-boundary-violation) [error, heuristic]
 Found 1 error(s) in 5 file(s) (1 heuristic).
 ```
 
-The run exits with code 1. A table can also list `allow-imports` (with `<stdlib>` for the standard library) so that everything else is forbidden. With `unresolved = "report"` (`heki check` warns when `IMP202` does not run), an import whose module heki cannot name is reported as `IMP202`.
+The run exits with code 1. A table can also list `allow-imports` (with `<stdlib>` for the standard library) so that everything else is forbidden. With `unresolved = "report"` (`heki check` warns when `IMP202` does not run), an import whose module heki cannot name is reported as `IMP202`. A by-name import of an item of a module's table of module names (`importlib.import_module(_LOADERS[kind])`), or of a parameter annotated with a `Literal` of them, names those modules.
 
 With `module-reads = "report"`, a contract also counts a module that the importer reaches by value without importing it: a submodule read through its package (`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, `sys.modules["pkg._impl"]`, or a call returning the module. Each is reported under `IMP201` as a read (`` `f` reads `pkg._impl` by value ``), with the module as its target, so an import and a read of it in one function share one baseline entry. A read keeps the timing an import in its place has: under `if TYPE_CHECKING:` it counts only with `type-checking = "report"`, and `reach = "import-time"` counts only the reads of the module body. Tier: heuristic, experimental, contract ([Modules reached by value](https://heki.koxudaxi.dev/contracts/imports/#modules-reached-by-value)).
 
@@ -12179,6 +12179,10 @@ Exact claims hold in every run consistent with ten assumptions:
   A function declared `-> TypeIs[C]` or `-> TypeGuard[C]` is an annotation of its first
   positional argument where a call of it is true (`C`), and for `TypeIs` where it is false (no
   `C`, read only when `C` names whole classes): heki does not check its body.
+  A parameter annotated with a `Literal` of strings holds one of them: the names a write under
+  a computed name (`setattr(obj, name, v)`) may take, and those a by-name import
+  (`importlib.import_module(name)`) may take, there also through a type alias the module binds
+  once (`Kind = Literal["a", "b"]`).
   Rewrites never rely on annotations.
 - **R3**: the ecosystem catalog describes the library, an effect with its condition.
 - **R4**: imports resolve as configured.

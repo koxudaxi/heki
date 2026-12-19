@@ -1,5 +1,6 @@
 //! The module-level names an annotation reads as the type they name, though they are no class
-//! ([`ModuleDecls::type_names`]: type aliases and bound type variables), and the text of the type
+//! ([`ModuleDecls::type_names`]: type aliases and bound type variables, and
+//! [`ModuleDecls::literal_type_names`]), and the text of the type
 //! expression a value spells ([`type_expression_text`]), which reads as the same text in an
 //! annotation does: the value of an alias, the bound of a type variable, and the type
 //! `typing.cast` names.
@@ -47,6 +48,11 @@ pub(super) fn type_names(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         let Some(alias) = alias_value(input, &shape, decls, annotation, value) else {
             continue;
         };
+        if let Some(strings) = super::literal_strings(&alias.text) {
+            decls
+                .literal_type_names
+                .insert(name.to_owned(), strings.into());
+        }
         if let Some(ty) = decls.resolve_annotation_ty(&alias.text) {
             let nullable = decls.admits_none(&alias.text);
             if alias.metadata {

@@ -490,6 +490,11 @@ pub struct ModuleConstants {
     /// ...)`): a tuple is immutable too. Aliases and items share the texts.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub str_tuples: BTreeMap<String, Arc<[Arc<str>]>>,
+    /// The values of the [`Self::tables`] bound to a dict display, or a mapping proxy of one,
+    /// whose every value is a string constant, in the order of its entries (`_LOADERS = {"enum":
+    /// ".enum"}`): what reading an item of the table gives, whatever the key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub str_tables: BTreeMap<String, Arc<[Arc<str>]>>,
     /// Boolean constants (`_IS_SYNC = False`), and `typing.TYPE_CHECKING`, which is false
     /// whenever the code runs: a name bound to it by `from typing import TYPE_CHECKING`, and
     /// `t.TYPE_CHECKING` for a name `t` bound to `import typing` (the dotted key).
@@ -1687,6 +1692,30 @@ impl<'a> FnIndex<'a> {
     /// when `returned_grows`.
     pub fn changed_vars(&self, returned_grows: bool, change: Change) -> FxHashSet<VarId> {
         let ops = self.escaping_operands(returned_grows, &FxHashSet::default(), change);
+        let budget = Budget::of_function("heki_ir::facts::FnIndex::grown_vars", self.f);
+        self.alias_sources(&budget, ops)
+    }
+
+    /// [`Self::changed_vars`] with every value bound to a name of the function: the attributes a
+    /// class body binds. A binding is the named copy the builder makes of the value it stores
+    /// (`handlers = HANDLERS`), or the read of a name the body binds itself before it binds it
+    /// (`LoadName`), which a binding of the same name keeps (`HANDLERS = HANDLERS`). A load of
+    /// a global is named for what it reads, and a new object built from it (`handlers =
+    /// {**HANDLERS}`, `HANDLERS.copy()`) is no alias of it.
+    pub fn changed_or_bound_vars(&self, change: Change) -> FxHashSet<VarId> {
+        let mut ops = self.escaping_operands(true, &FxHashSet::default(), change);
+        let f = self.f;
+        ops.extend(
+            (0..f.var_names.len())
+                .map(|i| VarId(i as u32))
+                .filter(|&v| {
+                    f.var_name(v).is_some()
+                        && matches!(
+                            self.shape.inst(v).map(|i| &i.kind),
+                            Some(InstKind::Copy { .. } | InstKind::LoadName { .. })
+                        )
+                }),
+        );
         let budget = Budget::of_function("heki_ir::facts::FnIndex::grown_vars", self.f);
         self.alias_sources(&budget, ops)
     }
@@ -3853,6 +3882,24 @@ impl SharedTexts {
         self.tuples.insert(*dst, items.clone());
         Some(items)
     }
+
+    /// The values of the dict display of string constants `v` holds, also through a mapping
+    /// proxy of it, in the order of its entries.
+    fn dict_values(&mut self, ix: &FnIndex<'_>, v: VarId) -> Option<Arc<[Arc<str>]>> {
+        let shown = match table_wrapper(ix, v) {
+            Some((arg, TableWrapper::MappingProxy)) => arg,
+            _ => v,
+        };
+        let InstKind::DictLiteral { entries, .. } = &ix.source(shown)?.kind else {
+            return None;
+        };
+        (entries.iter())
+            .map(|entry| match entry {
+                DictEntry::KeyValue { value, .. } => self.text(ix, *value),
+                DictEntry::Unpack { .. } => None,
+            })
+            .collect()
+    }
 }
 
 /// The id of the comprehension function a call runs (`__comp_<id>`, a comprehension before
@@ -4302,6 +4349,7 @@ fn module_constants(
     // Tables by name, with the value stored and whether the display is a list or dict, which
     // the module may change.
     let mut tables: Vec<(String, VarId, bool)> = Vec::new();
+    let mut str_tables = BTreeMap::new();
     let bound_always = std::cell::OnceCell::new();
     let mut dict_displays = DictDisplays::new(&ix);
     // Names bound to dict displays by one conditional expression or more, with the displays.
@@ -4358,6 +4406,9 @@ fn module_constants(
                     .always_runs(&ix.shape, bb.id)
             {
                 tables.push((name.clone(), *value, grows));
+                if let Some(values) = shared.dict_values(&ix, *value) {
+                    str_tables.insert(name.clone(), values);
+                }
             }
             if let Some(found) = dict_displays.of(*value)
                 && (bound_always.get_or_init(|| LastBindings::of(&ix.shape)))
@@ -4407,10 +4458,12 @@ fn module_constants(
         .filter(|(_, value, _)| !changed_objects.contains(&rows_object(&ix, *value)))
         .map(|(name, _, _)| name.clone())
         .collect();
+    str_tables.retain(|name, _| out.tables.contains(name));
     out.dict_keys = dict_keys;
     out.ints = ints;
     out.strs = strs;
     out.str_tuples = str_tuples;
+    out.str_tables = str_tables;
     out.bools = bools;
     out.floats = floats;
     out.imported = imported;
@@ -4434,7 +4487,9 @@ fn module_constants(
 
 /// The module globals of `names` whose object a function of the module other than its body
 /// `module_fn` may change as `change` says through a load of the name
-/// ([`FnIndex::changed_vars`]).
+/// ([`FnIndex::changed_vars`]), or a class body binds to one of its names: an attribute of the
+/// class, which code anywhere may change through the class or an instance (`handlers =
+/// HANDLERS`, then `self.handlers[kind] = run`).
 pub fn grown_by_functions(
     functions: &[IrFunction],
     module_fn: FunctionId,
@@ -4463,7 +4518,11 @@ pub fn grown_by_functions(
         if loads.is_empty() {
             continue;
         }
-        let grown = FnIndex::new(f, constants).changed_vars(true, change);
+        let index = FnIndex::new(f, constants);
+        let grown = match f.is_class_body {
+            true => index.changed_or_bound_vars(change),
+            false => index.changed_vars(true, change),
+        };
         for (dst, name) in loads {
             if grown.contains(&dst) {
                 changed.insert(name.to_owned());
