@@ -721,11 +721,12 @@ forbidden-readers = ["pkg.parser.*"]
 - The methods of pytest-mock's `mocker` are `pytest_mock.MockerFixture.patch`, `spy`, and `stub`.
   `mocker.patch.object`, `mocker.patch.dict`, and `mocker.patch.multiple` are methods of the
   object `patch` holds, `pytest_mock.MockerFixture._Patcher.object` and so on, so a contract on
-  every patch call lists `"pytest_mock.MockerFixture.patch"` and
-  `"pytest_mock.MockerFixture._Patcher.*"`, and for `unittest.mock`, `"unittest.mock.patch"` and
-  `"unittest.mock.patch.*"`. The fixtures `class_mocker`, `module_mocker`, `package_mocker`, and
-  `session_mocker` have the same class. As in [Patch calls](#patch-calls), an unannotated
-  `mocker` has it where the project declares the `pytest-mock` distribution.
+  every patch call lists `"pytest_mock.MockerFixture.patch"`,
+  `"pytest_mock.MockerFixture._Patcher.*"`, and `"pytest_mock.MockerFixture.spy"`, and for
+  `unittest.mock`, `"unittest.mock.patch"` and `"unittest.mock.patch.*"`. The fixtures
+  `class_mocker`, `module_mocker`, `package_mocker`, and `session_mocker` have the same class. As in
+  [Patch calls](#patch-calls), an unannotated `mocker` has it where the project declares the
+  `pytest-mock` distribution.
 - `<external>.<name>` names the members of every module and class outside the project whose last
   name `<name>` matches: `<external>._*` the private ones. A glob there leaves out the names that
   are public API although they start with an underscore: dunder (`__name__`) and sunder
