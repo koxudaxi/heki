@@ -193,7 +193,20 @@ Each step of the chain is established, not assumed:
   on the class object after its body, or what `__getattr__` gives, is read on an instance holding no
   value of its own (one whose `__init__` stores it on some paths only, one after a `del`, one
   `__new__` made alone), and a store of the name through a receiver heki cannot type
-  (`owner.client = make()` in a helper taking `owner` unannotated) may bind any value. A call
+  (`owner.client = make()` in a helper taking `owner` unannotated) may bind any value. A store
+  through an instance of a library class (`self._local.conn = connect()` with `self._local =
+  threading.local()`, an `argparse.Namespace`, a `MagicMock`) binds only on objects of that class:
+  it reaches the read where a class of the instance's family derives from it, through a base the
+  stubs list it along or one heki does not know, or where the class is a builtin type, a
+  metaclass, a protocol, an ABC, a class the stubs do not hold, or a standard-library proxy
+  (`weakref.proxy`, a `multiprocessing` manager's proxy), whose stores land on another object.
+  heki takes the receiver for such an instance where the function makes it or gets it as an
+  annotated parameter, and where it is read from one annotated attribute of an instance of a
+  project class, one attribute only the constructor of its class stores, or one global only its
+  module stores, each time an object made there, an annotated parameter, or a literal. Any other
+  receiver (`self.target or SimpleNamespace()`, `self.box.target`, what a function returns, an
+  attribute another method, a helper or a `mock.patch.object` binds) counts as one heki cannot type,
+  also in a store through an attribute or a global holding an instance of a project class. A call
   through such a receiver, or through what is read from or returned by it in turn
   (`self.client.session.send()`), keeps the class the stores bind as one candidate only. Where such
   a value reaches the call another way first (returned from a function, unpacked from a tuple,

@@ -240,10 +240,14 @@ pub const FUTURE_CLASSES: &[&str] = &[
     "concurrent.futures.Future",
 ];
 
-/// The classes whose instances keep their attributes per thread (`threading.local`): each
-/// thread sees its own, so they are no state threads share (`EFF117`). The class is the fact: a
-/// `return_type` may name it with no member catalogued.
-pub const THREAD_LOCAL_CLASSES: &[&str] = &["threading.local", "_threading_local.local"];
+/// The classes whose instances keep their attributes per thread (`threading.local`, which is
+/// `_thread._local` at run time): each thread sees its own, so they are no state threads share
+/// (`EFF117`). The class is the fact: a `return_type` may name it with no member catalogued.
+pub const THREAD_LOCAL_CLASSES: &[&str] = &[
+    "threading.local",
+    "_thread._local",
+    "_threading_local.local",
+];
 
 /// The collection ABCs of `collections.abc` and their `typing` aliases, which a class statement
 /// puts in the MRO in their place. They define no `__new__`, so a subclass's instance is made by

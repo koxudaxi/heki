@@ -1145,6 +1145,19 @@ const HELD_ATTR_UNNAMED: &str = "from pkg.made_models import Quiet\n\n\ndef repl
 const HELD_ATTR_DIRECT_USE: &str = "from pkg.held_attr import Holder\n\n\nasync def serve_direct(h: Holder) -> None:\n    h._waiter.wait()\n";
 const HELD_ATTR_ON_CLASS: &str = "from pkg.held_attr import Holder\nfrom pkg.made_models import Waiter\n\nHolder._waiter = Waiter()\n";
 const HELD_ATTR_BODY: &str = "from pkg.held_attr import Holder\nfrom pkg.made_models import Waiter\n\n\nclass BodyHolder(Holder):\n    _waiter = Waiter()\n";
+// A store of the name through an instance of a library class (`StoresElsewhere::untyped_on`)
+// binds on objects of that class only; one through a receiver of no known class may bind it on
+// a `Holder`.
+const HELD_ATTR_LOCAL: &str = "import threading\n\nfrom pkg.made_models import Quiet\n\n\nclass Keeper:\n    def __init__(self) -> None:\n        self._local = threading.local()\n\n    def keep(self) -> None:\n        self._local._waiter = Quiet()\n";
+const HELD_ATTR_LOCAL_UNTYPED: &str = "from pkg.made_models import Quiet\n\n\nclass Keeper:\n    def keep(self, local) -> None:\n        local._waiter = Quiet()\n";
+// A store of the attribute the receiver above is read from, through a receiver of no known class:
+// that receiver may then be any object, a `Holder` too.
+const HELD_ATTR_REWIRE: &str = "def rewire(keeper, other) -> None:\n    keeper._local = other\n";
+// The same through a parameter of the class: the types of the keeper's own module do not say what
+// this module stores (`StoresElsewhere::unfollowed`).
+const HELD_ATTR_REWIRE_TYPED: &str = "from pkg.held_attr_local import Keeper\n\n\ndef rewire(keeper: Keeper, other) -> None:\n    keeper._local = other\n";
+// And a patch of that name, which no store instruction shows.
+const HELD_ATTR_PATCH: &str = "from unittest import mock\n\n\ndef rewire(keeper, other) -> None:\n    with mock.patch.object(keeper, \"_local\", other):\n        keeper.reset()\n";
 // An attribute a class's type parameter types (`ClassDecl::param_attrs`), read in another file
 // on an instance whose annotation gives the argument (`Site[Waiter]`), and a base another
 // module binds only under `if TYPE_CHECKING:` (`ModuleDecls::type_checking_only`): the class
@@ -3595,6 +3608,74 @@ fn steps_returned_types() -> Vec<Step> {
         Step::new(
             "the subclass is removed",
             vec![Action::Delete("pkg/held_attr_body.py")],
+        )
+        .present(HELD_DIRECT),
+        Step::new(
+            "another file stores the name through an attribute holding a threading.local",
+            vec![Action::Create(
+                "pkg/held_attr_local.py",
+                HELD_ATTR_LOCAL.to_owned(),
+            )],
+        )
+        .present(HELD_DIRECT),
+        Step::new(
+            "the store's receiver becomes a parameter of no known class",
+            vec![Action::Save(
+                "pkg/held_attr_local.py",
+                HELD_ATTR_LOCAL_UNTYPED.to_owned(),
+            )],
+        )
+        .absent(HELD_DIRECT),
+        Step::new(
+            "the threading.local comes back",
+            vec![Action::Save(
+                "pkg/held_attr_local.py",
+                HELD_ATTR_LOCAL.to_owned(),
+            )],
+        )
+        .present(HELD_DIRECT),
+        Step::new(
+            "another file stores another object in the attribute holding the threading.local",
+            vec![Action::Create(
+                "pkg/held_attr_rewire.py",
+                HELD_ATTR_REWIRE.to_owned(),
+            )],
+        )
+        .absent(HELD_DIRECT),
+        Step::new(
+            "that store is removed",
+            vec![Action::Delete("pkg/held_attr_rewire.py")],
+        )
+        .present(HELD_DIRECT),
+        Step::new(
+            "another file stores another object there through a parameter of the class",
+            vec![Action::Create(
+                "pkg/held_attr_rewire.py",
+                HELD_ATTR_REWIRE_TYPED.to_owned(),
+            )],
+        )
+        .absent(HELD_DIRECT),
+        Step::new(
+            "that store through the parameter is removed",
+            vec![Action::Delete("pkg/held_attr_rewire.py")],
+        )
+        .present(HELD_DIRECT),
+        Step::new(
+            "another file patches the attribute with another object",
+            vec![Action::Create(
+                "pkg/held_attr_rewire.py",
+                HELD_ATTR_PATCH.to_owned(),
+            )],
+        )
+        .absent(HELD_DIRECT),
+        Step::new(
+            "that patch is removed",
+            vec![Action::Delete("pkg/held_attr_rewire.py")],
+        )
+        .present(HELD_DIRECT),
+        Step::new(
+            "that store is removed",
+            vec![Action::Delete("pkg/held_attr_local.py")],
         )
         .present(HELD_DIRECT),
         Step::new(

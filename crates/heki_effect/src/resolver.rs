@@ -119,6 +119,9 @@ pub(crate) mod tables {
         pub(crate) ElsewhereHeld = "index ProjectDecls::elsewhere.held";
         pub(crate) ElsewhereUntypedAttrs = "index ProjectDecls::elsewhere.untyped_attrs";
         pub(crate) ElsewhereUntypedOnInstances = "index ProjectDecls::elsewhere.untyped_on_instances";
+        pub(crate) ElsewhereUntypedOn = "index ProjectDecls::elsewhere.untyped_on";
+        pub(crate) ElsewhereThroughLoads = "index ProjectDecls::elsewhere.through_loads";
+        pub(crate) ElsewhereUnfollowed = "index ProjectDecls::elsewhere.unfollowed";
         pub(crate) ElsewhereUntypedCallables = "index ProjectDecls::elsewhere.untyped_callables";
         pub(crate) ElsewhereUntypedAnyCallables = "index ProjectDecls::elsewhere.untyped_any_callables";
         pub(crate) ElsewhereUntypedPastGuard = "index ProjectDecls::elsewhere.untyped_past_guard";
@@ -982,7 +985,7 @@ pub struct StoresElsewhere {
     /// The attributes, by name, it stores through a receiver heki types as no project class and
     /// no project module (`app.db = v` with `app` a parameter without an annotation, `C.db = v`
     /// on a class object), here or in its own module: such a store may bind the attribute of an
-    /// instance of any class ([`ProjectDecls::held_attr`]).
+    /// instance of any class ([`ProjectDecls::held_attr`]). Not those of [`Self::untyped_on`].
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_attrs: BTreeSet<String>,
     /// Those of them it stores through a receiver that is neither a project class object nor a
@@ -990,6 +993,30 @@ pub struct StoresElsewhere {
     /// own ([`ProjectDecls::held_on_instances`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_on_instances: BTreeSet<String>,
+    /// The attributes, by name, it stores through a receiver heki types as an instance of classes
+    /// outside the project and nothing else (`local.conn = v` with `local = threading.local()`,
+    /// `args.db = v` with `args` an `argparse.Namespace`), here or in its own module, with those
+    /// classes: such a store binds on an object of them, an instance of a project class only
+    /// where one may be such an object ([`ProjectDecls::library_object_may_be`]). Readers that do
+    /// not ask about a class take them as [`Self::untyped_attrs`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub untyped_on: BTreeMap<String, BTreeSet<String>>,
+    /// The attributes, by name, it stores through a receiver of a class heki types that is read
+    /// from one attribute of an instance of a project class (`self.target.client = v`) or from a
+    /// global of the module (`TARGET.client = v`), here or in its own module, with that class
+    /// (canonical) or the module, and the name read: where code may have stored another object
+    /// there, the store binds as one through a receiver of no class
+    /// ([`ProjectDecls::reads_only_stored`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub through_loads: BTreeMap<String, BTreeSet<(String, String)>>,
+    /// The attributes and globals, by name, it stores otherwise than through the `self` of a
+    /// constructor of a class of its own, or in its own global, also by a call naming them
+    /// (`setattr`, a patch), or binds to a value heki types by where it is read from (`self.target =
+    /// other.target`, `self.target = make()`): the types of the name's stores then do not say
+    /// which objects it holds. Those of [`Self::untyped_attrs`] and [`Self::untyped_on`], and
+    /// those only a value of no type is stored in through such an instance, may be left out.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unfollowed: BTreeSet<String>,
     /// Those of them but special methods it stores a function, a class or another object heki
     /// names to through a receiver of no class at all (`cls.get = quiet` in a class decorator,
     /// `obj.save = lambda: None` with `obj` a parameter without an annotation): the lookup of the
@@ -5703,6 +5730,9 @@ pub struct ProjectDecls {
     /// The answers of [`Self::reads_only_stored`] so far, by class and attribute; cleared with
     /// the indexes.
     reads_only_stored: KeptAnswers<(String, String), bool>,
+    /// The answers of [`Self::stored_through_open_load`] so far, by attribute; cleared with the
+    /// indexes.
+    through_open_loads: KeptAnswers<String, bool>,
     /// The answers of [`Self::held_attr`] so far, by class and attribute; cleared with the
     /// indexes.
     held_attrs: KeptAnswers<(String, String), Option<Ty>>,
@@ -6326,6 +6356,7 @@ impl ProjectDecls {
             instance_holds: Default::default(),
             found_before_stores: Default::default(),
             reads_only_stored: Default::default(),
+            through_open_loads: Default::default(),
             held_attrs: Default::default(),
             binds: Default::default(),
             constructed_values: Default::default(),
@@ -6590,6 +6621,7 @@ impl ProjectDecls {
         self.instance_holds.clear();
         self.found_before_stores.clear();
         self.reads_only_stored.clear();
+        self.through_open_loads.clear();
         self.held_attrs.clear();
         self.binds.clear();
         self.constructed_values.clear();
@@ -11428,11 +11460,7 @@ impl ProjectDecls {
                 return None;
             }
             let names = [class, stubs.canonical(class)];
-            let along = |b: &&str| {
-                names.contains(b)
-                    || (stubs.class_mro(b)).is_some_and(|mro| names.iter().any(|n| mro.contains(n)))
-                    || !(stubs.holds_class(b) || PROTOCOL_BASES.contains(b) || !unread_base(b))
-            };
+            let along = |b: &&str| outside_base_along(stubs, b, &names);
             let mut out: Vec<String> = (self.outside_bases().filter(along))
                 .flat_map(|b| self.subclasses_of(b, Asker::Tests))
                 .collect();
@@ -11441,6 +11469,48 @@ impl ProjectDecls {
             (out.len() < DISPATCH_CLASS_LIMIT).then(|| out.into())
         };
         self.kept(&self.outside_instances, class.to_owned(), compute)
+    }
+
+    /// Whether an object of the class `class` outside the project may be an instance of a class
+    /// of `family` (project classes), or stand for one, so that a store through it may bind on
+    /// such an instance ([`StoresElsewhere::untyped_on`]). It may where an object of a class
+    /// that does not derive from `class` may be one (`Any`, `object`, and [`outside_open`]: a
+    /// class the stubs do not hold, a protocol, an ABC); where `class` is a builtin type, whose
+    /// own objects hold no attribute, so a store through one binds on an object of a subclass;
+    /// where its objects are classes (a metaclass, which the stubs derive from `type`), whose
+    /// attributes their instances read; where it is a proxy of the standard library or derives
+    /// from one, whose stores land on the object it refers to ([`FORWARDING_PROXIES`]); and
+    /// where a class of `family` derives from it (R2), through a base outside the project along
+    /// its MRO ([`outside_base_along`]: one the stubs list it along, or one they do not hold or
+    /// heki names no class for, which may derive from it). The same question as
+    /// [`Self::outside_instances`] asks of every project class, asked of `family` alone.
+    pub(crate) fn library_object_may_be(
+        &self,
+        class: &str,
+        family: &[String],
+        kb: &EffectiveEcosystemKb,
+    ) -> bool {
+        let stubs = kb.stubs();
+        let class = kb.api_class(class).unwrap_or(class);
+        let own = [class, stubs.canonical(class)];
+        let names: &[&str] = match NATIVE_LOCAL.contains(&class) {
+            true => &NATIVE_LOCAL,
+            false => &own,
+        };
+        let mro = stubs.class_mro(class).unwrap_or_default();
+        let forwards = |p: &&str| names.contains(p) || mro.contains(p);
+        of_any_class(class)
+            || outside_open(stubs, class)
+            || class.starts_with("builtins.")
+            || mro.contains(&"builtins.type")
+            || FORWARDING_PROXIES.iter().any(forwards)
+            || family.iter().any(|c| {
+                let mro = self.mro(c);
+                let outside = mro.iter().filter(|b| !self.is_project_class(b));
+                outside
+                    .map(String::as_str)
+                    .any(|b| outside_base_along(stubs, b, names))
+            })
     }
 
     /// Every project class that (transitively) inherits from `class` whose instances the code
@@ -12439,11 +12509,16 @@ impl ProjectDecls {
     /// code stores into the instances ([`Self::member_type`]) and may also find a value none of
     /// those stores binds ([`Self::reads_only_stored`]): a call on what it gives may run another
     /// implementation than that type's.
-    pub(crate) fn read_may_find_unstored(&self, class: &str, attr: &str) -> bool {
+    pub(crate) fn read_may_find_unstored(
+        &self,
+        class: &str,
+        attr: &str,
+        kb: &EffectiveEcosystemKb,
+    ) -> bool {
         matches!(
             self.member_read(class, attr, false, Asker::Tests),
             Some(MemberRead::Stored)
-        ) && !self.reads_only_stored(class, attr)
+        ) && !self.reads_only_stored(class, attr, kb)
     }
 
     /// The join of what the project's code stores in `attr` of the instances of the classes
@@ -16351,7 +16426,14 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         globals: &decls.imports,
         statements: &import_targets,
     };
-    let (grown, rebound, getattr_loads) = foreign_grown_globals(input, &names, &decls, kb);
+    let (grown, rebound, getattr_loads, by_calls) =
+        foreign_grown_globals(input, &names, &decls, kb);
+    decls.stores_elsewhere = (!by_calls.is_empty()).then(|| {
+        Box::new(StoresElsewhere {
+            unfollowed: by_calls,
+            ..StoresElsewhere::default()
+        })
+    });
     let path_changes = package_paths::path_changes(input, &decls, &names);
     (
         decls.grown_globals,
@@ -16404,15 +16486,22 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
 /// it stores into or deletes on an imported module (`cfg.QUEUE = []`, also through a call:
 /// [`attr_calls`]), decided by the shared `heki_ir` facts ([`FnIndex::grown_vars`]); those
 /// stores and deletes alone (`ModuleDecls::rebound_globals`, which a test module's leave out of
-/// the first); and the loads of an imported
-/// module's `__getattr__` (`ModuleDecls::getattr_loads`).
+/// the first); the loads of an imported
+/// module's `__getattr__` (`ModuleDecls::getattr_loads`); and every name such a call binds or
+/// deletes, whatever holds it ([`StoresElsewhere::unfollowed`]).
 fn foreign_grown_globals(
     input: &ModuleInput<'_>,
     imports: &ImportNames<'_>,
     module: &ModuleDecls,
     kb: &EffectiveEcosystemKb,
-) -> (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>) {
+) -> (
+    BTreeSet<String>,
+    BTreeSet<String>,
+    BTreeSet<String>,
+    BTreeSet<String>,
+) {
     let mut out = BTreeSet::new();
+    let mut by_calls = BTreeSet::new();
     let mut rebound = BTreeSet::new();
     let mut getattr_loads = BTreeSet::new();
     for f in &input.ir.functions {
@@ -16426,6 +16515,7 @@ fn foreign_grown_globals(
             if let Some(holder) = holder {
                 rebound.insert(format!("{holder}.{attr}"));
             }
+            by_calls.insert(attr);
         }
         for inst in f.blocks.iter().flat_map(|b| &b.insts) {
             match &inst.kind {
@@ -16473,7 +16563,7 @@ fn foreign_grown_globals(
     if !input.test_module {
         out.extend(rebound.iter().cloned());
     }
-    (out, rebound, getattr_loads)
+    (out, rebound, getattr_loads, by_calls)
 }
 
 /// The attributes the function of `ix` binds again or deletes by name through a call, by
@@ -16969,6 +17059,35 @@ fn len_cap<'c>(
 fn defines_no_new(c: &str) -> bool {
     (PLAIN_BASES.contains(&c) && !NAMED_TUPLE_BASES.contains(&c))
         || heki_kb::CONTAINER_ABCS.contains(&c)
+}
+
+/// The classes of the standard library whose instances store an attribute on the object they
+/// refer to (`weakref.proxy(store).conn = c` binds `store.conn`), by their stubs' names: a
+/// manager's proxies derive from `BaseProxy`, whose `NamespaceProxy` the stubs do not hold.
+const FORWARDING_PROXIES: &[&str] = &[
+    "weakref.ProxyType",
+    "weakref.CallableProxyType",
+    "multiprocessing.managers.BaseProxy",
+];
+
+/// The two names of the one class `threading.local` is on CPython.
+/// `_threading_local.local` is another class.
+const NATIVE_LOCAL: [&str; 2] = ["threading.local", "_thread._local"];
+
+/// Whether a project class deriving from `base`, a class outside the project, is an instance of
+/// the class outside the project `names` spells (its name and its stubs' name), as far as the
+/// stubs `stubs` tell ([`ProjectDecls::outside_instances`]): `base` is it, the stubs list it
+/// along `base`'s MRO (`class Tx(OrderedDict)` for `dict`), or `base` is one the stubs do not
+/// hold, no protocol, none that derives from `object` alone
+/// ([`heki_kb::THREAD_LOCAL_CLASSES`]), and may bind what heki does not read ([`unread_base`]: a
+/// base heki names no class for too), which may derive from it.
+fn outside_base_along(stubs: &heki_kb::StubTable, base: &str, names: &[&str]) -> bool {
+    names.contains(&base)
+        || (stubs.class_mro(base)).is_some_and(|mro| names.iter().any(|n| mro.contains(n)))
+        || !(stubs.holds_class(base)
+            || PROTOCOL_BASES.contains(&base)
+            || heki_kb::THREAD_LOCAL_CLASSES.contains(&base)
+            || !unread_base(base))
 }
 
 /// External bases whose instances read the attributes of their subclasses as plain ones: a
@@ -17757,7 +17876,10 @@ fn literal_constants(
 /// metaclass deriving from it in its stub definition (a protocol too, an ABC classes register
 /// with or pass the `__subclasshook__` of). The stubs list a class's bases up to `object`, with
 /// no protocol base, and a builtin's bases as the classes it is registered with; a class's
-/// metaclass row names the metaclass its definition names, or the one of a protocol.
+/// metaclass row names the metaclass its definition names, or the one of a protocol. A class
+/// keeping its instances' attributes per thread ([`heki_kb::THREAD_LOCAL_CLASSES`]) is the
+/// fact of its own: `threading.local`, which the stubs hold as `_thread._local`, derives from
+/// `object` alone.
 fn outside_open(stubs: &heki_kb::StubTable, c: &str) -> bool {
     let ordinary =
         |b: &str| b.starts_with("builtins.") || (b != "abc.ABC" && PLAIN_BASES.contains(&b));
@@ -17773,6 +17895,7 @@ fn outside_open(stubs: &heki_kb::StubTable, c: &str) -> bool {
         .into_iter()
         .take_while(|b| !b.starts_with("builtins."));
     !ordinary(c)
+        && !heki_kb::THREAD_LOCAL_CLASSES.contains(&c)
         && (!stubs.holds_class(c)
             || [c, stubs.canonical(c)]
                 .into_iter()
@@ -23388,7 +23511,9 @@ impl<'a> TypeCtx<'a> {
                 kind.and_then(|k| self.attr_read_of(k, &|v| shape.inst(v), types, val))
             {
                 let classes = val(read.obj).map_or(&[][..], Val::instance_classes);
-                if (classes.iter()).any(|c| self.project.read_may_find_unstored(c, &read.attr)) {
+                if (classes.iter())
+                    .any(|c| self.project.read_may_find_unstored(c, &read.attr, self.kb))
+                {
                     break true;
                 }
                 at = read.obj;
