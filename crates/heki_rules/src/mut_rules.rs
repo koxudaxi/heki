@@ -8271,6 +8271,18 @@ pub(crate) fn mut208(
     invalidation::run(cx, out)
 }
 
+// ==================================================================================== MUT209
+
+pub(crate) mod walk_mirrors;
+
+/// `MUT209` (contract): a mirror of a `walk-mirrors` contract misses a place its home reaches.
+pub(crate) fn mut209(
+    cx: &CheckContext<'_>,
+    out: &mut Vec<Diagnostic>,
+) -> Result<(), RuleConfigError> {
+    walk_mirrors::run(cx, out)
+}
+
 // ==================================================================================== MUT113
 
 mod iterated_mutation;

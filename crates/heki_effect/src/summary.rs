@@ -46,6 +46,7 @@ use crate::slots::{COPYING_BUILTINS, SlotPart};
 use crate::starts;
 use crate::task_scopes;
 use crate::types::{Args, Elem, Excluded, Getter, Held, HeldKeywords, Ty};
+use crate::walks;
 use crate::witness;
 use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, AttrKeyPath, BoundCallee, CallHop, CallSite,
@@ -2632,6 +2633,34 @@ impl<'a> Extractor<'a> {
         self.summary.result_cache = Some(ResultCache::Memo(Box::new(found.memo)));
     }
 
+    /// [`walks::local_facts`] of the function.
+    fn walk_facts(&self) -> Option<Box<walks::WalkFacts>> {
+        let calls: Vec<walks::LocalCall<'_>> = (self.project_calls.iter())
+            .map(|c| walks::LocalCall {
+                at: c.at,
+                span: self.sites[c.site].span,
+                candidates: &c.params,
+            })
+            .collect();
+        let external = |at: (BlockId, usize)| match self.callees.get(&at) {
+            Some(Callee::External(symbol)) => Some(symbol.as_str()),
+            _ => None,
+        };
+        let guards_at = |bb: BlockId| self.guards.facts_at(&self.guard_inputs(), bb);
+        let child = |id: FunctionId| FuncKey {
+            module: self.key.module.clone(),
+            qualname: func_qualname(self.cx.ir().function(id)).to_owned(),
+        };
+        walks::local_facts(&walks::LocalInput {
+            f: self.f,
+            shape: self.shape,
+            calls: &calls,
+            external: &external,
+            guards_at: &guards_at,
+            child: &child,
+        })
+    }
+
     fn guard_inputs(&self) -> GuardInputs<'_, 'a> {
         GuardInputs {
             f: self.f,
@@ -5013,6 +5042,9 @@ impl<'a> Extractor<'a> {
                 },
                 &calls,
             );
+        }
+        if self.contracts.is_some_and(|c| c.walks()) {
+            self.summary.walks = self.walk_facts();
         }
         self.iterations();
         if self.opt_in.iterations {

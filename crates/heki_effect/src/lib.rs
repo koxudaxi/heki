@@ -78,6 +78,7 @@ mod stub_types;
 mod summary;
 pub mod task_scopes;
 pub mod types;
+pub mod walks;
 mod witness;
 
 pub use cache_flow::{
@@ -2135,6 +2136,11 @@ pub struct EffectSummary {
     /// as most functions, and while no rule reads them: [`OptInFacts::data_values`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_values: Option<Box<data_values::DataValueFacts>>,
+    /// What the function reads of the documents its parameters hold (`MUT209`; `None` while no
+    /// `walk-mirrors` contract is declared, [`Contracts::walks`], and for a function without
+    /// parameters that reads none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub walks: Option<Box<walks::WalkFacts>>,
     /// What the contracts whose function tables select methods with their overrides say of the
     /// function as an override ([`Contracts::override_roles`]), a local fact, `None` while they
     /// say nothing.
@@ -2913,6 +2919,7 @@ impl EffectSummary {
             i.without_locations();
         }
         out.data_values = (out.data_values).map(|d| Box::new(d.without_locations()));
+        out.walks = (out.walks).map(|w| Box::new(w.without_locations()));
         out.set_order = (out.set_order).map(|o| Box::new(o.without_locations()));
         out.retyped_param_changes = None;
         // Which parameters a caller's report may enter is a fact, the lines are positions.

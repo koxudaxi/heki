@@ -591,7 +591,7 @@ struct InspectArgs {
     /// one per line, and reports on every function they name, a glob on each function it
     /// matches, from one analysis: a JSON array, or one text section per function. With
     /// `--project` or `--contracts` there is no symbol: every argument is a path.
-    #[arg(required_unless_present_any = ["project", "contracts"])]
+    #[arg(required_unless_present_any = ["project", "contracts", "walk"])]
     symbol: Option<String>,
     /// The project to analyze, as for `heki check` (default: `.`).
     paths: Vec<PathBuf>,
@@ -625,6 +625,14 @@ struct InspectArgs {
     /// Changes no file.
     #[arg(long, conflicts_with_all = ["callers", "imports", "project"])]
     contracts: bool,
+    /// List the places the `walk-mirrors` contract NAME compares, each with the line of its home
+    /// that reaches it, and the places each mirror does not read. Changes no file.
+    #[arg(
+        long,
+        value_name = "NAME",
+        conflicts_with_all = ["callers", "imports", "project", "contracts", "output_format"]
+    )]
+    walk: Option<String>,
     #[command(flatten)]
     color: ColorArgs,
     #[command(flatten)]

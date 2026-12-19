@@ -500,6 +500,9 @@ Options:
       --contracts
           Summarize the contracts of the configuration: for each, the entries of its allowing keys by what they name (a module, one function, method, class, or attribute, or a pattern), the entries that allowed nothing in this run, that name nothing, and that another entry of their list covers, each at its place, and the violations the baseline records of it. Changes no file
 
+      --walk <NAME>
+          List the places the `walk-mirrors` contract NAME compares, each with the line of its home that reaches it, and the places each mirror does not read. Changes no file
+
       --color <WHEN>
           When to color the text output, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output is never colored
           

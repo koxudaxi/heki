@@ -18067,6 +18067,64 @@ fn steps_from(mut all: Vec<Step>, at: usize) -> Vec<Step> {
 }
 
 /// Runs `steps` in `s`, then fails with the disagreements of every step.
+const WALK_MIRRORS_CONTRACT: &str = r#"
+[[tool.heki.walk-mirrors]]
+name = "schemas"
+home = "pkg.wm_gen.generate"
+mirrors = ["pkg.wm_stats.schemas"]
+ends-at = ["pkg.wm_gen.emit"]
+"#;
+const WM_STEPS: &str = "def operations(doc):\n    for item in doc.get(\"paths\", {}).values():\n        yield from item.values()\n\n\ndef headers_of(response):\n    return response.get(\"headers\", {})\n";
+const WM_STEPS_CONTENT: &str = "def operations(doc):\n    for item in doc.get(\"paths\", {}).values():\n        yield from item.values()\n\n\ndef headers_of(response):\n    return response.get(\"content\", {})\n";
+const WM_GEN: &str = "from pkg.wm_steps import operations\n\n\ndef emit(schema):\n    return schema\n\n\ndef generate(doc):\n    for operation in operations(doc):\n        for response in operation.get(\"responses\", {}).values():\n            emit(response[\"schema\"])\n            for header in response.get(\"headers\", {}).values():\n                emit(header[\"schema\"])\n";
+const WM_GEN_NO_HEADERS: &str = "from pkg.wm_steps import operations\n\n\ndef emit(schema):\n    return schema\n\n\ndef generate(doc):\n    for operation in operations(doc):\n        for response in operation.get(\"responses\", {}).values():\n            emit(response[\"schema\"])\n";
+const WM_STATS: &str = "from pkg.wm_steps import operations\n\n\ndef schemas(doc):\n    for operation in operations(doc):\n        for response in operation.get(\"responses\", {}).values():\n            yield response[\"schema\"]\n";
+const WM_STATS_HEADERS: &str = "from pkg.wm_steps import headers_of, operations\n\n\ndef schemas(doc):\n    for operation in operations(doc):\n        for response in operation.get(\"responses\", {}).values():\n            yield response[\"schema\"]\n            for header in headers_of(response).values():\n                yield header[\"schema\"]\n";
+
+/// `MUT209` (`walk-mirrors`): the mirror in one module misses `headers`, which the home in another
+/// reads through a shared step module. The home stops and starts reading them, the mirror reads
+/// them through a helper of the step module, and the helper turns to `content`: each edit of
+/// another module moves the report in the mirror's.
+fn steps_walk_mirrors() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a walk-mirrors contract's mirror misses a place its home reaches",
+            vec![
+                Action::Configure(format!("{CONFIG}{WALK_MIRRORS_CONTRACT}")),
+                Action::Create("pkg/wm_steps.py", WM_STEPS.to_owned()),
+                Action::Create("pkg/wm_gen.py", WM_GEN.to_owned()),
+                Action::Create("pkg/wm_stats.py", WM_STATS.to_owned()),
+            ],
+        )
+        .present(&[("pkg/wm_stats.py", "MUT209")]),
+        Step::new(
+            "the home stops reading the place",
+            vec![save("pkg/wm_gen.py", WM_GEN_NO_HEADERS)],
+        )
+        .absent(&[("pkg/wm_stats.py", "MUT209")]),
+        Step::new(
+            "the home reads it again",
+            vec![save("pkg/wm_gen.py", WM_GEN)],
+        )
+        .present(&[("pkg/wm_stats.py", "MUT209")]),
+        Step::new(
+            "the mirror reads it through a helper of the step module",
+            vec![save("pkg/wm_stats.py", WM_STATS_HEADERS)],
+        )
+        .absent(&[("pkg/wm_stats.py", "MUT209")]),
+        Step::new(
+            "the helper reads another place",
+            vec![save("pkg/wm_steps.py", WM_STEPS_CONTENT)],
+        )
+        .present(&[("pkg/wm_stats.py", "MUT209")]),
+        Step::new(
+            "the helper reads the place again",
+            vec![save("pkg/wm_steps.py", WM_STEPS)],
+        )
+        .absent(&[("pkg/wm_stats.py", "MUT209")]),
+    ]
+}
+
 fn run_steps(mut s: Session, steps: &[Step]) {
     let mut failures = Vec::new();
     for step in steps {
@@ -18283,6 +18341,7 @@ sessions!(editing, Session::start, {
     witness_ways: steps_witness_ways,
     imported_constants: steps_imported_constants,
     equality_guards: steps_equality_guards,
+    walk_mirrors: steps_walk_mirrors,
     method_lookups: steps_method_lookups,
     class_body_bindings: steps_class_body_bindings,
     exact_instances: steps_exact_instances,

@@ -4074,7 +4074,7 @@ Source: https://heki.koxudaxi.dev/contracts/
 
 A contract is a rule about the project's own code that no type can state, such as which functions
 may change an attribute or which modules a package may import. On every run, `heki check` reports
-the code that breaks a contract. There are seven kinds, each an array of tables with a rule of its
+the code that breaks a contract. There are eight kinds, each an array of tables with a rule of its
 own:
 
 | Contract | Declares | Rule |
@@ -4086,15 +4086,15 @@ own:
 | [`import-boundaries`](https://heki.koxudaxi.dev/contracts/imports/#import-boundaries) | which modules a module may import (experimental) | `IMP201` |
 | [`readonly-returns`](https://heki.koxudaxi.dev/contracts/ownership/#readonly-returns) | results every caller shares | `MUT202` |
 | [`invalidation`](https://heki.koxudaxi.dev/contracts/ownership/#invalidation) | writes that must be announced | `MUT208` |
+| [`walk-mirrors`](https://heki.koxudaxi.dev/contracts/walk-mirrors/#walk-mirrors) | functions that must read the places of a document another function reads | `MUT209` |
 
-A rule runs as soon as the configuration has a table of its kind, an experimental one too. The
-page of each kind ([Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/), [Effect boundaries](https://heki.koxudaxi.dev/contracts/effects/),
-[Import contracts](https://heki.koxudaxi.dev/contracts/imports/)) gives all of its keys and says what the kind reports and what
-it does not see. [Advanced keys](https://heki.koxudaxi.dev/contracts/advanced/) lists the keys that change how a contract matches,
-and [Project checks over heki facts](https://heki.koxudaxi.dev/contracts/project-checks/) shows how to write a check that no
-contract kind covers as a test. For a configuration that an earlier heki reads,
-[Migrating contracts](https://heki.koxudaxi.dev/contracts/migrating/) says what to write in place of each form and key heki no
-longer reads.
+A rule runs as soon as the configuration has a table of its kind, an experimental one too. The page
+of each kind ([Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/), [Effect boundaries](https://heki.koxudaxi.dev/contracts/effects/), [Import
+contracts](https://heki.koxudaxi.dev/contracts/imports/), [Walk mirrors](https://heki.koxudaxi.dev/contracts/walk-mirrors/)) gives all of its keys and says what the
+kind reports and what it does not see. [Advanced keys](https://heki.koxudaxi.dev/contracts/advanced/) lists the keys that change how a
+contract matches, and [Project checks over heki facts](https://heki.koxudaxi.dev/contracts/project-checks/) shows how to write a check
+that no contract kind covers as a test. For a configuration that an earlier heki reads, [Migrating
+contracts](https://heki.koxudaxi.dev/contracts/migrating/) says what to write in place of each form and key heki no longer reads.
 
 ## An example project
 
@@ -4215,8 +4215,8 @@ def currency() -> str:
 
 The packages `shop`, `shop.core`, and `shop.web` each have an empty `__init__.py`. The tables
 below go in `pyproject.toml`. A `heki.toml` takes the same tables without the `tool.heki.` prefix
-(`[[write-owners]]`). With all seven tables, `heki check` reports seven functions, one for each
-table, and exits with 1.
+(`[[write-owners]]`). With the seven tables below, `heki check` reports seven functions, one for
+each table, and exits with 1.
 
 ### `write-owners`
 
@@ -4317,6 +4317,9 @@ message = "After changing a price, call PriceCache.invalidate()."
 Code that changes `Product.price` must call `PriceCache.invalidate()` before it returns. heki
 reports `discount`. `Store.reprice` calls it and is not reported. `allowed-writers` lists the
 functions that may change the target without the call.
+
+The eighth kind, `walk-mirrors`, compares two walks of a loaded document: [Walk
+mirrors](https://heki.koxudaxi.dev/contracts/walk-mirrors/) shows it on an example of its own.
 
 ## How names are read
 
@@ -6439,6 +6442,163 @@ from pkg._runtime import c  # IMP201: allowed only through a relative import
   run while it loads): how the modules on a chain import each other is theirs, and a module of the
   key that a chain reaches is allowed.
 - A report's target is the module imported, as for the other reports of the contract.
+
+
+---
+
+Source: https://heki.koxudaxi.dev/contracts/walk-mirrors/
+
+# Walk mirrors
+
+`walk-mirrors` compares two walks of one loaded document. [Contracts](https://heki.koxudaxi.dev/contracts/) lists every kind
+and the keys they share.
+
+## `walk-mirrors`
+
+A `walk-mirrors` table names a function that walks a loaded document (the dicts and lists
+`json.load`, `yaml.safe_load` or `tomllib.load` return), the **home** walk, and the functions that
+must reach the same places of that document, its **mirrors**. `heki check` reports each place the
+home reaches that a mirror does not reach, checked by
+[`MUT209`](https://heki.koxudaxi.dev/rules/walk-mirror-misses-place/).
+
+Use it when two walks of one document live apart, for example a generator and a report that
+counts what the generator writes, and a new place in the home must reach the mirror too.
+
+### Example
+
+```python
+# pkg/generate.py: the home walk, one model for each schema it writes
+def write_model(schema):
+    print(schema)
+
+
+def generate(doc):
+    for item in doc.get("paths", {}).values():
+        for operation in item.values():
+            for response in operation.get("responses", {}).values():
+                for media in response.get("content", {}).values():
+                    write_model(media["schema"])
+                for header in response.get("headers", {}).values():
+                    write_model(header["schema"])
+```
+
+```python
+# pkg/stats.py: must yield every schema generate() writes a model for
+def schemas(doc):
+    for item in doc.get("paths", {}).values():
+        for operation in item.values():
+            for response in operation.get("responses", {}).values():
+                for media in response.get("content", {}).values():
+                    yield media["schema"]
+```
+
+```toml
+[[tool.heki.walk-mirrors]]
+name = "model-schemas"
+home = "pkg.generate.generate"
+mirrors = ["pkg.stats.schemas"]
+ends-at = ["pkg.generate.write_model"]
+message = "Read every schema generate() writes a model for."
+```
+
+Plain reading: `schemas` must read every place of the document that `generate` hands to
+`write_model`.
+
+```console
+$ heki check --output-format concise
+pkg/stats.py:5:29: MUT209 [error, heuristic] `schemas` does not read `headers` of `paths/*/*/responses/*`, which `generate` reads (pkg/generate.py:12) (contract `model-schemas`)
+```
+
+A place is written as the keys from the document's root, `*` standing for any key of a map or
+any item of a list: `paths/*/*/responses/*` is a response of any status of any method of any
+path. The report is at the line where the mirror reads the place above the key it misses.
+
+### Keys
+
+| Key | Default | Meaning |
+| --- | ------- | ------- |
+| `name` | the home | The contract's name in reports. |
+| `home` | required | The home walk: a function, or a [walk table](https://heki.koxudaxi.dev/contracts/walk-mirrors/#walk-tables). |
+| `mirrors` | required | The functions (or walk tables) that must each reach what the home reaches. |
+| `ends-at` | `[]` | Functions where the home's walk ends, as function patterns or [function tables](https://heki.koxudaxi.dev/contracts/advanced/#function-tables). heki does not follow into them. Only the places the home hands to them, directly or through the functions between, are compared, with the references on the way. Without `ends-at`, every place the home reads is compared. See [Choosing `ends-at`](https://heki.koxudaxi.dev/contracts/walk-mirrors/#choosing-ends-at). |
+| `ignore` | `[]` | Places a mirror leaves out on purpose, each a list of keys (`["paths", "*", "*", "servers"]`). A place ignores everything below it. |
+| `message` | none | The help of every report. |
+| `fail` | `true` | As for every contract. |
+
+### Choosing `ends-at`
+
+List every function the home hands a place to that you want compared: in a generator, each
+function that receives a schema to write a model for. heki follows the home into every function
+you leave out, and a place is compared only where it reaches a function you list. Read the home
+from the top and note each call that receives a part of the document and does the work you care
+about (parsing, writing, counting) rather than walking further: those are the ends. A function
+the home reaches only through other calls is an end all the same. End where the thing your rule
+names is handed over: for "every schema", the functions that receive a schema, not the one that
+receives the operation holding it.
+
+### Listing the places (`heki inspect --walk`)
+
+`heki inspect --walk NAME` lists the places a table compares, each with the home's line that
+reaches it, and the places each mirror does not read. Check that they are the places your rule is
+about before you rely on the table. On the example:
+
+```console
+$ heki inspect --walk model-schemas
+walk-mirrors `model-schemas`: home `pkg.generate.generate`
+2 place(s) compared:
+  paths/*/*/responses/*/content/*/schema  pkg/generate.py:11
+  paths/*/*/responses/*/headers/*/schema  pkg/generate.py:13
+mirror `pkg.stats.schemas`: 1 place(s) not read
+  paths/*/*/responses/*/headers  pkg/generate.py:12
+```
+
+### What counts as reaching a place
+
+A function reaches a place when it reads it: `d["k"]`, `d.get("k")`, `"k" in d`, a `for` loop or
+`.items()`, `.values()`, `.keys()`, `len(d)`. It also reaches what every project function it calls
+reads with the values it hands it, in any module, a generator it iterates among them.
+
+A mirror that iterates a map (`*`) reaches every key of it. A mirror walk that calls itself at a
+place (a recursive walk) reaches everything below that place.
+
+### References
+
+A `$ref` the home follows on the way to a place it reaches is part of the walk: the mirror must
+read `$ref` there too. The object a reference names is the object at its own place, not a place
+below the reference: heki does not follow a call that is handed the value of a `$ref`.
+
+### Walk tables
+
+A string names a function whose first parameter (after `self`) holds the root of the document. A
+function without one is a configuration error. A walk table says more:
+
+```toml
+home = { function = "pkg.parser.Parser.walk_paths", document = "items", at = ["paths"], arguments = { scope = "paths" } }
+mirrors = [{ function = "pkg.report.measure", arguments = { kind = "openapi", scopes = ["api"] } }]
+```
+
+| Key | Meaning |
+| --- | ------- |
+| `function` | The function. |
+| `document` | The parameter that holds the document (default: the first one). |
+| `at` | The place of the document that parameter holds, as a list of keys (default: the root). |
+| `arguments` | Constants the function is called with, when one function walks in several ways and one of them is meant (`kind = "openapi"`). A list stands for a set. A parameter left out has its default when it has one. One without a default may hold any value, so heki takes every branch it decides. |
+
+### What it does not see
+
+- A document held in an attribute (`self.raw`) rather than handed down as a value.
+- A model validated from a place (`Operation.model_validate(raw).responses`), a list or a set
+  filled with places, and a function handed in as a value (a bound method, `functools.partial`,
+  a nested function).
+- Which key a constant of the module or a table holds (`node[PATHS]`, `node[MEMBERS[role]]`): such
+  a walk reaches every key there.
+- Which branch runs for a given document: conditions on anything but the constants of `arguments`
+  are taken both ways.
+- What a walk does at a place (convert it, count it, copy it): only whether it reads it.
+- A mirror that reaches more places than the home (an index that also reads examples): write that
+  table the other way round, the over-reaching walk as the home.
+- A walk that reaches code heki does not follow to the end (a variable holding more values than
+  heki tracks): heki compares nothing for its table, and `heki inspect --walk` says so.
 
 
 ---
@@ -9305,6 +9465,7 @@ section's new place.
 | <a id="readonly-returns"></a>[`readonly-returns`](https://heki.koxudaxi.dev/contracts/ownership/#readonly-returns) | [Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/) |
 | <a id="invalidation"></a>[`invalidation`](https://heki.koxudaxi.dev/contracts/ownership/#invalidation) | [Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/) |
 | <a id="import-boundaries"></a>[`import-boundaries`](https://heki.koxudaxi.dev/contracts/imports/#import-boundaries) | [Import contracts](https://heki.koxudaxi.dev/contracts/imports/) |
+| <a id="walk-mirrors"></a>[`walk-mirrors`](https://heki.koxudaxi.dev/contracts/walk-mirrors/#walk-mirrors) | [Walk mirrors](https://heki.koxudaxi.dev/contracts/walk-mirrors/) |
 | <a id="modules-reached-by-value"></a>[Modules reached by value](https://heki.koxudaxi.dev/contracts/imports/#modules-reached-by-value) | [Import contracts](https://heki.koxudaxi.dev/contracts/imports/) |
 | <a id="relative-imports-only"></a>[Relative imports only](https://heki.koxudaxi.dev/contracts/imports/#relative-imports-only) | [Import contracts](https://heki.koxudaxi.dev/contracts/imports/) |
 | <a id="path-boundaries"></a>[`path-boundaries`](https://heki.koxudaxi.dev/contracts/effects/#path-boundaries) | [Effect boundaries](https://heki.koxudaxi.dev/contracts/effects/) |
@@ -9840,7 +10001,7 @@ Source: https://heki.koxudaxi.dev/rules/
 
 # Rules
 
-heki has 64 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](https://heki.koxudaxi.dev/precision/) says how a rule is certified and what each one measured. Each rule's page says what a report states.
+heki has 65 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](https://heki.koxudaxi.dev/precision/) says how a rule is certified and what each one measured. Each rule's page says what a report states.
 
 - The default rules are exact. They run by default, and for a prefix such as `EFF` or `ALL`. A report of a default rule that did not establish every premise (an `OPT` report whose rewrite is not proven) is shown with `lint.heuristic = true` (`--heuristic`) or when `select` / `extend-select` names the rule's code or name.
 - The opt-in rules marked 🔌 run only when `select` / `extend-select` names their exact code or name, and then show every report. A prefix or `ALL` never selects them.
@@ -9883,6 +10044,7 @@ Shared state written behind its owner's back: stale caches, write-ownership cont
 | MUT206 | [unresolved-guarded-read](https://heki.koxudaxi.dev/rules/unresolved-guarded-read/) | Strict mode of a `read-owners` contract (`unresolved`, `"unique"` by default): reading an attribute named like a target on an object of unknown class. | ≈ 📜 |
 | MUT207 | [unresolved-guarded-call](https://heki.koxudaxi.dev/rules/unresolved-guarded-call/) | Strict mode of a `call-owners` contract (`unresolved`, `"unique"` by default): calling a method named like a target on an object of unknown class. | ≈ 📜 |
 | MUT208 | [write-without-invalidation](https://heki.koxudaxi.dev/rules/write-without-invalidation/) | Writing a declared `invalidation` target (directly, via alias, or via helper) without reaching one of its invalidators on every path to the function's return. | ≈ 📜 |
+| MUT209 | [walk-mirror-misses-place](https://heki.koxudaxi.dev/rules/walk-mirror-misses-place/) | A mirror of a `walk-mirrors` contract does not read a place of the document that the contract's home walk reaches. | ≈ 📜 |
 
 ## Execution Effects (EFF)
 
@@ -10457,6 +10619,9 @@ Options:
 
       --contracts
           Summarize the contracts of the configuration: for each, the entries of its allowing keys by what they name (a module, one function, method, class, or attribute, or a pattern), the entries that allowed nothing in this run, that name nothing, and that another entry of their list covers, each at its place, and the violations the baseline records of it. Changes no file
+
+      --walk <NAME>
+          List the places the `walk-mirrors` contract NAME compares, each with the line of its home that reaches it, and the places each mirror does not read. Changes no file
 
       --color <WHEN>
           When to color the text output, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output is never colored

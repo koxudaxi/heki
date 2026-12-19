@@ -42,6 +42,7 @@ fn stances_of(config: &HekiConfig, kind: &str) -> Vec<Stance> {
         "effect-boundaries" => of(&config.effect_boundaries, |r| r.fail, |r| r.baseline),
         "invalidation" => of(&config.invalidation, |r| r.fail, |r| r.baseline),
         "import-boundaries" => of(&config.import_boundaries, |r| r.fail, |r| r.baseline),
+        "walk-mirrors" => of(&config.walk_mirrors, |r| r.fail, |r| r.baseline),
         _ => of(&config.readonly_returns, |r| r.fail, |r| r.baseline),
     }
 }
@@ -55,6 +56,7 @@ fn name_of<'c>(config: &'c HekiConfig, kind: &str, index: usize) -> Option<&'c s
         "effect-boundaries" => &config.effect_boundaries.get(index)?.name,
         "invalidation" => &config.invalidation.get(index)?.name,
         "import-boundaries" => &config.import_boundaries.get(index)?.name,
+        "walk-mirrors" => &config.walk_mirrors.get(index)?.name,
         _ => &config.readonly_returns.get(index)?.name,
     };
     Some(name)
