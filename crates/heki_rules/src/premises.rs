@@ -1194,19 +1194,22 @@ pub const PUBLIC_MODULE: Premise = Premise {
 
 pub const EVERY_EXPORT_KNOWN: Premise = Premise {
     name: "Every export known",
-    states: "heki knows every name the module exports: it reads the module's `__all__` (a list or tuple of string literals, changed only by `+=`, `.extend`, `.append`, and `.remove` with literals, or the public names of its namespace), or the module has none, binds no global through `globals()` or `exec`, star-imports only project modules heki knows the same of, and its `__getattr__` raises for every name its tests do not decide",
-    decided_in: &["heki_effect::resolver::public::exported"],
+    states: "heki knows every name the module exports: it reads the module's `__all__` (a list or tuple of string literals, changed only by `+=`, `.extend`, `.append`, and `.remove` with literals, or the public names of its namespace), or the module has none, binds no global through `globals()` or `exec`, star-imports only project modules heki knows the same of, its `__getattr__` raises for every name its tests do not decide, and no code of the project outside the test modules may bind a name heki does not know on the module object",
+    decided_in: &[
+        "heki_effect::resolver::public::exported",
+        "heki_effect::ProjectDecls::bound_after_module_body",
+    ],
 };
 
 pub const EVERY_MEMBER_KNOWN: Premise = Premise {
     name: "Every member known",
-    states: "each class along the MRO of the class is a project class or one of `object`, `abc.ABC`, `typing.Generic`, and `typing.Protocol`, and none has a metaclass other than `type` and `abc.ABCMeta`, another decorator than `dataclass`, `total_ordering`, `unique`, `final`, and `runtime_checkable`, an attribute set by a name heki does not know, or a `__getattr__` or `__getattribute__`",
+    states: "each class along the MRO of the class is a project class or one of `object`, `abc.ABC`, `typing.Generic`, and `typing.Protocol`, and none has a metaclass other than `type` and `abc.ABCMeta`, another decorator than `dataclass`, `total_ordering`, `unique`, `final`, and `runtime_checkable`, an attribute set by a name heki does not know, also through an object that may be the class, or a `__getattr__` or `__getattribute__`",
     decided_in: &["heki_effect::resolver::public::members"],
 };
 
 pub const PARAMETERS_KNOWN: Premise = Premise {
     name: "Parameters known",
-    states: "the function's name is bound to one definition, which no decorator that may change its parameters wraps, and which is no property or overload",
+    states: "the function's name is bound to one definition, which no decorator that may change its parameters wraps, which is no property or overload, and which no store of the project on the module or the class object may replace",
     decided_in: &[
         "heki_effect::ProjectDecls::binds_call_arguments",
         "crate::snapshot::api::unit_api",

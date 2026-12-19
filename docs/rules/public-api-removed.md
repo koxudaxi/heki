@@ -37,13 +37,28 @@ It does not report:
 
 - a name, when heki cannot tell every name the module exports: an `__all__` it does not read
   (one built by a loop or a function call), a star import of a module outside the project or of
-  one heki cannot tell that of, a global bound through `globals()` or `exec`, or a
-  `__getattr__` that may return a value for a name it does not test for.
+  one heki cannot tell that of, a global bound through `globals()` or `exec`, a
+  `__getattr__` that may return a value for a name it does not test for, or code of the project
+  that may bind the name on the module object (`setattr(sys.modules[__name__], name, f)`,
+  `pkg.fetch = f` in another module).
+- a name, when code of the project binds or changes the `__all__` through a module object. One
+  that changes the `__all__` of a module heki cannot tell, as a decorator does with
+  `sys.modules[f.__module__].__all__.append(f.__name__)`, leaves the names of every module with
+  an `__all__` undecided. heki does not see a change a function makes to a list it is handed
+  (`add(sys.modules[f.__module__].__all__, f.__name__)`): after moving names from a literal
+  `__all__` to such a helper, run `heki snapshot --write`.
 - a member of a class with a base outside the project (other than `object`, `abc.ABC`,
   `typing.Generic`, and `typing.Protocol`), a metaclass other than `type` and `abc.ABCMeta`, a
   decorator other than `dataclass`, `total_ordering`, `unique`, `final`, and
   `runtime_checkable`, an attribute set by a name heki does not know, or a `__getattr__` or
   `__getattribute__`.
+- a member or a name that is gone, when a store under a name heki does not know may bind it:
+  `setattr(cls, name, f)` in a helper that a call hands the class (`install(Client, "close")`),
+  in a loop over a list that holds the class, or on a class the code looks up (`type(obj)`,
+  `Base.__subclasses__()`). Where heki cannot tell what such a store is given, it counts every
+  class and module the project passes to a call, returns, or keeps in a container or an
+  attribute. Such a store counts as one that replaces a function the project defines, and its
+  parameters, only where the code names the class or the module it stores on.
 - a special method that is gone (`__repr__`): `object` or a base gives most of them.
 - the parameters of a function with a decorator that may change them, of a property, of an
   overloaded function, or of a name the module binds to more than one definition.
@@ -64,16 +79,17 @@ Its premises:
   `__all__` (a list or tuple of string literals, changed only by `+=`, `.extend`, `.append`, and
   `.remove` with literals, or the public names of its namespace), or the module has none, binds
   no global through `globals()` or `exec`, star-imports only project modules heki knows the same
-  of, and its `__getattr__` raises for every name its tests do not decide. Established for every
-  report of a name.
+  of, its `__getattr__` raises for every name its tests do not decide, and no code of the project
+  outside the test modules may bind a name heki does not know on the module object. Established
+  for every report of a name.
 - **Every member known**: each class along the MRO of the class is a project class or one of
   `object`, `abc.ABC`, `typing.Generic`, and `typing.Protocol`, and none has a metaclass other than
   `type` and `abc.ABCMeta`, another decorator than those above, an attribute set by a name heki
-  does not know, or a `__getattr__` or `__getattribute__`. Established for every report of a
-  member.
+  does not know, also through an object that may be the class, or a `__getattr__` or
+  `__getattribute__`. Established for every report of a member.
 - **Parameters known**: the function's name is bound to one definition, which no decorator that
-  may change its parameters wraps, and which is no property or overload. Established for every
-  report of a call.
+  may change its parameters wraps, which is no property or overload, and which no store of the
+  project on the module or the class object may replace. Established for every report of a call.
 - **Recorded**: the summary snapshot records the module, the name, the member, or the
   parameters under the public path, and the project no longer gives it. Established for every
   report.
