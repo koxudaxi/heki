@@ -456,8 +456,8 @@ impl ContainerKind {
         }
     }
 
-    /// The kinds a receiver of unknown kind is read as ([`container_mutator`]) and a cached
-    /// result can be.
+    /// The kinds a cached result can be (`MUT114`); a receiver of unknown kind is read as
+    /// every kind ([`container_mutator`]).
     pub const ALL: [Self; 3] = [Self::List, Self::Dict, Self::Set];
 
     pub const EVERY: [Self; 5] = [
@@ -475,7 +475,15 @@ impl ContainerKind {
             Self::List => &[
                 "append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse",
             ],
-            Self::Dict => &["update", "pop", "popitem", "clear", "setdefault"],
+            // `move_to_end` is `collections.OrderedDict`'s, a dict of the family.
+            Self::Dict => &[
+                "update",
+                "pop",
+                "popitem",
+                "clear",
+                "setdefault",
+                "move_to_end",
+            ],
             Self::Set => &[
                 "add",
                 "discard",
@@ -577,12 +585,25 @@ impl ContainerKind {
     }
 }
 
-/// Whether `method` changes a builtin list, dict, or set in place when the receiver's kind is
-/// not known: a changing method of some kind ([`ContainerKind::mutators`]), or the item store or
+/// Whether `method` changes a builtin container (every [`ContainerKind`]) in place when the
+/// receiver's kind is not known: a changing method of some kind ([`ContainerKind::mutators`]), or the item store or
 /// delete an assignment calls (`__setitem__`, `__delitem__`).
 pub fn container_mutator(method: &str) -> bool {
-    ContainerKind::ALL.iter().any(|k| k.mutator(method))
+    ContainerKind::EVERY.iter().any(|k| k.mutator(method))
         || matches!(method, "__setitem__" | "__delitem__")
+}
+
+/// Whether the changing method `method` of some container kind ([`ContainerKind::mutators`])
+/// inserts, removes, or moves items: every one but the in-place reorders `sort` and `reverse`,
+/// which change nothing an iterator checks.
+pub fn resizing_mutator(method: &str) -> bool {
+    !matches!(method, "sort" | "reverse") && ContainerKind::EVERY.iter().any(|k| k.mutator(method))
+}
+
+/// Whether the changing method `method` only reorders the entries of a dict (`OrderedDict.move_to_end`):
+/// the keys and the objects they hold stay, so what is known of an entry holds after it.
+pub fn reorders_entries(method: &str) -> bool {
+    method == "move_to_end"
 }
 
 /// The receiver the instruction `kind` may change in place as a builtin list, dict, or set of
@@ -608,6 +629,7 @@ pub fn container_call_receiver(kind: &InstKind) -> Option<VarId> {
     let takes_keyword = |name: &str| match method.as_str() {
         "sort" => matches!(name, "key" | "reverse"),
         "update" => true,
+        "move_to_end" => name == "last",
         _ => false,
     };
     let takes_arguments = positional <= most_positional(method)
@@ -621,8 +643,8 @@ pub fn container_call_receiver(kind: &InstKind) -> Option<VarId> {
 /// and set that have it (`dict.pop(key, default)`, `set.update(*others)`).
 fn most_positional(method: &str) -> usize {
     match method {
-        "clear" | "popitem" | "reverse" | "sort" => 0,
-        "insert" | "pop" | "setdefault" | "__setitem__" => 2,
+        "clear" | "popitem" | "popleft" | "reverse" | "sort" => 0,
+        "insert" | "pop" | "setdefault" | "move_to_end" | "__setitem__" => 2,
         "update" | "difference_update" | "intersection_update" => usize::MAX,
         _ => 1,
     }

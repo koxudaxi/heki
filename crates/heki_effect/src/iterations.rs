@@ -13,6 +13,7 @@
 //! the helpers it hands a container to (`callgraph`).
 
 use crate::consumption::{Consumption, IterFlow, resolve_inst};
+use crate::readonly::resizing_mutator;
 use crate::resolver::{Callee, TypeCtx, Val};
 use crate::{BoundCallee, CallSite, EffectSummary, Facts, FuncKey, ProjectIndex};
 use heki_ast::Span;
@@ -259,27 +260,8 @@ pub fn changed_at<'s>(
 pub(crate) fn method_change(method: &str) -> Option<ContainerChange> {
     match method {
         "__setitem__" => Some(ContainerChange::StoresItems),
-        "append"
-        | "appendleft"
-        | "extend"
-        | "extendleft"
-        | "insert"
-        | "add"
-        | "update"
-        | "setdefault"
-        | "pop"
-        | "popleft"
-        | "popitem"
-        | "remove"
-        | "discard"
-        | "clear"
-        | "difference_update"
-        | "intersection_update"
-        | "symmetric_difference_update"
-        | "rotate"
-        | "move_to_end"
-        | "__delitem__" => Some(ContainerChange::Resizes),
-        _ => None,
+        "__delitem__" => Some(ContainerChange::Resizes),
+        _ => resizing_mutator(method).then_some(ContainerChange::Resizes),
     }
 }
 
