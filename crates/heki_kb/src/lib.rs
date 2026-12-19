@@ -896,6 +896,11 @@ pub struct EcosystemEntry {
     /// What the call does to the file or directory a path names, and where it takes the path.
     /// Boxed: few entries have one.
     pub path_access: Option<Box<PathAccess>>,
+    /// The call opens a handle that holds the file or directory a path names until the handle
+    /// is closed. Boxed: few entries have one.
+    pub holds_path: Option<Box<HoldsPath>>,
+    /// The paths the call renames, replaces or deletes. Boxed: few entries have one.
+    pub changes_paths: Option<Box<ChangesPaths>>,
 }
 
 /// The operation of a call on the path it is given (`EcosystemEntry::path_access`).
@@ -919,6 +924,44 @@ pub struct PathAccess {
     pub op: PathOp,
     #[serde(default)]
     pub path: ArgSlot,
+}
+
+/// What the handle a call opens holds until it is closed (`EcosystemEntry::holds_path`): Windows
+/// refuses to rename, replace or delete a held file or directory, or a directory above it,
+/// unless the handle shares delete.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HoldsPath {
+    /// The argument naming the path. Unset: the receiver (`pathlib.Path.open`), or, with
+    /// [`Self::attr`], the handle itself.
+    pub path: ArgSlot,
+    /// The path is this attribute of the handle the call returns (`name` of a
+    /// `tempfile.NamedTemporaryFile`), not an argument.
+    pub attr: Option<String>,
+    /// The call opens the file only at its first use when this argument is true
+    /// (`logging.FileHandler(delay=True)`).
+    pub delayed_by: Option<ArgSlot>,
+    /// The handle shares delete on Windows (`O_TEMPORARY`: the file may be renamed or deleted
+    /// while it is open) unless one of these arguments is false. Each is true when left out.
+    pub shares_delete_unless_false: Vec<ArgSlot>,
+    /// The call opens no handle on the path when one of these arguments is passed as anything
+    /// but `None`: it works on the file object given (`tarfile.open(fileobj=...)`), or a
+    /// function of the caller opens the file (`open(opener=...)`).
+    pub unless_passed: Vec<ArgSlot>,
+    /// Iterating the handle to its end closes it (an `os.scandir` iterator).
+    pub closes_when_exhausted: bool,
+}
+
+/// The paths a call renames, replaces or deletes (`EcosystemEntry::changes_paths`). An unset
+/// argument names the receiver (`pathlib.Path.unlink`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChangesPaths {
+    /// The paths that no longer name what they named: the source of a rename, a move or a
+    /// replace, and what a deletion deletes, with everything below a directory among them.
+    pub removes: Vec<ArgSlot>,
+    /// The path a rename or a replace takes the place of.
+    pub replaces: Option<ArgSlot>,
 }
 
 /// Where a call opening a file as `io.open` does (`EcosystemEntry::file_object`) takes its
@@ -4399,6 +4442,7 @@ mod tests {
             library_context_managers(),
             sync_clients_recall(),
             argument_and_api_leaves(),
+            path_holders(),
         ]
         .into_iter()
         .flatten()
@@ -8749,6 +8793,104 @@ mod tests {
         ),
     ];
 
+    /// The calls returning a handle that holds a path until it is closed ([`HoldsPath`]).
+    fn holds_paths() -> Vec<(&'static str, HoldsPath)> {
+        let at = |arg: u8, param: &str| HoldsPath {
+            path: slot(arg, param),
+            ..HoldsPath::default()
+        };
+        let opener = |holds: HoldsPath| HoldsPath {
+            unless_passed: vec![slot(7, "opener")],
+            ..holds
+        };
+        let delayed = |delay: u8| HoldsPath {
+            delayed_by: Some(slot(delay, "delay")),
+            ..at(0, "filename")
+        };
+        vec![
+            ("builtins.open", opener(at(0, "file"))),
+            ("io.open", opener(at(0, "file"))),
+            ("pathlib.Path.open", HoldsPath::default()),
+            (
+                "os.scandir",
+                HoldsPath {
+                    closes_when_exhausted: true,
+                    ..at(0, "path")
+                },
+            ),
+            ("zipfile.ZipFile", at(0, "file")),
+            (
+                "tarfile.open",
+                HoldsPath {
+                    unless_passed: vec![slot(2, "fileobj")],
+                    ..at(0, "name")
+                },
+            ),
+            ("sqlite3.connect", at(0, "database")),
+            ("mmap.mmap", at(0, "fileno")),
+            ("logging.FileHandler", delayed(3)),
+            ("logging.handlers.RotatingFileHandler", delayed(5)),
+            ("logging.handlers.TimedRotatingFileHandler", delayed(5)),
+            ("logging.handlers.WatchedFileHandler", delayed(3)),
+            (
+                "tempfile.NamedTemporaryFile",
+                HoldsPath {
+                    attr: Some("name".into()),
+                    shares_delete_unless_false: vec![
+                        slot(7, "delete"),
+                        ArgSlot {
+                            param: Some("delete_on_close".into()),
+                            ..ArgSlot::default()
+                        },
+                    ],
+                    ..HoldsPath::default()
+                },
+            ),
+        ]
+    }
+
+    /// The calls renaming, replacing or deleting a path ([`ChangesPaths`]).
+    fn changes_paths() -> Vec<(&'static str, ChangesPaths)> {
+        // The receiver for `None`.
+        let at = |a: Option<(u8, &str)>| a.map_or_else(ArgSlot::default, |(a, p)| slot(a, p));
+        let removes = |a: Option<(u8, &str)>| ChangesPaths {
+            removes: vec![at(a)],
+            replaces: None,
+        };
+        let renames = |src: Option<(u8, &str)>, (a, p): (u8, &str)| ChangesPaths {
+            removes: vec![at(src)],
+            replaces: Some(slot(a, p)),
+        };
+        vec![
+            ("os.replace", renames(Some((0, "src")), (1, "dst"))),
+            ("os.rename", renames(Some((0, "src")), (1, "dst"))),
+            ("pathlib.Path.replace", renames(None, (0, "target"))),
+            ("pathlib.Path.rename", renames(None, (0, "target"))),
+            ("shutil.move", removes(Some((0, "src")))),
+            ("os.remove", removes(Some((0, "path")))),
+            ("os.unlink", removes(Some((0, "path")))),
+            ("pathlib.Path.unlink", removes(None)),
+            ("os.rmdir", removes(Some((0, "path")))),
+            ("pathlib.Path.rmdir", removes(None)),
+            ("shutil.rmtree", removes(Some((0, "path")))),
+        ]
+    }
+
+    /// The entries that only hold a path (`tarfile.open`, `logging.FileHandler`): no effect.
+    fn path_holders() -> Vec<(Vec<String>, EcosystemEntry)> {
+        vec![(
+            s(&[
+                "tarfile.open",
+                "mmap.mmap",
+                "logging.FileHandler",
+                "logging.handlers.RotatingFileHandler",
+                "logging.handlers.TimedRotatingFileHandler",
+                "logging.handlers.WatchedFileHandler",
+            ]),
+            entry(&[]),
+        )]
+    }
+
     const RESULTS_OF: &[(u8, bool, &[&str])] = &[
         (
             0,
@@ -9026,6 +9168,12 @@ mod tests {
                             }),
                         })
                     });
+                let holds_path = (holds_paths().into_iter())
+                    .find(|(row, _)| *row == symbol.as_str())
+                    .map(|(_, holds)| Box::new(holds));
+                let changes_paths = (changes_paths().into_iter())
+                    .find(|(row, _)| *row == symbol.as_str())
+                    .map(|(_, changes)| Box::new(changes));
                 let delegates_to = queryset_delegates(&symbol)
                     .or_else(|| client_delegates(&symbol))
                     .unwrap_or_else(|| expected.delegates_to.clone());
@@ -9045,6 +9193,8 @@ mod tests {
                     result_of,
                     returns_held,
                     path_access,
+                    holds_path,
+                    changes_paths,
                     raises,
                     ..expected.clone()
                 };

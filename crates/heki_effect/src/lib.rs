@@ -40,6 +40,7 @@ mod edited;
 pub use edited::{FactChange, OffsetMap, Restated};
 mod environment;
 pub mod fresh;
+pub mod fs_paths;
 pub mod guarded;
 pub mod guards;
 pub mod handlers;
@@ -2003,6 +2004,11 @@ pub struct EffectSummary {
     /// [`Self::lock_facts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locks: Option<Box<LockFacts>>,
+    /// The `EFF125` facts: the paths the function renames, replaces or deletes whenever it
+    /// returns normally, in its own names (`None` when it changes none, as most functions;
+    /// propagated).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_changes: Option<Box<fs_paths::PathChanges>>,
     /// The `EFF110` facts: the objects allowing one operation at a time the function uses when
     /// its body runs, itself or through the calls that run there on its task, in its own names,
     /// unless it holds a lock there (`None` when it uses none, as most functions; read through
@@ -2927,6 +2933,7 @@ impl EffectSummary {
         }
         out.iterations = out.iterations.map(|f| Box::new(f.without_locations()));
         out.locks = out.locks.map(|l| Box::new(l.without_locations()));
+        out.path_changes = (out.path_changes).map(|p| Box::new(p.without_locations()));
         out.exclusive =
             (out.exclusive).map(|uses| Box::new(one_at_a_time::without_locations(&uses)));
         out.iterated = out.iterated.map(|i| Box::new(i.without_locations()));
@@ -3054,6 +3061,13 @@ impl EffectSummary {
     /// [`Self::locks`], to add facts to.
     pub(crate) fn lock_facts_mut(&mut self) -> &mut LockFacts {
         self.locks.get_or_insert_with(Box::default)
+    }
+
+    /// Add the `EFF125` facts of `other`: a change of a path either definition makes.
+    pub(crate) fn absorb_path_changes(&mut self, other: Option<Box<fs_paths::PathChanges>>) {
+        for (name, change) in other.into_iter().flat_map(|o| o.0) {
+            (self.path_changes.get_or_insert_with(Box::default)).add(name, change);
+        }
     }
 
     /// Add the `EFF109` facts of `other` ([`LockFacts::absorb`]).
@@ -5124,6 +5138,8 @@ pub struct OptInFacts {
     /// no contract names them: the facts `heki recommend`'s boundaries forbidding
     /// `reads-environment` are drawn from.
     pub environment: bool,
+    /// [`EffectSummary::path_changes`] (`EFF125`).
+    pub path_changes: bool,
 }
 
 impl OptInFacts {
@@ -5160,6 +5176,7 @@ impl OptInFacts {
         imported_modules: true,
         slot_classes: true,
         environment: false,
+        path_changes: true,
     };
 
     /// Whether the summaries keep the effect `e` of the catalog calls and declared functions:

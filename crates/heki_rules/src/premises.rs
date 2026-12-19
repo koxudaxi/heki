@@ -130,6 +130,8 @@ pub const EVERY_RETURN: Premise = Premise {
         "heki_effect::summary::Extractor::must_through_one_of",
         "heki_effect::callgraph::site_must_chain",
         "heki_effect::ProjectIndex::site_must_take",
+        "heki_effect::ProjectIndex::must_targets",
+        "heki_effect::ProjectIndex::site_path_changes",
     ],
 };
 
@@ -158,6 +160,8 @@ pub const EVERY_IMPLEMENTATION: Premise = Premise {
         "heki_effect::resolver::ProjectDecls::effect_methods_replaced",
         "heki_effect::callgraph::site_must_chain",
         "heki_effect::ProjectIndex::site_must_take",
+        "heki_effect::ProjectIndex::must_targets",
+        "heki_effect::ProjectIndex::site_path_changes",
         "heki_rules::cap_environment_reports",
     ],
 };
@@ -944,6 +948,41 @@ pub const HELD: Premise = Premise {
     ],
 };
 
+pub const HANDLE_HELD: Premise = Premise {
+    name: "Handle held",
+    states: "a `with` over a call the ecosystem catalog marks `holds_path` holds the handle on every path to the change, and nothing the holder runs on the way closes the handle, hands it to a call, or binds the name its path is reached by",
+    decided_in: &[
+        "heki_effect::held::at_entry",
+        "heki_effect::fs_paths::HandleSteps::of",
+        "heki_effect::ProjectIndex::site_rebinds",
+    ],
+};
+
+pub const SHARES_NO_DELETE: Premise = Premise {
+    name: "Shares no delete",
+    states: "the catalog says the handle opens the file or directory at the call and does not share delete on Windows: a `logging` file handler only with `delay` false, a `tempfile.NamedTemporaryFile` only with `delete` or `delete_on_close` false",
+    decided_in: &["heki_effect::fs_paths::PathCx::held_term"],
+};
+
+pub const SAME_PATH: Premise = Premise {
+    name: "Same path",
+    states: "the change names the held path, or a directory above it, by the same value or the same derivation (`/`, `joinpath` and `os.path.join` with literal parts, `str()`, `os.fspath()`, `pathlib.Path()`, a handle's `name` and `fileno()`) through the arguments of each call. Two literals spelling one name are two paths",
+    decided_in: &[
+        "heki_effect::fs_paths::PathCx::term",
+        "heki_effect::fs_paths::PathCx::site_change_term",
+        "heki_effect::fs_paths::ChangeKind::takes",
+    ],
+};
+
+pub const RUNS_ON_WINDOWS: Premise = Premise {
+    name: "Runs on Windows",
+    states: "a run on Windows reaches the change (no test of `sys.platform`, `os.name` or `platform.system()` keeps it off Windows on the way), and no retry loop runs it again after a clause taking `PermissionError`",
+    decided_in: &[
+        "heki_effect::fs_paths::PathCx::windows_blocks",
+        "heki_effect::fs_paths::PathCx::retried",
+    ],
+};
+
 pub const SAME_LOCK: Premise = Premise {
     name: "Same lock",
     states: "both sides name the lock the same way through the arguments of each call (an attribute of a parameter, a module global, a closure variable), and no function on the way may bind that name or give a lock back under it",
@@ -1511,6 +1550,10 @@ pub const ALL: &[&Premise] = &[
     &NON_REENTRANT,
     &HELD,
     &SAME_LOCK,
+    &HANDLE_HELD,
+    &SHARES_NO_DELETE,
+    &SAME_PATH,
+    &RUNS_ON_WINDOWS,
     &GENERATOR_FUNCTION,
     &NEVER_ITERATED,
     &PLAIN_GENERATOR,
@@ -1791,6 +1834,14 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
             &NON_REENTRANT,
             &HELD,
             &SAME_LOCK,
+            &EVERY_IMPLEMENTATION,
+            &EVERY_RETURN,
+        ],
+        "EFF125" => &[
+            &HANDLE_HELD,
+            &SHARES_NO_DELETE,
+            &SAME_PATH,
+            &RUNS_ON_WINDOWS,
             &EVERY_IMPLEMENTATION,
             &EVERY_RETURN,
         ],

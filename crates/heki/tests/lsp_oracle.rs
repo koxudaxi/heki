@@ -30,7 +30,7 @@ const CONFIG: &str = r#"[project]
 name = "t"
 
 [tool.heki.lint]
-extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "EFF121", "EFF124", "DATA104", "MUT115", "MUT118", "MUT119", "MUT120", "MUT121", "OPT112", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130", "DATA102", "DATA103"]
+extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "EFF121", "EFF124", "EFF125", "DATA104", "MUT115", "MUT118", "MUT119", "MUT120", "MUT121", "OPT112", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130", "DATA102", "DATA103"]
 
 [tool.heki.lint.exceptions]
 entries = ["pkg.escaping_cli:main"]
@@ -1778,6 +1778,11 @@ const ESCAPING_MID: &str =
 
 // A parser warning before it raises, and a function of another module calling it again after
 // the exception (`EFF124`).
+// A helper of another module that replaces the path it is given, called inside a `with` holding
+// that path open (`EFF125`).
+const PATH_PUBLISH: &str = "import os\nfrom pathlib import Path\n\n\ndef publish(target: Path, text: str) -> None:\n    staged = target.with_name(\"staged\")\n    staged.write_text(text)\n    os.replace(staged, target)\n";
+const PATH_UPPER: &str = "from pathlib import Path\n\nfrom pkg.path_publish import publish\n\n\ndef upper(path: Path) -> None:\n    with path.open() as handle:\n        publish(path, handle.read().upper())\n";
+
 const RETRY_PARSE: &str = "import warnings\n\n\nclass Refused(Exception):\n    pass\n\n\ndef parse(names: list[str], strict: bool = True) -> list[str]:\n    for name in names:\n        warnings.warn(name)\n        if strict and not name.isidentifier():\n            raise Refused(name)\n    return names\n";
 const RETRY_LOAD: &str = "from pkg.retry_parse import Refused, parse\n\n\ndef load(names: list[str]) -> list[str]:\n    try:\n        return parse(names)\n    except Refused:\n        return parse(names, strict=False)\n";
 // A redo of the parser when its first list is empty, and a module declaring a subclass of `list`,
@@ -14136,6 +14141,35 @@ fn steps_eff121() -> Vec<Step> {
 /// module, and from what a helper of another module returns for each class. Whether a clause
 /// before the retry may take the exception comes from the bases of each `class` statement
 /// another module binds the class with.
+/// `EFF125`: whether the call inside the `with` replaces the held path comes from the helper, in
+/// another module, which stops and starts replacing its parameter.
+fn steps_eff125() -> Vec<Step> {
+    let copying = PATH_PUBLISH.replace(
+        "os.replace(staged, target)",
+        "staged.rename(target.with_name(\"copy\"))",
+    );
+    vec![
+        Step::new(
+            "a function calls a helper of another module that replaces the path it holds open",
+            vec![
+                Action::Create("pkg/path_publish.py", PATH_PUBLISH.to_owned()),
+                Action::Create("pkg/path_upper.py", PATH_UPPER.to_owned()),
+            ],
+        )
+        .present(&[("pkg/path_upper.py", "EFF125")]),
+        Step::new(
+            "the helper moves its staged file elsewhere",
+            vec![save("pkg/path_publish.py", &copying)],
+        )
+        .absent(&[("pkg/path_upper.py", "EFF125")]),
+        Step::new(
+            "the helper replaces its parameter again",
+            vec![save("pkg/path_publish.py", PATH_PUBLISH)],
+        )
+        .present(&[("pkg/path_upper.py", "EFF125")]),
+    ]
+}
+
 fn steps_eff124() -> Vec<Step> {
     let quiet = RETRY_PARSE.replace("        warnings.warn(name)\n", "");
     let rows_plain = RETRY_ROWS.replace("Rows(list)", "Rows");
@@ -18140,6 +18174,7 @@ sessions!(editing, Session::start, {
     data104: steps_data104,
     eff121: steps_eff121,
     eff124: steps_eff124,
+    eff125: steps_eff125,
     attribute_types: steps_attribute_types,
     builtin_receivers: steps_builtin_receivers,
     receiver_typing: steps_receiver_typing,
