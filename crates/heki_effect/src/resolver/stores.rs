@@ -3574,6 +3574,8 @@ struct Classifier<'c, 'f> {
     declared: &'c dyn Fn(&str) -> Option<Ty>,
     unfixed: &'c Unfixed<'c>,
     budget: Budget,
+    /// The answers of [`Self::may_be_handed`] by value: many stores of one value walk it once.
+    handed: RefCell<FxHashMap<VarId, bool>>,
 }
 
 impl<'c, 'f> Classifier<'c, 'f> {
@@ -3594,6 +3596,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             declared,
             unfixed,
             budget: Budget::of_function("store targets", s.f),
+            handed: RefCell::default(),
         }
     }
 
@@ -4529,6 +4532,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             ty: if copy { None } else { self.types.stored(value) },
             may_be_none: self.may_be_none(value),
             copy,
+            var: value,
         };
         self.store_through(out, obj, attr, stored, global, guarded);
     }
@@ -4572,6 +4576,49 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// the budget it may be.
     fn may_be_none(&self, value: VarId) -> bool {
         let shape = &self.s.shape;
+        self.reached_by(value, |v| {
+            matches!(
+                shape.inst(v).map(|i| &i.kind),
+                Some(InstKind::Const {
+                    literal: heki_ir::ConstLiteral::None,
+                    ..
+                })
+            )
+        })
+    }
+
+    /// Whether a call of the attribute a store binds to `value` may run it: an object heki
+    /// names, a function or a class among them, a partial or getter object, or a `Callable`; or a
+    /// value of a type heki does not know or of any class that may be a parameter, which a caller
+    /// or the default may make any function (`def install(obj, callback=quiet): obj.save =
+    /// callback`).
+    fn may_be_callable(&self, value: &StoredValue<'_>) -> bool {
+        value.ty.is_some_and(|t| match t {
+            Some(t) => {
+                matches!(
+                    t.through_open(),
+                    Ty::Ref(_) | Ty::Class(_) | Ty::OneOf(_) | Ty::Partial(..) | Ty::Getter(_)
+                ) || (t.members().iter()).any(|o| is_any_callable(&o.class))
+                    || ((t.members().iter()).any(|o| of_any_class(&o.class))
+                        && self.may_be_handed(value.var))
+            }
+            None => self.may_be_handed(value.var),
+        })
+    }
+
+    /// Whether `value` may be a parameter of the function, what a caller passes or its default:
+    /// one reaches it through copies and branches (`callback or quiet`). Past the budget it may
+    /// be. Each value is walked once, so many stores of it spend no more of the budget.
+    fn may_be_handed(&self, value: VarId) -> bool {
+        let shape = &self.s.shape;
+        *(self.handed.borrow_mut().entry(value))
+            .or_insert_with(|| self.reached_by(value, |v| matches!(shape.def(v), Def::Param)))
+    }
+
+    /// Whether a value `source` picks reaches `value` through copies and branches. Past the
+    /// budget one may.
+    fn reached_by(&self, value: VarId, source: impl Fn(VarId) -> bool) -> bool {
+        let shape = &self.s.shape;
         let f = self.s.f;
         let next = |v: VarId, out: &mut Vec<VarId>| match shape.def(v) {
             Def::Phi(b, i) => {
@@ -4585,12 +4632,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
             }
             Def::Param | Def::None => {}
         };
-        let visit = |v: VarId| match shape.inst(v).map(|i| &i.kind) {
-            Some(InstKind::Const {
-                literal: heki_ir::ConstLiteral::None,
-                ..
-            }) => Visit::Stop(()),
-            _ => Visit::Expand,
+        let visit = |v: VarId| match source(v) {
+            true => Visit::Stop(()),
+            false => Visit::Expand,
         };
         reach(&self.budget, [value], next, visit) != Answer::Known(None)
     }
@@ -4620,7 +4664,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             }
             // A special method stored through a parameter binds on the classes handed to it
             // ([`ProjectDecls::hooked_class`]); on an instance it binds nothing a lookup finds.
-            if value.names_object() && !is_special_name(attr) && self.of_no_class(obj) {
+            if !is_special_name(attr) && self.of_no_class(obj) && self.may_be_callable(&value) {
                 match self
                     .own_param_of(obj)
                     .filter(|_| self.s.f.owner_class_qualname.is_none())
@@ -4642,6 +4686,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             ty: value,
             may_be_none,
             copy,
+            ..
         } = value;
         // A store of `None` itself binds no type, and neither does a copy (`copy`).
         let may_be_none = may_be_none || (value.is_none() && !copy);
@@ -5054,19 +5099,8 @@ struct StoredValue<'t> {
     /// The value is the attribute's own on another instance ([`Classifier::copies_own`]),
     /// and `ty` is `None`.
     copy: bool,
-}
-
-impl StoredValue<'_> {
-    /// Whether the value is an object heki names, a function or a class among them, or a
-    /// partial or getter object: one a call of the attribute runs.
-    fn names_object(&self) -> bool {
-        self.ty.flatten().is_some_and(|t| {
-            matches!(
-                t.through_open(),
-                Ty::Ref(_) | Ty::Class(_) | Ty::OneOf(_) | Ty::Partial(..) | Ty::Getter(_)
-            )
-        })
-    }
+    /// The value stored.
+    var: VarId,
 }
 
 /// Most names [`exported_names`] reads from an `__all__`: each name a star import of the module
