@@ -192,6 +192,10 @@ static NO_MEMBERS: FamilyMembers = FamilyMembers {
     open: None,
 };
 
+/// The key of the declarations' read log that [`ProjectDecls::protocol_requirements`] notes, a
+/// name no class has.
+const PROTOCOL_MEMBERS_KEY: &str = "<protocol members>";
+
 /// The key of the declarations' read log an answer from [`ProjectDecls::implementers`] notes:
 /// the first class of the table read at the level (`builtins.list`, `typing.Sequence`), among
 /// the classes whose project-wide facts were looked up.
@@ -2601,6 +2605,35 @@ impl FunctionDecl {
         })
     }
 
+    /// A method of a library as the stub row of its positional parameters declares it
+    /// (`m\tpos\twhence\t/`, `heki_kb::StubLayers::positions`): a receiver and those
+    /// positions, each taken as required, since the row does not say which have a default, and
+    /// no keyword-only parameter, `*args` or `**kwargs`, which the row does not list. A call
+    /// through an instance passes a class or static method (kind `c`) the positions it passes
+    /// an instance method past the receiver, so the kind does not matter. `None` past 255
+    /// parameters.
+    fn of_stub_positions(row: &str) -> Option<FunctionDecl> {
+        let mut param_names = vec!["self".to_owned()];
+        let mut positional_only = 0;
+        for field in row.split('\t').skip(1) {
+            if field == "/" {
+                positional_only = param_names.len();
+            } else {
+                param_names.push(field.to_owned());
+            }
+        }
+        let positional = u8::try_from(param_names.len()).ok()?;
+        Some(FunctionDecl {
+            is_method: true,
+            param_names,
+            positional_params: positional,
+            positional_only: u8::try_from(positional_only).ok()?,
+            required_positional: positional,
+            named_params: positional,
+            ..FunctionDecl::default()
+        })
+    }
+
     /// Whether this method binds every call the method `declared` is declared to take: one
     /// passing by position between the required and all of `declared`'s positional parameters
     /// (more with `*args`), each of its required keyword-only parameters, any of its other
@@ -2999,6 +3032,25 @@ pub struct SparseDecls {
     /// ([`ProjectDecls::default_globals`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub default_globals: Box<[DefaultGlobals]>,
+    /// The members of project protocols that the module's classes take from bases outside the
+    /// project ([`library_members`]), by class qualname, sorted, each class's members sorted by
+    /// name. Completion finds them, so pass 1 has none ([`ModuleDecls::structural`]).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub library_members: LibraryMembers,
+}
+
+/// The members classes take from bases outside the project, by class qualname
+/// ([`SparseDecls::library_members`]).
+pub type LibraryMembers = Box<[(Box<str>, Box<[LibraryMember]>)]>;
+
+/// A member a class takes from a base outside the project ([`SparseDecls::library_members`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryMember {
+    pub name: Box<str>,
+    /// The stub row of its positional parameters, when it is a method with one
+    /// (`heki_kb::StubLayers::positions`), which [`FunctionDecl::of_stub_positions`] reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub positions: Option<Box<str>>,
 }
 
 /// The defaults of one function that name module globals ([`SparseDecls::default_globals`]):
@@ -3435,6 +3487,12 @@ impl ModuleDecls {
         out.field_values = None;
         out.store_fallbacks = None;
         out.global_capacities.clear();
+        if let Some(sparse) = out.sparse.as_deref_mut() {
+            sparse.library_members = Box::default();
+            if *sparse == SparseDecls::default() {
+                out.sparse = None;
+            }
+        }
         out
     }
 
@@ -3653,6 +3711,13 @@ impl ModuleDecls {
             .map_or(&[][..], |s| &s.method_signature_classes);
         let at = all.binary_search_by(|m| (*m.qualname).cmp(qualname)).ok()?;
         Some(&all[at])
+    }
+
+    /// [`SparseDecls::library_members`] of the class `qualname`.
+    fn library_members(&self, qualname: &str) -> &[LibraryMember] {
+        let all = (self.sparse.as_deref()).map_or(&[][..], |s| &s.library_members);
+        all.binary_search_by(|(class, _)| (**class).cmp(qualname))
+            .map_or(&[], |i| &all[i].1)
     }
 
     /// Add `found` to [`SparseDecls::callable_annotations`], keeping them sorted.
@@ -5617,6 +5682,9 @@ pub(crate) struct ImplementedBy {
     /// code runs without the tests, so an instance of a class only test code defines never
     /// reaches it through the protocol.
     production: Option<Vec<String>>,
+    /// The members a class needs to implement the protocol, sorted: those it and its protocol
+    /// bases declare, but the implicit ones ([`IMPLICIT_MEMBERS`]).
+    required: Box<[Box<str>]>,
 }
 
 impl ImplementedBy {
@@ -6127,8 +6195,12 @@ impl ProjectDecls {
             }
         }
         for p in before.protocols.keys().chain(self.protocols.keys()) {
-            if before.protocols.get(p) != self.protocols.get(p) {
+            let (then, now) = (before.protocols.get(p), self.protocols.get(p));
+            if then != now {
                 out.insert(KeyKind::Protocol, p);
+            }
+            if then.map(|i| &i.required) != now.map(|i| &i.required) {
+                out.insert(KeyKind::Protocol, PROTOCOL_MEMBERS_KEY);
             }
         }
         for &(kind, level, asker) in before.families.keys().chain(self.families.keys()) {
@@ -6170,6 +6242,7 @@ impl ProjectDecls {
             self.field_values.clone(),
             self.held_values.clone(),
             self.rebound_owners.clone(),
+            self.protocols.clone(),
         )
     }
 
@@ -7047,6 +7120,7 @@ impl ProjectDecls {
         let mut protocols = Vec::new();
         let mut classes = Vec::new();
         let mut in_tests = FxHashSet::default();
+        let mut library = FxHashMap::default();
         for m in self.modules.values() {
             for q in m.classes.keys() {
                 let fqn = format!("{}.{q}", m.module_name);
@@ -7056,6 +7130,16 @@ impl ProjectDecls {
                     if m.test_module {
                         in_tests.insert(fqn.clone());
                     }
+                    // Each method as its stub declares it, read once per class.
+                    let members: Vec<(&str, Option<FunctionDecl>)> = (m.library_members(q))
+                        .iter()
+                        .map(|l| {
+                            let stub =
+                                (l.positions.as_deref()).and_then(FunctionDecl::of_stub_positions);
+                            (&*l.name, stub)
+                        })
+                        .collect();
+                    library.insert(fqn.clone(), members);
                     classes.push(fqn);
                 }
             }
@@ -7076,9 +7160,13 @@ impl ProjectDecls {
             }
             names
         };
-        let members: FxHashMap<&str, FxHashSet<&str>> = classes
-            .iter()
-            .map(|c| (c.as_str(), closure(c, false)))
+        // Also those a base outside the project gives it, as completion found them.
+        let members: FxHashMap<&str, FxHashSet<&str>> = (classes.iter())
+            .map(|c| {
+                let mut names = closure(c, false);
+                names.extend(library[c].iter().map(|(name, _)| *name));
+                (c.as_str(), names)
+            })
             .collect();
         for p in &protocols {
             let mut required = closure(p, true);
@@ -7087,6 +7175,7 @@ impl ProjectDecls {
                 let unlisted = ImplementedBy {
                     every: None,
                     production: None,
+                    required: Box::default(),
                 };
                 out.insert(p.clone(), unlisted);
                 continue;
@@ -7098,7 +7187,8 @@ impl ProjectDecls {
                 .filter(|c| {
                     (members.get(c)).is_some_and(|m| required.iter().all(|n| m.contains(n)))
                         && (self.mro(c).iter().any(|b| b == p)
-                            || required.iter().all(|n| self.takes_protocol_calls(p, c, n)))
+                            || (required.iter())
+                                .all(|n| self.takes_protocol_calls(p, c, n, &library[*c])))
                 })
                 .collect();
             let satisfies = |c: &str| implementers.contains(c);
@@ -7119,9 +7209,12 @@ impl ProjectDecls {
             let found = roots(&|_| true);
             let production = roots(&|c| !in_tests.contains(c));
             let listed = |found: Vec<String>| (found.len() <= CHA_CANDIDATE_LIMIT).then_some(found);
+            let mut required: Vec<Box<str>> = required.into_iter().map(Box::from).collect();
+            required.sort_unstable();
             let entry = ImplementedBy {
                 every: listed(found),
                 production: listed(production),
+                required: required.into_boxed_slice(),
             };
             out.insert(p.clone(), entry);
         }
@@ -7132,22 +7225,35 @@ impl ProjectDecls {
     /// the project protocol `protocol` is declared to take, when both are methods: it binds every
     /// such call ([`FunctionDecl::takes_calls_of`]), each of its parameters a call binds to one
     /// of the protocol's method takes every class that one is declared with, and it returns only
-    /// classes the protocol's method is declared to return ([`Self::takes_declared`]). Anything
-    /// else, or a definition whose parameters may not be those it binds, is taken to.
-    fn takes_protocol_calls(&self, protocol: &str, class: &str, name: &str) -> bool {
+    /// classes the protocol's method is declared to return ([`Self::takes_declared`]). A method
+    /// a base outside the project gives the class (`library`, by name) binds those calls as its
+    /// stub declares it ([`FunctionDecl::of_stub_positions`]). Anything else, or a definition
+    /// whose parameters may not be those it binds, is taken to.
+    fn takes_protocol_calls(
+        &self,
+        protocol: &str,
+        class: &str,
+        name: &str,
+        library: &[(&str, Option<FunctionDecl>)],
+    ) -> bool {
         let method = |class: &str| {
             let key = self.mro_method(class, name)?;
             let decl = self.function_decl(&key)?;
             Some((key, decl))
-        };
-        let (Some((declared, d)), Some((own, o))) = (method(protocol), method(class)) else {
-            return true;
         };
         let plain = |f: &FunctionDecl| {
             f.is_method
                 && f.called_as_defined
                 && !(f.is_staticmethod || f.is_classmethod || f.is_property)
                 && !(f.definitions_differ || f.overloaded)
+        };
+        let Some((declared, d)) = method(protocol) else {
+            return true;
+        };
+        let Some((own, o)) = method(class) else {
+            let stub = library.iter().find(|(n, _)| *n == name);
+            return (stub.and_then(|(_, o)| o.as_ref()))
+                .is_none_or(|o| !plain(d) || o.takes_calls_of(d));
         };
         if !plain(d) || !plain(o) {
             return true;
@@ -7276,6 +7382,14 @@ impl ProjectDecls {
     pub(crate) fn protocol(&self, class: &str) -> Option<&ImplementedBy> {
         self.read(|k| k.note(KeyKind::Protocol, class));
         self.protocols.get(class)
+    }
+
+    /// The members a class needs to implement each project protocol
+    /// ([`ImplementedBy::required`]), in no order. A module may define, change or remove any
+    /// protocol: the read notes one key ([`PROTOCOL_MEMBERS_KEY`]).
+    fn protocol_requirements(&self) -> impl Iterator<Item = &[Box<str>]> {
+        self.read(|k| k.note(KeyKind::Protocol, PROTOCOL_MEMBERS_KEY));
+        self.protocols.values().map(|i| &*i.required)
     }
 
     /// The frozen project classes, and the project classes a PEP 681 `dataclass_transform`
@@ -14192,6 +14306,7 @@ type CompletedJoins = (
     Metered<FxHashMap<(String, String), Changeable>, tables::FieldValues>,
     Metered<FxHashMap<(String, String), BoundObjects>, tables::HeldValues>,
     Metered<FxHashSet<String>, tables::ReboundOwners>,
+    Metered<FxHashMap<String, ImplementedBy>, tables::Protocols>,
 );
 
 impl DeclPasses {
@@ -14336,8 +14451,8 @@ impl DeclPasses {
     /// and those of the completed declarations that differ from `before_completed` (unchanged
     /// without it: completion named the module's bases as before), and what the joins of the
     /// completed declarations give that differs from `before_stores`: what other modules'
-    /// stores change (`ProjectDecls::elsewhere`), and what the modules bind to read-only
-    /// container fields (`ProjectDecls::field_values`).
+    /// stores change (`ProjectDecls::elsewhere`), what the modules bind to read-only container
+    /// fields (`ProjectDecls::field_values`), and which classes implement each protocol.
     fn changed(
         &self,
         module: &str,
@@ -14350,7 +14465,7 @@ impl DeclPasses {
             out.extend(self.completed.index_changes(b));
         }
         out.insert(KeyKind::Module, module);
-        let (elsewhere, field_values, held_values, rebound_owners) = before_stores;
+        let (elsewhere, field_values, held_values, rebound_owners, protocols) = before_stores;
         for key in elsewhere.changes(&self.completed.elsewhere) {
             out.insert(KeyKind::GrownGlobal, &key);
         }
@@ -14371,6 +14486,16 @@ impl DeclPasses {
         let now = &self.completed.rebound_owners;
         for class in names_in_one(rebound_owners, now) {
             out.insert(KeyKind::ReboundOwner, class);
+        }
+        // Completion finds the members a class takes from its library bases
+        // ([`SparseDecls::library_members`]), so the classes implementing a protocol can move
+        // with the completed declarations alone: a signature edit of a method they keep beside
+        // them, or a member the class now declares itself.
+        let now = &self.completed.protocols;
+        for p in protocols.keys().chain(now.keys()) {
+            if protocols.get(p) != now.get(p) {
+                out.insert(KeyKind::Protocol, p);
+            }
         }
         out
     }
@@ -18914,7 +19039,77 @@ fn complete_decls(
     decls.field_values = fields::field_values(input, &cx, &decls);
     forwarded::complete(input, &mut decls, project);
     handed::complete(input, &mut decls, project, kb);
+    let library = library_members(&decls, project, kb);
+    if !library.is_empty() {
+        let sparse = decls.sparse.get_or_insert_with(Box::default);
+        sparse.library_members = library;
+    }
     decls
+}
+
+/// [`SparseDecls::library_members`] of the module `decls` against the project `project`: for
+/// each class that is no protocol and whose MRO passes bases outside the project, the members
+/// of each project protocol that no project class along the MRO declares, when those bases
+/// declare every one of them ([`ProjectDecls::external_declares`], by their stubs): an instance
+/// has them (`flush` and `close` of `class Buffer(io.StringIO)`), so it may implement the
+/// protocol ([`ProjectDecls::protocol_implementations`]), each method as the stub of the first
+/// such base declaring it gives its positional parameters. A protocol needing none of them, or
+/// one a base does not declare (`drain` of `StringIO`), adds no member.
+fn library_members(
+    decls: &ModuleDecls,
+    project: &ProjectDecls,
+    kb: &EffectiveEcosystemKb,
+) -> LibraryMembers {
+    let requirements: Vec<&[Box<str>]> = (project.protocol_requirements())
+        .filter(|required| !required.is_empty())
+        .collect();
+    // Without a protocol, no class walks its MRO: a deep chain of classes stays linear.
+    if requirements.is_empty() {
+        return LibraryMembers::default();
+    }
+    let types = LibraryTypes::of(kb);
+    // By base and name: whether the base declares it, with its stub row of positions.
+    let mut declared: FxHashMap<(String, &str), Option<Option<Box<str>>>> = FxHashMap::default();
+    let mut out = Vec::new();
+    // In qualname order.
+    for q in decls.classes.keys() {
+        let fqn = format!("{}.{q}", decls.module_name);
+        let mro = project.mro(&fqn);
+        let outside: Vec<&String> = (mro.iter())
+            .filter(|c| *c != "builtins.object" && !project.is_project_class(c))
+            .collect();
+        if outside.is_empty() || project.is_protocol(&fqn) {
+            continue;
+        }
+        // A protocol the class derives from is among them.
+        let own: FxHashSet<&str> = (mro.iter().filter_map(|c| project.class(c)))
+            .flat_map(|d| d.members.iter().map(String::as_str))
+            .collect();
+        let mut members: Vec<LibraryMember> = Vec::new();
+        for required in &requirements {
+            let given: Option<Vec<LibraryMember>> = (required.iter().map(|n| &**n))
+                .filter(|n| !own.contains(n))
+                .map(|name| {
+                    let positions = outside.iter().find_map(|base| {
+                        let found = declared.entry(((*base).clone(), name)).or_insert_with(|| {
+                            (project.external_declares(base, name, kb))
+                                .then(|| types.positions(base, name).map(|m| Box::from(m.found)))
+                        });
+                        found.clone()
+                    })?;
+                    let name = Box::from(name);
+                    Some(LibraryMember { name, positions })
+                })
+                .collect();
+            members.extend(given.unwrap_or_default());
+        }
+        if !members.is_empty() {
+            members.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+            members.dedup_by(|a, b| a.name == b.name);
+            out.push((Box::from(q.as_str()), members.into_boxed_slice()));
+        }
+    }
+    out.into_boxed_slice()
 }
 
 /// Whether the declarations keep an inferred type of a global or a `self` attribute: an

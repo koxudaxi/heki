@@ -17306,6 +17306,144 @@ fn steps_protocol_implementers() -> Vec<Step> {
     ]
 }
 
+// A protocol, a class implementing it in its body, a call outside the call owners of that class's
+// method through the protocol in a third module, and a class in a second module that takes its
+// members from a base outside the project.
+const LIB_PROTOCOL: &str = "from typing import Protocol\n\n\nclass Stream(Protocol):\n    def flush(self) -> None: ...\n    def close(self) -> None: ...\n\n\nclass Writer:\n    def flush(self) -> None:\n        pass\n\n    def close(self) -> None:\n        pass\n\n    def tell(self) -> int:\n        return 0\n\n    def drain(self) -> None:\n        pass\n\n\ndef owner(w: Writer) -> None:\n    w.flush()\n";
+const LIB_USE: &str = "from pkg.lib_protocol import Stream\n\n\ndef drain_all(stream: Stream) -> None:\n    stream.flush()\n";
+const LIB_BUFFER: &str = "from io import StringIO\n\n\nclass Buffer(StringIO):\n    pass\n";
+const LIB_TELLING: &str = "from typing import Protocol\n\n\nclass Telling(Protocol):\n    def flush(self) -> None: ...\n    def tell(self) -> int: ...\n\n\ndef position(stream: Telling) -> None:\n    stream.flush()\n";
+
+/// A class implements a protocol with the members a base outside the project gives it
+/// (`ProjectDecls::protocol_implementations`, with the names completion finds for the class,
+/// `SparseDecls::library_members`, each method as its stub declares it): an edit of the class's
+/// module (its bases, a member it defines itself, the signature of one), of the module of a
+/// project base along its MRO, or of the protocol's module (a member, a signature the stub does
+/// not bind), and a new protocol, change the reports of a call through the protocol in a module
+/// that did not change.
+fn steps_library_implementers() -> Vec<Step> {
+    const USE: &str = "pkg/lib_use.py";
+    const ONE_IMPLEMENTER: Reported = &[(5, "MUT204")];
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"writers\"\ntargets = [\"pkg.lib_protocol.Writer.flush\"]\nallowed-callers = [\"pkg.lib_protocol.owner\"]\n"
+    );
+    let durable = LIB_PROTOCOL.replace(
+        "    def flush(self) -> None:",
+        "    def flush(self, *, durable: bool = False) -> None:",
+    );
+    let draining = LIB_PROTOCOL.replace(
+        "    def close(self) -> None: ...\n",
+        "    def close(self) -> None: ...\n    def drain(self) -> None: ...\n",
+    );
+    vec![
+        Step::new(
+            "a call through a protocol that only a class defining the members implements",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/lib_protocol.py", LIB_PROTOCOL.to_owned()),
+                Action::Create(USE, LIB_USE.to_owned()),
+                Action::Create("pkg/lib_buffer.py", "class Buffer:\n    pass\n".to_owned()),
+            ],
+        )
+        .reported(USE, ONE_IMPLEMENTER),
+        Step::new(
+            "the class in another module derives from `StringIO`, which gives it the members",
+            vec![save("pkg/lib_buffer.py", LIB_BUFFER)],
+        )
+        .reported(USE, &[]),
+        Step::new(
+            "the protocol also needs a member `StringIO` does not have",
+            vec![save("pkg/lib_protocol.py", &draining)],
+        )
+        .reported(USE, ONE_IMPLEMENTER),
+        Step::new(
+            "the class defines that member itself and takes the others from `StringIO`",
+            vec![save(
+                "pkg/lib_buffer.py",
+                &format!("{LIB_BUFFER}\n    def drain(self) -> None:\n        pass\n"),
+            )],
+        )
+        .reported(USE, &[]),
+        Step::new(
+            "the class defines no member again",
+            vec![save("pkg/lib_buffer.py", LIB_BUFFER)],
+        )
+        .reported(USE, ONE_IMPLEMENTER),
+        Step::new(
+            "the protocol needs only what `StringIO` has again",
+            vec![save("pkg/lib_protocol.py", LIB_PROTOCOL)],
+        )
+        .reported(USE, &[]),
+        Step::new(
+            "the class defines `flush` with a parameter the protocol's call does not give",
+            vec![save(
+                "pkg/lib_buffer.py",
+                &format!("{LIB_BUFFER}\n    def flush(self, force: bool) -> None:\n        pass\n"),
+            )],
+        )
+        .reported(USE, ONE_IMPLEMENTER),
+        Step::new(
+            "the parameter gets a default: the class takes the call and `close` from `StringIO`",
+            vec![save(
+                "pkg/lib_buffer.py",
+                &format!(
+                    "{LIB_BUFFER}\n    def flush(self, force: bool = False) -> None:\n        pass\n"
+                ),
+            )],
+        )
+        .reported(USE, &[]),
+        Step::new(
+            "the class defines no member again",
+            vec![save("pkg/lib_buffer.py", LIB_BUFFER)],
+        )
+        .reported(USE, &[]),
+        Step::new(
+            "the protocol's `flush` takes a keyword the stub of `StringIO.flush` does not",
+            vec![save("pkg/lib_protocol.py", &durable)],
+        )
+        .reported(USE, ONE_IMPLEMENTER),
+        Step::new(
+            "the protocol's `flush` takes no keyword again",
+            vec![save("pkg/lib_protocol.py", LIB_PROTOCOL)],
+        )
+        .reported(USE, &[]),
+        Step::new(
+            "a new protocol needs `tell`, which `StringIO` has too",
+            vec![Action::Create("pkg/lib_telling.py", LIB_TELLING.to_owned())],
+        )
+        .reported("pkg/lib_telling.py", &[]),
+        Step::new(
+            "the class derives from a project base in a third module that has no base",
+            vec![
+                Action::Create("pkg/lib_base.py", "class Base:\n    pass\n".to_owned()),
+                save(
+                    "pkg/lib_buffer.py",
+                    "from pkg.lib_base import Base\n\n\nclass Buffer(Base):\n    pass\n",
+                ),
+            ],
+        )
+        .reported(USE, ONE_IMPLEMENTER)
+        .present(&[("pkg/lib_telling.py", "MUT204")]),
+        Step::new(
+            "the project base derives from `StringIO`",
+            vec![save("pkg/lib_base.py", LIB_BUFFER.replace("Buffer", "Base").as_str())],
+        )
+        .reported(USE, &[])
+        .absent(&[("pkg/lib_telling.py", "MUT204")]),
+        Step::new(
+            "the files and the configuration are restored",
+            vec![
+                Action::Delete("pkg/lib_base.py"),
+                Action::Delete("pkg/lib_telling.py"),
+                Action::Delete("pkg/lib_buffer.py"),
+                Action::Delete(USE),
+                Action::Delete("pkg/lib_protocol.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 // A project class with its callers (a production module calls its method directly and through a
 // helper, a test module calls it directly), and a subclass that overrides the method by blocking
 // or by doing nothing.
@@ -19236,6 +19374,7 @@ sessions!(editing, Session::start, {
     workspace_members: steps_workspace_members,
     test_files: steps_test_files,
     protocol_implementers: steps_protocol_implementers,
+    library_implementers: steps_library_implementers,
     subclass_overrides: steps_subclass_overrides,
     project_assumptions: steps_project_assumptions,
     declarations: steps_declarations,
