@@ -1185,6 +1185,22 @@ class Builder:
         ["MUT201", "MUT201", "MUT203", "MUT203", "MUT201", "MUT201"],
         "{diags:#?}"
     );
+    // The reports name the callers that make them, an initializer among them. A function
+    // without callers, or called only in a cycle, names none.
+    let callers: Vec<String> = (messages(&diags).iter())
+        .map(|m| {
+            m.split_once(": called from ")
+                .map_or("", |(_, c)| c)
+                .to_owned()
+        })
+        .collect();
+    let parse = |line| format!("`pkg.model.Parser.parse` (line {line}), which is not an owner");
+    let builder = "`pkg.model.Builder.__init__` (line 55), which is not an owner";
+    assert_eq!(
+        callers,
+        ["", &parse(45), &parse(45), &parse(46), "", builder],
+        "{diags:#?}"
+    );
 }
 
 #[test]
