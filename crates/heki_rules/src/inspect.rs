@@ -5,6 +5,7 @@
 //! symbols of a run and [`Inspector`] builds a report on each function from one analysis.
 
 pub mod facts;
+pub mod reaching_tests;
 mod text;
 
 pub use text::render_text;

@@ -50,6 +50,20 @@ fn discovery_open(entries: &Entries) -> bool {
     })
 }
 
+/// Whether the settings file pytest uses at `root` turns off collecting the functions and
+/// classes a test file imports (`collect_imported_tests = false`).
+pub fn pytest_skips_imported_tests(root: &Path) -> bool {
+    let entries = settings_in_use(root).unwrap_or_default();
+    entries.iter().any(|(key, value)| {
+        key == "collect_imported_tests"
+            && value.as_deref().is_some_and(|words| {
+                // pytest reads the value as a boolean (`_strtobool`).
+                let falsy = ["n", "no", "f", "false", "off", "0"];
+                matches!(words, [word] if falsy.contains(&word.to_ascii_lowercase().as_str()))
+            })
+    })
+}
+
 /// The section of the settings file pytest uses at `root`: the first file of
 /// [`PYTEST_SETTINGS_FILES`] that has the section, where a dedicated pytest file (`pytest.toml`,
 /// `.pytest.toml`, `pytest.ini`, `.pytest.ini`) counts even without it (an empty section).
@@ -98,6 +112,7 @@ fn toml_entries(table: &toml::Table, section: &str) -> Option<Entries> {
 fn entries_of<'a>(section: impl Iterator<Item = (&'a String, &'a toml::Value)>) -> Entries {
     let strings = |value: &toml::Value| match value {
         toml::Value::String(s) => Some(shell_words(s)),
+        toml::Value::Boolean(b) => Some(vec![b.to_string()]),
         toml::Value::Array(items) => Some(
             (items.iter())
                 .filter_map(|i| i.as_str().map(str::to_owned))

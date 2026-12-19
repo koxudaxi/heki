@@ -2272,6 +2272,691 @@ fn a_fixture_two_plugins_give_lists_each_as_a_candidate() {
     );
 }
 
+/// A suite where pytest collects tests a test file defines, imports, star-imports, or inherits,
+/// `unittest` cases, classes `__test__` turns on and off, and tests with marks bound to names.
+const COLLECTED_SUITE: &[(&str, &str)] = &[
+    ("helpers/__init__.py", ""),
+    (
+        "helpers/fixtures.py",
+        r#"import pytest
+
+
+@pytest.fixture
+def base(base):
+    return base + 1
+"#,
+    ),
+    (
+        "sel/__init__.py",
+        r#"from .core import changed
+
+__all__ = ["changed"]
+"#,
+    ),
+    (
+        "sel/core.py",
+        r#"def changed() -> int:
+    return 1
+
+
+def other() -> int:
+    return 2
+"#,
+    ),
+    ("tests/__init__.py", ""),
+    (
+        "tests/test_abstract.py",
+        r#"from abc import ABC, abstractmethod
+
+from sel.core import changed
+
+
+class TestStorage(ABC):
+    @abstractmethod
+    def make(self): ...
+
+    def test_roundtrip(self):
+        assert changed() == self.make()
+
+
+class TestMemory(TestStorage):
+    def make(self):
+        return 1
+"#,
+    ),
+    (
+        "tests/conftest.py",
+        r#"import pytest
+
+from sel.core import changed
+
+
+@pytest.fixture
+def db():
+    return changed()
+
+
+@pytest.fixture
+def base():
+    return changed()
+
+
+@pytest.fixture
+def value():
+    return changed()
+"#,
+    ),
+    (
+        "tests/marks.py",
+        r#"import pytest
+
+needs_db = pytest.mark.usefixtures("db")
+"#,
+    ),
+    ("tests/sub/__init__.py", ""),
+    (
+        "tests/sub/conftest.py",
+        "from helpers.fixtures import base  # noqa: F401\n",
+    ),
+    (
+        "tests/sub/test_api.py",
+        "def test_api(base):\n    assert base == 2\n",
+    ),
+    (
+        "tests/support.py",
+        r#"from sel import changed
+
+
+class TestShared:
+    def test_one(self):
+        assert changed() == 1
+"#,
+    ),
+    (
+        "tests/test_alias.py",
+        r#"from sel import changed as c
+
+
+def test_alias():
+    assert c() == 1
+"#,
+    ),
+    (
+        "tests/test_dynamic.py",
+        r#"import unittest
+
+from sel import core
+
+
+def run(name):
+    return getattr(core, name)()
+
+
+def test_dynamic():
+    assert run("other") == 2
+
+
+class TestAsync(unittest.IsolatedAsyncioTestCase):
+    async def test_async(self):
+        assert core.other() == 2
+"#,
+    ),
+    (
+        "tests/test_fixture.py",
+        "def test_uses_fixture(value: int):\n    assert value == 1\n",
+    ),
+    (
+        "tests/test_imported.py",
+        r#"from tests.support import TestShared
+
+__all__ = ["TestShared"]
+"#,
+    ),
+    (
+        "tests/test_imported_mark.py",
+        r#"from tests.marks import needs_db
+
+
+@needs_db
+def test_imported_mark():
+    assert True
+
+
+@needs_db
+class TestImportedMark:
+    def test_in_class(self):
+        assert True
+"#,
+    ),
+    (
+        "tests/test_imported_pytestmark.py",
+        r#"from tests.marks import needs_db
+
+pytestmark = needs_db
+
+
+def test_module_mark():
+    assert True
+
+
+class TestClassMark:
+    pytestmark = needs_db
+
+    def test_class_mark(self):
+        assert True
+"#,
+    ),
+    (
+        "tests/test_renamed_mark.py",
+        r#"from tests.marks import needs_db as requires
+
+
+class TestRenamed:
+    pytestmark = [requires]
+
+    def test_renamed(self):
+        assert True
+"#,
+    ),
+    (
+        "tests/test_inherit.py",
+        r#"from tests.support import TestShared
+
+
+class TestChild(TestShared):
+    pass
+"#,
+    ),
+    (
+        "tests/test_inherit2.py",
+        r#"import pytest
+
+from sel.core import changed
+
+
+class DatabaseTests:
+    def test_read(self, conn):
+        assert conn == 1
+
+
+class TestPostgres(DatabaseTests):
+    @pytest.fixture
+    def conn(self):
+        return changed()
+"#,
+    ),
+    (
+        "tests/test_module_named.py",
+        r#"import pytest
+
+requires_db = pytest.mark.usefixtures("db")
+pytestmark = requires_db
+
+
+def test_in_module():
+    assert True
+"#,
+    ),
+    (
+        "tests/test_module_off.py",
+        r#"from sel.core import changed
+
+__test__ = False
+
+
+def test_module_off():
+    assert changed() == 1
+"#,
+    ),
+    (
+        "tests/test_more.py",
+        r#"import pytest
+
+from sel.core import changed
+
+
+class TestCtor:
+    def __init__(self):
+        self.ready = True
+
+    def test_ctor(self):
+        assert changed() == 1
+
+
+class Helper:
+    def test_helper(self):
+        assert changed() == 1
+
+
+class CheckTrue:
+    __test__ = True
+
+    def test_true(self):
+        assert changed() == 1
+
+
+class TestOuter:
+    class TestInner:
+        def test_inner(self, db):
+            assert db == 1
+
+
+@pytest.fixture
+def test_fixture_named():
+    return changed()
+
+
+def test_uses_named(test_fixture_named):
+    assert test_fixture_named == 1
+"#,
+    ),
+    (
+        "tests/test_named.py",
+        r#"import pytest
+
+requires_db = pytest.mark.usefixtures("db")
+
+
+@requires_db
+def test_named():
+    assert True
+
+
+@requires_db
+class TestNamed:
+    def test_m(self):
+        assert True
+
+
+def test_plain():
+    assert True
+"#,
+    ),
+    (
+        "tests/test_off.py",
+        r#"from sel.core import changed
+
+
+class TestOff:
+    __test__ = False
+
+    def test_x(self, db):
+        assert db == 1
+
+    def test_y(self):
+        assert changed() == 1
+
+
+class TestOn(TestOff):
+    __test__ = True
+
+
+def test_fn_off():
+    assert changed() == 1
+
+
+test_fn_off.__test__ = False
+"#,
+    ),
+    (
+        "tests/test_star.py",
+        "from tests.support import *  # noqa: F403\n",
+    ),
+    (
+        "tests/test_unit.py",
+        r#"import unittest
+
+import pytest
+
+from sel.core import changed
+
+
+@pytest.mark.usefixtures("db")
+class TestU(unittest.TestCase):
+    def test_u(self):
+        self.assertTrue(True)
+
+
+class CheckU(unittest.TestCase):
+    def test_c(self):
+        self.assertEqual(changed(), 1)
+"#,
+    ),
+    (
+        "tests/test_unrelated.py",
+        r#"from sel.core import other
+
+
+def test_other():
+    assert other() == 2
+"#,
+    ),
+];
+#[test]
+fn tests_lists_the_tests_pytest_collects_that_reach_a_function() {
+    let p = Project::new("inspect_tests");
+    for (path, text) in COLLECTED_SUITE {
+        p.write(path, text);
+    }
+    // As `pytest --collect-only` collects them, less `test_plain` and `test_other`, which do not
+    // reach `changed`: `TestCtor` (a constructor), `Helper` (no `Test` name), `TestStorage`
+    // (abstract), `TestOff`, `test_fn_off` and `test_module_off` (`__test__ = False`) are not
+    // collected.
+    let tests = |symbol: &str| {
+        let (code, out, err) = p.heki(&["inspect", symbol, "--tests"]);
+        assert_eq!(code, 0, "{err}");
+        out.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let changed = [
+        "tests  24  (reaching sel.core.changed)",
+        "  tests/sub/test_api.py::test_api  (fixture base, tests/conftest.py:12)",
+        "  tests/test_abstract.py::TestMemory::test_roundtrip  (inherited from TestStorage)",
+        "  tests/test_alias.py::test_alias",
+        "  tests/test_fixture.py::test_uses_fixture  (fixture value, tests/conftest.py:17)",
+        "  tests/test_imported.py::TestShared::test_one  (imported from tests/support.py)",
+        "  tests/test_imported_mark.py::TestImportedMark::test_in_class  (fixture db, tests/conftest.py:7)",
+        "  tests/test_imported_mark.py::test_imported_mark  (fixture db, tests/conftest.py:7)",
+        "  tests/test_imported_pytestmark.py::TestClassMark::test_class_mark  (fixture db, tests/conftest.py:7)",
+        "  tests/test_imported_pytestmark.py::test_module_mark  (fixture db, tests/conftest.py:7)",
+        "  tests/test_inherit.py::TestChild::test_one  (inherited from TestShared)",
+        "  tests/test_inherit.py::TestShared::test_one  (imported from tests/support.py)",
+        "  tests/test_inherit2.py::TestPostgres::test_read  (inherited from DatabaseTests)  (fixture conn, tests/test_inherit2.py:13)",
+        "  tests/test_module_named.py::test_in_module  (fixture db, tests/conftest.py:7)",
+        "  tests/test_more.py::CheckTrue::test_true",
+        "  tests/test_more.py::TestOuter::TestInner::test_inner  (fixture db, tests/conftest.py:7)",
+        "  tests/test_more.py::test_uses_named  (fixture test_fixture_named, tests/test_more.py:33)",
+        "  tests/test_named.py::TestNamed::test_m  (fixture db, tests/conftest.py:7)",
+        "  tests/test_named.py::test_named  (fixture db, tests/conftest.py:7)",
+        "  tests/test_off.py::TestOn::test_x  (inherited from TestOff)  (fixture db, tests/conftest.py:7)",
+        "  tests/test_off.py::TestOn::test_y  (inherited from TestOff)",
+        "  tests/test_renamed_mark.py::TestRenamed::test_renamed  (fixture db, tests/conftest.py:7)",
+        "  tests/test_star.py::TestShared::test_one  (star import of tests.support)",
+        "  tests/test_unit.py::CheckU::test_c",
+        "  tests/test_unit.py::TestU::test_u  (fixture db, tests/conftest.py:7)",
+        // A call heki does not resolve, and a class with a base heki does not read.
+        "open  2  (tests heki cannot follow: a call it does not resolve or a base class outside the project)",
+        "  tests/test_dynamic.py::TestAsync::test_async",
+        "  tests/test_dynamic.py::test_dynamic",
+    ];
+    assert_eq!(tests("sel.core.changed"), changed);
+    // The fixture `db` reaches the tests requesting it by a parameter or by a mark bound to a
+    // name (of the module or imported, on a test or a class or in `pytestmark`), and the
+    // `unittest` case marked with it.
+    assert_eq!(
+        tests("tests.conftest.db")[..12],
+        [
+            "tests  11  (reaching tests.conftest.db)",
+            "  tests/test_imported_mark.py::TestImportedMark::test_in_class  (fixture db, tests/conftest.py:7)",
+            "  tests/test_imported_mark.py::test_imported_mark  (fixture db, tests/conftest.py:7)",
+            "  tests/test_imported_pytestmark.py::TestClassMark::test_class_mark  (fixture db, tests/conftest.py:7)",
+            "  tests/test_imported_pytestmark.py::test_module_mark  (fixture db, tests/conftest.py:7)",
+            "  tests/test_module_named.py::test_in_module  (fixture db, tests/conftest.py:7)",
+            "  tests/test_more.py::TestOuter::TestInner::test_inner  (fixture db, tests/conftest.py:7)",
+            "  tests/test_named.py::TestNamed::test_m  (fixture db, tests/conftest.py:7)",
+            "  tests/test_named.py::test_named  (fixture db, tests/conftest.py:7)",
+            "  tests/test_off.py::TestOn::test_x  (inherited from TestOff)  (fixture db, tests/conftest.py:7)",
+            "  tests/test_renamed_mark.py::TestRenamed::test_renamed  (fixture db, tests/conftest.py:7)",
+            "  tests/test_unit.py::TestU::test_u  (fixture db, tests/conftest.py:7)",
+        ]
+    );
+    let (code, v, _) = inspect(&p, &["sel.core.changed", "--tests"]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        (&v["schema"], &v["collection_known"]),
+        (&json!("tests-preview-1"), &json!(true))
+    );
+    let entry = |id: &str| {
+        let tests = v["tests"].as_array().unwrap();
+        tests.iter().find(|t| t["node_id"] == id).unwrap().clone()
+    };
+    assert_eq!(
+        entry("tests/test_star.py::TestShared::test_one"),
+        json!({
+            "node_id": "tests/test_star.py::TestShared::test_one",
+            "function": "tests.support.TestShared.test_one",
+            "path": "tests/support.py",
+            "line": 5,
+            "bound": "star-import",
+            "bound_from": "tests.support",
+        })
+    );
+    assert_eq!(
+        entry("tests/test_inherit2.py::TestPostgres::test_read"),
+        json!({
+            "node_id": "tests/test_inherit2.py::TestPostgres::test_read",
+            "function": "tests.test_inherit2.DatabaseTests.test_read",
+            "path": "tests/test_inherit2.py",
+            "line": 7,
+            "bound": "defined",
+            "inherited_from": "tests.test_inherit2.DatabaseTests",
+            "fixture": {
+                "name": "conn",
+                "function": "tests.test_inherit2.TestPostgres.conn",
+                "path": "tests/test_inherit2.py",
+                "line": 13,
+            },
+        })
+    );
+    assert_eq!(
+        strings(&v["open"]),
+        [
+            "tests/test_dynamic.py::TestAsync::test_async",
+            "tests/test_dynamic.py::test_dynamic",
+        ]
+    );
+    // `--callers` follows the same edges: the fixture a `conftest.py` imports requests the
+    // `base` above it, and the fixture of the class inheriting the test serves it.
+    let callers_text = |symbol: &str| {
+        let (code, out, err) = p.heki(&["inspect", symbol]);
+        assert_eq!(code, 0, "{err}");
+        let lines = out.lines().skip_while(|l| !l.starts_with("callers"));
+        lines
+            .take_while(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        callers_text("tests.conftest.base"),
+        [
+            "callers  1",
+            "  fixtures.base  helpers/fixtures.py:5  (fixture base)"
+        ]
+    );
+    assert_eq!(
+        callers_text("tests.test_inherit2.TestPostgres.conn"),
+        [
+            "callers  1",
+            "  DatabaseTests.test_read  tests/test_inherit2.py:7  (fixture conn)"
+        ]
+    );
+    // With imported tests turned off, pytest collects only the classes and functions the file
+    // defines: the three imported ones go.
+    let settings =
+        "[project]\nname = \"t\"\n\n[tool.pytest.ini_options]\ncollect_imported_tests = false\n";
+    p.write("pyproject.toml", settings);
+    let defined = (changed.iter().enumerate())
+        .filter(|(i, _)| ![5, 11, 22].contains(i))
+        .map(|(_, line)| line.replace("tests  24", "tests  21"))
+        .collect::<Vec<_>>();
+    assert_eq!(tests("sel.core.changed"), defined);
+    // Settings that change which functions pytest collects leave the tests unknown.
+    let settings =
+        "[project]\nname = \"t\"\n\n[tool.pytest.ini_options]\npython_functions = [\"check_*\"]\n";
+    p.write("pyproject.toml", settings);
+    assert_eq!(
+        tests("sel.core.changed"),
+        [
+            "tests  unknown: the project's pytest settings change what pytest collects or load plugins"
+        ]
+    );
+}
+
+/// A conftest that loads a plugin overriding a builtin fixture, a star import of a module with
+/// `__all__` and one of a module importing `os`, and a test file with a class `__test__` heki
+/// cannot read, a class `pytestmark` of a mark bound to a name, and a class overriding `db` with
+/// a fixture whose name starts with `test`.
+const EDGE_SUITE: [(&str, &str); 7] = [
+    ("sel.py", "def changed():\n    return 1\n"),
+    (
+        "tests/conftest.py",
+        r#"import pytest
+
+from sel import changed
+
+pytest_plugins = ["tests.plugin"]
+
+
+@pytest.fixture
+def db():
+    return changed()
+"#,
+    ),
+    (
+        "tests/plugin.py",
+        r#"import pytest
+
+
+@pytest.fixture
+def tmp_path(tmp_path):
+    return tmp_path
+"#,
+    ),
+    (
+        "tests/exported.py",
+        r#"from sel import changed
+
+__all__ = ["TestExported"]
+
+
+class TestExported:
+    def test_exported(self):
+        assert changed()
+
+
+class TestHidden:
+    def test_hidden(self):
+        assert changed()
+"#,
+    ),
+    (
+        "tests/support.py",
+        r#"import os
+
+import pytest
+
+from sel import changed
+
+
+@pytest.fixture
+def ready():
+    return changed()
+"#,
+    ),
+    ("tests/__init__.py", ""),
+    (
+        "tests/test_edges.py",
+        r#"import sys
+from pathlib import Path
+
+import pytest
+
+from sel import changed
+from tests.exported import *
+from tests.support import *
+
+HERE = Path(__file__).resolve()
+requires_db = pytest.mark.usefixtures("db")
+
+
+class TestPlatform:
+    __test__ = sys.platform != "win32"
+
+    def test_platform(self):
+        assert changed()
+
+
+class TestMarked:
+    pytestmark = requires_db
+
+    def test_marked(self):
+        pass
+
+
+class TestOverride:
+    @pytest.fixture
+    def db(self, db):
+        return db
+
+    @pytest.fixture
+    def test_client(self, db):
+        return db
+
+    def test_override(self, test_client, tmp_path):
+        assert test_client
+"#,
+    ),
+];
+
+#[test]
+fn tests_follow_overrides_star_imports_and_unread_flags() {
+    let p = Project::new("inspect_tests_edges");
+    for (path, text) in EDGE_SUITE {
+        p.write(path, text);
+    }
+    // As `pytest --collect-only` collects them: `__all__` leaves `TestHidden` out, the fixture
+    // `test_client` is no test, and pytest's default holds for a `__test__` heki cannot read.
+    let (code, out, err) = p.heki(&["inspect", "sel.changed", "--tests"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "tests  4  (reaching sel.changed)",
+            "  tests/test_edges.py::TestExported::test_exported  (star import of tests.exported)",
+            "  tests/test_edges.py::TestMarked::test_marked  (fixture db, tests/conftest.py:9)",
+            "  tests/test_edges.py::TestOverride::test_override  (fixture db, tests/conftest.py:9)",
+            "  tests/test_edges.py::TestPlatform::test_platform",
+        ]
+    );
+    // The class's `db` gets the conftest's, and the plugin's `tmp_path` pytest's own (as
+    // `pytest --setup-show` shows): the callers of each.
+    let callers = |symbol: &str| {
+        let (code, out, err) = p.heki(&["inspect", symbol]);
+        assert_eq!(code, 0, "{err}");
+        let lines = out.lines().skip_while(|l| !l.starts_with("callers"));
+        lines
+            .take_while(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        callers("tests.conftest.db"),
+        [
+            "callers  2",
+            "  TestMarked.test_marked  tests/test_edges.py:24  (usefixtures db)",
+            "  TestOverride.db  tests/test_edges.py:30  (fixture db)",
+        ]
+    );
+    assert_eq!(
+        callers("tests.plugin.tmp_path"),
+        [
+            "callers  1",
+            "  TestOverride.test_override  tests/test_edges.py:37  (fixture tmp_path)",
+        ]
+    );
+    // An unknown function is an error object, and on standard input one entry of the array.
+    let (code, v, _) = inspect(&p, &["sel.missing", "--tests"]);
+    assert_eq!((code, v["error"]["kind"].as_str()), (2, Some("unknown")));
+    let (code, v) = inspect_each_json(&p, "sel.changed\nsel.missing\n", &["--tests"]);
+    assert_eq!(code, 2);
+    assert_eq!(
+        (
+            v[0]["tests"].as_array().map(Vec::len),
+            &v[1]["error"]["kind"]
+        ),
+        (Some(4), &json!("unknown"))
+    );
+}
+
 const CONTRACTS: &str = r#"[project]
 name = "t"
 

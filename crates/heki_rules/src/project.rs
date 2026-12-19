@@ -1259,6 +1259,7 @@ impl CatalogInputs {
                 .cloned()
                 .collect(),
             discovery_open: heki_env::pytest_discovery_open(root),
+            skips_imported_tests: heki_env::pytest_skips_imported_tests(root),
         };
         Ok(Self { overrides, pytest })
     }
