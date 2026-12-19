@@ -1460,8 +1460,10 @@ fn mut108_parameter_access() {
 fn mut108_dataclass_decorators() {
     use crate::resolver::dataclass_args;
     // The `frozen` flag and whether `slots=True` is passed, when it is a dataclass decorator.
-    let f =
-        |d: &str| dataclass_args(d, &mut108_resolve).map(|a| (a.flag("frozen", false), a.slots()));
+    let f = |d: &str| {
+        dataclass_args(d, &mut108_resolve, &Default::default())
+            .map(|a| (a.flag("frozen", false), a.slots()))
+    };
     let flags = |frozen: Option<bool>, slots: Option<bool>| Some((frozen, slots));
     assert_eq!(f("dataclass"), flags(Some(false), Some(false)));
     assert_eq!(f("dataclass()"), flags(Some(false), Some(false)));
@@ -1522,7 +1524,8 @@ fn mut108_dataclass_decorators() {
 fn mut108_dataclass_transform_decorators() {
     use crate::resolver::transform_decorator;
     let f = |d: &str| {
-        transform_decorator(d, &mut108_resolve).map(|t| (t.frozen_default, t.kw_only_default))
+        transform_decorator(d, &mut108_resolve, &Default::default())
+            .map(|t| (t.frozen_default, t.kw_only_default))
     };
     assert_eq!(
         f("dataclass_transform(frozen_default=True, field_specifiers=(field,))"),
@@ -1558,8 +1561,10 @@ fn mut108_dataclass_transform_decorators() {
 #[test]
 fn dataclass_transform_field_specifiers() {
     use crate::resolver::transform_decorator;
-    let f =
-        |d: &str| transform_decorator(d, &mut108_resolve).map(|t| t.field_specifiers.into_vec());
+    let f = |d: &str| {
+        transform_decorator(d, &mut108_resolve, &Default::default())
+            .map(|t| t.field_specifiers.into_vec())
+    };
     let none: Vec<String> = Vec::new();
     assert_eq!(
         f("dataclass_transform(field_specifiers=(dc.field,))"),
