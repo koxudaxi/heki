@@ -214,8 +214,9 @@ jobs:
     steps: *test-build-steps
 
   # Each shard runs a fixed part of its platform's archived tests: `scripts/ci_test_shards.py`
-  # spreads the slow tests of `scripts/ci_test_durations.tsv` over the shards by their measured
-  # time and the others by the length of their names, and starts the slowest first. The tests
+  # spreads the slow tests of the duration table of the platform and run kind (the files of
+  # `scripts/ci_test_durations/`) over the shards by their measured time and the others by the
+  # length of their names, and starts the slowest first. The tests
   # read the files of the tree they were built in (`CARGO_MANIFEST_DIR`) and run `heki` from
   # where it was built (`CARGO_BIN_EXE_heki`), so a shard checks out the same tree at the same
   # path and extracts the binaries back into it.
@@ -263,8 +264,9 @@ jobs:
           HEKI_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}
+          TABLE: ${{ startsWith(matrix.os, 'macos') && 'macos' || 'windows' }}-${{ github.event_name == 'pull_request' && 'pull-request' || 'full' }}
         run: |
-          python scripts/ci_test_shards.py plan --shard "$SHARD" --shards "$SHARDS" \
+          python scripts/ci_test_shards.py plan --table "$TABLE" --shard "$SHARD" --shards "$SHARDS" \
             --skip-binary "${SKIPPED_ON_PULL_REQUEST:-}" --out "$RUNNER_TEMP/shard.toml"
           cargo nextest run --archive-file tests.tar.zst --extract-to . --extract-overwrite \
             --workspace-remap . --config-file "$RUNNER_TEMP/shard.toml" --no-fail-fast
@@ -416,8 +418,8 @@ jobs:
           LLVM_PROFILE_FILE: ${{ github.workspace }}/coverage/target/heki-%14m.profraw
         run: |
           mkdir -p coverage
-          python scripts/ci_test_shards.py plan --shard "$SHARD" --shards "$SHARDS" \
-            --out "$RUNNER_TEMP/shard.toml"
+          python scripts/ci_test_shards.py plan --table linux-coverage --shard "$SHARD" \
+            --shards "$SHARDS" --out "$RUNNER_TEMP/shard.toml"
           cargo nextest run --archive-file coverage-tests.tar.zst --extract-to coverage \
             --extract-overwrite --workspace-remap sdist-tree \
             --config-file "$RUNNER_TEMP/shard.toml" --no-fail-fast
