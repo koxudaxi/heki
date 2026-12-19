@@ -10054,11 +10054,11 @@ impl<'a> Extractor<'a> {
 
     /// Whether `callee`, what [`Self::callable_callee`] resolves calling `var` to, is every
     /// implementation that call can run ([`crate::TypeCtx::held_targets_complete`] for a bound
-    /// method, [`crate::TypeCtx::call_targets_complete`] otherwise).
+    /// method, [`crate::TypeCtx::call_site_targets_complete`] otherwise).
     fn callable_targets_complete(&self, var: VarId, callee: &Callee) -> bool {
         match self.held_callable(var) {
             Some(method) => (self.cx).held_targets_complete(&method, self.val(method.recv), callee),
-            None => self.cx.call_targets_complete(self.val(var), callee),
+            None => self.cx.call_site_targets_complete(self.val(var), callee),
         }
     }
 
@@ -13380,7 +13380,11 @@ impl<'a> Extractor<'a> {
             return None;
         }
         let complete = match member {
-            Some(name) => (self.cx).method_targets_complete(self.val(callable), name, &callee),
+            Some(name) => {
+                let value = self.val(callable);
+                (self.cx).method_targets_complete(value, name, &callee)
+                    && !self.cx.stored_callable_on(value, name)
+            }
             None => self.callable_targets_complete(target, &callee),
         };
         let (recv, recv_is_self) = match recv_var {
@@ -17566,6 +17570,9 @@ impl BlindCall {
             );
             (callee, complete)
         };
+        // A value a module stores under the name through a receiver of no project class may be
+        // what the lookup finds first.
+        let complete = complete && !project.any_callable_stored_untyped(method, asker);
         let (targets, binds) = callee.into_project()?;
         let mut callees = Vec::new();
         for callee in targets {

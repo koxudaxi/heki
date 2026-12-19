@@ -111,6 +111,7 @@ pub(crate) mod tables {
         pub(crate) ElsewhereHeld = "index ProjectDecls::elsewhere.held";
         pub(crate) ElsewhereUntypedAttrs = "index ProjectDecls::elsewhere.untyped_attrs";
         pub(crate) ElsewhereUntypedCallables = "index ProjectDecls::elsewhere.untyped_callables";
+        pub(crate) ElsewhereUntypedAnyCallables = "index ProjectDecls::elsewhere.untyped_any_callables";
         pub(crate) ElsewhereUntypedPastGuard = "index ProjectDecls::elsewhere.untyped_past_guard";
         pub(crate) ElsewhereUntypedDeleted = "index ProjectDecls::elsewhere.untyped_deleted";
         pub(crate) ElsewhereDeletedAttrs = "index ProjectDecls::elsewhere.deleted_attrs";
@@ -938,6 +939,18 @@ pub struct StoresElsewhere {
     /// ([`ProjectDecls::callable_stored_untyped`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub param_callables: BTreeSet<(String, u8, String)>,
+    /// The names but special methods it stores a value that may be a callable under, any value
+    /// but one certainly no callable, through a receiver of no project class (`obj.save =
+    /// get_hook(options)` with `obj` a parameter without an annotation, `session.get = fake`
+    /// with `session` a library class's instance), [`Self::untyped_callables`] among them: a
+    /// call of the name may run it instead of what a class binds
+    /// ([`ProjectDecls::any_callable_stored_untyped`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub untyped_any_callables: BTreeSet<String>,
+    /// Those of them a function of its own that is no method stores through its own parameter,
+    /// as [`Self::param_callables`] holds the named objects.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub param_any_callables: BTreeSet<(String, u8, String)>,
     /// The parameters a function that is no method stores an attribute of
     /// ([`FunctionDecl::stores_on_params`]) that a call of its code hands anything but a project
     /// class by its name, or leaves their default or binds through an unpacking, as
@@ -2502,7 +2515,7 @@ impl FunctionDecl {
     /// `types.coroutine` makes awaitable) that no decorator replaces and no other definition of
     /// the name differs from ([`Self::definitions_differ`]), whose declared return
     /// ([`Self::declared_return`]) names instances only of classes no instance of which can be
-    /// awaited ([`ProjectDecls::never_awaitable`]).
+    /// awaited ([`ProjectDecls::never_has`]).
     pub(crate) fn result_never_awaitable(
         &self,
         project: &ProjectDecls,
@@ -2516,7 +2529,7 @@ impl FunctionDecl {
             && self.declared_return(project, asker).is_some_and(|t| {
                 let classes = t.members();
                 !classes.is_empty()
-                    && (classes.iter()).all(|o| project.never_awaitable(&o.class, asker, kb))
+                    && (classes.iter()).all(|o| project.never_has(&o.class, "__await__", asker, kb))
             })
     }
 
@@ -5376,9 +5389,6 @@ pub struct ProjectDecls {
     /// The answers of [`Self::first_subclasses_of_both`] so far, by class, tested class, and
     /// asker; cleared with the indexes.
     first_of_both: KeptAnswers<(String, String, Asker), FirstOfBoth>,
-    /// The answers of [`Self::never_awaitable`] so far, by class and asker, cleared with the
-    /// indexes.
-    never_awaitables: KeptAnswers<(String, Asker), bool>,
     /// The answers of [`TypeCtx::member_targets`] so far, by what instances of the class count,
     /// class, called name, and asker, cleared with the indexes.
     member_targets: KeptAnswers<(MemberReach, String, String, Asker), ListedTargets>,
@@ -5425,6 +5435,11 @@ pub struct ProjectDecls {
     /// The answers of [`Self::attr_read`] so far, by class and name; cleared with the indexes
     /// they read ([`Self::forget_class_reads`]).
     attr_reads: KeptAnswers<(String, String, Asker), AttrRead>,
+    /// The answers of [`Self::never_has`] so far, by class, name and the code that asks. Every
+    /// store of a value of one class asks it, and the answer walks the class's subclasses. They
+    /// are cleared with the reads along the bases ([`Self::forget_class_reads`]), and the stubs
+    /// and the catalog they read are the project's, fixed while the indexes are.
+    never_has: KeptAnswers<(String, String, Asker), bool>,
 }
 
 /// Why an attribute (or `TypedDict` key) of a project class is read-only (`MUT108`, `MUT120`).
@@ -5937,7 +5952,6 @@ impl ProjectDecls {
             alias_binders: Default::default(),
             alias_families: Default::default(),
             first_of_both: Default::default(),
-            never_awaitables: Default::default(),
             member_targets: Default::default(),
             first_definitions: Default::default(),
             path_lookups: Default::default(),
@@ -5954,6 +5968,7 @@ impl ProjectDecls {
             effect_methods_replaced: Default::default(),
             object_attr_reads: Default::default(),
             attr_reads: Default::default(),
+            never_has: Default::default(),
         }
     }
 
@@ -6190,7 +6205,6 @@ impl ProjectDecls {
         self.alias_binders.clear();
         self.alias_families.clear();
         self.first_of_both.clear();
-        self.never_awaitables.clear();
         self.member_targets.clear();
         self.private_families.clear();
         self.super_runs.clear();
@@ -6229,6 +6243,7 @@ impl ProjectDecls {
         self.first_definitions.clear();
         self.path_lookups.clear();
         self.attr_reads.clear();
+        self.never_has.clear();
     }
 
     fn build_indexes(&mut self) {
@@ -12397,30 +12412,34 @@ impl ProjectDecls {
             && (self.lookups_on_paths(&class, name, false, Chase::Reexports)).all(lacks)
     }
 
-    /// Whether no instance of `class` can be awaited: a builtin type but `object` (none of them
-    /// defines `__await__`) or a project class that is no protocol (any class with its members
-    /// implements one), where no project subclass has `__await__` ([`Self::lacks_member`]), nor
-    /// the project class itself. Under R2 a value of a builtin type may be an instance of a
-    /// project subclass of it (`class Text(str)` defining `__await__`). A class with more
-    /// project subclasses than [`Self::every_instance_class`] reads may have one. The answer is
-    /// kept per class for the life of the indexes, as [`Self::copy_of`]'s.
-    pub(crate) fn never_awaitable(
+    /// Whether no instance of `class` has the special method `name`: a builtin type but `object`
+    /// whose stubs declare none (no builtin type defines `__await__`, `type` and `staticmethod`
+    /// define `__call__`), or a project class that is no protocol (any class with its members
+    /// implements one) with no builtin type declaring it along its MRO, where no class an
+    /// instance may be under R2 binds it, in its body or through a base outside the project
+    /// ([`Self::method_not_overridden_for`]: `enum.Enum` in `class Color(str, Enum)` binds
+    /// neither) or after the body ([`Self::lookup_rebound`]: `Hook.__call__ = f`). A class with
+    /// more project subclasses than [`Self::every_instance_class`] reads may have one.
+    pub(crate) fn never_has(
         &self,
         class: &str,
+        name: &str,
         asker: Asker,
         kb: &EffectiveEcosystemKb,
     ) -> bool {
         let class = self.canonical(class);
-        self.kept(&self.never_awaitables, (class.clone(), asker), || {
-            let project = self.is_project_class(&class);
-            let known = if project {
-                !self.is_protocol(&class)
+        let key = (class.clone(), name.to_owned(), asker);
+        self.kept(&self.never_has, key, || {
+            let declares = |c: &String| !self.is_project_class(c) && library_declares(kb, c, name);
+            let known = if self.is_project_class(&class) {
+                !self.is_protocol(&class) && !self.mro(&class).iter().any(declares)
             } else {
-                class.starts_with("builtins.") && class != "builtins.object"
+                class.starts_with("builtins.") && class != "builtins.object" && !declares(&class)
             };
             known
+                && self.method_not_overridden_for(&class, name, false, kb, asker)
                 && self.every_instance_class(&class, Excluded::NONE, asker, |c| {
-                    (!project && c == class) || self.lacks_member(c, "__await__", kb)
+                    !self.lookup_rebound(&self.mro(c), name, asker)
                 })
         })
     }
@@ -20927,6 +20946,38 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
+    /// Whether a call or a property read of `name` on `recv` may find a value a module stores
+    /// under the name through a receiver of no project class, any value that may be a callable
+    /// ([`ProjectDecls::any_callable_stored_untyped`]): an instance (a member of a union too),
+    /// a class object (a module variable a class types too) and `super()` may hold one, a module
+    /// or a function read by name not. Such a store leaves the call's targets open
+    /// ([`Self::inst_targets_complete`]), while what the call returns stays what the class's
+    /// method returns: no value reads it.
+    pub(crate) fn stored_callable_on(&self, recv: Option<&Val>, name: &str) -> bool {
+        let holds = match recv {
+            Some(Val::Union(_)) => true,
+            Some(Val::Ref(owner)) => {
+                self.project.is_project_class(owner) || self.followed_class(owner, name).is_some()
+            }
+            recv => recv.and_then(Val::recv).is_some(),
+        };
+        holds && (self.project).any_callable_stored_untyped(name, self.asker())
+    }
+
+    /// Whether calling `value` runs every implementation [`Self::call_targets_complete`] finds,
+    /// and, for a method read on its project class by name (`fetch = Client.fetch`), no value a
+    /// module stores under its name ([`Self::stored_callable_on`]): the targets of a call site.
+    pub(crate) fn call_site_targets_complete(&self, value: Option<&Val>, callee: &Callee) -> bool {
+        let stored = || match value {
+            Some(Val::Ref(fqn)) => fqn.rsplit_once('.').is_some_and(|(owner, name)| {
+                self.project.is_project_class(owner)
+                    && (self.project).any_callable_stored_untyped(name, self.asker())
+            }),
+            _ => false,
+        };
+        self.call_targets_complete(value, callee) && !stored()
+    }
+
     /// Whether `callee`, what [`Self::resolve_method`] resolves `recv.method(...)` to, is every
     /// implementation the call can run (`CallSite::complete`): each member of a union resolves
     /// and is complete, a protocol receiver never is, a module member or a class object's own
@@ -20971,13 +21022,17 @@ impl<'a> TypeCtx<'a> {
     /// each class the value may be (R2) takes the name from one of them
     /// ([`ProjectDecls::getters_complete`]), on each member of a union too; through `super()`,
     /// each class finds one of them after the class `super()` is in
-    /// ([`ProjectDecls::super_getters_complete`]).
+    /// ([`ProjectDecls::super_getters_complete`]). The object may hold a value a module stores
+    /// under the name instead ([`Self::stored_callable_on`]).
     pub fn getter_targets_complete(
         &self,
         recv: Option<&Val>,
         attr: &str,
         keys: &[FuncKey],
     ) -> bool {
+        if self.stored_callable_on(recv, attr) {
+            return false;
+        }
         match recv {
             Some(Val::Union(classes)) => classes.iter().all(|c| {
                 self.project
@@ -21249,6 +21304,7 @@ impl<'a> TypeCtx<'a> {
                     _ => false,
                 };
                 self.method_targets_complete(recv, method, &callee)
+                    && !self.stored_callable_on(recv, method)
                     && getter != Some(false)
                     && !replaced
             }
@@ -21287,7 +21343,7 @@ impl<'a> TypeCtx<'a> {
             InstKind::Call { callee_var, .. } => {
                 let value = callee_var.and_then(&val);
                 let callee = self.resolve_call(value);
-                self.call_targets_complete(value, &callee)
+                self.call_site_targets_complete(value, &callee)
             }
             // A generator expression runs the code written there and no other.
             InstKind::MakeGenExpr {
@@ -21584,15 +21640,17 @@ impl<'a> TypeCtx<'a> {
 
     /// Whether `callee`, what calling the bound method `method` resolves to, is every
     /// implementation that call can run: as for the call of the method on its receiver `recv`
-    /// ([`Self::method_targets_complete`]), unless `getattr` gives a default where the object
-    /// lacks the method.
+    /// ([`Self::method_targets_complete`], [`Self::stored_callable_on`]), unless `getattr` gives
+    /// a default where the object lacks the method.
     pub fn held_targets_complete(
         &self,
         method: &HeldMethod,
         recv: Option<&Val>,
         callee: &Callee,
     ) -> bool {
-        !method.default && self.method_targets_complete(recv, &method.name, callee)
+        !method.default
+            && self.method_targets_complete(recv, &method.name, callee)
+            && !self.stored_callable_on(recv, &method.name)
     }
 
     /// Whether calling the name `fqn` runs only what [`Self::call_targets`] resolves it to: the

@@ -6116,6 +6116,10 @@ fn steps_library_state_replaced() -> Vec<Step> {
 fn steps_library_subclass_state() -> Vec<Step> {
     const SUBS: &str = "import httpx\nimport requests\n\n\nclass Offline(httpx.Client):\n    def describe(self):\n        return \"offline\"\n\n\nclass Lenient(requests.Session):\n    def describe(self):\n        return \"lenient\"\n";
     const USE: &str = "import time\n\nimport requests\n\nfrom pkg.libsub_classes import Offline\n\n\ndef read(client: Offline, url):\n    return client.get(url)\n\n\ndef wait(session: requests.Session, disabled):\n    with session:\n        if disabled:\n            raise ValueError()\n        time.sleep(1)\n\n\nasync def fetch(url):\n    read(Offline(), url)\n\n\nasync def pause(disabled):\n    wait(requests.Session(), disabled)\n";
+    const FETCH: &str =
+        "import requests\n\n\nasync def fetch(url):\n    return requests.Session().get(url)\n";
+    const HOOKS: &str = "def make(options):\n    return options.get(\"get\")\n\n\ndef install(obj, options):\n    obj.get = make(options)\n";
+    const HOOKS_DISPLAY: &str = "def make(options):\n    return options.get(\"get\")\n\n\ndef install(obj, options):\n    obj.get = [make(options)]\n";
     let init = SUBS.replace(
         "    def describe(self):\n        return \"offline\"",
         "    def __init__(self):\n        super().__init__(transport=httpx.MockTransport(print))",
@@ -6154,6 +6158,25 @@ fn steps_library_subclass_state() -> Vec<Step> {
             vec![save("pkg/libsub_classes.py", SUBS)],
         )
         .reported("pkg/libsub_use.py", &[(20, "EFF101"), (24, "EFF101")]),
+        // An instance of the library class looks a name up in its own `__dict__` first too:
+        // a store under it through a receiver of no class of a value that may be a callable, what
+        // a helper returns, leaves the library's method a candidate only
+        // (`ProjectDecls::any_callable_stored_untyped`), a display does not.
+        Step::new(
+            "a call of a library class's method",
+            vec![Action::Create("pkg/libsub_fetch.py", FETCH.to_owned())],
+        )
+        .reported("pkg/libsub_fetch.py", &[(5, "EFF101")]),
+        Step::new(
+            "another module stores a value under its name through a receiver of no class",
+            vec![Action::Create("pkg/libsub_hooks.py", HOOKS.to_owned())],
+        )
+        .reported("pkg/libsub_fetch.py", &[(5, "EFF101 [heuristic]")]),
+        Step::new(
+            "the module storing it stores a display instead",
+            vec![save("pkg/libsub_hooks.py", HOOKS_DISPLAY)],
+        )
+        .reported("pkg/libsub_fetch.py", &[(5, "EFF101")]),
     ]
 }
 
