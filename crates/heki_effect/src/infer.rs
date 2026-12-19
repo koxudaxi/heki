@@ -3679,7 +3679,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 let classes: Vec<String> = classes.iter().map(|&c| c.to_owned()).collect();
                 // `Sequence` and `Mapping` are ABCs: a class registered with them matches too,
                 // so the value is open as after a true test of an ABC.
-                self.narrow_value(n, subject, (&classes, true, true), from, &mut out);
+                self.narrow_value(n, subject, (&classes, true, true, false), from, &mut out);
             }
             return out;
         }
@@ -3813,14 +3813,16 @@ impl<'e, 'a> Engine<'e, 'a> {
         if (truth || p.narrows_false)
             && let Some(classes) = predicate_classes(self.cx.project, p, truth)
         {
-            self.narrow_value(n, value, (&classes, truth, false), from, out);
+            self.narrow_value(n, value, (&classes, truth, false, false), from, out);
         }
     }
 
     /// What `isinstance(value, classes)` being `truth` gives the value `value` names, where the
     /// narrowed types at the entry of `from` hold. A true test of a class another class may pass
-    /// ([`ProjectDecls::instance_test_open`]), or of a class `classes` holds as one candidate
-    /// ([`isinstance_classes`]), leaves the value open ([`Narrowed`]).
+    /// ([`ProjectDecls::instance_test_open`]) leaves the value open ([`Narrowed`]). A class
+    /// `classes` holds as one candidate ([`isinstance_classes`]: read through an import name
+    /// that may hold another object) may be another class at run time: a true test leaves the
+    /// value an instance of one candidate ([`Ty::opened`]), and a false one leaves it as it was.
     fn narrow_instance(
         &self,
         n: &Narrowing<'_>,
@@ -3836,10 +3838,13 @@ impl<'e, 'a> Engine<'e, 'a> {
             .flatten()
             .and_then(|t| isinstance_classes(self.cx.project, t))
         {
+            if candidate && !truth {
+                return;
+            }
             let open = truth
                 && (candidate
                     || (classes.iter()).any(|k| self.cx.project.instance_test_open(k, self.cx.kb)));
-            self.narrow_value(n, value, (&classes, truth, open), from, out);
+            self.narrow_value(n, value, (&classes, truth, open, candidate), from, out);
         }
     }
 
@@ -3847,17 +3852,25 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// `truth` gives it ([`Self::narrow`]), where the narrowed types at the entry of `from` hold.
     /// The value is open where the test is `open`, and where it was: a later test narrows what
     /// the open one left. Otherwise a true test of classes no other class passes decides its
-    /// class where it leaves only instances of them ([`Certainty`]).
+    /// class where it leaves only instances of them ([`Certainty`]). Of `candidates`, classes
+    /// that may be others at run time, what the test narrows the value to is one candidate
+    /// ([`Ty::opened`]), and a value it leaves whole stays as it was.
     fn narrow_value(
         &self,
         n: &Narrowing<'_>,
         value: VarId,
-        (classes, truth, open): (&[String], bool, bool),
+        (classes, truth, open, candidates): (&[String], bool, bool, bool),
         from: BlockId,
         out: &mut Narrowed,
     ) {
         let (x, (current, was)) = self.narrowed_at(n, value, from);
         if let Some(t) = self.narrow(current, classes, truth) {
+            // A value the test of classes that may be others at run time leaves whole stays as
+            // it was. What it narrows the value to is one candidate.
+            if candidates && t.as_ref() == current {
+                return;
+            }
+            let t = t.map(|t| if candidates { t.opened() } else { t });
             // What the test alone gives: instances of the tested classes, each of them.
             let alone = || {
                 self.narrow(None, classes, true)
@@ -3878,7 +3891,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// The type of a value of type `t` once `isinstance(value, classes)` is `truth`, `None` when
     /// the test narrows nothing: true keeps the instances of those classes among what it may be,
     /// and meets each other instance with each tested class ([`Self::also_instance_of`]); a value
-    /// of no known type is an instance of them. When the instances met are more classes than
+    /// of no known type is an instance of them, and so is one that may be another object than
+    /// an instance it names ([`Obj::open`]). When the instances met are more classes than
     /// one type holds, the tested classes stand for them whole. False drops them unless a class
     /// has a custom metaclass. A value left with no instance is of unknown class ([`Narrowed`]).
     /// An instance false keeps excludes the tested project subclasses of its class
@@ -3892,7 +3906,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         };
         let members = t.map_or(&[][..], Ty::members);
         if truth {
-            if members.is_empty() {
+            if members.is_empty() || members.iter().any(|o| o.open) {
                 return Ty::of_members(classes.iter().map(|k| instance_of(k))).map(Some);
             }
             let passed: Vec<Obj> = members.iter().filter(|o| is_a(&o.class)).cloned().collect();
@@ -5722,7 +5736,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 Ty::Inst(_) => LookupOn::Instance,
                 _ => LookupOn::Class,
             };
-            let open = (cx.project).rebound_on((class, on), skip_self, method, cx.asker())
+            let open = (cx.project).rebound_on((class, on), (skip_self, None), method, cx.asker())
                 || cx.project.binds_unnamed(class, method, skip_self, true);
             let decl = cx.project.function_decl(&key)?;
             let result = 'definition: {
@@ -5845,8 +5859,12 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// `Callable[..., T]` gives the `T` it names ([`Args::Returns`]), any other instance calls
     /// its `__call__`.
     fn called(&self, callee: &Ty, call: Passed<'_>) -> Option<Ty> {
-        // What calling an open value gives is open ([`Self::unlocked_from`]).
-        let callee = callee.through_open();
+        // What calling an open value gives is open, also where no variable holds the callee
+        // for [`Self::unlocked_from`] to read (a class body binding a name read through an
+        // import name that may hold another object, `Client = backend.Backend`).
+        if let Ty::Open(callee) = callee {
+            return self.called(callee, call).map(|t| t.opened());
+        }
         if let Some(result) = callee.returned() {
             return Some(result.clone());
         }

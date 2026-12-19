@@ -5311,6 +5311,46 @@ fn steps_import_names_stored() -> Vec<Step> {
     ]
 }
 
+const RH_APP: &str =
+    "import pkg.rh_models as backend\n\n\nasync def fetch(url):\n    backend.Backend().get(url)\n";
+const RH_USE: &str =
+    "from pkg.rh_app import backend\n\n\nasync def fetch(url):\n    backend.Backend().get(url)\n";
+const RH_SWITCH: &str =
+    "\n\ndef switch():\n    global backend\n    import pkg.rh_remote as backend\n";
+
+/// An import name its own module binds again in a function after `global`
+/// (`ModuleDecls::rebound_imports`, `ProjectDecls::import_rebound`): the call through it in the
+/// module and in a module importing the name from it turn heuristic once the module is saved with
+/// the function, exact again once the function is gone.
+fn steps_import_names_rebound_here() -> Vec<Step> {
+    vec![
+        Step::new(
+            "two modules call a method of a class read through an import name",
+            vec![
+                Action::Create("pkg/rh_models.py", IN_MODELS.to_owned()),
+                Action::Create("pkg/rh_remote.py", IN_REMOTE.to_owned()),
+                Action::Create("pkg/rh_app.py", RH_APP.to_owned()),
+                Action::Create("pkg/rh_use.py", RH_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/rh_app.py", "EFF101"), ("pkg/rh_use.py", "EFF101")]),
+        Step::new(
+            "the module binds the import name again in a function",
+            vec![save("pkg/rh_app.py", &format!("{RH_APP}{RH_SWITCH}"))],
+        )
+        .present(&[
+            ("pkg/rh_app.py", "EFF101 [heuristic]"),
+            ("pkg/rh_use.py", "EFF101 [heuristic]"),
+        ])
+        .absent(&[("pkg/rh_app.py", "EFF101"), ("pkg/rh_use.py", "EFF101")]),
+        Step::new(
+            "the function is removed",
+            vec![save("pkg/rh_app.py", RH_APP)],
+        )
+        .present(&[("pkg/rh_app.py", "EFF101"), ("pkg/rh_use.py", "EFF101")]),
+    ]
+}
+
 /// A helper of another module stops comparing its parameter with the literal the `async def`
 /// passes before its wait, and compares it again (`GuardTest::Equals`).
 fn steps_equality_guards() -> Vec<Step> {
@@ -19124,6 +19164,7 @@ sessions!(editing, Session::start, {
     witness_ways: steps_witness_ways,
     imported_constants: steps_imported_constants,
     import_names_stored: steps_import_names_stored,
+    import_names_rebound_here: steps_import_names_rebound_here,
     equality_guards: steps_equality_guards,
     walk_mirrors: steps_walk_mirrors,
     walk_filters: steps_walk_filters,
