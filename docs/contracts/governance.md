@@ -418,7 +418,8 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   `contracts_at`, and the places in the files `include` lists and in groups also as
   `written_at`. A group that no contract uses is reported under the same setting:
   ``warning: the group `old` (pyproject.toml:12) is used by no contract``.
-- `--watch` and the language server do not report them.
+- `--watch` does not report them. The language server logs them when it loads a folder or the
+  configuration changes; an edit of the code does not log them again.
 
 ## A summary of the contracts
 

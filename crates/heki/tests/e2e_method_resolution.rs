@@ -678,6 +678,92 @@ fn a_class_body_binding_an_inherited_attribute_holds_what_the_lookup_finds() {
     );
 }
 
+/// Classes holding in their bodies a function and a `staticmethod` that return an argument, and one
+/// holding a `classmethod` of a class whose metaclass gives another object for it.
+const HOLDS_A_CHOICE: &str = r#"import time
+
+
+class Quiet:
+    def run(self):
+        pass
+
+
+class Loud:
+    def run(self):
+        time.sleep(1)
+
+
+def pick(owner, primary, fallback=None):
+    return primary
+
+
+class Source:
+    @staticmethod
+    def choose(owner, primary, fallback=None):
+        return primary
+
+
+class Reader:
+    pick = pick
+    choose = Source.choose
+    kept = staticmethod(pick)
+
+
+async def an_instance_is_the_first_argument_of_a_function():
+    Reader().pick(Quiet(), Loud()).run()
+
+
+async def an_instance_is_the_first_argument_of_a_static_method_read_from_its_class():
+    Reader().choose(Quiet(), Loud()).run()
+
+
+async def a_static_method_of_the_class_takes_the_arguments_as_written():
+    Reader().kept(Quiet(), Loud()).run()  # EFF101
+
+
+async def the_class_passes_the_arguments_as_written():
+    Reader.choose(Quiet(), Loud()).run()  # EFF101
+
+
+def quiet():
+    pass
+
+
+class Meta(type):
+    def __getattribute__(cls, name):
+        if name == "flush":
+            return quiet
+        return super().__getattribute__(name)
+
+
+class Hooked(metaclass=Meta):
+    @classmethod
+    def flush(cls):
+        time.sleep(1)
+
+
+class Copies:
+    flush = Hooked.flush
+
+
+async def a_metaclass_gives_another_object_for_the_name():
+    Copies.flush()
+"#;
+
+/// An instance reading a function its class body holds (`pick = pick`), also one a `staticmethod`
+/// of another class gives (`choose = Source.choose`), passes itself as the first argument: the
+/// call returns another argument than the one at its place in the call. On the class object, and
+/// under `staticmethod`, the arguments are as written. A metaclass may give another object for the
+/// name the class body reads.
+#[test]
+fn an_instance_shifts_the_arguments_of_a_function_its_class_body_holds() {
+    check_marks(
+        "class_body_holds_a_choice",
+        &[("pkg/readers.py", HOLDS_A_CHOICE)],
+        &["EFF101"],
+    );
+}
+
 /// Two classes whose `flush` calls `close` on the receiver, whose `close` waits.
 const TAKEN_DEFINES: &str = r#"import time
 
