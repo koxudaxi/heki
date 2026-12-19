@@ -1924,3 +1924,533 @@ fn the_tests_of_one_place_count_together_and_a_type_test_keeps_the_others() {
         "{found:#?}"
     );
 }
+
+const UNKNOWN_TABLES: &str = r#"[project]
+name = "t"
+
+[[tool.heki.walk-mirrors]]
+name = "versions"
+home = "pkg.m.versions"
+mirrors = [
+    "pkg.m.module_constant",
+    "pkg.m.unpacked",
+    "pkg.m.extended",
+    "pkg.m.added_to",
+    "pkg.m.combined",
+    "pkg.m.restricted",
+    "pkg.m.snapshot",
+    "pkg.m.frozen_after",
+    "pkg.m.late",
+    "pkg.m.snapshot_unknown",
+    "pkg.m.late_unknown",
+    "pkg.m.fresh",
+    "pkg.m.updated",
+    "pkg.m.appended_source",
+    "pkg.m.subtracted",
+    "pkg.m.difference",
+    "pkg.m.intersected",
+    "pkg.m.common",
+    "pkg.m.repeated",
+    "pkg.m.plus_list",
+    "pkg.m.ored",
+    "pkg.m.joined",
+    "pkg.m.stored",
+    "pkg.m.differed",
+    "pkg.m.branch",
+    "pkg.m.loop",
+    "pkg.m.frozen",
+    "pkg.m.starred",
+    "pkg.m.fewer",
+    "pkg.m.printed",
+    "pkg.m.listed",
+    "pkg.m.untested",
+]
+
+[[tool.heki.walk-mirrors]]
+name = "offsets"
+home = "pkg.m.offsets"
+mirrors = ["pkg.m.offsets_plus", "pkg.m.offsets_less"]
+
+[[tool.heki.walk-mirrors]]
+name = "kinds"
+home = "pkg.m.kinds"
+mirrors = ["pkg.m.kinds_any", "pkg.m.kinds_untested"]
+
+[[tool.heki.walk-mirrors]]
+name = "grown"
+home = "pkg.m.grown"
+mirrors = ["pkg.m.grown_less", "pkg.m.grown_untested"]
+
+[[tool.heki.walk-mirrors]]
+name = "checked"
+home = "pkg.m.checked"
+mirrors = ["pkg.m.checked_too", "pkg.m.checked_untested"]
+"#;
+
+const UNKNOWN: &str = r#"LEGACY = 1.5
+KIND = "b"
+
+
+EXTRA = tuple(sorted({"c", "d"}))
+
+
+def valid_kind(kind):
+    return kind in (KIND, "c")
+
+
+def versions(doc):
+    for item in doc["items"]:
+        if item["version"] in (1.5, 2, 3):
+            print(item["body"])
+
+
+def module_constant(doc):
+    for item in doc["items"]:
+        if item["version"] in (LEGACY, 2, 3):
+            print(item["body"])
+
+
+def unpacked(doc):
+    legacy, current = 1.5, 2
+    for item in doc["items"]:
+        if item["version"] in (legacy, current, 3):
+            print(item["body"])
+
+
+def extended(doc):
+    supported = {1.5, 2}
+    supported.add(3)
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def added_to(doc, extra):
+    supported = [1.5, 2]
+    supported += extra
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def combined(doc):
+    supported = {1.5, 2}
+    supported.add(4)
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def restricted(doc):
+    supported = {0, 1.5, 2}
+    supported.discard(0)
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def snapshot(doc):
+    supported = {1.5, 2}
+    stable = frozenset(supported)
+    supported.add(3)
+    for item in doc["items"]:
+        if item["version"] in stable:
+            print(item["body"])
+
+
+def frozen_after(doc):
+    supported = {1.5, 2}
+    supported.add(3)
+    stable = frozenset(supported)
+    for item in doc["items"]:
+        if item["version"] in stable:
+            print(item["body"])
+
+
+def late(doc):
+    supported = {1.5, 2}
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+    supported.add(3)
+
+
+def snapshot_unknown(doc, extra):
+    current = {1.5, 2}
+    stable = frozenset(current)
+    current.update(extra)
+    print(current)
+    for item in doc["items"]:
+        if item["version"] in stable:
+            print(item["body"])
+
+
+def late_unknown(doc, extra):
+    supported = {1.5, 2}
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+    supported.update(extra)
+    print(supported)
+
+
+def fresh(doc):
+    for item in doc["items"]:
+        supported = {1.5, 2}
+        if item["version"] in supported:
+            print(item["body"])
+        supported.add(3)
+        print(supported)
+
+
+def updated(doc):
+    supported = {1.5}
+    supported.update({2}, [4])
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def appended_source(doc):
+    more = [2]
+    more.append(3)
+    supported = {1.5}
+    supported.update(more)
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def subtracted(doc):
+    supported = {1.5, 2, 3}
+    supported -= {3}
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def difference(doc):
+    supported = {1.5, 2, 3, 4} - {4}
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def intersected(doc, other):
+    supported = {1.5, 2} & other
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def common(doc):
+    supported = {1.5, 2, 3} & {1.5, 2, 4}
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def repeated(doc):
+    supported = 2 * [1.5, 2]
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def plus_list(doc):
+    supported = [1.5, 2]
+    supported += [4]
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def ored(doc):
+    supported = {1.5, 2} | {3}
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def joined(doc):
+    supported = [1.5]
+    supported.extend([2, 3])
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def stored(doc):
+    supported = [1.5, 2, 0]
+    supported[2] = 3
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def differed(doc, other):
+    supported = {1.5, 2}
+    supported.symmetric_difference_update(other)
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def branch(doc, preview=False):
+    latest = 3
+    if preview:
+        latest = 4
+    for item in doc["items"]:
+        if item["version"] in (1.5, 2, latest):
+            print(item["body"])
+
+
+def loop(doc, seen):
+    latest = 2.0
+    for version in seen:
+        latest = max(latest, version)
+    for item in doc["items"]:
+        if item["version"] in (1.5, 2, latest):
+            print(item["body"])
+
+
+def frozen(doc):
+    supported = frozenset((LEGACY, 2, 3))
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def starred(doc, extra):
+    for item in doc["items"]:
+        if item["version"] in (1.5, *extra):
+            print(item["body"])
+
+
+def fewer(doc):
+    for item in doc["items"]:
+        if item["version"] in (1.5, 2):
+            print(item["body"])
+
+
+def printed(doc):
+    supported = (1.5, 2)
+    print(supported)
+    print("%s %s" % supported)
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def listed(doc):
+    supported = [1.5, 2]
+    print(len(supported))
+    for item in doc["items"]:
+        if item["version"] in supported:
+            print(item["body"])
+
+
+def untested(doc):
+    for item in doc["items"]:
+        print(item["version"], item["body"])
+
+
+def offsets(doc):
+    return [row["id"] for row in doc["rows"] if row["offset"] in (-1, 1)]
+
+
+def offsets_plus(doc):
+    return [row["id"] for row in doc["rows"] if row["offset"] in (-1, +1)]
+
+
+def offsets_less(doc):
+    return [row["id"] for row in doc["rows"] if row["offset"] in (-1, +2)]
+
+
+def kinds(doc):
+    for item in doc["items"]:
+        if item["kind"] in (KIND, "c"):
+            print(item["body"])
+
+
+def kinds_any(doc):
+    for item in doc["items"]:
+        if item["kind"] == "x":
+            print(item["body"])
+
+
+def kinds_untested(doc):
+    for item in doc["items"]:
+        print(item["kind"], item["body"])
+
+
+def grown(doc):
+    kinds = ["a", "b"]
+    kinds.extend(EXTRA)
+    for item in doc["items"]:
+        if item["kind"] in kinds:
+            print(item["body"])
+
+
+def grown_less(doc):
+    for item in doc["items"]:
+        if item["kind"] in ("a",):
+            print(item["body"])
+
+
+def grown_untested(doc):
+    for item in doc["items"]:
+        print(item["kind"], item["body"])
+
+
+def checked(doc):
+    for item in doc["items"]:
+        if valid_kind(item["kind"]):
+            print(item["body"])
+
+
+def checked_too(doc):
+    for item in doc["items"]:
+        if valid_kind(item["kind"]):
+            print(item["body"])
+
+
+def checked_untested(doc):
+    for item in doc["items"]:
+        print(item["kind"], item["body"])
+"#;
+
+#[test]
+fn a_set_heki_does_not_know_every_member_of_matches_any_test_of_membership() {
+    // In a mirror, a display holding a value heki does not know as a literal (a constant of the
+    // module, an unpacked name, a name bound in a branch or a loop, `*extra`), a list or a set the
+    // function adds another value to (`+= extra`, an item store) and `frozenset` of such a display
+    // make any test of membership: no mirror testing one is reported. The literals added on a path
+    // to the test (`add`, `extend`, `update`, `+=` and `|` with displays, and what those displays
+    // gain by `append`) are members, and those (known or not) added after a snapshot, after the
+    // loop or before the display is made again are not, a removal adds none, and `-` with a
+    // display leaves out its literals: a mirror lacking a member is reported with it, as one
+    // testing a tuple handed to a call or formatted with `%`, a list only read, `&` with a set
+    // handed in or another display, `2 * [...]`, or a unary plus. A home's display holding another value is no
+    // filter, and its list is compared by the display it starts with. A predicate returning only a
+    // test of an unknown display is compared by its name.
+    let p = Project::new("walk_filters_unknown");
+    p.write("pyproject.toml", UNKNOWN_TABLES);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/m.py", UNKNOWN);
+    let found = reports(&p);
+    let shown: Vec<(u64, &str, &str)> = (found.iter())
+        .map(|(_, line, target, message)| (*line, target.as_str(), message.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (
+                51,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`combined` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                59,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`restricted` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                68,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`snapshot` tests `items/*/version` with `item["version"] in stable`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                84,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`late` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                95,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`snapshot_unknown` tests `items/*/version` with `item["version"] in stable`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                102,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`late_unknown` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                111,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`fresh` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                121,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`updated` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                139,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`subtracted` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                153,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`intersected` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                160,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`common` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                167,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`repeated` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                175,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`plus_list` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                243,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`fewer` tests `items/*/version` with `item["version"] in (1.5, 2)`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                252,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`printed` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                260,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`listed` tests `items/*/version` with `item["version"] in supported`, `versions` with `item["version"] in (1.5, 2, 3)` (pkg/m.py:14): `3` is missing (contract `versions`)"#
+            ),
+            (
+                265,
+                r#"versions:items/*/version:item["version"] in (1.5, 2, 3)"#,
+                r#"`untested` iterates `items` without the filter `versions` applies there: `item["version"] in (1.5, 2, 3)` (pkg/m.py:14) (contract `versions`)"#
+            ),
+            (
+                278,
+                r#"offsets:rows/*/offset:row["offset"] in (-1, 1)"#,
+                r#"`offsets_less` tests `rows/*/offset` with `row["offset"] in (-1, +2)`, `offsets` with `row["offset"] in (-1, 1)` (pkg/m.py:270): `1` is missing (contract `offsets`)"#
+            ),
+            (
+                308,
+                r#"grown:items/*/kind:item["kind"] in kinds"#,
+                r#"`grown_less` tests `items/*/kind` with `item["kind"] in ("a",)`, `grown` with `item["kind"] in kinds` (pkg/m.py:302): `b` is missing (contract `grown`)"#
+            ),
+            (
+                313,
+                r#"grown:items/*/kind:item["kind"] in kinds"#,
+                r#"`grown_untested` iterates `items` without the filter `grown` applies there: `item["kind"] in kinds` (pkg/m.py:302) (contract `grown`)"#
+            ),
+            (
+                330,
+                r#"checked:items/*/kind:valid_kind(item["kind"])"#,
+                r#"`checked_untested` iterates `items` without the filter `checked` applies there: `valid_kind(item["kind"])` (pkg/m.py:319) (contract `checked`)"#
+            ),
+        ],
+        "{found:#?}"
+    );
+}

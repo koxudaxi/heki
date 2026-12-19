@@ -43,13 +43,16 @@ use crate::guards::{fact_outcome, literal_fact};
 use crate::{EffectSummary, FuncKey, GuardTest, InputGuard};
 use heki_ast::Span;
 use heki_env::WalkArgument;
-use heki_ir::walk::{Answer, Budget, Closure, FnShape, Join, KeySet, Use};
-use heki_ir::{BinOpKind, FunctionId, Terminator, UnaryOpKind, VarId};
+use heki_ir::walk::{
+    Answer, BitSet, Budget, Closure, Def, FnShape, Join, KeySet, Use, Visit, reach,
+};
+use heki_ir::{BinOpKind, FnIndex, FunctionId, InPlaceChanges, ModuleConstants, Terminator};
 use heki_ir::{BlockId, BuiltinKind, CompareOpKind, ConstLiteral, InstKind, IrFunction};
+use heki_ir::{Inst, UnaryOpKind, VarId};
 use heki_kb::{ArgFact, LiteralValue};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
@@ -93,12 +96,13 @@ const SAME_BUILTINS: &[&str] = &[
     "types.MappingProxyType",
 ];
 
-/// Builtins whose result holds the items of their only argument, as a constant set does.
-const SET_BUILTINS: &[&str] = &[
-    "builtins.frozenset",
-    "builtins.set",
-    "builtins.tuple",
-    "builtins.list",
+/// Builtins whose result holds the items of their only argument, as a constant set does, and
+/// whether the result is a list or a set, which code may change.
+const SET_BUILTINS: &[(&str, bool)] = &[
+    ("builtins.frozenset", false),
+    ("builtins.set", true),
+    ("builtins.tuple", false),
+    ("builtins.list", true),
 ];
 
 /// Builtins testing a value's type: no test of a key or an item, whatever condition holds them.
@@ -254,12 +258,30 @@ pub enum FilterTest {
     /// `key in NAME` with a module's constant: its fully qualified name. The module's facts
     /// hold its members ([`WalkFacts::constants`]).
     InConstant(String),
+    /// `key in (LEGACY, 2)` with a display holding a value heki does not know as a literal, a
+    /// display joining another (`BASE | {"x"}`), or a list or a set the function adds to (`add`,
+    /// `extend`, `+=`): `start`, the literals of the display of literals it starts as (none for
+    /// another set), and `all`, those with the literals the function adds on a path to the test
+    /// (none when it may add another value). A home compares it by `start`, and a test of no
+    /// members is no filter. A mirror holds `all`, and without them makes any test of membership.
+    Grown {
+        start: Vec<LiteralValue>,
+        all: Option<Vec<LiteralValue>>,
+    },
     /// A project function called with the key or the item, and the constants it is handed, by
     /// the place of their parameters.
     Call {
         callee: FuncKey,
         constants: Vec<(u8, ArgFact)>,
     },
+}
+
+impl FilterTest {
+    /// A test of membership in a set no literal of which heki knows it starts with
+    /// ([`FilterTest::Grown`]): no filter of a home.
+    pub fn unknown_start(&self) -> bool {
+        matches!(self, FilterTest::Grown { start, .. } if start.is_empty())
+    }
 }
 
 /// A test of a place where a branch decides whether the walk goes on.
@@ -377,6 +399,8 @@ pub(crate) struct LocalInput<'f, 'c> {
     /// Whether the module body binds the global of a name once, to a display
     /// ([`heki_ir::ModuleConstants`]).
     pub fixed_global: &'c dyn Fn(&str) -> bool,
+    /// The module's displays bound once, which the facts of what the function changes read.
+    pub constants: &'c ModuleConstants,
     /// The parameter of the function making this generator expression that the closure cell of
     /// a name holds.
     pub captured: &'c dyn Fn(&str) -> Option<u8>,
@@ -395,6 +419,45 @@ impl Cond {
     fn join(&mut self, other: &Self) {
         let room = MAX_ATOMS.saturating_sub(self.atoms.len());
         self.atoms.extend(other.atoms.iter().take(room).cloned());
+    }
+}
+
+/// Where an instruction is: its block and its index there.
+type At = (BlockId, usize);
+
+/// The members of a display a value holds ([`FilterTest::Grown`]), made at `made`: the literals
+/// of the display of literals it starts as (none for another display), and the changes in place
+/// that add to it, each with where it is and the literal it adds (none for another value). None
+/// when heki does not know every change.
+#[derive(Debug, Clone)]
+struct Members {
+    start: Vec<LiteralValue>,
+    added: Option<Vec<(At, Option<LiteralValue>)>>,
+    made: At,
+}
+
+impl Members {
+    /// A display holding a value heki does not know as a literal, or joining another.
+    fn unknown(made: At) -> Self {
+        Self {
+            start: Vec::new(),
+            added: None,
+            made,
+        }
+    }
+
+    /// The members with the literals of the changes `added` keeps, sorted: none when one adds
+    /// another value.
+    fn with_added(&self, mut keep: impl FnMut(At) -> bool) -> Option<Vec<LiteralValue>> {
+        let mut all: Vec<LiteralValue> = self.start.clone();
+        for (at, literal) in self.added.as_ref()? {
+            if keep(*at) {
+                all.push(literal.clone()?);
+            }
+        }
+        all.sort();
+        all.dedup();
+        Some(all)
     }
 }
 
@@ -478,6 +541,9 @@ pub(crate) fn local_facts(input: &LocalInput<'_, '_>) -> Option<Box<WalkFacts>> 
         yields: Vec::new(),
         conds: FxHashMap::default(),
         sets: FxHashMap::default(),
+        changes: OnceCell::new(),
+        after: RefCell::default(),
+        budget: OnceCell::new(),
         sites: FxHashSet::default(),
         keyed: FxHashMap::default(),
         at: BlockId(0),
@@ -561,11 +627,31 @@ pub(crate) fn local_facts(input: &LocalInput<'_, '_>) -> Option<Box<WalkFacts>> 
     (!empty).then(|| Box::new(facts))
 }
 
-/// [`WalkFacts::returns_test`] of a function returning the conditions `conds`.
+/// The fact of a constant a value holds: a string, an integer, a boolean or `None`.
+fn const_fact(literal: &ConstLiteral) -> Option<ArgFact> {
+    let held = matches!(
+        literal,
+        ConstLiteral::Str(_) | ConstLiteral::Int(_) | ConstLiteral::Bool(_) | ConstLiteral::None
+    );
+    held.then(|| literal_fact(literal)).flatten()
+}
+
+/// [`WalkFacts::returns_test`] of a function returning the conditions `conds`. A test of a set
+/// no literal of which heki knows it starts with is left out (as no filter of a home), and a
+/// condition of only such tests too: a function returning one is compared by its name.
 fn returned_test(conds: &[Cond]) -> Option<Vec<WalkFilter>> {
     let mut joined: Option<Cond> = None;
     for c in conds {
-        joined.get_or_insert_with(Cond::default).join(c);
+        let atoms: Vec<Atom> = (c.atoms.iter())
+            .filter(|a| !a.test.unknown_start())
+            .cloned()
+            .collect();
+        if atoms.len() < c.atoms.len() && atoms.is_empty() {
+            continue;
+        }
+        joined
+            .get_or_insert_with(Cond::default)
+            .join(&Cond { atoms });
     }
     let joined = joined?;
     let filters = joined.atoms.iter().flat_map(|a| {
@@ -583,16 +669,18 @@ fn returned_test(conds: &[Cond]) -> Option<Vec<WalkFilter>> {
     Some(filters.collect())
 }
 
-/// [`WalkFacts::constants`] of a module's body, whose displays of literals are `sets`.
+/// [`WalkFacts::constants`] of a module's body, whose displays are `sets`: the literals each
+/// starts with.
 fn module_constants(
     input: &LocalInput<'_, '_>,
-    sets: &FxHashMap<VarId, Vec<LiteralValue>>,
+    sets: &FxHashMap<VarId, Members>,
 ) -> Vec<(String, Vec<LiteralValue>)> {
     let mut out: Vec<(String, Vec<LiteralValue>)> = (input.f.blocks.iter())
         .flat_map(|b| &b.insts)
         .filter_map(|inst| match &inst.kind {
             InstKind::StoreGlobal { name, value } if (input.fixed_global)(name) => {
-                Some((name.clone(), sets.get(value)?.clone()))
+                let start = &sets.get(value)?.start;
+                (!start.is_empty()).then(|| (name.clone(), start.clone()))
             }
             _ => None,
         })
@@ -614,8 +702,17 @@ struct Local<'i, 'f, 'c> {
     yields: Vec<Sym>,
     /// The tests each condition is made of.
     conds: FxHashMap<VarId, Cond>,
-    /// The literals of the displays of literals values hold, sorted.
-    sets: FxHashMap<VarId, Vec<LiteralValue>>,
+    /// The members of the displays values hold ([`Members`]).
+    sets: FxHashMap<VarId, Members>,
+    /// The changes in place the function makes ([`FnIndex::changes_in_place`]), read once a
+    /// list or a set of literals is met: none past its budget.
+    changes: OnceCell<Option<InPlaceChanges<'c>>>,
+    /// The blocks a path leaves each block for without passing another block
+    /// ([`Self::may_reach`]), as a test asks.
+    after: RefCell<FxHashMap<(BlockId, BlockId), Option<BitSet>>>,
+    /// The budget of the walks over the blocks after an addition and over the values holding a
+    /// set, made once one is asked: past it, every addition may reach a test.
+    budget: OnceCell<Budget>,
     /// The blocks where the function reads a place, hands one on, yields or returns one, or keeps
     /// one in a container: what a filter's branch decides.
     sites: FxHashSet<BlockId>,
@@ -627,7 +724,7 @@ struct Local<'i, 'f, 'c> {
     returned_conds: Vec<Cond>,
 }
 
-impl Local<'_, '_, '_> {
+impl<'c> Local<'_, '_, 'c> {
     fn held(&self, v: VarId) -> &[Sym] {
         self.values.get(&v).map_or(&[], Vec::as_slice)
     }
@@ -749,39 +846,57 @@ impl Local<'_, '_, '_> {
 
     /// The literal a value holds: a constant, or a float literal (`2.5`, `-1.5`), which only a
     /// test of a key or an item reads (a float handed to a call decides nothing). A float holding
-    /// an integer is that integer, as Python's `==` compares them (`2.0 == 2`).
+    /// an integer is that integer, as Python's `==` compares them (`2.0 == 2`). A unary plus
+    /// keeps the literal (`+1`).
     fn literal(&self, v: VarId) -> Option<LiteralValue> {
         // Every float below 2**63 that holds an integer converts to it exactly.
         const INTEGERS: f64 = 9_223_372_036_854_775_808.0;
-        if let [Sym::Const(fact)] = self.held(v) {
-            return fact.literal.clone();
-        }
         let shape = self.input.shape;
-        let (sign, number) = match &shape.inst(shape.copy_root(v))?.kind {
-            InstKind::UnaryOp {
+        let (sign, number) = match shape.inst(shape.copy_root(v)).map(|i| &i.kind) {
+            Some(InstKind::UnaryOp {
                 op: UnaryOpKind::USub,
                 operand,
                 ..
-            } => (-1.0, *operand),
+            }) => (-1.0, *operand),
+            Some(InstKind::UnaryOp {
+                op: UnaryOpKind::UAdd,
+                operand,
+                ..
+            }) => (1.0, *operand),
             _ => (1.0, v),
         };
-        let InstKind::Const {
-            literal: ConstLiteral::Float(text),
-            ..
-        } = &shape.inst(shape.copy_root(number))?.kind
-        else {
-            return None;
+        if sign > 0.0
+            && let [Sym::Const(fact)] = self.held(number)
+        {
+            return fact.literal.clone();
+        }
+        let text = match &shape.inst(shape.copy_root(number))?.kind {
+            InstKind::Const {
+                literal: ConstLiteral::Float(text),
+                ..
+            } => text,
+            // A constant the walk has not reached yet: an item a later change adds to a list.
+            InstKind::Const { literal, .. } if sign > 0.0 => return const_fact(literal)?.literal,
+            _ => return None,
         };
         let f = sign * text.parse::<f64>().ok()?;
         let int = (f.fract() == 0.0 && f.abs() < INTEGERS).then_some(LiteralValue::Int(f as i64));
         Some(int.unwrap_or(LiteralValue::Float(f)))
     }
 
-    /// The items of the constant set `v` holds: a display of literals, or a module's constant
-    /// (`METHODS`, `spec.METHODS`).
-    fn members(&self, v: VarId) -> Option<FilterTest> {
-        if let Some(items) = self.set_of(v) {
-            return Some(FilterTest::OneOf(items.to_vec()));
+    /// The items of the constant set `v` holds where the test `at` is: a display, with the
+    /// literals the function adds to it before, or a module's constant (`METHODS`,
+    /// `spec.METHODS`).
+    fn members(&self, v: VarId, at: At) -> Option<FilterTest> {
+        if let Some(members) = self.set_of(v) {
+            let all = members.with_added(|added| self.may_reach(added, at, members.made));
+            return Some(match all {
+                Some(all) if all == members.start => FilterTest::OneOf(all),
+                all => FilterTest::Grown {
+                    start: members.start.clone(),
+                    all,
+                },
+            });
         }
         let shape = self.input.shape;
         let global = |v: VarId| match &shape.inst(shape.copy_root(v))?.kind {
@@ -796,10 +911,227 @@ impl Local<'_, '_, '_> {
         }
     }
 
-    /// The literals of the display of literals `v` holds.
-    fn set_of(&self, v: VarId) -> Option<&[LiteralValue]> {
+    /// The members of the display `v` holds ([`Local::sets`]).
+    fn set_of(&self, v: VarId) -> Option<&Members> {
         let root = self.input.shape.copy_root(v);
-        (self.sets.get(&v).or_else(|| self.sets.get(&root))).map(Vec::as_slice)
+        self.sets.get(&v).or_else(|| self.sets.get(&root))
+    }
+
+    /// Keep `members` as those of the display `dst` holds, with the literals the function adds
+    /// to it when it is a list or a set (`changeable`).
+    fn hold_set(&mut self, dst: VarId, mut members: Members, changeable: bool) {
+        if changeable && let Some(added) = &mut members.added {
+            match self.added(dst) {
+                Some(more) => added.extend(more),
+                None => members.added = None,
+            }
+        }
+        self.sets.insert(dst, members);
+    }
+
+    /// The members of a copy made at `at` of the display `members` describe (`frozenset(s)`):
+    /// the changes made to the display before the copy is made.
+    fn copied(&self, members: &Members, at: At) -> Members {
+        let added = (members.added.as_ref()).map(|added| {
+            (added.iter())
+                .filter(|(added, _)| self.may_reach(*added, at, members.made))
+                .map(|(_, literal)| (at, literal.clone()))
+                .collect()
+        });
+        Members {
+            start: members.start.clone(),
+            added,
+            made: at,
+        }
+    }
+
+    /// Whether a path leads from the instruction at `from` to the one at `to` without making
+    /// the object again at `made` (a display made in a loop is a new one each time round).
+    fn may_reach(&self, (from_bb, i): At, (to_bb, j): At, (made_bb, _): At) -> bool {
+        let shape = self.input.shape;
+        if from_bb == to_bb && i < j {
+            return true;
+        }
+        let mut after = self.after.borrow_mut();
+        let after = after.entry((from_bb, made_bb)).or_insert_with(|| {
+            let mut seen = BitSet::new();
+            let walked = reach(
+                self.budget(),
+                shape.succs(from_bb),
+                |b, next| next.extend(shape.succs(b)),
+                |b| {
+                    if b == made_bb {
+                        return Visit::<()>::Prune;
+                    }
+                    seen.insert(b.0 as usize);
+                    Visit::Expand
+                },
+            );
+            walked.map(|_| Some(seen)).open_means(None)
+        });
+        after
+            .as_ref()
+            .is_none_or(|after| after.contains(to_bb.0 as usize))
+    }
+
+    /// The budget of [`Self::may_reach`] and [`Self::changes_to`].
+    fn budget(&self) -> &Budget {
+        (self.budget).get_or_init(|| Budget::of_function("heki_effect::walks::Local", self.input.f))
+    }
+
+    /// The changes in place the function makes to the object `v` holds, through any value
+    /// holding it, that add to it, each with where it is and the literal it adds: `add`,
+    /// `append`, `insert`, and `extend`, `update`, `+=` or `|=` with displays of literals (none
+    /// for another value). A change that adds no item, such as `remove`, adds none. None past the
+    /// budget of the changes, and for an item store.
+    fn added(&self, v: VarId) -> Option<Vec<(At, Option<LiteralValue>)>> {
+        let mut added = Vec::new();
+        for inst in self.changes_to(v)? {
+            let literals = self.added_by(inst);
+            // An item store (`s[0] = x`) defines no value: another value it may add.
+            let def = (inst.kind.dst()).map_or(Def::None, |dst| self.input.shape.def(dst));
+            let Def::Inst(bb, i) = def else {
+                return None;
+            };
+            let at = (bb, i as usize);
+            match literals {
+                Some(literals) => added.extend(literals.into_iter().map(|l| (at, Some(l)))),
+                None => added.push((at, None)),
+            }
+        }
+        Some(added)
+    }
+
+    /// The changes in place the function makes to the object `v` holds, through any value
+    /// holding it: none past the budget of the changes.
+    fn changes_to(&self, v: VarId) -> Option<Vec<&'c Inst>> {
+        let input = self.input;
+        let changes = (self.changes).get_or_init(|| {
+            let changes = FnIndex::new(input.f, input.constants).changes_in_place();
+            changes.map(Some).open_means(None)
+        });
+        let changes = changes.as_ref()?;
+        let mut out = Vec::new();
+        let walked = reach(
+            self.budget(),
+            [v],
+            |v, next| next.extend(changes.aliased_by.get(&v).into_iter().flatten()),
+            |v| {
+                out.extend(changes.by_receiver.get(&v).into_iter().flatten());
+                Visit::<()>::Expand
+            },
+        );
+        walked.map(|_| Some(out)).open_means(None)
+    }
+
+    /// The item the change in place `inst` adds by itself (`add`, `append`, `insert`).
+    fn single_item(inst: &Inst) -> Option<VarId> {
+        match &inst.kind {
+            InstKind::MethodCall { method, args, .. } => match (method.as_str(), &args[..]) {
+                ("add" | "append" | "appendleft", [item]) | ("insert", [_, item]) => Some(*item),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The literals the change in place `inst` adds, none when it may add another value.
+    fn added_by(&self, inst: &Inst) -> Option<Vec<LiteralValue>> {
+        if let Some(item) = Self::single_item(inst) {
+            return Some(vec![self.literal(item)?]);
+        }
+        match &inst.kind {
+            InstKind::MethodCall { method, args, .. } => match (method.as_str(), &args[..]) {
+                ("extend", [items]) => self.display_literals(*items),
+                ("update", items) => (items.iter())
+                    .map(|items| self.display_literals(*items))
+                    .collect::<Option<Vec<_>>>()
+                    .map(|literals| literals.concat()),
+                _ => None,
+            },
+            InstKind::BinOp { op, rhs, .. } => match op {
+                BinOpKind::Add | BinOpKind::BitOr | BinOpKind::BitXor => {
+                    self.display_literals(*rhs)
+                }
+                // `-=`, `&=` and `*=` keep or drop items.
+                _ => Some(Vec::new()),
+            },
+            _ => None,
+        }
+    }
+
+    /// The members of `lhs op rhs` defining `dst` at `at` when an operand is a display: those of
+    /// both for `+`, `|` and `^` (`supported += [3]`, `BASE | {"x"}`), those of the left one but
+    /// the literals the right display starts with for `-` (`{1, 2, 3} - {3}`), those of either
+    /// for `&` (both when both are known), and those of the list for `*`. The home compares no
+    /// members of it.
+    fn note_joined_set(&mut self, (dst, at): (VarId, At), op: BinOpKind, lhs: VarId, rhs: VarId) {
+        let (l, r) = (self.set_of(lhs), self.set_of(rhs));
+        let with = |m: Option<&Members>| {
+            let m = m?;
+            m.with_added(|added| self.may_reach(added, at, m.made))
+        };
+        let all = match op {
+            _ if l.is_none() && r.is_none() => return,
+            BinOpKind::Add | BinOpKind::BitOr | BinOpKind::BitXor => {
+                with(l).zip(with(r)).map(|(l, r)| [l, r].concat())
+            }
+            BinOpKind::Sub => with(l).map(|mut all| {
+                let gone = r.map_or(&[][..], |r| &r.start[..]);
+                all.retain(|m| !gone.contains(m));
+                all
+            }),
+            BinOpKind::BitAnd => match (with(l), with(r)) {
+                (Some(mut all), Some(r)) => {
+                    all.retain(|m| r.contains(m));
+                    Some(all)
+                }
+                (l, r) => l.or(r),
+            },
+            BinOpKind::Mult => with(l.or(r)),
+            // `"%s-%s" % (a, b)` makes a string.
+            _ => return,
+        };
+        let added = all.map(|all| all.into_iter().map(|l| (at, Some(l))).collect());
+        let members = Members {
+            start: Vec::new(),
+            added,
+            made: at,
+        };
+        self.hold_set(dst, members, true);
+    }
+
+    /// The literals of the display of literals `v` holds, with the literals the function adds to
+    /// it one at a time (`positive.append(2)`), wherever: none when it changes it otherwise.
+    fn display_literals(&self, v: VarId) -> Option<Vec<LiteralValue>> {
+        let shape = self.input.shape;
+        let root = shape.copy_root(v);
+        let InstKind::AllocBuiltin {
+            kind: BuiltinKind::Tuple | BuiltinKind::List | BuiltinKind::Set,
+            elems,
+            ..
+        } = &shape.inst(root)?.kind
+        else {
+            return None;
+        };
+        let mut literals = self.literals_of(elems)?;
+        for inst in self.changes_to(root)? {
+            literals.push(self.literal(Self::single_item(inst)?)?);
+        }
+        literals.sort();
+        literals.dedup();
+        Some(literals)
+    }
+
+    /// The literals of a display of the items `elems`, sorted: none when one is a value heki
+    /// does not know as a literal.
+    fn literals_of(&self, elems: &[VarId]) -> Option<Vec<LiteralValue>> {
+        let mut literals = (elems.iter())
+            .map(|e| self.literal(*e))
+            .collect::<Option<Vec<_>>>()?;
+        literals.sort();
+        literals.dedup();
+        Some(literals)
     }
 
     /// The texts of a string, or of a tuple of strings (`startswith(("x-", "X-"))`).
@@ -847,15 +1179,16 @@ impl Local<'_, '_, '_> {
     }
 
     /// What a call of the library function `symbol` adds: a test of a value's type is a
-    /// condition of no tests, and `frozenset` of a display of literals holds its literals.
-    fn note_library_call(&mut self, symbol: &str, dst: VarId, args: &[VarId]) {
+    /// condition of no tests, and `frozenset` of a display holds its members.
+    fn note_library_call(&mut self, symbol: &str, (dst, at): (VarId, At), args: &[VarId]) {
         if TYPE_TESTS.contains(&symbol) {
             self.conds.insert(dst, Cond::default());
-        } else if SET_BUILTINS.contains(&symbol)
+        } else if let Some(&(_, changeable)) = SET_BUILTINS.iter().find(|(s, _)| *s == symbol)
             && let [arg] = args
-            && let Some(items) = self.set_of(*arg).map(<[_]>::to_vec)
+            && let Some(members) = self.set_of(*arg)
         {
-            self.sets.insert(dst, items);
+            let members = self.copied(members, at);
+            self.hold_set(dst, members, changeable);
         }
     }
 
@@ -1020,16 +1353,7 @@ impl Local<'_, '_, '_> {
     fn visit_inst(&mut self, bb: BlockId, i: usize, kind: &InstKind, span: Span) {
         match kind {
             InstKind::Const { dst, literal } => {
-                if let Some(fact) = (matches!(
-                    literal,
-                    ConstLiteral::Str(_)
-                        | ConstLiteral::Int(_)
-                        | ConstLiteral::Bool(_)
-                        | ConstLiteral::None
-                ))
-                .then(|| literal_fact(literal))
-                .flatten()
-                {
+                if let Some(fact) = const_fact(literal) {
                     self.hold(*dst, vec![Sym::Const(Box::new(fact))]);
                 }
             }
@@ -1116,7 +1440,9 @@ impl Local<'_, '_, '_> {
                 for k in keys.iter().flatten() {
                     self.stepped(bb, &places, k, span);
                 }
-                if let Some(members) = self.members(*rhs) {
+                // A test of a value holding no place is no filter: its members are not read.
+                let tested = (self.held(*lhs).iter()).any(|v| matches!(v, Sym::Place(..)));
+                if tested && let Some(members) = self.members(*rhs, (bb, i)) {
                     self.atom(*dst, *lhs, members, span);
                 }
             }
@@ -1135,15 +1461,18 @@ impl Local<'_, '_, '_> {
             }
             InstKind::AllocBuiltin { dst, kind, elems } => {
                 let set = [BuiltinKind::Tuple, BuiltinKind::List, BuiltinKind::Set].contains(kind);
-                if set
-                    && let Some(mut literals) = (elems.iter())
-                        .map(|e| self.literal(*e))
-                        .collect::<Option<Vec<_>>>()
-                        .filter(|l| !l.is_empty())
-                {
-                    literals.sort();
-                    literals.dedup();
-                    self.sets.insert(*dst, literals);
+                // An empty display is a container the function fills, no set it tests against.
+                if set && !elems.is_empty() {
+                    let made = (bb, i);
+                    let members = match self.literals_of(elems) {
+                        Some(start) => Members {
+                            start,
+                            added: Some(Vec::new()),
+                            made,
+                        },
+                        None => Members::unknown(made),
+                    };
+                    self.hold_set(*dst, members, *kind != BuiltinKind::Tuple);
                 }
                 let items: Vec<Vec<Sym>> = elems.iter().map(|e| self.held(*e).to_vec()).collect();
                 if !items.iter().flatten().any(Sym::carries_place) {
@@ -1158,12 +1487,12 @@ impl Local<'_, '_, '_> {
                 self.hold(*dst, vec![value]);
             }
             InstKind::BinOp {
-                dst,
-                op: BinOpKind::BitOr,
-                lhs,
-                rhs,
-                ..
+                dst, op, lhs, rhs, ..
             } => {
+                self.note_joined_set((*dst, (bb, i)), *op, *lhs, *rhs);
+                if *op != BinOpKind::BitOr {
+                    return;
+                }
                 let places = (self.held(*lhs).iter().chain(self.held(*rhs)))
                     .filter(|v| matches!(v, Sym::Place(..)))
                     .cloned()
@@ -1236,7 +1565,7 @@ impl Local<'_, '_, '_> {
                         }
                         None => match (self.input.external)((bb, i)) {
                             Some(symbol) => {
-                                self.note_library_call(symbol, *dst, args);
+                                self.note_library_call(symbol, (*dst, (bb, i)), args);
                                 self.builtin_values(bb, symbol, args, span)
                             }
                             None => Vec::new(),
