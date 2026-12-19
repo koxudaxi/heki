@@ -14024,7 +14024,7 @@ impl ProjectDecls {
 
     /// Whether project code replaces what the library method `symbol` runs, on an instance
     /// whose class has the MRO `mro` (R3): a project class before the library class binds a
-    /// name of [`replaceable_names`] (Django's `Manager.get_queryset`, `QuerySet._fetch_all`,
+    /// name of [`EffectiveEcosystemKb::replaceable_names`] (Django's `Manager.get_queryset`, `QuerySet._fetch_all`,
     /// the `__init__` of a subclass of `httpx.Client`), in its body or methods or by a store
     /// elsewhere, also through an instance of it ([`Self::bound_on_instances`]), a project
     /// function decorating it binds its name to another object ([`Self::decorator_result`]), a
@@ -14051,7 +14051,7 @@ impl ProjectDecls {
         {
             return true;
         }
-        let names = replaceable_names(kb, symbol);
+        let names = kb.replaceable_names(symbol);
         if names.is_empty() {
             return false;
         }
@@ -14079,11 +14079,18 @@ impl ProjectDecls {
                         .any(|n| self.bound_on_instances(c, d, n, asker))
             })
         };
+        // A function or a class stored under such a name through a receiver of no class, which
+        // may be an instance or the class object of any class (R1, [`Self::callable_stored_untyped`]):
+        // of the library class, or of one whose state it keeps (a mounted adapter, a client's
+        // transport), whose rows' names its methods then run.
+        let untyped = |n: &str| self.callable_stored_untyped(n, asker);
         own.clone().any(binds)
             || own.clone().any(on_instances)
             || names.iter().any(|n| self.lookup_rebound(before, n, asker))
             || own.clone().any(state_set)
             || self.state_set_on(library, asker)
+            || names.iter().any(|n| untyped(n))
+            || kb.keepers_looked_up(library).any(untyped)
             || (own.into_iter().any(unfollowed)
                 && names.iter().any(|n| self.bound_on_classes(n, asker)))
     }
@@ -16362,23 +16369,6 @@ fn stubs_may_bind(stubs: &heki_kb::StubTable, base: &str, name: &str) -> bool {
         || SKIPPED_METHODS.contains(&name)
         || stubs.declares(base, name)
         || stubs.declares("builtins.object", name)
-}
-
-/// The names a project class deriving from a library class replaces what the library method
-/// `symbol` runs by binding ([`ProjectDecls::replaces_delegate`]): those the catalog says the
-/// method looks up on the instance (`heki_kb::EcosystemEntry::delegates_to`), and, where the
-/// catalog tells states of the class apart (a client's transport,
-/// `heki_kb::EffectiveEcosystemKb::states_of`), the constructor, which sets the state with
-/// arguments heki does not read, and the method itself, whose override runs the library's
-/// through `super()` on such an instance.
-fn replaceable_names<'k>(kb: &'k EffectiveEcosystemKb, symbol: &'k str) -> Vec<&'k str> {
-    let mut names: Vec<&str> = kb.delegates_of(symbol).map(String::as_str).collect();
-    if let Some((library, method)) = symbol.rsplit_once('.')
-        && kb.states_of(library).next().is_some()
-    {
-        names.extend(["__init__", "__new__", method]);
-    }
-    names
 }
 
 /// The classes a member of a type names: the class of the instance, and those of a generic
@@ -21993,7 +21983,7 @@ impl<'a> TypeCtx<'a> {
     /// class, and the one through the library class object with the instance passed first
     /// (`httpx.Client.get(self, url)`), which runs the same method on the same instance.
     fn runs_replaced(&self, class: &str, symbol: &str) -> bool {
-        let names = !replaceable_names(self.kb, symbol).is_empty();
+        let names = !self.kb.replaceable_names(symbol).is_empty();
         let effect_through = self.kb.effect_through(symbol).is_some();
         (names || effect_through)
             && (self.project.value_classes(class).iter()).any(|c| {

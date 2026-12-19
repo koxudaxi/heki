@@ -4507,14 +4507,19 @@ impl<'c, 'f> Classifier<'c, 'f> {
     }
 
     /// Notes the library classes whose instances a store under `name` through `obj` may give a
-    /// state their catalog rows do not describe ([`StoresElsewhere::state_set_on`]), when `obj`
-    /// is an instance or the class object of a library class and its catalogued methods look
-    /// the name up ([`super::replaceable_names`] of the class's rows: `session.request = f`,
-    /// `requests.Session.send = f`): the class itself, and each class whose state a case of its
-    /// rows keeps with an argument of the class (`adapter.send = f` of an adapter
-    /// `requests.Session.mount` keeps the state with). A store of data the methods do not run
+    /// state their catalog rows do not describe ([`StoresElsewhere::state_set_on`]): each class
+    /// `obj` may be an instance or the class object of whose catalogued methods look the name up
+    /// ([`heki_kb::EffectiveEcosystemKb::replaceable_names`] of the class's rows:
+    /// `session.request = f`, `requests.Session.send = f`), and each class whose state a case of
+    /// their rows keeps with an argument of such a class (`adapter.send = f` of an adapter
+    /// `requests.Session.mount` keeps the state with, `transport.handle_request = f` of a
+    /// transport `httpx.Client(transport=...)` keeps it with). Those are the library classes
+    /// `obj` holds, and in place of one no row names the classes of the same name and package
+    /// whose rows look up the name: it may be one of them under another import path
+    /// (`requests.sessions.Session`). A store of data the methods do not run
     /// (`adapter.max_retries = Retry(3)`, `session.verify = False`) keeps it. A name heki cannot
-    /// read may be any.
+    /// read may be any name the rows of a class it holds look up. A receiver of no class is
+    /// [`ProjectDecls::replaces_delegate`]'s (R1).
     fn library_state(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>) {
         let (project, kb) = (self.cx.project, self.cx.kb);
         let classes: Vec<&str> = match self.types.ty(obj) {
@@ -4529,16 +4534,29 @@ impl<'c, 'f> Classifier<'c, 'f> {
             _ => None,
         };
         let looks_up = |symbol: &str| {
-            let replaceable = super::replaceable_names(kb, symbol);
+            let replaceable = kb.replaceable_names(symbol);
             (names.as_deref()).map_or(!replaceable.is_empty(), |names| {
                 names.iter().any(|n| replaceable.contains(n))
             })
         };
-        for class in classes.into_iter().filter(|c| !project.is_project_class(c)) {
-            if kb.rows_of(class).any(looks_up) {
-                out.foreign.state_set_on.insert(class.to_owned());
-                (out.foreign.state_set_on).extend(kb.states_kept_by(class).map(str::to_owned));
+        // The package and the last name of a class: `requests.sessions.Session` may be
+        // `requests.Session`, never `requests.Response`.
+        fn ends(c: &str) -> (Option<&str>, Option<&str>) {
+            (c.split('.').next(), c.rsplit('.').next())
+        }
+        let mut noted: Vec<&str> = Vec::new();
+        let library = |c: &&str| !project.is_project_class(c) && !of_any_class(c);
+        for class in classes.into_iter().filter(library) {
+            if kb.rows_of(class).next().is_none() {
+                let looking_up = (names.iter().flatten()).flat_map(|n| kb.classes_looking_up(n));
+                noted.extend(looking_up.filter(|c| ends(c) == ends(class)));
+            } else if kb.rows_of(class).any(looks_up) {
+                noted.push(class);
             }
+        }
+        for class in noted {
+            out.foreign.state_set_on.insert(class.to_owned());
+            (out.foreign.state_set_on).extend(kb.states_kept_by(class).map(str::to_owned));
         }
     }
 

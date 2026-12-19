@@ -17,6 +17,11 @@ const RULES: &str = "EFF101,EFF102,EFF103,DATA101";
 fn check(name: &str, rel: &str, source: &str, rules: &str) -> Vec<(u64, String, String, String)> {
     let p = Project::new(name);
     p.write(rel, source);
+    check_in(&p, rel, rules)
+}
+
+/// [`check`] of the project `p`, whose diagnostics are all in the file `rel`.
+fn check_in(p: &Project, rel: &str, rules: &str) -> Vec<(u64, String, String, String)> {
     let (code, stdout, stderr) = p.check(&["--output-format", "json", "--select", rules]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
     let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
@@ -3480,6 +3485,36 @@ async def tp_other(url):
             "async def load(url, options):\n    session = requests.Session()\n    for name, value in options.items():\n        setattr(session, name, value)\n    return session.get(url)\n",
             "requests.Session.get",
         ),
+        (
+            "adapter.send = cached through a parameter",
+            "def cached(request, **kwargs):\n    return requests.Response()\n\n\ndef offline(adapter):\n    adapter.send = cached\n\n\nasync def load(url):\n    session = requests.Session()\n    adapter = requests.adapters.HTTPAdapter(max_retries=3)\n    offline(adapter)\n    session.mount(\"https://\", adapter)\n    return session.get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "setattr(adapter, \"send\", cached) through a parameter",
+            "def cached(request, **kwargs):\n    return requests.Response()\n\n\ndef offline(adapter):\n    setattr(adapter, \"send\", cached)\n\n\nasync def load(url):\n    session = requests.Session()\n    adapter = requests.adapters.HTTPAdapter(max_retries=3)\n    offline(adapter)\n    session.mount(\"https://\", adapter)\n    return session.get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "transport.handle_request = cached",
+            "def cached(request):\n    return httpx.Response(200)\n\n\nasync def load(url):\n    transport = httpx.HTTPTransport(retries=3)\n    transport.handle_request = cached\n    client = httpx.Client(transport=transport)\n    return client.get(url)\n",
+            "httpx.Client.get",
+        ),
+        (
+            "transport.handle_request = cached through a parameter",
+            "def cached(request):\n    return httpx.Response(200)\n\n\ndef offline(transport):\n    transport.handle_request = cached\n\n\nasync def load(url):\n    transport = httpx.HTTPTransport(retries=3)\n    offline(transport)\n    return httpx.Client(transport=transport).get(url)\n",
+            "httpx.Client.get",
+        ),
+        (
+            "Session.request = cached from requests.sessions",
+            "from requests.sessions import Session\n\n\ndef cached(self, method, url, **kw):\n    return requests.Response()\n\n\nSession.request = cached\n\n\nasync def load(url):\n    return requests.Session().get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "requests.sessions.Session.request = cached",
+            "import requests.sessions\n\n\ndef cached(self, method, url, **kw):\n    return requests.Response()\n\n\nrequests.sessions.Session.request = cached\n\n\nasync def load(url):\n    return requests.Session().get(url)\n",
+            "requests.Session.get",
+        ),
     ];
     for (i, (shape, body, target)) in replaced.iter().enumerate() {
         let source = format!("import httpx\nimport requests\n\n\n{body}");
@@ -3516,6 +3551,58 @@ async def load(url):
             "EFF101",
         ),
         vec![d(12, "EFF101", "load", "requests.Session.get")]
+    );
+    // So do data stored through a parameter, on a transport, and on the session class read
+    // through its module, a request a response or a context holds, and a store of `send` in a
+    // test module, which production code does not run.
+    let p = Project::new("cat_client_data_stores_elsewhere");
+    p.write(
+        "app.py",
+        r#"import httpx
+import requests
+from requests.sessions import Session
+
+Session.trust_env = False
+
+
+def tune(adapter):
+    adapter.max_retries = 5
+
+
+def make_response(request):
+    response = requests.Response()
+    response.request = request
+    return response
+
+
+def bind(context, request):
+    context.request = request
+
+
+async def load(url):
+    session = requests.Session()
+    adapter = requests.adapters.HTTPAdapter(max_retries=3)
+    tune(adapter)
+    session.mount("https://", adapter)
+    return session.get(url)
+
+
+async def fetch(url):
+    transport = httpx.HTTPTransport(retries=3)
+    transport.verify = False
+    return httpx.Client(transport=transport).get(url)
+"#,
+    );
+    p.write(
+        "tests/test_app.py",
+        "def cached(request, **kwargs):\n    return None\n\n\ndef offline(adapter):\n    adapter.send = cached\n",
+    );
+    assert_eq!(
+        check_in(&p, "app.py", "EFF101"),
+        vec![
+            d(27, "EFF101", "load", "requests.Session.get"),
+            d(33, "EFF101", "fetch", "httpx.Client.get"),
+        ]
     );
 }
 

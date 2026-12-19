@@ -672,6 +672,15 @@ symbol = "httpx.stream"
 effects = ["blocking_net", "unpooled_client_alloc"]
 opaque_to_layer3 = true
 
+# The names a client's requests look up on an `HTTPTransport` it sends through
+# (`transport.handle_request(request)`, which reads `self._pool`; checked in httpx 0.27.2, 0.28.1
+# and 0.29.0): a store of one on a transport instance or on the class replaces what the requests of
+# a client keeping it run.
+[[entries]]
+symbol = "httpx.HTTPTransport"
+delegates_to = ["_pool", "handle_request"]
+opaque_to_layer3 = true
+
 [[entries]]
 symbol = "httpx.Client"
 effects = ["unpooled_client_alloc"]
