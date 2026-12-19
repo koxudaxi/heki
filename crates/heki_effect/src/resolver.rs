@@ -1661,7 +1661,7 @@ impl PartialAttr {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClassAlias<'d> {
     /// The names it may hold, each with whether `staticmethod` wraps it.
-    pub names: Vec<(&'d str, bool)>,
+    pub names: Vec<(Cow<'d, str>, bool)>,
     /// On the other paths it holds what the class's own `def` of it makes: that function, by
     /// fqn.
     pub defined: Option<String>,
@@ -5336,6 +5336,12 @@ pub struct ProjectDecls {
     /// The answers of [`Self::overriding_definitions`] so far, by class, name, and asker; cleared
     /// with the indexes.
     overriding: KeptAnswers<(String, String, Asker), Overriding>,
+    /// The answers of [`Self::alias_binders`] so far, by class, name, and asker, cleared with the
+    /// indexes.
+    alias_binders: KeptAnswers<(String, String, Asker), AliasBinders>,
+    /// The answers of [`Self::alias_family`] so far, by class, name, classes ruled out, and
+    /// asker, cleared with the indexes.
+    alias_families: KeptAnswers<(String, String, Excluded, Asker), AliasFamily>,
     /// The answers of [`Self::first_subclasses_of_both`] so far, by class, tested class, and
     /// asker; cleared with the indexes.
     first_of_both: KeptAnswers<(String, String, Asker), FirstOfBoth>,
@@ -5742,6 +5748,15 @@ impl ReadLog for ProjectDecls {
 /// ([`ProjectDecls::overriding_definitions`]).
 type Overriding = Arc<[(String, FuncKey)]>;
 
+/// How many classes an instance of a class may be, and those of them finding a name bound by a
+/// class body to named objects ([`ProjectDecls::alias_binders`]).
+type AliasBinders = (usize, Arc<[String]>);
+
+/// The classes an instance of a class may be when one of them finds a name bound by a class body
+/// to named objects ([`ProjectDecls::alias_family`]): `None` when none does, `Some(None)` past
+/// [`DISPATCH_CLASS_LIMIT`] of them.
+type AliasFamily = Option<Option<Arc<[String]>>>;
+
 /// The parts of MROs past a class ([`ProjectDecls::super_tails`]), each `None` for an MRO without
 /// it; `None` past [`SUPER_TAIL_LIMIT`] of them.
 type SuperTails = Option<Arc<[Option<Arc<[String]>>]>>;
@@ -5873,6 +5888,8 @@ impl ProjectDecls {
             binds: Default::default(),
             constructed_values: Default::default(),
             overriding: Default::default(),
+            alias_binders: Default::default(),
+            alias_families: Default::default(),
             first_of_both: Default::default(),
             first_definitions: Default::default(),
             path_lookups: Default::default(),
@@ -6116,6 +6133,8 @@ impl ProjectDecls {
         self.binds.clear();
         self.constructed_values.clear();
         self.overriding.clear();
+        self.alias_binders.clear();
+        self.alias_families.clear();
         self.first_of_both.clear();
         self.private_families.clear();
         self.super_runs.clear();
@@ -6179,7 +6198,7 @@ impl ProjectDecls {
                     in_tests.insert(fqn.clone());
                 }
                 for (attr, named) in &class.named_attrs {
-                    if named.names_objects() {
+                    if named.names_objects() || named.body_member.is_some() {
                         alias_names.insert(attr.clone());
                     }
                 }
@@ -7707,7 +7726,7 @@ impl ProjectDecls {
             return None;
         }
         self.class_alias(class, attr, asker)
-            .map(|(named, _)| named.to_owned())
+            .map(|(named, _)| named.into_owned())
     }
 
     /// The value the name `fqn` gives when its module or class body binds it last to different
@@ -10779,56 +10798,87 @@ impl ProjectDecls {
     /// the lookup along that class's MRO finds, without following such names again. A class on
     /// the way that binds the attribute to named objects, or whose module stores it on the class
     /// object, or a base outside the project but `object`, `Generic` and `ABC`, leaves it an
-    /// object heki does not name, and so does a `classmethod` or a `staticmethod` found there.
+    /// object heki does not name. A `classmethod` or a `staticmethod` found there is an object
+    /// the class holds as it is ([`Self::member_objects`]), named for the class alias lookup;
+    /// beside a method of the name on other paths, it is one heki does not name.
     fn own_binding(&self, class: &str, name: &str) -> Own {
         match self.body_binding(class, name) {
-            Own::Member(of, attr) => {
-                let mro = self.mro(&of);
-                let binding = |c: &String| {
-                    // A base outside the project may define the attribute.
-                    let replaced = match self.class(c) {
-                        Some(d) => {
-                            d.rebound_attrs.contains(&attr)
-                                || (d.named_attrs.get(&attr)).is_some_and(NamedAttr::names_objects)
-                        }
-                        None => !HOOKLESS_BASES.contains(&c.as_str()),
-                    };
-                    match replaced {
-                        true => Own::Other,
-                        false => self.body_binding(c, &attr),
+            Own::Member(of, attr) => match self.member_methods(&of, &attr) {
+                Some((partly, k)) if partly.iter().chain([&k]).all(|k| self.binds_instances(k)) => {
+                    match partly.is_empty() {
+                        true => Own::Method(k),
+                        false => Own::Methods(partly.into(), k),
                     }
-                };
-                // A class defining the attribute on some paths leaves the next one on the others.
-                let mut partly = Vec::new();
-                let found = mro.iter().map(binding).find_map(|own| match own {
-                    Own::Unbound | Own::Declared(_) => None,
-                    Own::Partly(k) => {
-                        partly.push(k);
-                        None
-                    }
-                    own => Some(own),
-                });
-                // Reading the attribute where no class binds it raises: the class body never
-                // finishes on those paths.
-                let last = match found {
-                    Some(own) => own.method(),
-                    None => partly.pop(),
-                };
-                // Read from its class, a `classmethod` is a method bound to that class and a
-                // `staticmethod` a plain function: neither binds the instances of this class as
-                // the method does.
-                let rebinds = |k: &FuncKey| {
-                    (self.function_decl(k)).is_none_or(|d| !d.is_classmethod && !d.is_staticmethod)
-                };
-                match last {
-                    Some(k) if !rebinds(&k) || !partly.iter().all(rebinds) => Own::Other,
-                    Some(k) if partly.is_empty() => Own::Method(k),
-                    Some(k) => Own::Methods(partly.into(), k),
-                    None => Own::Other,
                 }
-            }
+                _ if self.member_objects(class, name).is_some() => Own::Named,
+                _ => Own::Other,
+            },
             own => own,
         }
+    }
+
+    /// The methods reading `attr` on the project class `of` finds, which a class body binding a
+    /// name to that attribute holds ([`Self::own_binding`]): the lookup along the class's MRO,
+    /// without following such names again, gives the methods of the classes defining it on some
+    /// paths only, then the method of the first class defining it on every path, or the last of
+    /// the others where none does. `None` where a class on the way binds it to anything else, or
+    /// its module stores it on the class object, or a base outside the project but `object`,
+    /// `Generic` and `ABC` comes first.
+    fn member_methods(&self, of: &str, attr: &str) -> Option<(Vec<FuncKey>, FuncKey)> {
+        let binding = |c: &String| {
+            // A base outside the project may define the attribute.
+            let replaced = match self.class(c) {
+                Some(d) => {
+                    d.rebound_attrs.contains(attr)
+                        || (d.named_attrs.get(attr)).is_some_and(NamedAttr::names_objects)
+                }
+                None => !HOOKLESS_BASES.contains(&c.as_str()),
+            };
+            match replaced {
+                true => Own::Other,
+                false => self.body_binding(c, attr),
+            }
+        };
+        // A class defining the attribute on some paths leaves the next one on the others.
+        let mut partly = Vec::new();
+        let found = self.mro(of).iter().map(binding).find_map(|own| match own {
+            Own::Unbound | Own::Declared(_) => None,
+            Own::Partly(k) => {
+                partly.push(k);
+                None
+            }
+            own => Some(own),
+        });
+        // Reading the attribute where no class binds it raises: the class body never finishes
+        // on those paths.
+        let last = match found {
+            Some(own) => own.method(),
+            None => partly.pop(),
+        };
+        last.map(|k| (partly, k))
+    }
+
+    /// Whether the project function `key`, read from a class, is a method binding the instances
+    /// of a class that holds it: neither a `classmethod`, bound to the class it is read from, nor
+    /// a `staticmethod`, a plain function.
+    fn binds_instances(&self, key: &FuncKey) -> bool {
+        (self.function_decl(key)).is_none_or(|d| !d.is_classmethod && !d.is_staticmethod)
+    }
+
+    /// The functions the body of the project class `class` binds `name` to when it binds it to an
+    /// attribute of a class of its module (`flush = Backend.flush`, [`NamedAttr::body_member`])
+    /// whose methods along that class's MRO ([`Self::member_methods`]) are all a `classmethod` or
+    /// a `staticmethod`. Read from its class, a `classmethod` is bound to that class and a
+    /// `staticmethod` is a plain function: the class holds each as it is, and reading it on the
+    /// class or an instance gives that object, which the class alias lookup names
+    /// ([`Self::class_aliases`]), as it names one read from a class of another module.
+    fn member_objects(&self, class: &str, name: &str) -> Option<Vec<FuncKey>> {
+        let Own::Member(of, attr) = self.body_binding(class, name) else {
+            return None;
+        };
+        let (mut keys, last) = self.member_methods(&of, &attr)?;
+        keys.push(last);
+        (!keys.iter().any(|k| self.binds_instances(k))).then_some(keys)
     }
 
     /// What the body of the project class `class` binds `name` to. A name it binds on every
@@ -12140,14 +12190,14 @@ impl ProjectDecls {
         class: &str,
         attr: &str,
         asker: Asker,
-    ) -> Option<(&str, bool)> {
+    ) -> Option<(Cow<'_, str>, bool)> {
         match self.class_aliases(class, attr, asker)? {
             ClassAlias {
                 names,
                 defined: None,
                 partial: None,
                 getter: None,
-            } if names.len() == 1 => names.first().copied(),
+            } if names.len() == 1 => names.into_iter().next(),
             _ => None,
         }
     }
@@ -12174,11 +12224,65 @@ impl ProjectDecls {
             .collect()
     }
 
-    /// Whether some class body binds `attr` to a module-level name (`ClassDecl::named_attrs`):
-    /// otherwise no class reads it as an alias ([`Self::class_aliases`]).
+    /// Whether some class body binds `attr` to a module-level name or to an attribute of a class
+    /// of its module (`ClassDecl::named_attrs`): otherwise no class reads it as an alias
+    /// ([`Self::class_aliases`]).
     pub(crate) fn binds_alias(&self, attr: &str) -> bool {
         self.read(|k| k.note(KeyKind::AliasName, attr));
         self.alias_names.contains(attr)
+    }
+
+    /// How many classes an instance of the project class `class` may be (it and the project
+    /// subclasses whose instances the code `asker` names may hold, [`Self::subclasses_of`]), and
+    /// those of them that find `attr` bound by a class body to named objects
+    /// ([`Self::class_aliases`]), the class first. The answer is kept for the life of the
+    /// indexes, as [`Self::overriding_definitions`]'s, whatever classes each call site rules out.
+    fn alias_binders(&self, class: &str, attr: &str, asker: Asker) -> AliasBinders {
+        let class = self.canonical(class);
+        let key = (class.clone(), attr.to_owned(), asker);
+        self.kept(&self.alias_binders, key, || {
+            let subclasses = self.subclasses_of(&class, asker);
+            let family = std::iter::once(&class).chain(&subclasses);
+            let binders = family.filter(|c| self.class_aliases(c, attr, asker).is_some());
+            (subclasses.len() + 1, binders.cloned().collect())
+        })
+    }
+
+    /// The classes an instance of the project class `class` that is none of `excluded` may be
+    /// ([`Self::alias_binders`]), when one of them finds `attr` bound by a class body to named
+    /// objects: `None` when none does, `Some(None)` past [`DISPATCH_CLASS_LIMIT`] of them. Every
+    /// call of a name some class body binds asks, and the class may have thousands of
+    /// subclasses: they are listed once per class and name, and once more per classes ruled out
+    /// only where no more than the limit may be left.
+    pub(crate) fn alias_family(
+        &self,
+        class: &str,
+        attr: &str,
+        excluded: &Excluded,
+        asker: Asker,
+    ) -> AliasFamily {
+        let class = self.canonical(class);
+        let (size, binders) = self.alias_binders(&class, attr, asker);
+        if !(binders.iter()).any(|c| *c == class || !self.rules_out(excluded, c)) {
+            return None;
+        }
+        // A class ruled out takes its subclasses along: at least the rest of the family is left.
+        let ruled_out = excluded.ruled_out().iter();
+        let taken: usize = ruled_out
+            .map(|x| self.alias_binders(x, attr, asker).0)
+            .sum();
+        if size.saturating_sub(taken) > DISPATCH_CLASS_LIMIT {
+            return Some(None);
+        }
+        let key = (class.clone(), attr.to_owned(), excluded.clone(), asker);
+        self.kept(&self.alias_families, key, || {
+            let subclasses = self.subclasses_of(&class, asker);
+            let kept = subclasses
+                .into_iter()
+                .filter(|c| !self.rules_out(excluded, c));
+            let family: Vec<String> = std::iter::once(class).chain(kept).collect();
+            Some((family.len() <= DISPATCH_CLASS_LIMIT).then(|| family.into()))
+        })
     }
 
     /// What reading `attr` on the class `class` or on one of its instances finds, when the first
@@ -12216,12 +12320,16 @@ impl ProjectDecls {
                 continue;
             }
             let named = decl.named_attrs.get(attr)?;
-            let names: Vec<(&str, bool)> = match &named.body {
-                Some(body) => vec![(body.as_str(), named.body_static)],
-                None => named
-                    .body_paths
-                    .iter()
-                    .map(|(name, is_static)| (name.as_str(), *is_static))
+            let names: Vec<(Cow<'_, str>, bool)> = match &named.body {
+                Some(body) => vec![(body.as_str().into(), named.body_static)],
+                None => (named.body_paths.iter())
+                    .map(|(name, is_static)| (name.as_str().into(), *is_static))
+                    .chain(
+                        (self.member_objects(c, attr).into_iter().flatten()).map(|k| {
+                            // Read from its class, as one read from a class of another module.
+                            (k.fqn().into(), false)
+                        }),
+                    )
                     .collect(),
             };
             let partial = named.body_partial.as_deref();
@@ -20275,7 +20383,8 @@ impl<'a> TypeCtx<'a> {
     /// MRO finds, or a library symbol.
     fn definition_targets(&self, fqn: &str, symbol: Symbol<'_>) -> Callee {
         match symbol {
-            Symbol::Function(key, _) => Callee::Project(vec![key], false),
+            // A `classmethod` named through its class is bound to it.
+            Symbol::Function(key, decl) => Callee::Project(vec![key], decl.is_classmethod),
             Symbol::Class(_) => constructor(
                 self.project,
                 fqn,
@@ -21200,16 +21309,10 @@ impl<'a> TypeCtx<'a> {
     fn alias_call_targets(&self, recv: Recv<'_>, method: &str) -> Option<Callee> {
         let (classes, on_instance) = self.alias_classes(recv, method)?;
         // As for the implementations of a method (`instance_targets_complete`). Past the limit,
-        // the first class binding the name to a name decides, not what each one binds.
-        if classes.len() > DISPATCH_CLASS_LIMIT {
-            return (classes.iter())
-                .any(|c| {
-                    self.project
-                        .class_aliases(c, method, self.asker())
-                        .is_some()
-                })
-                .then_some(Callee::TooMany(None));
-        }
+        // a class binding the name to a name decides, not what each one binds.
+        let Some(classes) = classes else {
+            return Some(Callee::TooMany(None));
+        };
         let found: Vec<Option<ClassAlias<'_>>> = classes
             .iter()
             .map(|c| self.project.class_aliases(c, method, self.asker()))
@@ -21231,8 +21334,14 @@ impl<'a> TypeCtx<'a> {
             .collect();
         let names = found.into_iter().flatten().flat_map(|alias| alias.names);
         let named = names.map(|(named, is_static)| {
-            let named = self.project.object_named(named, self.asker());
+            let named = self.project.object_named(&named, self.asker());
             match self.called_symbol(&named) {
+                // Read from its class, a `staticmethod` is a plain function, which the read on an
+                // instance binds to its first parameter: a static method's parameters, as heki
+                // reads them, take the call's arguments from the first.
+                Symbol::Function(_, decl) if on_instance && !is_static && decl.is_staticmethod => {
+                    Callee::Unresolved
+                }
                 Symbol::Function(key, _) if on_instance && !is_static => {
                     Callee::Project(vec![key], true)
                 }
@@ -21256,11 +21365,12 @@ impl<'a> TypeCtx<'a> {
         join_all(out, named.chain(partial).chain(getters))
     }
 
-    /// The classes whose bodies may bind `method` for a call on `recv`, and whether the call is
-    /// on an instance: a class object is exactly its class, an instance or `cls` also a project
-    /// subclass. `None` when no class body binds the name to a name, or `recv` is no class or
-    /// instance of one.
-    fn alias_classes(&self, recv: Recv<'_>, method: &str) -> Option<(Vec<String>, bool)> {
+    /// The classes whose bodies may bind `method` for a call on `recv`, none past
+    /// [`DISPATCH_CLASS_LIMIT`] of them, and whether the call is on an instance: a class object is
+    /// exactly its class, an instance or `cls` also a project subclass. `None` when no class body
+    /// binds the name to a name for such a call ([`ProjectDecls::alias_family`]), or `recv` is no
+    /// class or instance of one.
+    fn alias_classes(&self, recv: Recv<'_>, method: &str) -> Option<(Option<Arc<[String]>>, bool)> {
         let (class, on_instance, family, excluded) = match recv {
             Recv::Ref(class) if self.project.is_project_class(class) => {
                 (class, false, false, Excluded::NONE)
@@ -21275,12 +21385,10 @@ impl<'a> TypeCtx<'a> {
         if !self.project.binds_alias(method) {
             return None;
         }
-        let mut classes = vec![self.project.canonical(class)];
-        if family {
-            let subclasses = self.project.subclasses_of(class, self.asker());
-            classes
-                .extend((subclasses.into_iter()).filter(|c| !self.project.rules_out(excluded, c)));
-        }
+        let classes = match family {
+            true => (self.project).alias_family(class, method, excluded, self.asker())?,
+            false => Some(Arc::from([self.project.canonical(class)])),
+        };
         Some((classes, on_instance))
     }
 
@@ -21305,7 +21413,7 @@ impl<'a> TypeCtx<'a> {
             // Past the limit the call has too many targets to bind (`alias_call_targets`).
             let Some((classes, _)) = self
                 .alias_classes(recv, method)
-                .filter(|(classes, _)| classes.len() <= DISPATCH_CLASS_LIMIT)
+                .and_then(|(classes, on_instance)| Some((classes?, on_instance)))
             else {
                 return HeldKeywords::default();
             };
@@ -21404,7 +21512,7 @@ impl<'a> TypeCtx<'a> {
             }));
         }
         let (named, is_static) = self.project.class_alias(class, attr, self.asker())?;
-        let named = self.project.object_named(named, self.asker());
+        let named = self.project.object_named(&named, self.asker());
         let binds = !is_static
             && matches!(
                 self.called_symbol(&named),

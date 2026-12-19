@@ -5269,6 +5269,8 @@ const CB_WRAP: &str = "from pkg.cb_base import Backend\n\n\nclass Wrapper(Backen
 const CB_DIAMOND: &str = "from pkg.cb_base import Backend\nfrom pkg.cb_wrap import Wrapper\n\n\nclass Quiet(Backend):\n    def flush(self):\n        pass\n\n\nclass Store(Wrapper, Quiet):\n    pass\n";
 const CB_INSTALL: &str =
     "def quiet(self):\n    return None\n\n\ndef install(obj):\n    obj.flush = quiet\n";
+const CB_STORE_CLASS_METHOD: &str = "import time\n\nfrom pkg.cb_base import Backend\n\n\nclass Waits:\n    @classmethod\n    def flush(cls):\n        time.sleep(1)\n\n\nclass Memory(Backend):\n    flush = Waits.flush\n";
+const CB_STORE_CLASS_METHOD_QUIET: &str = "from pkg.cb_base import Backend\n\n\nclass Waits:\n    @classmethod\n    def flush(cls):\n        return None\n\n\nclass Memory(Backend):\n    flush = Waits.flush\n";
 const CB_DECORATED: &str =
     "from pkg.cb_install import install\n\n\n@install\nclass Other:\n    pass\n";
 const CB_DECORATED_MAPPED: &str = "from pkg.cb_install import install\n\n\n@install\nclass Other:\n    pass\n\n\npatched = list(map(install, [Other]))\n";
@@ -5285,7 +5287,8 @@ const CB_DECORATED_HANDING: &str = "from pkg.cb_install import install\n\n\n@ins
 /// through a receiver of no class may be bound on any instance
 /// (`ProjectDecls::callable_stored_untyped`): the call keeps the method as a candidate only,
 /// unless the only project use of the function is a class decorator of another class (not one
-/// handing it to `map` too).
+/// handing it to `map` too). A `classmethod` of another class of the module the subclass binds the
+/// name to is the object the call runs (`ProjectDecls::member_objects`).
 fn steps_class_body_bindings() -> Vec<Step> {
     vec![
         Step::new(
@@ -5409,6 +5412,25 @@ fn steps_class_body_bindings() -> Vec<Step> {
             vec![Action::Delete("pkg/cb_install.py")],
         )
         .present(&[("pkg/cb_use.py", "EFF101"), ("pkg/cb_wrap.py", "EFF101")]),
+        Step::new(
+            "the subclass binds the name to a classmethod of another class that waits",
+            vec![save("pkg/cb_store.py", CB_STORE_CLASS_METHOD)],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101")])
+        .absent(&[("pkg/cb_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the classmethod returns at once",
+            vec![save("pkg/cb_store.py", CB_STORE_CLASS_METHOD_QUIET)],
+        )
+        .absent(&[
+            ("pkg/cb_use.py", "EFF101"),
+            ("pkg/cb_use.py", "EFF101 [heuristic]"),
+        ]),
+        Step::new(
+            "the subclass takes the base's method again",
+            vec![save("pkg/cb_store.py", CB_STORE)],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101")]),
     ]
 }
 
