@@ -7288,8 +7288,9 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
 ## A summary of the contracts
 
 `heki inspect --contracts` (experimental) prints every contract of the configuration with the
-entries of its allowing keys, counted by what they name, and lists the entries that allow
-nothing, that name nothing, and that another entry of their list covers. It takes the
+entries of its allowing keys, counted by what they name, lists the entries that allow
+nothing, that name nothing, and that another entry of their list covers, and shows the
+`<kind>-defaults` tables with how many tables take each key. It takes the
 options of `heki check` that choose the files, the configuration, the rules, and the baseline,
 changes no file, and exits with 0, or 2 when the configuration has an error or a file could not
 be read. For a `write-owners` contract that names each method of `Store` beside `Store.*`, and a
@@ -7353,12 +7354,24 @@ Modules named one function at a time:
   `unmatched-contract-entries` set, as `heki check` judges them. Another run shows `-` and
   prints the note `heki check` prints, and tells modules from other names only by the files it
   analyzes. A contract whose rules do not run shows `-` too.
+- An entry of a list of code that names a package by its dotted name (`shop.core`) names the
+  code of the package's `__init__.py`, not the modules below it. When it allows nothing, the
+  package has modules, and the entry names no other code, the text says so: ``heki.toml:25  `shop.core` (module): allows nothing, names only the code of
+  the package's `__init__.py`: `shop.core.*` names the package and the modules below it``.
+- Under "Defaults tables", each [defaults table](https://heki.koxudaxi.dev/contracts/advanced/#defaults-for-the-tables-of-a-kind)
+  is listed with each key it sets and, of the tables that would take the key from it, how many
+  hold its value and which other values the others set:
+  `subclasses = false  2 of 28 take it, 26 set true`. A table takes a key from the defaults table
+  of its own file first, then from the main file's. The last line names the keys most of their
+  tables set another value for, each with the place of its defaults table: with that value in
+  the defaults table, those tables could leave the key out.
 - The text shows the 20 contracts with the most entries, at most 10 entries of each, and the
   lists naming at least 3 functions or methods of one module one at a time. JSON output
   (`--output-format json`, [inspect-contracts-1](https://heki.koxudaxi.dev/schemas/inspect-contracts-1.json)) gives
-  every contract with its counts and `named_by_module`, and every entry with its `key`,
-  `entry`, `at` (file, line, group, and reason), `granularity`, `used`, `matches`, and
-  `covered_by`.
+  every contract with its counts and `named_by_module`, every entry with its `key`,
+  `entry`, `at` (file, line, group, and reason), `granularity`, `used`, `matches`,
+  `covered_by`, and `package_glob`, and every defaults table with its `kind`, `at`, `tables`,
+  and `keys` (each with its `value`, `tables`, `take`, and `others`).
 
 A test over the JSON output can hold the configuration to a rule of the project: each allowance
 has a reason (see [Reasons for allowances](https://heki.koxudaxi.dev/contracts/governance/#reasons-for-allowances)), or the entries naming one
@@ -7770,6 +7783,9 @@ references = "ignore"
   prefix (`[call-owners-defaults]`).
 - A table you add to the file from `heki recommend` takes the defaults like any other, and the
   recommender tries it with them.
+- `heki inspect --contracts` lists each defaults table with how many of its tables take each key
+  and which other values they set, and names the keys most of them set another value for
+  ([A summary of the contracts](https://heki.koxudaxi.dev/contracts/governance/#a-summary-of-the-contracts)).
 - An error about a value of a defaults table is reported at the defaults table. A word a key does
   not take and an entry in a removed form are errors there also when every table of its kind sets
   the key itself.
@@ -8710,7 +8726,11 @@ every exact group, and `--focus types --diff` prints them as a patch
   `[tool.heki...]` tables in a `pyproject.toml`, tables at the top level in `heki.toml`,
   `.heki.toml`, or a `--config` file. Without a configuration file, the keys go into a new
   `pyproject.toml`. The block only adds: an array the file already sets is written whole, with
-  the additions named in a comment, since TOML cannot append to an array.
+  the additions named in a comment, since TOML cannot append to an array. A contract table that
+  sets `unresolved = "ignore"` or `own-receiver = "allow"` says why in a comment after the key:
+  the first access heki cannot tie to a class (`# 1 write on an object of unknown class (MUT205):
+  app/admin.py:14`), what heki may not see, that the configuration ignores the rule of such
+  accesses, or the methods using the targets through `self`.
 
 ## The takeaways
 
@@ -10889,7 +10909,7 @@ Options:
           Show the imports of the project modules SYMBOL names (a module name or a glob over module names): each import with when it runs and what it loads, and what loading the module loads while it loads
 
       --contracts
-          Summarize the contracts of the configuration: for each, the entries of its allowing keys by what they name (a module, one function, method, class, or attribute, or a pattern), the entries that allowed nothing in this run, that name nothing, and that another entry of their list covers, each at its place, and the violations the baseline records of it. Changes no file
+          Summarize the contracts of the configuration: for each, the entries of its allowing keys by what they name (a module, one function, method, class, or attribute, or a pattern), the entries that allowed nothing in this run, that name nothing, and that another entry of their list covers, each at its place, the violations the baseline records of it, and each `<kind>-defaults` table with how many tables take each of its keys. Changes no file
 
       --walk <NAME>
           List the places the `walk-mirrors` contract NAME compares, each with the line of its home that reaches it, and the places each mirror does not read. Changes no file

@@ -2280,6 +2280,15 @@ impl HekiConfig {
         }
     }
 
+    /// The `<kind>-defaults` tables of [`Self::defaults_tables`] as written, by kind: each with
+    /// the keys it writes, also those written with the value a table without them holds
+    /// (`deep = false`, `allowed-callers = []`).
+    pub fn defaults_written(&self) -> toml::Table {
+        (self.sources.defaults())
+            .and_then(|(text, _)| toml::from_str(text).ok())
+            .unwrap_or_default()
+    }
+
     /// Whether a contract is declared: a table of one of [`Self::CONTRACT_KEYS`].
     pub fn declares_contracts(&self) -> bool {
         !(self.write_owners.is_empty()

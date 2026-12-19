@@ -102,7 +102,11 @@ every exact group, and `--focus types --diff` prints them as a patch
   `[tool.heki...]` tables in a `pyproject.toml`, tables at the top level in `heki.toml`,
   `.heki.toml`, or a `--config` file. Without a configuration file, the keys go into a new
   `pyproject.toml`. The block only adds: an array the file already sets is written whole, with
-  the additions named in a comment, since TOML cannot append to an array.
+  the additions named in a comment, since TOML cannot append to an array. A contract table that
+  sets `unresolved = "ignore"` or `own-receiver = "allow"` says why in a comment after the key:
+  the first access heki cannot tie to a class (`# 1 write on an object of unknown class (MUT205):
+  app/admin.py:14`), what heki may not see, that the configuration ignores the rule of such
+  accesses, or the methods using the targets through `self`.
 
 ## The takeaways
 

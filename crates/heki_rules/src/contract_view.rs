@@ -1,7 +1,8 @@
 //! `heki inspect --contracts`: every contract of the configuration with the entries of its
 //! allowing keys, counted by what they name, and the entries that allowed no access in a run
 //! over the whole project, that name nothing, or whose code another entry of their list names
-//! too, and the old violations of each contract a Ratchet baseline records.
+//! too, the old violations of each contract a Ratchet baseline records, and the value each key
+//! of a `<kind>-defaults` table gives the tables that leave it out.
 
 use crate::allowance_uses::{AllowanceUses, Allowing, Contract, contracts};
 use crate::mut_rules::{FunctionMatcher, Overrides};
@@ -11,13 +12,16 @@ use crate::unmatched::{UnmatchedEntry, judges_entries_of};
 use crate::{CheckContext, RuleConfigError, contract_table_of_rule, has_glob_syntax};
 use heki_diagnostics::{BaselineVersion, Cell, EntryContract, RatchetBaseline, Stylesheet};
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
-use heki_env::{AttributeEntry, ClassEntry, EntryPlace, FunctionEntry, ImportExclusion};
+use heki_env::{
+    AttributeEntry, ClassEntry, EntryPlace, FunctionEntry, HekiConfig, ImportExclusion,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::path::Path;
 
 /// The version of [`ContractsReport`], which changes when a field is removed or changes meaning.
 pub const CONTRACTS_VERSION: u32 = 1;
@@ -56,6 +60,53 @@ pub struct ContractsReport {
     /// `import-boundaries`, `invalidation`, `effect-boundaries`, `readonly-returns`), then in
     /// configuration order.
     pub contracts: Vec<ContractReport>,
+    /// Every `<kind>-defaults` table, by kind as `contracts`, then in file order.
+    pub defaults: Vec<DefaultsReport>,
+}
+
+/// A `<kind>-defaults` table: the keys it sets, whose values the tables of its kind that leave a
+/// key out take. A table takes a key from its own file's defaults table first, then from the main
+/// file's.
+#[derive(Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct DefaultsReport {
+    /// The kind of its tables (`call-owners`).
+    pub kind: &'static str,
+    /// Where it is defined.
+    pub at: Option<EntryPlace>,
+    /// The tables of the kind it is for: those of its file, and for the main file's table every
+    /// table of the kind.
+    pub tables: u64,
+    /// Each key it sets, by name.
+    pub keys: Vec<DefaultKey>,
+}
+
+/// A key of a `<kind>-defaults` table, with the values of the tables that take it from there when
+/// they leave it out.
+#[derive(Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct DefaultKey {
+    /// The key (`subclasses`).
+    pub key: String,
+    /// Its value, as JSON.
+    pub value: serde_json::Value,
+    /// The tables of the kind that take the key from this table when they leave it out.
+    pub tables: u64,
+    /// Of those, the tables whose value is this one, left out or written.
+    pub take: u64,
+    /// The other values those tables set, each with the number of tables setting it, the most
+    /// first.
+    pub others: Vec<OtherValue>,
+}
+
+/// A value of a key that tables set in place of their defaults table's.
+#[derive(Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct OtherValue {
+    /// The value, as JSON.
+    pub value: serde_json::Value,
+    /// The tables setting it.
+    pub tables: u64,
 }
 
 /// The Ratchet baseline a run reads.
@@ -155,6 +206,11 @@ pub struct EntryReport {
     /// and when the run does not judge it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub covered_by: Option<String>,
+    /// For an entry of a list of code that names a package of the project by its dotted name and
+    /// allows nothing: the glob naming the package and the modules below it (`pkg.*`). The entry
+    /// names only the code of the package's `__init__.py`. Left out otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package_glob: Option<String>,
 }
 
 /// What an allowing entry names, as the counts `modules`, `named`, and `patterns` count it.
@@ -263,14 +319,20 @@ pub fn contracts_report(
             };
             let texts = list.texts();
             let entries: Vec<EntryReport> = (texts.iter().enumerate())
-                .map(|(position, &text)| EntryReport {
-                    key,
-                    entry: text.to_owned(),
-                    at: place.entry(contract, key, position),
-                    granularity: granularity(&code, list, position, code_list.as_deref()),
-                    used: uses.as_ref().and_then(|u| u.get(position).copied()),
-                    matches: names(text),
-                    covered_by: None,
+                .map(|(position, &text)| {
+                    let used = uses.as_ref().and_then(|u| u.get(position).copied());
+                    EntryReport {
+                        key,
+                        entry: text.to_owned(),
+                        at: place.entry(contract, key, position),
+                        granularity: granularity(&code, list, position, code_list.as_deref()),
+                        used,
+                        matches: names(text),
+                        covered_by: None,
+                        package_glob: (code_list.as_ref())
+                            .filter(|_| used == Some(false))
+                            .and_then(|named| package_glob(&code, text, &named[position])),
+                    }
                 })
                 .collect();
             lists.push((entries, code_list));
@@ -300,7 +362,140 @@ pub fn contracts_report(
         }),
         total,
         contracts: report,
+        defaults: defaults_report(config),
     })
+}
+
+/// The glob naming the package and the modules below it (`pkg.*`), for an entry of a list of
+/// code that names a package of the project with modules below it by its dotted name, when the
+/// code it names (`named`) is all in the package's `__init__.py`: the entry names only that code.
+fn package_glob(code: &ProjectCode<'_>, text: &str, named: &[u32]) -> Option<String> {
+    let in_init = (named.iter()).all(|&at| code.keys[at as usize].module == text);
+    (in_init && !has_glob_syntax(text) && code.packages.contains(text)).then(|| format!("{text}.*"))
+}
+
+/// The file of the table `i` of `kind` in `sources`, `None` for a table without a place.
+fn file_of<'s>(sources: &'s heki_env::ConfigSources, kind: &str, i: usize) -> Option<&'s Path> {
+    Some(sources.contract(kind, i)?.path.as_path())
+}
+
+/// Each `<kind>-defaults` table of `config` with the keys it writes, and for each key the values
+/// of the tables taking the key from it when they leave it out: those of its file, and for the
+/// main file's table those of the other files whose own defaults table does not write the key.
+/// The folded tables hold the value each takes, so a table's value is the one it holds.
+fn defaults_report(config: &HekiConfig) -> Vec<DefaultsReport> {
+    let defaults = config.defaults_tables();
+    let written_keys = config.defaults_written();
+    let included = &config.sources.included;
+    // A table without a place is one of the main file.
+    let is_main = |file: Option<&Path>| file.is_none_or(|f| !included.iter().any(|i| i == f));
+    let mut out = Vec::new();
+    let kinds = HekiConfig::CONTRACT_KEYS.iter();
+    for ((&kind, tables), written) in kinds
+        .zip(tables_by_kind(config))
+        .zip(tables_by_kind(&defaults))
+    {
+        let table_files: Vec<Option<&Path>> = (0..tables.len())
+            .map(|t| file_of(&config.sources, kind, t))
+            .collect();
+        let defaults_files: Vec<Option<&Path>> = (0..written.len())
+            .map(|d| file_of(&defaults.sources, kind, d))
+            .collect();
+        // The keys each defaults table writes, also with the value a table without them holds.
+        let raw = written_keys.get(kind).and_then(toml::Value::as_array);
+        let raw = (raw.into_iter().flatten()).filter_map(toml::Value::as_table);
+        let set: Vec<Vec<(&String, &serde_json::Value)>> = (written.iter().zip(raw))
+            .map(|(d, raw)| d.iter().filter(|&(k, _)| raw.contains_key(k)).collect())
+            .collect();
+        for (d, keys) in set.iter().enumerate() {
+            let own = defaults_files[d];
+            let main = is_main(own);
+            // A table of another file whose own defaults table sets `key` takes it from there.
+            let set_in_file_of = |t: usize, key: &str| {
+                (0..set.len()).any(|other| {
+                    !is_main(defaults_files[other])
+                        && defaults_files[other] == table_files[t]
+                        && set[other].iter().any(|(k, _)| *k == key)
+                })
+            };
+            let takes_here = |t: usize, key: &str| {
+                if main {
+                    !set_in_file_of(t, key)
+                } else {
+                    table_files[t] == own
+                }
+            };
+            let keys = (keys.iter())
+                .map(|&(key, value)| {
+                    let mut others: Vec<OtherValue> = Vec::new();
+                    // Each other value by its JSON text, at its place in `others`.
+                    let mut other_at: FxHashMap<String, usize> = FxHashMap::default();
+                    let (mut taking, mut take) = (0, 0);
+                    for (t, table) in tables.iter().enumerate() {
+                        if !takes_here(t, key) {
+                            continue;
+                        }
+                        taking += 1;
+                        let theirs = table.get(key).unwrap_or(&serde_json::Value::Null);
+                        if theirs == value {
+                            take += 1;
+                            continue;
+                        }
+                        let at = *other_at.entry(theirs.to_string()).or_insert_with(|| {
+                            others.push(OtherValue {
+                                value: theirs.clone(),
+                                tables: 0,
+                            });
+                            others.len() - 1
+                        });
+                        others[at].tables += 1;
+                    }
+                    others.sort_by_key(|o| Reverse(o.tables));
+                    DefaultKey {
+                        key: key.clone(),
+                        value: value.clone(),
+                        tables: taking,
+                        take,
+                        others,
+                    }
+                })
+                .collect();
+            out.push(DefaultsReport {
+                kind,
+                at: defaults
+                    .sources
+                    .contract(kind, d)
+                    .map(|at| at.place.clone()),
+                tables: (0..tables.len())
+                    .filter(|&t| main || table_files[t] == own)
+                    .count() as u64,
+                keys,
+            });
+        }
+    }
+    out
+}
+
+/// The tables of a contract kind as JSON objects.
+type JsonTables = Vec<serde_json::Map<String, serde_json::Value>>;
+
+/// The tables of each contract kind of `config`, in [`HekiConfig::CONTRACT_KEYS`] order.
+fn tables_by_kind(config: &HekiConfig) -> [JsonTables; 7] {
+    fn object<T: Serialize>(table: &T) -> serde_json::Map<String, serde_json::Value> {
+        serde_json::from_value(serde_json::json!(table)).expect("a contract table is an object")
+    }
+    fn of<T: Serialize>(tables: &[T]) -> JsonTables {
+        tables.iter().map(object).collect()
+    }
+    [
+        of(&config.write_owners),
+        of(&config.read_owners),
+        of(&config.call_owners),
+        of(&config.effect_boundaries),
+        of(&config.readonly_returns),
+        of(&config.invalidation),
+        of(&config.import_boundaries),
+    ]
 }
 
 /// Where a contract and its entries are defined.
@@ -582,6 +777,8 @@ struct ProjectCode<'a> {
     by_name: FxHashMap<String, Vec<u32>>,
     /// Every module, and every package along their names.
     modules: FxHashSet<&'a str>,
+    /// The packages, read from an `__init__.py`, with a module below them.
+    packages: FxHashSet<&'a str>,
     /// The functions and methods of each module ([`Self::is_function`]).
     functions: FxHashMap<&'a str, u64>,
 }
@@ -611,15 +808,26 @@ impl<'a> ProjectCode<'a> {
             }
         }
         let mut modules = FxHashSet::default();
-        for module in cx.index.files.values().map(|f| f.module_name.as_str()) {
+        let mut above = FxHashSet::default();
+        let mut inits = FxHashSet::default();
+        for file in cx.index.files.values() {
+            let module = file.module_name.as_str();
             modules.insert(module);
-            modules.extend(module.match_indices('.').map(|(at, _)| &module[..at]));
+            above.extend(module.match_indices('.').map(|(at, _)| &module[..at]));
+            if file.path.file_stem().is_some_and(|stem| stem == "__init__") {
+                inits.insert(module);
+            }
         }
+        let packages = (above.iter().copied())
+            .filter(|p| inits.contains(p))
+            .collect();
+        modules.extend(above);
         let mut code = Self {
             keys,
             class_bodies: bodies,
             by_name,
             modules,
+            packages,
             functions: FxHashMap::default(),
         };
         for at in 0..code.keys.len() as u32 {
@@ -772,7 +980,7 @@ fn literal_names(entry: &FunctionEntry) -> Vec<&str> {
 
 /// The text of `report`: its totals, a table of the contracts with the most allowing entries,
 /// what the columns count, the entries of each that allow nothing, name nothing, or are covered,
-/// and the modules lists name one function at a time.
+/// the modules lists name one function at a time, and the defaults tables.
 pub fn render_contracts_text(report: &ContractsReport, styles: &Stylesheet) -> String {
     let mut out = String::new();
     let Counts {
@@ -818,6 +1026,7 @@ pub fn render_contracts_text(report: &ContractsReport, styles: &Stylesheet) -> S
         listed_entries(&mut out, styles, contract);
     }
     modules_named(&mut out, styles, &report.contracts);
+    defaults_tables(&mut out, styles, &report.defaults);
     out
 }
 
@@ -942,6 +1151,11 @@ fn flags(entry: &EntryReport) -> Vec<String> {
     if entry.used == Some(false) {
         out.push("allows nothing".to_owned());
     }
+    if let Some(glob) = &entry.package_glob {
+        out.push(format!(
+            "names only the code of the package's `__init__.py`: `{glob}` names the package and the modules below it"
+        ));
+    }
     if let Some(by) = &entry.covered_by {
         out.push(format!("covered by `{by}`"));
     }
@@ -978,5 +1192,72 @@ fn modules_named(out: &mut String, styles: &Stylesheet, contracts: &[ContractRep
             out,
             "  ... and {more} more: `--output-format json` lists them in `named_by_module`"
         );
+    }
+}
+
+/// Each defaults table with the value of each key it sets and how many of the tables taking the
+/// key from it set another, then the keys most of those tables set another value for.
+fn defaults_tables(out: &mut String, styles: &Stylesheet, defaults: &[DefaultsReport]) {
+    if defaults.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\n{}",
+        styles
+            .heading("Defaults tables (a table that leaves a key out takes its value from here):")
+    );
+    let mut most_set_another = Vec::new();
+    for table in defaults {
+        let at = (table.at.as_ref())
+            .map_or_else(String::new, |at| format!(" ({}:{})", at.file, at.line));
+        let _ = writeln!(
+            out,
+            "  {}-defaults{at}, for {} {} table(s):",
+            table.kind, table.tables, table.kind
+        );
+        let rows: Vec<Vec<(Cell, String)>> = (table.keys.iter())
+            .map(|k| {
+                if k.take * 2 < k.tables {
+                    most_set_another.push(format!("{}-defaults `{}`{at}", table.kind, k.key));
+                }
+                let setting = format!("{} = {}", k.key, shown_value(&k.value));
+                vec![(Cell::Plain, setting), (Cell::Plain, taken(k))]
+            })
+            .collect();
+        for line in styles.rows(&rows) {
+            let _ = writeln!(out, "    {line}");
+        }
+    }
+    if !most_set_another.is_empty() {
+        let _ = writeln!(
+            out,
+            "  Keys most of their tables set another value for: {}.",
+            most_set_another.join(", ")
+        );
+    }
+}
+
+/// How many tables take the value of `key` and which others they set: `1 of 3 take it, 2 set
+/// true`.
+fn taken(key: &DefaultKey) -> String {
+    let mut text = format!("{} of {} take it", key.take, key.tables);
+    for other in key.others.iter().take(2) {
+        let _ = write!(text, ", {} set {}", other.tables, shown_value(&other.value));
+    }
+    let more: u64 = key.others.iter().skip(2).map(|o| o.tables).sum();
+    if more > 0 {
+        let _ = write!(text, ", {more} set other value(s)");
+    }
+    text
+}
+
+/// A value of a key as TOML writes it, a list of more than three entries by its length.
+fn shown_value(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Array(items) if items.len() > 3 => {
+            format!("a list of {} entries", items.len())
+        }
+        value => toml::Value::try_from(value).map_or_else(|_| value.to_string(), |v| v.to_string()),
     }
 }
