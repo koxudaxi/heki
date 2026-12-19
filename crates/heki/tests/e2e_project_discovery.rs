@@ -822,3 +822,198 @@ fn relative_imports_may_climb_to_a_project_root_that_is_a_package() {
     std::fs::remove_file(p.dir.join("__init__.py")).unwrap();
     assert_eq!(concise(&p), (0, String::new()));
 }
+
+/// The reports of the rule `code` by `heki check` with `args`, as `path:line`.
+fn tools_reports(p: &Project, args: &[&str], code: &str) -> Vec<String> {
+    let args = [args, &["--extend-select", code]].concat();
+    let (_, stdout) = concise_in(&p.dir, &args);
+    (stdout.lines())
+        .filter(|l| l.contains(&format!(": {code} ")))
+        .map(|l| l.split(':').take(2).collect::<Vec<_>>().join(":"))
+        .collect()
+}
+
+/// A package `tools` with its own `heki.toml`, whose modules `a` and `b` import each other: `a`
+/// relatively, `b` as `import` says.
+fn cycle_in_tools(name: &str, import: &str) -> Project {
+    let p = Project::new(name);
+    p.write("tools/__init__.py", "")
+        .write("tools/heki.toml", "")
+        .write(
+            "tools/a.py",
+            "from .b import g\n\n\ndef f():\n    return g\n",
+        )
+        .write(
+            "tools/b.py",
+            &format!("{import}\n\n\ndef g():\n    return 1\n"),
+        );
+    p
+}
+
+#[test]
+fn an_import_by_the_own_name_of_a_root_that_is_a_package_is_an_edge_to_its_module() {
+    let cycle = ["tools/b.py:1"];
+    for import in [
+        "from tools.a import f",
+        "from tools import a",
+        "import tools.a as a",
+        "import tools.a",
+        "from tools.a import *",
+        "from .a import f",
+        "from . import a",
+    ] {
+        let p = cycle_in_tools("disc_root_package_edge", import);
+        for args in [&["tools"][..], &["."]] {
+            assert_eq!(
+                tools_reports(&p, args, "IMP101"),
+                cycle,
+                "{import} {args:?}"
+            );
+        }
+    }
+    // The bare name a script run from the directory uses.
+    let p = cycle_in_tools("disc_root_package_bare_edge", "from a import f");
+    assert_eq!(tools_reports(&p, &["tools"], "IMP101"), cycle);
+    // A name the package has no module for is no edge.
+    for import in [
+        "import tools",
+        "from tools import missing",
+        "import tools.missing",
+    ] {
+        let p = cycle_in_tools("disc_root_package_no_edge", import);
+        assert!(
+            tools_reports(&p, &["tools"], "IMP101").is_empty(),
+            "{import}"
+        );
+    }
+    // An import contract names the module as heki does, relative to the root.
+    let p = cycle_in_tools("disc_root_package_contract", "from tools.a import f");
+    p.write(
+        "tools/heki.toml",
+        "[[import-boundaries]]\nname = \"b\"\nimporters = [\"b\"]\nforbid-imports = [\"a\"]\n",
+    );
+    assert_eq!(tools_reports(&p, &["tools"], "IMP201"), ["tools/b.py:1"]);
+}
+
+/// The name of a package holds the packages above it, up to the first directory that is none:
+/// `app.tools` for `lib/app/tools/`.
+#[test]
+fn a_root_below_another_package_has_its_dotted_name() {
+    for (import, named) in [
+        ("from app.tools.a import f", true),
+        ("from tools.a import f", false),
+        ("from app.a import f", false),
+        ("from lib.app.tools.a import f", false),
+    ] {
+        let p = Project::new("disc_root_package_nested");
+        p.write("lib/app/__init__.py", "")
+            .write("lib/app/tools/__init__.py", "")
+            .write("lib/app/tools/heki.toml", "")
+            .write("lib/app/tools/a.py", "from .b import g\n\nf = g\n")
+            .write("lib/app/tools/b.py", &format!("{import}\n\ng = 1\n"));
+        assert_eq!(
+            !tools_reports(&p, &["lib/app/tools"], "IMP101").is_empty(),
+            named,
+            "{import}"
+        );
+    }
+}
+
+/// An import that goes on with no module of the root names what it named before: a library of the
+/// root's name. So does one of a root named like a standard-library module, which Python finds
+/// first. A module of the root named like it takes the name.
+#[test]
+fn the_own_name_of_a_root_gives_way_to_a_library_and_to_a_module_of_that_name() {
+    let p = Project::new("disc_root_package_library");
+    p.write("requests/__init__.py", "")
+        .write("requests/heki.toml", "")
+        .write(
+            "requests/app.py",
+            "import requests\nfrom requests import get\n\n\nasync def go(url):\n    get(url)\n    requests.get(url)\n",
+        );
+    assert_eq!(
+        tools_reports(&p, &["requests"], "EFF101"),
+        ["requests/app.py:6", "requests/app.py:7"]
+    );
+
+    let p = Project::new("disc_root_package_stdlib");
+    p.write("time/__init__.py", "")
+        .write("time/heki.toml", "")
+        .write(
+            "time/sleep.py",
+            "from time import sleep\n\n\nasync def pause():\n    sleep(1)\n",
+        );
+    assert_eq!(tools_reports(&p, &["time"], "EFF101"), ["time/sleep.py:5"]);
+
+    let p = cycle_in_tools(
+        "disc_root_package_module_of_its_name",
+        "from tools.a import f",
+    );
+    p.write("tools/tools/__init__.py", "")
+        .write("tools/tools/a.py", "def f():\n    pass\n");
+    assert!(tools_reports(&p, &["tools"], "IMP101").is_empty());
+}
+
+/// heki follows no call through an import by the root's own name: a store through any of the ways
+/// to name the module (`import tools.slow`, `sys.modules["tools.slow"]`) may replace what the call
+/// runs, and heki does not follow them all. A relative import is followed, as before.
+#[test]
+fn calls_through_the_own_name_of_a_root_are_not_followed() {
+    let reader = |import: &str, from: &str| {
+        format!(
+            "{import}\n{from}\n\n\nasync def function():\n    slow.wait()\n\n\nasync def method():\n    Client().get()\n"
+        )
+    };
+    let project = |reader: &str, patches: &str| {
+        let p = Project::new("disc_root_package_calls");
+        p.write("tools/__init__.py", "")
+            .write("tools/heki.toml", "")
+            .write(
+                "tools/slow.py",
+                "import time\n\n\ndef wait():\n    time.sleep(1)\n\n\nclass Client:\n    def get(self):\n        time.sleep(1)\n\n\nclass Quiet:\n    def get(self):\n        pass\n\n\ndef quiet(*args):\n    return Quiet()\n",
+            )
+            .write("tools/reader.py", reader)
+            .write("tools/patches.py", patches);
+        tools_reports(&p, &["tools"], "EFF101")
+    };
+    let own = reader("from tools import slow", "from tools.slow import Client");
+    for patches in [
+        "",
+        "import tools.slow\n\ntools.slow.wait = tools.slow.quiet\n",
+        "import tools.slow\n\ntools.slow.Client.get = tools.slow.quiet\n",
+        "import tools.slow\n\ntools.slow.Client = tools.slow.Quiet\n",
+        "import tools.slow\n\ntools.slow.Client.__new__ = tools.slow.quiet\n",
+        "import tools.slow\n\nsetattr(tools.slow, \"wait\", tools.slow.quiet)\n",
+        "import tools.slow\n\n\ndef patch(module):\n    module.wait = module.quiet\n\n\npatch(tools.slow)\n",
+        "import importlib\n\nslow = importlib.import_module(\"tools.slow\")\nslow.wait = slow.quiet\n",
+        "import sys\n\nfrom . import slow as _\n\nslow = sys.modules[\"tools.slow\"]\nslow.wait = slow.quiet\n",
+        "def patch():\n    from tools import slow\n\n    slow.wait = slow.quiet\n\n\npatch()\n",
+    ] {
+        let reports = project(&own, patches);
+        assert!(reports.is_empty(), "{patches}: {reports:?}");
+    }
+    let relative = reader("from . import slow", "from .slow import Client");
+    assert_eq!(
+        project(&relative, ""),
+        ["tools/reader.py:6", "tools/reader.py:10"]
+    );
+}
+
+/// `from tools import cache` takes what the root's `__init__.py` binds to the name, and the module
+/// `cache` when the file binds nothing to it.
+#[test]
+fn a_name_the_root_package_binds_is_not_its_module() {
+    for (init, module) in [
+        ("from .b import g as a\n", false),
+        ("from .b import *\n", false),
+        ("a = {}\nfrom . import a\n", false),
+        ("def f():\n    global a\n    a = {}\nf()\n", false),
+        ("def f(\n", false),
+        ("from .b import g\n", true),
+    ] {
+        let p = cycle_in_tools("disc_root_package_bound_name", "from tools import a");
+        p.write("tools/__init__.py", init);
+        let reports = tools_reports(&p, &["tools"], "IMP101");
+        assert_eq!(!reports.is_empty(), module, "{init}: {reports:?}");
+    }
+}

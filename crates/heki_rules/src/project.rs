@@ -16,6 +16,7 @@ use heki_diagnostics::{
     SuppressionForm,
 };
 use heki_effect::library_types::store::EnvironmentStore;
+use heki_effect::resolver::RootPackage;
 use heki_effect::{
     Contracts, ModuleInput, ModuleLayout, OptInFacts, ProjectDeclarations, ProjectDecls,
     ProjectIndex, TypedWrites, UnreadModule, analyze_declared_project, project_declarations,
@@ -136,8 +137,8 @@ pub struct ProjectFile<T> {
     pub rel: String,
     pub module_name: String,
     pub is_package: bool,
-    /// [`ModuleLayout::root_is_package`] of the project.
-    pub root_is_package: bool,
+    /// [`ModuleLayout::root_package`] of the project.
+    pub root_package: Option<Arc<RootPackage>>,
     /// [`heki_effect::code_kind::is_test_module`] of the file under the project's pytest settings.
     pub test_module: bool,
     pub source: String,
@@ -169,7 +170,7 @@ impl<T> ProjectFile<T> {
             rel: self.rel,
             module_name: self.module_name,
             is_package: self.is_package,
-            root_is_package: self.root_is_package,
+            root_package: self.root_package,
             test_module: self.test_module,
             source: self.source,
             analysis: map(self.analysis),
@@ -184,7 +185,7 @@ impl<T> ProjectFile<T> {
             module_name: self.module_name.clone(),
             source: &self.source,
             is_package: self.is_package,
-            root_is_package: self.root_is_package,
+            root_package: self.root_package.clone(),
             test_module: self.test_module,
             content_hash: String::new(),
             semantic: &module.semantic,
@@ -968,12 +969,12 @@ fn left_out_modules<T, C>(
 /// relative imports resolved. `None` for a relative import climbing past the top-level package.
 pub fn imported_modules(file: &ParsedFile) -> impl Iterator<Item = [Option<String>; 2]> + '_ {
     let base = |level: u32, module: Option<&str>| {
-        heki_effect::resolver::resolve_relative_module(
+        heki_effect::resolver::loaded_module(
             &file.module_name,
             file.is_package,
             level,
             module,
-            file.root_is_package,
+            file.root_package.as_deref(),
         )
     };
     let semantic = &file.semantic;
@@ -982,17 +983,14 @@ pub fn imported_modules(file: &ParsedFile) -> impl Iterator<Item = [Option<Strin
         .iter()
         .filter(|i| !i.in_type_checking)
         .map(move |i| {
-            if !i.is_from {
-                return [Some(i.imported_name.clone()), None];
-            }
-            let from = base(i.level, i.module.as_deref());
-            // `from . import x` in a root that is a package names `x`.
-            let named = (from.as_ref()).map(|m| {
-                format!("{m}.{}", i.imported_name)
-                    .trim_start_matches('.')
-                    .to_owned()
-            });
-            [named, from]
+            let named = heki_semantic::imported_name(
+                &file.module_name,
+                file.is_package,
+                i,
+                file.root_package.as_deref(),
+            );
+            let from = (i.is_from).then(|| base(i.level, i.module.as_deref()));
+            [named, from.flatten()]
         });
     let stars = semantic
         .star_imports
@@ -1086,7 +1084,7 @@ impl ProjectFile<()> {
             rel,
             module_name,
             is_package,
-            root_is_package: layout.root_is_package,
+            root_package: layout.root_package.clone(),
             source,
             analysis: (),
         }
@@ -1098,7 +1096,7 @@ impl ProjectFile<()> {
         let identity = heki_semantic::ModuleIdentity {
             name: &self.module_name,
             is_package: self.is_package,
-            root_is_package: self.root_is_package,
+            root_is_package: self.root_package.is_some(),
         };
         let semantic =
             heki_semantic::analyze_module_as(&parsed, &self.source, runtime, Some(identity));

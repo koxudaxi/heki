@@ -1327,8 +1327,8 @@ impl Workspace {
     }
 
     /// Why the workspace no longer stands for the project and is loaded again: a switch of the
-    /// module layout (`src/__init__.py` or a root `__init__.py` appearing or disappearing
-    /// changes every module name under it).
+    /// module layout (`src/__init__.py` appearing or disappearing changes every module name
+    /// under it, a root `__init__.py` what the imports of the project resolve to).
     pub fn reload_cause(&self) -> Option<&'static str> {
         (heki_effect::resolver::ModuleLayout::detect(&self.env.root, &self.env.cfg)
             != self.env.layout)

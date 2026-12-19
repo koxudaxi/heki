@@ -1268,7 +1268,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 rel_path: args.file.to_string_lossy().replace('\\', "/"),
                 source: &src,
                 is_package: false,
-                root_is_package: false,
+                root_package: None,
                 test_module: false,
                 content_hash: String::new(),
                 semantic: &model,

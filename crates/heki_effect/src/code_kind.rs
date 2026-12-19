@@ -246,7 +246,7 @@ mod tests {
         let layout = |roots: &[&str], members: &[&str]| ModuleLayout {
             source_roots: roots.iter().map(|r| (*r).to_owned()).collect(),
             member_packages: members.iter().map(|r| (*r).to_owned()).collect(),
-            root_is_package: false,
+            root_package: None,
             build_script: false,
             ..ModuleLayout::default()
         };

@@ -2135,6 +2135,46 @@ pub fn analyze_module_as(
     analyzer.resolve_all()
 }
 
+/// A project root that is itself a package (it holds an `__init__.py`). heki names its modules
+/// below it (`a` for `tools/a.py` of the root `tools`), while the code in it may import them by
+/// the name Python gives them (`tools.a`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RootPackage {
+    /// The package's own dotted name, from the first directory above it that is no package
+    /// (`app.tools` for `app/tools/` in the package `app`). `None` where an absolute import
+    /// starting with it may mean something else: the standard library, which Python may find
+    /// first, or a module of the package named like its first part.
+    pub name: Option<String>,
+    /// The modules and directories directly in the package, sorted.
+    pub modules: Vec<String>,
+    /// Those of `modules` whose name the package's `__init__.py` does not bind, sorted: what the
+    /// package holds under another name may be no module (`from .cache import cache`).
+    pub children: Vec<String>,
+}
+
+impl RootPackage {
+    /// The module of the package that the absolute name `name` gives by the package's own name:
+    /// `a.b` for `tools.a.b`. `None` when `name` does not start with it or goes on with no module
+    /// of the package: the package itself, or another package of its name (a library).
+    pub fn own_module<'n>(&self, name: &'n str) -> Option<&'n str> {
+        let module = (name.strip_prefix(self.name.as_deref()?)?).strip_prefix('.')?;
+        let first = module.split('.').next().unwrap_or(module);
+        listed(&self.modules, first).then_some(module)
+    }
+
+    /// Whether `from <package> import <name>` takes a module of this package: `package` is its
+    /// own name, and `name` one of its [`Self::children`].
+    pub fn own_child(&self, package: &str, name: &str) -> bool {
+        self.name.as_deref() == Some(package) && listed(&self.children, name)
+    }
+}
+
+fn listed(sorted: &[String], name: &str) -> bool {
+    sorted
+        .binary_search_by(|listed| listed.as_str().cmp(name))
+        .is_ok()
+}
+
 /// Resolve the module part of `from <level dots><module> import ...` inside `current`.
 /// A package `__init__` is its own base; a plain module's base is its parent package. `None`
 /// when the level climbs past the top-level package, where Python raises `ImportError`; when
@@ -2165,6 +2205,58 @@ pub fn resolve_relative_module(
         None => base,
         Some(m) if base.is_empty() => m.to_owned(),
         Some(m) => format!("{base}.{m}"),
+    })
+}
+
+/// [`resolve_relative_module`] for what an import statement loads, where `root` is the project
+/// root that is a package: an absolute name may start with a name of it
+/// ([`RootPackage::own_module`]). Only the import graph and the lists of imports read it: the
+/// calls through such an import are not followed, as heki follows no store through every way to
+/// name the module (`import tools.a`, `sys.modules["tools.a"]`).
+pub fn loaded_module(
+    current: &str,
+    current_is_package: bool,
+    level: u32,
+    module: Option<&str>,
+    root: Option<&RootPackage>,
+) -> Option<String> {
+    let module = match (level, root) {
+        (0, Some(root)) => module.map(|m| root.own_module(m).unwrap_or(m)),
+        _ => module,
+    };
+    resolve_relative_module(current, current_is_package, level, module, root.is_some())
+}
+
+/// The dotted name the import `imp` of the module `current` names: the module of `import a.b`,
+/// the name a `from` import takes below its module (`a.b.c` of `from a.b import c`). `None` when
+/// it climbs past the top-level package ([`loaded_module`]).
+pub fn imported_name(
+    current: &str,
+    current_is_package: bool,
+    imp: &ModuleImport,
+    root: Option<&RootPackage>,
+) -> Option<String> {
+    let (level, module, name) = (imp.level, imp.module.as_deref(), &imp.imported_name);
+    if !imp.is_from {
+        // `import tools.a as x` binds what the package holds under `a`.
+        let own = root.and_then(|root| {
+            let module = root.own_module(name)?;
+            let first = module.split('.').next().unwrap_or(module);
+            listed(&root.children, first).then_some(module)
+        });
+        return Some(own.unwrap_or(name).to_owned());
+    }
+    if level == 0
+        && let (Some(root), Some(package)) = (root, module)
+        && root.own_child(package, name)
+    {
+        return Some(name.clone());
+    }
+    let base = loaded_module(current, current_is_package, level, module, root)?;
+    Some(if base.is_empty() {
+        name.clone()
+    } else {
+        format!("{base}.{name}")
     })
 }
 

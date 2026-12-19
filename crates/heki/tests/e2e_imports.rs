@@ -1812,19 +1812,44 @@ fn a_query_naming_no_module_fails() {
     assert!(err.contains("cannot be used with"), "{err}");
 }
 
-/// A project root that is a package names its modules top-level: a relative import of the
-/// root package itself names no module heki knows.
+/// A project root that is a package names its modules top-level, and the package itself names no
+/// module heki knows: a `from` import of it takes the module of the name, relatively or by the
+/// root's own name, unless the package binds the name itself.
 #[test]
-fn a_relative_import_of_the_root_package_is_open() {
+fn an_import_from_the_root_package_takes_its_module() {
     let p = Project::new("imports_root_package");
-    p.write("__init__.py", "")
-        .write("a.py", "from . import b\nfrom .b import VALUE\n")
-        .write("b.py", "VALUE = 1\n");
+    let own = p.dir.file_name().unwrap().to_str().unwrap();
+    p.write("__init__.py", "from . import d\nfrom .b import VALUE as c\n")
+        .write(
+            "a.py",
+            &format!(
+                "from . import b\nfrom .b import VALUE\nfrom . import c\nfrom . import missing\nfrom {own} import b\nfrom {own} import c\nimport {own}.b\nfrom {own}.b import VALUE\nfrom {own} import missing\nfrom . import *\nfrom {own} import d\nfrom . import d\n"
+            ),
+        )
+        .write("b.py", "VALUE = 1\n")
+        .write("c.py", "")
+        .write("d.py", "");
     let (code, report, err) = imports(&p, "a", &[]);
     assert_eq!(code, 0, "{err}");
+    let external = format!("9 from missing body always -> {own} | {own}.missing");
+    let bound = format!("6 from c body always -> {own} | {own}.c");
+    let reexported = format!("11 from d body always -> {own} | {own}.d");
     assert_eq!(
         sites(&report, "a"),
-        strings(&["1 from b body always -> -", "2 from VALUE body always -> b"])
+        strings(&[
+            "1 from b body always -> b",
+            "2 from VALUE body always -> b",
+            "3 from c body always -> -",
+            "4 from missing body always -> -",
+            "5 from b body always -> b",
+            &bound,
+            "7 import body always -> b",
+            "8 from VALUE body always -> b",
+            &external,
+            "10 star body always -> -",
+            &reexported,
+            "12 from d body always -> -",
+        ])
     );
 }
 

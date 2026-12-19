@@ -21,7 +21,7 @@ pub(crate) use handlers::ImportHandlers;
 pub use imported::{ImportedModule, ImportedModules, ImportedName, MAX_IMPORTED, STATEMENT};
 use loading::{AnnotationLoads, LoadReads, read_by_annotations};
 
-use crate::resolver::{FromImport, ProjectDecls, resolve_relative_module};
+use crate::resolver::{FromImport, ProjectDecls, loaded_module, resolve_relative_module};
 use crate::{CallSite, FileSummary, ModuleInput, is_stub, scc};
 use heki_ast::Span;
 use heki_ir::walk::{Answer, BitSet, Budget, Closure, FnShape, Visit, reach, reach_breadth_first};
@@ -135,7 +135,8 @@ impl Spelling {
     }
 }
 
-/// A module name an import site gives, made absolute.
+/// A module name an import site gives, made absolute. The empty name is the project root where
+/// that is a package, which heki names no module: only a `from` import gives it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Named {
@@ -160,6 +161,11 @@ pub struct ImportSite {
     /// its top-level package, which imports nothing and raises; open when the code does not
     /// fix a name.
     pub modules: Answer<Vec<Named>>,
+    /// The statement names its module by the name of the project root, a package, whose modules
+    /// heki names below it ([`heki_semantic::RootPackage`]): a run in which the import works
+    /// gives the module that longer name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_root_name: bool,
     /// How the site writes the names of `modules`; `Absolute` while they are open.
     #[serde(default)]
     pub spelling: Spelling,
@@ -1079,7 +1085,8 @@ fn module_part(imp: &heki_semantic::ModuleImport) -> (u32, Option<&str>) {
 /// The module the import statement `imp` of the module `input` names, made absolute: `a.b` of
 /// `import a.b` and of `from a.b import c`, the package of `from . import c`. `None` for a
 /// relative import climbing past its top-level package, which raises, and for the root package
-/// of a project that is one, which heki names no module.
+/// of a project that is one, which heki names no module. An import by the root package's own name
+/// keeps the name as written, as the calls through it do.
 pub(crate) fn statement_module(
     input: &ModuleInput<'_>,
     imp: &heki_semantic::ModuleImport,
@@ -1090,7 +1097,7 @@ pub(crate) fn statement_module(
         input.is_package,
         level,
         module,
-        input.root_is_package,
+        input.root_package.is_some(),
     )
     .filter(|m| !m.is_empty())
 }
@@ -1147,14 +1154,27 @@ fn statement_site(
         },
         _ => Answer::Known(Timing::Body),
     };
-    let modules = match resolve_relative_module(
+    let root = input.root_package.as_deref();
+    let child_of_root = |package: &str| match &form {
+        ImportForm::From(name) => root.is_some_and(|root| root.own_child(package, name)),
+        _ => false,
+    };
+    let by_root_name = level == 0
+        && module.is_some_and(|m| {
+            child_of_root(m) || root.is_some_and(|root| root.own_module(m).is_some())
+        });
+    let modules = match loaded_module(
         &input.module_name,
         input.is_package,
         level,
         module,
-        input.root_is_package,
+        input.root_package.as_deref(),
     ) {
-        // The root package of a project that is one, which heki names no module.
+        // The root package of a project that is one: a `from` import may take a module of it.
+        Some(m) if child_of_root(&m) || (m.is_empty() && matches!(form, ImportForm::From(_))) => {
+            Answer::Known(vec![Named::Module(String::new())])
+        }
+        // A star import of it: heki names it no module.
         Some(m) if m.is_empty() => Answer::Open,
         Some(m) => Answer::Known(vec![Named::Module(m)]),
         None => Answer::Known(Vec::new()),
@@ -1164,6 +1184,7 @@ fn statement_site(
         qualname: crate::resolver::func_qualname(runner).to_owned(),
         form,
         modules,
+        by_root_name,
         spelling: if level > 0 {
             Spelling::Relative
         } else {
@@ -1297,6 +1318,9 @@ pub struct ImportGraph<'i> {
     /// first question.
     reads: OnceCell<ReadIndex<'i>>,
 }
+
+/// The module heki takes the `__init__.py` of a project root that is a package for.
+const ROOT_PACKAGE_FILE: &str = "__init__";
 
 /// The submodule `from package import name` loads when `package` is a namespace package of the
 /// project, a directory without `__init__.py` holding the project module `package.name`
@@ -1436,6 +1460,16 @@ impl<'i> ImportGraph<'i> {
         let Answer::Known(named) = &site.modules else {
             return Target::Open;
         };
+        if let (ImportForm::From(name), [Named::Module(package)]) = (&site.form, &named[..])
+            && package.is_empty()
+        {
+            return match decls.from_import(ROOT_PACKAGE_FILE, name) {
+                FromImport::Submodule if decls.holds_module(name) => {
+                    self.module_target(name, decls)
+                }
+                _ => Target::Open,
+            };
+        }
         if let (ImportForm::From(name), [Named::Module(package)]) = (&site.form, &named[..])
             && let Some(submodule) = namespace_submodule(package, name, decls)
         {
@@ -1701,8 +1735,9 @@ impl<'i> ImportGraph<'i> {
     /// absolute import whose first name is no top-level name of the project starts with the
     /// name of another directory of the module's path or of its file (`utils` while
     /// `app/utils.py` is `app.utils`, `src.app.utils` beside `app.utils`: a run that gives the
-    /// file a second name). Standard-library names are no such evidence. `rel_path` gives each
-    /// module's file relative to the project root.
+    /// file a second name). Standard-library names are no such evidence. An import by the project
+    /// root's own name ([`ImportSite::by_root_name`]) gives the module it loads, and the packages
+    /// above it, a second name. `rel_path` gives each module's file relative to the project root.
     pub fn spelled_names(&self, rel_path: impl Fn(u32) -> String) -> Vec<bool> {
         // Per module, its path's parts without the suffix, from the project root, and the
         // index of the part its name starts at: its root directory is the parts before it.
@@ -1728,13 +1763,20 @@ impl<'i> ImportGraph<'i> {
             .map(|name| name.split('.').next().unwrap_or(name))
             .collect();
         let mut spelled = FxHashSet::default();
+        let mut named_twice: FxHashSet<ModuleRef> = FxHashSet::default();
         // The first part of every absolute name that is no top-level name of the project.
         let mut elsewhere: FxHashSet<&str> = FxHashSet::default();
         for (site, target) in self.sites.iter().flatten().flatten() {
             if let (Some(ModuleRef::Project(m)), Spelling::Absolute) =
                 (target.certain(), &site.spelling)
             {
-                spelled.insert(root_and_top(m));
+                if site.by_root_name {
+                    let loaded = self.parents(ModuleRef::Project(m));
+                    named_twice.extend(loaded);
+                    named_twice.insert(ModuleRef::Project(m));
+                } else {
+                    spelled.insert(root_and_top(m));
+                }
             }
             let Answer::Known(named) = &site.modules else {
                 continue;
@@ -1754,6 +1796,7 @@ impl<'i> ImportGraph<'i> {
             .map(|m| {
                 let (parts, own) = &paths[m as usize];
                 spelled.contains(&root_and_top(m))
+                    && !named_twice.contains(&ModuleRef::Project(m))
                     && !(parts.iter().enumerate())
                         .any(|(i, part)| i != *own && elsewhere.contains(part.as_str()))
             })

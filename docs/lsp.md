@@ -237,8 +237,9 @@ $ heki check --watch
   baseline changes. So does a change of the detected source roots (`src/`, `python/`, or the
   directory named after the project appearing, or becoming a package with an `__init__.py`, and a
   workspace member's `pyproject.toml`, source roots, or packages appearing or disappearing) or a
-  root `__init__.py` appearing or disappearing: module names below a source root, or relative imports that climb to the root,
-  change with the module layout. The server does the same.
+  root `__init__.py` appearing, disappearing, or binding other names once saved: module names below a source
+  root, or the imports of a root that is a package, change with the module layout. The server does
+  the same.
 - What fails once the watch runs (a configuration that no longer parses, a watched path that
   disappears) is reported, and the watch goes on until it is fixed. A check that fails on an
   option an edit made name nothing (a class pattern of a `lambda-parameters` table whose classes

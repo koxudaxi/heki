@@ -20653,6 +20653,50 @@ fn lsp_diagnostics_equal_a_full_check_below_a_git_working_tree() {
     run_steps(s, &steps);
 }
 
+// The root is the package `proj`: its modules import each other by that name, and the module
+// `from proj import cache` loads depends on what the `__init__.py` binds.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_in_a_root_that_is_a_package() {
+    let back = "from .reader import handler\n\ncache = {}\n\n\ndef get(key):\n    return handler\n";
+    let files = vec![
+        ("__init__.py", String::new()),
+        ("cache.py", "def get(key):\n    return key\n".to_owned()),
+        (
+            "reader.py",
+            "from proj import cache\n\n\ndef handler():\n    return cache\n".to_owned(),
+        ),
+    ];
+    let s = Session::start_below_working_tree(
+        "lsp_oracle_root_package",
+        &[(
+            "repo/proj/heki.toml",
+            "[lint]\nextend-select = [\"IMP101\"]\n",
+        )],
+        files,
+    );
+    let steps = [
+        Step::new("initial index", Vec::new()).absent(&[("reader.py", "IMP101")]),
+        Step::new("the module imports back", vec![save("cache.py", back)])
+            .present(&[("reader.py", "IMP101")]),
+        Step::new(
+            "the package binds the name to the dict of the module",
+            vec![save("__init__.py", "from .cache import cache\n")],
+        )
+        .absent(&[("reader.py", "IMP101")]),
+        Step::new(
+            "the package binds nothing again",
+            vec![save("__init__.py", "")],
+        )
+        .present(&[("reader.py", "IMP101")]),
+        Step::new(
+            "the root is no package",
+            vec![Action::Delete("__init__.py")],
+        )
+        .absent(&[("reader.py", "IMP101")]),
+    ];
+    run_steps(s, &steps);
+}
+
 // Deleting the configuration the folder was loaded with reloads it with the one `heki check`
 // finds now, above the folder, and a new one in the folder takes over again.
 #[test]

@@ -1097,6 +1097,34 @@ fn a_failure_in_an_application_is_exact_when_its_own_imports_name_the_modules() 
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// In a project root that is a package, an import by the root's own name loads the module under
+/// that longer name, a second copy beside the one a bare name loads: the cycle the two names
+/// close does not fail for certain. The same cycle by bare names does.
+#[test]
+fn an_import_by_the_name_of_a_root_package_leaves_spelled_names_open() {
+    let p = application(
+        "circular_imports_root_package",
+        &[
+            ("__init__.py", ""),
+            (
+                "a.py",
+                "from b import helper_b\n\n\ndef helper_a():\n    return 1\n",
+            ),
+            (
+                "b.py",
+                "def helper_b():\n    return 2\n\n\nfrom a import helper_a\n",
+            ),
+        ],
+    );
+    assert_eq!(open_premises(&p), ["b.py:5 []"]);
+    let own = p.dir.file_name().unwrap().to_str().unwrap();
+    p.write(
+        "b.py",
+        &format!("def helper_b():\n    return 2\n\n\nfrom {own}.a import helper_a\n"),
+    );
+    assert_eq!(open_premises(&p), ["b.py:5 [Spelled names: not-spelled]"]);
+}
+
 /// The package under the directory holding it is a second name of its files, and a test
 /// module of the failure may get a name from the test runner: both leave "Spelled names" open.
 /// Two shapes of applications whose modules fail when one is imported first, written by

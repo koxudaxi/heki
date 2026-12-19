@@ -248,8 +248,9 @@ impl Folder {
     }
 
     /// Whether a package marker that appeared or disappeared (`src/__init__.py`, a root
-    /// `__init__.py`) switched the module layout the folder was indexed with (`ModuleLayout`):
-    /// module names under `src/`, or relative imports climbing to the root, change with it.
+    /// `__init__.py`), or the names a root `__init__.py` binds, switched the module layout the
+    /// folder was indexed with (`ModuleLayout`): module names under `src/`, or the imports of a
+    /// root that is a package, change with it.
     fn layout_changed(&self, deleted: &FxHashSet<PathBuf>) -> bool {
         self.workspace.as_ref().is_some_and(|ws| {
             let gone = |p: &Path| deleted.contains(p);

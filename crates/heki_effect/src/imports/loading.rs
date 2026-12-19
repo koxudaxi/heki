@@ -274,6 +274,9 @@ impl LoadReads<'_> {
             let [Named::Module(module)] = named.as_slice() else {
                 continue;
             };
+            if module.is_empty() {
+                continue;
+            }
             let Some(time) = self.time_of(statement, site) else {
                 continue;
             };
