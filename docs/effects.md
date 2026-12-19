@@ -364,7 +364,7 @@ fail = true
 
 `exclude` beside `scopes` leaves part of a package out, the functions added to it later included: `scopes = ["app.*"]` with `exclude = ["app.settings"]` keeps the code of `app.settings` out of the boundary, and a call of it from the scope is still reported. A function table in `scopes` has an `exclude` that takes code out of that table only (`{ modules = ["app.*"], exclude = ["app.settings"] }`, [Leaving part of a scope out](contracts/effects.md#leaving-part-of-a-scope-out)).
 
-With `fresh-objects = "allow"`, a call can finish building a new object through a parameter. If `node.publish(node)` stores its argument before writing `self.flag`, the boundary counts the write. If it stores the argument only after the write, the write still constructs the object.
+With `fresh-objects = "allow"`, a call can finish building a new object through a parameter. If `node.publish(node)` stores its argument before writing `self.flag`, the boundary counts the write. If it stores the argument only after the write, the write still constructs the object. A store under a test of the helper's flag (`if register: KEPT.append(child)`) counts only at a call that may pass the test: `add_child(parent, child, register=False)` hands over a `child` nothing kept.
 
 The same distinction applies to a copy. For a plain class, setting `copy.copy(node).flag` can be part of constructing the copy. Restoring state can read the copy's `__dict__`. If a descriptor for `__dict__` can save the copy in a shared list, `EFF201` counts the later write to `flag` even with `fresh-objects = "allow"`. This can happen with either `copy.copy` or `copy.deepcopy`.
 

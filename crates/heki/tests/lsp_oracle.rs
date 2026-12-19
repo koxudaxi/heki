@@ -188,7 +188,7 @@ allowed-writers = ["pkg.rack_ops.empty"]
 
 [[tool.heki.effect-boundaries]]
 name = "copy-pass"
-scopes = ["pkg.copy_pass", "pkg.mark_pass", "pkg.guarded_build", "pkg.link_pass", "pkg.link_model_pass", "pkg.link_neg_pass", "pkg.owned_pass", "pkg.owned_flag_pass"]
+scopes = ["pkg.copy_pass", "pkg.mark_pass", "pkg.guarded_build", "pkg.link_pass", "pkg.link_model_pass", "pkg.link_neg_pass", "pkg.owned_pass", "pkg.owned_flag_pass", "pkg.owned_part_pass"]
 forbid-writes = ["Ticket.flag", "Part.flag", "Holder.flag"]
 "#;
 
@@ -461,16 +461,17 @@ const LINK_NEG_PASS: &str = "from pkg.copy_ops import KEPT, Ticket\n\n\ndef run(
 const LINK_MODEL: &str = "from typing import Any\n\nfrom pydantic import BaseModel\n\n\nclass Part(BaseModel):\n    flag: bool = False\n    parent: Any = None\n";
 const LINK_MODEL_SUB: &str = "from pydantic import ConfigDict\n\nfrom pkg.link_model import Part\n\n\nclass Validated(Part):\n    model_config = ConfigDict(validate_assignment=True)\n";
 const LINK_MODEL_PASS: &str = "from pkg.link_model import Part\n\n\ndef run() -> Part:\n    copied, part = Part(), Part()\n    part.parent = copied\n    copied.flag = True\n    return copied\n";
-// A class of another module whose constructor makes a list for each instance after calling the
-// constructor of a base in a third module, and a pass storing a new ticket into the list of a new
-// instance (`ClassDecl::plain_init`).
+// A class of another module whose constructor makes a list and a ticket for each instance after
+// calling the constructor of a base in a third module, a pass storing a new ticket into the list
+// of a new instance, and a pass writing the ticket of a new instance (`ClassDecl::plain_init`).
 const OWNED_BASE: &str =
     "SHARED_STATE = {}\n\n\nclass Base:\n    def __init__(self):\n        self.ready = True\n";
-const OWNED_MODEL: &str = "from pkg.owned_base import Base\n\nSHARED = []\n\n\nclass Holder(Base):\n    def __init__(self):\n        super().__init__()\n        self.parts: list = []\n";
+const OWNED_MODEL: &str = "from pkg.copy_ops import Ticket\nfrom pkg.owned_base import Base\n\nSHARED = []\nSHARED_TICKET = Ticket()\n\n\nclass Holder(Base):\n    def __init__(self):\n        super().__init__()\n        self.parts: list = []\n        self.ticket = Ticket()\n";
 const OWNED_PASS: &str = "from pkg.copy_ops import Ticket\nfrom pkg.owned_model import Holder\n\n\ndef run() -> Holder:\n    copied = Holder()\n    part = Ticket()\n    copied.parts.append(part)\n    part.flag = True\n    return copied\n";
 // A pass writing an instance it constructs: new while the constructors it runs keep nothing of
 // it, the base's in a third module included (`ProjectDecls::constructor`).
 const OWNED_FLAG_PASS: &str = "from pkg.owned_model import Holder\n\n\ndef run() -> Holder:\n    copied = Holder()\n    copied.flag = True\n    return copied\n";
+const OWNED_PART_PASS: &str = "from pkg.owned_model import Holder\n\n\ndef run() -> Holder:\n    copied = Holder()\n    copied.ticket.flag = True\n    return copied\n";
 const COPY_PASS: &str = "from pkg.copy_ops import Ticket, copy_or_reuse, mark, stamp\n\n\ndef run(t: Ticket) -> Ticket:\n    copied = stamp(copy_or_reuse(t))\n    copied.flag = True\n    mark(copied)\n    return copied\n";
 // A pass without parameters handing the marking helper a ticket it makes.
 const MARK_PASS: &str =
@@ -2161,6 +2162,7 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/owned_model.py", OWNED_MODEL),
         ("pkg/owned_pass.py", OWNED_PASS),
         ("pkg/owned_flag_pass.py", OWNED_FLAG_PASS),
+        ("pkg/owned_part_pass.py", OWNED_PART_PASS),
         ("pkg/strict_ops.py", STRICT_OPS),
         ("pkg/strict_use.py", STRICT_USE),
         ("pkg/q_telemetry.py", Q_TELEMETRY),
@@ -10376,6 +10378,19 @@ fn steps_fresh_objects() -> Vec<Step> {
             vec![save("pkg/owned_model.py", OWNED_MODEL)],
         )
         .absent(&[("pkg/owned_pass.py", "EFF201")]),
+        Step::new(
+            "the constructor of another module's class binds the ticket to a shared one",
+            vec![Action::Save(
+                "pkg/owned_model.py",
+                OWNED_MODEL.replace("self.ticket = Ticket()", "self.ticket = SHARED_TICKET"),
+            )],
+        )
+        .present(&[("pkg/owned_part_pass.py", "EFF201")]),
+        Step::new(
+            "the constructor makes a new ticket again",
+            vec![save("pkg/owned_model.py", OWNED_MODEL)],
+        )
+        .absent(&[("pkg/owned_part_pass.py", "EFF201")]),
         Step::new(
             "the base constructor of a third module replaces the instance's namespace",
             vec![Action::Save(

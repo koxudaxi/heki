@@ -8,7 +8,7 @@ use crate::cache_flow::{self, KeptRemovalKind};
 use crate::cancellation;
 use crate::capacity::{self, Bound, CapacityOf, CapacityWait, SiteQueues, WhileFull};
 use crate::cli_boundary;
-use crate::construction::{Escape, Pos, Recorder};
+use crate::construction::{Escape, Made, Pos, Recorder};
 use crate::consumption::{ItemArgs, IterFlow, PerItemCall, Roots, param_iteration};
 use crate::data_values;
 use crate::decorators::keeps_returned_value;
@@ -7966,16 +7966,31 @@ impl<'a> Extractor<'a> {
                 self.specials_run_project_code(&specials)
             }
         });
+        // An instance the constructor made is new when its own construction runs only plain
+        // initializers, which keep nothing of it.
         let made = |class: &str, exact: bool, attr: &str| {
-            let Constructor::KeepsNothing { containers } = self.constructor(class, exact) else {
+            let Constructor::KeepsNothing {
+                containers,
+                instances,
+                ..
+            } = self.constructor(class, exact)
+            else {
                 return None;
             };
-            let kind = containers
-                .iter()
-                .find_map(|(a, k)| (&**a == attr).then_some(*k))?;
+            let named = |a: &str| a == attr;
+            let plain = |built| matches!(built, Constructor::KeepsNothing { plain: true, .. });
+            let new_instance =
+                |c: &str| self.cx.project.is_project_class(c) && plain(self.constructor(c, true));
+            let part = (containers.iter())
+                .find_map(|(a, k)| named(a).then_some(Made::Container(*k)))
+                .or_else(|| {
+                    (instances.iter())
+                        .find(|(a, c)| named(a) && new_instance(c))
+                        .map(|(_, c)| Made::Instance(c.clone()))
+                })?;
             (self.cx.project)
                 .attr_read_finds_stored(class, attr, |base| self.catalog_stores(base))
-                .then_some(kind)
+                .then_some(part)
         };
         let (answers, returned) = rec.resolve(
             self.shape,
@@ -8307,7 +8322,7 @@ impl<'a> Extractor<'a> {
         if NAMESPACE_ATTRS.contains(&attr.as_str()) || !self.may_be_new(*obj) {
             return None;
         }
-        self.rec.container_read(read, *obj, attr);
+        self.rec.part_read(read, *obj, attr);
         self.added.insert(self.at(), how.1);
         Some(Escape::Added(var, how.0))
     }
@@ -8318,6 +8333,91 @@ impl<'a> Extractor<'a> {
         if self.track && self.may_hold_or_read_new(obj) {
             let attr = attr.filter(|a| !NAMESPACE_ATTRS.contains(a));
             self.rec.write(self.at(), obj, attr);
+        }
+    }
+
+    /// Ask about the object `var` holds just before the current instruction, for a write
+    /// changing in place what its attribute `changing` holds (`None`: any other question), when
+    /// the answer can be anything but "no" ([`Self::trackable`]), or `var` is what a read of an
+    /// attribute of an object that may be new gives, which may be a part its constructor made
+    /// (`Recorder::part_read`). The query id.
+    fn ask(&mut self, var: VarId, changing: Option<&str>) -> Option<usize> {
+        if !self.track {
+            return None;
+        }
+        if !self.trackable(var) {
+            let shape = self.shape;
+            let read = shape.copy_root(var);
+            let Some(InstKind::AttrLoad { obj, attr, .. }) = shape.inst(read).map(|i| &i.kind)
+            else {
+                return None;
+            };
+            if NAMESPACE_ATTRS.contains(&attr.as_str()) || !self.may_be_new(*obj) {
+                return None;
+            }
+            self.rec.part_read(read, *obj, attr);
+        }
+        Some(self.rec.query(self.at(), var, changing))
+    }
+
+    /// The object and attribute `var` is the value of, through copies (`order.data`), when
+    /// the object is a parameter or may be new.
+    fn part_of(&self, var: VarId) -> Option<(VarId, &'a str)> {
+        let shape = self.shape;
+        match shape.inst(shape.copy_root(var)).map(|i| &i.kind) {
+            Some(InstKind::AttrLoad { obj, attr, .. })
+                if !NAMESPACE_ATTRS.contains(&attr.as_str()) && self.holds_parts(*obj) =>
+            {
+                Some((*obj, attr.as_str()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the object `obj` holds is a parameter, may be new, or is read out of an attribute
+    /// of an object that may be new (a part its constructor may have made): one whose parts a
+    /// question may ask about.
+    fn holds_parts(&self, obj: VarId) -> bool {
+        let read_out_of_new = || {
+            matches!(self.shape.inst(self.shape.copy_root(obj)).map(|i| &i.kind),
+                Some(InstKind::AttrLoad { obj: holder, .. }) if self.may_be_new(*holder))
+        };
+        matches!(self.param_alias.get(&obj), Some((_, None)))
+            || self.may_be_new(obj)
+            || read_out_of_new()
+    }
+
+    /// Whether `obj` holds a container or an object the function made (a display, or a value
+    /// that may be new): a store into it keeps nothing outside the function's own objects.
+    fn locally_made(&self, obj: VarId) -> bool {
+        let made = self.shape.inst(self.shape.copy_root(obj)).map(|i| &i.kind);
+        matches!(
+            made,
+            Some(InstKind::AllocBuiltin { .. } | InstKind::DictLiteral { .. })
+        ) || self.may_be_new(obj)
+    }
+
+    /// Record a store of `value` at the current instruction (an attribute, a global, a cell, an
+    /// item, an element added to a container, a yield) into `into` (`None`: no object) when it is
+    /// the value of an attribute of an object ([`Self::part_of`]): the object stays new, but what
+    /// the attribute holds may be anyone's from then on. A store into an object the function
+    /// made keeps it among the function's own objects.
+    fn store_part(&mut self, value: VarId, into: Option<VarId>) {
+        if !self.track || into.is_some_and(|c| self.locally_made(c)) {
+            return;
+        }
+        // A display stored holds what it is made of (`QUEUE.append({"order": o.data})`).
+        let shape = self.shape;
+        let held = match shape.inst(shape.copy_root(value)).map(|i| &i.kind) {
+            Some(kind @ (InstKind::AllocBuiltin { .. } | InstKind::DictLiteral { .. })) => {
+                kind.operands()
+            }
+            _ => vec![value],
+        };
+        let parts: Vec<(VarId, &str)> = held.into_iter().filter_map(|v| self.part_of(v)).collect();
+        for (obj, attr) in parts {
+            let known = self.guards.facts_at(&self.guard_inputs(), self.pos.0);
+            self.rec.part_stored(self.at(), obj, attr, known);
         }
     }
 
@@ -8337,6 +8437,10 @@ impl<'a> Extractor<'a> {
                     .link_holder(*obj, attr)
                     .map_or(Escape::Definite, Escape::Into);
                 self.escape(*value, how);
+                self.store_part(*value, Some(*obj));
+                if self.track && self.holds_parts(*obj) {
+                    self.rec.part_rebound(self.at(), *obj, attr);
+                }
                 self.attr_written(*obj, Some(attr));
             }
             InstKind::AttrDelete { obj, attr } => self.attr_written(*obj, Some(attr)),
@@ -8345,12 +8449,15 @@ impl<'a> Extractor<'a> {
             }
             InstKind::StoreGlobal { value, .. }
             | InstKind::StoreDeref { value, .. }
-            | InstKind::YieldFrom { value, .. }
-            | InstKind::Await { value, .. }
-            | InstKind::EnterWith { mgr: value, .. }
             | InstKind::Yield {
                 value: Some(value), ..
-            } => self.escape(*value, Escape::Definite),
+            } => {
+                self.escape(*value, Escape::Definite);
+                self.store_part(*value, None);
+            }
+            InstKind::YieldFrom { value, .. }
+            | InstKind::Await { value, .. }
+            | InstKind::EnterWith { mgr: value, .. } => self.escape(*value, Escape::Definite),
             // A slice store iterates the value, which may run code of the project that keeps it.
             InstKind::SubscriptStore {
                 obj,
@@ -8372,6 +8479,7 @@ impl<'a> Extractor<'a> {
                 let how = how.unwrap_or(Escape::Definite);
                 self.escape(*index, how.clone());
                 self.escape(*value, how);
+                self.store_part(*value, Some(*obj));
             }
             // The targets an unpacking binds hold the elements; the display is never seen.
             InstKind::AllocBuiltin { dst, .. } if self.unpacked_displays.contains(dst) => {}
@@ -10062,8 +10170,8 @@ impl<'a> Extractor<'a> {
             passed: false,
         };
         // A site waiting for its answer joins the summary once the function is visited.
-        if let Some(holder) = obj.holder.filter(|h| self.track && self.trackable(*h)) {
-            let query = self.rec.query(self.at(), holder);
+        let changing = (!kind.rebinds()).then_some(attr);
+        if let Some(query) = obj.holder.and_then(|h| self.ask(h, changing)) {
             self.pending_sites.push(PendingSite {
                 site,
                 query,
@@ -10442,8 +10550,7 @@ impl<'a> Extractor<'a> {
             name_param,
             entry: entry.map(Box::new),
         };
-        if let Some(obj) = obj.filter(|o| self.track && self.trackable(*o)) {
-            let query = self.rec.query(self.at(), obj);
+        if let Some(query) = obj.and_then(|o| self.ask(o, None)) {
             self.pending_unresolved.push((site, query));
             return;
         }
@@ -11566,8 +11673,7 @@ impl<'a> Extractor<'a> {
             && blind.receiver_params.is_power_of_two()
         {
             blind.member_receiver = Some(Box::default());
-            if self.track && self.trackable(recv) {
-                let query = self.rec.query(self.at(), recv);
+            if let Some(query) = self.ask(recv, None) {
                 self.pending_receivers.push((i, query));
             }
         }
@@ -14728,8 +14834,7 @@ impl<'a> Extractor<'a> {
         let site = self.sites.len();
         let deferred = decl.is_generator || decl.is_async && !call.is_awaited;
         for &(pos, var) in handed {
-            if self.track && self.trackable(var) {
-                let query = self.rec.query(self.at(), var);
+            if let Some(query) = self.ask(var, None) {
                 self.pending_args
                     .push((site, callee, usize::from(pos), query));
             }
@@ -14871,6 +14976,12 @@ impl<'a> Extractor<'a> {
             .chain(kwargs.iter().map(|(_, v)| v))
         {
             self.escape(*v, Escape::Definite);
+        }
+        // A builtin container's method storing what it is handed (`KEPT.append(order.data)`).
+        if stored_into_container(symbol).is_some() {
+            for v in args {
+                self.store_part(*v, recv);
+            }
         }
     }
 

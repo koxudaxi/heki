@@ -926,6 +926,14 @@ pub enum KeptBy {
     /// A link into an object a call of a project function returned (`Escape::Into`): the value
     /// is as public as its holder, kept unless that call returns a new object there.
     Holder(NewFrom),
+    /// The value of the object's attribute `.0` is stored: the object is still new, but what
+    /// the attribute holds may be held elsewhere, so a change of it in place constructs nothing.
+    /// Only the questions of such changes carry it.
+    Part(String),
+    /// A [`KeptBy::Part`] of attribute `.0`, then the object handed to these parameters of
+    /// project functions (sorted): ended when one of those callees rebinds the attribute
+    /// ([`EffectSummary::rebinds_param_attr`]), as a rebinding in the function itself ends it.
+    PartUntil(String, Vec<(FuncKey, u8)>),
 }
 
 /// What a call tells of the tests its callee makes of its parameters ([`MayGiven`]): the
@@ -1084,6 +1092,12 @@ impl NewCond {
 
     pub(crate) fn prior(&self) -> Option<&Prior> {
         self.0.as_ref()?.prior.as_deref()
+    }
+
+    /// Whether stores under tests of the function's inputs may have kept a parameter's object
+    /// before the write: each call decides them by what it passes.
+    pub fn stores_under_tests(&self) -> bool {
+        self.prior().is_some_and(|p| !p.tested.is_empty())
     }
 
     pub(crate) fn share_with(&mut self, aliases: u64) {

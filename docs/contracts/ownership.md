@@ -312,6 +312,15 @@ on some path, `setattr(copied, name, v)`, a write through `copied.__dict__`, `va
 `copied`), or keeping the list, ends the freshness of what is stored into it. A project function
 returning such an object does not carry the fact to its callers.
 
+An instance a class's constructor makes for each instance by calling a project class by name
+without arguments (`self.reg = Registry()`, bound once on every path as for containers) is new
+while the object holding it is, when its own construction runs only plain initializers (no
+dataclass-generated initializer, which may call `__post_init__`, and no class decorator):
+`h = Holder(); h.reg.entries.append(1)` constructs it. A change in place of what one of its
+attributes holds constructs it only when its own constructor made that container (a class
+attribute is every instance's). Keeping the holder, the instance, or a value read out of either,
+or rebinding the attribute first, ends it.
+
 A shallow copy's containers are the original's: only rebinding its attributes constructs it.
 
 A project function returns a new object at a call when every value it returns is one, or, on
@@ -333,13 +342,27 @@ a new object, and `attach(copied, keep=False)` of a helper storing its parameter
 leaves `copied` new. `copy_tree(node)` does not. A test of the caller's own parameter is decided at
 the calls of the caller. A function records at most four sets of at most four tests for each such
 store. Past them it keeps the object whatever it is passed. A write a helper makes to its own
-parameter after such a store still counts the store.
+parameter after such a store is decided at each call the same way:
+`add_child(parent, child, register=False)` hands over a `child` nothing kept. An empty list,
+dict, or set the call passes decides no truthiness test of a parameter the helper fills itself, or
+hands before the write to a call that fills it or keeps it (`validate(child, errors)` before
+`if errors:`). A call filling it only after the write leaves the test decided.
 
 In an effect boundary, a write a reached function makes to the object one of its parameters
 holds constructs that object when every call reaching the function hands it a new object that
 nothing kept yet, as the same write in the caller would: `set_flag(copy.copy(node))` with
 `def set_flag(node): node.flag = True`. A call handing it the scope function's input, or any
-other object, is reported, at that call.
+other object, is reported, at that call. A `write-owners` contract judges the same way the
+writes it charges to the call: those of a private helper, and those of an entry the call names
+(`reset(order, "options")` writing `order.data[key]`), whether or not the helper makes objects.
+
+Storing the value of an attribute of a new object or of a parameter (in an attribute, a global,
+an item, a builtin container by `append` and the like, also inside a display) outside the
+function's own objects ends what a change in place of that attribute's value constructs, until the
+attribute is rebound: `QUEUE.append(order.data)` before `order.data["k"] = 1` makes the write
+reported, `QUEUE.append(order.name)` or `rows.append(order.data)` into a list the function made
+does not. A helper handed the object rebinds it as well when it may rebind the attribute
+(`reset(order)` doing `order.data = {}`).
 
 A property is no attribute. A change in place of what a property returns is a write of
 the attribute its getter returns (`self.kids.append(n)` where `kids` returns `self.children`

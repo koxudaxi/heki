@@ -551,7 +551,8 @@ impl ConfigContracts {
                 .any(|r| !r.allowed_protocols.is_empty()),
             judges_handed_objects: config.effect_boundaries.iter().any(|b| {
                 !b.forbid_writes.is_empty() && b.fresh_objects.as_deref() != Some("report")
-            }),
+            }) || (config.write_owners.iter())
+                .any(|r| crate::mut_rules::allows_fresh(r.fresh_objects.as_deref())),
             // The tables typing lambdas first, then the boundaries' passed-to tables, which type
             // nothing.
             passed_scopes: (config.lambda_parameters.iter())
