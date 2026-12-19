@@ -1248,7 +1248,7 @@ pub(crate) enum MemberHolder<'s> {
 /// one, as the rest is one name) and it names no item: `pkg.api.LIMIT` is `pkg.api:LIMIT`. A
 /// glob covers the module and the modules below it: `pkg.api.*` is `pkg.api.*:*`. Where both a
 /// module and a name of its package are named so, the configuration is refused
-/// ([`crate::unmatched::ambiguous_entry`]). A table of module names comes as its pattern, its
+/// ([`crate::unmatched::Ambiguity`]). A table of module names comes as its pattern, its
 /// module glob and its name apart (`pkg.*:REGISTRY`, [`heki_env::NamesTable::pattern`]).
 pub(crate) fn namespace_form(text: &str, is_module: impl Fn(&str) -> bool) -> Option<String> {
     if split_item(text).is_some() || text.ends_with(ITEMS_ATTR) {
@@ -7705,7 +7705,7 @@ pub(crate) fn mut107(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
         return;
     }
     let mut seen = FxHashSet::default();
-    let mut sites: Option<SitesByCaller<'_>> = None;
+    let mut sites: Option<Cow<'_, SitesByCaller<'_>>> = None;
     for_each_class_family(cx, |methods, family, init_called| {
         let hashes: Vec<_> = methods
             .iter()

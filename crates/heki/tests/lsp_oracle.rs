@@ -8124,7 +8124,8 @@ fn steps_module_members() -> Vec<Step> {
 /// `pkg.ns_api.LIMIT` while the module it imports from re-exports it, and stops when that
 /// module binds a global of its own instead. A function clearing the module's namespace may
 /// write any of its names while the module is one of the project's. A contract naming a module that
-/// its package binds to another object is refused while the package binds it. A write through a
+/// its package binds to another object is refused while the package binds it, and while a module
+/// no other file reads has the name of an object its package binds. A write through a
 /// value of `sys.modules` is one of any module's name, no class's, while no module stores `modules`
 /// by name through a module value. A change in place through an import of the name writes it while
 /// the module imported from re-exports it, for an effect boundary too. A change in place through a
@@ -8151,6 +8152,7 @@ fn steps_namespace_targets() -> Vec<Step> {
     let held = "\n[[tool.heki.write-owners]]\nname = \"held-items\"\ntargets = [\"pkg.ns_cls.NsHolder.ITEMS\"]\nforbidden-writers = [\"pkg.ns_cls_use\"]\n";
     let holder = "class NsHolder:\n    ITEMS: list[int] = []\n";
     let holds = "from pkg.ns_cls import NsHolder\n\n\ndef hold():\n    NsHolder.ITEMS.append(1)\n";
+    let sub_item = "\n[[tool.heki.read-owners]]\nname = \"sub-item\"\ntargets = [\"pkg.ns_api.LIMIT\"]\nforbidden-readers = [\"pkg.ns_sub.item\"]\n";
     vec![
         Step::new(
             "a module imports the name through a re-export",
@@ -8180,6 +8182,34 @@ fn steps_namespace_targets() -> Vec<Step> {
         Step::new(
             "the package no longer binds it",
             vec![save("pkg/__init__.py", "")],
+        )
+        .present(&[("pkg/ns_use.py", "MUT203")]),
+        // Whether an entry reads two ways is one answer for the project: a module no other
+        // file reads makes it fail every check, and the checks pass again once it is gone.
+        Step::new(
+            "a contract names a name a subpackage binds",
+            vec![
+                Action::Configure(format!("{config}{sub_item}")),
+                Action::Create("pkg/ns_sub/__init__.py", "item = None\n".to_owned()),
+            ],
+        )
+        .present(&[("pkg/ns_use.py", "MUT203")]),
+        Step::new(
+            "a module of that name is created in the subpackage",
+            vec![Action::Create("pkg/ns_sub/item.py", "VALUE = 1\n".to_owned())],
+        )
+        .fails("entry `pkg.ns_sub.item` names both the module `pkg.ns_sub.item` and the name `item` the package `pkg.ns_sub` binds"),
+        Step::new(
+            "the module is deleted",
+            vec![Action::Delete("pkg/ns_sub/item.py")],
+        )
+        .present(&[("pkg/ns_use.py", "MUT203")]),
+        Step::new(
+            "the subpackage and its contract are removed",
+            vec![
+                Action::Configure(config.clone()),
+                Action::Delete("pkg/ns_sub/__init__.py"),
+            ],
         )
         .present(&[("pkg/ns_use.py", "MUT203")]),
         Step::new(
