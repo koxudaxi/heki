@@ -8,7 +8,10 @@
 //! gated off Windows by a test of the platform alone or joined by `and` or `or`, a retry on
 //! `PermissionError`, a temporary file sharing delete, two literals, a file deleted inside a
 //! listed directory, a name bound again, a helper changing the path on some paths only or in some
-//! implementations only).
+//! implementations only). A second project keeps changes off Windows through helpers returning a
+//! test of the platform (and every way their names are bound again), a set kept in a local
+//! variable, a module tuple, and a helper raising on Windows before the change. It leaves out
+//! changes after the working directory moves, and reports changes after loops joining two tests.
 
 mod common;
 
@@ -669,6 +672,383 @@ def mapped_through_an_opener(path: str) -> bytes:
             return data[:]
 "#;
 
+/// Tests of the platform kept in helpers (`gated_calls.py` calls them), and a method the class body binds again.
+const COMPAT: &str = r#""""Tests of the platform kept in helpers."""
+
+import os
+import platform
+import sys
+
+
+def can_unlink_open():
+    return sys.platform in ("linux", "darwin")
+
+
+def on_windows():
+    return os.name == "nt"
+
+
+def posix_by_branches():
+    if platform.system() == "Windows":
+        return False
+    return True
+
+
+def lets_windows_in():
+    return sys.platform in ("linux", "win32")
+
+
+def posix_or_forced(force):
+    return force or os.name != "nt"
+
+
+class Platform:
+    def posix(self):
+        return os.name != "nt"
+
+    def rebound(self):
+        return os.name != "nt"
+
+    rebound = lambda self: True  # noqa: E731
+"#;
+
+/// Helpers testing the platform whose names the module, a function under `global`, an import, or `patch.py` bind again.
+const REBOUND: &str = r#""""Helpers testing the platform whose names are bound again."""
+
+import sys
+
+
+def rebound_after():
+    return sys.platform != "win32"
+
+
+rebound_after = lambda: True  # noqa: E731
+
+
+def set_from_a_function():
+    return sys.platform != "win32"
+
+
+def force_everywhere():
+    global set_from_a_function
+    set_from_a_function = lambda: True  # noqa: E731
+
+
+def replaced_by_an_import():
+    return sys.platform != "win32"
+
+
+from os.path import isabs as replaced_by_an_import  # noqa: E402,F811
+
+
+def patched_elsewhere():
+    return sys.platform != "win32"
+"#;
+
+/// Another module storing `rebound.patched_elsewhere`.
+const PATCH: &str = r#"import pkg.rebound
+
+pkg.rebound.patched_elsewhere = lambda: True
+"#;
+
+/// A helper a star import after it binds again (to the function of `star_source.py`).
+const STARRED: &str = r#""""A helper testing the platform that a star import binds again."""
+
+import sys
+
+
+def star_rebound():
+    return sys.platform != "win32"
+
+
+from pkg.star_source import *  # noqa: E402,F403
+"#;
+
+/// The module whose `*` import binds `starred.star_rebound` again.
+const STAR_SOURCE: &str = r#"def star_rebound():
+    return True
+"#;
+
+/// A helper bound again through `globals()`, which may bind any name of its module.
+const DYNAMIC: &str = r#""""A helper testing the platform bound again through `globals()`."""
+
+import sys
+
+
+def set_through_globals():
+    return sys.platform != "win32"
+
+
+globals()["set_through_globals"] = lambda: True
+"#;
+
+/// Changes behind a call of a helper testing the platform, or a test with `in` a display of platform names kept in a variable or a module constant.
+const GATED_CALLS: &str = r#""""Changes behind a call of a helper testing the platform, or a display of platforms."""
+
+import os
+import sys
+from pathlib import Path
+
+from pkg import compat
+from pkg.compat import (
+    Platform,
+    can_unlink_open,
+    lets_windows_in,
+    on_windows,
+    posix_by_branches,
+    posix_or_forced,
+)
+from pkg.dynamic import set_through_globals
+from pkg.rebound import (
+    patched_elsewhere,
+    rebound_after,
+    replaced_by_an_import,
+    set_from_a_function,
+)
+from pkg.starred import star_rebound
+
+POSIX = ("linux", "darwin")
+
+
+def helper_test(path: Path) -> str:
+    with open(path, encoding="utf-8") as stream:
+        if can_unlink_open():
+            os.remove(path)
+        return stream.read()
+
+
+def helper_negated(path: Path) -> str:
+    with open(path, encoding="utf-8") as stream:
+        if not on_windows():
+            os.remove(path)
+        return stream.read()
+
+
+def helper_branches(path: Path) -> str:
+    with open(path, encoding="utf-8") as stream:
+        if posix_by_branches():
+            os.remove(path)
+        return stream.read()
+
+
+def helper_on_its_module(path: Path) -> str:
+    with open(path, encoding="utf-8") as stream:
+        if compat.can_unlink_open():
+            os.remove(path)
+        return stream.read()
+
+
+def helper_method(path: Path) -> str:
+    with open(path, encoding="utf-8") as stream:
+        if Platform().posix():
+            os.remove(path)
+        return stream.read()
+
+
+def helper_letting_windows_in(path: Path) -> str:
+    with open(path, encoding="utf-8") as stream:
+        if lets_windows_in():
+            os.remove(path)
+        return stream.read()
+
+
+def helper_given_a_flag(path: Path, force: bool) -> str:
+    with open(path, encoding="utf-8") as stream:
+        if posix_or_forced(force):
+            os.remove(path)
+        return stream.read()
+
+
+def helper_rebound_after(path: Path) -> str:
+    with open(path, encoding="utf-8") as stream:
+        if rebound_after():
+            os.remove(path)
+        return stream.read()
+
+
+def helper_set_from_a_function(path: Path) -> str:
+    with open(path, encoding="utf-8") as stream:
+        if set_from_a_function():
+            os.remove(path)
+        return stream.read()
+
+
+def helper_replaced_by_an_import(path: Path) -> str:
+    with open(path, encoding="utf-8") as stream:
+        if replaced_by_an_import(path):
+            os.remove(path)
+        return stream.read()
+
+
+def helper_patched_elsewhere(path: Path) -> str:
+    with open(path, encoding="utf-8") as stream:
+        if patched_elsewhere():
+            os.remove(path)
+        return stream.read()
+
+
+def helper_star_rebound(path: Path) -> str:
+    with open(path, encoding="utf-8") as stream:
+        if star_rebound():
+            os.remove(path)
+        return stream.read()
+
+
+def helper_set_through_globals(path: Path) -> str:
+    with open(path, encoding="utf-8") as stream:
+        if set_through_globals():
+            os.remove(path)
+        return stream.read()
+
+
+def helper_method_rebound(path: Path) -> str:
+    with open(path, encoding="utf-8") as stream:
+        if Platform().rebound():
+            os.remove(path)
+        return stream.read()
+
+
+def local_set(path: Path) -> str:
+    unix = {"linux", "darwin"}
+    with open(path, encoding="utf-8") as stream:
+        if sys.platform in unix:
+            os.unlink(path)
+        return stream.read()
+
+
+def local_set_handed_on(path: Path) -> str:
+    unix = {"linux", "darwin"}
+    print(unix)
+    with open(path, encoding="utf-8") as stream:
+        if sys.platform in unix:
+            os.unlink(path)
+        return stream.read()
+
+
+def local_set_grown_by_a_closure(path: Path) -> str:
+    unix = {"linux", "darwin"}
+
+    def allow_windows() -> None:
+        unix.add("win32")
+
+    allow_windows()
+    with open(path, encoding="utf-8") as stream:
+        if sys.platform in unix:
+            os.unlink(path)
+        return stream.read()
+
+
+def module_tuple(path: Path) -> str:
+    with open(path, encoding="utf-8") as stream:
+        if sys.platform in POSIX:
+            os.remove(path)
+        return stream.read()
+"#;
+
+/// Helpers whose change a test of the platform keeps off Windows, or not.
+const CLEANUP: &str = r#""""Helpers whose change of the path a test of the platform keeps off Windows, or not."""
+
+import os
+from pathlib import Path
+
+
+def _unlink(path: Path) -> None:
+    os.unlink(path)
+
+
+def _remove_posix(path: Path) -> None:
+    if os.name == "nt":
+        raise NotImplementedError("the file is open on Windows")
+    _unlink(path)
+
+
+def _remove_logged(path: Path) -> None:
+    if os.name == "nt":
+        print("removing a file open on Windows")
+    _unlink(path)
+
+
+def through_a_guarded_helper(path: Path) -> None:
+    with open(path, encoding="utf-8") as handle:
+        handle.read()
+        try:
+            _remove_posix(path)
+        except NotImplementedError:
+            pass
+
+
+def through_a_logged_helper(path: Path) -> None:
+    with open(path, encoding="utf-8") as handle:
+        handle.read()
+        _remove_logged(path)
+"#;
+
+/// Changes of a relative path after the working directory moved, or before.
+const CWD: &str = r#""""Changes of a relative path after the working directory changed."""
+
+import contextlib
+import os
+from contextlib import chdir
+
+
+def rotate(name: str, archive_dir: str) -> None:
+    with open(name, "rb") as log:
+        data = log.read()
+        with chdir(archive_dir):
+            if os.path.exists(name):
+                os.remove(name)
+            with open(name, "wb") as out:
+                out.write(data)
+
+
+def rotate_by_os_chdir(name: str, archive_dir: str) -> bytes:
+    with open(name, "rb") as log:
+        data = log.read()
+        os.chdir(archive_dir)
+        os.remove(name)
+    return data
+
+
+def removed_before_the_move(name: str, archive_dir: str) -> None:
+    with open(name, "rb") as log:
+        log.read()
+        os.remove(name)
+        with contextlib.chdir(archive_dir):
+            print(os.listdir("."))
+
+
+def _archive(name: str, archive_dir: str) -> None:
+    os.chdir(archive_dir)
+    os.remove(name)
+
+
+def through_a_helper_moving(name: str, archive_dir: str) -> None:
+    with open(name, "rb") as log:
+        log.read()
+        _archive(name, archive_dir)
+"#;
+
+/// Changes after a loop whose test joins two tests by `and` or `or`: the path stays the parameter.
+const LOOPS: &str = r#""""Changes after a loop whose test joins two tests."""
+
+import os
+
+
+def drain(path: str, attempts: int) -> None:
+    with open(path, encoding="utf-8") as handle:
+        done = False
+        while not done and attempts > 0:
+            done = bool(handle.read())
+        os.remove(path)
+
+
+def drain_either(path: str, first: str, second: str) -> None:
+    with open(path, encoding="utf-8") as handle:
+        while first or second:
+            first = handle.read()
+        os.remove(path)
+"#;
+
 fn reports(p: &Project) -> Vec<String> {
     let (code, stdout, stderr) = p.check(&["--output-format", "json", "--select", "EFF125", "."]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
@@ -726,6 +1106,45 @@ fn a_change_of_a_path_a_with_holds_open_is_reported() {
         "pkg/reported.py:82: `replace_onto_open` replaces `path` (`os.replace`) while the handle from `pathlib.Path.open` (line 80) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/reported.py:88: `built_twice` deletes `base / \"a\" / \"b.txt\"` (`pathlib.Path.unlink`) while the handle from `builtins.open` (line 86) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/reported.py:94: `converted` deletes `base / \"data.bin\"` (`os.unlink`) while the handle from `builtins.open` (line 92) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+    ];
+    assert_eq!(reports(&p), expected);
+}
+
+#[test]
+fn a_change_kept_off_windows_by_a_helper_or_after_a_move_of_the_working_directory() {
+    let p = Project::new("eff125_helpers");
+    p.write("pyproject.toml", PYPROJECT);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/compat.py", COMPAT);
+    p.write("pkg/rebound.py", REBOUND);
+    p.write("pkg/patch.py", PATCH);
+    p.write("pkg/starred.py", STARRED);
+    p.write("pkg/star_source.py", STAR_SOURCE);
+    p.write("pkg/dynamic.py", DYNAMIC);
+    p.write("pkg/gated_calls.py", GATED_CALLS);
+    p.write("pkg/cleanup.py", CLEANUP);
+    p.write("pkg/cwd.py", CWD);
+    p.write("pkg/loops.py", LOOPS);
+    // No report: the helpers of `compat.py` that keep Windows out (in their module, through a
+    // module import, a method), a local set only tested, a module tuple, a helper raising on
+    // Windows before it calls the one making the change, changes after the holder or a helper
+    // changes the working directory.
+    let expected = [
+        "pkg/cleanup.py:35: `through_a_logged_helper` calls `pkg.cleanup._remove_logged`, which deletes `path` (`os.unlink`), while the handle from `builtins.open` (line 33) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/cwd.py:29: `removed_before_the_move` deletes `name` (`os.remove`) while the handle from `builtins.open` (line 27) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/gated_calls.py:101: `helper_patched_elsewhere` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 99) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/gated_calls.py:108: `helper_star_rebound` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 106) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/gated_calls.py:115: `helper_set_through_globals` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 113) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/gated_calls.py:122: `helper_method_rebound` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 120) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/gated_calls.py:139: `local_set_handed_on` deletes `path` (`os.unlink`) while the handle from `builtins.open` (line 137) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/gated_calls.py:152: `local_set_grown_by_a_closure` deletes `path` (`os.unlink`) while the handle from `builtins.open` (line 150) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/gated_calls.py:66: `helper_letting_windows_in` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 64) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/gated_calls.py:73: `helper_given_a_flag` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 71) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/gated_calls.py:80: `helper_rebound_after` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 78) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/gated_calls.py:87: `helper_set_from_a_function` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 85) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/gated_calls.py:94: `helper_replaced_by_an_import` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 92) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/loops.py:11: `drain` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 7) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/loops.py:18: `drain_either` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 15) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
     ];
     assert_eq!(reports(&p), expected);
 }

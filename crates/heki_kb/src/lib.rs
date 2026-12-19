@@ -5985,7 +5985,10 @@ mod tests {
                 s(&["os.dup2"]),
                 tagged(ProcessStateWrite::Fd(slot(1, "fd2"))),
             ),
-            (s(&["os.chdir"]), tagged(ProcessStateWrite::Cwd)),
+            (
+                s(&["os.chdir", "contextlib.chdir"]),
+                tagged(ProcessStateWrite::Cwd),
+            ),
             (s(&["os.umask"]), tagged(ProcessStateWrite::Umask)),
             (
                 s(&["locale.setlocale"]),

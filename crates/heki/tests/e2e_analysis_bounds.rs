@@ -18943,6 +18943,58 @@ fn platform_tests_before_a_change_take_linear_steps() {
     assert_eq!(lines, [&json!(8 + 2 * n)], "{diags:#?}");
 }
 
+/// A `with` holding a file open, six hundred loops each testing two conditions joined by `and`,
+/// then a deletion of the file (`EFF125`): each loop leaves phis merging the path only with each
+/// other, which the IR builder replaces in one fixpoint over the phis, so its steps grow with the
+/// function (a thousand loops make it larger than heki analyzes). The deletion is reported.
+#[test]
+fn loops_joining_tests_before_a_change_take_linear_steps() {
+    let shape = |n: usize| {
+        let mut src = String::from(
+            "import os\n\n\ndef drain(path, attempts):\n    with open(path) as handle:\n",
+        );
+        for _ in 0..n {
+            src.push_str(
+                "        while attempts > 0 and handle.read():\n            attempts -= 1\n",
+            );
+        }
+        src.push_str("        os.remove(path)\n");
+        let p = Project::new(&format!("bounds_path_held_loops_{n}"));
+        p.write("m.py", &src);
+        p
+    };
+    let n = 600;
+    let diags = past_budgets(n, &[], shape, |p| counted_for(p, "EFF125"));
+    let lines: Vec<&Value> = diags.iter().map(|d| &d["line"]).collect();
+    assert_eq!(lines, [&json!(6 + 2 * n)], "{diags:#?}");
+}
+
+/// A helper testing a thousand platforms by name, each before a call, then returning a test of
+/// `sys.platform`, called by a function deleting a file it holds open behind the call and again
+/// after it (`EFF125`): what the helper returns on Windows is decided in one sweep of its blocks,
+/// so its steps grow with the helper. Only the deletion after the call is reported.
+#[test]
+fn a_helper_testing_many_platforms_takes_linear_steps() {
+    let shape = |n: usize| {
+        let mut src = String::from("import os\nimport sys\n\n\ndef posix():\n");
+        for i in 0..n {
+            src.push_str(&format!(
+                "    if sys.platform == \"p{i}\":\n        print({i})\n"
+            ));
+        }
+        src.push_str(
+            "    return sys.platform != \"win32\"\n\n\ndef clean(path):\n    with open(path) as handle:\n        handle.read()\n        if posix():\n            os.remove(path)\n        os.unlink(path)\n",
+        );
+        let p = Project::new(&format!("bounds_path_held_helper_{n}"));
+        p.write("m.py", &src);
+        p
+    };
+    let n = 1_000;
+    let diags = past_budgets(n, &[], shape, |p| counted_for(p, "EFF125"));
+    let lines: Vec<&Value> = diags.iter().map(|d| &d["line"]).collect();
+    assert_eq!(lines, [&json!(14 + 2 * n)], "{diags:#?}");
+}
+
 /// A chain of thousands of helpers, each deleting a file of its own below the directory it is
 /// given and then calling the next, under a function holding the first file open (`EFF125`):
 /// each helper keeps a bounded number of the paths changed below it, so the facts grow with the

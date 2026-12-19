@@ -958,7 +958,7 @@ pub const HELD: Premise = Premise {
 
 pub const HANDLE_HELD: Premise = Premise {
     name: "Handle held",
-    states: "a `with` over a call the ecosystem catalog marks `holds_path` holds the handle on every path to the change, and nothing the holder runs on the way closes the handle, hands it to a call, or binds the name its path is reached by",
+    states: "a `with` over a call the ecosystem catalog marks `holds_path` holds the handle on every path to the change, and nothing the holder runs on the way closes the handle, hands it to a call, binds the name its path is reached by, or changes the working directory",
     decided_in: &[
         "heki_effect::held::at_entry",
         "heki_effect::fs_paths::HandleSteps::of",
@@ -984,10 +984,12 @@ pub const SAME_PATH: Premise = Premise {
 
 pub const RUNS_ON_WINDOWS: Premise = Premise {
     name: "Runs on Windows",
-    states: "a run on Windows reaches the change (no test of `sys.platform`, `os.name` or `platform.system()` keeps it off Windows on the way), and no retry loop runs it again after a clause taking `PermissionError`",
+    states: "a run on Windows reaches the change (no test of `sys.platform`, `os.name` or `platform.system()`, also one a project function returns, keeps it off Windows on the way, in the holder or in a function on the chain), and no retry loop runs it again after a clause taking `PermissionError`",
     decided_in: &[
         "heki_effect::fs_paths::PathCx::windows_blocks",
+        "heki_effect::fs_paths::PathCx::returned_on_windows",
         "heki_effect::fs_paths::PathCx::retried",
+        "heki_effect::fs_paths::must_changes_through_calls",
     ],
 };
 

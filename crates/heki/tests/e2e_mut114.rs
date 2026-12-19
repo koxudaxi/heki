@@ -3842,6 +3842,35 @@ def fallback_past_another_class(source):
         if not isinstance(provider, Session):
             provider = Provider()
         provider.items("k").append("v")
+
+
+def fallback_through_a_flag(source, ready):
+    if isinstance(source, Catalog):
+        provider = source.provider()
+        usable = isinstance(provider, Provider) and ready
+        if not usable:
+            provider = Provider()
+        provider.items("k").append("v")
+
+
+def refreshed_through_a_flag(source, ready):
+    if isinstance(source, Catalog):
+        provider = source.provider()
+        usable = isinstance(provider, Provider) and ready
+        if not usable:
+            provider = Provider()
+        provider.items("k").append("v")
+        if not usable:
+            provider = Provider()
+        provider.items("v").append("v")
+
+
+def decided_through_a_flag(source, ready):
+    if isinstance(source, Catalog):
+        provider = source.provider()
+        usable = isinstance(provider, Provider) and ready
+        if usable:
+            provider.items("k").append("v")
 "#;
 
 /// A value a true `isinstance` test of an ABC let through stays open where it flows: a phi
@@ -3854,7 +3883,8 @@ def fallback_past_another_class(source):
 /// claim exact, and so does a true test of an ordinary class that leaves only its instances
 /// (also of a subclass of the declared class), also on the edge into a join with a new instance
 /// (`if not isinstance(p, Provider): p = Provider()`) where the join takes the value as that
-/// class or a base of it. A failed test, a test on one branch only, a test of a tuple of classes
+/// class or a base of it, also through a flag joining the test with another condition by `and`
+/// (tested once or twice). A failed test, a test on one branch only, a test of a tuple of classes
 /// leaving only one of them, a test of a container class, and a test of another class before a
 /// join leave the value open after it.
 #[test]
@@ -3902,6 +3932,10 @@ fn mut114_keeps_open_what_a_value_an_isinstance_test_left_open_flows_into() {
             ("fallback", 232, "heuristic"),
             ("fallback_past_a_subclass", 240, "heuristic"),
             ("fallback_past_another_class", 248, "heuristic"),
+            ("fallback_through_a_flag", 257, "heuristic"),
+            ("refreshed_through_a_flag", 266, "heuristic"),
+            ("refreshed_through_a_flag", 269, "heuristic"),
+            ("decided_through_a_flag", 277, "heuristic"),
         ],
         "{diags:#?}"
     );
