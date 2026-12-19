@@ -1947,30 +1947,33 @@ impl GlobNames {
 }
 
 /// The member names of the project's classes, each with the classes having it as they declare
-/// it or the code writes it on their objects ([`ClassMembers::own_names`]): whether a name a
-/// contract names is one objects of classes it does not cover carry too, so that an access of
-/// the name on an object of unknown class may be one of theirs (`unresolved = "unique"`, and the
-/// contracts `heki recommend` proposes). A protocol has no objects of its own and a
-/// `TypedDict`'s keys are items, so neither has any.
+/// it or the code writes it on their objects ([`ClassMembers::own_names`]), or as a base outside
+/// the project declares it for them (`update` of `class Cache(dict)`): whether a name a contract
+/// names is one objects of classes it does not cover carry too, so that an access of the name on
+/// an object of unknown class may be one of theirs (`unresolved = "unique"`, and the contracts
+/// `heki recommend` proposes). A protocol has no objects of its own and a `TypedDict`'s keys are
+/// items, so neither has any.
 pub(crate) struct MemberNames<'d> {
     classes: FxHashMap<&'d str, Vec<String>>,
+    /// Each class outside the project that project classes derive from, with those classes.
+    outside: Vec<(&'d str, Vec<String>)>,
+    decls: &'d ProjectDecls,
+    kb: &'d EffectiveEcosystemKb,
 }
 
 impl<'d> MemberNames<'d> {
     pub(crate) fn new(
         index: &ProjectIndex,
-        decls: &'d ProjectDecls,
+        (decls, kb): (&'d ProjectDecls, &'d EffectiveEcosystemKb),
         members: &ClassMembers<'d>,
     ) -> Self {
         // A module with a stub and an implementation declares its classes in both.
         let all: BTreeSet<String> = (index.files.values())
             .flat_map(|f| (f.decls.classes.keys()).map(move |q| format!("{}.{q}", f.module_name)))
             .collect();
+        let has_objects = |class: &str| !decls.is_protocol(class) && !decls.is_typed_dict(class);
         let mut classes: FxHashMap<&'d str, Vec<String>> = FxHashMap::default();
-        for class in all {
-            if decls.is_protocol(&class) || decls.is_typed_dict(&class) {
-                continue;
-            }
+        for class in all.into_iter().filter(|c| has_objects(c)) {
             let mut names = members.own_names(decls, &class);
             names.sort_unstable();
             names.dedup();
@@ -1978,12 +1981,33 @@ impl<'d> MemberNames<'d> {
                 classes.entry(name).or_default().push(class.clone());
             }
         }
-        Self { classes }
+        let mut outside: Vec<(&str, Vec<String>)> = (decls.outside_bases())
+            .map(|base| {
+                let subclasses = decls.subclasses_of(base, Asker::Tests);
+                (
+                    base,
+                    subclasses.into_iter().filter(|c| has_objects(c)).collect(),
+                )
+            })
+            .collect();
+        outside.sort_unstable();
+        Self {
+            classes,
+            outside,
+            decls,
+            kb,
+        }
     }
 
-    /// Whether a project class that `in_family` does not take (by fqn) has `name` too.
+    /// Whether a project class that `in_family` does not take (by fqn) has `name` too: it
+    /// declares the name, the code writes it on its objects, or a base outside the project
+    /// declares it ([`ProjectDecls::external_declares`]).
     pub(crate) fn others_have(&self, name: &str, in_family: impl Fn(&str) -> bool) -> bool {
         (self.classes.get(name)).is_some_and(|classes| classes.iter().any(|c| !in_family(c)))
+            || (self.outside.iter()).any(|(base, classes)| {
+                classes.iter().any(|c| !in_family(c))
+                    && self.decls.external_declares(base, name, self.kb)
+            })
     }
 
     /// Whether `name` is a member of only the project classes `in_family` takes (by fqn): no
@@ -2670,6 +2694,11 @@ enum TableMatch {
 struct MethodFamily {
     classes: FxHashSet<String>,
     name: DottedPattern,
+    /// For a literal name, each class of `classes` whose instances find the name, as a call
+    /// resolves it ([`ProjectDecls::mro_method`]), on a function of another name or of a class
+    /// outside the family: an alias in the class body (`commit = flush`), or a method a base
+    /// defines (`Base.commit` for `Transaction(Base)`). Sorted.
+    looked_up: Vec<(String, FuncKey)>,
 }
 
 /// What the matcher of a selector table holds as its whole text: a name no definition has.
@@ -2815,10 +2844,18 @@ impl FunctionMatcher {
             let holder = DottedPattern::new(holder, context)?;
             let owners = class_set(cx, &holder, all_classes, Subclasses::Covered);
             if !owners.is_empty() {
-                out.method.push(MethodFamily {
+                let mut family = MethodFamily {
                     classes: owners,
                     name: DottedPattern::new(last, context)?,
-                });
+                    looked_up: Vec::new(),
+                };
+                // A private name (`__run`) written in the class is held as the class spells it
+                // (`_Parser__run`), which only its own body binds: a subclass's `__run` is its
+                // own name.
+                if !has_glob_syntax(last) && !mangling::is_private(last) {
+                    family.looked_up = family.looked_up(cx.decls, last);
+                }
+                out.method.push(family);
             }
         }
         Ok(out)
@@ -3062,6 +3099,22 @@ impl FunctionMatcher {
         (self.method.iter()).any(|m| m.has_method(key, |owner| m.classes.contains(owner)))
     }
 
+    /// Whether a call of `key` on an instance of `class` (fqn) calls what `Class.method` names
+    /// through the lookup of its name on that class ([`MethodFamily::looked_up`], sorted by
+    /// class, one function each).
+    pub(crate) fn looks_up(&self, class: &str, key: &FuncKey) -> bool {
+        (self.method.iter()).any(|m| {
+            (m.looked_up.binary_search_by(|(c, _)| c.as_str().cmp(class)))
+                .is_ok_and(|i| m.looked_up[i].1 == *key)
+        })
+    }
+
+    /// Whether `Class.method` names a function through the lookup of its name on a class of the
+    /// family ([`MethodFamily::looked_up`]).
+    pub(crate) fn looks_up_any(&self) -> bool {
+        self.method.iter().any(|m| !m.looked_up.is_empty())
+    }
+
     /// Whether the entry of a list of code ([`places`]) names `key` ([`Self::matches`], an
     /// override or a table's function with the scopes nested in it), a function or class `key`
     /// is nested in (`outer` of `outer.<locals>.inner`, `Store` of `Store.save`), or, without a
@@ -3124,6 +3177,23 @@ impl FunctionMatcher {
 }
 
 impl MethodFamily {
+    /// [`Self::looked_up`] of the literal name `name`: the methods running on an instance, whose
+    /// first parameter a call binds the object of the class to however it reaches them
+    /// (`tx.commit()`, `Transaction.commit(tx)`).
+    fn looked_up(&self, decls: &ProjectDecls, name: &str) -> Vec<(String, FuncKey)> {
+        let on_instance = |k: &FuncKey| {
+            (decls.function_decl(k))
+                .is_some_and(|d| d.is_method && !d.is_staticmethod && !d.is_classmethod)
+        };
+        let mut out: Vec<(String, FuncKey)> = (self.classes.iter())
+            .filter_map(|c| Some((c.clone(), decls.mro_method(c, name)?)))
+            .filter(|(_, k)| on_instance(k))
+            .filter(|(_, k)| !self.has_method(k, |owner| self.classes.contains(owner)))
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
     /// Whether `key` is a method of a class `in_family` (by its fqn) whose name the family's
     /// name matches.
     fn has_method(&self, key: &FuncKey, in_family: impl Fn(&str) -> bool) -> bool {

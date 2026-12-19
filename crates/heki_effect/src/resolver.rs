@@ -5438,6 +5438,10 @@ pub struct ProjectDecls {
     /// The answers of [`Self::attr_read`] so far, by class and name; cleared with the indexes
     /// they read ([`Self::forget_class_reads`]).
     attr_reads: KeptAnswers<(String, String, Asker), AttrRead>,
+    /// [`Self::outside_instances`], by class.
+    outside_instances: KeptAnswers<String, Option<Arc<[String]>>>,
+    /// [`Self::reads_own_class`], by class and asker.
+    own_class_reads: KeptAnswers<(String, Asker), bool>,
     /// The answers of [`Self::never_has`] so far, by class, name and the code that asks. Every
     /// store of a value of one class asks it, and the answer walks the class's subclasses. They
     /// are cleared with the reads along the bases ([`Self::forget_class_reads`]), and the stubs
@@ -5972,6 +5976,8 @@ impl ProjectDecls {
             effect_methods_replaced: Default::default(),
             object_attr_reads: Default::default(),
             attr_reads: Default::default(),
+            outside_instances: Default::default(),
+            own_class_reads: Default::default(),
             never_has: Default::default(),
         }
     }
@@ -6248,6 +6254,8 @@ impl ProjectDecls {
         self.first_definitions.clear();
         self.path_lookups.clear();
         self.attr_reads.clear();
+        self.outside_instances.clear();
+        self.own_class_reads.clear();
         self.never_has.clear();
     }
 
@@ -9107,33 +9115,7 @@ impl ProjectDecls {
                     || d.rebound_attrs.contains("__instancecheck__")
             })
         };
-        let stubs = kb.stubs();
-        let ordinary =
-            |b: &str| b.starts_with("builtins.") || (b != "abc.ABC" && PLAIN_BASES.contains(&b));
-        let abc_meta = |m: &str| {
-            m == "abc.ABCMeta"
-                || (stubs.class_mro(m)).is_some_and(|mro| mro.contains(&"abc.ABCMeta"))
-        };
-        let abc_made = |b: &str| {
-            let module = b.rsplit_once('.').map_or("", |(m, _)| m);
-            (!ordinary(b) && ABC_MODULES.contains(&module))
-                || stubs.metaclass(b).is_some_and(abc_meta)
-        };
-        // The stubs list a class's bases up to `object`, with no protocol base, and a builtin's
-        // bases as the classes it is registered with. A class's metaclass row names the metaclass
-        // its definition names, or the one of a protocol.
-        let outside = |c: &str| {
-            let along = stubs.class_mro(c).unwrap_or_default();
-            let along = along
-                .into_iter()
-                .take_while(|b| !b.starts_with("builtins."));
-            !ordinary(c)
-                && (!stubs.holds_class(c)
-                    || [c, stubs.canonical(c)]
-                        .into_iter()
-                        .chain(along)
-                        .any(abc_made))
-        };
+        let outside = |c: &str| outside_open(kb.stubs(), c);
         self.is_project_class(&class)
             && self.mro(&class).iter().any(|c| {
                 self.read(|k| k.note(KeyKind::ClassFact, c));
@@ -10671,6 +10653,43 @@ impl ProjectDecls {
             .map(String::as_str)
     }
 
+    /// The project classes an object of `class`, a class outside the project (or a catalog
+    /// class, for the library class it is a state of: [`EffectiveEcosystemKb::api_class`]), may
+    /// be an instance of in any code (R2), as far as the stubs `kb` bundles tell the classes
+    /// outside the project: those deriving from it, through a base outside the project whose stubs list
+    /// it along their MRO (`class Tx(OrderedDict)` for `dict`), or through one the stubs do not
+    /// hold, which may derive from it; sorted. `None` where an object of a class that does not
+    /// derive from it may be one (`Any`, `object`, and [`outside_open`]: a class the stubs do not
+    /// hold, a protocol such as `SupportsInt` or `Iterable`, an ABC), and where
+    /// [`DISPATCH_CLASS_LIMIT`] classes or more may be, which a caller judges no more than one by
+    /// one. Kept per class for the life of the indexes, as [`Self::attr_read`] is.
+    pub fn outside_instances(
+        &self,
+        class: &str,
+        kb: &EffectiveEcosystemKb,
+    ) -> Option<Arc<[String]>> {
+        let compute = || {
+            let stubs = kb.stubs();
+            let class = kb.api_class(class).unwrap_or(class);
+            if of_any_class(class) || outside_open(stubs, class) {
+                return None;
+            }
+            let names = [class, stubs.canonical(class)];
+            let along = |b: &&str| {
+                names.contains(b)
+                    || (stubs.class_mro(b)).is_some_and(|mro| names.iter().any(|n| mro.contains(n)))
+                    || !(stubs.holds_class(b) || PROTOCOL_BASES.contains(b) || !unread_base(b))
+            };
+            let mut out: Vec<String> = (self.outside_bases().filter(along))
+                .flat_map(|b| self.subclasses_of(b, Asker::Tests))
+                .collect();
+            out.sort_unstable();
+            out.dedup();
+            (out.len() < DISPATCH_CLASS_LIMIT).then(|| out.into())
+        };
+        self.kept(&self.outside_instances, class.to_owned(), compute)
+    }
+
     /// Every project class that (transitively) inherits from `class` whose instances the code
     /// `asker` names may hold ([`Self::direct_subclasses`]), sorted.
     pub fn subclasses_of(&self, class: &str, asker: Asker) -> Vec<String> {
@@ -11394,17 +11413,17 @@ impl ProjectDecls {
     }
 
     /// The declared type of reading `attr` on an instance of `class`, from the first class along
-    /// the MRO (past `class` itself with `skip_self`, for `super()`) that declares it: the
-    /// return annotation of a property getter (with or without a setter; another function of a
-    /// name some project property has gives none), or the Priority 3 attribute type. Overriding
-    /// subclasses do not count for an annotation, as for a type checker; an inferred type joins
-    /// what the project's code stores into the instances of every class whose code may store
-    /// into the instance ([`Self::stored_attr_type`]). A bare container annotation (`list`)
-    /// gives its class only: with the items of that join where `__init__` or `__post_init__`
-    /// establishes the attribute and the join is an instance of the class. An attribute only
-    /// other methods store (`setUp`, `connect`) has the same join where a read before they run
-    /// finds nothing ([`Self::found_before_stores`]). The getter's module is a declaration read
-    /// like any other (`KeyKind::Module`).
+    /// the MRO (past `class` itself with `skip_self`, for `super()`) that declares it: what a
+    /// property getter gives ([`Self::getter_value`], with or without a setter; another
+    /// function of a name some project property has gives none), or the Priority 3 attribute
+    /// type. Overriding subclasses do not count for an annotation, as for a type checker; an
+    /// inferred type joins what the project's code stores into the instances of every class
+    /// whose code may store into the instance ([`Self::stored_attr_type`]). A bare container
+    /// annotation (`list`) gives its class only: with the items of that join where `__init__` or
+    /// `__post_init__` establishes the attribute and the join is an instance of the class. An
+    /// attribute only other methods store (`setUp`, `connect`) has the same join where a read
+    /// before they run finds nothing ([`Self::found_before_stores`]). The getter's module is a
+    /// declaration read like any other (`KeyKind::Module`).
     pub(crate) fn member_type(&self, class: &str, attr: &str, skip_self: bool) -> Option<Ty> {
         match self.member_read(class, attr, skip_self)? {
             MemberRead::Declared(t) => t,
@@ -11419,9 +11438,9 @@ impl ProjectDecls {
         for c in self.mro(class).iter().skip(usize::from(skip_self)) {
             if property && let Some(key) = self.own_method(c, attr) {
                 let getter = self.function_decl(&key);
-                return Some(MemberRead::Declared(
-                    getter.and_then(|d| d.property_type.clone()),
-                ));
+                return Some(MemberRead::Declared(getter.and_then(|d| {
+                    self.getter_value(d, class, attr, skip_self).cloned()
+                })));
             }
             let Some(decl) = self.class(c) else {
                 continue;
@@ -11519,8 +11538,9 @@ impl ProjectDecls {
 
     /// The declared value of the property `attr` when the definition of `attr` that an instance
     /// of `class` finds first along the MRO (past `class` itself with `skip_self`) is a
-    /// property's getter, with or without a setter: its return annotation, `Some(None)` without
-    /// one. Overriding subclasses do not count, as for a type checker.
+    /// property's getter, with or without a setter: its return annotation, or what every return
+    /// gives ([`Self::getter_value`]), `Some(None)` without either. Overriding subclasses do
+    /// not count for an annotation, as for a type checker.
     pub(crate) fn declared_property(
         &self,
         class: &str,
@@ -11532,8 +11552,31 @@ impl ProjectDecls {
             return None;
         }
         let decl = self.function_decl(&self.mro_definition(class, attr, skip_self)?)?;
-        decl.reads_as_property()
-            .then_some(decl.property_type.as_ref())
+        (decl.reads_as_property()).then(|| self.getter_value(decl, class, attr, skip_self))
+    }
+
+    /// What reading the property `attr`, whose getter `getter` an instance of `class` finds
+    /// (past `class` itself with `skip_self`), gives: the getter's return annotation, else what
+    /// every return gives ([`FunctionDecl::inferred_return`]), as a call of a method without an
+    /// annotation does, while no class an instance of `class` may be binds the name off the
+    /// MRO of `class` ([`Self::attr_read`]): an override need not return what the getter
+    /// returns. A test module's rebinding of a global a return reads counts.
+    fn getter_value<'d>(
+        &'d self,
+        getter: &'d FunctionDecl,
+        class: &str,
+        attr: &str,
+        skip_self: bool,
+    ) -> Option<&'d Ty> {
+        if let Some(t) = &getter.property_type {
+            return Some(t);
+        }
+        let mro = self.mro(class);
+        let overridden = || (self.attr_read(class, attr).binders.iter()).any(|b| !mro.contains(b));
+        if !skip_self && overridden() {
+            return None;
+        }
+        getter.inferred_return(self, Asker::Tests)
     }
 
     /// Whether `class.__new__` (found past `class` itself with `skip_self`, as for `super()`)
@@ -12376,26 +12419,32 @@ impl ProjectDecls {
 
     /// Whether reading `__class__` on a value of the project class `class` gives the class of
     /// the value, as `type(value)` does: no class it may be under R2 binds the name or hooks
-    /// attribute reads, no store gives its instances another class, and every base outside the
-    /// project along their MROs is a plain base or a library base keeping the fields its
-    /// subclasses declare (`heki_kb::DeclaredFields`: a model base, which defines no
-    /// `__class__`). For a read in the code `asker` names.
+    /// attribute reads, in its body or after it, no store gives its instances another class,
+    /// and every base outside the project along their MROs is a plain base or a library base
+    /// keeping the fields its subclasses declare (`heki_kb::DeclaredFields`: a model base,
+    /// which defines no `__class__`). For a read in the code `asker` names; kept per class, as
+    /// every read of `__class__` asks it over the classes a value may be.
     pub(crate) fn reads_own_class(
         &self,
         class: &str,
         kb: &EffectiveEcosystemKb,
         asker: Asker,
     ) -> bool {
-        let read = self.attr_read(class, "__class__");
         let known_base = |b: &String| {
             self.is_project_class(b) || PLAIN_BASES.contains(&b.as_str()) || kb.is_fields_base(b)
         };
-        read.binders.is_empty()
-            && !read.runs_hook(false)
-            && self.value_classes(class).iter().all(|c| {
-                let mro = self.mro(c);
-                !self.lookup_rebound(&mro, "__class__", asker) && mro.iter().all(known_base)
-            })
+        self.kept(&self.own_class_reads, (class.to_owned(), asker), || {
+            let read = self.attr_read(class, "__class__");
+            read.binders.is_empty()
+                && !read.runs_hook(false)
+                && self.value_classes(class).iter().all(|c| {
+                    let mro = self.mro(c);
+                    let rebound = |name| self.lookup_rebound(&mro, name, asker);
+                    !rebound("__class__")
+                        && !rebound("__getattribute__")
+                        && mro.iter().all(known_base)
+                })
+        })
     }
 
     /// The row `row_along` finds along the MRO of every class a value of the canonical `class`
@@ -16588,6 +16637,36 @@ fn literal_constants(
         .collect()
 }
 
+/// Whether an `isinstance` test of `c`, a class outside the project, may pass for an object of a
+/// class that does not derive from it, as far as the stubs `stubs` (those heki bundles) tell: it
+/// is no builtin or plain base but `abc.ABC`, and the stubs do not hold it, or it or a class the
+/// stubs list along its MRO is of a module [`ABC_MODULES`] names or names `abc.ABCMeta` or a
+/// metaclass deriving from it in its stub definition (a protocol too, an ABC classes register
+/// with or pass the `__subclasshook__` of). The stubs list a class's bases up to `object`, with
+/// no protocol base, and a builtin's bases as the classes it is registered with; a class's
+/// metaclass row names the metaclass its definition names, or the one of a protocol.
+fn outside_open(stubs: &heki_kb::StubTable, c: &str) -> bool {
+    let ordinary =
+        |b: &str| b.starts_with("builtins.") || (b != "abc.ABC" && PLAIN_BASES.contains(&b));
+    let abc_meta = |m: &str| {
+        m == "abc.ABCMeta" || (stubs.class_mro(m)).is_some_and(|mro| mro.contains(&"abc.ABCMeta"))
+    };
+    let abc_made = |b: &str| {
+        let module = b.rsplit_once('.').map_or("", |(m, _)| m);
+        (!ordinary(b) && ABC_MODULES.contains(&module)) || stubs.metaclass(b).is_some_and(abc_meta)
+    };
+    let along = stubs.class_mro(c).unwrap_or_default();
+    let along = along
+        .into_iter()
+        .take_while(|b| !b.starts_with("builtins."));
+    !ordinary(c)
+        && (!stubs.holds_class(c)
+            || [c, stubs.canonical(c)]
+                .into_iter()
+                .chain(along)
+                .any(abc_made))
+}
+
 /// Whether `base`, a class outside the project, declares the member `name` for its instances:
 /// its stubs (the environment's rows, a bundled library's, or the standard library's) declare
 /// it on the class or along its MRO, as a method, a property, or an annotated attribute
@@ -16991,12 +17070,29 @@ fn returned_import(
     out.map(Box::from)
 }
 
-/// Calling `f` gives what its body returns: its decorators keep calling it as defined, or are a
-/// `functools` cache, which hands out the object a call returned.
+/// Calling `f` gives what its body returns: each of its decorators keeps the result
+/// ([`keeps_result`]).
 fn keeps_body_result(f: &IrFunction, decls: &ModuleDecls) -> bool {
-    f.decorators.iter().all(|d| {
-        decorators::is(d, decls, |k| k.keeps_call) || decorators::is_functools_cache(d, decls)
-    })
+    f.decorators.iter().all(|d| keeps_result(d, decls))
+}
+
+/// Whether the decorator `d` keeps calling the function as defined, or is a `functools` cache,
+/// which hands out the object a call returned.
+fn keeps_result(d: &str, decls: &ModuleDecls) -> bool {
+    decorators::is(d, decls, |k| k.keeps_call) || decorators::is_functools_cache(d, decls)
+}
+
+/// Reading `f` on an instance gives what its body returns: a getter that runs on every read
+/// (`decorators::Decorator::getter` with `keeps_return`: `property`, a data descriptor, not a
+/// `cached_property`, whose value an assignment to the instance replaces) and is no coroutine
+/// function, whose other decorators keep the body's result ([`keeps_body_result`]).
+fn reads_body_result(f: &IrFunction, decls: &ModuleDecls) -> bool {
+    let getter = |d: &String| decorators::is(d, decls, |k| k.getter && k.keeps_return);
+    matches!(f.kind, FunctionKind::Sync)
+        && f.decorators.iter().any(getter)
+        && f.decorators
+            .iter()
+            .all(|d| getter(d) || keeps_result(d, decls))
 }
 
 /// [`ModuleDecls::type_checking_only`]: the names whose every module-level store is one of the
@@ -22356,9 +22452,10 @@ impl<'a> TypeCtx<'a> {
     /// The value reading `attr` on the instance `recv` (or on `super()`) of a project class gives
     /// when no class of its MRO defines a method or a property of the name: the attribute's
     /// declared type ([`ProjectDecls::member_type`]: its annotation along the MRO, or what the
-    /// project stores there), `typing.Self` bound to the instance. Calling it calls that value,
-    /// as a call of a parameter declared alike does: `self.kind(...)` of `self.kind:
-    /// type[Model]` constructs a `Model` (R2: or a subclass).
+    /// project stores there), `typing.Self` bound to the instance; `__class__` its class. Calling
+    /// it calls that value, as a call of a parameter declared alike does: `self.kind(...)` of
+    /// `self.kind: type[Model]` constructs a `Model` (R2: or a subclass), as `self.__class__()`
+    /// does.
     fn attribute_value(&self, recv: Recv<'_>, attr: &str) -> Option<Val> {
         let (class, skip_self) = match recv {
             Recv::Inst(class, _) | Recv::Exact(class) => (class, false),
@@ -22372,6 +22469,15 @@ impl<'a> TypeCtx<'a> {
                 .is_some()
         {
             return None;
+        }
+        // `obj.__class__` is the class object `type(obj)` is where reading it gives the class of
+        // the instance ([`ProjectDecls::reads_own_class`]); a protocol's values need not derive
+        // from it.
+        if attr == "__class__" && !skip_self {
+            let project = self.project;
+            return (project.protocol(class).is_none()
+                && project.reads_own_class(class, self.kb, self.asker()))
+            .then(|| Val::Class(class.to_owned()));
         }
         self.project
             .member_type(class, attr, skip_self)

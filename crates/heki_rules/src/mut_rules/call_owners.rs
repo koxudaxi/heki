@@ -24,7 +24,8 @@ use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::Asker;
 use heki_effect::{
-    AccessKind, CallHop, CallSite, ContractClass, ExternalAccess, FuncKey, ProjectDecls, SiteRole,
+    AccessKind, BoundCallee, CallHop, CallSite, ContractClass, ExternalAccess, FuncKey,
+    ProjectDecls, SiteRole,
 };
 use heki_env::flags;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -136,12 +137,17 @@ impl CallTargets {
         }
         match &site.constructs {
             Some(class) => vec![class.clone()],
-            None => site
-                .project_callees()
-                .iter()
-                .filter(|bc| self.functions.matchers[i].matches(&bc.callee))
-                .map(|bc| bc.callee.fqn())
-                .collect(),
+            None => {
+                let matcher = &self.functions.matchers[i];
+                let calls = |bc: &BoundCallee| {
+                    matcher.matches(&bc.callee)
+                        || receiver_classes(bc).any(|c| matcher.looks_up(c, &bc.callee))
+                };
+                (site.project_callees().iter())
+                    .filter(|bc| calls(bc))
+                    .map(|bc| bc.callee.fqn())
+                    .collect()
+            }
         }
     }
 
@@ -227,6 +233,14 @@ impl<'k> Families<'k> {
                 });
         (*id, Rc::clone(family), inside)
     }
+}
+
+/// The project classes the object a call binds to the first parameter of the candidate `bc` is
+/// typed with ([`heki_effect::ArgOrigin::instance_classes`]): for a method running on an
+/// instance ([`FunctionMatcher::looks_up`] names no other), the receiver of `tx.commit()` and
+/// the argument of `Transaction.commit(tx)` alike.
+fn receiver_classes(bc: &BoundCallee) -> impl Iterator<Item = &str> {
+    (bc.params.first().into_iter()).flat_map(|r| r.instance_classes().map(String::as_str))
 }
 
 /// The functions a call contract judges `site` by: the method the protocol typing the
@@ -442,13 +456,27 @@ impl FunctionMatchers {
         found
     }
 
+    /// The matchers a call of the candidate `bc` satisfies, ascending: those naming the
+    /// function ([`Self::matching`]), and the `Class.method` matchers whose name the class of
+    /// the object it runs on finds on it ([`FunctionMatcher::looks_up`]).
+    fn calling(&self, bc: &BoundCallee) -> Vec<usize> {
+        let mut found = self.matching(&bc.callee);
+        for class in receiver_classes(bc) {
+            let family = self.methods.get(class).into_iter().flatten();
+            found.extend(family.filter(|&&i| self.matchers[i].looks_up(class, &bc.callee)));
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
     /// The matchers naming each function a call contract judges `site` by ([`judged_callees`]),
     /// ascending: those it satisfies, and for the method the protocol typing the receiver
     /// declares, also those of the classes implementing the protocol ([`Self::through_protocol`]).
     fn judging(&self, decls: &ProjectDecls, site: &CallSite) -> Vec<Vec<usize>> {
         let Some(declared) = site.declared() else {
             let callees = site.project_callees().iter();
-            return callees.map(|bc| self.matching(&bc.callee)).collect();
+            return callees.map(|bc| self.calling(bc)).collect();
         };
         let mut found = self.matching(declared);
         found.extend(self.through_protocol(decls, site));
