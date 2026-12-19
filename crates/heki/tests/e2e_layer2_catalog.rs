@@ -3515,6 +3515,21 @@ async def tp_other(url):
             "import requests.sessions\n\n\ndef cached(self, method, url, **kw):\n    return requests.Response()\n\n\nrequests.sessions.Session.request = cached\n\n\nasync def load(url):\n    return requests.Session().get(url)\n",
             "requests.Session.get",
         ),
+        (
+            "client.request = offline through a protocol",
+            "from typing import Callable, Protocol\n\n\nclass Client(Protocol):\n    request: Callable\n\n\ndef offline(method, url, **kwargs):\n    return requests.Response()\n\n\ndef configure(client: Client):\n    client.request = offline\n\n\nasync def load(url):\n    session = requests.Session()\n    configure(session)\n    return session.get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "client.request = offline through a protocol, the session read through an inherited property",
+            "from typing import Callable, Protocol\n\n\nclass Client(Protocol):\n    request: Callable\n\n\ndef offline(method, url, **kwargs):\n    return requests.Response()\n\n\ndef configure(client: Client):\n    client.request = offline\n\n\nclass Service:\n    @property\n    def client(self):\n        session = requests.Session()\n        configure(session)\n        return session\n\n\nclass Mixin:\n    client = None\n\n\nclass Proxy(Mixin, Service):\n    client = Service.client\n\n\nasync def load(url):\n    return Proxy().client.get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "client.request = offline through str | Any",
+            "from typing import Any\n\n\ndef offline(method, url, **kwargs):\n    return requests.Response()\n\n\ndef configure(client: str | Any):\n    if isinstance(client, str):\n        return\n    client.request = offline\n\n\nasync def load(url):\n    session = requests.Session()\n    configure(session)\n    return session.get(url)\n",
+            "requests.Session.get",
+        ),
     ];
     for (i, (shape, body, target)) in replaced.iter().enumerate() {
         let source = format!("import httpx\nimport requests\n\n\n{body}");
@@ -3553,8 +3568,8 @@ async def load(url):
         vec![d(12, "EFF101", "load", "requests.Session.get")]
     );
     // So do data stored through a parameter, on a transport, and on the session class read
-    // through its module, a request a response holds, and a store of `send` in a test module,
-    // which production code does not run.
+    // through its module, and a store of `send` in a test module, which production code does
+    // not run.
     let p = Project::new("cat_client_data_stores_elsewhere");
     p.write(
         "app.py",
@@ -3567,12 +3582,6 @@ Session.trust_env = False
 
 def tune(adapter):
     adapter.max_retries = 5
-
-
-def make_response(request):
-    response = requests.Response()
-    response.request = request
-    return response
 
 
 async def load(url):
@@ -3593,26 +3602,33 @@ async def fetch(url):
         "tests/test_app.py",
         "def cached(request, **kwargs):\n    return None\n\n\ndef offline(adapter):\n    adapter.send = cached\n",
     );
-    assert_eq!(
-        check_in(&p, "app.py", "EFF101"),
-        vec![
-            d(23, "EFF101", "load", "requests.Session.get"),
-            d(29, "EFF101", "fetch", "httpx.Client.get"),
-        ]
-    );
-    // A value a caller hands, stored under `request` through a receiver of no class, may be a
+    let kept = vec![
+        d(17, "EFF101", "load", "requests.Session.get"),
+        d(23, "EFF101", "fetch", "httpx.Client.get"),
+    ];
+    assert_eq!(check_in(&p, "app.py", "EFF101"), kept);
+    // A value a caller hands, stored under `request` through a receiver of no project class (no
+    // annotation, or an instance of a library class: a request a response holds), may be a
     // function, so neither client's `request` is known any more.
-    p.write(
-        "context.py",
-        "def bind(context, request):\n    context.request = request\n",
-    );
-    assert_eq!(
-        check_in(&p, "app.py", "EFF101"),
-        vec![
-            d(23, "EFF101 [heuristic]", "load", "requests.Session.get"),
-            d(29, "EFF101 [heuristic]", "fetch", "httpx.Client.get"),
-        ]
-    );
+    let replaced = vec![
+        d(17, "EFF101 [heuristic]", "load", "requests.Session.get"),
+        d(23, "EFF101 [heuristic]", "fetch", "httpx.Client.get"),
+    ];
+    for (rel, source) in [
+        (
+            "context.py",
+            "def bind(context, request):\n    context.request = request\n",
+        ),
+        (
+            "responses.py",
+            "import requests\n\n\ndef make_response(request):\n    response = requests.Response()\n    response.request = request\n    return response\n",
+        ),
+    ] {
+        p.write(rel, source);
+        assert_eq!(check_in(&p, "app.py", "EFF101"), replaced, "{rel}");
+        p.write(rel, "");
+    }
+    assert_eq!(check_in(&p, "app.py", "EFF101"), kept);
 }
 
 /// `sqlite3.connect` waits on a file only where heki establishes that its argument names one: a

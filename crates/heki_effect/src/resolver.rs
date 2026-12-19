@@ -110,6 +110,7 @@ pub(crate) mod tables {
         pub(crate) KeptAnswerReads = "index ProjectDecls kept answers";
         pub(crate) ElsewhereGlobals = "index ProjectDecls::elsewhere.globals";
         pub(crate) ElsewhereAttrs = "index ProjectDecls::elsewhere.attrs";
+        pub(crate) ElsewhereAttrsInTests = "index ProjectDecls::elsewhere.attrs_in_tests";
         pub(crate) ElsewhereOnInstances = "index ProjectDecls::elsewhere.on_instances";
         pub(crate) ElsewhereUnnamed = "index ProjectDecls::elsewhere.unnamed";
         pub(crate) ElsewhereGlobalsInTests = "index ProjectDecls::elsewhere.globals_in_tests";
@@ -117,6 +118,7 @@ pub(crate) mod tables {
         pub(crate) ElsewhereHandedOn = "index ProjectDecls::elsewhere.handed_on";
         pub(crate) ElsewhereHeld = "index ProjectDecls::elsewhere.held";
         pub(crate) ElsewhereUntypedAttrs = "index ProjectDecls::elsewhere.untyped_attrs";
+        pub(crate) ElsewhereUntypedOnInstances = "index ProjectDecls::elsewhere.untyped_on_instances";
         pub(crate) ElsewhereUntypedCallables = "index ProjectDecls::elsewhere.untyped_callables";
         pub(crate) ElsewhereUntypedAnyCallables = "index ProjectDecls::elsewhere.untyped_any_callables";
         pub(crate) ElsewhereUntypedPastGuard = "index ProjectDecls::elsewhere.untyped_past_guard";
@@ -981,6 +983,11 @@ pub struct StoresElsewhere {
     /// instance of any class ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_attrs: BTreeSet<String>,
+    /// Those of them it stores through a receiver that is neither a project class object nor a
+    /// global of a project module ([`Self::through_globals`]): any instance may hold one of its
+    /// own ([`ProjectDecls::held_on_instances`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub untyped_on_instances: BTreeSet<String>,
     /// Those of them but special methods it stores a function, a class or another object heki
     /// names to through a receiver of no class at all (`cls.get = quiet` in a class decorator,
     /// `obj.save = lambda: None` with `obj` a parameter without an annotation): the lookup of the
@@ -1349,6 +1356,11 @@ pub struct ClassStore {
     /// a call (`C.m = wrap(C.m)`) may still run what the body bound, and is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub named: Option<Box<str>>,
+    /// The fqn of the object whose call gives the value, where it is the module's one store or
+    /// deletion of the name on the class (`Shared.client = Remote()`, also a function's or a
+    /// method's call, [`called_object`]), as [`NamedAttr::body_call`] holds for a class body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<Box<str>>,
     /// The module's one store or deletion of the name on the class is a store that runs on
     /// every path through the module body past the `class` statement: in the module body,
     /// through the class object the statement made, in a block every path to the body's end
@@ -5657,6 +5669,9 @@ pub struct ProjectDecls {
     /// The answers of [`Self::may_have_attr`] so far, by class and attribute; cleared with the
     /// indexes.
     attr_candidates: KeptAnswers<(String, String), bool>,
+    /// The answers of [`Self::held_on_instances`] so far, by class, attribute and the code that
+    /// asks; cleared with the indexes.
+    instance_holds: KeptAnswers<(String, String, Asker), Option<Option<Ty>>>,
     /// The answers of [`Self::found_before_stores`] so far, by class and attribute; cleared
     /// with the indexes.
     found_before_stores: KeptAnswers<(String, String), bool>,
@@ -6267,6 +6282,7 @@ impl ProjectDecls {
             class_constants: Default::default(),
             attr_joins: Default::default(),
             attr_candidates: Default::default(),
+            instance_holds: Default::default(),
             found_before_stores: Default::default(),
             reads_only_stored: Default::default(),
             held_attrs: Default::default(),
@@ -6529,6 +6545,7 @@ impl ProjectDecls {
         self.class_constants.clear();
         self.attr_joins.clear();
         self.attr_candidates.clear();
+        self.instance_holds.clear();
         self.found_before_stores.clear();
         self.reads_only_stored.clear();
         self.held_attrs.clear();
@@ -12176,11 +12193,15 @@ impl ProjectDecls {
     /// ([`Self::class_object_bound`]: `Offline.client = Local()`, `setattr`, another module, a
     /// class decorator) hides it too: on every path once the module ran where the class's own
     /// module body stores it past the `class` statement and nothing else binds it there
-    /// ([`Self::sole_class_store`]), on some paths otherwise. So does a store
-    /// through `cls` in a class method of a class along the MRO ([`ClassStore::on_subclasses`]),
-    /// which may bind it on the instance's class, and a `__getattribute__` along the MRO, which
-    /// runs on every read but `super()`'s. On some paths the getter's value stays, opened
-    /// ([`Ty::opened`]): what a call on it runs may be another object.
+    /// ([`Self::sole_class_store`]), on some paths otherwise. So does a store through `cls` in a
+    /// class method of a class along the MRO ([`ClassStore::on_subclasses`]), which may bind it
+    /// on the instance's class, and a `__getattribute__` along the MRO, which runs on every read
+    /// but `super()`'s. On some paths the getter's value stays, opened ([`Ty::opened`]): what a
+    /// call on it runs may be another object. A store on every path that is the first binding
+    /// along the MRO, of what a call of the class of the getter's return annotation makes, gives
+    /// that annotation ([`Self::stores_annotated`]), as a class body's binding does, joined with
+    /// what code stores on the instances, whose own value a read other than through `super()`
+    /// finds first ([`Self::held_on_instances`]): opened where that is unknown.
     fn member_read(
         &self,
         class: &str,
@@ -12193,13 +12214,18 @@ impl ProjectDecls {
         let mut hiding: Option<&str> = None;
         // Whether code binds the name on a class object on the way, and on every path.
         let mut stored: Option<bool> = None;
+        // Such a store a read finds before any other binding on the way.
+        let mut first_sole: Option<&ClassStore> = None;
         let store_of = |c: &str| self.class(c).and_then(|d| d.class_stores.get(attr));
         let mro = self.mro(class);
         for c in mro.iter().skip(usize::from(skip_self)) {
             if property {
                 if self.class_object_bound(c, attr, asker) {
-                    let sole = self.sole_class_store(c, attr, asker).is_some();
-                    stored = Some(stored.unwrap_or(false) || sole);
+                    let sole = self.sole_class_store(c, attr, asker);
+                    if stored.is_none() && hiding.is_none() {
+                        first_sole = sole;
+                    }
+                    stored = Some(stored.unwrap_or(false) || sole.is_some());
                 }
                 match self.own_binding(c, attr) {
                     Own::Method(key) | Own::Partly(key) | Own::Declared(key)
@@ -12221,12 +12247,28 @@ impl ProjectDecls {
                                 store_of(c).is_some_and(|s| s.on_subclasses)
                             })
                         };
-                        let value = match stored {
-                            Some(true) => None,
-                            Some(false) => value.map(|t| t.opened()),
-                            None if hooked() || on_subclasses() => value.map(|t| t.opened()),
-                            None => value,
+                        // The store a read finds first gives an instance of the class the getter
+                        // is annotated with: the getter's value, as a class body's binding does.
+                        let holds_annotated = || {
+                            (first_sole.zip(getter))
+                                .is_some_and(|(s, d)| self.stores_annotated(s, d, asker))
                         };
+                        let value = match stored {
+                            Some(true) if !holds_annotated() => None,
+                            // Past such a store the name is no property: an instance's own
+                            // value comes first, but not to `super()`.
+                            Some(true) if !skip_self => {
+                                value.map(|t| match self.held_on_instances(class, attr, asker) {
+                                    Some(held) => {
+                                        held.and_then(|h| t.join(&h)).unwrap_or(t.opened())
+                                    }
+                                    None => t,
+                                })
+                            }
+                            _ => value,
+                        };
+                        let open = || stored == Some(false) || hooked() || on_subclasses();
+                        let value = value.map(|t| if open() { t.opened() } else { t });
                         return Some(MemberRead::Declared(value));
                     }
                     Own::Unbound => {}
@@ -12288,12 +12330,6 @@ impl ProjectDecls {
             return Some(value.clone());
         }
         let declared = getter.property_type.as_ref()?;
-        let plain = |class: &str| {
-            ["__new__", "__get__"].into_iter().all(|name| {
-                let read = self.attr_read(class, name);
-                read.bases_known && !read.declared && !read.custom_metaclass
-            })
-        };
         let callee = named.and_then(|n| n.body_call.as_deref());
         let other = callee
             .zip(declared.obj())
@@ -12301,12 +12337,53 @@ impl ProjectDecls {
                 let (callee, annotated) =
                     (self.canonical(callee), self.canonical(&annotated.class));
                 self.is_project_class(&callee)
-                    && plain(&callee)
+                    && self.makes_plain_instances(&callee)
                     && self.is_project_class(&annotated)
                     && !self.is_protocol(&annotated)
                     && !self.derives_from(&callee, &annotated)
             });
         (!other).then(|| value.clone())
+    }
+
+    /// Whether a call of the project class `class` gives an instance of it, which a read of a
+    /// class attribute holding it gives as it is: no class of its MRO defines `__new__` or
+    /// `__get__` (a lazy descriptor), has a metaclass heki does not know, or is a base outside
+    /// the project but a plain one.
+    fn makes_plain_instances(&self, class: &str) -> bool {
+        ["__new__", "__get__"].into_iter().all(|name| {
+            let read = self.attr_read(class, name);
+            read.bases_known && !read.declared && !read.custom_metaclass
+        })
+    }
+
+    /// Whether the store `store` on a class object binds, over the property getter `getter`,
+    /// what a call makes ([`ClassStore::call`]) of the class of the getter's return annotation,
+    /// of a project class deriving from it ([`Self::makes_plain_instances`]), or of a project
+    /// function its declarations say gives one ([`FunctionDecl::declared_return`]), whose name
+    /// holds it wherever code reads it ([`Self::call_rebound`], [`Self::rebound_elsewhere`]:
+    /// a star import, another module's store), for a read in the code `asker` names: a value the
+    /// annotation types, as type checkers hold a class attribute over the property to it.
+    fn stores_annotated(&self, store: &ClassStore, getter: &FunctionDecl, asker: Asker) -> bool {
+        let annotated = getter.property_type.as_ref().and_then(Ty::obj);
+        (store.call.as_deref().zip(annotated)).is_some_and(|(callee, annotated)| {
+            let (callee, annotated) = (self.canonical(callee), self.canonical(&annotated.class));
+            // The class of what the call makes: the class called, or the one the declarations of
+            // a project function no decorator replaces say its call gives (no coroutine).
+            let made = match (self.split_module(&callee)).and_then(|(m, q)| m.functions.get(q)) {
+                Some(d) => (d.declared_return(self, asker))
+                    .filter(|_| d.called_as_defined && !d.definitions_differ)
+                    .and_then(|t| {
+                        let t = d.call_type(t);
+                        (t.obj().filter(|o| !o.open)).map(|o| self.canonical(&o.class))
+                    }),
+                None => Some(callee.clone()),
+            };
+            made.is_some_and(|made| match self.is_project_class(&made) {
+                true => self.makes_plain_instances(&made) && self.derives_from(&made, &annotated),
+                false => made == annotated,
+            }) && !self.call_rebound(&callee, asker)
+                && !self.rebound_elsewhere(&callee, asker)
+        })
     }
 
     /// Whether a read of `attr` on an instance of `class` has the type of what the project's
@@ -12329,7 +12406,7 @@ impl ProjectDecls {
         let key = (class.clone(), attr.to_owned());
         self.kept(&self.attr_joins, key, || {
             let family = self.instance_family(&class);
-            self.join_family(&family, attr)
+            self.join_family(&family, attr, Asker::Tests)
         })
     }
 
@@ -12338,6 +12415,12 @@ impl ProjectDecls {
     /// walk visits each class at most twice, as an instance's class and as a base, however many
     /// subclasses share its bases.
     pub(crate) fn instance_family(&self, class: &str) -> Vec<String> {
+        self.instance_family_for(class, Asker::Tests)
+    }
+
+    /// [`Self::instance_family`] for an instance the code `asker` names holds: production code
+    /// holds none of a subclass only a test module defines ([`Self::direct_subclasses`]).
+    fn instance_family_for(&self, class: &str, asker: Asker) -> Vec<String> {
         let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::instance_family");
         let mut names = vec![self.canonical(class)];
         let mut ids: FxHashMap<String, usize> = FxHashMap::default();
@@ -12349,7 +12432,7 @@ impl ProjectDecls {
             let class = names[id].as_str();
             let mut next: Vec<(String, bool)> = Vec::new();
             if instance {
-                let subclasses = self.direct_subclasses(class, Asker::Tests).iter();
+                let subclasses = self.direct_subclasses(class, asker).iter();
                 next.extend(subclasses.map(|c| (c.clone(), true)));
             }
             if let Some(decl) = self.class(class) {
@@ -14569,11 +14652,12 @@ impl ProjectDecls {
                         .any(|n| self.bound_on_instances(c, d, n, asker))
             })
         };
-        // A function or a class stored under such a name through a receiver of no class, which
-        // may be an instance or the class object of any class (R1, [`Self::callable_stored_untyped`]):
-        // of the library class, or of one whose state it keeps (a mounted adapter, a client's
-        // transport), whose rows' names its methods then run.
-        let untyped = |n: &str| self.callable_stored_untyped(n, asker);
+        // A value that may be a callable stored under such a name through a receiver of no
+        // project class (no annotation, `Any`, a protocol, a union of such, a library class),
+        // which may be an instance or the class object of any class (R1,
+        // [`Self::any_callable_stored_untyped`]): of the library class, or of one whose state it
+        // keeps (a mounted adapter, a client's transport), whose rows' names its methods then run.
+        let untyped = |n: &str| self.any_callable_stored_untyped(n, asker);
         own.clone().any(binds)
             || own.clone().any(on_instances)
             || names.iter().any(|n| self.lookup_rebound(before, n, asker))
@@ -18866,6 +18950,20 @@ fn class_attrs_rebound(
         statements: import_targets,
     };
     let globals = GlobalStores::of(&input.ir.functions);
+    // Whether every name the module imports a target under binds what the import bound wherever
+    // code reads it ([`ModuleDecls::fixed_import`]), by target: one pass over the imports, made
+    // at the first store that needs it.
+    let fixed_targets = std::cell::OnceCell::new();
+    let fixed_target = |target: &str| {
+        let fixed = fixed_targets.get_or_init(|| {
+            let mut fixed: FxHashMap<&str, bool> = FxHashMap::default();
+            for (name, target) in &decls.imports {
+                *fixed.entry(target.as_str()).or_insert(true) &= decls.fixed_import(name).is_some();
+            }
+            fixed
+        });
+        fixed.get(target).copied().unwrap_or(false)
+    };
     let mut rebound = FxHashSet::default();
     let mut on_class: FxHashMap<(String, String), Vec<ClassStore>> = FxHashMap::default();
     let mut swaps: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
@@ -18990,8 +19088,13 @@ fn class_attrs_rebound(
                         let named = value.and_then(|v| {
                             stored_object(input, shape, v, decls, &globals, import_targets)
                         });
+                        let call = value.and_then(|v| {
+                            let fixed = &|t: &str| fixed_target(t);
+                            called_object(input, shape, v, decls, &globals, import_targets, fixed)
+                        });
                         let store = ClassStore {
                             named: named.map(String::into_boxed_str),
+                            call: call.map(String::into_boxed_str),
                             every_path,
                             on_subclasses: through == Through::Receiver,
                         };
@@ -19240,6 +19343,45 @@ fn stored_object(
         }
         _ => sentinels::named_value(shape, value, decls, globals),
     }
+}
+
+/// The fqn of the object whose call gives `value` (`Remote()`, `service.Remote()`,
+/// `Factory.remote()`), read as [`stored_object`] reads a stored object: a class or a function
+/// the module defines and binds once, or what an import binds where no name the module imports
+/// it under is bound again ([`ModuleDecls::fixed_import`]: a store, a `global` store or `del` in
+/// a function, `exec`, `globals()`, a star import; `fixed_target` of the import's target), so the
+/// call made what the name names.
+fn called_object(
+    input: &ModuleInput<'_>,
+    shape: &FnShape<'_>,
+    value: VarId,
+    decls: &ModuleDecls,
+    globals: &GlobalStores<'_>,
+    import_targets: &FxHashMap<Span, String>,
+    fixed_target: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    let def = |v: VarId| shape.inst(shape.copy_root(v));
+    let named = |v: VarId| stored_object(input, shape, v, decls, globals, import_targets);
+    // The object called, and the value it is read through.
+    let (object, read) = match &def(value)?.kind {
+        InstKind::Call {
+            callee_var: Some(f),
+            ..
+        } => match &def(*f)?.kind {
+            InstKind::AttrLoad { obj, .. } => (named(*f)?, *obj),
+            _ => (named(*f)?, *f),
+        },
+        InstKind::MethodCall { recv, method, .. } => (format!("{}.{method}", named(*recv)?), *recv),
+        _ => return None,
+    };
+    let fixed = match def(read) {
+        Some(Inst {
+            kind: InstKind::Import { .. },
+            span,
+        }) => import_targets.get(span).is_some_and(|t| fixed_target(t)),
+        _ => true,
+    };
+    fixed.then_some(object)
 }
 
 /// The names the namespace binds when `value`, stored in the attribute `attr` of the receiver

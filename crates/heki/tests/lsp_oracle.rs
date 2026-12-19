@@ -201,6 +201,8 @@ const PROP_BASE: &str = "import requests\n\n\nclass Remote:\n    def send(self):
 const PROP_SUB: &str = "from pkg.prop_base import Service\n\n\nclass Offline(Service):\n    pass\n";
 const PROP_SUB_STORED: &str = "from pkg.prop_base import Local, Service\n\n\nclass Offline(Service):\n    pass\n\n\nOffline.client = Local()\n";
 const PROP_STORE: &str = "from pkg.prop_base import Local\nfrom pkg.prop_sub import Offline\n\nOffline.client = Local()\n";
+const PROP_STORE_INSTANCE: &str = "from pkg.prop_base import Local\nfrom pkg.prop_sub import Offline\n\n\ndef quiet(offline: Offline) -> None:\n    offline.client = Local()\n";
+const PROP_SUB_STORED_REMOTE: &str = "from pkg.prop_base import Remote, Service\n\n\nclass Offline(Service):\n    pass\n\n\nOffline.client = Remote()\n";
 const PROP_SUB_BOUND: &str =
     "from pkg.prop_base import Local, Service\n\n\nclass Offline(Service):\n    client = Local()\n";
 const PROP_USE: &str =
@@ -3670,6 +3672,7 @@ fn steps_declared_types() -> Vec<Step> {
     ];
     const PREDICATE: &[(&str, &str)] = &[("pkg/predicate_use.py", "EFF101")];
     const PROP: &[(&str, &str)] = &[("pkg/prop_use.py", "EFF101")];
+    const PROP_HEURISTIC: &[(&str, &str)] = &[("pkg/prop_use.py", "EFF101 [heuristic]")];
     vec![
         Step::new(
             "a coroutine writes to the standard output the stub declares a text stream",
@@ -3981,6 +3984,99 @@ fn steps_declared_types() -> Vec<Step> {
         .absent(PROP),
         Step::new(
             "the subclass's module stores nothing again",
+            vec![save("pkg/prop_sub.py", PROP_SUB)],
+        )
+        .present(PROP),
+        Step::new(
+            "the subclass's module stores what a call of the annotated class makes past the body",
+            vec![save("pkg/prop_sub.py", PROP_SUB_STORED_REMOTE)],
+        )
+        .present(PROP),
+        Step::new(
+            "the annotated class's `__new__` returns another object",
+            vec![save(
+                "pkg/prop_base.py",
+                &PROP_BASE.replace(
+                    "class Remote:\n",
+                    "class Remote:\n    def __new__(cls):\n        return Local()\n\n",
+                ),
+            )],
+        )
+        .absent(PROP),
+        Step::new(
+            "the annotated class makes its own instances again",
+            vec![save("pkg/prop_base.py", PROP_BASE)],
+        )
+        .present(PROP),
+        Step::new(
+            "another file stores another class on an instance of the subclass",
+            vec![save("pkg/prop_store.py", PROP_STORE_INSTANCE)],
+        )
+        .present(PROP_HEURISTIC),
+        Step::new(
+            "the other file updates the namespace of the instance from a mapping",
+            vec![save(
+                "pkg/prop_store.py",
+                &PROP_STORE_INSTANCE.replace(
+                    "offline.client = Local()",
+                    "vars(offline).update({\"client\": Local()})",
+                ),
+            )],
+        )
+        .present(PROP_HEURISTIC),
+        Step::new(
+            "the other file stores the annotated class on the instance",
+            vec![save(
+                "pkg/prop_store.py",
+                &PROP_STORE_INSTANCE.replace("Local", "Remote"),
+            )],
+        )
+        .present(PROP),
+        Step::new(
+            "a test file updates the namespace of an instance from a mapping",
+            vec![Action::Create(
+                "tests/test_prop_store.py",
+                PROP_STORE_INSTANCE.replace(
+                    "offline.client = Local()",
+                    "vars(offline).update({\"client\": Local()})",
+                ),
+            )],
+        )
+        .present(PROP),
+        Step::new(
+            "the other file makes the same update",
+            vec![save(
+                "pkg/prop_store.py",
+                &PROP_STORE_INSTANCE.replace(
+                    "offline.client = Local()",
+                    "vars(offline).update({\"client\": Local()})",
+                ),
+            )],
+        )
+        .present(PROP_HEURISTIC),
+        Step::new(
+            "the other file stores another class through a parameter without an annotation",
+            vec![save(
+                "pkg/prop_store.py",
+                &PROP_STORE_INSTANCE.replace("offline: Offline", "offline"),
+            )],
+        )
+        .present(PROP_HEURISTIC),
+        Step::new(
+            "the other file stores it under a name heki cannot read",
+            vec![save(
+                "pkg/prop_store.py",
+                "def fill(offline, name, value) -> None:\n    setattr(offline, name, value)\n",
+            )],
+        )
+        .present(PROP_HEURISTIC),
+        Step::new(
+            "the other file stores nothing on the instance",
+            vec![save("pkg/prop_store.py", "from pkg.prop_sub import Offline\n")],
+        )
+        .present(PROP),
+        Step::new(
+            "the subclass's module stores nothing once more",
             vec![save("pkg/prop_sub.py", PROP_SUB)],
         )
         .present(PROP),
@@ -6326,8 +6422,8 @@ fn steps_library_state_unfollowed() -> Vec<Step> {
 /// decorator that returns a subclass overriding `request` leaves every session's claim open (any
 /// session may be an instance of the subclass, as for a subclass binding `request` itself), so
 /// does a helper storing `send` on a session it is handed once the decorator returns its class
-/// again, also through a parameter without an annotation, which may hold any session, and both
-/// claims hold once the helper stores data.
+/// again, also through a parameter without an annotation or a protocol types, which may hold any
+/// session, and both claims hold once the helper stores data.
 fn steps_library_state_replaced() -> Vec<Step> {
     const KEEPS: &str = "def offline(cls):\n    return cls\n";
     const AWAY: &str = "import requests\n\n\ndef offline(cls):\n    class Offline(cls):\n        def request(self, method, url, **kwargs):\n            return requests.Response()\n\n    return Offline\n";
@@ -6336,6 +6432,13 @@ fn steps_library_state_replaced() -> Vec<Step> {
     const DATA: &str = "import requests\n\n\ndef configure(session: requests.Session):\n    session.verify = False\n";
     let sends = DATA.replace("session.verify = False", "session.send = print");
     let untyped = |text: &str| text.replace("session: requests.Session", "session");
+    let protocol = |text: &str| {
+        text.replace(
+            "def configure(session: requests.Session)",
+            "class Client(Protocol):\n    send: Callable\n    verify: bool\n\n\ndef configure(session: Client)",
+        )
+        .replace("import requests\n", "from typing import Callable, Protocol\n")
+    };
     vec![
         Step::new(
             "the decorator returns its class and the helper stores data",
@@ -6382,6 +6485,19 @@ fn steps_library_state_replaced() -> Vec<Step> {
         Step::new(
             "the helper stores data through it",
             vec![save("pkg/replst_configure.py", &untyped(DATA))],
+        )
+        .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
+        Step::new(
+            "the helper stores `send` through a parameter a protocol types",
+            vec![save("pkg/replst_configure.py", &protocol(&sends))],
+        )
+        .reported(
+            "pkg/replst_use.py",
+            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
+        ),
+        Step::new(
+            "the helper stores data through it",
+            vec![save("pkg/replst_configure.py", &protocol(DATA))],
         )
         .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
     ]
