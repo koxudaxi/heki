@@ -248,3 +248,187 @@ fn a_discarded_expression_is_no_binding() {
         found(&p)
     );
 }
+
+/// The contracts naming what [`READS`] reads, one per line of it, and [`REBINDS`].
+const NAMED_READS: &str = r#"[lint]
+select = ["EFF201", "IMP201", "MUT203", "MUT204"]
+
+[[effect-boundaries]]
+name = "environment"
+scopes = ["pkg.*"]
+forbid = ["reads-environment"]
+forbid-reads = ["pkg.store.CACHE", "os.sep"]
+
+[[read-owners]]
+name = "state"
+targets = ["pkg.store.CACHE", "pkg.store.Model.KIND", "os.sep"]
+allowed-readers = ["pkg.store"]
+
+[[call-owners]]
+name = "build"
+targets = ["pkg.store.build", "pkg.store.Model", "pkg.sub.helper"]
+allowed-callers = ["pkg.store"]
+references = "all"
+
+[[import-boundaries]]
+name = "impl"
+importers = ["pkg.*"]
+forbid-imports = ["pkg.sub._impl"]
+module-reads = "report"
+"#;
+
+const READS: &str = r#"import os
+import sys
+from os import environ
+
+import pkg.store
+from pkg import store, sub
+from pkg.store import Model, build
+
+
+def by_module():
+    return os.environ.get("HOME")
+
+
+def by_item():
+    return os.environ["HOME"]
+
+
+def by_name():
+    return environ.get("HOME")
+
+
+def platform():
+    return sys.platform
+
+
+def separator():
+    return os.sep
+
+
+def cache():
+    return store.CACHE
+
+
+def cache_by_package():
+    return pkg.store.CACHE
+
+
+def cache_by_getattr():
+    return getattr(store, "CACHE")
+
+
+def kind():
+    return Model.KIND
+
+
+def handed_on():
+    return [build, Model]
+
+
+def module_by_value():
+    return sub._impl
+
+
+def imported_again():
+    return sub.helper
+"#;
+
+/// What a module caching the names its `__getattr__` serves adds to [`READS`].
+const CACHES_NAMES: &str = r#"
+
+def __getattr__(name):
+    value = store.build()
+    globals()[name] = value
+    return value
+"#;
+
+/// `swap` binds `store` to another module, so `cache` reads the name of either.
+const REBINDS: &str = r#"from pkg import other, store
+
+
+def swap():
+    global store
+    store = other
+
+
+def cache():
+    return store.CACHE
+"#;
+
+/// A module that may bind its import names again (`globals()[name] = value`, or `global` in a
+/// function) reads through them what the imports bound, as its calls do: a contract reports the
+/// same reads as in a module that binds them once, each as heuristic.
+#[test]
+fn a_read_through_an_import_name_the_module_may_bind_again_is_a_read() {
+    let p = Project::new("binding_reads_rebound_import");
+    p.write("heki.toml", NAMED_READS)
+        .write("pkg/__init__.py", "")
+        .write(
+            "pkg/sub/__init__.py",
+            "from pkg.store import build as helper\nfrom pkg.sub import _impl\n",
+        )
+        .write("pkg/sub/_impl.py", "LIMIT = 1\n")
+        .write("pkg/other.py", "CACHE = {}\n")
+        .write(
+            "pkg/store.py",
+            "CACHE = {}\n\n\nclass Model:\n    KIND = 1\n\n\ndef build():\n    return 1\n",
+        )
+        .write("pkg/plain.py", READS)
+        .write("pkg/lazy.py", &format!("{READS}{CACHES_NAMES}"))
+        .write("pkg/rebinds.py", REBINDS);
+    let (code, stdout, stderr) = p.check(&["--output-format", "json", "pkg"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let of = |file: &str| -> Vec<(u64, u64, String, String)> {
+        let mut out: Vec<_> = (diags.iter())
+            .filter(|d| d["path"].as_str().unwrap().ends_with(file))
+            .map(|d| {
+                assert_eq!(d["certainty"], "heuristic", "{d}");
+                (
+                    d["line"].as_u64().unwrap(),
+                    d["column"].as_u64().unwrap(),
+                    d["rule_code"].as_str().unwrap().to_owned(),
+                    d["message"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let rules = |found: &[(u64, u64, String, String)]| -> Vec<(u64, String)> {
+        found.iter().map(|(l, _, r, _)| (*l, r.clone())).collect()
+    };
+    let plain = of("plain.py");
+    let expected = [
+        (3, "EFF201"),
+        (11, "EFF201"),
+        (15, "EFF201"),
+        (19, "EFF201"),
+        (23, "EFF201"),
+        (27, "EFF201"),
+        (27, "MUT203"),
+        (31, "EFF201"),
+        (31, "MUT203"),
+        (35, "EFF201"),
+        (35, "MUT203"),
+        (39, "EFF201"),
+        (39, "MUT203"),
+        (43, "MUT203"),
+        (43, "MUT204"),
+        (47, "MUT204"),
+        (47, "MUT204"),
+        (51, "IMP201"),
+        (55, "MUT204"),
+    ]
+    .map(|(line, rule)| (line, rule.to_owned()));
+    assert_eq!(rules(&plain), expected, "{plain:#?}");
+    let lazy: Vec<_> = (of("lazy.py").into_iter())
+        .filter(|(line, ..)| *line <= 55)
+        .collect();
+    assert_eq!(lazy, plain);
+    assert_eq!(
+        rules(&of("rebinds.py")),
+        [(10, "EFF201".to_owned()), (10, "MUT203".to_owned())]
+    );
+}
