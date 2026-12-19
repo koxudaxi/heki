@@ -2634,13 +2634,16 @@ async def alias_found_past_a_plain_base():
 /// bound on any class or instance: the lookup of that name runs it or the method. Through a
 /// class decorator's parameter it is bound on the classes the decorator is applied to and a
 /// call hands it by name. Through a helper no call hands a class it is bound on any. So is a
-/// `Callable`, and a parameter of the helper of no class or of any class, also joined with a
-/// fallback, which its default or a caller may make a function. Another name, and a value of no
-/// named object (a constant, a parameter of a class that is none), leave the method the one that
-/// runs.
-const UNTYPED_STORES: &str = r#"import time
+/// `Callable`, and a parameter of the helper of no class, of any class or of a protocol, also
+/// joined with a fallback, which its default or a caller may make a function, an item, an
+/// element or an attribute of one, what a method of one returns, and a parameter of an
+/// enclosing function the helper reads. Another name, and a value of no named object (a
+/// constant, a parameter of a class that is none, a captured constant, a value of any class a
+/// library call returns), leave the method the one that runs.
+const UNTYPED_STORES: &str = r#"import json
+import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Protocol
 
 
 def quiet(self):
@@ -2691,6 +2694,37 @@ def install_any(obj, callback: Any):
     obj.stop = callback
 
 
+class Callback(Protocol):
+    def __call__(self) -> None: ...
+
+
+def install_items(obj, callback: Callback, *args, **kwargs):
+    obj.fetch = kwargs["fetch"]
+    obj.pull = args[0]
+    obj.push = kwargs.get("push", quiet)
+    obj.pause = callback
+
+
+def install_each(obj, callbacks, options):
+    for callback in callbacks:
+        obj.drain = callback
+    obj.resume = options.on_resume
+
+
+def make_installer(hook):
+    count = 0
+
+    def install_close(obj):
+        obj.restart = hook
+        obj.rewind = count
+
+    return install_close
+
+
+def install_loaded(obj, text):
+    obj.seek = json.loads(text)
+
+
 class Remote:
     def get(self):
         time.sleep(1)
@@ -2723,6 +2757,33 @@ class Remote:
         time.sleep(1)
 
     def stop(self):
+        time.sleep(1)
+
+    def fetch(self):
+        time.sleep(1)
+
+    def pull(self):
+        time.sleep(1)
+
+    def push(self):
+        time.sleep(1)
+
+    def pause(self):
+        time.sleep(1)
+
+    def drain(self):
+        time.sleep(1)
+
+    def resume(self):
+        time.sleep(1)
+
+    def restart(self):
+        time.sleep(1)
+
+    def rewind(self):
+        time.sleep(1)
+
+    def seek(self):
         time.sleep(1)
 
 
@@ -2800,6 +2861,36 @@ async def stored_a_parameter_or_a_fallback(remote: Remote):
 
 async def stored_a_parameter_of_any_class(remote: Remote):
     remote.stop()  # EFF101 [heuristic]
+
+
+async def stored_an_item_of_a_parameter(remote: Remote):
+    install_items(remote, quiet, quiet, fetch=quiet)
+    remote.fetch()  # EFF101 [heuristic]
+    remote.pull()  # EFF101 [heuristic]
+    remote.push()  # EFF101 [heuristic]
+
+
+async def stored_a_parameter_of_a_protocol(remote: Remote):
+    remote.pause()  # EFF101 [heuristic]
+
+
+async def stored_an_element_or_an_attribute_of_a_parameter(remote: Remote, options):
+    install_each(remote, [quiet], options)
+    remote.drain()  # EFF101 [heuristic]
+    remote.resume()  # EFF101 [heuristic]
+
+
+async def stored_a_captured_parameter(remote: Remote):
+    make_installer(quiet)(remote)
+    remote.restart()  # EFF101 [heuristic]
+
+
+async def stored_a_captured_constant(remote: Remote):
+    remote.rewind()  # EFF101
+
+
+async def stored_a_value_a_library_call_returns(remote: Remote):
+    remote.seek()  # EFF101
 
 
 def write_record(self):
