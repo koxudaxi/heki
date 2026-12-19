@@ -1083,7 +1083,14 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     into.param_calls = None;
     into.mutates_params |= other.mutates_params;
     // Typed only where both definitions type it.
-    into.typed_params &= other.typed_params;
+    into.typed_param_classes.retain(|p, classes| {
+        other.typed_param_classes.get(p).is_some_and(|more| {
+            classes.extend(more.iter().cloned());
+            classes.sort();
+            classes.dedup();
+            true
+        })
+    });
     into.escapes_params |= other.escapes_params;
     into.consumes_params |= other.consumes_params;
     into.iterates_params |= other.iterates_params;
@@ -2624,10 +2631,10 @@ impl<'a> Extractor<'a> {
         ex.returned_flows = returned.flows;
         ex.returned_tuples = returned.tuples;
         ex.find_hand_memo();
-        ex.summary.typed_params = (0..64u32)
+        ex.summary.typed_param_classes = (0..64u8)
             .zip(&f.params)
-            .filter(|(_, p)| ex.typed_by_project(p.var))
-            .fold(0, |acc, (i, _)| acc | 1u64 << i);
+            .filter_map(|(i, p)| Some((i, ex.typed_project_classes(p.var)?)))
+            .collect();
         ex
     }
 
@@ -3222,16 +3229,23 @@ impl<'a> Extractor<'a> {
 
     /// Whether `var` holds an instance of a project class, or of a member of a union each member
     /// of which is a project class or `None`: the typed write sites of the object then name
-    /// every class it may be, as for a lone class ([`EffectSummary::typed_params`]).
-    fn typed_by_project(&self, var: VarId) -> bool {
+    /// every class it may be, as for a lone class ([`EffectSummary::typed_param_classes`]): the
+    /// project classes, sorted.
+    fn typed_project_classes(&self, var: VarId) -> Option<Vec<String>> {
         let project = self.cx.project;
-        match self.val(var) {
-            Some(Val::Inst(c, _)) => project.is_project_class(c),
-            Some(Val::Union(cs)) => cs
+        let mut classes: Vec<String> = match self.val(var)? {
+            Val::Inst(c, _) => vec![c.clone()],
+            Val::Union(cs) => cs
                 .iter()
-                .all(|c| c == "builtins.NoneType" || project.is_project_class(c)),
-            _ => false,
-        }
+                .filter(|c| *c != "builtins.NoneType")
+                .cloned()
+                .collect(),
+            _ => return None,
+        };
+        classes.sort();
+        classes.dedup();
+        let project_only = classes.iter().all(|c| project.is_project_class(c));
+        project_only.then_some(classes)
     }
 
     /// The project classes `var` may be an instance of: one, or a protocol with the classes

@@ -1173,6 +1173,229 @@ fn the_code_of_a_class_statement_the_module_body_runs_is_the_classs() {
     );
 }
 
+const TYPED_MODEL: &str = r#"from typing import Any
+
+
+class Model:
+    def __init__(self) -> None:
+        self._data: dict[str, int] = {}
+        self._other: dict[str, int] = {}
+
+    def _write(self, v: int) -> None:
+        self._data = {"v": v}
+
+
+def poke(model: Any) -> None:
+    model._data = {}
+"#;
+
+const TYPED_STORE: &str = r#"from typing import Any
+
+from pkg.model import Model
+
+
+class Store:
+    def replace(self, model: Model, v: int) -> None:
+        model._write(v)
+
+    def replace_other(self, model: Model, other: Any) -> None:
+        model._write(1)
+        other._other = {}
+"#;
+
+const TYPED_PHASES: &str = r#"from typing import Any, Protocol
+
+from pkg.model import Model, poke
+
+
+class DStore(Protocol):
+    def replace(self, model: Any, v: int) -> None:
+        """Replace."""
+
+    def replace_other(self, model: Any, other: Any) -> None:
+        """Replace."""
+
+
+def rewrite(store: DStore, model: Any, v: int) -> None:
+    store.replace(model, v)
+
+
+def rewrite_twice(store: DStore, model: Any) -> None:
+    rewrite(store, model, 3)
+
+
+def rewrite_other(store: DStore, model: Any, other: Any) -> None:
+    store.replace_other(model, other)
+
+
+def untyped_writer(model: Any) -> None:
+    poke(model)
+
+
+def through_untyped_writer(model: Any) -> None:
+    untyped_writer(model)
+
+
+class Writer:
+    def __init__(self, store: DStore) -> None:
+        self._store = store
+
+    def through_helper(self, model: Model) -> None:
+        rewrite(self._store, model, 1)
+
+    def through_two_helpers(self, model: Model) -> None:
+        rewrite_twice(self._store, model)
+
+    def directly(self, model: Model) -> None:
+        self._store.replace(model, 2)
+
+    def other_untyped(self, model: Model, other: Model) -> None:
+        rewrite_other(self._store, model, other)
+
+    def untyped_callee(self, model: Model) -> None:
+        through_untyped_writer(model)
+"#;
+
+#[test]
+fn a_typed_callees_write_through_an_untyped_helper_is_not_the_callers() {
+    let run = |attribution: &str| {
+        let p = Project::new(&format!("attribution_typed_callee_{}", attribution.len()));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"private\"\ntargets = [{{ classes = \"pkg.model.Model\", attributes = \"_*\" }}]\nforbidden-writers = [\"pkg.parser.*\"]\nown-receiver = \"allow\"\nfresh-objects = \"allow\"\n{attribution}"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/model.py", TYPED_MODEL)
+        .write("pkg/parser/__init__.py", "")
+        .write("pkg/parser/store.py", TYPED_STORE)
+        .write("pkg/parser/_phases.py", TYPED_PHASES);
+        reports(&p)
+    };
+    // `through_helper`, `through_two_helpers` and `directly` hand the model to `Store.replace`,
+    // which types it: its own write is judged there, not charged to the caller. The helper that
+    // hands on a parameter the callee does not type, and the untyped writer, stay reported.
+    let other = report(
+        "pkg/parser/_phases.py",
+        48,
+        9,
+        "MUT201",
+        "`Writer.other_untyped` writes `pkg.model.Model._other` (through a helper) via `pkg.parser._phases.rewrite_other` inside the forbidden writers of `private`",
+    );
+    let untyped = report(
+        "pkg/parser/_phases.py",
+        51,
+        9,
+        "MUT201",
+        "`Writer.untyped_callee` writes `pkg.model.Model._data` (through a helper) via `pkg.parser._phases.through_untyped_writer` inside the forbidden writers of `private`",
+    );
+    assert_eq!(
+        run("attribution = \"lexical\"\n"),
+        vec![other.clone(), untyped.clone()]
+    );
+    // Call-graph attribution also judges the typed callee's own sites.
+    assert_eq!(
+        run(""),
+        vec![
+            other,
+            untyped,
+            report(
+                "pkg/parser/store.py",
+                8,
+                9,
+                "MUT201",
+                "`Store.replace` writes `pkg.model.Model._data` (by attribute) via `pkg.model.Model._write` inside the forbidden writers of `private`"
+            ),
+            report(
+                "pkg/parser/store.py",
+                11,
+                9,
+                "MUT201",
+                "`Store.replace_other` writes `pkg.model.Model._data` (by attribute) via `pkg.model.Model._write` inside the forbidden writers of `private`"
+            ),
+        ]
+    );
+}
+
+const TYPED_CLASSES: &str = r#"class Record:
+    dirty: bool = False
+
+    def mark_dirty(self):
+        self.dirty = True
+
+
+class Invoice(Record):
+    total: int = 0
+
+
+class Rush(Invoice):
+    pass
+
+
+def _mark_base(record: Record):
+    record.mark_dirty()
+
+
+def _mark_target(invoice: Invoice):
+    invoice.mark_dirty()
+
+
+def _mark_sub(rush: Rush):
+    rush.mark_dirty()
+
+
+def _base_helper(obj):
+    _mark_base(obj)
+
+
+def _target_helper(obj):
+    _mark_target(obj)
+
+
+def _sub_helper(obj):
+    _mark_sub(obj)
+
+
+def base_typed(invoice: Invoice):
+    _base_helper(invoice)
+
+
+def target_typed(invoice: Invoice):
+    _target_helper(invoice)
+
+
+def sub_typed(rush: Rush):
+    _sub_helper(rush)
+"#;
+
+#[test]
+fn a_callee_typed_with_a_base_class_of_the_target_is_still_followed_through_a_helper() {
+    let run = |attribution: &str| {
+        let p = Project::new(&format!("attribution_typed_base_{}", attribution.len()));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"billing\"\ntargets = [\"pkg.m.Invoice.dirty\"]\nforbidden-writers = [\"pkg.m\"]\n{attribution}"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/m.py", TYPED_CLASSES);
+        reports(&p)
+    };
+    // Typed with the target's class or a subclass, the callee's own write is judged there; typed
+    // with `Record`, a base class, it is no write of `Invoice.dirty` that heki judges there.
+    let base = report(
+        "pkg/m.py",
+        41,
+        5,
+        "MUT201",
+        "`base_typed` writes `pkg.m.Invoice.dirty` (through a helper) via `pkg.m._base_helper` inside the forbidden writers of `billing`",
+    );
+    assert_eq!(run("attribution = \"lexical\"\n"), vec![base.clone()]);
+    assert_eq!(run(""), vec![base]);
+}
+
 const NAMED_CONFIG: &str = r#"[project]
 name = "t"
 

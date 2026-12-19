@@ -4379,7 +4379,7 @@ pub(crate) fn entry_changes_at_call(
         }
     }
     if o.rare().param_entries != 0 {
-        let untied_attr = callee.typed_params & bit(i) == 0
+        let untied_attr = !callee.types_param(i)
             && o.instance_classes().next().is_none()
             && paths
                 .iter()
