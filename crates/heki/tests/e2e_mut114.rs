@@ -6753,11 +6753,134 @@ fn mut114_a_method_another_class_binds_has_an_open_receiver() {
         .collect();
     reports.sort_unstable_by_key(|r| (r.0, r.2));
     assert_eq!(reports, expected, "{diags:#?}");
-    let open = vec!["Every implementation: receiver-class-not-established".to_owned()];
+    // The receiver may be another object: a call through it may run code heki does not list.
+    let open = vec!["Every implementation: incomplete-targets".to_owned()];
     let premises: Vec<(String, String, Vec<String>)> = open_premise_reports(&p)
         .into_iter()
         .filter(|(_, certainty, _)| certainty == "heuristic")
         .collect();
     let heuristic = |qualname: &str| (qualname.to_owned(), "heuristic".to_owned(), open.clone());
     assert_eq!(premises, vec![heuristic("Store.export"); 5]);
+}
+
+/// A class outside the method's family takes `Store.export` after its body or through a call:
+/// each module below holds `BORROWED_STORE`'s class (line 10 changes the cached list) with the
+/// lines that hand the method a receiver of another class.
+const TAKEN_ELSEWHERE: &[(&str, &str, &str)] = &[
+    // A store on the class object after its body.
+    (
+        "pkg/stored.py",
+        "",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n\nLive.export = Store.export\n",
+    ),
+    // A method passing its own `self` to the method read off the class.
+    (
+        "pkg/own_self.py",
+        "",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n    def dump(self):\n        Store.export(self)\n",
+    ),
+    // The same store by `setattr`.
+    (
+        "pkg/set_store.py",
+        "",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n\nsetattr(Live, \"export\", Store.export)\n",
+    ),
+    // A dataclass field whose default the class keeps as its attribute.
+    (
+        "pkg/field_store.py",
+        "from dataclasses import dataclass, field\n",
+        "@dataclass\nclass Live:\n    export: object = field(default=Store.export, init=False)\n\n    def rows(self, key):\n        return [key]\n",
+    ),
+    // A class decorator storing it on the class it gets.
+    (
+        "pkg/decorated_store.py",
+        "",
+        "def borrow(cls):\n    cls.export = Store.export\n    return cls\n",
+    ),
+    // A static method of a class it gets, which any object may be passed to.
+    (
+        "pkg/static_copy.py",
+        "",
+        "def borrow(cls):\n    cls.dump = staticmethod(Store.export)\n    return cls\n",
+    ),
+];
+
+/// Another module stores the method on a class of the store's module.
+const PATCHER: &str =
+    "import pkg.patched_store as store\n\nstore.Live.export = store.Store.export\n";
+
+/// A class of another module binds the method read through the module's dotted path.
+const DOTTED_LIVE: &str = r#"import pkg.dotted_store
+
+
+class Live:
+    dump = pkg.dotted_store.Store.export
+
+    def rows(self, key):
+        return [key]
+"#;
+
+/// The neighbours that keep the receiver: a subclass passing its own `self`, a call on a new
+/// instance, a read of the method's name, and bindings under `if TYPE_CHECKING:`.
+const TAKEN_IN_FAMILY: &str = r#"class Sub(Store):
+    def dump(self):
+        Store.export(self)
+
+
+class Commands:
+    label = Store.export.__name__
+    if TYPE_CHECKING:
+        export = Store.export
+
+
+if TYPE_CHECKING:
+    Commands.dump = Store.export
+
+
+def go():
+    Store().export()
+"#;
+
+#[test]
+fn mut114_a_method_code_hands_a_receiver_of_another_class_has_an_open_receiver() {
+    let p = Project::new("mut114_taken_methods");
+    p.write("pkg/__init__.py", "");
+    for (path, head, tail) in TAKEN_ELSEWHERE {
+        p.write(path, &format!("{head}{BORROWED_STORE}\n\n{tail}"));
+    }
+    p.write(
+        "pkg/patched_store.py",
+        &format!("{BORROWED_STORE}\n\nclass Live:\n    pass\n"),
+    );
+    p.write("pkg/patcher.py", PATCHER);
+    p.write("pkg/dotted_store.py", BORROWED_STORE);
+    p.write("pkg/dotted_live.py", DOTTED_LIVE);
+    p.write(
+        "pkg/kept.py",
+        &format!("from typing import TYPE_CHECKING\n{BORROWED_STORE}\n\n{TAKEN_IN_FAMILY}"),
+    );
+    let expected: &[(&str, u64, &str)] = &[
+        ("pkg/decorated_store.py", 10, "heuristic"),
+        ("pkg/dotted_store.py", 10, "heuristic"),
+        ("pkg/field_store.py", 11, "heuristic"),
+        ("pkg/kept.py", 11, "exact"),
+        ("pkg/own_self.py", 10, "heuristic"),
+        ("pkg/patched_store.py", 10, "heuristic"),
+        ("pkg/set_store.py", 10, "heuristic"),
+        ("pkg/static_copy.py", 10, "heuristic"),
+        ("pkg/stored.py", 10, "heuristic"),
+    ];
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let mut reports: Vec<(&str, u64, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    reports.sort_unstable();
+    assert_eq!(reports, expected, "{diags:#?}");
 }
