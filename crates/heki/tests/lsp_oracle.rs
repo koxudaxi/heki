@@ -7451,6 +7451,63 @@ fn steps_class_bodies() -> Vec<Step> {
     ]
 }
 
+const BLOCKING_USER: &str =
+    "from pkg.mid import helper\n\n\nasync def other(url):\n    return helper(url)\n";
+
+/// Edits that leave a file's checks to the round without summarizing it again: the files that
+/// only show places of the edited file (the chain through `pkg.mid` to the async callers) move
+/// with a comment line in the leaf, a local assignment in the middle module, a new caller and
+/// its deletion; each step must equal a fresh `heki check`.
+fn steps_recheck_split() -> Vec<Step> {
+    vec![
+        Step::new(
+            "the leaf starts blocking",
+            vec![save("pkg/low.py", LOW_BLOCKING)],
+        )
+        .present(&[("pkg/top.py", "EFF101")]),
+        Step::new(
+            "a comment line at the top of the leaf moves the chain",
+            vec![save("pkg/low.py", &format!("# network\n{LOW_BLOCKING}"))],
+        )
+        .present(&[("pkg/top.py", "EFF101")]),
+        Step::new(
+            "a local assignment in the leaf",
+            vec![save(
+                "pkg/low.py",
+                &format!(
+                    "# network\n{}",
+                    LOW_BLOCKING
+                        .replace("return requests", "reply = requests")
+                        .replace("(url)\n", "(url)\n    return reply\n")
+                ),
+            )],
+        )
+        .present(&[("pkg/top.py", "EFF101")]),
+        Step::new(
+            "a comment line at the top of the middle module",
+            vec![save("pkg/mid.py", &format!("# helpers\n{MID}"))],
+        )
+        .present(&[("pkg/top.py", "EFF101")]),
+        Step::new(
+            "a new caller of the middle module",
+            vec![Action::Create("pkg/other.py", BLOCKING_USER.to_owned())],
+        )
+        .present(&[("pkg/top.py", "EFF101"), ("pkg/other.py", "EFF101")]),
+        Step::new(
+            "the comment and the assignment leave the leaf",
+            vec![save("pkg/low.py", LOW_BLOCKING)],
+        )
+        .present(&[("pkg/other.py", "EFF101")]),
+        Step::new(
+            "the new caller is deleted",
+            vec![Action::Delete("pkg/other.py")],
+        )
+        .present(&[("pkg/top.py", "EFF101")]),
+        Step::new("the leaf stops blocking", vec![save("pkg/low.py", LOW)])
+            .absent(&[("pkg/top.py", "EFF101")]),
+    ]
+}
+
 fn pass_spec(first: &str) -> String {
     format!(
         "from collections.abc import Callable\nfrom dataclasses import dataclass\n\nfrom pkg.gate_model import Options, Parser\n\n\n@dataclass(frozen=True)\nclass PassSpec:\n    name: str\n    when: Callable[[Options, {first}], bool] | None = None\n"
@@ -18295,9 +18352,27 @@ impl Session {
                 ));
             }
         }
-        if step.propagates && after["dependent_reanalyses"] == before["dependent_reanalyses"] {
+        let edited: BTreeSet<String> = step
+            .actions
+            .iter()
+            .map(|a| match a {
+                Action::Save(rel, _)
+                | Action::Change(rel, _)
+                | Action::Create(rel, _)
+                | Action::Delete(rel)
+                | Action::Close(rel)
+                | Action::Write(rel, _) => self.uri(rel),
+                Action::Configure(_) => self.uri("pyproject.toml"),
+            })
+            .collect();
+        // A file the edit reaches is analyzed again, or only checked again and published.
+        let reached = after["dependent_reanalyses"] != before["dependent_reanalyses"]
+            || self.lsp.publications[first..]
+                .iter()
+                .any(|u| !edited.contains(u));
+        if step.propagates && !reached {
             out.push(format!(
-                "step `{}`: no caller's file was re-analyzed: stats before {before}, after {after}",
+                "step `{}`: no other file was analyzed or checked again: stats before {before}, after {after}",
                 step.name
             ));
         }
@@ -18308,19 +18383,6 @@ impl Session {
             ));
         }
         if step.cutoff || step.contained {
-            let edited: BTreeSet<String> = step
-                .actions
-                .iter()
-                .map(|a| match a {
-                    Action::Save(rel, _)
-                    | Action::Change(rel, _)
-                    | Action::Create(rel, _)
-                    | Action::Delete(rel)
-                    | Action::Close(rel)
-                    | Action::Write(rel, _) => self.uri(rel),
-                    Action::Configure(_) => self.uri("pyproject.toml"),
-                })
-                .collect();
             let others: BTreeSet<&String> = self.lsp.publications[first..]
                 .iter()
                 .filter(|u| !edited.contains(*u))
@@ -18609,6 +18671,7 @@ fn every_rule_has_a_step() {
 }
 
 sessions!(editing, Session::start, {
+    recheck_split: steps_recheck_split,
     baseline_code_families: steps_baseline_code_families,
     initial_index: steps_initial_index,
     blocking_chain: steps_blocking_chain,

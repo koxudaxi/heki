@@ -322,10 +322,10 @@ pub struct EditOutcome {
     /// diagnostics show places of this file that moved, and every checked file when the project
     /// starts or stops patching `builtins`.
     pub affected: Vec<PathBuf>,
-    /// Of the other files whose results may change, those whose summaries a re-analysis in a
-    /// round of re-analyses ([`Workspace::refresh_all`]) leaves as they are: their checks are
-    /// made again against the final state, and they are not in `affected`. Elsewhere they are
-    /// in `affected`.
+    /// Of the other files whose results may change, those whose summaries the re-analysis
+    /// leaves as they are: their checks are made again against the final state, and they are not
+    /// in `affected`. [`Workspace::refresh_edited`] takes them with the queue of an edit outside
+    /// a round.
     pub rechecked: Vec<PathBuf>,
     /// The heuristic reports of exact rules the check withheld
     /// (`RuleSelection::withhold_heuristic`), set where `diagnostics` come from a check.
@@ -395,16 +395,6 @@ struct Affected {
     reanalyzed: Vec<PathBuf>,
     /// The others, whose checks only may change ([`EditOutcome::rechecked`]).
     rechecked: Vec<PathBuf>,
-}
-
-impl Affected {
-    /// Every file affected, sorted.
-    fn all(self) -> Vec<PathBuf> {
-        let mut all = self.reanalyzed;
-        all.extend(self.rechecked);
-        all.sort();
-        all
-    }
 }
 
 struct Reanalyzed {
@@ -2389,7 +2379,8 @@ impl Workspace {
         let (affected, update) = self.analyze_parsed(&parsed, None, false, texts);
         let outcome = EditOutcome {
             diagnostics: self.check(&parsed, texts),
-            affected: affected.all(),
+            affected: affected.reanalyzed,
+            rechecked: affected.rechecked,
             ..EditOutcome::default()
         };
         (outcome, Some(update))
@@ -2484,10 +2475,24 @@ impl Workspace {
         source_of: &dyn Fn(&Path) -> Source,
         texts: &RunTexts<'_>,
     ) -> BTreeMap<PathBuf, Option<EditOutcome>> {
+        self.refresh_edited(queued, Vec::new(), source_of, texts)
+    }
+
+    /// [`Self::refresh_all`] after edits ([`Self::edit`]): `queued` are the files whose
+    /// summaries read what the edits changed, `rechecked` the others whose checks only may
+    /// change ([`EditOutcome::rechecked`]), which are checked again without being summarized
+    /// again, as `heki check` does for a changed file.
+    pub fn refresh_edited(
+        &mut self,
+        queued: impl IntoIterator<Item = PathBuf>,
+        rechecked: impl IntoIterator<Item = PathBuf>,
+        source_of: &dyn Fn(&Path) -> Source,
+        texts: &RunTexts<'_>,
+    ) -> BTreeMap<PathBuf, Option<EditOutcome>> {
         let mut queue: BTreeSet<PathBuf> = queued.into_iter().collect();
         let mut out: BTreeMap<PathBuf, Option<EditOutcome>> = BTreeMap::new();
         // The files to check again against the final state whose summaries stay.
-        let mut rechecked: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut rechecked: BTreeSet<PathBuf> = rechecked.into_iter().collect();
         // Every file re-analyzed or queued, which the limit bounds.
         let mut reached: FxHashSet<PathBuf> = queue.iter().cloned().collect();
         let files_limit = self.refresh_limit.map_or(usize::MAX, |l| l.files);
@@ -3553,7 +3558,7 @@ mod tests {
             for (path, text) in write(edits) {
                 let texts = RunTexts::new(&Source::read_text);
                 let outcome = live.edit(&path, &text, &texts);
-                live.refresh_all(outcome.affected, &Source::read, &texts);
+                live.refresh_edited(outcome.affected, outcome.rechecked, &Source::read, &texts);
             }
             assert!(facts(&live) == facts(&load()), "{edits:?}");
         }
