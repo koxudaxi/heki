@@ -6020,6 +6020,10 @@ const XN_HANDED_ROOT: &str = "from pkg.xn_base import Root\nfrom pkg.xn_hand imp
 const XN_MARK: &str = "def mark(cls):\n    return cls\n";
 const XN_MARK_SUBCLASS: &str = "def mark(cls):\n    class Marked(cls):\n        def save(self):\n            pass\n\n    return Marked\n";
 const XN_MARKED: &str = "import time\n\nfrom pkg.xn_mark import mark\n\n\n@mark\nclass Slow:\n    def save(self):\n        time.sleep(1)\n\n\nasync def marked():\n    Slow().save()\n";
+const XN_META: &str = "class Meta(type):\n    def __init__(cls, name, bases, ns):\n        super().__init__(name, bases, ns)\n        cls.label = name\n";
+const XN_META_NEW: &str = "def other(cls):\n    return object()\n\n\nclass Meta(type):\n    def __init__(cls, name, bases, ns):\n        super().__init__(name, bases, ns)\n        cls.__new__ = staticmethod(other)\n";
+const XN_META_USE: &str = "import time\n\nfrom pkg.xn_meta import Meta\n\n\nclass Job(metaclass=Meta):\n    def save(self):\n        time.sleep(1)\n\n\nasync def made():\n    Job().save()\n";
+const XN_META_CALL: &str = "from pkg.xn_meta import Meta\n\n\ndef skip(cls):\n    return object()\n\n\nMeta.__call__ = skip\n";
 const XN_MODELS: &str = "from django.db import models\n\n\nclass Stream(models.Model):\n    pass\n";
 const XN_ROWS: &str = "from pkg.xn_models import Stream\n\n\ndef per_item(ids: list[int]) -> None:\n    for i in ids:\n        Stream.objects.count()\n";
 const XN_INSTALL: &str = "from pkg.xn_models import Stream\n\n\ndef install(name: str, value: object) -> None:\n    setattr(Stream, name, value)\n";
@@ -6087,7 +6091,8 @@ fn steps_override_cycles() -> Vec<Step> {
 /// storing `__new__` on its parameter makes the construction no exact instance while a module
 /// hands it the base, and gives the claim back when the module hands it another class. A class
 /// decorator in another module edited to return a subclass, and back, takes the exact claim from
-/// a method called on the class's construction and gives it back.
+/// a method called on the class's construction and gives it back. So does the metaclass of another
+/// module edited to store `__new__` on its classes, and a third module storing `__call__` on it.
 fn steps_exact_instances() -> Vec<Step> {
     vec![
         Step::new(
@@ -6175,6 +6180,34 @@ fn steps_exact_instances() -> Vec<Step> {
             ],
         )
         .absent(&[("pkg/xn_exact.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "a class has a metaclass of another module that names its classes",
+            vec![
+                Action::Create("pkg/xn_meta.py", XN_META.to_owned()),
+                Action::Create("pkg/xn_meta_use.py", XN_META_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/xn_meta_use.py", "EFF101")]),
+        Step::new(
+            "the metaclass stores a `__new__` on its classes",
+            vec![save("pkg/xn_meta.py", XN_META_NEW)],
+        )
+        .present(&[("pkg/xn_meta_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the metaclass stores none again",
+            vec![save("pkg/xn_meta.py", XN_META)],
+        )
+        .present(&[("pkg/xn_meta_use.py", "EFF101")]),
+        Step::new(
+            "a third module stores a `__call__` on the metaclass",
+            vec![Action::Create("pkg/xn_meta_call.py", XN_META_CALL.to_owned())],
+        )
+        .present(&[("pkg/xn_meta_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the module storing the `__call__` is deleted",
+            vec![Action::Delete("pkg/xn_meta_call.py")],
+        )
+        .present(&[("pkg/xn_meta_use.py", "EFF101")]),
         Step::new(
             "a model's manager is queried once per item",
             vec![

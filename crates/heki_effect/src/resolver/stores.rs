@@ -9722,9 +9722,18 @@ impl ProjectDecls {
         name: &str,
         asker: Asker,
     ) -> bool {
-        if is_special_name(name) {
-            return false;
-        }
+        !is_special_name(name) && self.stored_on_instances(class, decl, name, asker)
+    }
+
+    /// [`Self::bound_on_instances`] of any name: what Python finds under a special one when
+    /// `class` is a metaclass, whose instances are the classes it looks the name up on.
+    pub(super) fn stored_on_instances(
+        &self,
+        class: &str,
+        decl: &ClassDecl,
+        name: &str,
+        asker: Asker,
+    ) -> bool {
         self.read(|k| k.note(KeyKind::ClassFact, class));
         let elsewhere = self.on_instances_elsewhere(class, name);
         self.attr_store(class, decl, name).is_some()

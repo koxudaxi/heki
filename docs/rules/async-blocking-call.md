@@ -185,7 +185,11 @@ Each step of the chain is established, not assumed:
   and for a name outside the project the classes outside it, but the standard library's for a
   third-party name. A receiver heki cannot tie to a class (`type(obj)`, `type(self)` in a method,
   a parameter of a method or of a nested function, a class a decorator may replace) binds it on
-  every class but the builtin ones, which reject the store. A method read on a class such a
+  every class but the builtin ones, which reject the store. A metaclass counts as such a `__new__`
+  where one of its methods stores `__new__` on the class it runs on (`cls.__new__ = make` in its
+  `__init__`), or where code binds `__call__` on it after its body, also on a metaclass above it
+  whose `__call__` the call may reach through `super().__call__(...)`. What a `__call__` in a
+  metaclass body returns is taken for an instance of the class. A method read on a class such a
   decorator replaces, on a class deriving from it, or through `super()` in a class deriving from
   it is a candidate only too. A receiver read from an attribute of an instance (`self.client.send()`) holds what the
   project's stores into the instances bind only where nothing else can reach the read (a store a

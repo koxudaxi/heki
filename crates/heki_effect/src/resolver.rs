@@ -12174,6 +12174,46 @@ impl ProjectDecls {
             || self.lookup_rebound(mro, "__new__", asker)
     }
 
+    /// Whether the metaclass of the project class whose MRO is `mro` may give a call of the class
+    /// another object than an instance of it, by a store past the class bodies. Python makes the
+    /// class with the one of the metaclasses its bases name that derives from the others. Code
+    /// stores `__new__` on an instance of the metaclass or of a class along its MRO
+    /// ([`Self::stored_on_instances`]), which is the class (`cls.__new__ = make` in the
+    /// metaclass's `__init__`, or on what its `__new__` made). Or code binds `__call__` on a
+    /// class whose `__call__` the call may run: the first one along its MRO binding it, and the
+    /// next one past a `__call__` that may call it ([`ClassDecl::may_chain_to_next`]). What a
+    /// `__call__` in a class body returns is taken for an instance of the class, as a metaclass
+    /// that registers its classes or keeps one instance of each gives.
+    fn metaclass_replaces_along(&self, mro: &[String], asker: Asker) -> bool {
+        let declared = |c: &String| {
+            self.read(|k| k.note(KeyKind::ClassFact, c));
+            self.class(c)
+        };
+        let named: FxHashSet<String> = (mro.iter().filter_map(declared))
+            .filter_map(|d| Some(self.canonical(d.metaclass.as_deref()?)))
+            .collect();
+        let makes_it = |m: &&String| !(named.iter()).any(|o| o != *m && self.derives_from(o, m));
+        let stores_new = |c: &String| {
+            declared(c).is_some_and(|d| {
+                d.rebound_attrs.contains_key("__new__")
+                    || self.stored_on_instances(c, d, "__new__", asker)
+            })
+        };
+        let ends_call = |c: &String| {
+            declared(c).is_some_and(|d| {
+                d.members.contains("__call__") && !d.may_chain_to_next.contains("__call__")
+            })
+        };
+        let replaces = |meta: &String| {
+            let mro = self.mro(meta);
+            let reached = mro.iter().position(ends_call);
+            let reached = &mro[..reached.map_or(mro.len(), |i| i + 1)];
+            mro.iter().any(stores_new)
+                || (reached.iter()).any(|c| self.class_object_bound(c, "__call__", asker))
+        };
+        (named.iter().filter(makes_it)).any(replaces)
+    }
+
     /// Whether a decorator of a project class along the MRO `mro` may make the class's name hold
     /// another object than the class ([`Self::decorator_result`]: what a project function returns
     /// other than its parameter, or what a decorator factory's call returns, which heki does not
@@ -12223,7 +12263,8 @@ impl ProjectDecls {
                     let project = mro.iter().position(|c| self.declared_only_base(c));
                     let project = &mro[..project.unwrap_or(mro.len())];
                     !mro.iter().any(|c| ENUMS.contains(&c.as_str()))
-                        && self.binds_new_along(project, asker)
+                        && (self.binds_new_along(project, asker)
+                            || self.metaclass_replaces_along(project, asker))
                 })
         })
     }
@@ -12886,7 +12927,11 @@ impl ProjectDecls {
                 None => Some(callee.clone()),
             };
             made.is_some_and(|made| match self.is_project_class(&made) {
-                true => self.makes_plain_instances(&made) && self.derives_from(&made, &annotated),
+                true => {
+                    self.makes_plain_instances(&made)
+                        && !self.construction_unknown(&made, asker)
+                        && self.derives_from(&made, &annotated)
+                }
                 false => made == annotated,
             }) && !self.call_rebound(&callee, asker)
                 && !self.rebound_elsewhere(&callee, asker)
