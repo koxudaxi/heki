@@ -149,7 +149,7 @@ pub fn source<'k, 't>(
     class_of: impl Fn(VarId) -> Option<&'t str>,
     kb: &EffectiveEcosystemKb,
 ) -> Option<Source<'k>> {
-    let result_kind = || match result {
+    let result_kind = || match result.map(Val::closed) {
         Some(Val::Inst(class, _)) => ContainerKind::of_class(class),
         _ => None,
     };

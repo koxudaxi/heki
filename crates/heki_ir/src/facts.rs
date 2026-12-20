@@ -590,9 +590,10 @@ pub struct ModuleConstants {
     /// display leaves the name out ([`ModuleConstants::mapping_keys`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dict_keys: BTreeMap<String, Vec<String>>,
-    /// The names of [`Self::tables`] bound to an object other names hold (`_registry = _LAZY`),
-    /// or to a copy of one (`_LAZY = frozenset(_names)`), each with those names: another module
-    /// may change the object through them, for a copy in code that runs before it is made.
+    /// The names the module body binds to an object other names hold (`_registry = _LAZY`, also
+    /// on one path only, `_LAZY if ready else {}`), and the tables that show one through a
+    /// mapping proxy or copy one (`_LAZY = frozenset(_names)`), each with those names: another
+    /// module may change the object through them, for a copy in code that runs before it is made.
     #[serde(default, skip_serializing_if = "SharedNames::is_empty")]
     pub copied_tables: SharedNames,
     /// Names of the builtins the module may rebind: those it stores or deletes as globals, and
@@ -823,6 +824,25 @@ pub enum Change {
     /// Any change of the items, one that removes or reorders them too: what the rows of a
     /// table ([`ModuleConstants::tables`]) must survive.
     Contents,
+    /// The object gets to code heki does not follow, which may change it: every use
+    /// [`Self::Growth`] looks for but the change an instruction makes itself
+    /// ([`in_place_receiver`]), which heki reads ([`FnIndex::changes_in_place`]).
+    HandedOn,
+}
+
+/// The variable whose object `inst` changes in place itself, by a change that may add items: an
+/// item store, a method that may grow its receiver, an in-place operator.
+fn in_place_receiver(inst: &Inst) -> Option<VarId> {
+    match &inst.kind {
+        InstKind::SubscriptStore { obj, .. } => Some(*obj),
+        InstKind::MethodCall { recv, method, .. } if !non_growing(method) => Some(*recv),
+        InstKind::BinOp {
+            lhs,
+            in_place: true,
+            ..
+        } => Some(*lhs),
+        _ => None,
+    }
 }
 
 /// The operand a change that adds no item changes: the container of a deleted item
@@ -849,6 +869,12 @@ const ONE_ITEM_METHODS: &[(&str, usize)] = &[
     ("setdefault", 1),
     ("setdefault", 2),
 ];
+
+/// The methods of a container that give one of its items, or a view of them.
+const ITEM_METHODS: &[&str] = &["get", "items", "pop", "popitem", "setdefault", "values"];
+
+/// What follows the name of a place in [`handed_on`] for the containers inside its container.
+pub const INNER: &str = "[]";
 
 /// Methods that add the items of their one argument.
 const ITEMS_METHODS: &[&str] = &["extend", "update"];
@@ -1644,7 +1670,9 @@ impl<'a> FnIndex<'a> {
             Some(kind) => kind.comprehension_operands().is_some() || self.is_container(v),
             None => matches!(self.shape.def(v), Def::Phi(..)),
         };
-        self.alias_sources(&budget, vec![v]).into_iter().all(made)
+        self.alias_sources(&budget, vec![v], Change::Contents)
+            .into_iter()
+            .all(made)
     }
 
     /// Whether the call of `method` on `recv` only reads the items of its positional argument `i`
@@ -1808,13 +1836,23 @@ impl<'a> FnIndex<'a> {
 
     /// [`Self::grown_operands`], and for [`Change::Contents`] the operands a change that adds
     /// no item changes too: the container of a deleted item (`del xs[k]`), the receiver of a
-    /// method that removes or reorders items (`clear`, `pop`, `sort`).
+    /// method that removes or reorders items (`clear`, `pop`, `sort`). For [`Change::HandedOn`]
+    /// without the receiver of the instruction's own change.
     fn changed_operands(&self, inst: &Inst, change: Change, out: &mut Vec<VarId>) {
+        let start = out.len();
         self.grown_operands(inst, false, out);
-        if change == Change::Growth {
-            return;
+        match change {
+            Change::Growth => {}
+            Change::Contents => out.extend(shrunk_operand(inst)),
+            // Once: `xs.append(xs)` hands the list on too.
+            Change::HandedOn => {
+                let at = in_place_receiver(inst)
+                    .and_then(|recv| out[start..].iter().position(|v| *v == recv));
+                if let Some(at) = at {
+                    out.remove(start + at);
+                }
+            }
         }
-        out.extend(shrunk_operand(inst));
     }
 
     /// `v` is an integer literal (an item store `xs[0] = v` keeps a list's size).
@@ -1847,7 +1885,7 @@ impl<'a> FnIndex<'a> {
     pub fn changed_vars(&self, returned_grows: bool, change: Change) -> FxHashSet<VarId> {
         let ops = self.escaping_operands(returned_grows, &FxHashSet::default(), change);
         let budget = Budget::of_function("heki_ir::facts::FnIndex::grown_vars", self.f);
-        self.alias_sources(&budget, ops)
+        self.alias_sources(&budget, ops, change)
     }
 
     /// [`Self::changed_vars`] with every value bound to a name of the function: the attributes a
@@ -1871,11 +1909,11 @@ impl<'a> FnIndex<'a> {
                 }),
         );
         let budget = Budget::of_function("heki_ir::facts::FnIndex::grown_vars", self.f);
-        self.alias_sources(&budget, ops)
+        self.alias_sources(&budget, ops, change)
     }
 
-    /// Which of `targets` the module body may change in any way ([`Change::Contents`], asked of
-    /// them alone), where a store binding one of the names `bound` is no place its value escapes to: the
+    /// Which of `targets` the function may change as `change` says (asked of them alone), where
+    /// a store binding one of the names `bound` is no place its value escapes to: the
     /// caller checks every load of those names ([`ModuleConstants::tables`]). Only an operand
     /// that is one of `targets` or an alias (a copy or a phi) can lead to one, so the walk
     /// starts from those and its steps follow the aliases of the targets, not every value the
@@ -1884,16 +1922,17 @@ impl<'a> FnIndex<'a> {
         &self,
         bound: &FxHashSet<&str>,
         targets: &FxHashSet<VarId>,
+        change: Change,
     ) -> FxHashSet<VarId> {
-        let mut ops = self.escaping_operands(true, bound, Change::Contents);
+        let mut ops = self.escaping_operands(true, bound, change);
         let mut sources = Vec::new();
         ops.retain(|v| {
             sources.clear();
-            self.alias_sources_of(*v, &mut sources);
+            self.object_sources_of(*v, change, &mut sources);
             targets.contains(v) || !sources.is_empty()
         });
         let budget = Budget::of_function("heki_ir::facts::FnIndex::grown_vars", self.f);
-        let mut grown = self.alias_sources(&budget, ops);
+        let mut grown = self.alias_sources(&budget, ops, change);
         grown.retain(|v| targets.contains(v));
         grown
     }
@@ -1940,17 +1979,9 @@ impl<'a> FnIndex<'a> {
     pub fn changes_in_place(&self) -> Answer<InPlaceChanges<'a>> {
         let mut by_receiver: FxHashMap<VarId, Vec<&'a Inst>> = FxHashMap::default();
         for inst in self.f.blocks.iter().flat_map(|b| &b.insts) {
-            let recv = match &inst.kind {
-                InstKind::SubscriptStore { obj, .. } => *obj,
-                InstKind::MethodCall { recv, method, .. } if !non_growing(method) => *recv,
-                InstKind::BinOp {
-                    lhs,
-                    in_place: true,
-                    ..
-                } => *lhs,
-                _ => continue,
-            };
-            by_receiver.entry(recv).or_default().push(inst);
+            if let Some(recv) = in_place_receiver(inst) {
+                by_receiver.entry(recv).or_default().push(inst);
+            }
         }
         let shrunk: Vec<VarId> = (self.f.blocks.iter().flat_map(|b| &b.insts))
             .filter_map(shrunk_operand)
@@ -1994,13 +2025,111 @@ impl<'a> FnIndex<'a> {
         }
     }
 
-    /// `ops` and the variables they alias (the sources of copies and phis, transitively): every
+    /// [`Self::alias_sources_of`], and for [`Change::HandedOn`] the object an in-place operator
+    /// gives back (`t |= more`, then `return t`): its own change of it hands nothing on.
+    fn object_sources_of(&self, v: VarId, change: Change, out: &mut Vec<VarId>) {
+        self.alias_sources_of(v, out);
+        if change == Change::HandedOn
+            && let Some(InstKind::BinOp {
+                lhs,
+                in_place: true,
+                ..
+            }) = self.shape.inst(v).map(|i| &i.kind)
+        {
+            out.push(*lhs);
+        }
+    }
+
+    /// Adds to `out` the objects `value` may be, by the instructions making or loading them: one
+    /// for a name (`_d`), those of every path for a choice (`_d if ready else {}`), without what
+    /// no code changes (a constant, an import, a function). `false` when the choice has more
+    /// than [`Self::MAX_CHOICE`] steps: `out` then has the objects of the first ones.
+    fn objects(&self, budget: &Budget, value: VarId, out: &mut Vec<VarId>) -> bool {
+        let fixed = |v: VarId| {
+            let kind = self.shape.inst(v).map(|i| &i.kind);
+            matches!(
+                kind,
+                Some(
+                    InstKind::Const { .. } | InstKind::Import { .. } | InstKind::MakeClosure { .. }
+                )
+            )
+        };
+        let root = self.shape.copy_root(value);
+        let mut first = Vec::new();
+        self.object_sources_of(root, Change::HandedOn, &mut first);
+        if first.is_empty() {
+            out.extend((!fixed(root)).then_some(root));
+            return true;
+        }
+        let sources = |v: VarId, next: &mut Vec<VarId>| {
+            self.object_sources_of(v, Change::HandedOn, next);
+            out.extend((next.is_empty() && !fixed(v)).then_some(v));
+        };
+        let mut steps = 0;
+        let walked = reach(budget, first, sources, |_| {
+            steps += 1;
+            match steps > Self::MAX_CHOICE {
+                true => Visit::Stop(()),
+                false => Visit::Expand,
+            }
+        });
+        matches!(walked, Answer::Known(None))
+    }
+
+    /// The most steps [`Self::objects`] follows a choice: a chain of merges, each adding an
+    /// object to those of the merge before it, would list every object for every merge.
+    const MAX_CHOICE: usize = 32;
+
+    /// The container `v` is an item of, or a view of its items: `TABLE` for `TABLE["a"]`,
+    /// `TABLE.get("a")`, `TABLE.values()`, and `t` in `for _, t in TABLE.items()`.
+    fn item_of(&self, v: VarId) -> Option<VarId> {
+        let kind = |v: VarId| Some(&self.shape.inst(self.shape.copy_root(v))?.kind);
+        // What an iterator goes over, and whether it gives pairs of a key and an item.
+        let over = |iter: VarId| {
+            let mut of = iter;
+            if let Some(InstKind::MakeIter { iterable, .. }) = kind(iter) {
+                of = *iterable;
+            }
+            match kind(of) {
+                Some(InstKind::MethodCall { recv, method, .. })
+                    if ["items", "values"].contains(&method.as_str()) =>
+                {
+                    (*recv, method == "items")
+                }
+                _ => (of, false),
+            }
+        };
+        match kind(v)? {
+            InstKind::SubscriptLoad { obj, .. } => Some(match kind(*obj) {
+                Some(InstKind::IterNext { iter, .. }) if over(*iter).1 => over(*iter).0,
+                _ => *obj,
+            }),
+            InstKind::IterNext { iter, .. } => Some(over(*iter).0),
+            InstKind::MethodCall { recv, method, .. } => {
+                ITEM_METHODS.contains(&method.as_str()).then_some(*recv)
+            }
+            _ => None,
+        }
+    }
+
+    /// The containers one of the objects `changed` is an item of: `TABLE` for `TABLE["a"]` in
+    /// `TABLE["a"]["run"] = run`. Past the budget, every variable.
+    pub fn holding(&self, changed: impl IntoIterator<Item = VarId>) -> FxHashSet<VarId> {
+        let from: Vec<_> = (changed.into_iter().filter_map(|v| self.item_of(v))).collect();
+        if from.is_empty() {
+            return FxHashSet::default();
+        }
+        let budget = Budget::of_function("heki_ir::facts::FnIndex::holding", self.f);
+        self.alias_sources(&budget, from, Change::Contents)
+    }
+
+    /// `ops` and the variables they alias ([`Self::object_sources_of`], transitively): every
     /// variable when the walk runs past `budget`.
-    fn alias_sources(&self, budget: &Budget, ops: Vec<VarId>) -> FxHashSet<VarId> {
+    fn alias_sources(&self, budget: &Budget, ops: Vec<VarId>, change: Change) -> FxHashSet<VarId> {
         let f = self.f;
         let mut grown: FxHashSet<VarId> = FxHashSet::default();
         // An alias's growth is its source's.
-        let sources = |v: VarId, out: &mut Vec<VarId>| self.alias_sources_of(v, out);
+        let sources = |v: VarId, out: &mut Vec<VarId>| self.object_sources_of(v, change, out);
         let walked = reach(budget, ops, sources, |v| {
             grown.insert(v);
             Visit::<()>::Expand
@@ -4636,7 +4765,7 @@ fn module_constants(
         .collect();
     let grown = match targets.is_empty() {
         true => FxHashSet::default(),
-        false => ix.changed_of(&bound, &targets),
+        false => ix.changed_of(&bound, &targets, Change::Contents),
     };
     let grown_tables: FxHashSet<&str> = (tables.iter())
         .filter(|(_, value, grows)| *grows && grown.contains(value))
@@ -4663,24 +4792,6 @@ fn module_constants(
         )
         .collect();
     let dict_keys = fixed_dict_keys(&ix, functions, module_fn, trusting, keyed);
-    let rows = |value: VarId, grows: bool| {
-        let object = rows_object(&ix, value);
-        // A mapping proxy has no method that changes it, and shows the changes of its dict.
-        (grows || object != ix.shape.copy_root(value)).then_some(object)
-    };
-    let held: FxHashSet<VarId> = (tables.iter())
-        .filter_map(|(_, value, grows)| rows(*value, *grows))
-        .chain(copied.iter().copied())
-        .collect();
-    let mut holding: FxHashMap<VarId, Vec<String>> = FxHashMap::default();
-    for inst in (module.blocks.iter().flat_map(|b| &b.insts)).filter(|_| !held.is_empty()) {
-        if let InstKind::StoreGlobal { name, value } = &inst.kind
-            && let object = ix.shape.copy_root(*value)
-            && held.contains(&object)
-        {
-            holding.entry(object).or_default().push(name.clone());
-        }
-    }
     let fixed: BTreeSet<String> = (tables.iter())
         .filter(|(_, value, _)| !changed_objects.contains(&rows_object(&ix, *value)))
         .filter(|(_, value, _)| {
@@ -4688,32 +4799,9 @@ fn module_constants(
         })
         .map(|(name, _, _)| name.clone())
         .collect();
-    let mut shared = SharedNames::new();
-    let mut places: FxHashMap<VarId, usize> = FxHashMap::default();
-    for (name, value, grows) in tables.iter().filter(|(n, _, _)| fixed.contains(n)) {
-        let copied = copied_display(&ix, *value).map(|object| (object, true));
-        for (object, copy) in copied
-            .into_iter()
-            .chain(rows(*value, *grows).map(|o| (o, false)))
-        {
-            if let Some(names) = holding.get(&object)
-                && names.iter().any(|other| other != name)
-            {
-                let place = *places.entry(object).or_insert(shared.objects.len());
-                if place == shared.objects.len() {
-                    shared.objects.push(names.clone());
-                }
-                let by_table = if copy {
-                    &mut shared.copies
-                } else {
-                    &mut shared.tables
-                };
-                by_table.entry(name.clone()).or_default().push(place);
-            }
-        }
-    }
+    let shared_names = shared_names(&ix, &tables);
     out.tables = fixed;
-    out.copied_tables = shared;
+    out.copied_tables = shared_names;
     str_tables.retain(|name, _| out.tables.contains(name));
     out.dict_keys = dict_keys;
     out.ints = ints;
@@ -4738,6 +4826,128 @@ fn module_constants(
         .into_iter()
         .filter(|(n, _)| !changed.contains(n))
         .collect();
+    out
+}
+
+/// The names the module body (`ix`) binds to one object, and the objects the `tables` view or copy
+/// ([`ModuleConstants::copied_tables`]).
+fn shared_names(ix: &FnIndex<'_>, tables: &[(String, VarId, bool)]) -> SharedNames {
+    let budget = Budget::of_function("heki_ir::facts::shared_names", ix.f);
+    // By object, each name bound to it.
+    let mut bound: Vec<(VarId, &str)> = Vec::new();
+    let mut objects = Vec::new();
+    for inst in ix.f.blocks.iter().flat_map(|b| &b.insts) {
+        if let InstKind::StoreGlobal { name, value } = &inst.kind {
+            objects.clear();
+            ix.objects(&budget, *value, &mut objects);
+            bound.extend(objects.iter().map(|object| (*object, name.as_str())));
+        }
+    }
+    bound.sort_unstable();
+    bound.dedup();
+    let others = tables.iter().flat_map(|(name, value, _)| {
+        let viewed = Some(rows_object(ix, *value)).filter(|o| *o != ix.shape.copy_root(*value));
+        let copied = copied_display(ix, *value);
+        (viewed.map(|o| (o, name.as_str(), false)).into_iter())
+            .chain(copied.map(|o| (o, name.as_str(), true)))
+    });
+    let mut shared = SharedNames::new();
+    let mut places: FxHashMap<VarId, usize> = FxHashMap::default();
+    for (object, name, copy) in (bound.iter().map(|(o, name)| (*o, *name, false))).chain(others) {
+        let names = &bound[bound.partition_point(|(o, _)| *o < object)..];
+        let names = names.iter().take_while(|(o, _)| *o == object);
+        if names.clone().all(|(_, other)| *other == name) {
+            continue;
+        }
+        let place = *places.entry(object).or_insert(shared.objects.len());
+        if place == shared.objects.len() {
+            (shared.objects).push(names.map(|(_, n)| (*n).to_owned()).collect());
+        }
+        let by_table = match copy {
+            true => &mut shared.copies,
+            false => &mut shared.tables,
+        };
+        by_table.entry(name.to_owned()).or_default().push(place);
+    }
+    shared
+}
+
+/// The module globals of `names` (containers) whose object the module hands to code heki does not
+/// follow, which may change it ([`Change::HandedOn`]): through a value of the name in the module
+/// body, a load of it in a function, or a value a function binds it to. A class body hands on
+/// what it binds to a name ([`FnIndex::changed_or_bound_vars`]). Two names the module body binds
+/// to one object are no place it is handed to ([`ModuleConstants::copied_tables`] keeps them, and
+/// a reader asks for each); a function doing so (`global _shared`, then `_shared = HANDLERS`)
+/// hands the object on.
+///
+/// A name with [`INNER`] after it (`TABLE[]`) is one whose items, or theirs, the module changes or
+/// hands on (`TABLE["a"]["run"] = run`): heki reads no change of a container inside another.
+pub fn handed_on(
+    functions: &[IrFunction],
+    module_fn: FunctionId,
+    constants: &ModuleConstants,
+    names: &FxHashSet<&str>,
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for f in functions {
+        let mut held: Vec<(&str, VarId)> = Vec::new();
+        let mut stores: Vec<(&str, VarId)> = Vec::new();
+        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+            match &inst.kind {
+                InstKind::StoreGlobal { name, value } if names.contains(name.as_str()) => {
+                    stores.push((name, *value));
+                }
+                InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name }
+                    if names.contains(name.as_str()) =>
+                {
+                    held.push((name, *dst));
+                }
+                _ => {}
+            }
+        }
+        if stores.is_empty() && held.is_empty() {
+            continue;
+        }
+        let ix = FnIndex::new(f, constants);
+        let budget = Budget::of_function("heki_ir::facts::handed_on", f);
+        let loads: FxHashSet<VarId> = held.iter().map(|(_, dst)| *dst).collect();
+        let mut objects = Vec::new();
+        for (name, value) in stores {
+            objects.clear();
+            let all = ix.objects(&budget, value, &mut objects);
+            out.extend((!all).then(|| name.to_owned()));
+            held.extend(objects.iter().map(|object| (name, *object)));
+        }
+        let mut handed = match f.is_class_body {
+            true => ix.changed_or_bound_vars(Change::HandedOn),
+            false => {
+                let targets = held.iter().map(|(_, object)| *object).collect();
+                ix.changed_of(names, &targets, Change::HandedOn)
+            }
+        };
+        let items: FxHashSet<VarId> = (0..f.var_names.len())
+            .map(|i| VarId(i as u32))
+            .filter(|v| ix.item_of(*v).is_some())
+            .collect();
+        if !items.is_empty() {
+            let changed = match f.is_class_body {
+                true => ix.changed_or_bound_vars(Change::Contents),
+                false => ix.changed_of(&FxHashSet::default(), &items, Change::Contents),
+            };
+            let holding = ix.holding(changed);
+            let names = held.iter().filter(|(_, object)| holding.contains(object));
+            out.extend(names.map(|(name, _)| format!("{name}{INNER}")));
+        }
+        let mut first: FxHashMap<VarId, &str> = FxHashMap::default();
+        for &(name, object) in &held {
+            let kept = f.id == module_fn && !loads.contains(&object);
+            if *first.entry(object).or_insert(name) != name && !kept {
+                handed.insert(object);
+            }
+        }
+        let names = held.iter().filter(|(_, object)| handed.contains(object));
+        out.extend(names.map(|(name, _)| (*name).to_owned()));
+    }
     out
 }
 
@@ -4947,7 +5157,7 @@ fn fixed_dict_keys(
     let targets: FxHashSet<VarId> = (keyed.iter())
         .flat_map(|(_, value, found)| found.displays.iter().chain([value]).copied())
         .collect();
-    let in_body = ix.changed_of(&names, &targets);
+    let in_body = ix.changed_of(&names, &targets, Change::Contents);
     let in_functions =
         grown_by_functions(functions, module_fn, constants, &names, Change::Contents);
     // The displays of a name a function changes, which another name bound to the same display

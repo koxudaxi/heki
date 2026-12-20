@@ -38,7 +38,8 @@ pub(crate) const MAX_NAMED: usize = 256;
 pub enum Opening {
     /// Only a name this project's own statements may bind to another object stands before the
     /// class: an annotation names the class through it, or a lookup passes a base a class statement
-    /// read through it (`resolver::ProjectDecls::passes_rebound_base`). Whether a call or a read
+    /// read through it (`resolver::ProjectDecls::passes_rebound_base`); or the value was read out of
+    /// a table handed to code heki does not follow ([`Ty::item_handed_on`]). Whether a call or a read
     /// finds every target asks for it; the contracts tie the value to the class
     /// (`resolver::Val::tied`), and any other question reads the classes heki knows.
     Candidate,
@@ -739,6 +740,83 @@ impl Ty {
                 })
                 .unwrap_or_else(|| self.clone()),
         }
+    }
+
+    /// Whether the value may be a builtin container that code can change ([`Container`]).
+    pub(crate) fn holds_container(&self) -> bool {
+        (self.members().iter()).any(|o| Container::of_class(&o.class).is_some())
+    }
+
+    /// The container's type once code heki does not follow may have put other items into it:
+    /// [`Self::item_handed_on`] for each, with the container's annotation `declared`.
+    pub(crate) fn container_handed_on(&self, declared: Option<&Ty>) -> Ty {
+        self.map_items(|t| t.item_handed_on(declared))
+    }
+
+    /// [`Self::container_handed_on`] for the containers inside it, at any depth.
+    pub(crate) fn inner_handed_on(&self, declared: Option<&Ty>) -> Ty {
+        let declared = declared.and_then(Ty::held_item);
+        self.map_items(|t| t.container_handed_on(declared).inner_handed_on(declared))
+    }
+
+    /// What reading a place of this type gives, where `handed_on` says whether the project hands
+    /// its container on, or for [`heki_ir::INNER`] one inside it.
+    pub(crate) fn read_from_place(
+        self,
+        declared: Option<&Ty>,
+        handed_on: impl Fn(&str) -> bool,
+    ) -> Ty {
+        if !self.holds_container() {
+            return self;
+        }
+        let inner = self.inner_handed_on(declared);
+        let t = match inner != self && handed_on(heki_ir::INNER) {
+            true => inner,
+            false => self,
+        };
+        match handed_on("") {
+            true => t.container_handed_on(declared),
+            false => t,
+        }
+    }
+
+    /// The type of the items of a container, or of the values of a mapping.
+    pub(crate) fn held_item(&self) -> Option<&Ty> {
+        match &self.obj()?.args {
+            Args::Items(e) | Args::Map(_, e) => match &**e {
+                Elem::Of(t) => Some(t),
+                Elem::Empty | Elem::Unknown => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// What an item of such a container gives: what the container's annotation says of its items,
+    /// when the stored value says no more (`type[Job]` for the class `Job`: the one added may be a
+    /// subclass), else one candidate.
+    pub(crate) fn item_handed_on(&self, declared: Option<&Ty>) -> Ty {
+        let said = match self {
+            Ty::Ref(class) => Ty::Class(class.clone()),
+            _ => self.clone(),
+        };
+        match declared.and_then(Ty::held_item) == Some(&said) {
+            true => said,
+            false => self.open_value(Opening::Candidate),
+        }
+    }
+
+    /// The type with `f` of the items of the containers it may be.
+    fn map_items(&self, f: impl Fn(&Ty) -> Ty) -> Ty {
+        self.map_members(|o| {
+            Some(match Container::of_class(&o.class) {
+                Some(_) => Obj {
+                    args: o.args.map_elems(|t| Some(f(t))),
+                    ..o.clone()
+                },
+                None => o.clone(),
+            })
+        })
+        .unwrap_or_else(|| self.clone())
     }
 
     /// Whether a call through the value resolves through a result its call may not give

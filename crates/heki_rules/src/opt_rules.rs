@@ -231,15 +231,15 @@ impl<'c, 'a> ElementHashes<'c, 'a> {
         let types = (self.types.entry(f)).or_insert_with(|| tcx.infer(func));
         let mut hashing = None;
         for v in values {
-            let classes: Vec<&str> = match types.get(&v)? {
-                Val::Inst(class, _) => vec![class.as_str()],
-                Val::Union(members) => members.iter().map(String::as_str).collect(),
-                Val::Ref(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_) | Val::Open(_) => {
-                    return None;
-                }
-            };
+            let value = types.get(&v)?;
+            let classes = value.closed().instance_classes();
+            if classes.is_empty() {
+                return None;
+            }
             for class in classes {
                 match class_hashes(cx.decls, class)? {
+                    // A candidate warns of objects that do not hash; it does not say all do.
+                    Ok(()) if matches!(value, Val::Open(_)) => return None,
                     Ok(()) => {
                         hashing.get_or_insert_with(|| short_class(class));
                     }
@@ -755,7 +755,8 @@ pub(crate) fn opt112(
         for (bb, span, recv, method) in calls {
             // Only a receiver that is certainly a builtin `list` (`set.remove`, `str.index`, a
             // project class's `remove`, or an unknown type are not linear scans of a list).
-            let is_list = matches!(types.get(&recv), Some(Val::Inst(t, _)) if t == "builtins.list");
+            let held = types.get(&recv).map(Val::closed);
+            let is_list = matches!(held, Some(Val::Inst(t, _)) if t == "builtins.list");
             // A data-sized loop (not a small constant range or display, a retry, or daemon
             // polling) runs the call again on the same list.
             let hot: Vec<&NaturalLoop> = f

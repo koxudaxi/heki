@@ -9085,6 +9085,26 @@ fn an_imported_table_handed_on_thousands_of_times_takes_linear_steps() {
     check_linear(2_000, imported_table_handed_on);
 }
 
+/// `n` tables of a module, each with two names, read by one function and handed on by another.
+fn own_tables_handed_on(n: usize) -> Project {
+    let mut lines = vec!["def run():".to_owned(), "    pass".to_owned()];
+    lines.extend((0..n).map(|i| format!("T{i} = U{i} = {{\"run\": run}}")));
+    lines.push("def call():".to_owned());
+    lines.extend((0..n).map(|i| format!("    T{i}[\"run\"]()")));
+    lines.push("def hand(put):".to_owned());
+    lines.extend((0..n).map(|i| format!("    put(U{i})")));
+    let p = Project::new(&format!("bounds_own_tables_handed_on_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// Thousands of tables of one module, handed on by one function: each function is walked once
+/// for every table it loads, not once per table.
+#[test]
+fn thousands_of_tables_a_module_hands_on_take_linear_steps() {
+    check_linear(2_000, own_tables_handed_on);
+}
+
 /// Thousands of entries of one cancel scope, each through the next of a chain of as many names:
 /// the copy root of each name is read from the function's shared table, not walked per entry.
 #[test]

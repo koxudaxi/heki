@@ -508,7 +508,7 @@ pub(super) fn hook_fixed(project: &ProjectDecls, m: &ModuleDecls, listing: &Lazy
         let name = global.rsplit('.').next().unwrap_or(global);
         // A module whose hook keeps what it serves has its tables only for the hook.
         match (m.table_or_keys(name)).or_else(|| m.hook_cache_tables.get(name)) {
-            Some(_) => !project.table_changed_elsewhere(m, global, Asker::Production),
+            Some(_) => !project.table_changed_elsewhere(m, global, true, Asker::Production),
             None => !project.rebound_elsewhere(global, Asker::Production),
         }
     })

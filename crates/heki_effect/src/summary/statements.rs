@@ -507,7 +507,7 @@ impl Extractor<'_> {
         let values = self.constants().str_tables.get(name)?;
         let fqn = format!("{}.{name}", self.cx.module_name());
         let changed =
-            (self.cx.project).table_changed_elsewhere(self.cx.module, &fqn, self.cx.asker());
+            (self.cx.project).table_changed_elsewhere(self.cx.module, &fqn, true, self.cx.asker());
         (!changed).then_some(values)
     }
 

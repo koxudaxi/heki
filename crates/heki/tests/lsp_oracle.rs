@@ -8061,6 +8061,66 @@ fn steps_table_through_name() -> Vec<Step> {
     ]
 }
 
+const TH_REG: &str =
+    "import time\n\n\ndef slow():\n    time.sleep(0.3)\n\n\nTABLE = {\"run\": slow}\n";
+const TH_RUN: &str = "from pkg.th_reg import TABLE\n\n\nasync def main():\n    TABLE[\"run\"]()\n";
+const TH_PUT: &str = "import pkg.th_reg as reg\n\n\ndef put(table):\n    table[\"run\"] = print\n\n\nput(reg.TABLE)\n";
+
+/// A module handing on a table of another one (`put(reg.TABLE)`) makes the report of a third
+/// module calling an item of it heuristic while it exists; the table's own module returning it
+/// does the same.
+fn steps_table_handed_on() -> Vec<Step> {
+    let exact = &[("pkg/th_run.py", "EFF101")];
+    let heuristic = &[("pkg/th_run.py", "EFF101 [heuristic]")];
+    let returning = format!("{TH_REG}\n\ndef table():\n    return TABLE\n");
+    vec![
+        Step::new(
+            "the registry and the module calling an item of it",
+            vec![
+                Action::Create("pkg/th_reg.py", TH_REG.to_owned()),
+                Action::Create("pkg/th_run.py", TH_RUN.to_owned()),
+            ],
+        )
+        .present(exact)
+        .absent(heuristic),
+        Step::new(
+            "another module passes the table to a function",
+            vec![Action::Create("pkg/th_put.py", TH_PUT.to_owned())],
+        )
+        .present(heuristic)
+        .absent(exact),
+        Step::new(
+            "it only reads the table",
+            vec![save(
+                "pkg/th_put.py",
+                &TH_PUT.replace("put(reg.TABLE)", "len(reg.TABLE)"),
+            )],
+        )
+        .present(exact)
+        .absent(heuristic),
+        Step::new(
+            "the registry returns the table",
+            vec![save("pkg/th_reg.py", &returning)],
+        )
+        .present(heuristic)
+        .absent(exact),
+        Step::new(
+            "the registry keeps the table again",
+            vec![save("pkg/th_reg.py", TH_REG)],
+        )
+        .present(exact)
+        .absent(heuristic),
+        Step::new(
+            "the modules are removed",
+            vec![
+                Action::Delete("pkg/th_put.py"),
+                Action::Delete("pkg/th_run.py"),
+                Action::Delete("pkg/th_reg.py"),
+            ],
+        ),
+    ]
+}
+
 const RS_MODEL: &str = "from dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass Point:\n    x: int = 0\n";
 const RS_USE: &str =
     "from pkg.rs_model import Point\n\n\ndef move(p: Point) -> None:\n    p.x = 1\n";
@@ -20469,6 +20529,7 @@ sessions!(editing, Session::start, {
     shared_containers: steps_shared_containers,
     shared_boundary: steps_shared_boundary,
     table_through_name: steps_table_through_name,
+    table_handed_on: steps_table_handed_on,
     refused_stores: steps_refused_stores,
     attribute_tables: steps_attribute_tables,
     contracts: steps_contracts,

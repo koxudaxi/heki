@@ -209,7 +209,7 @@ fn held_managers(
         else {
             continue;
         };
-        let lock = match types.get(&mgr) {
+        let lock = match types.get(&mgr).map(Val::closed) {
             Some(Val::Inst(class, _)) if flagged(class) => Some((class.clone(), false)),
             _ => None,
         };

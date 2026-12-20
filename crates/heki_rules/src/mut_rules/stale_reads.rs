@@ -523,7 +523,8 @@ impl<'a> CachedReads<'a> {
     /// whose `MUT101` report is exact. A read of `self` may also read another object, so the
     /// classes a replacing subclass leaves out of [`Self::object_classes`] count here, and the
     /// claim does not hold for them. Nor does it for a read that may find no value computed
-    /// before the reader removed the entry ([`CachedRead::after_removal`]).
+    /// before the reader removed the entry ([`CachedRead::after_removal`]), or of an object that
+    /// is one candidate.
     fn exact_read(
         cx: &CheckContext<'_>,
         read: &CachedRead<'_>,
@@ -532,7 +533,7 @@ impl<'a> CachedReads<'a> {
         let class = &read.site.class_qualname;
         let classes =
             std::iter::once(class.clone()).chain(cx.decls.subclasses_of(class, read.asker));
-        !read.after_removal
+        !(read.after_removal || read.site.candidate)
             && classes
                 .into_iter()
                 .all(|c| (reaching.iter()).any(|(rc, _, exact)| *rc == c && *exact))
