@@ -220,7 +220,7 @@ impl<'a> Extractor<'a> {
         if memo {
             return None;
         }
-        let Val::Inst(class, _) = self.val(original)? else {
+        let Val::Inst(class, _) = self.val(original)?.tied() else {
             return None;
         };
         let project = self.cx.project;
@@ -241,7 +241,7 @@ impl<'a> Extractor<'a> {
         else {
             return None;
         };
-        let Val::Inst(class, _) = self.val(original)? else {
+        let Val::Inst(class, _) = self.val(original)?.tied() else {
             return None;
         };
         let project = self.cx.project;

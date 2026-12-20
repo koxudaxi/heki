@@ -225,7 +225,11 @@ Exact claims hold in every run consistent with ten assumptions:
   object of another class or one an earlier call made: a method, property or `__call__` run on an
   instance of such a class, however it is typed, makes no exact claim, nor does a method read on a
   class such a decorator replaces, on a class deriving from it, or through `super()` in a class
-  deriving from it.
+  deriving from it. A class statement or an annotation that reads a class through an import name its
+  module binds again, or through one a helper stores through its parameter, names one candidate, and
+  so does a class statement or the annotation of a parameter or a local that reads it off a
+  submodule another module replaces on its package: a lookup that goes past such a base, and one on
+  a value so annotated, makes no exact claim.
 - **R2**: a value annotated `C` is an instance of `C` or of a project subclass. For code outside
   test modules the subclass is one in a module that is no test module, as production code runs
   without the tests, and for test code it is any subclass. A premise that goes through a method

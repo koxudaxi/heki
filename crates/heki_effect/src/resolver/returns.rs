@@ -16,7 +16,7 @@ use super::{
 };
 use crate::infer::{Called, HandedArgs, Inferred, MAX_HANDED_CALLS};
 use crate::partial::Partial;
-use crate::types::{Args, Elem, Excluded};
+use crate::types::{Args, Elem, Excluded, Opening};
 use crate::{ConstClass, FuncKey, ModuleInput};
 use heki_ir::walk::{Answer, Budget, FnShape};
 use heki_ir::{
@@ -584,7 +584,11 @@ impl TypeCtx<'_> {
             self.kb,
             Asker::Production,
         ) {
-            return None;
+            // Past a base that may be another class the result is one candidate too
+            // (`infer::Engine::member_call` opens it).
+            let on = (class, LookupOn::Instance);
+            let passed = project.rebound_on(on, (false, None), method, Asker::Production);
+            (passed == Some(Opening::Candidate)).then_some(())?;
         }
         let mut each: Vec<Ty> = Vec::with_capacity(decls.len());
         for d in decls {

@@ -5663,6 +5663,74 @@ fn steps_submodule_swapped() -> Vec<Step> {
     ]
 }
 
+const CANDB_APP: &str = "import pkg.candb_models as backend\n";
+const CANDB_USE: &str = "from pkg.candb_app import backend\n\n\nclass Client(backend.Backend):\n    pass\n\n\nasync def fetch(url):\n    Client().get(url)\n";
+const CANDB_TYPED: &str = "from pkg.candb_app import backend\n\n\nasync def fetch(client: backend.Backend, url):\n    client.get(url)\n";
+const CANDB_PATCH: &str = "import pkg.candb_remote\nfrom pkg import candb_app\n\n\ndef install(module):\n    module.backend = pkg.candb_remote\n\n\ninstall(candb_app)\n";
+const CANDB_HERE: &str = "import pkg.candb_models as backend\n\n\nclass Client(backend.Backend):\n    pass\n\n\nasync def fetch(url):\n    Client().get(url)\n";
+
+/// A base and an annotation read through an import name a helper stores another module into
+/// (`ProjectDecls::base_read`, `ModuleDecls::import_candidates`): what they give is one candidate
+/// while the storing module is there. A module binding the name again before its class statement
+/// (`ClassDecl::candidate_bases`) opens its own base the same way.
+fn steps_rebound_bases() -> Vec<Step> {
+    let rebound = CANDB_HERE.replacen(
+        "\n\n\nclass",
+        "\n\nif fetch_name():\n    backend = load_backend()\n\n\nclass",
+        1,
+    );
+    vec![
+        Step::new(
+            "modules read a base and an annotation through an import name",
+            vec![
+                Action::Create("pkg/candb_models.py", IN_MODELS.to_owned()),
+                Action::Create("pkg/candb_remote.py", IN_REMOTE.to_owned()),
+                Action::Create("pkg/candb_app.py", CANDB_APP.to_owned()),
+                Action::Create("pkg/candb_use.py", CANDB_USE.to_owned()),
+                Action::Create("pkg/candb_typed.py", CANDB_TYPED.to_owned()),
+                Action::Create("pkg/candb_here.py", CANDB_HERE.to_owned()),
+            ],
+        )
+        .present(&[
+            ("pkg/candb_use.py", "EFF101"),
+            ("pkg/candb_typed.py", "EFF101"),
+            ("pkg/candb_here.py", "EFF101"),
+        ]),
+        Step::new(
+            "a helper handed the module stores another module into the name",
+            vec![Action::Create("pkg/candb_patch.py", CANDB_PATCH.to_owned())],
+        )
+        .present(&[
+            ("pkg/candb_use.py", "EFF101 [heuristic]"),
+            ("pkg/candb_typed.py", "EFF101 [heuristic]"),
+            ("pkg/candb_here.py", "EFF101"),
+        ])
+        .absent(&[
+            ("pkg/candb_use.py", "EFF101"),
+            ("pkg/candb_typed.py", "EFF101"),
+        ]),
+        Step::new(
+            "the storing module is deleted",
+            vec![Action::Delete("pkg/candb_patch.py")],
+        )
+        .present(&[
+            ("pkg/candb_use.py", "EFF101"),
+            ("pkg/candb_typed.py", "EFF101"),
+        ]),
+        Step::new(
+            "a module binds its own import name again before its class",
+            vec![save("pkg/candb_here.py", &rebound)],
+        )
+        .present(&[("pkg/candb_here.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/candb_here.py", "EFF101")]),
+        Step::new(
+            "it binds the name once again",
+            vec![save("pkg/candb_here.py", CANDB_HERE)],
+        )
+        .present(&[("pkg/candb_here.py", "EFF101")]),
+    ]
+}
+
 /// A helper of another module stops comparing its parameter with the literal the `async def`
 /// passes before its wait, and compares it again (`GuardTest::Equals`).
 fn steps_equality_guards() -> Vec<Step> {
@@ -20342,6 +20410,7 @@ sessions!(editing, Session::start, {
     import_names_rebound_here: steps_import_names_rebound_here,
     import_names_handed: steps_import_names_handed,
     submodule_swapped: steps_submodule_swapped,
+    rebound_bases: steps_rebound_bases,
     equality_guards: steps_equality_guards,
     walk_mirrors: steps_walk_mirrors,
     walk_filters: steps_walk_filters,

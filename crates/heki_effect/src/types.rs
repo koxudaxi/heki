@@ -33,6 +33,24 @@ pub(crate) const MAX_DECLARED_UNION: usize = crate::resolver::CHA_CANDIDATE_LIMI
 /// instead of keeping every object before it at every link.
 pub(crate) const MAX_NAMED: usize = 256;
 
+/// Why what heki finds is one candidate only, the stronger reason last: of two reasons it counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Opening {
+    /// Only a name this project's own statements may bind to another object stands before the
+    /// class: an annotation names the class through it, or a lookup passes a base a class statement
+    /// read through it (`resolver::ProjectDecls::passes_rebound_base`). Whether a call or a read
+    /// finds every target asks for it; the contracts tie the value to the class
+    /// (`resolver::Val::tied`), and any other question reads the classes heki knows.
+    Candidate,
+    /// A lookup finds a binding a class body read, or passes a base a class statement read,
+    /// through an import name that may hold another object
+    /// (`resolver::ProjectDecls::body_read_through_rebound_import`,
+    /// `resolver::ProjectDecls::read_through_rebound_import`).
+    Import,
+    /// The name may be bound otherwise, or a call may run another object than its definitions.
+    Other,
+}
+
 /// What the Advisory lane knows about a value.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Ty {
@@ -63,8 +81,8 @@ pub enum Ty {
     OneOf(Arc<[String]>),
     /// A named object, class object or `super()` object a call that may run another object
     /// than its definitions gave ([`Ty::opened`]): what calls through it resolve to is what they
-    /// resolve to through the type it holds, one candidate of what they may run.
-    Open(Box<Ty>),
+    /// resolve to through the type it holds, one candidate of what they may run, for the reason.
+    Open(Box<(Ty, Opening)>),
 }
 
 /// What an `operator.attrgetter` or `operator.itemgetter` object reads of the value it is
@@ -310,8 +328,9 @@ pub struct Obj {
     /// A call whose targets code may bind again past the class bodies (`Tools.resolve = other`)
     /// gave the instance its class, directly or through the value it was read from. The
     /// declared result is one candidate only, so a call on the instance may run other code.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub open: bool,
+    /// So is a class an annotation names through a name that may hold another object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<Opening>,
     /// Project subclasses of the class the instance is known not to be an instance of.
     #[serde(default, skip_serializing_if = "Excluded::is_empty")]
     pub excluded: Excluded,
@@ -601,7 +620,7 @@ impl Ty {
             class: class.into(),
             args: Args::None,
             unlocked: false,
-            open: false,
+            open: None,
             excluded: Excluded::default(),
         })
     }
@@ -612,7 +631,7 @@ impl Ty {
             class: class.to_owned(),
             args: args.within_depth(),
             unlocked: false,
-            open: false,
+            open: None,
             excluded: Excluded::default(),
         })
     }
@@ -688,23 +707,33 @@ impl Ty {
     /// resolve to and carries the mark where those calls look: awaiting a coroutine reaches the
     /// value it holds, which carries it as [`Self::open_value`] says.
     pub(crate) fn opened(&self) -> Ty {
-        match self {
-            Ty::Coroutine(t) => Ty::Coroutine(Box::new(t.open_value())),
-            _ => self.open_value(),
+        self.clone().opened_as(Some(Opening::Other))
+    }
+
+    /// [`Self::opened`] for the reason `why`; the type as it is where nothing opens it. What is
+    /// read from an open value is open for the value's reason ([`Self::opening`]).
+    pub(crate) fn opened_as(self, why: Option<Opening>) -> Ty {
+        match (why, &self) {
+            (None, _) => self,
+            (Some(why), Ty::Coroutine(t)) => Ty::Coroutine(Box::new(t.open_value(why))),
+            (Some(why), _) => self.open_value(why),
         }
     }
 
     /// The value marked open: an instance on its [`Obj::open`] (its type arguments too), a
     /// value of any other shape in a [`Ty::Open`].
-    fn open_value(&self) -> Ty {
+    fn open_value(&self, why: Opening) -> Ty {
         match self {
             // An open value is opened once: its own value is wrapped again.
-            _ if self.members().is_empty() => Ty::Open(Box::new(self.through_open().clone())),
+            _ if self.members().is_empty() => {
+                let why = self.opening().map_or(why, |was| was.max(why));
+                Ty::Open(Box::new((self.through_open().clone(), why)))
+            }
             _ => self
                 .map_members(|o| {
                     Some(Obj {
-                        args: o.args.map_elems(|t| Some(t.open_value())),
-                        open: true,
+                        args: o.args.map_elems(|t| Some(t.open_value(why))),
+                        open: o.open.max(Some(why)),
                         ..o.clone()
                     })
                 })
@@ -716,10 +745,15 @@ impl Ty {
     /// ([`Self::opened`]).
     /// A coroutine or partial object is open when what it holds is, through every wrapper.
     pub(crate) fn is_open(&self) -> bool {
+        self.opening().is_some()
+    }
+
+    /// Why the value is open ([`Self::is_open`]).
+    pub(crate) fn opening(&self) -> Option<Opening> {
         match self {
-            Ty::Open(_) => true,
-            Ty::Coroutine(t) | Ty::Partial(t, ..) => t.is_open(),
-            _ => self.members().iter().any(|o| o.open),
+            Ty::Open(t) => Some(t.1),
+            Ty::Coroutine(t) | Ty::Partial(t, ..) => t.opening(),
+            _ => self.members().iter().filter_map(|o| o.open).max(),
         }
     }
 
@@ -727,7 +761,7 @@ impl Ty {
     /// it is.
     pub(crate) fn through_open(&self) -> &Ty {
         match self {
-            Ty::Open(t) => t,
+            Ty::Open(t) => &t.0,
             _ => self,
         }
     }
@@ -765,7 +799,7 @@ impl Ty {
                 Ok(i) => {
                     out[i].args = out[i].args.join(&o.args);
                     out[i].unlocked |= o.unlocked;
-                    out[i].open |= o.open;
+                    out[i].open = out[i].open.max(o.open);
                     out[i].excluded = out[i].excluded.shared_with(&o.excluded);
                 }
                 Err(i) => out.insert(i, o),
@@ -801,7 +835,7 @@ impl Ty {
         let out = match self {
             Ty::Ref(name) => Ty::Ref(new(name)),
             Ty::Class(name) => Ty::Class(new(name)),
-            Ty::Open(t) => Ty::Open(Box::new(t.renamed(renamed)?)),
+            Ty::Open(t) => t.0.renamed(renamed)?.opened_as(Some(t.1)),
             Ty::OneOf(names) => {
                 let names: BTreeSet<String> = names.iter().map(new).collect();
                 Ty::OneOf(names.into_iter().collect())
@@ -919,7 +953,7 @@ impl Ty {
                 class: a.class.clone(),
                 args: a.args.join(&b.args),
                 unlocked: a.unlocked || b.unlocked,
-                open: a.open || b.open,
+                open: a.open.max(b.open),
                 excluded: a.excluded.shared_with(&b.excluded),
             })),
             (Ty::Ref(_) | Ty::OneOf(_), Ty::Ref(_) | Ty::OneOf(_)) => {
@@ -936,7 +970,8 @@ impl Ty {
                 Ty::partial_of_either(a, named, *held, keywords)
             }
             // A value either may be, open when one is (the items of `[self.kind(), Writer]`).
-            (Ty::Open(a), b) | (b, Ty::Open(a)) => a.join(b.through_open()).map(|t| t.opened()),
+            (Ty::Open(_), _) | (_, Ty::Open(_)) => (self.through_open().join(other.through_open()))
+                .map(|t| t.opened_as(self.opening().max(other.opening()))),
             // Either coroutine may be awaited: the result is either declared result.
             (Ty::Coroutine(a), Ty::Coroutine(b)) => a.join(b).map(|t| Ty::Coroutine(Box::new(t))),
             // Catalog awaitables carry their awaited result: join by it (EFF107 only misses).
@@ -957,7 +992,8 @@ impl Ty {
         match self {
             Ty::Inst(o) => 1 + o.args.depth(),
             Ty::Union(os) => 1 + os.iter().map(|o| o.args.depth()).max().unwrap_or(0),
-            Ty::Partial(t, ..) | Ty::Coroutine(t) | Ty::Open(t) => 1 + t.depth(),
+            Ty::Partial(t, ..) | Ty::Coroutine(t) => 1 + t.depth(),
+            Ty::Open(t) => 1 + t.0.depth(),
             Ty::Ref(_)
             | Ty::Class(_)
             | Ty::Super(_)
@@ -1642,7 +1678,7 @@ mod tests {
                 class: "builtins.tuple".into(),
                 args: Args::Tuple(Vec::new()),
                 unlocked: false,
-                open: false,
+                open: None,
                 excluded: Excluded::default(),
             })
         );

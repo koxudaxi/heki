@@ -38,7 +38,8 @@ use crate::resolver::{
 };
 use crate::stub_types::{self, Index, Overloads};
 use crate::types::{
-    Added, Args, Change, Container, Elem, Excluded, Getter, Held, HeldKeywords, Obj, Operands, Ty,
+    Added, Args, Change, Container, Elem, Excluded, Getter, Held, HeldKeywords, Obj, Opening,
+    Operands, Ty,
 };
 use heki_ast::Span;
 use heki_ir::walk::{
@@ -479,7 +480,7 @@ fn declares_closed_classes(cx: &TypeCtx<'_>, t: &Ty) -> bool {
         Ty::Class(class) => closed(class),
         _ => {
             matches!(t, Ty::Inst(_) | Ty::Union(_))
-                && (t.members().iter()).all(|o| !o.open && closed(&o.class))
+                && (t.members().iter()).all(|o| o.open.is_none() && closed(&o.class))
         }
     }
 }
@@ -1871,7 +1872,18 @@ impl<'a> TypeCtx<'a> {
     /// The type the annotation `text` of a parameter of `f` declares, before `Self` is bound.
     fn declared_param(&self, f: &IrFunction, text: &str) -> Option<Ty> {
         let t = self.module.resolve_signature_ty(f, text)?;
-        self.project.declared_ty(&t)
+        self.declared_here(&t)
+    }
+
+    /// The type `t` an annotation of this module names ([`ProjectDecls::declared_ty`]): one
+    /// candidate where the annotation read its class off a submodule the package may hold
+    /// another object for ([`ProjectDecls::read_off_submodule`]).
+    fn declared_here(&self, t: &Ty) -> Option<Ty> {
+        let (project, asker) = (self.project, self.asker());
+        let opened =
+            (t.members().iter()).any(|o| project.read_off_submodule(self.module, &o.class, asker));
+        let declared = project.declared_ty(t)?;
+        Some(declared.opened_as(opened.then_some(Opening::Candidate)))
     }
 
     /// Whether the annotation `text` of a parameter of `f` gives it a class: not `Any`, `object`,
@@ -2027,9 +2039,17 @@ impl<'a> TypeCtx<'a> {
                 && !self.method_targets_complete(iterated.as_ref(), "__iter__", &callee)
         };
         match items {
-            Elem::Of(t) if partial() => Elem::Of(t.opened()),
+            Elem::Of(t) if partial() => Elem::Of(t.opened_as(self.why_partial(o, "__iter__"))),
             items => items,
         }
+    }
+
+    /// Why what a call of `method` on the instance `o` gives is one candidate, where its targets
+    /// are not every one it may run: for the reason the lookup or `o` itself is.
+    fn why_partial(&self, o: &Obj, method: &str) -> Option<Opening> {
+        let on = (o.class.as_str(), LookupOn::Instance);
+        let found = (self.project).rebound_on(on, (false, None), method, self.asker());
+        found.max(o.open).or(Some(Opening::Other))
     }
 
     /// What calling special method `name` on an instance returns. The syntax calling it (`x[k]`,
@@ -2232,7 +2252,7 @@ fn instance_of(class: &str) -> Obj {
         class: class.to_owned(),
         args: Args::None,
         unlocked: false,
-        open: false,
+        open: None,
         excluded: Excluded::EMPTY,
     }
 }
@@ -3103,7 +3123,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             if let Some(t) = cx
                 .module
                 .resolve_annotation_ty_in(&ann.annotation, &locals)
-                .and_then(|t| cx.project.declared_ty(&t))
+                .and_then(|t| cx.declared_here(&t))
                 .and_then(|t| t.bind_self(self.self_ty.as_ref()))
             {
                 self.names.insert(ann.target.clone(), t);
@@ -3921,11 +3941,12 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// The type of a value of type `t` once `isinstance(value, classes)` is `truth`, `None` when
     /// the test narrows nothing: true keeps the instances of those classes among what it may be,
     /// and meets each other instance with each tested class ([`Self::also_instance_of`]); a value
-    /// of no known type is an instance of them, and so is one that may be another object than
-    /// an instance it names ([`Obj::open`]). When the instances met are more classes than
-    /// one type holds, the tested classes stand for them whole. False drops them unless a class
-    /// has a custom metaclass. A value left with no instance is of unknown class ([`Narrowed`]).
-    /// An instance false keeps excludes the tested project subclasses of its class
+    /// of no known type is an instance of them, and so is one that may be another object than an
+    /// instance it names ([`Obj::open`]); one candidate of the value's class
+    /// ([`Opening::Candidate`]) is met as it is, and stays one. When the instances met are more
+    /// classes than one type holds, the tested classes stand for them whole. False drops them
+    /// unless a class has a custom metaclass. A value left with no instance is of unknown class
+    /// ([`Narrowed`]). An instance false keeps excludes the tested project subclasses of its class
     /// ([`Obj::excluded`]).
     fn narrow(&self, t: Option<&Ty>, classes: &[String], truth: bool) -> Option<Option<Ty>> {
         let (project, kb) = (self.cx.project, self.cx.kb);
@@ -3936,7 +3957,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         };
         let members = t.map_or(&[][..], Ty::members);
         if truth {
-            if members.is_empty() || members.iter().any(|o| o.open) {
+            if members.is_empty() || members.iter().any(|o| o.open > Some(Opening::Candidate)) {
                 return Ty::of_members(classes.iter().map(|k| instance_of(k))).map(Some);
             }
             let passed: Vec<Obj> = members.iter().filter(|o| is_a(&o.class)).cloned().collect();
@@ -4185,7 +4206,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             .read_through(&inst.kind)
             .and_then(|v| self.need(v).ok().flatten());
         let from_unlocked = read.is_some_and(Ty::is_unlocked);
-        let from_open = read.is_some_and(Ty::is_open);
+        let from_open = read.and_then(Ty::opening);
         if from_unlocked {
             self.cx.library.note_environment_use();
         }
@@ -4193,10 +4214,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             Some(t) if from_unlocked => Some(t.unlocked()),
             t => t,
         };
-        match t {
-            Some(t) if from_open => Some(t.opened()),
-            t => t,
-        }
+        t.map(|t| t.opened_as(from_open))
     }
 
     fn step(&self, inst: &Inst) -> Step {
@@ -4566,7 +4584,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                     {
                         Ok(value)
                     } else {
-                        Ok(value.map(|t| t.opened()))
+                        Ok(value.map(|t| t.opened_as(self.cx.why_partial(o, "get"))))
                     }
                 }
                 PatternGet::Open => Ok(None),
@@ -5368,10 +5386,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// `t`, what a builtin gives by reading its argument `read` (`getattr(obj, name)`,
     /// `type(obj)`), open when `read` is: [`Self::unlocked_from`] reads only the callee of a call.
     fn opened_by(read: Option<&Ty>, t: Option<Ty>) -> Option<Ty> {
-        match t {
-            Some(t) if read.is_some_and(Ty::is_open) => Some(t.opened()),
-            t => t,
-        }
+        t.map(|t| t.opened_as(read.and_then(Ty::opening)))
     }
 
     /// The member `name` of the module or library class `recv` names (`os.listdir`), by its
@@ -5858,8 +5873,10 @@ impl<'e, 'a> Engine<'e, 'a> {
                 Ty::Inst(_) => LookupOn::Instance,
                 _ => LookupOn::Class,
             };
-            let open = (cx.project).rebound_on((class, on), (skip_self, None), method, cx.asker())
-                || cx.project.binds_unnamed(class, method, skip_self, true);
+            let unnamed = cx.project.binds_unnamed(class, method, skip_self, true);
+            let open = (cx.project)
+                .rebound_on((class, on), (skip_self, None), method, cx.asker())
+                .max(unnamed.then_some(Opening::Other));
             let decl = cx.project.function_decl(&key)?;
             let result = 'definition: {
                 // Calling what a property returns is calling its value, not the getter; a class
@@ -5890,11 +5907,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                     .and_then(|t| t.bind_self(Some(&self_ty)))
                     .map(|t| decl.call_type(t))
             };
-            return if open {
-                result.map(|t| t.opened())
-            } else {
-                result
-            };
+            return result.map(|t| t.opened_as(open));
         }
         // An attribute of an instance that no class of its MRO defines a method of holds a value
         // of its declared type, and the call calls that value as a call of a parameter declared
@@ -5985,7 +5998,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         // for [`Self::unlocked_from`] to read (a class body binding a name read through an
         // import name that may hold another object, `Client = backend.Backend`).
         if let Ty::Open(callee) = callee {
-            return self.called(callee, call).map(|t| t.opened());
+            return (self.called(&callee.0, call)).map(|t| t.opened_as(Some(callee.1)));
         }
         if let Some(result) = callee.returned() {
             return Some(result.clone());

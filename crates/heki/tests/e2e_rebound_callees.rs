@@ -1596,6 +1596,621 @@ fn a_submodule_its_package_holds_alone_is_an_exact_target() {
     );
 }
 
+/// A module binding its import names again before its class statements read a base through them:
+/// on a path of its body, and in a function the body calls. The other names keep their class
+/// there: bound again after the statement, deleted, bound in a function nothing calls while the
+/// module loads, bound to `None` where the import fails, and to a class type checkers alone see.
+const BASES_HERE_BINDINGS: &str = r#"import importlib
+import os
+import time
+from typing import TYPE_CHECKING
+
+import pkg.models as called
+import pkg.models as deleted
+import pkg.models as kept
+import pkg.models as later
+import pkg.models as loaded
+import pkg.models as restored
+import pkg.models as switched
+from pkg import remote
+from pkg.models import Backend as Chosen
+
+if TYPE_CHECKING:
+
+    class Stub:
+        def get(self, url) -> None: ...
+
+else:
+    from pkg.models import Backend as Stub
+
+try:
+    import pkg.models as optional
+except ImportError:
+    optional = None
+
+if os.environ.get("BACKEND"):
+    switched = importlib.import_module(os.environ["BACKEND"])
+    restored = importlib.import_module(os.environ["BACKEND"])
+    Chosen = switched.Backend
+
+
+def load():
+    global loaded
+    loaded = importlib.import_module("pkg.remote")
+
+
+load()
+
+
+def call():
+    global called
+    called = remote
+"#;
+
+/// The classes of [`BASES_HERE_BINDINGS`] and what is looked up past them. A name the class or a
+/// base before the one read so binds is no lookup of that base.
+const BASES_HERE: &str = r#"
+
+class Adapter(switched.Backend):
+    async def load(self, url):
+        super().get(url)  # EFF101 [heuristic]
+
+    async def read(self):
+        return super().data  # EFF101 [heuristic]
+
+    async def own(self, url):
+        self.get(url)  # EFF101 [heuristic]
+
+    def send(self):
+        time.sleep(1)
+
+
+class Below(Adapter):
+    pass
+
+
+class First(kept.Backend, switched.Helper):
+    async def load(self, url):
+        super().get(url)  # EFF101
+
+
+class ByClass(Chosen):
+    pass
+
+
+class Loaded(loaded.Backend):
+    pass
+
+
+class Called(called.Backend):
+    pass
+
+
+class Later(later.Backend):
+    pass
+
+
+class Deleted(deleted.Backend):
+    pass
+
+
+class Optional(optional.Backend):
+    pass
+
+
+class OnStub(Stub):
+    pass
+
+
+class Restored(restored.Backend):
+    pass
+
+
+import pkg.models as restored
+
+
+class AfterRestored(restored.Backend):
+    pass
+
+
+async def inherited(url):
+    Adapter().get(url)  # EFF101 [heuristic]
+
+
+async def inherited_twice(url):
+    Below().get(url)  # EFF101 [heuristic]
+
+
+async def a_property():
+    return Adapter().data  # EFF101 [heuristic]
+
+
+async def through_a_from_import(url):
+    ByClass().get(url)  # EFF101 [heuristic]
+
+
+async def through_a_loader(url):
+    Loaded().get(url)  # EFF101 [heuristic]
+
+
+async def defined_in_the_class():
+    Adapter().send()  # EFF101
+
+
+async def defined_in_the_class_below():
+    Below().send()  # EFF101
+
+
+async def found_in_the_first_base(url):
+    First().get(url)  # EFF101
+
+
+async def bound_in_a_function_nothing_calls(url):
+    Called().get(url)  # EFF101
+
+
+async def bound_after_the_class(url):
+    Later().get(url)  # EFF101
+
+
+async def deleted_after_the_class(url):
+    Deleted().get(url)  # EFF101
+
+
+async def none_where_the_import_fails(url):
+    Optional().get(url)  # EFF101
+
+
+async def a_stub_for_type_checkers(url):
+    OnStub().get(url)  # EFF101
+
+
+async def restored_after_the_class(url):
+    Restored().get(url)  # EFF101 [heuristic]
+
+
+async def restored_before_the_class(url):
+    AfterRestored().get(url)  # EFF101
+
+
+def build():
+    class Local(switched.Backend):
+        pass
+
+    return Local()
+
+
+async def a_class_made_in_a_function(url):
+    build().get(url)  # EFF101 [heuristic]
+
+
+def build_kept():
+    class Local(kept.Backend):
+        pass
+
+    return Local()
+
+
+async def the_class_by_a_kept_name(url):
+    build_kept().get(url)  # EFF101
+
+
+if os.environ.get("LATER"):
+    later = importlib.import_module(os.environ["LATER"])
+
+del deleted
+"#;
+
+/// A base a class statement reads through an import name its module may have bound to another
+/// object by then is one candidate: what a lookup finds past the class is no exact target, and
+/// what the class or an earlier base binds stays one.
+#[test]
+fn a_base_read_through_an_import_name_bound_again_before_it_is_one_candidate() {
+    check_marks(
+        "bases_bound_again_here",
+        &[
+            ("pkg/models.py", IMPORTED_MODELS),
+            ("pkg/remote.py", IMPORTED_REMOTE),
+            ("pkg/here.py", &format!("{BASES_HERE_BINDINGS}{BASES_HERE}")),
+        ],
+    );
+}
+
+/// A function storing another module into the import name `backend`.
+const STORING: &str = r#"def load():
+    global backend
+    backend = importlib.import_module("pkg.remote")
+
+
+"#;
+
+/// What the module body does with a function storing into the import name before its class
+/// statement reads a base through it, and whether the store may have run by then. A read that
+/// runs nothing (`decorated_class`) counts as one that does.
+const STORE_RUNS: &[(&str, &str, bool)] = &[
+    (
+        "through_setup",
+        "LOAD def setup():\n    load()\n\n\nsetup()\n",
+        true,
+    ),
+    (
+        "conditional_def",
+        "if os.environ.get(\"BACKEND\"):\n\n    def load():\n        global backend\n        \
+         backend = importlib.import_module(\"pkg.remote\")\n\nelse:\n\n    def load():\n        \
+         return None\n\n\nload()\n",
+        true,
+    ),
+    (
+        "init",
+        "class Setup:\n    def __init__(self):\n        global backend\n        \
+         backend = importlib.import_module(\"pkg.remote\")\n\n\nSetup()\n",
+        true,
+    ),
+    ("table", "LOAD for step in [load]:\n    step()\n", true),
+    (
+        "either_value",
+        "LOAD step = load if os.environ.get(\"BACKEND\") else print\nstep()\n",
+        true,
+    ),
+    ("in_a_lambda", "LOAD (lambda: load())()\n", true),
+    ("class_body", "LOAD class Setup:\n    load()\n", true),
+    (
+        "decorated_class",
+        "LOAD @functools.total_ordering\nclass Setup:\n    def __lt__(self, other):\n        \
+         load()\n        return False\n",
+        true,
+    ),
+    (
+        "by_a_decorator",
+        "LOAD def register(function):\n    load()\n    return function\n\n\n\
+         @register\ndef handler():\n    return 1\n",
+        true,
+    ),
+    ("setup_not_run", "LOAD def setup():\n    load()\n", false),
+    (
+        "class_not_used",
+        "class Setup:\n    def load(self):\n        global backend\n        \
+         backend = importlib.import_module(\"pkg.remote\")\n",
+        false,
+    ),
+    ("called_after", "LOAD", false),
+];
+
+/// A class statement reads one candidate where a function storing another object into the import
+/// name may have run before it, however the module body runs it; the class itself where nothing
+/// that may run by then reads the function.
+#[test]
+fn a_base_is_one_candidate_where_a_store_into_its_import_name_may_have_run() {
+    let mut files = vec![
+        ("pkg/models.py".to_owned(), IMPORTED_MODELS.to_owned()),
+        ("pkg/remote.py".to_owned(), IMPORTED_REMOTE.to_owned()),
+    ];
+    for (name, body, runs) in STORE_RUNS {
+        let mark = if *runs { " [heuristic]" } else { "" };
+        let after = if *name == "called_after" {
+            "\n\nload()\n"
+        } else {
+            ""
+        };
+        let body = body.replace("LOAD ", STORING).replace("LOAD", STORING);
+        files.push((
+            format!("pkg/{name}.py"),
+            format!(
+                "import functools\nimport importlib\nimport os\n\nimport pkg.models as backend\n\n\n\
+                 {body}\n\nclass Client(backend.Backend):\n    pass\n\n\nasync def send(url):\n    \
+                 Client().get(url)  # EFF101{mark}\n{after}"
+            ),
+        ));
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (&**p, &**t)).collect();
+    check_marks("stores_run_before_a_class", &files);
+}
+
+/// The import below a class statement is not what its base read: the binding above it is.
+const IMPORTED_BELOW: &str = r#"import importlib
+import os
+
+backend = importlib.import_module(os.environ["BACKEND"])
+
+
+class Above(backend.Backend):
+    pass
+
+
+import pkg.models as backend
+
+
+class Below(backend.Backend):
+    pass
+
+
+async def a_class_above_the_import(url):
+    Above().get(url)  # EFF101 [heuristic]
+
+
+async def a_class_below_the_import(url):
+    Below().get(url)  # EFF101
+"#;
+
+#[test]
+fn a_base_read_above_the_import_of_its_name_is_one_candidate() {
+    check_marks(
+        "bases_bound_above_the_import",
+        &[
+            ("pkg/models.py", IMPORTED_MODELS),
+            ("pkg/here.py", IMPORTED_BELOW),
+        ],
+    );
+}
+
+/// Without the bindings before the class statements, every lookup keeps its exact report.
+#[test]
+fn a_base_read_through_an_import_name_bound_once_is_the_class() {
+    let once = BASES_HERE_BINDINGS
+        .replace("    switched = importlib", "    other = importlib")
+        .replace("    restored = importlib", "    other = importlib")
+        .replace("    Chosen = switched.Backend\n", "")
+        .replace("\nload()\n", "\n");
+    let exact = BASES_HERE.replace("# EFF101 [heuristic]", "# EFF101");
+    check_marks(
+        "bases_bound_once_here",
+        &[
+            ("pkg/models.py", IMPORTED_MODELS),
+            ("pkg/remote.py", IMPORTED_REMOTE),
+            ("pkg/here.py", &format!("{once}{exact}")),
+        ],
+    );
+}
+
+/// Annotations naming a class through an import name the module binds again, at each place an
+/// annotation types a value, and through one it binds once.
+const ANNOTATED_HERE: &str = r#"import importlib
+import os
+
+import pkg.models as fetched
+import pkg.models as kept
+import pkg.models as switched
+
+try:
+    import pkg.models as optional
+except ImportError:
+    optional = None
+
+if os.environ.get("BACKEND"):
+    switched = importlib.import_module(os.environ["BACKEND"])
+
+
+def retry():
+    global optional
+    if optional is None:
+        import pkg.models as optional
+
+
+def fetch_another():
+    global fetched
+    import pkg.remote as fetched
+
+
+async def a_parameter(client: switched.Backend, url):
+    client.get(url)  # EFF101 [heuristic]
+
+
+def make(url) -> switched.Backend:
+    return registry[url]
+
+
+async def a_result(url):
+    make(url).get(url)  # EFF101 [heuristic]
+
+
+async def a_local(value, url):
+    client: switched.Backend = value
+    client.get(url)  # EFF101 [heuristic]
+
+
+class Holder:
+    client: switched.Backend
+
+    def __init__(self, client):
+        self.client = client
+
+    async def an_attribute(self, url):
+        self.client.get(url)  # EFF101 [heuristic]
+
+
+async def a_generic(client: switched.Typed[int], url):
+    client.get(url)  # EFF101 [heuristic]
+
+
+async def an_element(clients: list[switched.Backend], url):
+    clients[0].get(url)  # EFF101 [heuristic]
+
+
+async def a_class_object(cls: type[switched.Backend], url):
+    cls().get(url)  # EFF101 [heuristic]
+
+
+async def bound_in_a_function(client: fetched.Backend, url):
+    client.get(url)  # EFF101 [heuristic]
+
+
+async def imported_again_in_a_function(client: "optional.Backend", url):
+    client.get(url)  # EFF101
+
+
+async def a_kept_generic(client: kept.Typed[int], url):
+    client.get(url)  # EFF101
+
+
+async def a_kept_class_object(cls: type[kept.Backend], url):
+    cls().get(url)  # EFF101
+
+
+async def a_kept_parameter(client: kept.Backend, url):
+    client.get(url)  # EFF101
+"#;
+
+/// An annotation naming a class through a name that may hold another module is one candidate of
+/// the value's class.
+#[test]
+fn an_annotation_read_through_an_import_name_bound_again_is_one_candidate() {
+    let models = format!(
+        "from typing import Generic, TypeVar\n\nT = TypeVar(\"T\")\n\n{IMPORTED_MODELS}\n\n\
+         class Typed(Generic[T]):\n    def get(self, url):\n        time.sleep(1)\n"
+    );
+    check_marks(
+        "annotations_bound_again_here",
+        &[
+            ("pkg/models.py", &models),
+            ("pkg/remote.py", IMPORTED_REMOTE),
+            ("pkg/here.py", ANNOTATED_HERE),
+        ],
+    );
+    let once = ANNOTATED_HERE
+        .replace("    switched = importlib", "    other = importlib")
+        .replace(
+            "import pkg.remote as fetched",
+            "import pkg.models as fetched",
+        )
+        .replace("# EFF101 [heuristic]", "# EFF101");
+    check_marks(
+        "annotations_bound_once_here",
+        &[("pkg/models.py", &models), ("pkg/here.py", &once)],
+    );
+}
+
+/// A module reading a base and an annotation through an import name of `pkg.app`, which another
+/// module binds again.
+const READ_ELSEWHERE: &str = r#"import time
+
+from pkg.app import backend, kept
+
+
+class Mixed(backend.Backend):
+    def send(self):
+        time.sleep(1)
+
+
+async def inherited(url):
+    Mixed().get(url)  # EFF101 [heuristic]
+
+
+async def defined_in_the_class():
+    Mixed().send()  # EFF101
+
+
+async def annotated(client: backend.Backend, url):
+    client.get(url)  # EFF101 [heuristic]
+
+
+async def kept_annotation(client: kept.Backend, url):
+    client.get(url)  # EFF101
+"#;
+
+/// A helper handed the module binds the name through its parameter, also from a nested function:
+/// the base and the annotation are one candidate each.
+#[test]
+fn a_base_read_through_a_name_a_helper_stores_into_is_one_candidate() {
+    let stored = r#"import pkg.remote
+
+
+def install(module):
+    module.backend = pkg.remote
+
+
+def main():
+    from pkg import app
+
+    def go():
+        install(app)
+
+    go()
+"#;
+    let app = "import pkg.models as backend\nimport pkg.models as kept\n";
+    let files = |reader: &str, stores: &str, name: &str| {
+        check_marks(
+            name,
+            &[
+                ("pkg/models.py", IMPORTED_MODELS),
+                ("pkg/remote.py", IMPORTED_REMOTE),
+                ("pkg/app.py", app),
+                ("pkg/patches.py", stores),
+                ("pkg/reader.py", reader),
+            ],
+        );
+    };
+    files(READ_ELSEWHERE, stored, "base_past_a_helper_store");
+    let exact = READ_ELSEWHERE.replace("# EFF101 [heuristic]", "# EFF101");
+    files(&exact, "import pkg.remote\n", "base_past_no_store");
+}
+
+/// A submodule swapped on its package, read by its dotted name and by a from-import: a base and
+/// an annotation read off it are one candidate.
+const SUBMODULE_BASES: &str = r#"import pkg.models
+from pkg import models
+
+
+class Dotted(pkg.models.Backend):
+    async def load(self, url):
+        super().get(url)  # EFF101 [heuristic]
+
+
+class Imported(models.Backend):
+    pass
+
+
+async def through_the_package(url):
+    Dotted().get(url)  # EFF101 [heuristic]
+
+
+async def through_a_from_import(url):
+    Imported().get(url)  # EFF101 [heuristic]
+
+
+async def annotated(client: pkg.models.Backend, url):
+    client.get(url)  # EFF101 [heuristic]
+
+
+async def annotated_local(value, url):
+    client: models.Backend = value
+    client.get(url)  # EFF101 [heuristic]
+"#;
+
+/// A module importing the class from the submodule itself reads the class.
+#[test]
+fn a_base_read_off_a_swapped_submodule_is_one_candidate() {
+    let direct = r#"from pkg.models import Backend
+
+
+class Direct(Backend):
+    pass
+
+
+async def through_the_submodule(url):
+    Direct().get(url)  # EFF101
+
+
+async def annotated(client: Backend, url):
+    client.get(url)  # EFF101
+"#;
+    let files = |reader: &str, swap: &str, name: &str| {
+        check_marks(
+            name,
+            &[
+                ("pkg/models.py", IMPORTED_MODELS),
+                ("pkg/remote.py", IMPORTED_REMOTE),
+                ("pkg/swap.py", swap),
+                ("pkg/reader.py", reader),
+                ("pkg/direct.py", direct),
+            ],
+        );
+    };
+    let swap = "import pkg.models\nfrom pkg import remote\n\npkg.models = remote\n";
+    files(SUBMODULE_BASES, swap, "submodule_bases_swapped");
+    let exact = SUBMODULE_BASES.replace("# EFF101 [heuristic]", "# EFF101");
+    files(&exact, "import pkg.models\n", "submodule_bases_kept");
+}
+
 const CACHED: &str = r#"from functools import lru_cache
 
 
@@ -2533,4 +3148,220 @@ fn a_read_of_a_class_name_joined_with_its_class_object_keeps_the_class_object() 
             ("pkg/app.py", JOINED_NAME_FIRST_CALLS),
         ],
     );
+}
+
+/// What contracts judge on a value annotated with a class read through `backend`.
+const CONTRACTS_HERE: &str = r#"import copy
+import dataclasses
+import importlib
+import os
+
+import pkg.models as backend
+from pkg import holders
+
+if os.environ.get("BACKEND"):
+    backend = importlib.import_module(os.environ["BACKEND"])
+
+
+def write(order: backend.Order):
+    order.total = 1  # MUT201
+
+
+def write_local(value):
+    order: backend.Order = value
+    order.total = 1  # MUT201
+
+
+def write_to_the_class(order: backend.Order):
+    type(order).total = 1  # MUT201
+
+
+def write_to_a_class_object(cls: type[backend.Order]):
+    cls.total = 1  # MUT201
+
+
+def read(order: backend.Order):
+    return order.rows  # MUT203
+
+
+def call(order: backend.Order):
+    order.add()  # MUT204
+
+
+def construct(order: backend.Order):
+    return type(order)()  # MUT204
+
+
+def construct_a_class_object(cls: type[backend.Order]):
+    return cls()  # MUT204
+
+
+def allocate(order: backend.Order):
+    return type(order).__new__(type(order))  # MUT204
+
+
+def duplicate(order: backend.Order):
+    return copy.copy(order)  # MUT204
+
+
+def fill(order: backend.Order):
+    copied = copy.copy(order)  # MUT204
+    copied.total = 1
+    made = type(order)()  # MUT204
+    made.total = 1
+
+
+def fill_made_by_name():
+    made = backend.Order()  # MUT204
+    made.total = 1
+
+
+class Holder:
+    def __init__(self):
+        self.order = backend.Order()  # MUT204
+
+    def write(self):
+        self.order.total = 1  # once MUT201
+
+
+def write_a_value(orders: dict[str, backend.Order]):
+    order = orders.get("a")
+    order.total = 1  # MUT201
+
+
+def rename(order: backend.Order):
+    return dataclasses.replace(order, total=1)  # MUT204
+
+
+class Child(backend.Holder):
+    def write_own(self):
+        super().get().total = 1  # MUT201
+
+
+def write_past_a_base(holder: Child):
+    holder.get().total = 1  # MUT201
+
+
+def write_each_past_a_base(holder: Child):
+    for order in holder:
+        order.total = 1  # MUT205
+
+
+def write_by_pattern(holder: backend.Holder):
+    match holder.table():
+        case {"k": order}:
+            order.total = 1  # MUT201
+    match holder.each():
+        case [order]:
+            order.total = 1  # MUT201
+
+
+def write_of_two_statements(holder: holders.Two):
+    holder.get().total = 1
+
+
+def write_of_a_stored_method(holder: holders.Stored):
+    holder.get().total = 1
+    holder.kept().total = 1  # MUT201
+
+
+def write_of_assigned_bases(holder: holders.Based):
+    holder.get().total = 1
+
+
+def read_and_call_of_two_statements(holder: holders.Two):
+    order = holder.get()
+    order.add()  # MUT204
+    return order.rows
+"#;
+
+/// The classes whose `get` may be another function than the one heki reads: of two `class`
+/// statements, of a method a store replaces, of assigned bases.
+const CONTRACTS_HOLDERS: &str = r#"import sys
+
+from pkg.models import Holder, Order
+
+if sys.platform == "win32":
+
+    class Two:
+        def get(self):
+            return None
+
+else:
+
+    class Two(Holder):
+        def get(self) -> Order:
+            return self.order
+
+
+class Stored(Holder):
+    def get(self) -> Order:
+        return self.order
+
+    def kept(self) -> Order:
+        return self.order
+
+
+class Based(Holder):
+    pass
+
+
+def swap(other):
+    Stored.get = other
+    Based.__bases__ = (other,)
+"#;
+
+/// A contract reports what it reports where the name is bound once: the class an annotation names
+/// through the name, or a base read through it, is still a candidate. It reports nothing of an
+/// object made by calling the name (`once`), nor of what a method that may be another one gives.
+#[test]
+fn contracts_judge_a_value_of_one_candidate() {
+    let once = CONTRACTS_HERE.replace("    backend = importlib", "    other = importlib");
+    for (name, here) in [("again", CONTRACTS_HERE), ("once", &once)] {
+        let p = Project::new(&format!("contracts_bound_{name}_here"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT2\"]\n\n\
+             [[tool.heki.write-owners]]\nname = \"totals\"\ntargets = [\"pkg.models.Order.total\"]\n\
+             allowed-writers = [\"pkg.owner.*\"]\n\n\
+             [[tool.heki.read-owners]]\nname = \"rows\"\ntargets = [\"pkg.models.Order.rows\"]\n\
+             forbidden-readers = [\"pkg.here.*\"]\n\n\
+             [[tool.heki.call-owners]]\nname = \"orders\"\n\
+             targets = [\"pkg.models.Order\", \"pkg.models.Order.add\"]\n\
+             allowed-callers = [\"pkg.owner.*\"]\n",
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/owner.py", "")
+        .write(
+            "pkg/models.py",
+            "import dataclasses\n\n\n@dataclasses.dataclass\nclass Order:\n    total: int = 0\n    \
+             rows: list = dataclasses.field(default_factory=list)\n\n    def add(self):\n        \
+             return 1\n\n\nclass Holder:\n    def __init__(self, order: Order):\n        \
+             self.order = order\n\n    def get(self) -> Order:\n        return self.order\n\n    \
+             def __iter__(self):\n        yield self.order\n\n    \
+             def table(self) -> dict[str, Order]:\n        return {\"k\": self.order}\n\n    \
+             def each(self) -> list[Order]:\n        return [self.order]\n",
+        )
+        .write("pkg/holders.py", CONTRACTS_HOLDERS)
+        .write("pkg/here.py", here);
+        let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        let found: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let mut found: Vec<_> = (found.iter())
+            .map(|d| {
+                (
+                    d["line"].as_u64().unwrap(),
+                    d["rule_code"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        found.sort_unstable();
+        let marked: Vec<_> = (1..)
+            .zip(here.lines())
+            .filter_map(|(i, line)| Some((i, line.split_once("# ")?.1)))
+            .filter(|(_, mark)| name == "once" || !mark.starts_with("once "))
+            .map(|(i, mark)| (i, mark.trim_start_matches("once ")))
+            .collect();
+        assert_eq!(found, marked, "{name}");
+    }
 }
