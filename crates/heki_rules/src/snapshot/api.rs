@@ -9,15 +9,22 @@
 //! the parameters of each such function ([`Signature`]). Everything is keyed by public path, so a
 //! definition that moves between private modules changes nothing.
 
+use super::SummarySnapshot;
 use super::signature::{self, Break, Signature};
-use crate::{CheckContext, ModuleUnit};
+use crate::premises::{self, OpenCause};
+use crate::{CheckContext, ModuleUnit, RuleSelection, imp_rules};
 use heki_ast::Span;
-use heki_diagnostics::Diagnostic;
+use heki_diagnostics::{Diagnostic, OpenRecord};
 use heki_effect::code_kind::CodeKind;
-use heki_effect::{Asker, FuncKey, ProjectDecls, ProjectIndex, func_qualname};
+use heki_effect::imports::Named;
+use heki_effect::{
+    Asker, FuncKey, ImportFinds, ModuleFound, ProjectDecls, ProjectIndex, func_qualname,
+};
 use heki_ir::{InstKind, IrFunction};
 use serde::{Deserialize, Serialize};
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// The public interface of the project, as `heki snapshot` writes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -121,7 +128,7 @@ fn unit_api<'u>(
                     && !d.overloaded
                     && !d.is_property
                     && !module.is_some_and(|m| several_objects(m, &key.qualname, &key.fqn()))
-                    && !module.is_some_and(|m| rebound_method(m, &key.qualname))
+                    && !module.is_some_and(|m| m.binds_again(&key.qualname))
             });
         let paths = (paths.iter())
             .map(|path| {
@@ -140,13 +147,6 @@ fn unit_api<'u>(
 /// object here: whether their parameters differ is the function's own fact.
 fn several_objects(m: &heki_effect::ModuleDecls, name: &str, own: &str) -> bool {
     (m.alias_paths.get(name)).is_some_and(|objects| objects.iter().any(|o| o != own))
-}
-
-/// Whether the class body defining the method `qualname` of the module `m` binds its name again
-/// to another object made from it (`encode = staticmethod(encode)`,
-/// [`heki_effect::ModuleDecls::rebound_definitions`]), whose calls the `def` does not describe.
-fn rebound_method(m: &heki_effect::ModuleDecls, qualname: &str) -> bool {
-    qualname.contains('.') && m.rebound_definitions.contains(qualname)
 }
 
 /// The parameters a call through the public path `path` binds of the function `key` (`f`,
@@ -258,33 +258,144 @@ impl ApiSnapshot {
 const HELP: &str = "restore it for the code that uses it, or, when the change is intended, run \
                     `heki snapshot --write` so that the summary snapshot records the new interface";
 
-/// `IMP107` (default, exact): what the interface the summary snapshot records (`api`) has that
-/// the project no longer gives, reported in the module that lost it.
+/// The help of a name the module still has under `from module import name`, which `export`
+/// makes part of its interface again.
+fn export_help(export: &str) -> String {
+    format!(
+        "{export}, or, when the change is intended, run `heki snapshot --write` so that the \
+         summary snapshot records the new interface"
+    )
+}
+
+/// `IMP107` (default): what the interface the summary snapshot records (`api`) has that the
+/// project no longer gives, reported in the module that lost it. A report is exact when the
+/// recorded use fails now, and heuristic when heki cannot tell that ([`lost`]).
 pub(crate) fn imp107(cx: &CheckContext<'_>, api: &ApiSnapshot, out: &mut Vec<Diagnostic>) {
+    // One graph for all the modules that lost something, built when the first of them asks.
+    let graph = OnceCell::new();
     for unit in cx.units {
         if !cx.enabled("IMP107", unit) {
             continue;
         }
         let distributed = cx.code_kind(&unit.input.path, &unit.input.module_name);
         let now = unit_api(cx.index, cx.decls, unit, distributed == CodeKind::Package);
+        // The names under which importing a module below the module of `unit` may find one the
+        // project has no file of, asked by the first report they decide. A key heki cannot read
+        // and a finder may serve any module, so they count for what was a module (`was_module`).
+        let names = OnceCell::new();
+        let placed = |gone: &str, was_module: bool| {
+            let may_be = |name: &Named| match name {
+                Named::Under(head) => gone.starts_with(head) && (was_module || !head.is_empty()),
+                // A module below one that no file of the project has is found on the `__path__`
+                // of the module in its place.
+                Named::Module(name) => (gone.strip_prefix(name)).is_some_and(|rest| {
+                    rest.is_empty() || (rest.starts_with('.') && cx.decls.module(name).is_none())
+                }),
+            };
+            if !imp_rules::placed_anywhere(cx).iter().any(may_be) {
+                return false;
+            }
+            let names = names.get_or_init(|| {
+                let graph = graph.get_or_init(|| imp_rules::project_graph(cx));
+                imp_rules::modules_placed(cx, graph, &unit.input.module_name)
+            });
+            (names.as_ref().map(|names| names.iter().any(may_be))).open_means(true)
+        };
         if now.module.is_some() {
-            modules_gone(cx, api, unit, out);
+            modules_gone(cx, api, unit, &placed, out);
         }
-        names_gone(cx, api, unit, &now, out);
+        names_gone(cx, api, unit, &now, &placed, out);
         members_gone(cx, api, unit, &now, out);
         calls_broken(cx, api, unit, &now, out);
     }
+}
+
+/// Something the snapshot records and the project no longer gives, as its report says it.
+struct Lost<'u> {
+    span: Span,
+    qualname: &'u str,
+    target: String,
+    message: String,
+    help: String,
+    /// Why code that uses it may still work, which makes the report heuristic.
+    open: Option<&'static OpenCause>,
+}
+
+fn lost(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, lost: Lost<'_>, out: &mut Vec<Diagnostic>) {
+    let Lost { span, qualname, .. } = lost;
+    let help = Some(lost.help);
+    let reported = cx.emit(
+        out,
+        "IMP107",
+        unit,
+        span,
+        qualname,
+        lost.target,
+        lost.message,
+        help,
+        &[],
+    );
+    let Some(d) = reported else { return };
+    d.certainty = premises::tier("IMP107", lost.open.is_none()).at_most(d.certainty);
+    if cx.open_premises {
+        let open = lost.open.map(|cause| cause.open_at(None, None));
+        d.open_records = open.map(OpenRecord::from).into_iter().collect();
+    }
+}
+
+/// The closest module of the project above the gone module `module`: the one whose check reports
+/// it ([`modules_gone`]).
+fn module_above<'m>(decls: &ProjectDecls, module: &'m str) -> Option<&'m str> {
+    (module.match_indices('.').rev())
+        .map(|(dot, _)| &module[..dot])
+        .find(|above| decls.module(above).is_some())
+}
+
+/// Whether `IMP107` runs and `snapshot` records an interface to compare with.
+pub(crate) fn compares_interface(
+    selection: &RuleSelection,
+    snapshot: Option<&SummarySnapshot>,
+) -> bool {
+    selection.is_enabled("IMP107") && snapshot.is_some_and(|s| !s.api.modules.is_empty())
+}
+
+/// The files `IMP107` may report a gone module in, or a name no statement of the module binds:
+/// whether the report is exact reads the imports of every module the package may load
+/// ([`imp_rules::modules_placed`]).
+pub fn placed_report_files(
+    selection: &RuleSelection,
+    snapshot: Option<&SummarySnapshot>,
+    index: &ProjectIndex,
+    decls: &ProjectDecls,
+) -> Vec<PathBuf> {
+    let compared = snapshot.filter(|_| compares_interface(selection, snapshot));
+    let recorded = compared.into_iter().flat_map(|s| &s.api.modules);
+    let reporting = recorded.filter_map(|(module, names)| match decls.module(module) {
+        Some(m) => (names.iter().any(|n| !m.binds(n))).then_some(module.as_str()),
+        None => module_above(decls, module),
+    });
+    let file = |module: &str| {
+        let body = FuncKey {
+            module: module.to_owned(),
+            qualname: "<module>".to_owned(),
+        };
+        index.file_of_owner(&body).map(Path::to_path_buf)
+    };
+    reporting.filter_map(file).collect()
 }
 
 /// The public modules of `api` below the package of `unit` that the project no longer has,
 /// reported at the top of the package's `__init__.py`: each one whose closest module of the
 /// project above it is the package, when no gone module between them is recorded (a module
 /// below a gone module is the gone module's report). A run over part of the project reports a
-/// module only when its paths cover the module's file.
+/// module only when its paths cover the module's file. Exact when no import finds a module of
+/// the name ([`ProjectDecls::module_found`]), which code changing what imports find may make
+/// (`placed`).
 fn modules_gone(
     cx: &CheckContext<'_>,
     api: &ApiSnapshot,
     unit: &ModuleUnit<'_>,
+    placed: &dyn Fn(&str, bool) -> bool,
     out: &mut Vec<Diagnostic>,
 ) {
     if !unit.input.is_package {
@@ -295,17 +406,12 @@ fn modules_gone(
     let prefix = format!("{package}.");
     let below = (api.modules.range(prefix.clone()..)).take_while(|(m, _)| m.starts_with(&prefix));
     for (module, _) in below {
-        if cx.decls.module(module).is_some() {
+        if cx.decls.module(module).is_some() || module_above(cx.decls, module) != Some(package) {
             continue;
         }
         let rest = &module[prefix.len()..];
-        let between = rest
-            .match_indices('.')
-            .map(|(i, _)| &module[..prefix.len() + i]);
-        if between
-            .into_iter()
-            .any(|m| api.modules.contains_key(m) || cx.decls.module(m).is_some())
-        {
+        let mut between = (rest.match_indices('.')).map(|(i, _)| &module[..prefix.len() + i]);
+        if between.any(|m| api.modules.contains_key(m)) {
             continue;
         }
         let file = format!("{dir}/{}", rest.replace('.', "/"));
@@ -313,29 +419,47 @@ fn modules_gone(
         if !cx.covers(&format!("{file}.py")) || !cx.covers(&format!("{file}/__init__.py")) {
             continue;
         }
-        cx.emit(
-            out,
-            "IMP107",
-            unit,
-            Span::default(),
-            "",
-            module.as_str(),
-            format!("the public module `{module}`, which the summary snapshot records, is gone"),
-            Some(HELP.to_owned()),
-            &[],
-        );
+        let recorded = format!("the public module `{module}`, which the summary snapshot records,");
+        let open = match cx.decls.module_found(module) {
+            ModuleFound::File | ModuleFound::Namespace => Some(&premises::STILL_FOUND),
+            ModuleFound::Open => Some(&premises::MAY_BE_FOUND),
+            ModuleFound::Nothing => placed(module, true).then_some(&premises::MAY_BE_FOUND),
+        };
+        let message = match open {
+            None => format!("{recorded} is gone"),
+            Some(cause) if *cause == premises::STILL_FOUND => format!(
+                "{recorded} is gone, and its directory is left without an `__init__.py`: \
+                 `import {module}` gives a namespace package with none of its names"
+            ),
+            Some(_) => format!(
+                "{recorded} has no file any more, and code of the project changes what imports \
+                 find: `import {module}` may still work"
+            ),
+        };
+        let gone = Lost {
+            span: Span::default(),
+            qualname: "",
+            target: module.clone(),
+            message,
+            help: HELP.to_owned(),
+            open,
+        };
+        lost(cx, unit, gone, out);
     }
 }
 
 /// The names `api` records for the module of `unit` that it no longer exports, when heki knows
 /// every name it exports ([`heki_effect::PublicModule::decided`]) and no code may bind the name
 /// through the module object ([`ProjectDecls::bound_after_module_body`]): reported at the
-/// statement binding its `__all__`, or at the top of the module.
+/// statement binding its `__all__`, or at the top of the module. Exact when `from module import
+/// name` fails ([`ProjectDecls::import_finds`]), which also finds a module code puts under the
+/// name in `sys.modules` (`placed`).
 fn names_gone(
     cx: &CheckContext<'_>,
     api: &ApiSnapshot,
     unit: &ModuleUnit<'_>,
     now: &UnitApi<'_>,
+    placed: &dyn Fn(&str, bool) -> bool,
     out: &mut Vec<Diagnostic>,
 ) {
     let module = unit.input.module_name.as_str();
@@ -348,21 +472,72 @@ fn names_gone(
         InstKind::StoreGlobal { name, .. } if name == "__all__" => Some(i.span),
         _ => None,
     });
-    let lost = (recorded.iter()).filter(|n| {
-        names.binary_search(n).is_err() && !cx.decls.bound_after_module_body(module, n)
-    });
-    for name in lost {
-        cx.emit(
-            out,
-            "IMP107",
-            unit,
-            all.unwrap_or_default(),
-            "",
-            format!("{module}.{name}"),
-            format!("`{module}` no longer exports `{name}`, which the summary snapshot records"),
-            Some(HELP.to_owned()),
-            &[],
-        );
+    let gone: Vec<&String> = (recorded.iter())
+        .filter(|n| names.binary_search(n).is_err() && !cx.decls.bound_after_module_body(module, n))
+        .collect();
+    if gone.is_empty() {
+        return;
+    }
+    for (name, finds) in gone.iter().zip(cx.decls.import_finds(module, &gone)) {
+        let path = format!("{module}.{name}");
+        let was_module = api.modules.contains_key(&path);
+        let open = match finds {
+            ImportFinds::Attribute | ImportFinds::Submodule => Some(&premises::STILL_FOUND),
+            ImportFinds::Open => Some(&premises::MAY_BE_FOUND),
+            ImportFinds::Nothing => placed(&path, was_module).then_some(&premises::MAY_BE_FOUND),
+        };
+        let records = "which the summary snapshot records";
+        let (message, help) = match finds {
+            _ if open.is_none() => (
+                format!("`{module}` no longer exports `{name}`, {records}"),
+                HELP.to_owned(),
+            ),
+            _ if all.is_some() => (
+                format!(
+                    "the `__all__` of `{module}` does not list `{name}`, {records}: `from \
+                     {module} import *` leaves it out, while `from {module} import {name}` may \
+                     still work"
+                ),
+                export_help(
+                    "list it in `__all__` again for the code that star-imports the module and \
+                     for the tools that read its interface from `__all__`",
+                ),
+            ),
+            ImportFinds::Attribute => (
+                format!(
+                    "`{module}` only imports `{name}`, {records} as part of its interface: type \
+                     checkers read a plain import as private to the module"
+                ),
+                export_help(&format!(
+                    "re-export it (`import ... as {name}`, or `__all__`) for the code that \
+                     imports it from `{module}`"
+                )),
+            ),
+            ImportFinds::Submodule => (
+                format!(
+                    "`{module}` no longer binds `{name}`, {records}: `from {module} import \
+                     {name}` finds only the submodule, and `{path}` works only once some code \
+                     has imported it"
+                ),
+                HELP.to_owned(),
+            ),
+            ImportFinds::Open | ImportFinds::Nothing => (
+                format!(
+                    "`{module}` no longer binds `{name}`, {records}, and code of the project \
+                     changes what imports find: `from {module} import {name}` may still work"
+                ),
+                HELP.to_owned(),
+            ),
+        };
+        let name = Lost {
+            span: all.unwrap_or_default(),
+            qualname: "",
+            target: path,
+            message,
+            help,
+            open,
+        };
+        lost(cx, unit, name, out);
     }
 }
 
@@ -394,20 +569,18 @@ fn members_gone(
             }
         }
         for (member, path) in gone {
-            cx.emit(
-                out,
-                "IMP107",
-                unit,
-                class.body.span,
-                func_qualname(class.body),
-                format!("{path}.{member}"),
-                format!(
+            let member = Lost {
+                span: class.body.span,
+                qualname: func_qualname(class.body),
+                target: format!("{path}.{member}"),
+                message: format!(
                     "`{path}` no longer has the public member `{member}`, which the summary \
                      snapshot records"
                 ),
-                Some(HELP.to_owned()),
-                &[],
-            );
+                help: HELP.to_owned(),
+                open: None,
+            };
+            lost(cx, unit, member, out);
         }
     }
 }
@@ -433,21 +606,19 @@ fn calls_broken(
         };
         let changes: Vec<String> = breaks.iter().map(Break::describe).collect();
         let target: Vec<String> = breaks.iter().map(Break::key).collect();
-        cx.emit(
-            out,
-            "IMP107",
-            unit,
-            function.def.span,
-            func_qualname(function.def),
-            format!("{path}|{}", target.join(",")),
-            format!(
+        let call = Lost {
+            span: function.def.span,
+            qualname: func_qualname(function.def),
+            target: format!("{path}|{}", target.join(",")),
+            message: format!(
                 "a call `{path}{}` took, as the summary snapshot records it, fails or binds \
                  other parameters now: {}",
                 before.text(),
                 changes.join(", ")
             ),
-            Some(HELP.to_owned()),
-            &[],
-        );
+            help: HELP.to_owned(),
+            open: None,
+        };
+        lost(cx, unit, call, out);
     }
 }

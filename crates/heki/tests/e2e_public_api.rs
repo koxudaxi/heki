@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::Project;
+use common::{Project, run_python};
 use serde_json::Value;
 
 /// A project distributing the package `pkg` (its `[project]` name).
@@ -23,7 +23,8 @@ fn snapshot(p: &Project) -> Value {
     serde_json::from_str(&p.read(".heki-summary-snapshot.json")).unwrap()
 }
 
-/// The `IMP107` reports of a default `heki check`, as (path, line, target, message).
+/// The `IMP107` reports of `heki check` with `args`, as (path, line, target, message): the
+/// heuristic ones, which a default check leaves out, only with `--heuristic`.
 fn imp107(p: &Project, args: &[&str]) -> Vec<(String, u64, String, String)> {
     let mut all = vec!["check", "--output-format", "json"];
     all.extend_from_slice(args);
@@ -44,8 +45,11 @@ fn imp107(p: &Project, args: &[&str]) -> Vec<(String, u64, String, String)> {
         .collect()
 }
 
+/// What `IMP107` reports of either tier: nothing only where heki decides nothing is lost, or
+/// cannot tell.
 fn targets(p: &Project) -> Vec<String> {
-    imp107(p, &[]).into_iter().map(|(_, _, t, _)| t).collect()
+    let reports = imp107(p, &["--heuristic"]);
+    reports.into_iter().map(|(_, _, t, _)| t).collect()
 }
 
 const INIT: &str = "\
@@ -2011,5 +2015,845 @@ fn a_hook_table_another_module_changes_serves_any_name() {
             &format!("{table}from pkg import _patch\n{HOOK}"),
         );
         assert_eq!(targets(&p), gone, "{row}");
+    }
+}
+
+/// The `IMP107` reports of a check that lists heuristic reports, as (target, certainty, message).
+fn tiers(p: &Project) -> Vec<(String, String, String)> {
+    let (code, stdout, stderr) = p.heki(&["check", "--heuristic", "--output-format", "json"]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let text = |d: &Value, key: &str| d[key].as_str().unwrap().to_owned();
+    (diags.iter())
+        .filter(|d| d["rule_code"] == "IMP107")
+        .map(|d| (text(d, "target"), text(d, "certainty"), text(d, "message")))
+        .collect()
+}
+
+/// Whether Python runs the import `statement` at the root of `p`, or raises `ImportError`.
+fn imports(p: &Project, statement: &str) -> bool {
+    let probe = format!(
+        "try:\n    {statement}\nexcept ImportError:\n    print(\"fails\")\nelse:\n    print(\"works\")\n"
+    );
+    p.write("probe.py", &probe);
+    run_python(&p.dir, "probe.py").trim() == "works"
+}
+
+const FETCH_AND_CLOSE: &str = "\
+__all__ = [\"fetch\", \"close\"]
+
+
+def fetch():
+    return 1
+
+
+def close():
+    return 2
+";
+
+/// `FETCH_AND_CLOSE` once `close` is gone from the `__all__` and the body.
+const FETCH_ONLY: &str = "__all__ = [\"fetch\"]\n\n\ndef fetch():\n    return 1\n";
+
+const CLOSE: &str = "def close():\n    return 2\n";
+
+#[test]
+fn a_name_out_of_all_is_exact_only_where_its_import_fails() {
+    // Each row: the code after `FETCH_ONLY`, the other files, and whether `from pkg import
+    // close` still works, which Python confirms.
+    let hook = |name: &str| {
+        format!(
+            "def __getattr__(name):\n    if name == \"{name}\":\n        return 1\n    raise \
+             AttributeError(name)\n"
+        )
+    };
+    let close_hook = hook("close");
+    let other_hook = hook("open");
+    let rows: &[(&str, &str, Files<'_>, bool)] = &[
+        ("gone", "", &[], false),
+        (
+            "local",
+            "def _f():\n    close = 1\n    return close\n",
+            &[],
+            false,
+        ),
+        ("annotated", "close: int\n", &[], false),
+        (
+            "for_type_checkers",
+            "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from pkg._impl import close\n",
+            &[("pkg/_impl.py", CLOSE)],
+            false,
+        ),
+        ("other_hook", &other_hook, &[], false),
+        // Code that names no module of the package patches whatever module it is given.
+        (
+            "another_module_patches",
+            "",
+            &[(
+                "pkg/_patch.py",
+                "import importlib\n\n\ndef patch(module, name, value):\n    setattr(importlib.import_module(module), name, value)\n",
+            )],
+            false,
+        ),
+        (
+            "star_without_it",
+            "from pkg._impl import *\n",
+            &[(
+                "pkg/_impl.py",
+                "__all__ = [\"fetch\"]\n\n\ndef fetch():\n    return 1\n\n\ndef close():\n    return 2\n",
+            )],
+            false,
+        ),
+        (
+            "another_alias",
+            "import sys\n\nfrom pkg import _impl\n\nsys.modules[\"pkg.closed\"] = _impl\n",
+            &[("pkg/_impl.py", "")],
+            false,
+        ),
+        // A finder serves modules, which the name never was.
+        (
+            "a_finder",
+            "import sys\n\n\nclass _Moved:\n    @staticmethod\n    def find_spec(name, path, target=None):\n        return None\n\n\nsys.meta_path.append(_Moved)\n",
+            &[],
+            false,
+        ),
+        (
+            "alias_in_sys_modules",
+            "import sys\n\nfrom pkg import _impl\n\nsys.modules[\"pkg.close\"] = _impl\n",
+            &[("pkg/_impl.py", "")],
+            true,
+        ),
+        ("defined", CLOSE, &[], true),
+        (
+            "on_one_path",
+            "import sys\n\nif sys.argv:\n    close = 1\n",
+            &[],
+            true,
+        ),
+        (
+            "imported",
+            "from pkg._impl import close\n",
+            &[("pkg/_impl.py", CLOSE)],
+            true,
+        ),
+        (
+            "star_imported",
+            "from pkg._impl import *\n",
+            &[("pkg/_impl.py", CLOSE)],
+            true,
+        ),
+        (
+            "star_outside",
+            "from pkg._impl import *\n",
+            &[("pkg/_impl.py", "from os import *\n")],
+            true,
+        ),
+        ("served", &close_hook, &[], true),
+        (
+            "any_served",
+            "def __getattr__(name):\n    return name\n",
+            &[],
+            true,
+        ),
+        (
+            "set_on_itself",
+            "import sys\n\nsetattr(sys.modules[__name__], \"close\", fetch)\n",
+            &[],
+            true,
+        ),
+        (
+            "another_class",
+            "import sys\nimport types\n\n\nclass _Module(types.ModuleType):\n    close = 1\n\n\n\
+             sys.modules[__name__].__class__ = _Module\n",
+            &[],
+            true,
+        ),
+        ("submodule", "", &[("pkg/close.py", "")], true),
+        (
+            "directory_of_modules",
+            "",
+            &[("pkg/close/run.py", "")],
+            true,
+        ),
+        (
+            "searched_elsewhere",
+            "import os\n\n__path__.append(os.path.join(__path__[0], \"_more\"))\n",
+            &[("pkg/_more/close.py", "")],
+            true,
+        ),
+    ];
+    for (row, code, more, works) in rows {
+        let p = package(&format!("public_api_left_{row}"));
+        p.write("pkg/__init__.py", FETCH_AND_CLOSE);
+        write_snapshot(&p);
+        p.write("pkg/__init__.py", &format!("{FETCH_ONLY}\n\n{code}"));
+        for (path, text) in *more {
+            p.write(path, text);
+        }
+        let (certainty, message) = match works {
+            true => (
+                "heuristic",
+                "the `__all__` of `pkg` does not list `close`, which the summary snapshot \
+                 records: `from pkg import *` leaves it out, while `from pkg import close` may \
+                 still work",
+            ),
+            false => (
+                "exact",
+                "`pkg` no longer exports `close`, which the summary snapshot records",
+            ),
+        };
+        let report = ["pkg.close", certainty, message].map(str::to_owned);
+        assert_eq!(tiers(&p), [report.into()], "{row}");
+        // Only what fails now is listed by default, and fails the run.
+        assert_eq!(imp107(&p, &[]).len(), usize::from(!works), "{row}");
+        assert_eq!(imports(&p, "from pkg import close"), *works, "{row}");
+    }
+}
+
+#[test]
+fn a_name_without_an_all_is_exact_only_where_its_import_fails() {
+    const FETCH: &str = "def fetch():\n    return 1\n";
+    // Each row: the package and its other files before and after, whether the import still
+    // works, and what the report says.
+    let exported = "from pkg._impl import close as close\n";
+    let implementation = ("pkg/_impl.py", CLOSE);
+    let submodule = ("pkg/close.py", "");
+    let gone = "`pkg` no longer exports `close`, which the summary snapshot records";
+    let rows: &[(&str, &str, &str, Files<'_>, bool, &str)] = &[
+        ("gone", exported, "", &[implementation], false, gone),
+        (
+            "plain_import",
+            exported,
+            "from pkg._impl import close\n",
+            &[implementation],
+            true,
+            "`pkg` only imports `close`, which the summary snapshot records as part of its \
+             interface: type checkers read a plain import as private to the module",
+        ),
+        (
+            "submodule",
+            "from pkg import close as close\n",
+            "",
+            &[submodule],
+            true,
+            "`pkg` no longer binds `close`, which the summary snapshot records: `from pkg import \
+             close` finds only the submodule, and `pkg.close` works only once some code has \
+             imported it",
+        ),
+        (
+            "searched_elsewhere",
+            exported,
+            "import os\n\n__path__.append(os.path.join(__path__[0], \"_more\"))\n",
+            &[implementation, ("pkg/_more/close.py", "")],
+            true,
+            "`pkg` no longer binds `close`, which the summary snapshot records, and code of the \
+             project changes what imports find: `from pkg import close` may still work",
+        ),
+    ];
+    for (row, before, after, more, works, message) in rows {
+        let p = package(&format!("public_api_unlisted_{row}"));
+        for (path, text) in *more {
+            p.write(path, text);
+        }
+        p.write("pkg/__init__.py", &format!("{before}\n\n{FETCH}"));
+        write_snapshot(&p);
+        p.write("pkg/__init__.py", &format!("{after}\n\n{FETCH}"));
+        let certainty = if *works { "heuristic" } else { "exact" };
+        let report = ["pkg.close", certainty, message].map(str::to_owned);
+        assert_eq!(tiers(&p), [report.into()], "{row}");
+        assert_eq!(imports(&p, "from pkg import close"), *works, "{row}");
+    }
+}
+
+#[test]
+fn a_name_of_a_module_that_is_no_package_is_exact_unless_it_binds_a_path() {
+    for (row, code, works) in [
+        ("plain", "", false),
+        (
+            "searched",
+            "import os\n\n__path__ = [os.path.join(os.path.dirname(__file__), \"_more\")]\n",
+            true,
+        ),
+    ] {
+        let p = package(&format!("public_api_path_{row}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/_more/close.py", "")
+            .write("pkg/util.py", FETCH_AND_CLOSE);
+        write_snapshot(&p);
+        p.write("pkg/util.py", &format!("{FETCH_ONLY}\n\n{code}"));
+        let certainty = if works { "heuristic" } else { "exact" };
+        let found: Vec<(String, String)> = tiers(&p).into_iter().map(|(t, c, _)| (t, c)).collect();
+        let report = ["pkg.util.close", certainty].map(str::to_owned);
+        assert_eq!(found, [report.into()], "{row}");
+        assert_eq!(imports(&p, "from pkg.util import close"), works, "{row}");
+    }
+}
+
+#[test]
+fn a_gone_module_is_exact_only_where_its_import_fails() {
+    const ALIAS: &str =
+        "import sys\n\nfrom pkg import _impl\n\nsys.modules[\"pkg.util\"] = _impl\n";
+    const GONE: &str = "the public module `pkg.util`, which the summary snapshot records, is gone";
+    const MAY_WORK: &str = "the public module `pkg.util`, which the summary snapshot records, has \
+                            no file any more, and code of the project changes what imports find: \
+                            `import pkg.util` may still work";
+    const EMPTY: &str = "the public module `pkg.util`, which the summary snapshot records, is gone, \
+                         and its directory is left without an `__init__.py`: `import pkg.util` \
+                         gives a namespace package with none of its names";
+    const SYS: &str = "import sys\n\nfrom pkg import _impl\n\n";
+    const FINDER: &str = "\
+import importlib.machinery
+import importlib.util
+import sys
+
+
+class _Moved:
+    def find_spec(self, name, path, target=None):
+        if name != \"pkg.util\":
+            return None
+        return importlib.util.spec_from_file_location(name, path[0] + \"/_impl.py\")
+
+
+sys.meta_path.insert(0, _Moved())
+";
+    let slugify = "def slugify(text):\n    return text\n";
+    let sys = |code: &str| format!("{SYS}{code}\n");
+    // Each row: the package after `pkg/util.py` is gone, the files written beside it, and
+    // whether the module is still found, which Python confirms.
+    let gone: [(&str, String, Files<'_>); 14] = [
+        ("gone", String::new(), &[]),
+        // Nothing the package loads runs the alias.
+        ("not_loaded", String::new(), &[("pkg/_compat.py", ALIAS)]),
+        (
+            "for_type_checkers",
+            "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from pkg import _compat\n"
+                .to_owned(),
+            &[("pkg/_compat.py", ALIAS)],
+        ),
+        (
+            "another_name",
+            sys("sys.modules[\"pkg.utils\"] = _impl"),
+            &[],
+        ),
+        (
+            "its_own_name",
+            sys("sys.modules[__name__] = sys.modules[__name__]"),
+            &[],
+        ),
+        (
+            "names_of_a_prefix",
+            sys("for name in (\"a\", \"b\"):\n    sys.modules[f\"pkg.old.{name}\"] = _impl"),
+            &[],
+        ),
+        (
+            "read",
+            sys("print(len(sys.modules), sys.modules.get(\"pkg.util\"))"),
+            &[],
+        ),
+        ("taken_out", sys("sys.modules.pop(\"pkg.util\", None)"), &[]),
+        (
+            "deleted",
+            sys("if \"pkg.util\" in sys.modules:\n    del sys.modules[\"pkg.util\"]"),
+            &[],
+        ),
+        (
+            "a_stream",
+            sys("for name in (\"stdout\",):\n    print(getattr(sys, name))"),
+            &[],
+        ),
+        ("search_path", sys("sys.path = [*sys.path, \"lib\"]"), &[]),
+        (
+            "a_filter",
+            sys("if sys.version_info >= (4, 0):\n    sys.set_lazy_imports(\"normal\")"),
+            &[],
+        ),
+        (
+            "a_string_run",
+            sys("exec(\"x = 1\")\nclose = _impl.__class__"),
+            &[],
+        ),
+        (
+            "a_module_looked_up",
+            "import importlib.util\n\nFAST = importlib.util.find_spec(\"json\") is not None\n"
+                .to_owned(),
+            &[],
+        ),
+    ];
+    let found: [(&str, String, Files<'_>); 13] = [
+        ("alias", ALIAS.to_owned(), &[]),
+        (
+            "alias_of_an_import",
+            "from pkg import _compat\n".to_owned(),
+            &[("pkg/_compat.py", ALIAS)],
+        ),
+        (
+            "alias_of_an_import_by_name",
+            "import importlib\n\nfor name in (\"pkg._compat\",):\n    importlib.import_module(name)\n"
+                .to_owned(),
+            &[("pkg/_compat.py", ALIAS)],
+        ),
+        ("setdefault", sys("sys.modules.setdefault(\"pkg.util\", _impl)"), &[]),
+        ("own_prefix", sys("sys.modules[f\"{__name__}.util\"] = _impl"), &[]),
+        (
+            "loop",
+            sys("for name in (\"util\",):\n    sys.modules[f\"pkg.{name}\"] = _impl"),
+            &[],
+        ),
+        ("update", sys("sys.modules.update({\"pkg.util\": _impl})"), &[]),
+        (
+            "helper",
+            sys(
+                "\ndef _moved(old, new):\n    sys.modules[old] = new\n\n\n_moved(\"pkg.util\", _impl)",
+            ),
+            &[],
+        ),
+        (
+            "table_returned",
+            sys("\ndef _table():\n    return sys.modules\n\n\n_table()[\"pkg.util\"] = _impl"),
+            &[],
+        ),
+        (
+            "a_new_table",
+            sys("sys.modules = {**sys.modules, \"pkg.util\": _impl}"),
+            &[],
+        ),
+        ("a_finder", FINDER.to_owned(), &[]),
+        (
+            "searched_elsewhere",
+            "import os\n\n__path__.append(os.path.join(__path__[0], \"_more\"))\n".to_owned(),
+            &[("pkg/_more/util.py", slugify)],
+        ),
+        (
+            "directory_of_modules",
+            String::new(),
+            &[("pkg/util/text.py", slugify)],
+        ),
+    ];
+    let rows = (gone.iter().map(|row| (row, false))).chain(found.iter().map(|row| (row, true)));
+    for ((row, code, more), works) in rows {
+        let p = package(&format!("public_api_module_{row}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/_impl.py", slugify)
+            .write("pkg/util.py", slugify);
+        write_snapshot(&p);
+        std::fs::remove_file(p.dir.join("pkg/util.py")).unwrap();
+        p.write("pkg/__init__.py", code);
+        for (path, text) in *more {
+            p.write(path, text);
+        }
+        let (certainty, message) = match *row {
+            "directory_of_modules" => ("heuristic", EMPTY),
+            _ if works => ("heuristic", MAY_WORK),
+            _ => ("exact", GONE),
+        };
+        let found: Vec<_> = (tiers(&p).into_iter())
+            .filter(|(target, _, _)| target == "pkg.util")
+            .collect();
+        let report = ["pkg.util", certainty, message].map(str::to_owned);
+        assert_eq!(found, [report.into()], "{row}");
+        assert_eq!(imports(&p, "import pkg.util"), works, "{row}");
+    }
+    // A file in place of the module is the module.
+    let p = package("public_api_module_package");
+    p.write("pkg/__init__.py", "").write("pkg/util.py", slugify);
+    write_snapshot(&p);
+    std::fs::remove_file(p.dir.join("pkg/util.py")).unwrap();
+    p.write("pkg/util/__init__.py", slugify);
+    assert_eq!(tiers(&p), vec![]);
+}
+
+#[test]
+fn a_gone_package_is_reported_once_for_the_modules_it_held() {
+    let p = package("public_api_package_gone");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/io/__init__.py", "")
+        .write("pkg/io/text.py", "def read(path):\n    return path\n");
+    write_snapshot(&p);
+    std::fs::remove_dir_all(p.dir.join("pkg/io")).unwrap();
+    let message = "the public module `pkg.io`, which the summary snapshot records, is gone";
+    let report = ["pkg.io", "exact", message].map(str::to_owned);
+    assert_eq!(tiers(&p), [report.into()]);
+    assert!(!imports(&p, "import pkg.io.text"));
+}
+
+#[test]
+fn a_submodule_another_module_stands_in_for_is_still_imported_by_name() {
+    const ALIAS: &str =
+        "import sys\n\nfrom pkg import _impl\n\nsys.modules[\"pkg.util\"] = _impl\n";
+    for (row, code, works) in [("gone", "", false), ("alias", ALIAS, true)] {
+        let p = package(&format!("public_api_stand_in_{row}"));
+        p.write(
+            "pkg/__init__.py",
+            "from pkg import util\n\n__all__ = [\"util\"]\n",
+        )
+        .write("pkg/_impl.py", "")
+        .write("pkg/util.py", "");
+        write_snapshot(&p);
+        std::fs::remove_file(p.dir.join("pkg/util.py")).unwrap();
+        p.write("pkg/__init__.py", &format!("{code}\n__all__ = []\n"));
+        let certainty = if works { "heuristic" } else { "exact" };
+        // The module is gone, and so is the name the package had for it.
+        let found: Vec<String> = tiers(&p).into_iter().map(|(_, c, _)| c).collect();
+        assert_eq!(found, [certainty, certainty], "{row}");
+        assert_eq!(imports(&p, "from pkg import util"), works, "{row}");
+    }
+}
+
+#[test]
+fn a_class_body_that_stores_into_its_namespace_may_keep_a_member() {
+    for (row, body, reported) in [
+        ("plain", "pass", true),
+        ("locals", "locals()[\"close\"] = _close", false),
+        (
+            "vars",
+            "for _name in (\"close\",):\n        vars()[_name] = _close",
+            false,
+        ),
+        ("exec", "exec(\"close = _close\")", false),
+        (
+            "held",
+            "_body = locals()\n    _body[\"close\"] = _close",
+            false,
+        ),
+        ("handed_on", "_fill(locals())", false),
+        (
+            "read",
+            "NAMES = [n for n in locals() if n[0] != \"_\"]",
+            true,
+        ),
+        (
+            "read_in_a_loop",
+            "for _name, _value in list(vars().items()):\n        _last = _name",
+            true,
+        ),
+        ("slots", "__slots__ = (\"close\",)", false),
+        ("slots_of_a_constant", "__slots__ = _SLOTS", false),
+        ("slots_added", "__slots__ = (*_SLOTS, \"open\")", false),
+        ("other_slots", "__slots__ = [\"open\"]", true),
+    ] {
+        let p = package(&format!("public_api_body_{row}"));
+        p.write(
+            "pkg/__init__.py",
+            "class Client:\n    def close(self):\n        pass\n",
+        );
+        write_snapshot(&p);
+        p.write(
+            "pkg/__init__.py",
+            &format!(
+                "_SLOTS = (\"close\",)\n\n\ndef _close(self):\n    pass\n\n\ndef \
+                 _fill(body):\n    body[\"close\"] = _close\n\n\nclass Client:\n    {body}\n"
+            ),
+        );
+        let expected: &[&str] = if reported { &["pkg.Client.close"] } else { &[] };
+        assert_eq!(targets(&p), expected, "{row}");
+        p.write(
+            "probe.py",
+            "from pkg import Client\n\nprint(hasattr(Client, \"close\"))\n",
+        );
+        let has = run_python(&p.dir, "probe.py");
+        assert_eq!(has.trim() == "False", reported, "{row}");
+    }
+}
+
+#[test]
+fn a_function_bound_again_after_its_def_takes_the_calls_of_the_other_object() {
+    const WRAPS: &str = "def _any(f):\n    def call(*args, **kwargs):\n        return None\n\n    return call\n\n\n";
+    let keeps = "\n\ndef __getattr__(name):\n    if name == \"Client\":\n        \
+                 globals()[name] = 1\n        return 1\n    raise AttributeError(name)\n";
+    let wrapped = format!("fetch = _any(fetch)\n{keeps}");
+    // In a module that stores through `globals()`, the `def` still describes the function, and
+    // a statement binding its name again still does not.
+    for (row, code, reported) in [
+        ("def", "", true),
+        ("wrapped", "fetch = _any(fetch)\n", false),
+        (
+            "other_names",
+            "for _name in (\"one\", \"two\"):\n    globals()[_name] = _name\n",
+            true,
+        ),
+        ("beside_a_hook", keeps, true),
+        ("wrapped_beside_a_hook", &wrapped, false),
+    ] {
+        let p = package(&format!("public_api_rebound_{row}"));
+        p.write(
+            "pkg/__init__.py",
+            &format!("{WRAPS}def fetch(url, timeout=None):\n    return url\n"),
+        );
+        write_snapshot(&p);
+        p.write(
+            "pkg/__init__.py",
+            &format!("{WRAPS}def fetch(url, timeout):\n    return url\n\n\n{code}"),
+        );
+        let expected: &[&str] = if reported {
+            &["pkg.fetch|required:timeout"]
+        } else {
+            &[]
+        };
+        assert_eq!(targets(&p), expected, "{row}");
+        p.write(
+            "probe.py",
+            "from pkg import fetch\n\ntry:\n    fetch(\"u\")\nexcept TypeError:\n    print(\"fails\")\n",
+        );
+        let fails = run_python(&p.dir, "probe.py");
+        assert_eq!(fails.trim() == "fails", reported, "{row}");
+    }
+}
+
+#[test]
+fn a_snapshot_that_records_more_than_all_lists_fails_no_run() {
+    // Versions before this one could not read some `__all__` lists, and recorded every public
+    // name of such a module.
+    let p = package("public_api_older");
+    p.write("pkg/__init__.py", FETCH_AND_CLOSE);
+    write_snapshot(&p);
+    let recorded = p.read(".heki-summary-snapshot.json");
+    p.write(
+        "pkg/__init__.py",
+        &FETCH_AND_CLOSE.replace(", \"close\"]", "]"),
+    );
+    p.write(".heki-summary-snapshot.json", &recorded);
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("Not shown: 1 heuristic report(s)")
+            || stderr.contains("Not shown: 1 heuristic report(s)"),
+        "{stdout}{stderr}"
+    );
+}
+
+#[test]
+fn a_module_below_one_put_in_sys_modules_is_found_on_its_path() {
+    for (row, code, works) in [
+        ("gone", "", false),
+        (
+            "alias",
+            "import sys\n\nfrom pkg import _new\n\nsys.modules[\"pkg._old\"] = _new\n",
+            true,
+        ),
+        // `pkg` is the project's own: what its name gives in `sys.modules` searches its directory.
+        (
+            "own_package",
+            "import sys\n\nsys.modules[\"pkg\"] = sys.modules[__name__]\n",
+            false,
+        ),
+    ] {
+        let p = package(&format!("public_api_below_{row}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/_new/__init__.py", "")
+            .write("pkg/_new/util.py", "")
+            .write("pkg/_old/__init__.py", "")
+            .write("pkg/_old/util.py", "");
+        write_snapshot(&p);
+        let recorded = p.read(".heki-summary-snapshot.json");
+        let mut recorded: Value = serde_json::from_str(&recorded).unwrap();
+        recorded["api"]["modules"]["pkg._old.util"] = Value::Array(vec![]);
+        p.write(".heki-summary-snapshot.json", &recorded.to_string());
+        std::fs::remove_dir_all(p.dir.join("pkg/_old")).unwrap();
+        p.write("pkg/__init__.py", code);
+        let certainty = if works { "heuristic" } else { "exact" };
+        let found: Vec<(String, String)> = tiers(&p).into_iter().map(|(t, c, _)| (t, c)).collect();
+        let report = ["pkg._old.util", certainty].map(str::to_owned);
+        assert_eq!(found, [report.into()], "{row}");
+        assert_eq!(imports(&p, "import pkg._old.util"), works, "{row}");
+    }
+}
+
+#[test]
+fn a_hook_reading_tables_bound_past_type_checking_serves_their_keys_alone() {
+    // The lazy package of a generated client: a type checker reads the imports, and the hook
+    // reads a dict of the exports and a set of the modules of a private folder it loads.
+    let init = |names: &[&str], submodules: &str, more: &str| {
+        let imports: String = (names.iter())
+            .map(|n| format!("    from pkg._{n} import {n} as {n}\n"))
+            .collect();
+        let exports: String = (names.iter())
+            .map(|n| format!("        \"{n}\": (\"pkg._{n}\", \"{n}\"),\n"))
+            .collect();
+        format!(
+            "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n{imports}else:\n    \
+             _EXPORTS = {{\n{exports}    }}\n    _SUBMODULES = {submodules}\n{more}\n    def \
+             __getattr__(name):\n        import importlib\n\n        if name in \
+             _EXPORTS:\n            module, attr = _EXPORTS[name]\n            value = \
+             getattr(importlib.import_module(module), attr)\n        elif name in \
+             _SUBMODULES:\n            value = importlib.import_module(f\"._ext.{{name}}\", \
+             __name__)\n        else:\n            raise AttributeError(name)\n        \
+             globals()[name] = value\n        return value\n\n\n__all__ = {names:?}\n"
+        )
+    };
+    let patch = "import pkg\n\npkg._SUBMODULES.add(\"close\")\n";
+    let set = "{\"parts\"}";
+    let rows: [(&str, &str, &str, Files<'_>, bool); 10] = [
+        ("set", set, "", &[], false),
+        ("frozenset", "frozenset({\"parts\"})", "", &[], false),
+        ("tuple", "(\"parts\",)", "", &[], false),
+        ("holds_it", "{\"parts\", \"close\"}", "", &[], true),
+        ("added", set, "    _SUBMODULES.add(\"close\")\n", &[], true),
+        (
+            "added_by_a_function",
+            set,
+            "\n    def _add(name):\n        _SUBMODULES.add(name)\n\n    _add(\"close\")\n",
+            &[],
+            true,
+        ),
+        (
+            "added_under_its_second_name",
+            "_names = {\"parts\"}",
+            "\n    def _add(name):\n        _names.add(name)\n\n    _add(\"close\")\n",
+            &[],
+            true,
+        ),
+        (
+            "added_after_the_branch",
+            set,
+            "\n_SUBMODULES.add(\"close\")\nif not TYPE_CHECKING:\n",
+            &[],
+            true,
+        ),
+        (
+            "added_by_a_helper",
+            set,
+            "\n    def _add(names):\n        names.add(\"close\")\n\n    _add(_SUBMODULES)\n",
+            &[],
+            true,
+        ),
+        (
+            "added_elsewhere",
+            set,
+            "    from pkg import _patch\n",
+            &[("pkg/_patch.py", patch)],
+            true,
+        ),
+    ];
+    for (row, submodules, more, files, served) in rows {
+        let p = package(&format!("public_api_lazy_{row}"));
+        p.write("pkg/_fetch.py", "def fetch():\n    return 1\n")
+            .write("pkg/_close.py", CLOSE)
+            .write("pkg/_ext/__init__.py", "")
+            .write("pkg/_ext/parts.py", "")
+            .write("pkg/_ext/close.py", "")
+            .write(
+                "pkg/__init__.py",
+                &init(&["fetch", "close"], "{\"parts\"}", ""),
+            );
+        write_snapshot(&p);
+        p.write("pkg/__init__.py", &init(&["fetch"], submodules, more));
+        for (path, text) in files {
+            p.write(path, text);
+        }
+        let certainty = if served { "heuristic" } else { "exact" };
+        let found: Vec<(String, String)> = tiers(&p).into_iter().map(|(t, c, _)| (t, c)).collect();
+        let report = ["pkg.close", certainty].map(str::to_owned);
+        assert_eq!(found, [report.into()], "{row}");
+        assert_eq!(imports(&p, "from pkg import close"), served, "{row}");
+    }
+    // The other spellings of the test: the attribute of `typing`, and a body of its own for what
+    // runs.
+    for (row, test, spelled) in [
+        (
+            "attribute",
+            "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n",
+            "import typing\n\nif typing.TYPE_CHECKING:\n",
+        ),
+        (
+            "negated",
+            "else:\n    _EXPORTS",
+            "if not TYPE_CHECKING:\n    _EXPORTS",
+        ),
+    ] {
+        let p = package(&format!("public_api_lazy_{row}"));
+        let code = |names: &[&str]| {
+            let code = init(names, set, "");
+            assert!(code.contains(test), "{row}: {code}");
+            code.replace(test, spelled)
+        };
+        p.write("pkg/_fetch.py", "def fetch():\n    return 1\n")
+            .write("pkg/_close.py", CLOSE)
+            .write("pkg/__init__.py", &code(&["fetch", "close"]));
+        write_snapshot(&p);
+        p.write("pkg/__init__.py", &code(&["fetch"]));
+        let found: Vec<(String, String)> = tiers(&p).into_iter().map(|(t, c, _)| (t, c)).collect();
+        let report = ["pkg.close", "exact"].map(str::to_owned);
+        assert_eq!(found, [report.into()], "{row}");
+        assert!(!imports(&p, "from pkg import close"), "{row}");
+    }
+}
+
+#[test]
+fn a_hook_table_code_changes_through_another_name_leaves_its_names_open() {
+    let hook = "\n\ndef __getattr__(name):\n    if name in _LAZY:\n        from pkg import \
+                _impl\n\n        return getattr(_impl, name)\n    raise AttributeError(name)\n";
+    let add = "\n\ndef _add(names):\n    names[\"close\"] = 1\n";
+    let rows: [(&str, &str, bool); 6] = [
+        ("alone", "_LAZY = {\"fetch\": 1}\n_names = {}\n", false),
+        ("second_target", "_LAZY = _names = {\"fetch\": 1}\n", true),
+        (
+            "bound_to_it",
+            "_names = {\"fetch\": 1}\n_LAZY = _names\n",
+            true,
+        ),
+        (
+            "bound_to_another",
+            "_LAZY = {\"fetch\": 1}\n_names = _LAZY\n",
+            true,
+        ),
+        (
+            "another_handed_on",
+            "_LAZY = {\"fetch\": 1}\n_names = {}\n",
+            false,
+        ),
+        ("handed_on", "_LAZY = {\"fetch\": 1}\n", true),
+    ];
+    for (row, tables, served) in rows {
+        let p = package(&format!("public_api_held_{row}"));
+        let call = match row {
+            "another_handed_on" => "\n\n_add(_names)\n",
+            "handed_on" => "\n\n_add(_LAZY)\n",
+            _ => "\n\ndef _more():\n    _names[\"close\"] = 1\n\n\n_more()\n",
+        };
+        p.write("pkg/_impl.py", "fetch = 1\nclose = 2\n").write(
+            "pkg/__init__.py",
+            &format!("_LAZY = {{\"fetch\": 1, \"close\": 2}}\n{hook}"),
+        );
+        write_snapshot(&p);
+        p.write("pkg/__init__.py", &format!("{tables}{add}{call}{hook}"));
+        let exact: Vec<String> = (tiers(&p).into_iter())
+            .filter(|(_, certainty, _)| certainty == "exact")
+            .map(|(target, ..)| target)
+            .collect();
+        assert_eq!(exact.is_empty(), served, "{row}: {exact:?}");
+        assert_eq!(imports(&p, "from pkg import close"), served, "{row}");
+    }
+    // Another module changes the table through its second name, also where the hook keeps what
+    // it serves.
+    let keeps = "\n\ndef __getattr__(name):\n    if name in _LAZY:\n        from pkg import \
+                 _impl\n\n        value = getattr(_impl, name)\n        globals()[name] = value\n        \
+                 return value\n    raise AttributeError(name)\n";
+    for (row, hook, registry, served) in [
+        ("its_second_name", hook, "_LAZY", true),
+        ("another_table", hook, "{}", false),
+        ("its_second_name_kept", keeps, "_LAZY", true),
+        ("another_table_kept", keeps, "{}", false),
+    ] {
+        let p = package(&format!("public_api_held_elsewhere_{row}"));
+        p.write("pkg/_impl.py", "fetch = 1\nclose = 2\n")
+            .write("pkg/_more.py", "")
+            .write(
+                "pkg/__init__.py",
+                &format!("_LAZY = {{\"fetch\": 1, \"close\": 2}}\n{hook}"),
+            );
+        write_snapshot(&p);
+        p.write(
+            "pkg/_more.py",
+            "import pkg\n\npkg._registry[\"close\"] = 1\n",
+        )
+        .write(
+            "pkg/__init__.py",
+            &format!(
+                "_LAZY = {{\"fetch\": 1}}\n_registry = {registry}\n\nfrom pkg import \
+                     _more\n{hook}"
+            ),
+        );
+        let exact = (tiers(&p).iter()).any(|(_, certainty, _)| certainty == "exact");
+        assert_eq!(exact, !served, "{row}");
+        assert_eq!(imports(&p, "from pkg import close"), served, "{row}");
     }
 }

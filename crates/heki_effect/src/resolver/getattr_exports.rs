@@ -273,7 +273,9 @@ struct Decided {
     literals: BTreeSet<String>,
     /// The literal names that reach a `return` of a value, whatever it gives.
     names: BTreeSet<String>,
-    /// Only the literal names the hook tests reach a `return`: for any other name it raises.
+    /// Only the literal names the hook tests reach a `return`, and nothing in the module changes
+    /// the tables it tests them against ([`heki_ir::ModuleConstants::tables`]): for any other
+    /// name it raises.
     closed: bool,
     /// What the one `return` that only `"__all__"` among the names reaches gives.
     all: Option<VarId>,
@@ -367,7 +369,16 @@ impl Decider<'_> {
                 *slot = std::mem::replace(slot, Served::Nothing).join(given);
             }
         }
-        let closed = (returns.iter()).all(|(_, reach)| matches!(reach, Reaching::Only(_)));
+        // Code adds names to a table through another name of it too (`_names = _LAZY`, or the
+        // parameter of a helper it hands the table to).
+        let unfixed = |v: VarId| {
+            reads.loaded_table(v).is_some()
+                && (reads.global_loaded(v)).is_some_and(|g| !self.ir.constants.tables.contains(g))
+        };
+        let closed = (returns.iter()).all(|(_, reach)| matches!(reach, Reaching::Only(_)))
+            && !(hook.blocks.iter().flat_map(|b| &b.insts))
+                .filter_map(|i| i.kind.dst())
+                .any(unfixed);
         let mut all_returns = (returns.iter()).filter(|(_, reach)| {
             matches!(reach, Reaching::Only(only) if only.iter().any(|n| *n == "__all__"))
         });

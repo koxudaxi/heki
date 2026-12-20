@@ -365,13 +365,28 @@ def data_sized(load, values) -> None:
     s = list(load())
     for value in values:
         assert value in s
+
+
+def compared(kwargs, values) -> None:
+    allowed = ["a", "b", "c"]
+    print(set(kwargs).difference(allowed))
+    for value in values:
+        assert value in allowed
+
+
+def kept(box, values) -> None:
+    allowed = ["a", "b", "c"]
+    box.append(allowed)
+    for value in values:
+        assert value in allowed
 "#;
 
 #[test]
 fn r06_small_displays_of_bytes_and_containers_are_not_reported() {
     // A display of at most 16 items that nothing grows is small whatever its items are; `*s`
-    // passes the items, not the list. The same display handed to unknown code may grow, and a
-    // list built at run time is data-sized.
+    // passes the items, not the list, and `set(...).difference(s)` reads them. The same display
+    // handed to unknown code or kept in another container may grow, and a list built at run time
+    // is data-sized.
     assert_reports(
         "reg_r06",
         R06_BYTES_DISPLAY,
@@ -379,6 +394,7 @@ fn r06_small_displays_of_bytes_and_containers_are_not_reported() {
         &[
             ("handed_to_unknown_code", "OPT110"),
             ("data_sized", "OPT110"),
+            ("kept", "OPT110"),
         ],
     );
 }

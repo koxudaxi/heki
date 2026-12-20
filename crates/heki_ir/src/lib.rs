@@ -20,9 +20,9 @@ pub use dominators::{Dominated, DominatorTree, immediate_dominators};
 pub use facts::{
     Carries, Change, CheckedLen, Decided, FnIndex, GlobalStores, InPlaceChanges, ItemOrigin,
     ItemOrigins, ItemSource, LEN_CAP_MAX, LastBindings, ModuleBindings, ModuleConstants, Must,
-    PathReader, Paths, Progress, SMALL_MAX, SmallDisplay, Trips, comprehension_id, dir_is_new,
-    grown_by_functions, is_builtin_name, is_read_only_builtin, module_getattr_hook,
-    passed_iterable,
+    PathReader, Paths, Progress, SMALL_MAX, SharedNames, SmallDisplay, Trips,
+    class_body_binds_unread, comprehension_id, dir_is_new, grown_by_functions, is_builtin_name,
+    is_read_only_builtin, module_getattr_hook, passed_iterable,
 };
 pub use special_methods::SpecialMethods;
 

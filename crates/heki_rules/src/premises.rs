@@ -18,9 +18,9 @@
 //!   them (`crate::recommend::premises`); no output format of `heki check` writes them. The
 //!   list grows with what the homes tell apart: a cause stands for the cases its facts cannot
 //!   separate yet, and says so, rather than guessing one of them. The rules recording causes so
-//!   far are `EFF101`, `EFF105`, `EFF102`, `EFF103`, `IMP102`, `IMP104`, `IMP302`, the eight `OPT` rewrites (a cause of
-//!   "Rewrite proven safe" per proof obligation, [`OBLIGATION_CAUSES`]), `OPT113`, `DATA101`,
-//!   `MUT110`, and `MUT114`.
+//!   far are `EFF101`, `EFF105`, `EFF102`, `EFF103`, `IMP102`, `IMP104`, `IMP107`, `IMP302`, the
+//!   eight `OPT` rewrites (a cause of "Rewrite proven safe" per proof obligation,
+//!   [`OBLIGATION_CAUSES`]), `OPT113`, `DATA101`, `MUT110`, and `MUT114`.
 //! - The exact tier of a size-dependent `OPT` rewrite and of `OPT113` also asks for a
 //!   [`Condition`] that is no premise: "Trip count open" (Safety × Profitability:
 //!   the claim holds over a loop the code counts, the change does not pay off there). A
@@ -1203,7 +1203,7 @@ pub const EVERY_EXPORT_KNOWN: Premise = Premise {
 
 pub const EVERY_MEMBER_KNOWN: Premise = Premise {
     name: "Every member known",
-    states: "each class along the MRO of the class is a project class or one of `object`, `abc.ABC`, `typing.Generic`, and `typing.Protocol`, and none has a metaclass other than `type` and `abc.ABCMeta`, another decorator than `dataclass`, `total_ordering`, `unique`, `final`, and `runtime_checkable`, an attribute set by a name heki does not know, also through an object that may be the class, or a `__getattr__` or `__getattribute__`",
+    states: "each class along the MRO of the class is a project class or one of `object`, `abc.ABC`, `typing.Generic`, and `typing.Protocol`, and none has a metaclass other than `type` and `abc.ABCMeta`, another decorator than `dataclass`, `total_ordering`, `unique`, `final`, and `runtime_checkable`, an attribute set by a name heki does not know, also through an object that may be the class or through the namespace of the class body (`locals()`, `vars()`, `exec`), a `__slots__` heki does not read, or a `__getattr__` or `__getattribute__`",
     decided_in: &["heki_effect::resolver::public::members"],
 };
 
@@ -1218,11 +1218,27 @@ pub const PARAMETERS_KNOWN: Premise = Premise {
 
 pub const RECORDED_AND_GONE: Premise = Premise {
     name: "Recorded",
-    states: "the summary snapshot records the module, the name, the member, or the parameters under the public path, and the project no longer gives it: no module of the project has the name, the module does not export the name, the class does not have the member, or a call the recorded parameters took fails or binds an argument to another parameter",
+    states: "the summary snapshot records the module, the name, the member, or the parameters under the public path, and the project no longer gives it: no module or directory of modules has the name, the module neither exports the name nor gives it to `from module import name`, the class does not have the member, or a call the recorded parameters took fails or binds an argument to another parameter",
     decided_in: &[
         "crate::snapshot::api::imp107",
+        "heki_effect::ProjectDecls::import_finds",
+        "heki_effect::ProjectDecls::module_found",
         "crate::snapshot::signature::breaks",
     ],
+};
+
+pub const STILL_FOUND: OpenCause = OpenCause {
+    id: "still-found",
+    premise: &RECORDED_AND_GONE,
+    states: "code outside the project may still get it: `from module import name` finds a name the module binds, star-imports, or serves from its `__getattr__`, or a submodule, though the module no longer exports it, or the module's directory still holds a module and is a namespace package",
+    closer: Closer::None,
+};
+
+pub const MAY_BE_FOUND: OpenCause = OpenCause {
+    id: "may-be-found",
+    premise: &RECORDED_AND_GONE,
+    states: "heki cannot tell whether an import still finds it: the module may bind or serve names heki does not read, or code that importing the package runs puts a module under the name into `sys.modules`, or under one heki cannot read, adds a finder, or changes the `__path__` the import searches",
+    closer: Closer::Code,
 };
 
 pub const LAZY_SERVED: Premise = Premise {
@@ -1678,6 +1694,8 @@ const MUT101_CLAIM: &[&Premise] = &[
 
 /// Every open cause, once, in the order of their premises in [`ALL`].
 pub const CAUSES: &[&OpenCause] = &[
+    &STILL_FOUND,
+    &MAY_BE_FOUND,
     &NOT_MADE_ON_EVERY_RETURN,
     &NEVER_RETURNS,
     &INCOMPLETE_TARGETS,

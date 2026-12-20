@@ -2010,12 +2010,14 @@ pub struct IndexFacts {
 }
 
 impl IndexFacts {
-    /// The facts the rules `selection` runs on `config` read, with `facts`.
+    /// The facts the rules `selection` runs on `config`, comparing with `snapshot`, read, with
+    /// `facts`.
     pub fn of(
         facts: Facts,
         config: &HekiConfig,
         kb: &EffectiveEcosystemKb,
         selection: &RuleSelection,
+        snapshot: Option<&SummarySnapshot>,
     ) -> Result<Self, RuleConfigError> {
         let mut opt_in = match facts {
             Facts::Check => crate::opt_in_facts(selection),
@@ -2034,7 +2036,9 @@ impl IndexFacts {
         opt_in.parameter_methods =
             selection.is_enabled("EFF201") && !config.effect_boundaries.is_empty();
         // `IMP201` and `IMP202` read the import facts of every file once a contract is declared.
-        opt_in.imports |= crate::judges_imports(config, selection);
+        // `IMP107` reads them for the modules the snapshot records and the project lacks.
+        opt_in.imports |= crate::judges_imports(config, selection)
+            || crate::snapshot::compares_interface(selection, snapshot);
         // A `write-owners` or `read-owners` contract naming a lock reads the locks held at its
         // accesses and at calls.
         opt_in.guarded |= crate::mut_rules::guards_writes(config, selection)
@@ -2127,7 +2131,7 @@ impl Indexed {
         declarations: &ProjectDeclarations,
     ) -> Result<Self, RuleConfigError> {
         let env = &project.env;
-        let facts = IndexFacts::of(facts, &env.cfg, &env.kb, &selection)?;
+        let facts = IndexFacts::of(facts, &env.cfg, &env.kb, &selection, snapshot.as_ref())?;
         let index = project.index_declared(facts, declarations);
         // Declarations made under another catalog are not those of the index
         // ([`Project::index_declared`]).

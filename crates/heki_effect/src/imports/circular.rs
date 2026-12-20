@@ -24,7 +24,7 @@ use crate::resolver::{Asker, ProjectDecls};
 use heki_ir::walk::{Answer, BitSet, Budget, Closure};
 use rustc_hash::FxHashMap;
 use std::cell::OnceCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 /// A `from M import name` statement that raises `ImportError` when one of `entries` is the first
@@ -263,20 +263,52 @@ impl ImportGraph<'_> {
     }
 
     /// Whether code that loading any of the project modules `starts` runs may load modules in
-    /// ways the graph does not follow ([`super::ModuleImports::loads_dynamically`]): code of
-    /// `starts` or of a module a site of one may load, at any time, through the project's
-    /// modules. A module heki has no import facts of may; a site heki cannot name the module of
-    /// may load any module of the project. A module below a project package that the project's
-    /// files lack is taken to load nothing here: whether it may load the import cycle is the
-    /// circular run's question ([`CircularFailure::rests_on_unseen`]). One walk visits each module
-    /// once. Each module a site may load takes a step of `budget` (a site naming a package prefix
-    /// may load every module under it), and past it the answer is open.
+    /// ways the graph does not follow ([`super::ModuleImports::loads_dynamically`]), in any
+    /// module [`Self::any_run`] visits. A module heki has no import facts of may.
     pub fn may_load_dynamically(
         &self,
         starts: impl IntoIterator<Item = u32>,
         budget: &Budget,
     ) -> Answer<bool> {
-        let loads_dynamically = |m: u32| self.facts(m).is_none_or(|f| f.loads_dynamically);
+        self.any_run(starts, budget, |m| {
+            self.facts(m).is_none_or(|f| f.loads_dynamically)
+        })
+    }
+
+    /// The names under which code that loading any of the project modules `starts` runs may put
+    /// a module no file of the project has ([`super::ModuleImports::modules_placed`]), in the
+    /// modules [`Self::any_run`] visits that are package code (`packaged`). A module heki has no
+    /// import facts of, such as a typing stub, is taken to put none.
+    pub fn modules_placed(
+        &self,
+        starts: impl IntoIterator<Item = u32>,
+        packaged: impl Fn(u32) -> bool,
+        budget: &Budget,
+    ) -> Answer<BTreeSet<&Named>> {
+        let mut placed = BTreeSet::new();
+        let walked = self.any_run(starts, budget, |m| {
+            let facts = self.facts(m).filter(|_| packaged(m));
+            placed.extend(facts.into_iter().flat_map(|f| &f.modules_placed));
+            false
+        });
+        walked.map(|_| placed)
+    }
+
+    /// Whether `is` holds for a project module whose code loading any of the project modules
+    /// `starts` may run: one of `starts`, or a module a site of one may load, at any time,
+    /// through the project's modules. A site heki cannot name the module of may load any module
+    /// of the project. A module below a project package that the project's files lack is taken to
+    /// load nothing here: whether it may load the import cycle is the circular run's question
+    /// ([`CircularFailure::rests_on_unseen`]). One walk visits each module once, and all of them
+    /// again past a site that may load any. Each module a site may load takes a step of `budget`
+    /// (a site naming a package prefix may load every module under it), and past it the answer is
+    /// open.
+    fn any_run(
+        &self,
+        starts: impl IntoIterator<Item = u32>,
+        budget: &Budget,
+        mut is: impl FnMut(u32) -> bool,
+    ) -> Answer<bool> {
         let mut seen = vec![false; self.modules.len()];
         let mut stack: Vec<u32> = Vec::new();
         let mut enter = |m: u32, stack: &mut Vec<u32>| {
@@ -289,7 +321,7 @@ impl ImportGraph<'_> {
         }
         let mut loads = Vec::new();
         while let Some(m) = stack.pop() {
-            if loads_dynamically(m) {
+            if is(m) {
                 return Answer::Known(true);
             }
             for (j, (site, _)) in self.sites(m).into_iter().flatten().enumerate() {
@@ -306,7 +338,7 @@ impl ImportGraph<'_> {
                     match load {
                         Load::Module(w) => enter(w, &mut stack),
                         Load::Any => {
-                            let any = (0..self.modules.len() as u32).any(loads_dynamically);
+                            let any = (0..self.modules.len() as u32).any(&mut is);
                             return Answer::Known(any);
                         }
                     }

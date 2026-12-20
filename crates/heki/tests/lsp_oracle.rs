@@ -18860,6 +18860,7 @@ impl Diag {
     fn tiered_code(&self) -> &str {
         match (self.code.as_str(), self.certainty.as_str()) {
             ("EFF105", "heuristic") => "EFF105 [heuristic]",
+            ("IMP107", "heuristic") => "IMP107 [heuristic]",
             _ => common::with_tier(&self.code, &self.certainty),
         }
     }
@@ -19089,6 +19090,10 @@ impl Session {
         let files = vec![
             ("lib/__init__.py", INTERFACE_INIT.to_owned()),
             ("lib/_impl.py", INTERFACE_IMPL.to_owned()),
+            (
+                "lib/util.py",
+                "def slugify(text):\n    return text\n".to_owned(),
+            ),
         ];
         Self::start_with(name, "[project]\nname = \"lib\"\n", files, true)
     }
@@ -20670,11 +20675,20 @@ fn steps_public_api() -> Vec<Step> {
             vec![save("lib/_impl.py", INTERFACE_IMPL)],
         )
         .absent(&[("lib/_impl.py", "IMP107")]),
+        // `from lib import parse` still works: the report is heuristic.
         Step::new(
-            "the package stops exporting a function",
+            "the package only imports a function",
             vec![save(
                 "lib/__init__.py",
                 "from lib._impl import fetch as fetch\nfrom lib._impl import parse\n",
+            )],
+        )
+        .present(&[("lib/__init__.py", "IMP107 [heuristic]")]),
+        Step::new(
+            "it imports the function no more",
+            vec![save(
+                "lib/__init__.py",
+                "from lib._impl import fetch as fetch\n",
             )],
         )
         .present(&[("lib/__init__.py", "IMP107")]),
@@ -20750,7 +20764,7 @@ fn steps_unread_store() -> Vec<Step> {
             "the package lists its names",
             vec![save(
                 "lib/__init__.py",
-                "from lib._impl import fetch, parse\n\n__all__ = [\"fetch\"]\n",
+                "from lib._impl import fetch\n\n__all__ = [\"fetch\"]\n",
             )],
         )
         .present(GONE),
@@ -20831,8 +20845,121 @@ fn steps_unread_store() -> Vec<Step> {
     ]
 }
 
+/// `IMP107`: a name leaves the `__all__` of the package, and the report is exact only while the
+/// package has nothing of that name, a submodule or a directory of modules included.
+fn steps_left_all() -> Vec<Step> {
+    const GONE: &[(&str, &str)] = &[("lib/__init__.py", "IMP107")];
+    const MAYBE: &[(&str, &str)] = &[("lib/__init__.py", "IMP107 [heuristic]")];
+    let listed = "from lib._impl import fetch, parse\n\n__all__ = [\"fetch\", \"parse\"]\n";
+    vec![
+        Step::new(
+            "the package lists what it exports",
+            vec![save("lib/__init__.py", listed)],
+        )
+        .absent(GONE),
+        Step::new(
+            "a name leaves the list",
+            vec![save(
+                "lib/__init__.py",
+                &listed.replace(", \"parse\"]", "]"),
+            )],
+        )
+        .present(MAYBE)
+        .absent(GONE),
+        Step::new(
+            "its binding goes too",
+            vec![save(
+                "lib/__init__.py",
+                "from lib._impl import fetch\n\n__all__ = [\"fetch\"]\n",
+            )],
+        )
+        .present(GONE),
+        Step::new(
+            "a submodule of the name appears",
+            vec![Action::Write("lib/parse.py", String::new())],
+        )
+        .present(MAYBE)
+        .absent(GONE),
+        Step::new("it goes", vec![Action::Delete("lib/parse.py")]).present(GONE),
+        Step::new(
+            "a module appears in a directory of the name",
+            vec![Action::Write("lib/parse/run.py", String::new())],
+        )
+        .present(MAYBE)
+        .absent(GONE),
+        Step::new(
+            "the directory holds no module any more",
+            vec![Action::Delete("lib/parse/run.py")],
+        )
+        .present(GONE),
+        Step::new(
+            "a module the package loads puts one under the name",
+            vec![save(
+                "lib/_impl.py",
+                &format!("import sys\n\nsys.modules[\"lib.parse\"] = sys\n\n\n{INTERFACE_IMPL}"),
+            )],
+        )
+        .present(MAYBE)
+        .absent(GONE),
+        Step::new(
+            "it does so no more",
+            vec![save("lib/_impl.py", INTERFACE_IMPL)],
+        )
+        .present(GONE),
+    ]
+}
+
+/// `IMP107`: a public module is gone, and other modules come and go that may lead an import of
+/// it elsewhere.
+fn steps_gone_module() -> Vec<Step> {
+    const GONE: &[(&str, &str)] = &[("lib/__init__.py", "IMP107")];
+    const MAYBE: &[(&str, &str)] = &[("lib/__init__.py", "IMP107 [heuristic]")];
+    let alias = "import sys\n\nfrom lib import _impl\n\nsys.modules[\"lib.util\"] = _impl\n";
+    let loads = format!("from lib import _compat\n{INTERFACE_IMPL}");
+    vec![
+        Step::new("a public module goes", vec![Action::Delete("lib/util.py")]).present(GONE),
+        Step::new(
+            "a module nothing loads puts another one in its place",
+            vec![Action::Write("lib/_compat.py", alias.to_owned())],
+        )
+        .present(GONE),
+        Step::new(
+            "the package loads that module",
+            vec![save("lib/_impl.py", &loads)],
+        )
+        .present(MAYBE)
+        .absent(GONE),
+        Step::new(
+            "that module does nothing",
+            vec![Action::Write("lib/_compat.py", String::new())],
+        )
+        .present(GONE),
+        Step::new(
+            "a module appears in the directory of the gone one",
+            vec![Action::Write("lib/util/text.py", String::new())],
+        )
+        .present(MAYBE)
+        .absent(GONE),
+        Step::new(
+            "the directory holds no module any more",
+            vec![Action::Delete("lib/util/text.py")],
+        )
+        .present(GONE),
+        Step::new(
+            "the module is back",
+            vec![Action::Write(
+                "lib/util.py",
+                "def slugify(text):\n    return text\n".to_owned(),
+            )],
+        )
+        .absent(GONE),
+    ]
+}
+
 sessions!(interface, Session::start_interface, {
     public_api: steps_public_api,
+    left_all: steps_left_all,
+    gone_module: steps_gone_module,
     unread_store: steps_unread_store,
 });
 
