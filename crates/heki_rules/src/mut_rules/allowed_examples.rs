@@ -478,7 +478,8 @@ fn digest_of<'a>(
         }
     }
     let mut calls: FxHashMap<&FuncKey, bool> = FxHashMap::default();
-    let callers = (file.call_sites.iter())
+    let declared = file.reference_sites.iter().filter(|s| s.is_declared_call());
+    let callers = (file.call_sites.iter().chain(declared))
         .filter(|c| file.functions.contains_key(&c.caller) && public(&c.caller));
     for site in callers {
         let callees = site.project_callees().iter().map(|bc| &bc.callee);

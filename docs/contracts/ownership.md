@@ -363,7 +363,11 @@ implementing the protocol, there is at least one, and every one of them is `C` o
 protocol also needs every method it may run to be a target, as a call through a base class
 does. A protocol that a class outside the target's family implements too gives no report, as a
 value typed with a base class of the family gives none, and neither does a protocol no project
-class implements. A protocol whose implementations heki cannot list (more than eight) leaves the
+class implements. A call is still one of the declaration then: with no class implementing
+`Host`, `h._helper()` calls `Host._helper`, so a target or a `forbid-calls` entry naming it
+reports the call. What the call does is unknown, so no effect follows from it, and a boundary
+with `unresolved = "report"` also reports it as a call heki cannot resolve. A protocol whose
+implementations heki cannot list (more than eight) leaves the
 access to `unresolved = "report"` (`MUT206`, `MUT207`). An access matching `Impl._m` and a
 `Host._m` target of the same contract is one report, named by the target configured first, and
 `allow-calls` naming every method a call through the protocol may run allows it, as naming

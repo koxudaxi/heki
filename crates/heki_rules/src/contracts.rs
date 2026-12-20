@@ -158,6 +158,8 @@ pub(crate) struct ConfigContracts {
     references: References,
     /// [`Contracts::module_members`].
     module_members: bool,
+    /// [`Contracts::declared_calls`].
+    declared_calls: bool,
     /// [`Contracts::walks`]: a `walk-mirrors` contract is declared.
     walks: bool,
     /// Whether a `read-owners` or `write-owners` target names a module namespace name.
@@ -528,6 +530,8 @@ impl ConfigContracts {
             references: counts_references(config),
             // A dotted call target may name a name a project module binds (`pkg.run`).
             module_members: call_target_texts(config).any(|t| t.contains(['.', ':'])),
+            declared_calls: !config.call_owners.is_empty()
+                || (config.effect_boundaries.iter()).any(|b| !b.forbid_calls.is_empty()),
             walks: !config.walk_mirrors.is_empty(),
             owner_namespaces: !owners.is_empty(),
             namespaces: NamespaceIndex::of(
@@ -794,6 +798,10 @@ impl Contracts for ConfigContracts {
         self.module_members
     }
 
+    fn declared_calls(&self) -> bool {
+        self.declared_calls
+    }
+
     fn own_receiver_calls(&self) -> bool {
         self.own_receiver_calls
     }
@@ -859,6 +867,7 @@ pub fn summary_contracts(
         && contracts.unresolved_calls.is_empty()
         && contracts.references == References::Ignored
         && !contracts.module_members
+        && !contracts.declared_calls
         && !contracts.owner_namespaces
         && contracts.external.is_empty()
         && contracts.passed_scopes.is_empty()

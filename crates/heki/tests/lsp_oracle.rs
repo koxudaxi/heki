@@ -9765,7 +9765,7 @@ fn steps_receiver_typing() -> Vec<Step> {
             ("pkg/seal_type.py", "MUT203"),
         ]),
         Step::new(
-            "the object's class becomes a protocol: `type(obj)` is of unknown class",
+            "the object's class becomes a protocol: its declaration judges `type(obj).method()`",
             vec![save(
                 "pkg/seal.py",
                 &SEAL.replace(
@@ -9774,8 +9774,8 @@ fn steps_receiver_typing() -> Vec<Step> {
                 ),
             )],
         )
-        .present(&[("pkg/seal_type.py", "MUT207")])
-        .absent(&[("pkg/seal_type.py", "MUT204")]),
+        .present(&[("pkg/seal_type.py", "MUT204")])
+        .absent(&[("pkg/seal_type.py", "MUT207")]),
         Step::new(
             "the protocol is a class again",
             vec![save("pkg/seal.py", SEAL)],
@@ -23447,6 +23447,130 @@ fn lsp_diagnostics_equal_a_full_check_for_static_and_class_members_through_a_pro
             vec![save("pkg/host.py", STATIC_MEMBERS_HOST)],
         )
         .present(reported),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
+const DECLARED_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["EFF201", "MUT204", "MUT207"]
+
+[[tool.heki.call-owners]]
+name = "private"
+targets = [{ modules = ["pkg.host"], methods = "_*" }]
+allowed-callers = ["pkg.host", "pkg.owner"]
+unresolved = "report"
+
+[[tool.heki.effect-boundaries]]
+name = "calls"
+scopes = ["pkg.scope.*"]
+forbid-calls = ["pkg.host.Host._build"]
+"#;
+
+const DECLARED_HOST: &str = "from typing import Protocol\n\n\nclass Host(Protocol):\n    def _build(self) -> None: ...\n\n    @staticmethod\n    def _make() -> None: ...\n";
+const DECLARED_IMPL: &str = "class Impl:\n    def _build(self) -> None:\n        pass\n";
+const DECLARED_USE: &str = "from pkg.host import Host\n\n\ndef through(h: Host) -> None:\n    h._build()\n    type(h)._make()\n";
+const DECLARED_HELPER: &str =
+    "from pkg.host import Host\n\n\ndef _build(h: Host) -> None:\n    h._build()\n";
+const DECLARED_CALLER: &str = "from pkg.helper import _build\nfrom pkg.host import Host\n\n\ndef outer(h: Host) -> None:\n    _build(h)\n";
+const DECLARED_OWNER: &str =
+    "from pkg.host import Host\n\n\ndef owner(h: Host) -> None:\n    h._build()\n";
+
+/// A call through a protocol is judged by its declaration whether a class implements the protocol
+/// or none does: the calling modules stay as they are while a class of another module starts
+/// implementing it and stops again. The report of a private helper's call goes to its caller in
+/// another module, and a boundary's to the scope reaching it, as the helper makes the call and no
+/// longer does. The allowed callers a report names follow one calling by the declaration alone.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_calls_known_by_their_declaration() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/host.py", DECLARED_HOST.to_owned()),
+        ("pkg/impl.py", DECLARED_IMPL.to_owned()),
+        ("pkg/use.py", DECLARED_USE.to_owned()),
+        ("pkg/helper.py", DECLARED_HELPER.to_owned()),
+        ("pkg/caller.py", DECLARED_CALLER.to_owned()),
+        ("pkg/scope.py", DECLARED_CALLER.to_owned()),
+        ("pkg/owner.py", DECLARED_OWNER.to_owned()),
+    ];
+    let mut s = Session::start_with("lsp_oracle_declared_calls", DECLARED_CONFIG, files, false);
+    let reported: &[(&str, &str)] = &[
+        ("pkg/use.py", "MUT204"),
+        ("pkg/caller.py", "MUT204"),
+        ("pkg/scope.py", "EFF201"),
+    ];
+    let helped: &[(&str, &str)] = &[("pkg/caller.py", "MUT204"), ("pkg/scope.py", "EFF201")];
+    let implements =
+        format!("{DECLARED_IMPL}\n    @staticmethod\n    def _make() -> None:\n        pass\n");
+    let steps = [
+        Step::new("initial index", Vec::new()).present(reported),
+        Step::new(
+            "a class starts implementing the protocol",
+            vec![save("pkg/impl.py", &implements)],
+        )
+        .present(reported),
+        Step::new(
+            "it stops implementing it",
+            vec![save("pkg/impl.py", DECLARED_IMPL)],
+        )
+        .present(reported),
+        Step::new(
+            "the helper stops calling through the protocol",
+            vec![save(
+                "pkg/helper.py",
+                &DECLARED_HELPER.replace("    h._build()\n", "    pass\n"),
+            )],
+        )
+        .absent(helped),
+        Step::new(
+            "the helper calls through it again, a line lower",
+            vec![save(
+                "pkg/helper.py",
+                &DECLARED_HELPER.replace("    h._build()\n", "    print(1)\n    h._build()\n"),
+            )],
+        )
+        .present(helped),
+        Step::new(
+            "the allowed caller stops calling through it",
+            vec![save(
+                "pkg/owner.py",
+                &DECLARED_OWNER.replace("    h._build()\n", "    pass\n"),
+            )],
+        )
+        .present(reported),
+        Step::new(
+            "the allowed caller calls through it again",
+            vec![save("pkg/owner.py", DECLARED_OWNER)],
+        )
+        .present(reported),
+        Step::new(
+            "the protocol stops declaring the method",
+            vec![save(
+                "pkg/host.py",
+                &DECLARED_HOST.replace("    def _build(self) -> None: ...\n\n", ""),
+            )],
+        )
+        .absent(helped),
+        Step::new(
+            "the protocol declares it again",
+            vec![save("pkg/host.py", DECLARED_HOST)],
+        )
+        .present(reported),
+        Step::new(
+            "the class is no protocol any more",
+            vec![save(
+                "pkg/host.py",
+                &DECLARED_HOST.replace("class Host(Protocol):", "class Host:"),
+            )],
+        ),
+        Step::new("it is one again", vec![save("pkg/host.py", DECLARED_HOST)]).present(reported),
     ];
     let mut failures = Vec::new();
     for step in &steps {

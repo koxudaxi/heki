@@ -2074,3 +2074,587 @@ fn a_class_implements_a_protocol_with_the_members_a_library_base_gives_it() {
         ]
     );
 }
+
+const DECLARED_HOST: &str = r#"from typing import Protocol, TypeVar
+
+T = TypeVar("T", contravariant=True)
+
+
+class Root(Protocol):
+    def _root(self) -> None: ...
+
+
+class Counter(Root, Protocol):
+    def _clear(self) -> None: ...
+
+    def _filled(self) -> list[int]:
+        return []
+
+    @staticmethod
+    def _static() -> None: ...
+
+    @classmethod
+    def _made(cls) -> None: ...
+
+    @property
+    def _prop(self) -> int: ...
+
+    async def _wait(self) -> None: ...
+
+    def _key(self, value: int) -> int: ...
+
+    def reset(self) -> None:
+        self._clear()
+
+
+class Box(Protocol[T]):
+    def _put(self, value: T) -> None: ...
+
+
+class Other(Protocol):
+    def _clear(self) -> None: ...
+
+
+class Sized(Protocol):
+    def __len__(self) -> int: ...
+
+    def __eq__(self, other: object) -> bool: ...
+
+
+class Asked(Protocol):
+    def _prop(self) -> int: ...
+"#;
+
+const DECLARED_USE: &str = r#"from functools import partial
+from io import StringIO
+from typing import Awaitable, Callable
+
+from pkg.host import Asked, Box, Counter, Other, Root, Sized
+
+
+def method(c: Counter) -> None:
+    c._clear()
+
+
+def with_a_body(c: Counter) -> None:
+    c._filled()
+
+
+def static(c: Counter) -> None:
+    c._static()
+
+
+def class_method(c: Counter) -> None:
+    c._made()
+
+
+def getter(c: Counter) -> int:
+    return c._prop
+
+
+def getter_by_name(c: Counter) -> None:
+    print(getattr(c, "_prop"))
+
+
+async def awaited(c: Counter) -> None:
+    await c._wait()
+
+
+def inherited(c: Counter) -> None:
+    c._root()
+
+
+def base(r: Root) -> None:
+    r._root()
+
+
+def generic(b: Box[int]) -> None:
+    b._put(1)
+
+
+def optional(c: Counter | None) -> None:
+    if c is not None:
+        c._clear()
+
+
+def of_the_class(c: Counter) -> None:
+    type(c)._static()
+
+
+def special(s: Sized) -> int:
+    return len(s)
+
+
+def alias(c: Counter) -> None:
+    clear = c._clear
+    clear()
+
+
+def run_by_the_library(c: Counter) -> None:
+    sorted([2, 1], key=c._key)
+
+
+def run_through_partial(c: Counter) -> None:
+    sorted([2, 1], key=partial(c._key))
+
+
+class Holder:
+    def __init__(self, host: Counter) -> None:
+        self.host = host
+
+    def run(self) -> None:
+        self.host._clear()
+
+
+def either(c: Counter | Other) -> None:
+    c._clear()
+
+
+def handed(c: Counter):
+    return c._clear
+
+
+def not_declared(c: Counter) -> None:
+    c._gone()
+
+
+def beside_a_library_class(c: Counter | StringIO) -> None:
+    c._clear()
+
+
+def now(callback: Callable[[], None]) -> None:
+    callback()
+
+
+def run_by_a_helper(c: Counter) -> None:
+    now(c._clear)
+
+
+def later(callback: Callable[[], Awaitable[None]]) -> Awaitable[None]:
+    return callback()
+
+
+async def awaited_outside_the_helper(c: Counter) -> None:
+    await later(c._wait)
+
+
+def property_of_the_class(c: Counter) -> object:
+    return type(c)._prop
+
+
+def same_class(a: Sized, b: Sized) -> bool:
+    return type(a) == type(b)
+
+
+def property_or_method(c: Counter | Asked) -> object:
+    return c._prop
+"#;
+
+/// A class implementing every protocol of [`DECLARED_HOST`].
+const DECLARED_IMPL: &str = r#"class Impl:
+    def _root(self) -> None: ...
+
+    def _clear(self) -> None: ...
+
+    def _filled(self) -> list[int]:
+        return [1]
+
+    @staticmethod
+    def _static() -> None: ...
+
+    @classmethod
+    def _made(cls) -> None: ...
+
+    @property
+    def _prop(self) -> int:
+        return 1
+
+    async def _wait(self) -> None: ...
+
+    def _key(self, value: int) -> int:
+        return value
+
+    def reset(self) -> None: ...
+
+    def _put(self, value: int) -> None: ...
+
+    def __len__(self) -> int:
+        return 0
+
+    def __eq__(self, other: object) -> bool:
+        return True
+"#;
+
+/// The classes of [`DECLARED_HOST`]'s project beside the protocols: none, one with a part of the
+/// members, and one with all of them in a test module, which no code outside tests may be handed.
+const NO_IMPLEMENTATION: &[(&str, &str, &str)] = &[
+    ("none", "pkg/impl.py", "class Impl:\n    pass\n"),
+    (
+        "partial",
+        "pkg/impl.py",
+        "class Impl:\n    def _filled(self) -> list[int]: ...\n",
+    ),
+    ("in_tests", "tests/test_impl.py", DECLARED_IMPL),
+];
+
+/// A project of [`DECLARED_HOST`] and [`DECLARED_USE`] with `text` at `path` and the TOML table
+/// `contract`.
+fn declared_project(name: &str, (path, text): (&str, &str), contract: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\", \"MUT204\", \"MUT207\"]\n\n{contract}"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/host.py", DECLARED_HOST)
+    .write("pkg/use.py", DECLARED_USE)
+    .write(path, text);
+    p
+}
+
+/// `function verb name` of every report of `p` in `pkg/use.py` under `rule`.
+fn declared_reports(p: &Project, rule: &str) -> Vec<String> {
+    let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    (diags.iter())
+        .filter(|d| d["rule_code"] == rule)
+        .filter(|d| d["path"].as_str().unwrap().ends_with("pkg/use.py"))
+        .map(|d| {
+            let message = d["message"].as_str().unwrap().replace('`', "");
+            let cut = [" outside ", " inside ", ", which ", ", so "];
+            let end = (cut.iter()).filter_map(|c| message.find(c)).min();
+            message[..end.unwrap_or(message.len())].to_owned()
+        })
+        .collect()
+}
+
+/// What [`DECLARED_USE`] calls of the protocols' private methods, as `MUT204` names it when no
+/// class outside tests implements them.
+const DECLARED_CALLS: &[&str] = &[
+    "method calls pkg.host.Counter._clear",
+    "with_a_body calls pkg.host.Counter._filled",
+    "static calls pkg.host.Counter._static",
+    "class_method calls pkg.host.Counter._made",
+    "getter calls pkg.host.Counter._prop",
+    "getter_by_name calls pkg.host.Counter._prop",
+    "awaited calls pkg.host.Counter._wait",
+    "inherited calls pkg.host.Root._root",
+    "base calls pkg.host.Root._root",
+    "generic calls pkg.host.Box._put",
+    "optional calls pkg.host.Counter._clear",
+    "of_the_class calls pkg.host.Counter._static",
+    "special calls pkg.host.Sized.__len__",
+    "alias calls pkg.host.Counter._clear",
+    "run_by_the_library calls pkg.host.Counter._key",
+    "run_through_partial calls pkg.host.Counter._key",
+    "Holder.run calls pkg.host.Counter._clear",
+    "either calls pkg.host.Counter._clear or pkg.host.Other._clear",
+    "handed hands on pkg.host.Counter._clear",
+    "beside_a_library_class calls pkg.host.Counter._clear",
+    "run_by_a_helper calls pkg.host.Counter._clear",
+    "awaited_outside_the_helper hands on pkg.host.Counter._wait",
+];
+
+/// A call through a value typed with a protocol is judged by the declaration whether a class
+/// implements the protocol, implements a part of it, implements it in a test module, or none
+/// does. With an implementation, a call through a union and a method handed on are named by what
+/// they may run. A member the protocol does not declare is no call of a target, and neither is
+/// a property or an operator of the class object: the property is not read, and the operator is the
+/// metaclass's. A read that calls a getter through one protocol of a union and gives a method
+/// through the other is a call of neither declaration.
+#[test]
+fn a_call_through_a_protocol_is_judged_by_its_declaration_without_an_implementation() {
+    let contract = "[[tool.heki.call-owners]]\nname = \"private\"\ntargets = [{ modules = [\"pkg.*\"], methods = \"_*\" }]\nforbidden-callers = [\"pkg.use\"]\nreferences = \"calls\"\n";
+    for &(name, path, text) in NO_IMPLEMENTATION {
+        let name = format!("protocol_declared_{name}");
+        let p = declared_project(&name, (path, text), contract);
+        assert_eq!(declared_reports(&p, "MUT204"), DECLARED_CALLS, "{name}");
+        assert!(declared_reports(&p, "MUT207").is_empty(), "{name}");
+    }
+    let p = declared_project(
+        "protocol_declared_implemented",
+        ("pkg/impl.py", DECLARED_IMPL),
+        contract,
+    );
+    let implemented: Vec<&str> = (DECLARED_CALLS.iter().copied())
+        .map(|call| match call.split(' ').next() {
+            Some("either") => "either calls pkg.impl.Impl._clear",
+            Some("beside_a_library_class") => "beside_a_library_class calls pkg.impl.Impl._clear",
+            Some("handed") => "handed hands on pkg.impl.Impl._clear",
+            Some("awaited_outside_the_helper") => {
+                "awaited_outside_the_helper hands on pkg.impl.Impl._wait"
+            }
+            _ => call,
+        })
+        .chain([
+            "property_of_the_class hands on pkg.impl.Impl._prop",
+            "property_or_method calls pkg.impl.Impl._prop",
+        ])
+        .collect();
+    assert_eq!(declared_reports(&p, "MUT204"), implemented);
+}
+
+/// The keys of a `call-owners` contract read a call heki knows only by its declaration as they
+/// read one an implementation runs: each form of target, the allowed callers, the protocols, the
+/// calls through the caller's own receiver, and the modes of `references`.
+#[test]
+fn the_keys_of_a_contract_judge_a_call_known_by_its_declaration() {
+    const CLEAR: &[&str] = &[
+        "method",
+        "optional",
+        "alias",
+        "Holder.run",
+        "either",
+        "handed",
+        "beside_a_library_class",
+        "run_by_a_helper",
+    ];
+    let host = "forbidden-callers = [\"pkg.use\"]\nreferences = \"calls\"\n";
+    let clear = "targets = [\"pkg.host.*._clear\"]\n";
+    let cases: &[(&str, String, &[&str])] = &[
+        ("glob", format!("{clear}{host}"), CLEAR),
+        // The other protocol of the union declares a method that is no target.
+        (
+            "declaration",
+            format!("targets = [\"pkg.host.Counter._clear\"]\n{host}"),
+            &[
+                "method",
+                "optional",
+                "alias",
+                "Holder.run",
+                "handed",
+                "beside_a_library_class",
+                "run_by_a_helper",
+            ],
+        ),
+        (
+            "base_declaration",
+            format!("targets = [\"pkg.host.Root._root\"]\n{host}"),
+            &["inherited", "base"],
+        ),
+        (
+            "subclasses",
+            format!(
+                "targets = [{{ subclasses-of = [\"pkg.host.Root\"], methods = \"_root\" }}]\n{host}"
+            ),
+            &["inherited", "base"],
+        ),
+        (
+            "implementation",
+            format!("targets = [\"pkg.impl.Impl._*\"]\n{host}"),
+            &[],
+        ),
+        (
+            "ignored_references",
+            format!("{clear}forbidden-callers = [\"pkg.use\"]\nreferences = \"ignore\"\n"),
+            &[
+                "method",
+                "optional",
+                "alias",
+                "Holder.run",
+                "either",
+                "beside_a_library_class",
+                "run_by_a_helper",
+            ],
+        ),
+        (
+            "allowed_callers",
+            format!(
+                "{clear}allowed-callers = [\"pkg.host\", \"pkg.use.method\", \"pkg.use.Holder.*\"]\nreferences = \"calls\"\n"
+            ),
+            &[
+                "optional",
+                "alias",
+                "either",
+                "handed",
+                "beside_a_library_class",
+                "run_by_a_helper",
+            ],
+        ),
+        // A union names no one protocol that the key could allow.
+        (
+            "allowed_protocols",
+            format!("{clear}{host}allowed-protocols = [\"pkg.host.Root\"]\n"),
+            &["either", "beside_a_library_class"],
+        ),
+    ];
+    for (name, keys, expected) in cases {
+        let p = declared_project(
+            &format!("protocol_declared_keys_{name}"),
+            (
+                "pkg/impl.py",
+                "class Impl:\n    def _gone(self) -> None: ...\n",
+            ),
+            &format!(
+                "[[tool.heki.call-owners]]\nname = \"private\"\nunused-allowances = \"error\"\n{keys}"
+            ),
+        );
+        let reports = declared_reports(&p, "MUT204");
+        let callers: Vec<&str> = (reports.iter())
+            .map(|r| r.split(' ').next().unwrap())
+            .collect();
+        assert_eq!(&callers, expected, "{name}");
+        // Every entry of the allowing keys above allows a call.
+        let (_, _, stderr) = p.check(&[]);
+        assert!(!stderr.contains("allowed no"), "{name}: {stderr}");
+    }
+}
+
+/// `own-receiver` reads the receiver of a call heki knows only by its declaration: a method with
+/// a body of the protocol calls another through its own.
+#[test]
+fn a_protocol_calling_its_own_declaration_is_judged_by_own_receiver() {
+    for (own, expected) in [("allow", false), ("report", true)] {
+        let p = declared_project(
+            &format!("protocol_declared_own_receiver_{own}"),
+            ("pkg/impl.py", "class Impl:\n    pass\n"),
+            &format!(
+                "[[tool.heki.call-owners]]\nname = \"private\"\ntargets = [\"pkg.host.Counter._clear\"]\nallowed-callers = [\"pkg.use\"]\nown-receiver = \"{own}\"\n"
+            ),
+        );
+        let found = concise(&p);
+        assert_eq!(
+            found
+                .iter()
+                .any(|l| l.contains("`Counter.reset` calls `pkg.host.Counter._clear`")),
+            expected,
+            "{own}: {found:#?}"
+        );
+    }
+}
+
+/// A call `type(c)._m()` that `MUT204` judges by the declaration is no call heki cannot tell for
+/// the strict rule of that contract, and stays one for a contract whose target a class behind the
+/// protocol could be. A protocol more classes derive from than heki lists keeps `MUT207`, beside
+/// the declaration's `MUT204`.
+#[test]
+fn the_strict_rule_leaves_out_the_calls_judged_by_a_declaration() {
+    let strict = |target: &str| {
+        format!(
+            "[[tool.heki.call-owners]]\nname = \"private\"\ntargets = [\"{target}\"]\nforbidden-callers = [\"pkg.use\"]\nunresolved = \"report\"\n"
+        )
+    };
+    let alone = (
+        "pkg/impl.py",
+        "class Impl:\n    @staticmethod\n    def _static() -> None: ...\n",
+    );
+    let of_the_class = |rule: &str, name: &str, target: &str| {
+        let p = declared_project(name, alone, &strict(target));
+        let found = declared_reports(&p, rule);
+        found.iter().any(|r| r.starts_with("of_the_class "))
+    };
+    for (name, target, declared) in [
+        ("protocol_declared_strict", "pkg.host.Counter._static", true),
+        (
+            "protocol_declared_strict_class",
+            "pkg.impl.Impl._static",
+            false,
+        ),
+    ] {
+        assert_eq!(of_the_class("MUT204", name, target), declared, "{target}");
+        assert_eq!(of_the_class("MUT207", name, target), !declared, "{target}");
+    }
+    let many: String = (0..9)
+        .map(|i| format!("\n\nclass Impl{i}(Counter):\n    pass\n"))
+        .collect();
+    let p = declared_project(
+        "protocol_declared_unlisted",
+        (
+            "pkg/impl.py",
+            &format!("from pkg.host import Counter\n{many}"),
+        ),
+        &strict("pkg.host.Counter._clear"),
+    );
+    for rule in ["MUT204", "MUT207"] {
+        let found = declared_reports(&p, rule);
+        assert!(
+            found.iter().any(|r| r.starts_with("method calls ")),
+            "{rule}: {found:#?}"
+        );
+    }
+}
+
+/// An effect boundary's `forbid-calls` judges a call heki knows only by its declaration, at any
+/// depth, and `allow-calls` naming the declaration allows it. What the call does stays unknown:
+/// with `unresolved = "report"` it is still a call heki cannot resolve.
+#[test]
+fn a_boundary_judges_a_call_known_by_its_declaration() {
+    let boundary = |keys: &str| {
+        format!(
+            "[[tool.heki.effect-boundaries]]\nname = \"calls\"\nscopes = [\"pkg.use.method\", \"pkg.use.handed\", \"pkg.deep.*\"]\nforbid-calls = [\"pkg.host.Counter._clear\"]\n{keys}"
+        )
+    };
+    let at = |name: &str, keys: &str| {
+        let p = declared_project(
+            name,
+            (
+                "pkg/deep.py",
+                "from pkg.host import Counter\nfrom pkg.use import alias\n\n\ndef deep(c: Counter) -> None:\n    alias(c)\n",
+            ),
+            &boundary(keys),
+        );
+        (concise(&p).iter())
+            .map(|l| {
+                let (place, text) = l.split_once(": EFF201 [error, heuristic] ").unwrap();
+                let kind = if text.contains("cannot resolve") {
+                    "unknown"
+                } else {
+                    "calls"
+                };
+                format!("{} {kind}", place.rsplit_once(':').unwrap().0)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        at("protocol_declared_boundary", ""),
+        ["pkg/deep.py:6 calls", "pkg/use.py:9 calls"]
+    );
+    assert_eq!(
+        at(
+            "protocol_declared_boundary_references",
+            "references = \"calls\"\n"
+        ),
+        [
+            "pkg/deep.py:6 calls",
+            "pkg/use.py:9 calls",
+            "pkg/use.py:87 calls"
+        ]
+    );
+    assert!(
+        at(
+            "protocol_declared_boundary_allowed",
+            "allow-calls = [\"pkg.host.Counter._clear\"]\n"
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        at(
+            "protocol_declared_boundary_unknown",
+            "unresolved = \"report\"\n"
+        ),
+        [
+            "pkg/deep.py:6 calls",
+            "pkg/deep.py:6 unknown",
+            "pkg/use.py:9 calls",
+            "pkg/use.py:9 unknown"
+        ]
+    );
+}
+
+/// The callers a report proposes to call from instead include those whose calls heki knows only by
+/// a declaration.
+#[test]
+fn the_help_names_allowed_callers_of_a_declaration() {
+    let p = declared_project(
+        "protocol_declared_examples",
+        ("pkg/impl.py", "class Impl:\n    pass\n"),
+        "[[tool.heki.call-owners]]\nname = \"private\"\ntargets = [\"pkg.host.Counter._clear\"]\nallowed-callers = [\"pkg.host\", \"pkg.use.optional\", \"pkg.use.Holder.*\"]\n",
+    );
+    let (_, stdout, _) = p.check(&["--output-format", "json"]);
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let help = diags[0]["help"].as_str().unwrap();
+    assert!(help.contains("optional"), "{help}");
+}

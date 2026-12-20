@@ -148,6 +148,11 @@ pub trait Contracts: Debug + Send + Sync {
     /// (`CallSite::is_read`).
     fn reference_reads(&self) -> bool;
 
+    /// Whether a contract judges calls of project functions (a `call-owners` contract, or an
+    /// effect boundary with `forbid-calls`): the summaries then keep the calls heki knows only by
+    /// the declaration of a protocol (`Dispatch::declared_call`).
+    fn declared_calls(&self) -> bool;
+
     /// The passed-to tables of the `lambda-parameters` tables, each with its classes of the
     /// lambdas' parameters, then the effect boundaries' passed-to tables, with none, in
     /// configuration order: the summaries record what the calls pass there and type the
