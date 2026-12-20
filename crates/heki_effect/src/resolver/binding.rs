@@ -40,7 +40,7 @@ impl KeywordName for Option<String> {
 }
 
 /// What a call binds to one parameter of its callee.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Bound {
     /// The positional argument at this index.
     Position(usize),

@@ -299,6 +299,12 @@ pub fn is_builtin_name(name: &str) -> bool {
     BUILTIN_NAMES.binary_search(&name).is_ok()
 }
 
+/// Whether the builtin function or type `name` only reads a container passed to it
+/// (`READ_ONLY_BUILTINS`): it keeps no reference through which the container changes later.
+pub fn is_read_only_builtin(name: &str) -> bool {
+    READ_ONLY_BUILTINS.contains(&name)
+}
+
 /// Methods of the builtin containers that read their receiver or return a new object.
 const READING_METHODS: &[&str] = &[
     "__contains__",

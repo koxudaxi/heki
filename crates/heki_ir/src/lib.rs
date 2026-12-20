@@ -21,7 +21,8 @@ pub use facts::{
     Carries, Change, CheckedLen, Decided, FnIndex, GlobalStores, InPlaceChanges, ItemOrigin,
     ItemOrigins, ItemSource, LEN_CAP_MAX, LastBindings, ModuleBindings, ModuleConstants, Must,
     PathReader, Paths, Progress, SMALL_MAX, SmallDisplay, Trips, comprehension_id,
-    grown_by_functions, is_builtin_name, module_getattr_hook, passed_iterable,
+    grown_by_functions, is_builtin_name, is_read_only_builtin, module_getattr_hook,
+    passed_iterable,
 };
 pub use special_methods::SpecialMethods;
 

@@ -7743,9 +7743,17 @@ fn steps_shared_boundary() -> Vec<Step> {
 const RS_MODEL: &str = "from dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass Point:\n    x: int = 0\n";
 const RS_USE: &str =
     "from pkg.rs_model import Point\n\n\ndef move(p: Point) -> None:\n    p.x = 1\n";
+const RS_TUPLE: &str =
+    "from typing import NamedTuple\n\n\nclass Point(NamedTuple):\n    x: int = 0\n";
+const RS_HIDING: &str = "from pkg.rs_model import Point\n\n\nclass Open(Point):\n    x = 0\n";
+const RS_PYDANTIC: &str = "from pydantic import BaseModel, ConfigDict\n\n\nclass Point(BaseModel):\n    model_config = ConfigDict(frozen=True)\n    x: int = 0\n";
+const RS_THAWING: &str =
+    "from pkg.rs_model import Point\n\nPoint.model_config[\"frozen\"] = False\n";
 
 /// A store a frozen dataclass of another module refuses raises and writes nothing: the write
-/// comes and goes as the class is thawed and frozen again.
+/// comes and goes as the class is thawed and frozen again. So it does as a third module gets a
+/// subclass hiding the field of a `NamedTuple`, or code changing the configuration of a frozen
+/// pydantic model in place.
 fn steps_refused_stores() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"rs\"\ntargets = [\"Point.x\"]\nallowed-writers = [\"pkg.rs_model\"]\n"
@@ -7772,8 +7780,45 @@ fn steps_refused_stores() -> Vec<Step> {
         )
         .absent(&[("pkg/rs_use.py", "MUT201")]),
         Step::new(
+            "the class is a named tuple",
+            vec![save("pkg/rs_model.py", RS_TUPLE)],
+        )
+        .absent(&[("pkg/rs_use.py", "MUT201")]),
+        Step::new(
+            "a subclass in a third module hides the field",
+            vec![Action::Create("pkg/rs_open.py", RS_HIDING.to_owned())],
+        )
+        .present(&[("pkg/rs_use.py", "MUT201")]),
+        Step::new(
+            "the subclass no longer names the field",
+            vec![save("pkg/rs_open.py", &RS_HIDING.replace("x = 0", "pass"))],
+        )
+        .absent(&[("pkg/rs_use.py", "MUT201")]),
+        Step::new(
+            "the class is a frozen model",
+            vec![
+                save("pkg/rs_open.py", ""),
+                save("pkg/rs_model.py", RS_PYDANTIC),
+            ],
+        )
+        .absent(&[("pkg/rs_use.py", "MUT201")]),
+        Step::new(
+            "a third module thaws the model's configuration",
+            vec![save("pkg/rs_open.py", RS_THAWING)],
+        )
+        .present(&[("pkg/rs_use.py", "MUT201")]),
+        Step::new(
+            "the third module changes another key",
+            vec![save(
+                "pkg/rs_open.py",
+                &RS_THAWING.replace("frozen", "title"),
+            )],
+        )
+        .absent(&[("pkg/rs_use.py", "MUT201")]),
+        Step::new(
             "the files and the contract are removed",
             vec![
+                Action::Delete("pkg/rs_open.py"),
                 Action::Delete("pkg/rs_use.py"),
                 Action::Delete("pkg/rs_model.py"),
                 Action::Configure(CONFIG.to_owned()),
