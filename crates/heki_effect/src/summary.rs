@@ -55,10 +55,11 @@ use crate::{
     ContainerParams, ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, ExitTests,
     FileSummary, FuncKey, GuardSubject, GuardTest, HandedBy, HandedCallable, HandedOn, HandedState,
     HeldClasses, Implementers, InputGuard, Items, KeptFacts, ListedCache, MayGiven, ModuleInput,
-    MustExec, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn, OptInFacts, OverrideRoles,
-    ParamCall, PerItem, ProjectDecls, RareOrigin, ReadKind, ReturnsNew, Runner, SharedLine,
-    SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite, TypedFieldWriteSite,
-    UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
+    MustExec, NameEnds, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn, OptInFacts,
+    OverrideRoles, ParamCall, PerItem, ProjectDecls, RareOrigin, ReadKind, ReturnsNew, Runner,
+    SharedLine, SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite,
+    TypedFieldWriteSite, UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite,
+    WriteKind,
 };
 use crate::{ClassObjectOf, ClassOwner, ConstArg, PassedFunctions, attempts};
 use heki_ast::{Place, Span};
@@ -1325,6 +1326,16 @@ enum Declared {
     Special,
     /// A method handed on.
     HandedOn,
+}
+
+/// What heki knows of an attribute name it cannot read ([`UnresolvedWriteSite`]).
+#[derive(Debug, Clone, Default)]
+struct ComputedName {
+    /// The parameter of the function the name is, as itself.
+    param: Option<u8>,
+    ends: Option<Box<NameEnds>>,
+    /// [`UnresolvedWriteSite::names_function`].
+    function: bool,
 }
 
 /// Which classes a write under a name heki cannot read may add an attribute to
@@ -4847,6 +4858,13 @@ impl<'a> Extractor<'a> {
         stores::key_name(self.cx, self.f, key, &def, &self.types)
     }
 
+    /// Whether `key` names a function the object `var` holds has ([`stores::function_holder`]).
+    fn lists(&self, var: VarId, key: VarId) -> bool {
+        let def = |v: VarId| self.defs.get(&v).copied();
+        stores::function_holder(self.cx, self.f, key, &def, &self.types)
+            .is_some_and(|of| self.shape.copy_root(of) == self.shape.copy_root(var))
+    }
+
     /// The names the keys of `other` name, stored by `ns.update(other)` ([`stores::update_keys`]).
     fn update_keys(&self, other: VarId) -> AttrName<'static> {
         let def = |v: VarId| self.defs.get(&v).copied();
@@ -4873,7 +4891,12 @@ impl<'a> Extractor<'a> {
         span: Span,
     ) {
         let name_param = name_var.and_then(|v| self.exact_param_index(v));
-        let computed = |adds| (adds, name_param);
+        let computed = ComputedName {
+            param: name_param,
+            ends: name.ends(),
+            function: matches!(name, AttrName::Unknown)
+                && (name_var.zip(owner.var)).is_some_and(|(n, v)| self.lists(v, n)),
+        };
         let own = removes && self.is_own_instance(owner.is_self, owner.param.as_ref());
         let attrs: Vec<&str> = match name {
             AttrName::Named(attr) => vec![attr],
@@ -4882,14 +4905,14 @@ impl<'a> Extractor<'a> {
                 if let Some(p) = name_param.filter(|_| own) {
                     (self.summary.invalidates_cached).insert(crate::entry_named_by_param(p));
                 }
-                return self.computed_name(&owner, computed(Adds::Nothing), kind, span);
+                return self.computed_name(&owner, (Adds::Nothing, computed), kind, span);
             }
             AttrName::KeyOf(sources) => {
                 let adds = Adds::UnlessKeysOf(sources);
-                return self.computed_name(&owner, computed(adds), kind, span);
+                return self.computed_name(&owner, (adds, computed), kind, span);
             }
             AttrName::Built { .. } | AttrName::Unknown => {
-                return self.computed_name(&owner, computed(Adds::Any), kind, span);
+                return self.computed_name(&owner, (Adds::Any, computed), kind, span);
             }
         };
         for attr in attrs {
@@ -10872,16 +10895,17 @@ impl<'a> Extractor<'a> {
     /// an object of an enclosing function, reached from a closure cell): the object counts as a
     /// parameter only when it is one on every path.
     fn unresolved(&mut self, what: Unresolved, obj: Option<VarId>, kind: WriteKind, span: Span) {
-        self.unresolved_named(what, obj, (kind, span), None, None, None);
+        let name = ComputedName::default();
+        self.unresolved_named(what, obj, (kind, span), name, None, None);
     }
 
-    /// [`Self::unresolved`] of a computed name that is the parameter `name_param`.
+    /// [`Self::unresolved`] of the computed name `name`.
     fn unresolved_named(
         &mut self,
         what: Unresolved,
         obj: Option<VarId>,
         (kind, span): (WriteKind, Span),
-        name_param: Option<u8>,
+        name: ComputedName,
         entry: Option<(Option<String>, EntryKey)>,
         class_object: Option<ClassObjectOf>,
     ) {
@@ -10900,9 +10924,11 @@ impl<'a> Extractor<'a> {
             obj_params,
             construction: Construction::No,
             protocol,
-            name_param,
+            name_param: name.param,
             entry: entry.map(Box::new),
             class_object,
+            name_ends: name.ends,
+            names_function: name.function,
         };
         if let Some(query) = obj.and_then(|o| self.ask(o, None)) {
             self.pending_unresolved.push((site, query));
@@ -10914,11 +10940,11 @@ impl<'a> Extractor<'a> {
     /// A computed attribute name written on `owner`'s object (`setattr(obj, name, v)`,
     /// `obj.__dict__[name] = v`): unresolved when the object has a project class, or when heki
     /// knows nothing of its class. `adds` tells which of the classes it may add an attribute
-    /// to, and `name_param` the parameter the name is ([`UnresolvedWriteSite::name_param`]).
+    /// to, and `name` what heki knows of the name.
     fn computed_name(
         &mut self,
         owner: &Owner,
-        (adds, name_param): (Adds<'_>, Option<u8>),
+        (adds, name): (Adds<'_>, ComputedName),
         kind: WriteKind,
         span: Span,
     ) {
@@ -10932,12 +10958,18 @@ impl<'a> Extractor<'a> {
         // here.
         let module = (owner.var.and_then(|v| self.named_holder(v)))
             .and_then(|(module, project)| project.then(|| module.to_owned()));
+        let of_module = || ComputedName {
+            ends: name.ends.clone(),
+            ..ComputedName::default()
+        };
         if let Some(module) = module {
-            self.unresolved(Unresolved::Module(module), None, kind, span);
+            let what = Unresolved::Module(module);
+            self.unresolved_named(what, None, (kind, span), of_module(), None, None);
         }
         // Any name of a module heki does not name.
         if owner.any_module {
-            self.unresolved(Unresolved::AnyModule(None), owner.var, kind, span);
+            let what = Unresolved::AnyModule(None);
+            self.unresolved_named(what, owner.var, (kind, span), of_module(), None, None);
         }
         // A name heki cannot read may be any attribute of the object.
         match owner.param.clone() {
@@ -10951,7 +10983,7 @@ impl<'a> Extractor<'a> {
             } else {
                 Unresolved::Existing(class.clone())
             };
-            self.unresolved_named(what, owner.var, (kind, span), name_param, None, None);
+            self.unresolved_named(what, owner.var, (kind, span), name.clone(), None, None);
         }
         // On an object of unknown class, any attribute of any object, also when the function's
         // own parameter is declared a class object (`cls: type[T]`).
@@ -10960,14 +10992,7 @@ impl<'a> Extractor<'a> {
                 .class_object_param(owner)
                 .then_some(ClassObjectOf::Unnamed);
             let what = Unresolved::Anything;
-            self.unresolved_named(
-                what,
-                owner.var,
-                (kind, span),
-                name_param,
-                None,
-                class_object,
-            );
+            self.unresolved_named(what, owner.var, (kind, span), name, None, class_object);
         }
     }
 
@@ -11622,7 +11647,7 @@ impl<'a> Extractor<'a> {
                         Unresolved::Receiver(held.attr),
                         obj,
                         (kind, span),
-                        None,
+                        ComputedName::default(),
                         entry,
                         None,
                     );
@@ -11760,10 +11785,11 @@ impl<'a> Extractor<'a> {
                     {
                         self.summary.invalidates_cached.insert("*".to_owned());
                     }
-                    self.computed_name(&owner, (Adds::Nothing, None), kind, span);
+                    let name = ComputedName::default();
+                    self.computed_name(&owner, (Adds::Nothing, name), kind, span);
                 }
                 // A `*` unpacking, or another method: attributes heki cannot name.
-                _ => self.computed_name(&owner, (Adds::Any, None), kind, span),
+                _ => self.computed_name(&owner, (Adds::Any, ComputedName::default()), kind, span),
             }
             return;
         }
@@ -15578,7 +15604,8 @@ impl<'a> Extractor<'a> {
                 WriteKind::SetAttr
             };
             if self.contracts.is_some() {
-                self.named_patch(&write.holder, write.name.as_deref(), kind, self.f.span);
+                let name = (write.name.as_deref(), None);
+                self.named_patch(&write.holder, name, kind, self.f.span);
             } else if let (Holder::Dotted(text), Some(name)) = (&write.holder, &write.name) {
                 // Without contracts only the imports' facts read a decorator's patches.
                 let named = patches::named(self.cx.project, text);
@@ -15636,12 +15663,12 @@ impl<'a> Extractor<'a> {
                 ..
             } if let Some(Val::Ref(fqn)) = self.val(obj) => {
                 let holder = Holder::Dotted(fqn.clone());
-                let name = match name {
-                    Name::Arg(n) => self.resolved_str(n),
-                    Name::Named(n) => Some(n),
-                    Name::Unknown => None,
+                let (name, ends) = match name {
+                    Name::Arg(n) => (self.resolved_str(n), self.key_name(n).ends()),
+                    Name::Named(n) => (Some(n), None),
+                    Name::Unknown => (None, None),
                 };
-                self.named_patch(&holder, name.as_deref(), kind, span);
+                self.named_patch(&holder, (name.as_deref(), ends), kind, span);
             }
             PatchWrite::Attr {
                 holder: Holder::Arg(obj),
@@ -15657,7 +15684,7 @@ impl<'a> Extractor<'a> {
                 self.write_named(owner, (&name, name_var), deletes, kind, span);
             }
             PatchWrite::Attr { holder, name, .. } => {
-                self.named_patch(&holder, name.named().as_deref(), kind, span);
+                self.named_patch(&holder, (name.named().as_deref(), None), kind, span);
             }
             // `patch.dict(d, values, k=v)` stores items into a container known to hold them, as
             // subscript stores do: into a namespace, the names `values` and the keywords give;
@@ -15699,18 +15726,19 @@ impl<'a> Extractor<'a> {
             },
             PatchWrite::Items { holder, name, .. } => {
                 let kind = WriteKind::ContainerMut;
-                self.named_patch(&holder, name.named().as_deref(), kind, span);
+                self.named_patch(&holder, (name.named().as_deref(), None), kind, span);
             }
         }
     }
 
     /// A write of `kind` of the attribute `name` of the object a dotted string or a decorator
     /// names (`holder`): a module's global, a class attribute, a name outside the project, or,
-    /// when heki cannot name the object or the attribute, an unresolved write.
+    /// when heki cannot name the object or the attribute (`ends`: the constant text at the ends
+    /// of its name), an unresolved write.
     fn named_patch(
         &mut self,
         holder: &Holder<VarId>,
-        name: Option<&str>,
+        (name, ends): (Option<&str>, Option<Box<NameEnds>>),
         kind: WriteKind,
         span: Span,
     ) {
@@ -15724,7 +15752,11 @@ impl<'a> Extractor<'a> {
                 _ => None,
             };
             let what = Unresolved::Anything;
-            return self.unresolved_named(what, None, (kind, span), None, None, class_object);
+            let name = ComputedName {
+                ends,
+                ..ComputedName::default()
+            };
+            return self.unresolved_named(what, None, (kind, span), name, None, class_object);
         };
         self.loads_dynamically |=
             self.opt_in.imports && imports::patch_reaches_imports(&named, name);

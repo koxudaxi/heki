@@ -164,6 +164,19 @@ def f20_class_object_constant() -> None:
 
 def f21_class_object_run_time_name(key: str) -> None:
     put_class(Node, key, 1)  # unknown:*
+
+
+def f22_built_name_no_target_has(thing: object, node: Node, kind: str) -> None:
+    setattr(thing, f"visit_{kind}", 1)
+    setattr(node, f"visit_{kind}", 1)
+
+
+def f23_built_name_of_a_target(thing: object, kind: str) -> None:
+    setattr(thing, f"fl{kind}", 1)  # unknown:*
+
+
+def f24_built_name_of_a_target_on_its_class(node: Node, kind: str) -> None:
+    setattr(node, f"{kind}seen", 1)  # unknown:Node
 "#;
 
 fn diagnostics(p: &Project) -> Vec<Value> {
@@ -643,4 +656,591 @@ fn getattr_with_a_constant_name_runs_the_property_getter() {
         .write("pkg/m.py", GETTER_READS);
     let diags = diagnostics(&p);
     assert_eq!(reported(&diags), expected(GETTER_READS), "{diags:#?}");
+}
+
+/// The contracts [`BUILT_WRITES`] names, each with its target.
+const BUILT_TARGETS: [(&str, &str); 4] = [
+    ("results", "pkg.parser.Parser.results"),
+    ("seen", "pkg.parser.Parser.__seen"),
+    ("caches", "pkg.parser.Parser._*_cache"),
+    ("limit", "pkg.api.LIMIT"),
+];
+
+const BUILT_PARSER: &str = r#"class Parser:
+    def __init__(self) -> None:
+        self.results: list[str] = []
+        self.__seen: set[str] = set()
+        self._node_cache: dict[str, str] = {}
+
+    def seen(self) -> set[str]:
+        return self.__seen
+"#;
+
+/// Each row names the contracts that report it: the text heki reads at the ends of the name
+/// fits a name their target has.
+const BUILT_WRITES: &str = r#"from unittest import mock
+
+import pkg.api
+from pkg.parser import Parser
+
+
+def other_head(obj: object, kind: str) -> None:
+    setattr(obj, f"visit_{kind}", 1)
+
+
+def other_head_on_the_class(parser: Parser, kind: str) -> None:
+    setattr(parser, f"visit_{kind}", 1)
+
+
+def head(obj: object, kind: str) -> None:
+    setattr(obj, f"res{kind}", 1)  # results
+
+
+def head_on_the_class(parser: Parser, kind: str) -> None:
+    setattr(parser, f"res{kind}", 1)  # results
+
+
+def other_tail(obj: object, kind: str) -> None:
+    setattr(obj, kind + "_text", 1)
+
+
+def tail(obj: object, kind: str) -> None:
+    setattr(obj, kind + "sults", 1)  # results
+
+
+def ends_longer_than_the_name(obj: object, kind: str) -> None:
+    setattr(obj, f"resul{kind}ults", 1)
+
+
+def both_ends(obj: object, kind: str) -> None:
+    setattr(obj, "re%sts" % kind, 1)  # results
+
+
+def no_constant_end(obj: object, kind: str, name: str) -> None:
+    setattr(obj, f"{kind}_{name}", 1)  # results seen caches limit
+
+
+def private(obj: object, kind: str) -> None:
+    setattr(obj, f"_Parser__{kind}", 1)  # seen caches
+
+
+def private_of_another_class(obj: object, kind: str) -> None:
+    setattr(obj, f"_Lexer__{kind}n", 1)
+
+
+def glob(obj: object, kind: str) -> None:
+    setattr(obj, f"_{kind}_cache", 1)  # caches
+
+
+def glob_tail(obj: object, kind: str) -> None:
+    setattr(obj, f"{kind}he", 1)  # caches
+
+
+def deleted(obj: object, kind: str) -> None:
+    delattr(obj, f"visit_{kind}")
+
+
+def deleted_target(obj: object, kind: str) -> None:
+    delattr(obj, f"res{kind}")  # results
+
+
+def past_the_class(obj: object, kind: str) -> None:
+    object.__setattr__(obj, f"visit_{kind}", 1)
+
+
+def past_the_class_target(obj: object, kind: str) -> None:
+    object.__setattr__(obj, f"res{kind}", 1)  # results
+
+
+def by_dict(parser: Parser, kind: str) -> None:
+    parser.__dict__[f"visit_{kind}"] = 1
+
+
+def by_dict_target(parser: Parser, kind: str) -> None:
+    parser.__dict__[f"res{kind}"] = 1  # results
+
+
+def patched(kind: str) -> None:
+    mock.patch.object(Parser, f"visit_{kind}", 1).start()
+
+
+def patched_target(kind: str) -> None:
+    mock.patch.object(Parser, f"res{kind}", 1).start()  # results
+
+
+def in_a_module(kind: str) -> None:
+    setattr(pkg.api, f"VISIT_{kind}", 1)
+
+
+def in_a_module_target(kind: str) -> None:
+    setattr(pkg.api, f"LIM{kind}", 1)  # limit
+
+
+def two_writes(obj: object, kind: str) -> None:
+    setattr(obj, f"res{kind}", 1)  # results
+    setattr(obj, f"LIM{kind}", 1)  # limit
+"#;
+
+/// A name built at run time is a write of the targets its constant text fits only, on an object
+/// of unknown class, on an instance of the class, and in a module's namespace. Each contract is
+/// checked alone: a site several contracts report is one report, which names the first.
+#[test]
+fn a_name_built_at_run_time_is_one_its_constant_text_fits() {
+    for (name, target) in BUILT_TARGETS {
+        let files = [
+            ("pkg/api.py", "LIMIT = 1\n"),
+            ("pkg/parser.py", BUILT_PARSER),
+            ("pkg/m.py", BUILT_WRITES),
+        ];
+        assert_reported_lines(("built", name, target), &files, |text| {
+            (text.split_once("  # ")).is_some_and(|(_, names)| names.split(' ').any(|n| n == name))
+        });
+    }
+}
+
+/// `MUT205` of one contract on `target`, whose writers are all outside `pkg.parser`, reports the
+/// lines of the last of `files` that `reports` says, and no other.
+fn assert_reported_lines(
+    (group, name, target): (&str, &str, &str),
+    files: &[(&str, &str)],
+    reports: impl Fn(&str) -> bool,
+) {
+    let p = Project::new(&format!("computed_name_writes_{group}_{name}"));
+    let config = format!(
+        "[project]\nname = \"t\"\nversion = \"0\"\n\n[tool.heki.lint]\nselect = [\"MUT205\"]\n\n[[tool.heki.write-owners]]\nname = \"{name}\"\ntargets = [\"{target}\"]\nallowed-writers = [\"pkg.parser.*\"]\n"
+    );
+    p.write("pyproject.toml", &config)
+        .write("pkg/__init__.py", "");
+    for (path, text) in files {
+        p.write(path, text);
+    }
+    let diags = diagnostics(&p);
+    let mut found: Vec<u64> = (diags.iter().map(|d| d["line"].as_u64().unwrap())).collect();
+    found.sort_unstable();
+    let (_, writes) = files.last().unwrap();
+    let wanted: Vec<u64> = (1..)
+        .zip(writes.lines())
+        .filter_map(|(line, text)| reports(text).then_some(line))
+        .collect();
+    assert_eq!(found, wanted, "{name}: {diags:#?}");
+}
+
+/// Attributes of [`LISTED_PARSER`], each with whether it may hold a function: a write of a name
+/// taken from the functions an object has is one of those only.
+const LISTED_TARGETS: [(&str, &str, bool); 29] = [
+    ("declared", "pkg.parser.Parser.results", false),
+    ("private", "pkg.parser.Parser.__seen", false),
+    ("optional", "pkg.parser.Parser.limit", false),
+    ("project_class", "pkg.parser.Parser.node", false),
+    ("library_class", "pkg.parser.Parser.pattern", false),
+    ("library_class_of_an_abc", "pkg.parser.Parser.path", true),
+    ("property", "pkg.parser.Parser.shown", true),
+    ("method", "pkg.parser.Parser.parse", true),
+    ("method_of_a_base", "pkg.parser.Parser.close", true),
+    ("method_of_a_subclass", "pkg.parser.Parser.title", true),
+    ("callable", "pkg.parser.Parser.handler", true),
+    ("function_type", "pkg.parser.Parser.plain", true),
+    ("method_type", "pkg.parser.Parser.bound", true),
+    ("hashable", "pkg.parser.Parser.key", true),
+    ("any", "pkg.parser.Parser.anything", true),
+    ("object", "pkg.parser.Parser.thing", true),
+    ("union_with_callable", "pkg.parser.Parser.either", true),
+    ("union_with_any", "pkg.parser.Parser.loose", true),
+    ("protocol", "pkg.parser.Parser.proto", true),
+    ("abstract", "pkg.parser.Parser.backend", true),
+    ("subclass_hook", "pkg.parser.Parser.hooked", true),
+    ("without_annotation", "pkg.parser.Parser.count", true),
+    ("stored_function", "pkg.parser.Parser.lazy", true),
+    ("untyped", "pkg.parser.Parser.untyped", true),
+    ("undeclared", "pkg.parser.Parser.missing", true),
+    ("set_on_the_class", "pkg.parser.Parser.installed", true),
+    ("set_on_a_class_object", "pkg.parser.Parser.narrowed", true),
+    ("descriptor", "pkg.parser.Parser.default", true),
+    ("glob", "pkg.parser.Parser.*", true),
+];
+
+const LISTED_PARSER: &str = r#"import abc
+import pathlib
+import re
+import types
+from collections.abc import Callable, Hashable
+from typing import Any, Protocol
+
+
+class Node:
+    pass
+
+
+class CalledNode(Node):
+    def __call__(self) -> int:
+        return 1
+
+
+class Runs(Protocol):
+    def __call__(self) -> int: ...
+
+
+class Backend(abc.ABC):
+    pass
+
+
+class Hooked(metaclass=abc.ABCMeta):
+    @classmethod
+    def __subclasshook__(cls, other: type) -> bool:
+        return hasattr(other, "__call__")
+
+
+class Default:
+    def __get__(self, obj: object, owner: type | None = None) -> object:
+        return self if obj is None else 7
+
+
+class Base:
+    def close(self) -> None:
+        pass
+
+
+class Parser(Base):
+    close: int
+    title: str
+    installed: str
+    narrowed: str
+    default: int = Default()
+
+    def __init__(self, node: Node, path: pathlib.Path, handler: Callable[[], None]) -> None:
+        self.results: list[str] = []
+        self.__seen: set[str] = set()
+        self.limit: int | None = None
+        self.count = 0
+        self.node: Node = node
+        self.path: pathlib.Path = path
+        self.pattern: re.Pattern[str] = re.compile("")
+        self.handler: Callable[[], None] = handler
+
+    def fill(self, plain: types.FunctionType, bound: types.MethodType, key: Hashable) -> None:
+        self.plain: types.FunctionType = plain
+        self.bound: types.MethodType = bound
+        self.key: Hashable = key
+
+    def load(self, anything: Any, thing: object, untyped, proto: Runs) -> None:
+        self.anything: Any = anything
+        self.thing: object = thing
+        self.untyped = untyped
+        self.proto: Runs = proto
+
+    def choose(self, backend: Backend, hooked: Hooked, lazy: bool) -> None:
+        self.either: int | Callable[[], int] = 1
+        self.loose: int | Any = 1
+        self.backend: Backend = backend
+        self.hooked: Hooked = hooked
+        if lazy:
+            self.lazy = lambda: 1
+        else:
+            self.lazy = 1
+
+    @property
+    def shown(self) -> str:
+        return ""
+
+    def parse(self) -> None:
+        self.results.append("x")
+
+    def seen(self) -> set[str]:
+        return self.__seen
+
+
+class Loud(Parser):
+    def title(self) -> str:
+        return "loud"
+
+
+def install() -> None:
+    Parser.installed = lambda self: "installed"
+
+
+def narrow(obj: object) -> None:
+    if isinstance(obj, type):
+        obj.narrowed = lambda self: "narrowed"
+"#;
+
+/// Each `# listed` row writes a name taken from the functions the object itself has, each `# any`
+/// row a name that may be any other.
+const LISTED_WRITES: &str = r#"import inspect
+from inspect import getmembers, isfunction
+from typing import TypeVar
+from unittest import mock
+
+from pkg.parser import Parser
+
+T = TypeVar("T")
+
+
+def by_keyword(cls: type[T]) -> type[T]:
+    for name, method in inspect.getmembers(cls, predicate=inspect.isfunction):
+        setattr(cls, name, method)  # listed
+    return cls
+
+
+def by_position(cls):
+    for name, method in getmembers(cls, isfunction):
+        setattr(cls, name, method)  # listed
+    return cls
+
+
+def bare_type(cls: type) -> type:
+    for name, method in inspect.getmembers(cls, inspect.isbuiltin):
+        setattr(cls, name, method)  # listed
+    return cls
+
+
+def bound_methods(obj: object) -> None:
+    for name, method in inspect.getmembers(obj, inspect.ismethod):
+        setattr(obj, name, method)  # listed
+
+
+def on_the_class(parser: Parser) -> None:
+    for name, method in inspect.getmembers(parser, inspect.ismethod):
+        setattr(parser, name, method)  # listed
+
+
+def held(cls) -> None:
+    pairs = inspect.getmembers(cls, inspect.isfunction)
+    for name, method in pairs:
+        setattr(cls, name, method)  # listed
+
+
+def sorted_copy(cls) -> None:
+    for name, method in sorted(inspect.getmembers(cls, inspect.isfunction)):
+        setattr(cls, name, method)  # listed
+
+
+def copied_receiver(cls) -> None:
+    same = cls
+    for name, method in inspect.getmembers(same, inspect.isfunction):
+        setattr(cls, name, method)  # listed
+
+
+def deleted(obj: object) -> None:
+    for name, method in inspect.getmembers(obj, inspect.isfunction):
+        delattr(obj, name)  # listed
+
+
+def past_the_class(obj: object) -> None:
+    for name, method in inspect.getmembers(obj, inspect.ismethod):
+        object.__setattr__(obj, name, method)  # listed
+
+
+def by_dict(parser: Parser) -> None:
+    for name, method in inspect.getmembers(parser, inspect.ismethod):
+        parser.__dict__[name] = method  # listed
+
+
+def patched(cls: type[T]) -> None:
+    for name, method in inspect.getmembers(cls, inspect.isfunction):
+        mock.patch.object(cls, name, method).start()  # listed
+
+
+def nested(flag: bool):
+    def inner(cls: type[T]) -> type[T]:
+        for name, method in inspect.getmembers(cls, inspect.isfunction):
+            setattr(cls, name, method)  # listed
+        return cls
+
+    return inner
+
+
+def listed_outside(cls):
+    pairs = inspect.getmembers(cls, inspect.isfunction)
+
+    def inner() -> None:
+        for name, method in pairs:
+            setattr(cls, name, method)  # any
+
+    return inner
+
+
+def every_member(cls) -> None:
+    for name, method in inspect.getmembers(cls):
+        setattr(cls, name, method)  # any
+
+
+def no_test(cls) -> None:
+    for name, method in inspect.getmembers(cls, None):
+        setattr(cls, name, method)  # any
+
+
+def own_test(cls) -> None:
+    for name, method in inspect.getmembers(cls, lambda v: callable(v)):
+        setattr(cls, name, method)  # any
+
+
+def routines(cls) -> None:
+    for name, method in inspect.getmembers(cls, inspect.isroutine):
+        setattr(cls, name, method)  # any
+
+
+def descriptors(cls) -> None:
+    for name, method in inspect.getmembers(cls, predicate=inspect.ismethoddescriptor):
+        setattr(cls, name, method)  # any
+
+
+def test_of_one_branch(cls, only: bool) -> None:
+    test = inspect.isfunction if only else None
+    for name, method in inspect.getmembers(cls, test):
+        setattr(cls, name, method)  # any
+
+
+def test_of_the_outer_function(only: bool):
+    test = inspect.isfunction if only else None
+
+    def inner(cls) -> None:
+        for name, method in inspect.getmembers(cls, test):
+            setattr(cls, name, method)  # any
+
+    return inner
+
+
+def test_in_a_local(cls) -> None:
+    test = inspect.isfunction
+    for name, method in inspect.getmembers(cls, test):
+        setattr(cls, name, method)  # listed
+
+
+def unpacked_arguments(cls, options: dict) -> None:
+    for name, method in inspect.getmembers(cls, **options):
+        setattr(cls, name, method)  # any
+
+
+def of_another_object(cls, source) -> None:
+    for name, method in inspect.getmembers(source, inspect.isfunction):
+        setattr(cls, name, method)  # any
+
+
+def renamed(cls) -> None:
+    for name, method in inspect.getmembers(cls, inspect.isfunction):
+        name = name.removeprefix("default_")
+        setattr(cls, name, method)  # any
+
+
+def other_receiver(cls, other) -> None:
+    for name, method in inspect.getmembers(cls, inspect.isfunction):
+        cls = other
+        setattr(cls, name, method)  # any
+
+
+def extended(cls) -> None:
+    pairs = inspect.getmembers(cls, inspect.isfunction)
+    pairs.extend([("results", len)])
+    for name, method in pairs:
+        setattr(cls, name, method)  # any
+
+
+def handed_on(cls, change) -> None:
+    pairs = inspect.getmembers(cls, inspect.isfunction)
+    change(pairs)
+    for name, method in pairs:
+        setattr(cls, name, method)  # any
+
+
+def listed_then_given(obj, updates: dict) -> None:
+    for name, method in inspect.getmembers(obj, inspect.ismethod):
+        setattr(obj, name, method)  # listed
+    for name, value in updates.items():
+        setattr(obj, name, value)  # any
+
+
+def given_then_listed(obj, updates: dict) -> None:
+    for name, value in updates.items():
+        setattr(obj, name, value)  # any
+    for name, method in inspect.getmembers(obj, inspect.ismethod):
+        setattr(obj, name, method)  # listed
+"#;
+
+/// A name taken from the functions an object has (`inspect.getmembers(cls, inspect.isfunction)`)
+/// and written back on that object is a write of the targets only that may hold a function.
+#[test]
+fn a_name_of_a_function_the_object_has_is_one_a_function_may_be_held_under() {
+    for (name, target, holds_function) in LISTED_TARGETS {
+        let files = [
+            ("pkg/parser.py", LISTED_PARSER),
+            ("pkg/m.py", LISTED_WRITES),
+        ];
+        assert_reported_lines(("listed", name, target), &files, |text| {
+            text.ends_with("  # any") || holds_function && text.ends_with("  # listed")
+        });
+    }
+}
+
+const LISTED_USE: &str = r#"import inspect
+
+
+def f1_functions(obj: object) -> None:
+    for name, f in inspect.getmembers(obj, inspect.ismethod):
+        setattr(obj, name, f)
+
+
+def f2_members(obj: object) -> None:
+    for name, f in inspect.getmembers(obj):
+        setattr(obj, name, f)
+"#;
+
+/// An effect boundary judges such a write by its write targets the same way.
+#[test]
+fn a_boundary_takes_a_name_of_a_function_for_the_targets_that_may_hold_one() {
+    let unknown = |functions: &[&str]| -> Vec<(String, String)> {
+        (functions.iter())
+            .map(|f| ((*f).to_owned(), "unknown:*".to_owned()))
+            .collect()
+    };
+    for (attr, functions) in [
+        ("results", &["f2_members"][..]),
+        ("count", &["f1_functions", "f2_members"][..]),
+        ("handler", &["f1_functions", "f2_members"][..]),
+    ] {
+        let p = Project::new(&format!("computed_name_writes_boundary_{attr}"));
+        let config = CONFIG.replace(
+            r#"["Node.flag", "Node._seen", "Node._kept"]"#,
+            &format!("[\"pkg.parser.Parser.{attr}\"]"),
+        );
+        p.write("pyproject.toml", &config)
+            .write("pkg/__init__.py", "")
+            .write("pkg/parser.py", LISTED_PARSER)
+            .write("pkg/m.py", LISTED_USE);
+        let diags = diagnostics(&p);
+        assert_eq!(reported(&diags), unknown(functions), "{attr}: {diags:#?}");
+    }
+}
+
+/// The type heki infers for an attribute without an annotation misses a function that allowed
+/// code puts on an instance in each of these ways, so only the annotation removes the report.
+#[test]
+fn an_attribute_without_an_annotation_may_hold_a_function_whatever_the_code_stores() {
+    let write = "import inspect\n\n\ndef f(obj):\n    for name, value in inspect.getmembers(obj, inspect.isfunction):\n        delattr(obj, name)  # listed\n";
+    for (way, put) in [
+        (
+            "patch",
+            "def put(parser: Parser) -> None:\n    patch.object(parser, NAME, lambda: 2).start()\n",
+        ),
+        (
+            "dict",
+            "def put(parser) -> None:\n    parser.__dict__[NAME] = lambda: 2\n",
+        ),
+        (
+            "update",
+            "def put(parser, **values) -> None:\n    vars(parser).update(values)\n",
+        ),
+    ] {
+        for (attr, reported) in [("raw", true), ("typed", false)] {
+            let parser = format!(
+                "from unittest.mock import patch\n\n\nclass Parser:\n    def __init__(self) -> None:\n        self.raw = 1\n        self.typed: int = 1\n\n\n{}",
+                put.replace("NAME", &format!("\"{attr}\""))
+            );
+            let target = format!("pkg.parser.Parser.{attr}");
+            assert_reported_lines(
+                ("put", &format!("{way}_{attr}"), &target),
+                &[("pkg/parser.py", &parser), ("pkg/m.py", write)],
+                |text| reported && text.ends_with("  # listed"),
+            );
+        }
+    }
 }

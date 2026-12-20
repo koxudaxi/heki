@@ -7,8 +7,9 @@ use crate::selector::{
     FunctionSelector, attribute_target, selected_by_entry, selected_functions, selected_methods,
 };
 use crate::{
-    CheckContext, DottedPattern, FnSites, ModuleUnit, RuleConfigError, SitesByCaller, SitesBySpan,
-    def_spellings, has_glob_syntax, last_name, module_of, qualname_spellings, split_last_dot,
+    CheckContext, DottedPattern, FnSites, GLOB_CHARACTERS, ModuleUnit, RuleConfigError,
+    SitesByCaller, SitesBySpan, def_spellings, has_glob_syntax, last_name, module_of,
+    qualname_spellings, split_last_dot,
 };
 use heki_ast::Span;
 use heki_ast::text;
@@ -22,10 +23,11 @@ use heki_effect::{
     AccessKind, ArgOrigin, Asker, AttrKeyPath, BoundCallee, CacheEvent, CacheFlow, CallHop,
     CallLeaves, CallSite, CallTarget, CallbackBinding, Callee, Construction, ContractClass,
     ContractSharing, DeclKeys, Delivery, ELEMENTS_PATH, EffectSummary, EntryStep, ExternalAccess,
-    Facts, FlowSteps, FuncKey, Hold, Holds, ITEMS_ATTR, ProjectDecls, ProjectIndex, ResultCache,
-    ReturnStep, SelfAttrWrite, Shared, SiteRole, TypeCtx, TypedFieldReadSite, TypedFieldWriteSite,
-    Unresolved, Val, WriteHook, WriteKind, at_block_starts, attr_writes, container_call_receiver,
-    initializes_own_self, is_initializer, self_attr_writes,
+    Facts, FlowSteps, FuncKey, Hold, Holds, ITEMS_ATTR, NameEnds, ProjectDecls, ProjectIndex,
+    ResultCache, ReturnStep, SelfAttrWrite, Shared, SiteRole, TypeCtx, TypedFieldReadSite,
+    TypedFieldWriteSite, Unresolved, UnresolvedWriteSite, Val, WriteHook, WriteKind,
+    at_block_starts, attr_writes, container_call_receiver, initializes_own_self, is_initializer,
+    self_attr_writes,
 };
 use heki_env::modes::{
     self, ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER,
@@ -1382,32 +1384,43 @@ impl ContractTarget {
     /// object, or, for an items target, an item changed on an object of unknown class. Writing
     /// an attribute never stores an item, and changing an item writes no attribute. A name the
     /// family only may hold ([`Membership::May`]) is a new attribute of an object of unknown
-    /// class, and `MUT201` reports a caller handing the write an instance of the family.
+    /// class, and `MUT201` reports a caller handing the write an instance of the family. A name
+    /// built at run time is one the target names only when the constant text at its ends fits
+    /// ([`MemberPattern::may_name`]), and one of a function the object has only when the target
+    /// may hold a function (`function`, [`Self::may_hold_function`]).
     pub(crate) fn may_write_unresolved(
         &self,
-        what: &Unresolved,
+        site: &UnresolvedWriteSite,
         family: impl FnOnce(&str) -> Membership,
+        function: impl FnOnce() -> bool,
     ) -> bool {
-        match what {
+        let named = || match (&self.attr, &site.name_ends) {
+            (Some(pattern), Some(ends)) => pattern.may_name(ends),
+            _ => !site.names_function || function(),
+        };
+        match &site.what {
             Unresolved::Receiver(attr) => {
                 self.matches_on_unknown(attr, || family(attr)) == Membership::Has
             }
             Unresolved::Name(class) | Unresolved::Existing(class) => {
-                !self.names_items() && self.classes.contains(class)
+                !self.names_items() && self.classes.contains(class) && named()
             }
             // A write of a computed name on an object of unknown class is one of the target only
             // when some class may hold it: a namespace target names any object's, and a target
             // whose classes are none (a table naming its member through a constant heki cannot
             // read, or a class pattern matching no class) is no project object's.
             Unresolved::Anything => {
-                !self.names_items() && (self.namespace.is_some() || !self.classes.is_empty())
+                !self.names_items()
+                    && (self.namespace.is_some() || !self.classes.is_empty())
+                    && named()
             }
             // Any name of the module: a namespace target naming a name of it.
-            Unresolved::Module(module) => self.names_names_of(module),
+            Unresolved::Module(module) => self.names_names_of(module) && named(),
             // A name of a module heki does not name: a namespace target naming the name, or any
             // namespace target for a name heki cannot read.
             Unresolved::AnyModule(name) => {
-                self.namespace.is_some() && name.as_deref().is_none_or(|n| self.matches_attr(n))
+                self.namespace.is_some()
+                    && name.as_deref().map_or_else(named, |n| self.matches_attr(n))
             }
             Unresolved::Items(key) => {
                 self.names_items()
@@ -1446,6 +1459,19 @@ impl ContractTarget {
                 && implemented_within(decls, class, &self.classes)
                 && (decls.protocol_implementers(class, Asker::Tests))
                     .is_some_and(|found| found.iter().any(|c| !self.excludes(c, attr, None)))
+    }
+
+    /// Whether a member the target names may hold a function: any of a glob or a namespace, else
+    /// the attribute on a class of the family ([`ProjectDecls::may_hold_function`]).
+    pub(crate) fn may_hold_function(&self, cx: &CheckContext<'_>) -> bool {
+        let named = (self.attr.as_ref()).filter(|a| self.namespace.is_none() && !a.is_glob());
+        let Some((attr, holders)) = named.and_then(|a| Some((a, a.holders.as_ref()?))) else {
+            return true;
+        };
+        let text = attr.pattern.name().text();
+        let names: BTreeSet<_> = holders.iter().map(|h| mangling::mangle(h, text)).collect();
+        (self.classes.iter())
+            .any(|c| (names.iter()).any(|n| cx.decls.may_hold_function(c, n, cx.kb)))
     }
 
     /// Whether the attribute pattern matches `attr`, whatever the class: an attribute pattern
@@ -1738,6 +1764,26 @@ impl MemberPattern {
             (true, None) => Membership::Has,
             (true, Some(_)) => family(),
         }
+    }
+
+    /// Whether the pattern may match a name with the constant text `ends` at its ends, as the
+    /// code writes the name or as a class holds a private one (`_Parser__run`). Of a glob only the
+    /// literal text at its own ends is compared, so `[!_]*` may match a name starting with `_x`.
+    pub(crate) fn may_name(&self, ends: &NameEnds) -> bool {
+        let text = self.pattern.name().text();
+        let fits = |text: &str| {
+            let Some(first) = text.find(GLOB_CHARACTERS).filter(|_| self.is_glob()) else {
+                return ends.may_be(text);
+            };
+            let last = text.rfind(GLOB_CHARACTERS).map_or("", |at| &text[at + 1..]);
+            let (first, head, tail) = (&text[..first], ends.head.as_str(), ends.tail.as_str());
+            (first.starts_with(head) || head.starts_with(first))
+                && (last.ends_with(tail) || tail.ends_with(last))
+        };
+        fits(text)
+            || mangling::is_private(text)
+                && (self.holders.as_ref())
+                    .is_none_or(|h| h.iter().any(|class| fits(&mangling::mangle(class, text))))
     }
 
     /// Whether the pattern names members by a glob (`_*`, `[!_]*`).

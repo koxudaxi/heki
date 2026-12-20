@@ -19,7 +19,7 @@ use super::{
 use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
-use heki_effect::{Access, Asker, ClassObjectOf, Construction, FuncKey, Unresolved};
+use heki_effect::{Access, Asker, ClassObjectOf, Construction, FuncKey, NameEnds, Unresolved};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::path::Path;
@@ -30,12 +30,13 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
         return;
     }
     let sites = cx.sites_by_caller();
-    let mut classified: Classified<'_, &Unresolved> = Classified::default();
+    let mut classified: Classified<'_, (&Unresolved, NameText<'_>)> = Classified::default();
     // An attribute on an object of unknown class is no class's own `self`.
     let no_class = FxHashSet::default();
-    // The classes of every target of each rule, the family of a computed name on an object of
-    // unknown class, built once per rule.
-    let mut every_family: Vec<Option<FxHashSet<String>>> = vec![None; strict.len()];
+    // The classes of the targets of each rule a computed name on an object of unknown class may
+    // write, by what heki knows of the name.
+    let mut every_family: FxHashMap<(usize, NameText<'_>), FxHashSet<String>> =
+        FxHashMap::default();
     // By the place of a target's contract in `rules` and its place there.
     let globs = std::cell::RefCell::new(GlobFamilies::default());
     let membership = |at: (usize, usize), t: &ContractTarget, member: &str| {
@@ -46,13 +47,18 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
     // Whether a write of an attribute name on an object of unknown class may be one of the
     // targets it hits ([`unique_to`]), by rule and name.
     let mut unique: FxHashMap<(usize, &str), bool> = FxHashMap::default();
+    // Whether each target may hold a function, by the place [`GlobFamilies`] goes by.
+    let mut functions: FxHashMap<(usize, usize), bool> = FxHashMap::default();
     let mut reports = MergedReports::default();
     for (key, s) in cx.defined_functions() {
         for w in &s.unresolved_write_sites {
             for (r, &(contract, rule)) in strict.iter().enumerate() {
                 let hits: Vec<_> = (rule.targets.iter().enumerate())
                     .filter(|(k, t)| {
-                        t.may_write_unresolved(&w.what, |attr| membership((contract, *k), t, attr))
+                        let at = (contract, *k);
+                        let function =
+                            || *(functions.entry(at)).or_insert_with(|| t.may_hold_function(cx));
+                        t.may_write_unresolved(w, |attr| membership(at, t, attr), function)
                     })
                     .map(|(_, t)| t)
                     .collect();
@@ -92,11 +98,12 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                 // name on an object of unknown class is tied to the other classes its callers
                 // bind; `MUT201` sees no name at a caller binding a target class, so such a caller
                 // leaves the write to this rule.
-                let name_family;
+                let name_family = &mut FxHashSet::default();
+                let text: NameText<'_> = (w.name_ends.as_deref(), w.names_function);
                 let (family, callers): (&FxHashSet<String>, _) = match &w.what {
                     Unresolved::Name(_) | Unresolved::Existing(_) => {
-                        name_family = families(&hits);
-                        (&name_family, Callers::Ignored)
+                        *name_family = families(&hits);
+                        (name_family, Callers::Ignored)
                     }
                     Unresolved::Receiver(_) | Unresolved::Items(_) => {
                         (&no_class, Callers::TieEveryClass)
@@ -106,7 +113,9 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                     // No caller decides a name of a module: the write names it, or none.
                     Unresolved::AnyModule(_) => (&no_class, Callers::Ignored),
                     Unresolved::Anything => (
-                        every_family[r].get_or_insert_with(|| families(&hits)),
+                        every_family
+                            .entry((r, text))
+                            .or_insert_with(|| families(&hits)),
                         Callers::LeaveTargetClasses(&writes_target),
                     ),
                 };
@@ -116,7 +125,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                     obj: w.obj_params,
                 };
                 let counts = *classified
-                    .entry((r, owner, w.obj_params, &w.what))
+                    .entry((r, owner, w.obj_params, (&w.what, text)))
                     .or_insert_with(|| access.counts(cx, &sites, &rule.allowance, family, callers));
                 if !counts {
                     continue;
@@ -220,6 +229,10 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
         }
     });
 }
+
+/// What heki knows of a computed name (`UnresolvedWriteSite::name_ends`, `names_function`), which
+/// with the rule decides the targets it may write.
+type NameText<'s> = (Option<&'s NameEnds>, bool);
 
 /// The classes `targets` cover: their class families together.
 fn families(targets: &[&ContractTarget]) -> FxHashSet<String> {
