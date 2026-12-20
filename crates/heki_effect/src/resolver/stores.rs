@@ -25,9 +25,9 @@ use super::{
     is_summarized_function, kept_in_declarations, member_fqn, names_in_one, of_any_class,
     own_class_swap, self_aliases, tables,
 };
-use crate::ModuleInput;
 use crate::infer::{Inferred, Keeping, KeptTypes};
 use crate::types::{Added, Change, Container, Obj, Ty};
+use crate::{ModuleInput, NameEnds};
 
 use heki_ir::walk::{
     Answer, Budget, Closure, Def, Facts, FnShape, Join, KeySet, Metered, Sparse, Tallied, Use,
@@ -3263,12 +3263,19 @@ impl AttrName<'_> {
         match self {
             AttrName::Named(n) => n == name,
             AttrName::OneOf(names) => names.iter().any(|n| n == name),
-            AttrName::Built { head, tail } => {
-                name.len() >= head.len() + tail.len()
-                    && name.starts_with(&**head)
-                    && name.ends_with(&**tail)
-            }
+            AttrName::Built { head, tail } => crate::fits_ends(name, head, tail),
             AttrName::KeyOf(_) | AttrName::Unknown => true,
+        }
+    }
+
+    /// The constant text at the ends of one built at run time.
+    pub(crate) fn ends(&self) -> Option<Box<NameEnds>> {
+        match self {
+            AttrName::Built { head, tail } => Some(Box::new(NameEnds {
+                head: head.clone(),
+                tail: tail.clone(),
+            })),
+            _ => None,
         }
     }
 }
@@ -3294,7 +3301,19 @@ enum Items {
     /// Objects whose `name` is a field one of these project classes declares
     /// (`dataclasses.fields(obj)`).
     Fields(Vec<String>),
+    /// The names of functions the object the variable holds has ([`Iterated::listed_functions`]).
+    Functions(VarId),
 }
+
+/// The classes of function objects, as annotations name them. None has a subclass or a base but
+/// `object`.
+const FUNCTION_CLASSES: &[&str] = &[
+    "types.BuiltinFunctionType",
+    "types.BuiltinMethodType",
+    "types.FunctionType",
+    "types.LambdaType",
+    "types.MethodType",
+];
 
 /// The values a loop iterates, followed through the function of `f`: `def` gives each
 /// variable's defining instruction, `types` the inferred values, `constant` the string constant
@@ -3339,6 +3358,30 @@ impl<'i> Iterated<'_, 'i> {
             });
         }
         None
+    }
+
+    /// What the key `key` is one of, when a loop takes it ([`Self::loop_items`]).
+    fn key_items(&self, key: VarId) -> Option<Items> {
+        match &self.def(key)?.kind {
+            InstKind::IterNext { .. } => self.loop_items(key),
+            // The first of the pair a loop unpacks (`for key, value in ...`).
+            InstKind::SubscriptLoad {
+                obj,
+                index,
+                key_const: None,
+                is_slice: false,
+                ..
+            } if is_int(self.def(*index), 0) => match self.loop_items(*obj) {
+                Some(Items::Pairs(keys)) => Some(*keys),
+                _ => None,
+            },
+            // The name of the field a loop takes (`for field in dataclasses.fields(obj)`).
+            InstKind::AttrLoad { obj, attr, .. } if attr == "name" => match self.loop_items(*obj) {
+                Some(Items::Fields(classes)) => Some(Items::Keys(classes)),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// Whether the list or set display `display` still holds the items it was made with where a
@@ -3485,6 +3528,10 @@ impl<'i> Iterated<'_, 'i> {
                     cur = *recv;
                 }
                 kind => {
+                    if let Some((dst, of)) = self.listed_functions(kind) {
+                        let inner = Items::Pairs(Box::new(Items::Functions(of)));
+                        return unchanged(dst).then(|| wrapped(&wrappers, inner))?;
+                    }
                     let (wrapper, dst, args) =
                         super::plain_call(kind, WRAPPERS, |v| self.types.get(&v))?;
                     // Each wrapper takes one iterable: `list()` iterates nothing.
@@ -3503,6 +3550,26 @@ impl<'i> Iterated<'_, 'i> {
             }
         }
         None
+    }
+
+    /// The pairs of a name and a function the call `kind` lists, and the variable holding the
+    /// object that has them: `inspect.getmembers(x, test)`, also as `predicate=test`. `isroutine`
+    /// and `ismethoddescriptor` take descriptors of any class, no function alone.
+    fn listed_functions(&self, kind: &InstKind) -> Option<(VarId, VarId)> {
+        let (callee, dst, args, kwargs) = super::named_callee(kind, |v| self.types.get(&v))?;
+        let (of, test) = match (args, kwargs) {
+            ([of, test], []) => (of, test),
+            ([of], [(Some(key), test)]) if key == "predicate" => (of, test),
+            _ => return None,
+        };
+        // The type of a merge or of a closure's variable leaves out a `None`.
+        let test = match self.def(*test)?.kind {
+            InstKind::AttrLoad { .. } | InstKind::LoadGlobal { .. } => self.types.get(test)?,
+            _ => return None,
+        };
+        let known = matches!(test, crate::resolver::Val::Ref(t) if matches!(
+            t.as_str(), "inspect.isbuiltin" | "inspect.isfunction" | "inspect.ismethod"));
+        (known && callee.is("inspect.getmembers")).then_some((dst, *of))
     }
 
     /// The items of the module-level tuple constant `inst` reads, of this module or another
@@ -3732,34 +3799,32 @@ pub(crate) fn key_name<'i>(
         types,
         constant: &constant,
     };
-    let items = match loops.def(key).map(|i| &i.kind) {
-        Some(InstKind::IterNext { .. }) => loops.loop_items(key),
-        // The first of the pair a loop unpacks (`for key, value in ...`).
-        Some(InstKind::SubscriptLoad {
-            obj,
-            index,
-            key_const: None,
-            is_slice: false,
-            ..
-        }) if is_int(loops.def(*index), 0) => match loops.loop_items(*obj) {
-            Some(Items::Pairs(keys)) => Some(*keys),
-            _ => None,
-        },
-        // The name of the field a loop takes (`for field in dataclasses.fields(obj)`).
-        Some(InstKind::AttrLoad { obj, attr, .. }) if attr == "name" => {
-            match loops.loop_items(*obj) {
-                Some(Items::Fields(classes)) => Some(Items::Keys(classes)),
-                _ => None,
-            }
-        }
-        _ => None,
-    };
-    match items {
+    match loops.key_items(key) {
         Some(Items::Constants(names) | Items::Named(names)) => AttrName::OneOf(names),
         Some(Items::Keys(classes)) => AttrName::KeyOf(classes),
-        Some(Items::Pairs(_) | Items::Fields(_) | Items::KeySequence(_)) | None => {
-            built_name(f, key, def, &constant)
-        }
+        _ => built_name(f, key, def, &constant),
+    }
+}
+
+/// The variable holding the object one of whose functions the key `key` names, when a loop takes
+/// it from their list ([`Iterated::listed_functions`]): to [`key_name`], it may be any name.
+pub(crate) fn function_holder<'i>(
+    cx: &TypeCtx<'_>,
+    f: &IrFunction,
+    key: VarId,
+    def: &dyn Fn(VarId) -> Option<&'i Inst>,
+    types: &FxHashMap<VarId, crate::resolver::Val>,
+) -> Option<VarId> {
+    let loops = Iterated {
+        cx,
+        f,
+        def,
+        types,
+        constant: &|_| None,
+    };
+    match loops.key_items(key) {
+        Some(Items::Functions(of)) => Some(of),
+        _ => None,
     }
 }
 
@@ -9688,6 +9753,32 @@ impl ProjectDecls {
             || self.hooked_class(class, name, asker)
             || unfollowed
             || (!is_special_name(name) && self.unnamed_on_class(class, asker))
+    }
+
+    /// Whether the attribute `attr` of the project class `class` or of an instance of it may hold
+    /// a function object ([`FUNCTION_CLASSES`]): unless a project class along the MRO declares its
+    /// type and no member of that is `Any`, `object`, a function's class, or one whose instances
+    /// need not derive from it (`Callable`, a protocol, an ABC), and also where a class along the
+    /// MRO binds the name to code or code stores it on a class object.
+    pub fn may_hold_function(&self, class: &str, attr: &str, kb: &EffectiveEcosystemKb) -> bool {
+        let bound = |c: &String| {
+            self.class_object_bound(c, attr, Asker::Tests)
+                || (self.class(c)).is_some_and(|d| d.code_attrs.contains(attr))
+        };
+        let function = |o: &crate::types::Obj| {
+            FUNCTION_CLASSES.contains(&o.class.as_str())
+                || super::of_any_class(&o.class)
+                || match self.is_project_class(&o.class) {
+                    true => self.instance_test_open(&o.class, kb),
+                    false => super::outside_open(kb.stubs(), &o.class),
+                }
+        };
+        let mro = self.mro(class);
+        let declared = |c: &String| self.class(c)?.attr_types.get(attr);
+        self.bound_on_classes(attr, Asker::Tests)
+            || mro.iter().any(bound)
+            || (mro.iter().find_map(declared).map(Ty::members))
+                .is_none_or(|of| of.is_empty() || of.iter().any(function))
     }
 
     /// The store of `name` on the class object of the project class `class` (canonical) its

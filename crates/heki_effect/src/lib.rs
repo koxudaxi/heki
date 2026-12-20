@@ -1276,6 +1276,33 @@ pub struct UnresolvedWriteSite {
     /// knows the object is. Only the message names it: the rules judge the write as `Anything`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class_object: Option<ClassObjectOf>,
+    /// For a computed name: the constant text at its ends, when heki reads some.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_ends: Option<Box<NameEnds>>,
+    /// For a computed name: whether it names a function the written object has
+    /// (`for name, f in inspect.getmembers(cls, inspect.isfunction): setattr(cls, name, f)`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub names_function: bool,
+}
+
+/// The constant text a name built at run time starts and ends with (`visit_` of
+/// `f"visit_{op}"`), which do not overlap and are not both empty.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct NameEnds {
+    pub head: String,
+    pub tail: String,
+}
+
+impl NameEnds {
+    /// Whether a name with these ends may be `name`.
+    pub fn may_be(&self, name: &str) -> bool {
+        fits_ends(name, &self.head, &self.tail)
+    }
+}
+
+/// Whether `name` starts with `head` and ends with `tail`, which do not overlap in it.
+pub(crate) fn fits_ends(name: &str, head: &str, tail: &str) -> bool {
+    name.len() >= head.len() + tail.len() && name.starts_with(head) && name.ends_with(tail)
 }
 
 /// The class object a computed name is written on ([`UnresolvedWriteSite::class_object`]).

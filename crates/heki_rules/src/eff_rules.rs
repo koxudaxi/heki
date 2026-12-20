@@ -1514,6 +1514,8 @@ struct Boundary {
     allowing: RefCell<FxHashMap<CoverKey, Vec<usize>>>,
     /// A step for each class [`Self::allowing`] asks an allowance about.
     allowing_steps: Budget,
+    /// Whether each write entry may hold a function ([`ContractTarget::may_hold_function`]).
+    functions: RefCell<FxHashMap<EntryPlace, bool>>,
     /// Where the entries that stop a forbidden effect are marked (`unused-allowances`).
     marks: EffectMarks,
     /// With marks on, the contract with its allowing keys empty: what a search past an allowed
@@ -1969,6 +1971,7 @@ impl Boundary {
             covered: RefCell::default(),
             allowing: RefCell::default(),
             allowing_steps: Budget::unmetered("eff_rules::Boundary::allowing"),
+            functions: RefCell::default(),
             marks: EffectMarks::default(),
             bare: None,
             bare_finds: RefCell::default(),
@@ -2214,9 +2217,17 @@ impl Boundary {
     /// The write entries a write heki cannot tie to a class may write
     /// ([`ContractTarget::may_write_unresolved`]): on an object of unknown class, a glob names
     /// only the names its class family has from project code.
-    fn writes_unresolved(&self, what: &Unresolved) -> Vec<&ContractTarget> {
+    fn writes_unresolved(
+        &self,
+        cx: &CheckContext<'_>,
+        w: &UnresolvedWriteSite,
+    ) -> Vec<&ContractTarget> {
         (self.write_entries())
-            .filter(|&(place, t)| t.may_write_unresolved(what, |attr| self.membership(place, attr)))
+            .filter(|&(at, t)| {
+                let mut functions = self.functions.borrow_mut();
+                let function = || *(functions.entry(at)).or_insert_with(|| t.may_hold_function(cx));
+                t.may_write_unresolved(w, |attr| self.membership(at, attr), function)
+            })
             .map(|(_, t)| t)
             .collect()
     }
@@ -5570,7 +5581,7 @@ impl<'a> Reach<'a> {
             let all = &s.unresolved_write_sites;
             let writes = (self.facts(i, |m| &m.unresolved_writes, all, |w| w.span))
                 .filter(|w| matches!(w.what, Unresolved::Receiver(_)) && w.name_param.is_none())
-                .filter(|w| !b.writes_unresolved(&w.what).is_empty()
+                .filter(|w| !b.writes_unresolved(cx, w).is_empty()
                     || b.checks_writes() && w.entry.is_some()
                     && matches!(&w.what, Unresolved::Receiver(attr) if cx.decls.names_property(attr)))
                 .map(|w| (w.obj_params, match &w.construction {
@@ -6368,7 +6379,7 @@ impl<'a> Reach<'a> {
         if b.allow_fresh && w.construction == Construction::Yes {
             return;
         }
-        let named = b.writes_unresolved(&w.what);
+        let named = b.writes_unresolved(cx, w);
         // A class's own initialization (constructing a fresh object) is not a write, as in
         // `collect_writes`, also through the helpers it hands `self` to. Which target the
         // write hits is not known, so the initialization of a class of any target it may hit

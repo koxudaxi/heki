@@ -9177,6 +9177,59 @@ fn steps_module_members() -> Vec<Step> {
     ]
 }
 
+/// A decorator writing back the functions of the class it gets writes a contract's attribute only
+/// while some class of its family, in another file, binds the name to a function or declares it
+/// with a type a function may have. The contract is the only one: the attributes of [`CONFIG`]'s
+/// may hold a function, and each would report the write.
+fn steps_listed_functions() -> Vec<Step> {
+    let config = "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"lf-results\"\ntargets = [\"pkg.lf_parser.LfParser.results\"]\nallowed-writers = [\"pkg.lf_parser\"]\nunresolved = \"report\"\n";
+    let parser = |ty: &str| {
+        format!(
+            "from typing import Any\n\n\nclass LfParser:\n    def __init__(self, results: {ty}) -> None:\n        self.results: {ty} = results\n"
+        )
+    };
+    let traced = "import inspect\n\n\ndef traced(cls):\n    for name, f in inspect.getmembers(cls, inspect.isfunction):\n        setattr(cls, name, f)\n    return cls\n";
+    let plain = "from pkg.lf_parser import LfParser\n\n\nclass LfLoud(LfParser):\n    pass\n";
+    let method = "from pkg.lf_parser import LfParser\n\n\nclass LfLoud(LfParser):\n    def results(self):\n        return []\n";
+    vec![
+        Step::new(
+            "a decorator writes back the functions of a class whose attribute holds a list",
+            vec![
+                Action::Configure(config.to_owned()),
+                Action::Create("pkg/lf_parser.py", parser("list[str]")),
+                Action::Create("pkg/lf_loud.py", plain.to_owned()),
+                Action::Create("pkg/lf_traced.py", traced.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/lf_traced.py", "MUT205")]),
+        Step::new(
+            "a subclass in another file binds the name to a method",
+            vec![save("pkg/lf_loud.py", method)],
+        )
+        .reported("pkg/lf_traced.py", &[(6, "MUT205")]),
+        Step::new(
+            "the subclass no longer binds it",
+            vec![save("pkg/lf_loud.py", plain)],
+        )
+        .absent(&[("pkg/lf_traced.py", "MUT205")]),
+        Step::new(
+            "the attribute is declared with a type a function may have",
+            vec![save("pkg/lf_parser.py", &parser("Any"))],
+        )
+        .reported("pkg/lf_traced.py", &[(6, "MUT205")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/lf_traced.py"),
+                Action::Delete("pkg/lf_loud.py"),
+                Action::Delete("pkg/lf_parser.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/lf_traced.py", "MUT205")]),
+    ]
+}
+
 /// A `read-owners` target naming a module's name judges an import of the name at the module
 /// defining it, which the re-exports of another file lead to: the import reads
 /// `pkg.ns_api.LIMIT` while the module it imports from re-exports it, and stops when that
@@ -20262,6 +20315,7 @@ sessions!(editing, Session::start, {
     bases_and_attribution: steps_bases_and_attribution,
     unstarted_workers: steps_unstarted_workers,
     module_members: steps_module_members,
+    listed_functions: steps_listed_functions,
     namespace_targets: steps_namespace_targets,
     class_statement_owners: steps_class_statement_owners,
     patch_targets: steps_patch_targets,

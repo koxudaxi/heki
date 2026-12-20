@@ -723,6 +723,27 @@ def namespace_reads_on_subclasses(n: int) -> str:
     return "\n".join(lines)
 
 
+def functions_written_back(n: int) -> str:
+    """Many subclasses of a class a contract names an attribute of, and as many decorators writing
+    back the functions of the class they get: whether the attribute of any of the classes may hold
+    a function is decided once per contract. No function calls them all: the classes a parameter
+    handed on to many functions may be are a walk of their own."""
+    lines = ["import inspect", "", "class Listed:", "    def __init__(self):", "        self.held: list[int] = []", ""]
+    for i in range(n):
+        lines += [f"class L{i}(Listed):", "    pass", ""]
+        lines += [f"def traced{i}(cls):", "    for name, f in inspect.getmembers(cls, inspect.isfunction):"]
+        lines += ["        setattr(cls, name, f)", "    return cls", ""]
+    return "\n".join(lines)
+
+
+def owned_attribute(n: int) -> str:
+    """Contracts on the attribute of `functions_written_back`."""
+    return (
+        '\n[[write-owners]]\nname = "held"\ntargets = ["Listed.held"]\nallowed-writers = ["Listed.*"]\n'
+        '\n[[effect-boundaries]]\nname = "held"\nscopes = ["m.traced*"]\nforbid-writes = ["Listed.held"]\nunresolved = "report"\n'
+    )
+
+
 def sentinels_per_class(n: int) -> str:
     """Many `object()` sentinels, each the default of a field of its own dataclass, tested
     against it and deep-copied in functions of its own."""
@@ -1231,6 +1252,13 @@ FAMILIES = [
     ),
     Family("sentinel_subclasses", project=sentinel_subclasses, placements=("project",), size=2000),
     Family("lazy_listing_names", project=lazy_listing_names, placements=("project",), size=2000),
+    Family(
+        "functions_written_back",
+        project=functions_written_back,
+        placements=("project",),
+        size=2000,
+        contracts=owned_attribute,
+    ),
     Family(
         "namespace_reads_on_subclasses",
         project=namespace_reads_on_subclasses,

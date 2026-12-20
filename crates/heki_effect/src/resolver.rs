@@ -21469,14 +21469,26 @@ pub(crate) fn plain_call<'k, 'v>(
     Some((fqns.iter().copied().find(|fqn| callee.is(fqn))?, dst, args))
 }
 
-/// The object the call `kind`, without keywords or a `*` argument, calls, with its result and
-/// its arguments: the one its callee holds (`val`, as for [`namespace_load`]), or the member of
-/// the module or class a method is called on, as [`TypeCtx::method_call_targets`] names it.
+/// [`named_callee`] of a call without keywords.
 pub(crate) fn plain_callee<'k, 'v>(
     kind: &'k InstKind,
     val: impl FnOnce(VarId) -> Option<&'v Val>,
 ) -> Option<(PlainCallee<'k, 'v>, VarId, &'k [VarId])> {
-    let (callee, dst, args) = match kind {
+    let (callee, dst, args, kwargs) = named_callee(kind, val)?;
+    kwargs.is_empty().then_some((callee, dst, args))
+}
+
+/// The keyword arguments of a call, a `**` one without a name.
+type Keywords<'k> = &'k [(Option<String>, VarId)];
+
+/// The object the call `kind`, without a `*` argument, calls, with its result, its arguments and
+/// its keywords: the one its callee holds (`val`, as for [`namespace_load`]), or the member of
+/// the module or class a method is called on, as [`TypeCtx::method_call_targets`] names it.
+pub(crate) fn named_callee<'k, 'v>(
+    kind: &'k InstKind,
+    val: impl FnOnce(VarId) -> Option<&'v Val>,
+) -> Option<(PlainCallee<'k, 'v>, VarId, &'k [VarId], Keywords<'k>)> {
+    let (callee, dst, args, kwargs) = match kind {
         InstKind::Call {
             dst,
             callee_var: Some(f),
@@ -21484,8 +21496,8 @@ pub(crate) fn plain_callee<'k, 'v>(
             kwargs,
             star_from: None,
             ..
-        } if kwargs.is_empty() => match val(*f)? {
-            Val::Ref(fqn) => (PlainCallee::Named(fqn), dst, args),
+        } => match val(*f)? {
+            Val::Ref(fqn) => (PlainCallee::Named(fqn), dst, args, kwargs),
             _ => return None,
         },
         InstKind::MethodCall {
@@ -21496,13 +21508,13 @@ pub(crate) fn plain_callee<'k, 'v>(
             kwargs,
             star_from: None,
             ..
-        } if kwargs.is_empty() => match val(*recv)? {
-            Val::Ref(owner) => (PlainCallee::Member { owner, method }, dst, args),
+        } => match val(*recv)? {
+            Val::Ref(owner) => (PlainCallee::Member { owner, method }, dst, args, kwargs),
             _ => return None,
         },
         _ => return None,
     };
-    Some((callee, *dst, args.as_slice()))
+    Some((callee, *dst, args.as_slice(), kwargs.as_slice()))
 }
 
 /// The object a plain call calls ([`plain_callee`]).
