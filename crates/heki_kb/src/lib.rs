@@ -2600,7 +2600,7 @@ pub struct EffectiveEcosystemKb {
     /// ([`EcosystemEntry::sets_receiver_state`]: `requests.adapters.HTTPAdapter` of
     /// `requests.Session.mount`), or a case of the constructor of a class with states
     /// (`httpx.HTTPTransport` of `httpx.Client`) -> the classes whose state such an argument
-    /// keeps ([`Self::states_kept_by`]).
+    /// keeps ([`Self::state_keepers`]).
     #[serde(default)]
     pub kept_states: BTreeMap<String, BTreeSet<String>>,
     /// A name a catalog row looks up on an instance of its class ([`Self::replaceable_names`])
@@ -3135,16 +3135,33 @@ impl EffectiveEcosystemKb {
             .map(|(class, _)| class.as_str())
     }
 
-    /// The classes whose state an argument of the class `class` keeps, by a case of their rows
-    /// that tests it ([`Self::kept_states`]): code replacing what such an instance's methods
-    /// look up after the library made it (an adapter's `send`) gives them a state the case does
-    /// not describe.
-    pub fn states_kept_by<'k>(&'k self, class: &str) -> impl Iterator<Item = &'k str> + 'k {
-        (self.kept_states.get(class).into_iter().flatten()).map(String::as_str)
+    /// The catalog classes the library class `class` may be: itself when it has rows, else those
+    /// of its package and its name, as it may be one of them under another import path
+    /// (`requests.sessions.Session` is `requests.Session`, never `requests.Response`).
+    pub fn classes_named(&self, class: &str) -> BTreeSet<String> {
+        if self.rows_of(class).next().is_some() {
+            return BTreeSet::from([class.to_owned()]);
+        }
+        let Some((package, _)) = class.split_once('.') else {
+            return BTreeSet::new();
+        };
+        let name = class.rsplit('.').next();
+        let within = |s: &str| (s.strip_prefix(package)).is_some_and(|rest| rest.starts_with('.'));
+        let from = (
+            std::ops::Bound::Included(package),
+            std::ops::Bound::Unbounded,
+        );
+        (self.entries.range::<str, _>(from))
+            .map(|(symbol, _)| symbol.as_str())
+            .take_while(|symbol| symbol.starts_with(package))
+            .flat_map(|symbol| [symbol, symbol.rsplit_once('.').map_or("", |(c, _)| c)])
+            .filter(|c| within(c) && c.rsplit('.').next() == name)
+            .map(str::to_owned)
+            .collect()
     }
 
     /// The classes with an argument of which a case of the rows of `class` keeps its state
-    /// ([`Self::kept_states`]): those `class` is among the [`Self::states_kept_by`] of (a
+    /// ([`Self::kept_states`]: a
     /// `requests.Session`'s mounted `requests.adapters.HTTPAdapter`, an `httpx.Client`'s
     /// `httpx.HTTPTransport`).
     pub fn state_keepers<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
@@ -3157,10 +3174,13 @@ impl EffectiveEcosystemKb {
     /// ([`Self::replaceable_names`]): a session's mounted adapter's `send`, a client's
     /// transport's `handle_request`.
     pub fn keepers_looked_up<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
-        let rows = self
-            .state_keepers(class)
-            .flat_map(|keeper| self.rows_of(keeper));
-        rows.flat_map(|symbol| self.replaceable_names(symbol))
+        self.state_keepers(class)
+            .flat_map(|keeper| self.looked_up(keeper))
+    }
+
+    /// The names the rows of the catalog class `class` look up ([`Self::replaceable_names`]).
+    pub fn looked_up<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
+        (self.rows_of(class)).flat_map(|symbol| self.replaceable_names(symbol))
     }
 
     /// The symbols of the rows of the catalog class `class`: its own and its methods'

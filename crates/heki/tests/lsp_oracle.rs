@@ -1342,7 +1342,7 @@ const EXACT_STORED_TEST_USE: &str =
 const EXACT_STORED_STORE: &str = "from pkg import exact_stored\n\n\ndef get_module():\n    return exact_stored\n\n\ndef test_swap():\n    get_module().fetch = lambda: None\n";
 const EXACT_STORED_KEPT: &str = "from pkg import exact_stored\n\n\ndef get_module():\n    return exact_stored\n\n\ndef test_swap():\n    assert get_module().fetch\n";
 // A method of the instance another module's global holds, which a third module binds on that
-// instance (`ProjectDecls::file_stores_through_globals`): every call of the method on the class's
+// instance (`ProjectDecls::file_stores_on_held_objects`): every call of the method on the class's
 // instances may run what the store binds, while the global holds one.
 const EXACT_INST: &str = "import time\n\n\nclass Service:\n    def fetch(self):\n        time.sleep(1)\n\n\nservice = Service()\n\n\nasync def handler():\n    service.fetch()\n";
 const EXACT_INST_NONE: &str = "import time\n\n\nclass Service:\n    def fetch(self):\n        time.sleep(1)\n\n\nservice = None\n";
@@ -6895,6 +6895,88 @@ fn steps_library_subclass_state() -> Vec<Step> {
     ]
 }
 
+/// What another module stores on the object a library client is, found at the join of every
+/// module's stores (`StoreTie`): through a session it imports, through a class a call hands a
+/// parameter, and through a parameter annotated with another class. Each store leaves the calls
+/// it reaches open while its file is there, and they are certain again once it is gone; a test
+/// module's leaves them alone, and a function nothing calls binds nothing.
+fn steps_library_client_replaced() -> Vec<Step> {
+    const SHARED: &str = "import requests\n\nsession = requests.Session()\n";
+    const USE: &str = "import httpx\n\nfrom pkg.repcl_shared import session\n\n\nasync def fetch(url):\n    return session.get(url)\n\n\nasync def load(url):\n    return httpx.Client().get(url)\n";
+    const IMPORTED: &str =
+        "from pkg.repcl_shared import session\n\nsession.request = lambda *a, **kw: None\n";
+    const INSTALL: &str = "import httpx\n\n\ndef fake(self, **kw):\n    return None\n\n\ndef install(cls):\n    cls.__init__ = fake\n";
+    const OFFLINE: &str = "import httpx\n\n\nclass Holder:\n    handle_request = None\n\n\ndef offline(transport: Holder):\n    transport.handle_request = lambda request: None\n\n\noffline(httpx.HTTPTransport())\n";
+    const CERTAIN: Reported = &[(7, "EFF101"), (11, "EFF101")];
+    const CLIENT: Reported = &[(7, "EFF101"), (11, "EFF101 [heuristic]")];
+    const STORE: &str = "pkg/repcl_store.py";
+    let installs = format!("{INSTALL}\n\ninstall(httpx.Client)\n");
+    let built = |head: &str| {
+        format!(
+            "import httpx\n\n\ndef install(cls, key):\n    setattr(cls, f\"{head}{{key}}\", lambda *a: None)\n\n\ninstall(httpx.Client, \"d\")\n"
+        )
+    };
+    let gone = || {
+        Step::new("the store is gone", vec![Action::Delete(STORE)])
+            .reported("pkg/repcl_use.py", CERTAIN)
+    };
+    vec![
+        Step::new(
+            "a session of another module and a client nobody replaces",
+            vec![
+                Action::Create("pkg/repcl_shared.py", SHARED.to_owned()),
+                Action::Create("pkg/repcl_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/repcl_use.py", CERTAIN),
+        Step::new(
+            "a third module stores `request` on the imported session",
+            vec![Action::Create(STORE, IMPORTED.to_owned())],
+        )
+        .reported(
+            "pkg/repcl_use.py",
+            &[(7, "EFF101 [heuristic]"), (11, "EFF101")],
+        ),
+        gone(),
+        Step::new(
+            "a function nothing calls stores `__init__` on a class",
+            vec![Action::Create(STORE, INSTALL.to_owned())],
+        )
+        .reported("pkg/repcl_use.py", CERTAIN),
+        Step::new(
+            "a call hands it the client's class",
+            vec![save(STORE, &installs)],
+        )
+        .reported("pkg/repcl_use.py", CLIENT),
+        gone(),
+        Step::new(
+            "a call hands a transport to a parameter annotated with another class",
+            vec![Action::Create(STORE, OFFLINE.to_owned())],
+        )
+        .reported("pkg/repcl_use.py", CLIENT),
+        gone(),
+        Step::new(
+            "a name built with a prefix no method of the client has",
+            vec![Action::Create(STORE, built("_cache_"))],
+        )
+        .reported("pkg/repcl_use.py", CERTAIN),
+        Step::new(
+            "the prefix becomes the one of `send`",
+            vec![save(STORE, &built("sen"))],
+        )
+        .reported("pkg/repcl_use.py", CLIENT),
+        gone(),
+        Step::new(
+            "a test module makes the same stores",
+            vec![
+                Action::Create("tests/test_repcl.py", IMPORTED.to_owned()),
+                Action::Create("tests/test_repcl_install.py", installs.clone()),
+            ],
+        )
+        .reported("pkg/repcl_use.py", CERTAIN),
+    ]
+}
+
 /// A getter object a module constant holds (`KEY = attrgetter("flag")`) reads, where another
 /// module calls it, the attributes its constant names: the names changing in the module holding
 /// it changes what the caller reads, and a name heki cannot read leaves the call unresolved.
@@ -9442,6 +9524,27 @@ fn steps_listed_functions() -> Vec<Step> {
         Step::new(
             "the subclass no longer binds it",
             vec![save("pkg/lf_loud.py", plain)],
+        )
+        .absent(&[("pkg/lf_traced.py", "MUT205")]),
+        Step::new(
+            "the decorator gets the subclass",
+            vec![save("pkg/lf_loud.py", &format!("from pkg.lf_traced import traced\n{}", plain.replace("class LfLoud", "@traced\nclass LfLoud")))],
+        )
+        .absent(&[("pkg/lf_traced.py", "MUT205")]),
+        Step::new(
+            "another file stores a function on the subclass under a name heki cannot read",
+            vec![Action::Create(
+                "pkg/lf_put.py",
+                "from pkg.lf_loud import LfLoud\n\n\ndef put(cls, name, f):\n    setattr(cls, name, f)\n\n\nput(LfLoud, input(), print)\n".to_owned(),
+            )],
+        )
+        .reported("pkg/lf_traced.py", &[(6, "MUT205")]),
+        Step::new(
+            "the other file and the decorator are removed",
+            vec![
+                Action::Delete("pkg/lf_put.py"),
+                save("pkg/lf_loud.py", plain),
+            ],
         )
         .absent(&[("pkg/lf_traced.py", "MUT205")]),
         Step::new(
@@ -20511,6 +20614,7 @@ sessions!(editing, Session::start, {
     library_state_handed: steps_library_state_handed,
     library_state_unfollowed: steps_library_state_unfollowed,
     library_state_replaced: steps_library_state_replaced,
+    library_client_replaced: steps_library_client_replaced,
     stored_constructed: steps_stored_constructed,
     getter_constants: steps_getter_constants,
     getter_receivers: steps_getter_receivers,

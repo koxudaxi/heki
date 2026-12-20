@@ -1835,7 +1835,7 @@ impl Values<'_, '_> {
             let named: Vec<&str> = match &names {
                 AttrName::Named(n) => vec![n.as_ref()],
                 AttrName::OneOf(ns) => ns.iter().map(String::as_str).collect(),
-                AttrName::KeyOf(_) | AttrName::Built { .. } | AttrName::Unknown => Vec::new(),
+                _ => Vec::new(),
             };
             let Some(classes) = self.receiver_classes(obj, selfs) else {
                 // Such a store under a name heki cannot read, or through a namespace, leaves

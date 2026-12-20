@@ -1171,6 +1171,88 @@ fn a_name_of_a_function_the_object_has_is_one_a_function_may_be_held_under() {
     }
 }
 
+/// Class decorators and a helper that write each function of the class they get back on it.
+const TRACING: &str = r#"import inspect
+from typing import TypeVar
+
+T = TypeVar("T")
+
+
+def wrap(f):
+    return f
+
+
+def typed(cls: type[T]) -> type[T]:
+    for name, method in inspect.getmembers(cls, predicate=inspect.isfunction):
+        setattr(cls, name, method)  # listed
+    return cls
+
+
+def bare(cls):
+    for name, method in inspect.getmembers(cls, inspect.isfunction):
+        setattr(cls, name, wrap(method))  # listed
+    return cls
+
+
+def bare_type(cls: type):
+    for name, method in inspect.getmembers(cls, inspect.isfunction):
+        setattr(cls, name, method)  # listed
+    return cls
+
+
+def flagged(flag: bool):
+    def inner(cls: type[T]) -> type[T]:
+        for name, method in inspect.getmembers(cls, inspect.isfunction):
+            setattr(cls, name, method)  # listed
+        return cls
+
+    return inner
+
+
+def called(cls, flag: bool) -> None:
+    for name, method in inspect.getmembers(cls, inspect.isfunction):
+        setattr(cls, name, method)  # listed
+"#;
+
+/// The writes of [`LISTED_WRITES`] get no class from any call. Here the class of the target is
+/// handed to them, so each write is also a store on that class: it puts a function under no name
+/// that holds none, as a store under any name the call gives may.
+#[test]
+fn a_function_written_back_on_the_class_that_has_it_makes_no_other_attribute_hold_one() {
+    let parser = "from pkg.m import bare, bare_type, called, flagged, typed\n\n\n@typed\n@bare\n@bare_type\n@flagged(True)\nclass Parser:\n    def __init__(self) -> None:\n        self.results: list[str] = []\n\n    def parse(self) -> None:\n        self.results.append(\"x\")\n\n\ncalled(Parser, True)\n";
+    let by_name = "import inspect\n\nfrom pkg.parser import Parser\n\nfor name, method in inspect.getmembers(Parser, inspect.isfunction):\n    setattr(Parser, name, method)\n";
+    let given = "from pkg.parser import Parser\n\n\ndef put(cls, name, f) -> None:\n    setattr(cls, name, f)\n\n\nput(Parser, input(), print)\n";
+    let given_by_name = "from pkg.parser import Parser\n\nsetattr(Parser, input(), print)\n";
+    for (name, attr, other, reported) in [
+        ("handed", "results", "", false),
+        ("by_name", "results", by_name, false),
+        ("method", "parse", "", true),
+        ("given", "results", given, true),
+        ("given_by_name", "results", given_by_name, true),
+    ] {
+        let p = Project::new(&format!("computed_name_writes_back_{name}"));
+        // The module of the other store may write the target: the rows judge `pkg.m` alone.
+        let config = format!(
+            "[project]\nname = \"t\"\nversion = \"0\"\n\n[tool.heki.lint]\nselect = [\"MUT205\"]\n\n[[tool.heki.write-owners]]\nname = \"{name}\"\ntargets = [\"pkg.parser.Parser.{attr}\"]\nallowed-writers = [\"pkg.parser.Parser.*\", \"pkg.other\", \"pkg.other.*\"]\n"
+        );
+        p.write("pyproject.toml", &config)
+            .write("pkg/__init__.py", "")
+            .write("pkg/m.py", TRACING)
+            .write("pkg/parser.py", parser)
+            .write("pkg/other.py", other);
+        let diags = diagnostics(&p);
+        let found: Vec<_> = (diags.iter())
+            .map(|d| (d["path"].as_str().unwrap(), d["line"].as_u64().unwrap()))
+            .collect();
+        let wanted: Vec<_> = (1..)
+            .zip(TRACING.lines())
+            .filter(|(_, text)| reported && text.ends_with("  # listed"))
+            .map(|(line, _)| ("pkg/m.py", line))
+            .collect();
+        assert_eq!(found, wanted, "{name}: {diags:#?}");
+    }
+}
+
 const LISTED_USE: &str = r#"import inspect
 
 
