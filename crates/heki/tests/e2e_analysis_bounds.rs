@@ -2243,7 +2243,8 @@ fn methods_handing_their_self_on_are_followed_once_each() {
 
 /// A method handing its `self` to the methods of `classes` classes, which as many classes bind,
 /// and as many classes calling a member of their own under a computed name: no pair of classes is
-/// kept, and a computed name is looked up along the class it is read off alone.
+/// kept, and a computed name is looked up along the class it is read off alone, and not where
+/// only classes deriving from that one run the member, however many methods they inherit.
 #[test]
 fn methods_many_classes_borrow_hand_their_self_on_in_linear_time() {
     const STORE: &str = "from functools import cache\n\n\nclass Store:\n    @cache\n    \
@@ -2269,11 +2270,17 @@ fn methods_many_classes_borrow_hand_their_self_on_in_linear_time() {
         let handlers = each(classes, &|i| {
             format!(
                 "class Handler{i}(Base):\n    def handle{i}(self):\n        \
-                 Base.run(self)\n\n    def dispatch(self, name):\n        \
+                 Root.run(self)\n\n    def dispatch(self, name):\n        \
                  getattr(Handler{i}, name)(self)\n"
             )
         });
-        format!("{STORE}class Base:\n    def run(self):\n        pass\n{handlers}")
+        let shared = each(classes / 10, &|i| {
+            format!("    def shared{i}(self):\n        Root.run(self)\n")
+        });
+        format!(
+            "{STORE}class Root:\n    def run(self):\n        pass\nclass Base(Root):\n\
+             {shared}{handlers}"
+        )
     };
     let timed = |label: &str, text: &dyn Fn(usize) -> String, classes: usize| {
         let p = Project::new(&format!("bounds_borrowed_{label}_{classes}"));

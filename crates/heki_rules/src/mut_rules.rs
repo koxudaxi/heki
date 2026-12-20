@@ -1470,8 +1470,9 @@ impl ContractTarget {
         };
         let text = attr.pattern.name().text();
         let names: BTreeSet<_> = holders.iter().map(|h| mangling::mangle(h, text)).collect();
-        (self.classes.iter())
-            .any(|c| (names.iter()).any(|n| cx.decls.may_hold_function(c, n, cx.kb)))
+        (self.classes.iter()).any(|c| {
+            (names.iter()).any(|n| cx.decls.may_hold_function((c, &self.classes), n, cx.kb))
+        })
     }
 
     /// Whether the attribute pattern matches `attr`, whatever the class: an attribute pattern

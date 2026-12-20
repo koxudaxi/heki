@@ -8074,15 +8074,22 @@ const RS_FIELD: &str = "from pydantic import BaseModel, Field\n\n\nclass Point(B
 const RS_REDECLARING: &str =
     "from pkg.rs_model import Point\n\n\nclass Open(Point):\n    x: int = 0\n";
 
+const RS_DERIVING: &str = "from pkg.rs_open import Base\n\n\nclass Point(Base):\n    pass\n";
+
 /// A store a frozen dataclass of another module refuses raises and writes nothing: the write
 /// comes and goes as the class is thawed and frozen again. So it does as a third module gets a
 /// subclass hiding the field of a `NamedTuple`, or code changing the configuration of a frozen
-/// pydantic model in place.
+/// pydantic model in place, and as the class's module may bind the name of its frozen base again.
 fn steps_refused_stores() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"rs\"\ntargets = [\"Point.x\"]\nallowed-writers = [\"pkg.rs_model\"]\n"
     );
     let thawed = RS_MODEL.replace("frozen=True", "frozen=False");
+    let bound_again = RS_DERIVING.replace(
+        "import Base\n",
+        "import Base\n\nif name := os.environ.get(\"RS_BASE\"):\n    Base = importlib.import_module(name).Base\n",
+    );
+    let bound_again = format!("import importlib\nimport os\n\n{bound_again}");
     vec![
         Step::new(
             "a store on a field of a frozen dataclass",
@@ -8162,6 +8169,24 @@ fn steps_refused_stores() -> Vec<Step> {
             vec![save("pkg/rs_open.py", RS_REDECLARING)],
         )
         .present(&[("pkg/rs_use.py", "MUT201")]),
+        Step::new(
+            "the class derives from a frozen one of the third module",
+            vec![
+                save("pkg/rs_open.py", &RS_MODEL.replace("Point", "Base")),
+                save("pkg/rs_model.py", RS_DERIVING),
+            ],
+        )
+        .absent(&[("pkg/rs_use.py", "MUT201")]),
+        Step::new(
+            "its module may bind the import again before the class statement",
+            vec![save("pkg/rs_model.py", &bound_again)],
+        )
+        .present(&[("pkg/rs_use.py", "MUT201")]),
+        Step::new(
+            "it no longer does",
+            vec![save("pkg/rs_model.py", RS_DERIVING)],
+        )
+        .absent(&[("pkg/rs_use.py", "MUT201")]),
         Step::new(
             "the files and the contract are removed",
             vec![

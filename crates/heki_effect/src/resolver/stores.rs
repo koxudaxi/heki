@@ -9764,9 +9764,17 @@ impl ProjectDecls {
     /// Whether the attribute `attr` of the project class `class` or of an instance of it may hold
     /// a function object ([`FUNCTION_CLASSES`]): unless a project class along the MRO declares its
     /// type and no member of that is `Any`, `object`, a function's class, or one whose instances
-    /// need not derive from it (`Callable`, a protocol, an ABC), and also where a class along the
-    /// MRO binds the name to code or code stores it on a class object.
-    pub fn may_hold_function(&self, class: &str, attr: &str, kb: &EffectiveEcosystemKb) -> bool {
+    /// need not derive from it (`Callable`, a protocol, an ABC), or is one candidate of what the
+    /// annotation names ([`Ty::is_open`]), and also where a class along the MRO binds the name to
+    /// code or code stores it on a class object. A declaration of a class outside `family`, the
+    /// classes of one contract target, says nothing past a base that is one candidate
+    /// ([`Self::passes_candidate_base`]); a class of the family is asked about as one of it.
+    pub fn may_hold_function(
+        &self,
+        (class, family): (&str, &FxHashSet<String>),
+        attr: &str,
+        kb: &EffectiveEcosystemKb,
+    ) -> bool {
         let bound = |c: &String| {
             self.class_object_bound(c, attr, Asker::Tests)
                 || (self.class(c)).is_some_and(|d| d.code_attrs.contains(attr))
@@ -9780,11 +9788,20 @@ impl ProjectDecls {
                 }
         };
         let mro = self.mro(class);
-        let declared = |c: &String| self.class(c)?.attr_types.get(attr);
+        let declared = |(at, c): (usize, &String)| {
+            Some((
+                !family.contains(c),
+                &mro[..at],
+                self.class(c)?.attr_types.get(attr)?,
+            ))
+        };
         self.bound_on_classes(attr, Asker::Tests)
             || mro.iter().any(bound)
-            || (mro.iter().find_map(declared).map(Ty::members))
-                .is_none_or(|of| of.is_empty() || of.iter().any(function))
+            || (mro.iter().enumerate().find_map(declared)).is_none_or(|(above, before, ty)| {
+                let of = ty.members();
+                (ty.is_open() || of.is_empty() || of.iter().any(function))
+                    || (above && self.passes_candidate_base(before))
+            })
     }
 
     /// The store of `name` on the class object of the project class `class` (canonical) its
