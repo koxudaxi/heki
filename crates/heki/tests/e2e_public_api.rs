@@ -2115,6 +2115,48 @@ fn a_name_out_of_all_is_exact_only_where_its_import_fails() {
             &[("pkg/_impl.py", "")],
             false,
         ),
+        (
+            "deleted_last",
+            "from pkg._impl import close\n\n_close = close\ndel close\n",
+            &[("pkg/_impl.py", CLOSE)],
+            false,
+        ),
+        (
+            "deleted_there_and_in_a_function",
+            "from pkg._impl import close\n\n\ndef _drop():\n    global close\n    del close\n\n\ndel close\n",
+            &[("pkg/_impl.py", CLOSE)],
+            false,
+        ),
+        (
+            "deleted_on_one_path",
+            "import os\nfrom pkg._impl import close\n\nif os.environ.get(\"HEKI_DROP\"):\n    del close\n",
+            &[("pkg/_impl.py", CLOSE)],
+            true,
+        ),
+        (
+            "deleted_and_bound_again_in_a_function",
+            "from pkg._impl import close\n\n\ndef _again():\n    global close\n    close = 1\n\n\ndel close\n_again()\n",
+            &[("pkg/_impl.py", CLOSE)],
+            true,
+        ),
+        (
+            "deleted_and_bound_again",
+            "from pkg._impl import close\n\ndel close\nclose = 1\n",
+            &[("pkg/_impl.py", CLOSE)],
+            true,
+        ),
+        (
+            "deleted_and_served",
+            "from pkg._impl import close\n\n_close = close\ndel close\n\n\ndef __getattr__(name):\n    if name == \"close\":\n        return _close\n    raise AttributeError(name)\n",
+            &[("pkg/_impl.py", CLOSE)],
+            true,
+        ),
+        (
+            "deleted_and_set_on_itself",
+            "import sys\n\nfrom pkg._impl import close\n\n_close = close\ndel close\nsetattr(sys.modules[__name__], \"close\", _close)\n",
+            &[("pkg/_impl.py", CLOSE)],
+            true,
+        ),
         // A finder serves modules, which the name never was.
         (
             "a_finder",
@@ -2331,7 +2373,7 @@ sys.meta_path.insert(0, _Moved())
     let sys = |code: &str| format!("{SYS}{code}\n");
     // Each row: the package after `pkg/util.py` is gone, the files written beside it, and
     // whether the module is still found, which Python confirms.
-    let gone: [(&str, String, Files<'_>); 15] = [
+    let gone: [(&str, String, Files<'_>); 18] = [
         ("gone", String::new(), &[]),
         // Nothing the package loads runs the alias.
         ("not_loaded", String::new(), &[("pkg/_compat.py", ALIAS)]),
@@ -2354,6 +2396,21 @@ sys.meta_path.insert(0, _Moved())
         (
             "its_own_name",
             sys("sys.modules[__name__] = sys.modules[__name__]"),
+            &[],
+        ),
+        (
+            "own_name_and_text",
+            sys("sys.modules[f\"{__name__}.old\"] = _impl"),
+            &[],
+        ),
+        (
+            "own_name_plus_text",
+            sys("sys.modules[__name__ + \".old\"] = _impl"),
+            &[],
+        ),
+        (
+            "update_by_own_name_and_text",
+            sys("sys.modules.update({f\"{__name__}.old\": _impl})"),
             &[],
         ),
         (
@@ -2395,7 +2452,7 @@ sys.meta_path.insert(0, _Moved())
             &[],
         ),
     ];
-    let found: [(&str, String, Files<'_>); 16] = [
+    let found: [(&str, String, Files<'_>); 21] = [
         ("alias", ALIAS.to_owned(), &[]),
         (
             "alias_of_an_import",
@@ -2410,6 +2467,27 @@ sys.meta_path.insert(0, _Moved())
         ),
         ("setdefault", sys("sys.modules.setdefault(\"pkg.util\", _impl)"), &[]),
         ("own_prefix", sys("sys.modules[f\"{__name__}.util\"] = _impl"), &[]),
+        ("own_name_plus_util", sys("sys.modules[__name__ + \".util\"] = _impl"), &[]),
+        (
+            "own_prefix_and_a_name",
+            sys("for name in (\"util\",):\n    sys.modules[f\"{__name__}.{name}\"] = _impl"),
+            &[],
+        ),
+        (
+            "own_name_converted",
+            sys("sys.modules[f\"{__name__!s}.util\"] = _impl"),
+            &[],
+        ),
+        (
+            "own_name_with_a_format_specification",
+            sys("sys.modules[f\"{__name__:s}.util\"] = _impl"),
+            &[],
+        ),
+        (
+            "own_name_and_a_variable_text",
+            sys("text = \".util\"\nsys.modules[__name__ + text] = _impl"),
+            &[],
+        ),
         (
             "loop",
             sys("for name in (\"util\",):\n    sys.modules[f\"pkg.{name}\"] = _impl"),

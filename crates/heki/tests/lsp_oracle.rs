@@ -20943,6 +20943,15 @@ fn steps_public_api() -> Vec<Step> {
             )],
         )
         .present(&[("lib/__init__.py", "IMP107 [heuristic]")]),
+        // The `del` is the last binding of the name: the import fails.
+        Step::new(
+            "it deletes the import",
+            vec![save(
+                "lib/__init__.py",
+                "from lib._impl import fetch as fetch\nfrom lib._impl import parse\n\ndel parse\n",
+            )],
+        )
+        .absent(&[("lib/__init__.py", "IMP107 [heuristic]")]),
         Step::new(
             "it imports the function no more",
             vec![save(

@@ -3168,6 +3168,12 @@ pub struct ModuleDecls {
     /// ([`Self::late_stars`], [`Self::fixed_import`]). Boxed: few modules bind an import again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebound_imports: Option<Box<BTreeSet<String>>>,
+    /// The names the module body binds and then deletes: its last binding on every path is a
+    /// `del` (`from json import loads as parse`, `del parse`), and no function stores
+    /// them. A star import or code binding names behind the IR leaves the set empty. Such a name
+    /// is unbound once the module has loaded ([`Self::binds_at_end`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub deleted_names: BTreeSet<String>,
     /// Module globals bound to a small display that no function of the module grows
     /// (`heki_ir::ModuleConstants::displays`): other modules read them through
     /// [`ProjectDecls::small_global`].
@@ -3850,6 +3856,12 @@ impl ModuleDecls {
             || self.classes.contains_key(name)
             || self.functions.contains_key(name)
             || (self.unknown_globals.contains(name) && !self.type_checking_only.contains(name))
+    }
+
+    /// [`Self::binds`] for the module once its body has run: a name the body deletes last
+    /// ([`Self::deleted_names`]) is no longer bound.
+    pub fn binds_at_end(&self, name: &str) -> bool {
+        self.binds(name) && !self.deleted_names.contains(name)
     }
 
     /// Whether a statement of the module binds the name of its definition `qualname` to another
@@ -16439,6 +16451,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     type_names::type_names(input, &mut decls);
     let rebound = rebound_imports(input, &stores, &decls, &bindings);
     decls.rebound_imports = (!rebound.is_empty()).then(|| Box::new(rebound));
+    decls.deleted_names = deleted_names(input, &bindings);
     let (definitions, again) = rebound_definitions(input, &stores, &decls, &bindings);
     decls.rebound_definitions = definitions;
     decls.rebound_by_statement = again.map(Box::new);
@@ -19192,6 +19205,50 @@ fn rebound_imports(
         .filter(|name| rebound(name))
         .cloned()
         .collect()
+}
+
+/// [`ModuleDecls::deleted_names`]: the names whose bindings in the module body, stores and
+/// deletions, end in a `del` on every path ([`LastBindings::last_of`]).
+fn deleted_names(input: &ModuleInput<'_>, bindings: &BodyBindings<'_>) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if input.ir.constants.dynamic || input.ir.has_star_import {
+        return out;
+    }
+    let module_fn = input.ir.module_fn;
+    let mut sites: FxHashMap<&str, (Vec<_>, Vec<bool>)> = FxHashMap::default();
+    for bb in &input.ir.function(module_fn).blocks {
+        for inst in &bb.insts {
+            let (name, deletes) = match &inst.kind {
+                InstKind::StoreGlobal { name, .. } => (name, false),
+                InstKind::Delete {
+                    name, global: true, ..
+                } => (name, true),
+                _ => continue,
+            };
+            let (at, dels) = sites.entry(name).or_default();
+            at.push((bb.id, inst.span.start));
+            dels.push(deletes);
+        }
+    }
+    sites.retain(|_, (_, dels)| dels.contains(&true));
+    if sites.is_empty() {
+        return out;
+    }
+    let others = (input.ir.functions.iter().enumerate())
+        .filter(|(i, _)| *i != module_fn.0 as usize)
+        .flat_map(|(_, f)| f.blocks.iter().flat_map(|b| &b.insts));
+    for inst in others {
+        if let InstKind::StoreGlobal { name, .. } = &inst.kind {
+            sites.remove(name.as_str());
+        }
+    }
+    for (name, (at, dels)) in sites {
+        let (reaching, always) = bindings.last().last_of(&bindings.shape, &at);
+        if always && !reaching.is_empty() && reaching.iter().all(|&i| dels[i]) {
+            out.insert(name.to_owned());
+        }
+    }
+    out
 }
 
 /// What [`module_aliases`] finds: [`ModuleDecls::aliases`], [`ModuleDecls::alias_paths`] and
@@ -22872,6 +22929,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     literal_type_names: BTreeMap::new(),
     unknown_globals: BTreeSet::new(),
     rebound_imports: None,
+    deleted_names: BTreeSet::new(),
     small_globals: BTreeMap::new(),
     grown_globals: BTreeSet::new(),
     rebound_globals: BTreeSet::new(),

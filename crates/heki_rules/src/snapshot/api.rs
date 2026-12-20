@@ -371,7 +371,7 @@ pub fn placed_report_files(
     let compared = snapshot.filter(|_| compares_interface(selection, snapshot));
     let recorded = compared.into_iter().flat_map(|s| &s.api.modules);
     let reporting = recorded.filter_map(|(module, names)| match decls.module(module) {
-        Some(m) => (names.iter().any(|n| !m.binds(n))).then_some(module.as_str()),
+        Some(m) => (names.iter().any(|n| !m.binds_at_end(n))).then_some(module.as_str()),
         None => module_above(decls, module),
     });
     let file = |module: &str| {

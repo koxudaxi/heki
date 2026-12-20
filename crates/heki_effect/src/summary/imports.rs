@@ -12,7 +12,9 @@ use crate::imports::{
 use crate::patches;
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Use, Visit, reach};
-use heki_ir::{BlockId, CompareOpKind, DictEntry, InstKind, LastBindings, Terminator, VarId};
+use heki_ir::{
+    BinOpKind, BlockId, CompareOpKind, DictEntry, InstKind, LastBindings, Terminator, VarId,
+};
 use heki_kb::ArgSlot;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -893,7 +895,7 @@ impl Extractor<'_> {
         {
             return None;
         }
-        let names = at(name).and_then(|v| self.statement_texts(v, &mut Walk::exact()))?;
+        let names = self.package_texts(at(name)?)?;
         let relative = names.iter().any(|t| t.text().starts_with('.'));
         let (packages, anchored_here): (Vec<Option<Arc<str>>>, bool) = if relative {
             let package = package.and_then(at)?;
@@ -925,13 +927,50 @@ impl Extractor<'_> {
         Some((named, Spelling::of_each(relative)))
     }
 
-    /// Every text the `package` argument of an import, or a key of `sys.modules`, may hold: the
-    /// texts the code fixes, or the module's own name ([`Self::own_name_of`]).
+    /// Every text the `package` argument of an import, a name it imports, or a key of
+    /// `sys.modules`, may hold: the texts the code fixes, the module's own name
+    /// ([`Self::own_name_of`]), or the own name followed by text ([`Self::own_name_joined`]).
     fn package_texts(&self, package: VarId) -> Option<Vec<Text>> {
-        match self.own_name_of(package) {
-            Some(named) => Some(vec![Text::Whole(Arc::from(named))]),
-            None => self.statement_texts(package, &mut Walk::exact()),
+        if let Some(named) = self.own_name_of(package) {
+            return Some(vec![Text::Whole(Arc::from(named))]);
         }
+        if let Some(text) = self.own_name_joined(package) {
+            return Some(vec![text]);
+        }
+        self.statement_texts(package, &mut Walk::exact())
+    }
+
+    /// The text of `__name__ + ".old"` and of `f"{__name__}.old"`: the own name and the literal
+    /// text after it, or only how it starts when more follows or the text is not constant.
+    fn own_name_joined(&self, value: VarId) -> Option<Text> {
+        let def = self.defs.get(&self.shape.copy_root(value))?;
+        let (own, tail) = match &def.kind {
+            InstKind::BinOp {
+                op: BinOpKind::Add,
+                lhs,
+                rhs,
+                in_place: false,
+                ..
+            } => (self.own_name_of(*lhs)?, self.resolved_str(*rhs)),
+            InstKind::BuildString { dst, parts }
+                if self.f.str_head(*dst) == Some("") && !parts.is_empty() =>
+            {
+                let tail = (parts.len() == 1).then(|| self.f.str_tail(*dst).to_owned());
+                // A field without a specification or conversion is its value as it is.
+                let field = match &self.defs.get(&self.shape.copy_root(parts[0]))?.kind {
+                    InstKind::Format {
+                        value, spec: None, ..
+                    } => *value,
+                    _ => return None,
+                };
+                (self.own_name_of(field)?, tail)
+            }
+            _ => return None,
+        };
+        Some(match tail {
+            Some(tail) => Text::Whole(Arc::from(format!("{own}{tail}"))),
+            None => Text::Head(Arc::from(own)),
+        })
     }
 
     /// The package `value` names when it reads the module's own `__name__` or `__package__`
