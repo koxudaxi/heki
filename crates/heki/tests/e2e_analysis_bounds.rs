@@ -5,8 +5,9 @@
 //! stores of the cells a comprehension's assignment expressions bind and the reads seeing them, the
 //! iterables child scopes receive from the functions creating them, the displays many loops
 //! iterate, whose items decide the loops' branches, the fixpoint joining the stores
-//! of attributes, the names its functions store and read, the stores through namespaces and
-//! `setattr`, the classes whose code may store into an instance, the size of the Soundness lane's
+//! of attributes, the names its functions store and read, the stores through namespaces, the
+//! branches a namespace comes through, and the stores through `setattr`, the classes whose code may
+//! store into an instance, the size of the Soundness lane's
 //! proof state, the values `EFF107` follows from a task factory, the walk to the callable a builtin
 //! calls once per item, contracts with many call targets and argument lists, the names offered for
 //! contract entries that match nothing, the mappings a call unpacks, the walk to the uses handing a
@@ -1259,6 +1260,34 @@ fn stores_through_namespaces_are_found_in_one_pass() {
     };
     let blocking = |found: Vec<Value>| found.iter().filter(|d| d["rule_code"] == "EFF101").count();
     assert_eq!(blocking(check_linear(2000, shape)), 1);
+}
+
+/// A function that may take its mapping from another namespace in each of many branches, and
+/// after each adds to the item `"__all__"` of the one it has and hands it on: the branches each
+/// mapping comes through are followed once for all the changes, and once for all the calls.
+#[test]
+fn namespaces_joined_in_many_branches_are_followed_once() {
+    let shape = |branches: usize| {
+        let mut lines = vec![
+            "def add(ns, name):".to_owned(),
+            "    ns[\"__all__\"].append(name)".to_owned(),
+            String::new(),
+            String::new(),
+            "def export(f, tables, flags):".to_owned(),
+            "    ns = f.__globals__".to_owned(),
+        ];
+        for k in 0..branches {
+            lines.push(format!("    if flags[{k}]:"));
+            lines.push(format!("        ns = tables[{k}].__globals__"));
+            lines.push(format!("    ns[\"__all__\"].append(\"n{k}\")"));
+            lines.push(format!("    add(ns, \"m{k}\")"));
+        }
+        let p = Project::new(&format!("bounds_joined_namespaces_{branches}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    // The walks over what the function changes follow each choice of a mapping too.
+    check_past_budgets(400, &["summary::walks"], shape);
 }
 
 /// The names `setattr` stores are read from the function's table of definitions, each in a

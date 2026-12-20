@@ -27,7 +27,7 @@ use super::{
 };
 use crate::ModuleInput;
 use crate::infer::{Inferred, Keeping, KeptTypes};
-use crate::types::{Added, Change, Obj, Ty};
+use crate::types::{Added, Change, Container, Obj, Ty};
 
 use heki_ir::walk::{
     Answer, Budget, Closure, Def, Facts, FnShape, Join, KeySet, Metered, Sparse, Tallied, Use,
@@ -824,12 +824,25 @@ enum LoadOf<'f> {
     Name(&'f str),
     /// Attribute `attr` of `obj` (`self.items.append(x)`): `(obj, attr)`.
     Attr(VarId, &'f str),
+    /// What the `__dir__` of this object returns when code calls it: maybe the `__all__` of a
+    /// module itself ([`super::ModuleDecls::dir_is_new`]).
+    Dir(VarId),
     /// What an import statement in a function binds (`from pkg.rows import ROWS`), by the span
     /// of the statement's name ([`TypeCtx::import_target`]).
     Import(heki_ast::Span),
-    /// The `__all__` of a module by its name as a string: an item of a namespace
-    /// (`vars(module)["__all__"].append(name)`), or a `getattr` of it.
-    Listing,
+    /// An `__all__` by its name as a string: the item of a mapping, which may be the namespace of a
+    /// module (`vars(module)["__all__"].append(name)`), or what a call given the name returns
+    /// (`getattr(module, "__all__")`).
+    Listing(AllByName<'f>),
+}
+
+/// What a [`LoadOf::Listing`] reads.
+#[derive(Clone, Copy)]
+struct AllByName<'f> {
+    /// The mapping, or the receiver of the method called.
+    of: Option<VarId>,
+    /// The arguments of the call, the name among them.
+    args: &'f [VarId],
 }
 
 /// What the stores of a function bind in other modules, by name.
@@ -1201,6 +1214,10 @@ fn record_stores(
         decls.hook_cache_tables,
     ) = tables;
     decls.store_fallbacks = fallbacks.map(Box::new);
+    decls.copied_tables = (input.ir.constants.copied_tables.iter())
+        .filter(|(name, _)| decls.table_or_keys(name).is_some())
+        .map(|(name, of)| (name.clone(), of.clone()))
+        .collect();
     decls.binds_unnamed |= binds_unnamed;
     decls.stores_elsewhere = with_handed(foreign, handed);
 }
@@ -1760,7 +1777,8 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
                     .extend(param_at(at).map(|k| (callee.clone(), k, own.clone(), from)));
             }
             for (at, v) in passed.iter().enumerate() {
-                let looked_up = objects.looked_up(*v);
+                let mut looked_up = objects.looked_up(*v).iter().copied().collect::<Vec<_>>();
+                looked_up.extend(objects.names_any_module(*v).then_some(Namespace::Named));
                 let modules = objects.modules_given(*v);
                 if looked_up.is_empty() && modules.is_empty() {
                     continue;
@@ -1941,10 +1959,10 @@ fn table_entries(
     }
 }
 
-/// The string literals of the tuple, list, or set display `value` is, or of the `frozenset` of
-/// one, each a key with an unknown value, once: what `name in _LAZY` tests the name against
-/// (`_LAZY = frozenset({"Engine", "Loader"})`). For a global its module fixes to that display
-/// ([`heki_ir::ModuleConstants::tables`]). `None` when an item is no string literal.
+/// The string literals of the tuple, list, or set display `value` is, or of the one the builtin
+/// collection `value` copies, each a key with an unknown value, once: what `name in _LAZY` tests
+/// the name against (`_LAZY = frozenset({"Engine", "Loader"})`). For a global its module fixes to
+/// that display ([`heki_ir::ModuleConstants::tables`]). `None` when an item is no string literal.
 fn literal_keys(shape: &FnShape<'_>, value: VarId) -> Option<Vec<(Box<str>, Option<Ty>)>> {
     let mut at = shape.copy_root(value);
     if let InstKind::Call { args, .. } = &shape.inst(at)?.kind
@@ -2601,10 +2619,9 @@ fn changed_loads<'f>(
                     imported.contains(root) || local_imports.contains(root)
                 })
         }
-        LoadOf::Import(_) => true,
-        LoadOf::Listing => false,
+        // Whose list it is takes the types ([`Classifier::handed_on`]).
+        LoadOf::Import(_) | LoadOf::Dir(_) | LoadOf::Listing(_) => true,
     };
-    let names_all = |key: &VarId| shape.str_const(shape.copy_root(*key)) == Some("__all__");
     // A class body binds its names as attributes of the class, which any code may change
     // (`class P: from pkg.rows import ROWS`, then `P.ROWS.append(x)`): an import there binds
     // one, and a copy into a name binds its source to one (`R = ROWS`). The copy a starred
@@ -2649,13 +2666,18 @@ fn changed_loads<'f>(
                     (*dst, LoadOf::Import(inst.span), None)
                 }
                 InstKind::AttrLoad { dst, obj, attr } => (*dst, LoadOf::Attr(*obj, attr), None),
-                InstKind::SubscriptLoad { dst, index, .. } if names_all(index) => {
-                    (*dst, LoadOf::Listing, None)
-                }
-                InstKind::MethodCall { dst, args, .. } | InstKind::Call { dst, args, .. }
-                    if args.iter().take(2).any(names_all) =>
+                InstKind::MethodCall {
+                    dst,
+                    recv,
+                    method,
+                    args,
+                    ..
+                } if method == "__dir__" && args.is_empty() => (*dst, LoadOf::Dir(*recv), None),
+                kind if kind.dst().is_some_and(|dst| changed(&dst))
+                    || read_key(kind).is_some_and(|key| names_all(cx, shape, key)) =>
                 {
-                    (*dst, LoadOf::Listing, None)
+                    let (dst, of) = all_load(cx, shape, kind)?;
+                    (dst, of, None)
                 }
                 _ => return None,
             };
@@ -2685,6 +2707,124 @@ fn changed_loads<'f>(
             }),
         });
     (loads.collect(), changes)
+}
+
+/// The string `key` holds: a literal, or a constant holding it (`EXPORTS = "__all__"`).
+fn key_text<'f>(cx: &TypeCtx<'_>, shape: &FnShape<'f>, key: VarId) -> Option<Cow<'f, str>> {
+    let root = shape.copy_root(key);
+    match &shape.inst(root)?.kind {
+        InstKind::Const { .. } => shape.str_const(root).map(Cow::Borrowed),
+        InstKind::LoadGlobal { .. } | InstKind::Import { .. } | InstKind::AttrLoad { .. } => cx
+            .str_constant_in(shape, root, &FxHashMap::default())
+            .map(Cow::Owned),
+        _ => None,
+    }
+}
+
+/// Whether the string `key` names an `__all__`.
+fn names_all(cx: &TypeCtx<'_>, shape: &FnShape<'_>, key: VarId) -> bool {
+    key_text(cx, shape, key).is_some_and(|text| text == "__all__")
+}
+
+/// The name under which `kind` reads an item of a mapping or an attribute.
+fn read_key(kind: &InstKind) -> Option<VarId> {
+    match kind {
+        InstKind::SubscriptLoad { index, .. } => Some(*index),
+        InstKind::MethodCall { method, args, .. }
+            if matches!(method.as_str(), "get" | "pop" | "setdefault") =>
+        {
+            args.first().copied()
+        }
+        InstKind::Call { callee, args, .. } if callee == "getattr" => args.get(1).copied(),
+        _ => None,
+    }
+}
+
+/// What an instruction reading an `__all__` by its name as a string gives, and what it reads
+/// ([`LoadOf::Listing`]).
+fn all_load<'f>(
+    cx: &TypeCtx<'_>,
+    shape: &FnShape<'f>,
+    kind: &'f InstKind,
+) -> Option<(VarId, LoadOf<'f>)> {
+    let (dst, of, args) = match kind {
+        InstKind::SubscriptLoad {
+            dst, obj, index, ..
+        } if names_all(cx, shape, *index) => (*dst, Some(*obj), &[][..]),
+        InstKind::MethodCall {
+            dst, recv, args, ..
+        } => (*dst, Some(*recv), &args[..]),
+        InstKind::Call { dst, args, .. } => (*dst, None, &args[..]),
+        _ => return None,
+    };
+    let named = of.is_some() && args.is_empty() && !matches!(kind, InstKind::MethodCall { .. })
+        || args.iter().take(2).any(|key| names_all(cx, shape, *key));
+    named.then_some((dst, LoadOf::Listing(AllByName { of, args })))
+}
+
+/// The mapping whose item `"__all__"` the instruction binds or removes (`ns["__all__"] = names`,
+/// `ns.setdefault("__all__", [])`, `ns.update(__all__=names)`, `del ns["__all__"]`).
+fn all_item_store(cx: &TypeCtx<'_>, shape: &FnShape<'_>, kind: &InstKind) -> Option<VarId> {
+    let named = |key: VarId| names_all(cx, shape, key);
+    match kind {
+        InstKind::SubscriptStore { obj, index, .. }
+        | InstKind::SubscriptDelete { obj, index, .. } => named(*index).then_some(*obj),
+        InstKind::MethodCall {
+            recv,
+            method,
+            args,
+            kwargs,
+            ..
+        } => {
+            let entry = |e: &heki_ir::DictEntry| matches!(e, heki_ir::DictEntry::KeyValue { key, .. } if named(*key));
+            let stores = match (method.as_str(), args.first()) {
+                ("setdefault" | "__setitem__" | "pop" | "__delitem__", Some(key)) => named(*key),
+                ("update", Some(other)) => {
+                    matches!(shape.inst(shape.copy_root(*other)).map(|i| &i.kind),
+                        Some(InstKind::DictLiteral { entries, .. }) if entries.iter().any(entry))
+                }
+                ("update", None) => kwargs.iter().any(|(k, _)| k.as_deref() == Some("__all__")),
+                _ => false,
+            };
+            stores.then_some(*recv)
+        }
+        _ => None,
+    }
+}
+
+/// The attributes of an object holding the namespace of the module its code is from.
+const GLOBALS_ATTRS: &[&str] = &["__globals__", "f_globals", "f_locals"];
+
+/// Whether `kind` reads one of [`GLOBALS_ATTRS`], or the namespace of an object by `getattr`.
+fn names_globals(cx: &TypeCtx<'_>, shape: &FnShape<'_>, kind: &InstKind) -> bool {
+    match kind {
+        InstKind::AttrLoad { attr, .. } => GLOBALS_ATTRS.contains(&attr.as_str()),
+        InstKind::Call { callee, args, .. } if callee == "getattr" => {
+            let name = args.get(1).and_then(|a| key_text(cx, shape, *a));
+            name.is_some_and(|n| n == "__dict__" || GLOBALS_ATTRS.contains(&&*n))
+        }
+        _ => false,
+    }
+}
+
+/// What [`Classifier::namespaces_of`] makes of a copy of a namespace (`dict(globals())`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Copies {
+    /// It holds the module's `__all__` list itself, which code may change there.
+    Followed,
+    /// Its items are its own, whatever code binds there.
+    AreData,
+}
+
+/// Whose namespace a mapping is ([`Classifier::namespace_of`]).
+#[derive(Clone, Copy)]
+enum NamespaceOf {
+    /// What this object holds (`vars(obj)`, `obj.__dict__`).
+    Object(VarId),
+    /// The module itself (`globals()`).
+    Own,
+    /// Any module (`f.__globals__`, `frame.f_globals`).
+    Any,
 }
 
 /// The stores of a global that bind it to an object no load of the name gave
@@ -2856,10 +2996,13 @@ fn storing_functions<'f>(
         // A `__setstate__` may hand its base a state it builds (`super().__setstate__(new)`).
         let restores = f.name == "__setstate__" && f.owner_class_qualname.is_some();
         let kept = class_bodies && f.is_class_body;
+        let of_module = |kind: &InstKind| {
+            names_globals(cx, &shape, kind) || all_item_store(cx, &shape, kind).is_some()
+        };
         if !kept
             && changed.is_empty()
             && !restores
-            && !insts(f).any(|inst| calls.may_store(&inst.kind))
+            && !insts(f).any(|inst| calls.may_store(&inst.kind) || of_module(&inst.kind))
         {
             continue;
         }
@@ -4324,6 +4467,11 @@ struct Classifier<'c, 'f> {
     walks: Walks,
     /// The answers of [`Self::may_be_handed`] by value: many stores of one value walk it once.
     handed: RefCell<FxHashMap<VarId, bool>>,
+    /// The values [`Self::hands_on`] reads, where the types tell some container.
+    handed_vars: OnceCell<Option<FxHashSet<VarId>>>,
+    /// The values [`Self::container_waits`] reads: the arguments of the methods called on a
+    /// receiver whose type waits.
+    given_waiting: OnceCell<FxHashSet<VarId>>,
 }
 
 /// The types the classifier reads: those inferred, but that of `receivers` for what one of them
@@ -4371,6 +4519,8 @@ impl<'c, 'f> Classifier<'c, 'f> {
             budget: Budget::of_function("store targets", s.f),
             walks: Walks::of(s.f),
             handed: RefCell::default(),
+            handed_vars: OnceCell::new(),
+            given_waiting: OnceCell::new(),
         }
     }
 
@@ -4393,6 +4543,8 @@ impl<'c, 'f> Classifier<'c, 'f> {
             budget: Budget::of_function("store targets by the root's name", self.s.f),
             walks: Walks::of(self.s.f),
             handed: RefCell::default(),
+            handed_vars: OnceCell::new(),
+            given_waiting: OnceCell::new(),
             ..*self
         })
     }
@@ -4413,6 +4565,10 @@ impl<'c, 'f> Classifier<'c, 'f> {
         let mut waiting = false;
         let mut out = Sink { own, foreign };
         let mut namespaces: Vec<(VarId, VarId)> = Vec::new();
+        // The mappings whose item `"__all__"` it binds, and those whose item it changes.
+        let (mut bound, mut changed) = (Vec::new(), Vec::new());
+        // The mappings and the objects whose `__all__`, read by its name, it hands on.
+        let mut handed: Vec<VarId> = Vec::new();
         let blocks = f.blocks.iter();
         for (block, inst) in blocks.flat_map(|b| b.insts.iter().map(move |inst| (b.id, inst))) {
             if let InstKind::StoreGlobal { name, value } = &inst.kind {
@@ -4458,6 +4614,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 let classes = self.module_class(*recv, method).into_iter().collect();
                 self.constructed_state(&mut out, classes, args, kwargs, *star_from);
             }
+            bound.extend(all_item_store(self.cx, &self.s.shape, &inst.kind));
             let op = attr_op(&inst.kind, |v| self.vals.get(&v), |v| self.key_name(v));
             if let Some(AttrOp::Store { obj, name, .. }) = &op {
                 if self.waits(*obj, name) {
@@ -4534,8 +4691,20 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 self.thaws_config(&mut out, model, load.dst);
             }
             if load.handed_on {
-                self.handed_on(&mut out, load);
+                if self.container_waits(load.dst) {
+                    waiting = true;
+                    continue;
+                }
+                match load.of {
+                    LoadOf::Listing(all) if self.hands_on(load.dst) => {
+                        handed.extend(all.of.iter().chain(all.args));
+                    }
+                    _ => self.handed_on(&mut out, load),
+                }
                 continue;
+            }
+            if let LoadOf::Listing(all) = load.of {
+                changed.extend(all.of.iter().chain(all.args));
             }
             let added = self.s.changes.as_ref().and_then(|changes| {
                 additions.ask(
@@ -4550,6 +4719,11 @@ impl<'c, 'f> Classifier<'c, 'f> {
             let added = added.open_means(Rc::new(Added::unknown()));
             self.changed_in_place(&mut out, load, &added);
         }
+        // Binding the item in a copy of a namespace leaves the module's own.
+        self.changes_all_items(&mut out, &bound, Copies::AreData);
+        self.changes_all_items(&mut out, &changed, Copies::Followed);
+        self.hands_lists(&mut out, &handed);
+        self.hands_namespaces(&mut out);
         waiting
     }
 
@@ -4574,6 +4748,28 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 self.named_or_in_place(&mut out, *obj, attr, *value, *guarded);
             }
         }
+        for load in (self.s.changed.iter()).filter(|l| l.handed_on) {
+            if self.container_waits(load.dst) {
+                self.handed_on(&mut out, load);
+            }
+        }
+    }
+
+    /// Whether a method gets the object `v` on a receiver whose type waits
+    /// ([`Self::type_waits`]): it may be a container that only copies its items
+    /// ([`Self::hands_on`]).
+    fn container_waits(&self, v: VarId) -> bool {
+        let shape = &self.s.shape;
+        let given = self.given_waiting.get_or_init(|| {
+            (insts(self.s.f))
+                .filter_map(|inst| match &inst.kind {
+                    InstKind::MethodCall { recv, args, .. } if self.type_waits(*recv) => Some(args),
+                    _ => None,
+                })
+                .flat_map(|args| args.iter().map(|a| shape.copy_root(*a)))
+                .collect()
+        });
+        given.contains(&shape.copy_root(v))
     }
 
     /// Whether a store of the attribute `name` of `obj` waits for the type of its receiver: one
@@ -4581,6 +4777,12 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// `None` yet. While the types of the names being decided are still found (`self._local`
     /// before a store of it is typed) such a store would bind on any object.
     fn waits(&self, obj: VarId, name: &AttrName<'_>) -> bool {
+        matches!(name, AttrName::Named(_)) && self.type_waits(obj)
+    }
+
+    /// Whether the inference gives `obj`, read from one attribute or global, no value but `None`
+    /// yet.
+    fn type_waits(&self, obj: VarId) -> bool {
         let project = self.cx.project;
         // A global of a project module no store types yet is typed as its name.
         let none = |t: &Ty| match t {
@@ -4590,9 +4792,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 !members.is_empty() && members.iter().all(|o| o.class == "builtins.NoneType")
             }
         };
-        matches!(name, AttrName::Named(_))
-            && self.types.ty(obj).is_none_or(none)
-            && self.one_load(obj).is_some()
+        self.types.ty(obj).is_none_or(none) && self.one_load(obj).is_some()
     }
 
     /// The class `v` is an instance of when the function makes it by calling the class by its
@@ -4733,7 +4933,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             .filter_map(|load| match load.of {
                 LoadOf::Name(name) => Some(name),
                 LoadOf::Attr(obj, attr) => own_module(obj).then_some(attr),
-                LoadOf::Import(_) | LoadOf::Listing => None,
+                LoadOf::Import(_) | LoadOf::Dir(_) | LoadOf::Listing(_) => None,
             })
             .collect()
     }
@@ -4796,10 +4996,15 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     }
                 }
             }
-            LoadOf::Listing => {
-                let listing = &mut out.foreign.unnamed_stores.listing;
-                listing.insert(unnamed::ANY_MODULE.to_owned());
+            LoadOf::Listing(all) => {
+                // [`Self::changes_all_items`] reads the mappings among them.
+                for v in all.args {
+                    if self.may_be_module(*v) || !self.holders(*v).is_empty() {
+                        self.changes_listing(out, *v, "__all__");
+                    }
+                }
             }
+            LoadOf::Dir(_) => self.handed_on(out, load),
             LoadOf::Attr(obj, attr) => {
                 self.changes_listing(out, obj, attr);
                 for holder in self.holders(obj) {
@@ -4871,6 +5076,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// ([`heki_ir::ModuleConstants::tables`]). Only a project module's global can hold a table,
     /// so a name of another package (`Mapping` from `collections.abc`) is left out.
     fn handed_on(&self, out: &mut Sink<'_>, load: &ChangedLoad<'_>) {
+        if !self.hands_on(load.dst) {
+            return;
+        }
         let module = self.cx.module_name();
         let project = self.cx.project;
         let in_project = |m: &str| project.module(m).is_some();
@@ -4882,11 +5090,17 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 let fqns = fqns.map(|fqn| project.canonical(fqn));
                 out.foreign.handed_on.extend(fqns.filter(project_global));
             }
-            LoadOf::Name(_) | LoadOf::Listing => {}
-            LoadOf::Attr(obj, attr) => {
+            LoadOf::Name(_) | LoadOf::Listing(_) => {}
+            LoadOf::Attr(obj, _) | LoadOf::Dir(obj) => {
+                let attr = match load.of {
+                    LoadOf::Attr(_, attr) => attr,
+                    _ => "__dir__",
+                };
+                // A module fixes its own tables, but not who calls its `__dir__`.
+                let own = matches!(load.of, LoadOf::Dir(_));
                 for holder in self.holders(obj) {
                     if let Holder::Module(m) = holder
-                        && m != module
+                        && (own || m != module)
                         && in_project(&m)
                     {
                         out.foreign.handed_on.insert(format!("{m}.{attr}"));
@@ -4903,19 +5117,311 @@ impl<'c, 'f> Classifier<'c, 'f> {
         }
     }
 
+    /// Whether the function hands `v`, the object of a load it changes nothing of, to code that
+    /// may change it, also where the types tell the container a call only copies the items of `v`
+    /// into (`names.extend(pkg.__all__)` with `names: list[str]`).
+    fn hands_on(&self, v: VarId) -> bool {
+        let f = self.s.f;
+        let handed = self.handed_vars.get_or_init(|| {
+            let receivers = insts(f).filter_map(|inst| match &inst.kind {
+                InstKind::MethodCall { recv: v, .. }
+                | InstKind::BinOp {
+                    lhs: v,
+                    in_place: true,
+                    ..
+                } => Some(*v),
+                _ => None,
+            });
+            let container = |v: &VarId| matches!(self.types.ty(*v), Some(Ty::Inst(o)) if !o.open && Container::of_class(&o.class).is_some());
+            let containers: FxHashSet<VarId> = receivers.filter(container).collect();
+            (!containers.is_empty() && !f.is_class_body).then(|| {
+                heki_ir::FnIndex::new(f, &self.cx.ir.constants)
+                    .with_containers(containers)
+                    .changed_vars(true, heki_ir::Change::Contents)
+            })
+        });
+        handed.as_ref().is_none_or(|handed| handed.contains(&v))
+    }
+
     /// Notes a store or a change of the attribute `attr` of what `obj` holds, when it is the
-    /// `__all__` of the module itself or of one heki does not know ([`UnnamedStores::listing`]).
+    /// `__all__` of a module ([`UnnamedStores::listing`]).
     fn changes_listing(&self, out: &mut Sink<'_>, obj: VarId, attr: &str) {
         if attr != "__all__" {
             return;
         }
-        let module = self.cx.module_name();
         let holders = self.holders(obj);
-        let any = holders.is_empty() || holders.iter().any(|h| matches!(h, Holder::AnyModule));
-        let own = (holders.iter()).any(|h| matches!(h, Holder::Module(m) if m == module));
-        let changed = [(any, unnamed::ANY_MODULE), (own, module)];
-        (out.foreign.unnamed_stores.listing)
-            .extend((changed.iter()).filter(|c| c.0).map(|c| c.1.to_owned()));
+        let listing = &mut out.foreign.unnamed_stores.listing;
+        if holders.is_empty() {
+            listing.insert(unnamed::ANY_MODULE.to_owned());
+        }
+        listing.extend(holders.into_iter().filter_map(|h| match h {
+            Holder::Module(m) => Some(m),
+            Holder::AnyModule => Some(unnamed::ANY_MODULE.to_owned()),
+            Holder::Own { .. } | Holder::Class(_) => None,
+        }));
+    }
+
+    /// Whose namespace the value the instruction `kind` gives is.
+    fn namespace_of(&self, kind: &InstKind) -> Option<NamespaceOf> {
+        let of = |attr: &str, obj: VarId| match attr {
+            "__dict__" => Some(NamespaceOf::Object(obj)),
+            _ => (GLOBALS_ATTRS.contains(&attr)).then_some(NamespaceOf::Any),
+        };
+        if let InstKind::AttrLoad { obj, attr, .. } = kind {
+            return of(attr, *obj);
+        }
+        const CALLS: &[&str] = &[
+            "builtins.getattr",
+            "builtins.globals",
+            "builtins.locals",
+            "builtins.vars",
+        ];
+        let (symbol, _, args) = super::plain_call(kind, CALLS, |v| self.vals.get(&v))?;
+        match (symbol, args) {
+            ("builtins.getattr", [obj, name, ..]) => {
+                of(&key_text(self.cx, &self.s.shape, *name)?, *obj)
+            }
+            ("builtins.vars", [obj]) => Some(NamespaceOf::Object(*obj)),
+            ("builtins.globals", []) => Some(NamespaceOf::Own),
+            ("builtins.locals" | "builtins.vars", []) if self.s.f.is_module_body => {
+                Some(NamespaceOf::Own)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `kind` gives a container of its own, pushing the mappings whose values it holds: a
+    /// copy of a namespace holds the module's `__all__` itself (`dict(globals())`), where a list
+    /// of one holds its names (`[*globals()]`). `ns |= other` is `ns` itself too.
+    fn copied_mappings(&self, kind: &InstKind, copies: Copies, out: &mut Vec<VarId>) -> bool {
+        const CALLS: &[&str] = &["builtins.dict", "copy.copy"];
+        let mut copied = Vec::new();
+        match kind {
+            InstKind::MethodCall {
+                recv, method, args, ..
+            } if method == "copy" && args.is_empty() => copied.push(*recv),
+            InstKind::DictLiteral { entries, .. } => {
+                copied.extend(entries.iter().filter_map(|e| match e {
+                    heki_ir::DictEntry::Unpack { dict } => Some(*dict),
+                    heki_ir::DictEntry::KeyValue { .. } => None,
+                }));
+            }
+            InstKind::BinOp {
+                lhs, rhs, in_place, ..
+            } => {
+                out.extend(in_place.then_some(*lhs));
+                copied.extend([*lhs, *rhs]);
+            }
+            InstKind::AllocBuiltin { kind, elems, .. } => {
+                copied.extend(elems.iter().filter(|_| *kind == BuiltinKind::Dict));
+            }
+            _ => match super::plain_call(kind, CALLS, |v| self.vals.get(&v)) {
+                Some((_, _, args)) => copied.extend(args),
+                None => return false,
+            },
+        }
+        if copies == Copies::Followed {
+            out.extend(copied);
+        }
+        true
+    }
+
+    /// The namespaces the mappings `of` may be, or also copy (`copies`), and whether one may be a
+    /// mapping heki does not know. A dict display is data. One walk reads all of them, since each
+    /// may come from the same joins. Past the budget they may be the namespace of any module.
+    fn namespaces_of(&self, of: &[VarId], copies: Copies) -> (Vec<NamespaceOf>, bool) {
+        let shape = &self.s.shape;
+        let (mut found, mut unknown) = (Vec::new(), false);
+        let next = |v: VarId, out: &mut Vec<VarId>| {
+            if let Def::Phi(b, i) = shape.def(v) {
+                let phi = &self.s.f.block(b).phis[i as usize];
+                out.extend(phi.incoming.iter().map(|(_, v)| shape.copy_root(*v)));
+            } else if let Some(inst) = shape.inst(v) {
+                let mut copied = Vec::new();
+                self.copied_mappings(&inst.kind, copies, &mut copied);
+                out.extend(copied.into_iter().map(|v| shape.copy_root(v)));
+            }
+        };
+        let roots = of.iter().map(|v| shape.copy_root(*v));
+        let walked = reach(&self.budget, roots, next, |v| {
+            let kind = shape.inst(v).map(|i| &i.kind);
+            match kind.and_then(|kind| self.namespace_of(kind)) {
+                Some(namespace) => found.push(namespace),
+                None => {
+                    let followed = kind.is_some_and(|kind| {
+                        matches!(kind, InstKind::Const { .. })
+                            || self.copied_mappings(kind, copies, &mut Vec::new())
+                    });
+                    unknown |= !followed && !matches!(shape.def(v), Def::Phi(..));
+                }
+            }
+            Visit::<()>::Expand
+        });
+        found.extend(walked.is_open().then_some(NamespaceOf::Any));
+        (found, unknown || walked.is_open())
+    }
+
+    /// Notes a store or a change of the item `"__all__"` of each mapping `of`: of the `__all__` of
+    /// the modules whose namespace it is, or of a mapping heki does not know
+    /// ([`UnnamedStores::lists_in_mapping`]).
+    fn changes_all_items(&self, out: &mut Sink<'_>, of: &[VarId], copies: Copies) {
+        let (namespaces, unknown) = self.namespaces_of(of, copies);
+        for namespace in namespaces {
+            let module = match namespace {
+                NamespaceOf::Object(obj) => {
+                    self.changes_listing(out, obj, "__all__");
+                    continue;
+                }
+                NamespaceOf::Own => self.cx.module_name(),
+                NamespaceOf::Any => unnamed::ANY_MODULE,
+            };
+            (out.foreign.unnamed_stores.listing).insert(module.to_owned());
+        }
+        out.foreign.unnamed_stores.lists_in_mapping |= unknown;
+    }
+
+    /// Notes the modules whose `__all__` the function reads by its name as a string, from the
+    /// mappings and objects `of`, and hands on to code that may change it
+    /// ([`StoresElsewhere::handed_on`]). Only a module the code names counts, as for a load of the
+    /// attribute (`register(pkg.__all__)`). What the `__dir__` of a module returns is copied by
+    /// `dir(module)`.
+    fn hands_lists(&self, out: &mut Sink<'_>, of: &[VarId]) {
+        let own_dir = self.s.f.qualname == "__dir__";
+        let mut objects: Vec<VarId> = of.to_vec();
+        for namespace in self.namespaces_of(of, Copies::Followed).0 {
+            match namespace {
+                NamespaceOf::Object(obj) => objects.push(obj),
+                NamespaceOf::Own if !own_dir => {
+                    let all = format!("{}.__all__", self.cx.module_name());
+                    out.foreign.handed_on.insert(all);
+                }
+                NamespaceOf::Own | NamespaceOf::Any => {}
+            }
+        }
+        for obj in objects {
+            let modules = self.holders(obj).into_iter().filter_map(|h| match h {
+                Holder::Module(m) => self.cx.project.module(&m).map(|_| format!("{m}.__all__")),
+                _ => None,
+            });
+            out.foreign.handed_on.extend(modules);
+        }
+    }
+
+    /// Notes the modules whose namespace the function hands on as a value, for other code to
+    /// change it ([`UnnamedStores::namespaces`]).
+    fn hands_namespaces(&self, out: &mut Sink<'_>) {
+        let f = self.s.f;
+        if !insts(f).any(|i| self.namespace_of(&i.kind).is_some()) {
+            return;
+        }
+        let mut handed: Vec<VarId> = Vec::new();
+        for b in &f.blocks {
+            for i in &b.insts {
+                self.handed_mappings(&i.kind, &mut handed);
+            }
+            if let Terminator::Return(Some(v)) = b.terminator {
+                handed.push(v);
+            }
+        }
+        for namespace in self.namespaces_of(&handed, Copies::Followed).0 {
+            let modules = &mut out.foreign.unnamed_stores.namespaces;
+            match namespace {
+                NamespaceOf::Own => {
+                    modules.insert(self.cx.module_name().to_owned());
+                }
+                NamespaceOf::Any => {
+                    modules.insert(unnamed::ANY_MODULE.to_owned());
+                }
+                NamespaceOf::Object(obj) => {
+                    let holders = self.holders(obj);
+                    if holders.is_empty() && self.may_be_module(obj) {
+                        modules.insert(unnamed::ANY_MODULE.to_owned());
+                    }
+                    modules.extend(holders.into_iter().filter_map(|h| match h {
+                        Holder::Module(m) => Some(m),
+                        Holder::AnyModule => Some(unnamed::ANY_MODULE.to_owned()),
+                        Holder::Own { .. } | Holder::Class(_) => None,
+                    }));
+                }
+            }
+        }
+    }
+
+    /// The values `kind` hands to code that may change them, or keeps. Reading, iterating,
+    /// unpacking, or copying a mapping does not, nor running code in it (`eval(source, ns)`),
+    /// which is no code of the project.
+    fn handed_mappings(&self, kind: &InstKind, out: &mut Vec<VarId>) {
+        const READING: &[&str] = &[
+            "builtins.eval",
+            "builtins.exec",
+            "inspect.get_annotations",
+            "types.FunctionType",
+            "typing.get_type_hints",
+            "typing_extensions.get_type_hints",
+        ];
+        let shape = &self.s.shape;
+        let ty = |v: VarId| match self.types.ty(v) {
+            Some(Ty::Ref(symbol)) => Some(symbol.as_str()),
+            _ => None,
+        };
+        let unpacked = |dst: VarId, values: &[VarId], out: &mut Vec<VarId>| {
+            let values = values.iter().enumerate();
+            out.extend(
+                values
+                    .filter(|(i, _)| !shape.is_starred(dst, *i))
+                    .map(|(_, v)| *v),
+            );
+        };
+        let (dst, symbol, args, kwargs) = match kind {
+            InstKind::StoreGlobal { value, .. }
+            | InstKind::StoreDeref { value, .. }
+            | InstKind::AttrStore { value, .. }
+            | InstKind::SubscriptStore { value, .. } => return out.push(*value),
+            InstKind::Yield { value, .. } => return out.extend(*value),
+            InstKind::AllocBuiltin { dst, elems, .. } => return unpacked(*dst, elems, out),
+            InstKind::DictLiteral { entries, .. } => {
+                return out.extend(entries.iter().filter_map(|e| match e {
+                    heki_ir::DictEntry::KeyValue { value, .. } => Some(*value),
+                    _ => None,
+                }));
+            }
+            InstKind::MakeClosure { captured, .. } | InstKind::MakeGenExpr { captured, .. } => {
+                return out.extend(captured);
+            }
+            InstKind::Call {
+                dst,
+                callee_var,
+                args,
+                kwargs,
+                ..
+            } => (
+                dst,
+                callee_var.and_then(ty).map(Cow::Borrowed),
+                args,
+                kwargs,
+            ),
+            InstKind::MethodCall {
+                dst,
+                recv,
+                method,
+                args,
+                kwargs,
+                ..
+            } => {
+                let symbol = ty(*recv).map(|of| Cow::Owned(format!("{of}.{method}")));
+                (dst, symbol, args, kwargs)
+            }
+            _ => return,
+        };
+        let reads = symbol.is_some_and(|s| {
+            READING.contains(&&*s)
+                || unnamed::ITERATING_BUILTINS.contains(&&*s)
+                || crate::summary::names_only_symbol(&s)
+        });
+        if !reads {
+            unpacked(*dst, args, out);
+            out.extend(kwargs.iter().filter(|(k, _)| k.is_some()).map(|(_, v)| *v));
+        }
     }
 
     /// What the changes of `changes` on the variable `v` itself add to its object
@@ -6223,13 +6729,13 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     NameFrom::Module(module) => {
                         sites.tied.insert(module.clone());
                     }
-                    NameFrom::Any => {
+                    NameFrom::Any | NameFrom::Object => {
                         sites.looked_up.insert(Namespace::Module);
                     }
                     NameFrom::Param(v) if f.owner_class_qualname.is_none() => {
                         let param = self.own_param_of(*v);
                         (sites.through_params)
-                            .extend(param.map(|(fqn, k)| (fqn, k, Namespace::Module)));
+                            .extend(param.map(|(fqn, k)| (fqn, k, Namespace::Named)));
                     }
                     NameFrom::Param(_) | NameFrom::Other => {
                         sites.untied.insert(Namespace::Module);
@@ -7544,7 +8050,7 @@ pub(super) struct Elsewhere {
     untyped_on_instances: Metered<FxHashMap<String, Asker>, tables::ElsewhereUntypedOnInstances>,
     /// The attributes some module stores through a receiver of classes outside the project
     /// only, with those classes ([`StoresElsewhere::untyped_on`]).
-    untyped_on: Metered<FxHashMap<String, FxHashSet<String>>, tables::ElsewhereUntypedOn>,
+    untyped_on: Metered<FxHashMap<String, SeenBy<String>>, tables::ElsewhereUntypedOn>,
     /// The attributes some module stores through a receiver read from an attribute or a global,
     /// with its class or module and its name ([`StoresElsewhere::through_loads`]).
     through_loads:
@@ -8041,7 +8547,9 @@ impl ProjectDecls {
             }
             for (attr, classes) in &stores.untyped_on {
                 let on = out.untyped_on.entry(attr.clone()).or_default();
-                on.extend(classes.iter().cloned());
+                for class in classes {
+                    seen_by(on.entry(class.clone()), Asker::of(m.test_module));
+                }
             }
             for (attr, reads) in &stores.through_loads {
                 let through = out.through_loads.entry(attr.clone()).or_default();
@@ -8641,11 +9149,17 @@ impl ProjectDecls {
     /// Whether another project module may change what the global `fqn` (canonical) of `m`
     /// holds: it stores into the name or changes its object in place
     /// ([`Self::global_stored_elsewhere`]), deletes it, or binds it again
-    /// ([`Self::rebound_elsewhere`]). A display its own module fixes is then fixed no longer.
+    /// ([`Self::rebound_elsewhere`]), or so changes the display it copies, maybe before the copy
+    /// ([`ModuleDecls::copied_tables`]). A display its own module fixes is then fixed no longer.
     pub(crate) fn table_changed_elsewhere(&self, m: &ModuleDecls, fqn: &str, asker: Asker) -> bool {
-        self.global_stored_elsewhere(m, fqn, asker)
-            || self.rebound_elsewhere(fqn, asker)
-            || self.handed_on_elsewhere(fqn, asker)
+        let changed = |fqn: &str| {
+            self.global_stored_elsewhere(m, fqn, asker)
+                || self.rebound_elsewhere(fqn, asker)
+                || self.handed_on_elsewhere(fqn, asker)
+        };
+        let name = fqn.rsplit('.').next().unwrap_or(fqn);
+        let copied = m.copied_tables.get(name).into_iter().flatten();
+        changed(fqn) || { copied }.any(|name| changed(&format!("{}.{name}", m.module_name)))
     }
 
     /// Whether another project module hands the object the global `fqn` (canonical) holds to
@@ -8823,8 +9337,8 @@ impl ProjectDecls {
         kb: &EffectiveEcosystemKb,
     ) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_key(attr)));
-        let may_be = |classes: &FxHashSet<String>| {
-            (classes.iter()).any(|c| self.library_object_may_be(c, family, kb))
+        let may_be = |classes: &SeenBy<String>| {
+            (classes.keys()).any(|c| self.library_object_may_be(c, family, kb))
         };
         self.elsewhere.untyped_attrs.contains_key(attr)
             || self.elsewhere.untyped_on.get(attr).is_some_and(may_be)
@@ -9851,7 +10365,7 @@ pub(crate) fn slot_stores(
             .filter(|load| !load.handed_on)
             .filter_map(|load| match load.of {
                 LoadOf::Attr(obj, attr) => Some((load, obj, attr)),
-                LoadOf::Name(_) | LoadOf::Import(_) | LoadOf::Listing => None,
+                LoadOf::Name(_) | LoadOf::Import(_) | LoadOf::Dir(_) | LoadOf::Listing(_) => None,
             })
             .collect();
         let assigned: Vec<(&Inst, VarId, &str, VarId)> = (s.f.blocks.iter())
