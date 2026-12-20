@@ -8212,8 +8212,10 @@ are dotted names, as in contracts. For a configuration that heki 0.33 reads:
 2. If the project commits a summary snapshot (`.heki-summary-snapshot.json`), run
    `heki snapshot --write` over the whole project and commit the file. heki 0.33 wrote version 1,
    and 0.34.0 reads version 2. Until then `heki check` and `heki baseline upgrade` stop with exit
-   code 2. A project that uses `MUT103` enables it in the configuration before writing, as the
-   file holds the effect summaries only then
+   code 2 when `IMP107` (on by default) or `MUT103` is enabled, the two rules that read the file.
+   With neither enabled the run does not stop, but write the file again all the same: it is read
+   once one of them is enabled. A project that uses `MUT103` enables it in the configuration
+   before writing, as the file holds the effect summaries only then
    ([Effect snapshots](https://heki.koxudaxi.dev/adoption/#effect-snapshots-mut103)). Where CI compares with a file
    given to `--snapshot`, write that file with heki 0.34.0 too. A script that reads the file finds
    its schema under the name `summary-snapshot-2`
@@ -8245,7 +8247,7 @@ are dotted names, as in contracts. For a configuration that heki 0.33 reads:
 
 | In the project | Exit code | The error says | What to do |
 | -------------- | --------- | -------------- | ---------- |
-| `.heki-summary-snapshot.json` of version 1 | 2 | `the summary snapshot has version 1` | `heki snapshot --write` |
+| `.heki-summary-snapshot.json` of version 1, with `IMP107` or `MUT103` enabled | 2 | `the summary snapshot has version 1` | `heki snapshot --write` |
 | `importers = ["pkg.plugins"]` over an empty `pkg/plugins/__init__.py` | 1 | `names only the package` | `importers = ["pkg.plugins.*"]` |
 | `scopes = ["pkg.plugins"]` over an empty `pkg/plugins/__init__.py` | 1 | `names only the package` | `scopes = ["pkg.plugins.*"]` |
 
