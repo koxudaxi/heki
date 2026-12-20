@@ -12,7 +12,7 @@ use crate::imports::{
 use crate::patches;
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Use, Visit, reach};
-use heki_ir::{BlockId, CompareOpKind, InstKind, LastBindings, Terminator, VarId};
+use heki_ir::{BlockId, CompareOpKind, DictEntry, InstKind, LastBindings, Terminator, VarId};
 use heki_kb::ArgSlot;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -342,6 +342,15 @@ impl Extractor<'_> {
                 }) if *recv == var && matches!(method.as_str(), "setdefault" | "__setitem__") => {
                     args.first().map_or_else(any, |&key| self.placed_under(key))
                 }
+                Some(InstKind::MethodCall {
+                    recv,
+                    method,
+                    args,
+                    kwargs,
+                    ..
+                }) if *recv == var && method == "update" => {
+                    self.placed_by_update(args, kwargs).unwrap_or_else(any)
+                }
                 // Without its entry, the import looks for the module again.
                 Some(InstKind::SubscriptDelete { .. }) => Vec::new(),
                 Some(InstKind::MethodCall { recv, method, .. })
@@ -363,6 +372,35 @@ impl Extractor<'_> {
             },
             _ => Vec::new(),
         }
+    }
+
+    /// The module names `sys.modules.update(*args, **kwargs)` may put a module under: each keyword,
+    /// and the keys of a dict display nothing else reads, which no code then adds a key to. `None`
+    /// for any other argument.
+    fn placed_by_update(
+        &self,
+        args: &[VarId],
+        kwargs: &[(Option<String>, VarId)],
+    ) -> Option<Vec<Named>> {
+        let keywords = (kwargs.iter()).map(|(name, _)| Some(vec![Named::Module(name.clone()?)]));
+        let keys = args.iter().flat_map(|&arg| {
+            let entries = match self.shape.inst(arg).map(|i| &i.kind) {
+                Some(InstKind::DictLiteral { entries, .. })
+                    if self.shape.readers(arg).len() == 1 =>
+                {
+                    &entries[..]
+                }
+                _ => return vec![None],
+            };
+            (entries.iter())
+                .map(|entry| match entry {
+                    DictEntry::KeyValue { key, .. } => Some(self.placed_under(*key)),
+                    DictEntry::Unpack { .. } => None,
+                })
+                .collect()
+        });
+        let placed: Option<Vec<_>> = keywords.chain(keys).collect();
+        placed.map(|placed| placed.concat())
     }
 
     /// The module names the key `key` of `sys.modules` may be.

@@ -3252,6 +3252,14 @@ impl EffectiveEcosystemKb {
         (self.looked_up_by.get(name).into_iter().flatten()).map(String::as_str)
     }
 
+    /// Whether the library methods that look `name` up on an instance call it (`request` of a
+    /// `requests.Session`): a class whose rows look it up has a row for its method of that name.
+    /// They read any other name as a state (`adapters`).
+    pub fn calls_looked_up(&self, name: &str) -> bool {
+        (self.classes_looking_up(name))
+            .any(|class| self.lookup(&format!("{class}.{name}")).is_some())
+    }
+
     /// The library base whose methods the call of `symbol` runs on an instance it makes, and
     /// those methods ([`EcosystemEntry::effect_through`], [`EcosystemEntry::effect_methods`]).
     pub fn effect_through(&self, symbol: &str) -> Option<(&str, &[String])> {

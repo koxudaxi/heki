@@ -12329,7 +12329,7 @@ Exact claims hold in every run consistent with ten assumptions:
   project class (no annotation, `Any`, a protocol) may bind it on any of them, and through an
   instance of a library class on those that may be objects of that class: any
   value under a name the library reads (a dict of adapters, a connection pool), and one that may be a
-  callable under the name of the method called or of the constructor. A class decorator in the
+  callable under the name of a method it calls or of the constructor. A class decorator in the
   project binds the class's name to what it returns, which is the class only where every return of
   the decorator returns its parameter, and a project `__new__` along the class's MRO may return an
   object of another class or one an earlier call made: a method, property or `__call__` run on an

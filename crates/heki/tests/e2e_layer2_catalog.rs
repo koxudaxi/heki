@@ -3671,6 +3671,9 @@ async def fetch(url):
     ] {
         p.write(rel, source);
         assert_eq!(check_in(&p, "app.py", "EFF101"), replaced, "{rel}");
+        // A value no call can run is no `request` of a client.
+        p.write(rel, &source.replace("= request\n", "= None\n"));
+        assert_eq!(check_in(&p, "app.py", "EFF101"), kept, "{rel}");
         p.write(rel, "");
     }
     assert_eq!(check_in(&p, "app.py", "EFF101"), kept);

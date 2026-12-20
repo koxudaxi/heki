@@ -345,12 +345,12 @@ Its premises:
   instance of any class, and one through an instance of a library class (an `argparse.Namespace`)
   on the objects described above, so the call has no exact claim unless
   the value is certainly no callable: a constant, a display, an instance of a class without
-  `__call__`, or a JSON value a loader builds without a hook. A value of any kind stored under a
-  name a library client's catalogued methods look up (a session's `send` or `adapters`, an
-  adapter's `send`, a transport's `handle_request` or `_pool`) through a receiver that may be such
-  an object, or a store of such a name into the class of the same name in the library's package that no
-  catalog row names (`requests.sessions.Session`), may replace what any instance of the client
-  runs, so its requests have no exact claim.
+  `__call__`, or a JSON value a loader builds without a hook. Under a name a library client's
+  catalogued methods look up, such a value replaces the method they call (a session's `request` or
+  `send`), and a value of any kind what they read (a session's `adapters`, a transport's `_pool`),
+  where the receiver may be such an object. Such a store, or one of such a name into the class of the
+  same name in the library's package that no catalog row names (`requests.sessions.Session`), may
+  replace what any instance of the client runs, so its requests have no exact claim.
 - **Waits**: the last call waits for the network, a database, a child process, or a sleep on
   every call, as the ecosystem catalog describes it (R3), for every argument heki cannot evaluate,
   the arguments that opened its connection included (R6, and a SQLite connection only when it was

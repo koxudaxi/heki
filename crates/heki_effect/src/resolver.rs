@@ -8825,9 +8825,11 @@ impl ProjectDecls {
     /// unless another module may change the hook or a table it reads ([`Self::lazy_listing`]):
     /// `from package import name` takes what the hook returns, and imports no submodule.
     pub fn plain_hook_serves(&self, package: &str, name: &str) -> bool {
-        let hook = (self.module(package))
-            .and_then(|m| Some((m, m.lazy_listing.as_deref()?.plain.as_ref()?)));
-        let Some((m, plain)) = hook else {
+        let hook = self.module(package).and_then(|m| {
+            let listing = m.lazy_listing.as_deref()?;
+            Some((m, listing, listing.plain.as_ref()?))
+        });
+        let Some((m, listing, plain)) = hook else {
             return false;
         };
         self.read(|k| k.note(KeyKind::GrownGlobal, &format!("{package}.__getattr__")));
@@ -8836,7 +8838,10 @@ impl ProjectDecls {
             self.late_star_binding(m, "__getattr__"),
             StarBinding::Unbound
         );
-        plain.serves(name) && own && self.lazy_listing(m).is_some()
+        plain.serves(name)
+            && own
+            && self.lazy_listing(m).is_some()
+            && public::hook_fixed(self, m, listing)
     }
 
     /// How `m` lists the names its `__getattr__` serves ([`ModuleDecls::lazy_listing`]), with
@@ -15136,24 +15141,28 @@ impl ProjectDecls {
         // annotation, `Any`, a protocol, a union of such, a library class), which may be an
         // instance or the class object of any class (R1): of the library class, or of one whose
         // state it keeps (a mounted adapter, a client's transport), whose rows' names its methods
-        // then run. Any value replaces what the library reads under a name (a dict of adapters,
-        // a connection pool, [`Self::value_stored_on`]), one that may be a callable what
-        // the call itself names ([`Self::callable_stored_on`]).
+        // then run. Any value replaces the state the library reads under a name (a dict of
+        // adapters, a connection pool, [`Self::value_stored_on`]), one that may be a callable the
+        // method it calls (`response.request = None` replaces no session's `request`,
+        // [`Self::callable_stored_on`]).
         let objects = || {
             let library = std::iter::once(library).chain(kb.state_keepers(library));
             (mro.first().cloned().into_iter())
                 .chain(library.map(str::to_owned))
                 .collect()
         };
-        let read = |n: &str| self.value_stored_on(n, objects, asker);
+        let called = |n: &str| self.callable_stored_on(n, objects, asker);
+        let replaced = |n: &str| {
+            self.value_stored_on(n, objects, asker) && (!kb.calls_looked_up(n) || called(n))
+        };
         own.clone().any(binds)
             || own.clone().any(on_instances)
             || names.iter().any(|n| self.lookup_rebound(before, n, asker))
             || own.clone().any(state_set)
             || self.state_set_on(library, asker)
-            || kb.delegates_of(symbol).any(|n| read(n))
-            || kb.keepers_looked_up(library).any(read)
-            || (names.iter()).any(|n| self.callable_stored_on(n, objects, asker))
+            || kb.delegates_of(symbol).any(|n| replaced(n))
+            || kb.keepers_looked_up(library).any(replaced)
+            || names.iter().any(|n| called(n))
             || (own.into_iter().any(unfollowed)
                 && names.iter().any(|n| self.bound_on_classes(n, asker)))
     }
