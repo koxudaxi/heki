@@ -188,7 +188,9 @@ Each step of the chain is established, not assumed:
   every class but the builtin ones, which reject the store. A method read on a class such a
   decorator replaces, on a class deriving from it, or through `super()` in a class deriving from
   it is a candidate only too. A receiver read from an attribute of an instance (`self.client.send()`) holds what the
-  project's stores into the instances bind only where nothing else can reach the read: a call or a
+  project's stores into the instances bind only where nothing else can reach the read (a store a
+  subclass makes in its own `__init__` alone does not reach an object the function constructs by
+  calling the class by name and hands to no other code): a call or a
   function a class body of the instance's family binds the name to (`client = Quiet()`), a binding
   on the class object after its body, or what `__getattr__` gives, is read on an instance holding no
   value of its own (one whose `__init__` stores it on some paths only, one after a `del`, one
@@ -339,14 +341,16 @@ Its premises:
   (an instance of a class inheriting the override from the subclass runs it). An override that
   reaches another subclass's override on a second parameter counts only where both arguments
   may be instances of their subclasses. A store under the method's name through a receiver of no
-  project class (a parameter without an annotation, `Any`, a protocol, an instance of a library
-  class) may bind its value on an instance of any class, so the call has no exact claim unless
+  project class (a parameter without an annotation, `Any`, a protocol) may bind its value on an
+  instance of any class, and one through an instance of a library class (an `argparse.Namespace`)
+  on the objects described above, so the call has no exact claim unless
   the value is certainly no callable: a constant, a display, an instance of a class without
-  `__call__`, or a JSON value a loader builds without a hook. Such a value stored under a name a
-  library client's catalogued methods look up (a session's `request` or `send`, an adapter's `send`,
-  a transport's `handle_request`) through a receiver of no project class, or a store of such a name into the class of the same name in the
-  library's package that no catalog row names (`requests.sessions.Session`), may replace what any
-  instance of the client runs, so its requests have no exact claim.
+  `__call__`, or a JSON value a loader builds without a hook. A value of any kind stored under a
+  name a library client's catalogued methods look up (a session's `send` or `adapters`, an
+  adapter's `send`, a transport's `handle_request` or `_pool`) through a receiver that may be such
+  an object, or a store of such a name into the class of the same name in the library's package that no
+  catalog row names (`requests.sessions.Session`), may replace what any instance of the client
+  runs, so its requests have no exact claim.
 - **Waits**: the last call waits for the network, a database, a child process, or a sleep on
   every call, as the ecosystem catalog describes it (R3), for every argument heki cannot evaluate,
   the arguments that opened its connection included (R6, and a SQLite connection only when it was

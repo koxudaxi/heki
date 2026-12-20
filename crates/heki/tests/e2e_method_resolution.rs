@@ -12857,6 +12857,405 @@ fn a_store_through_an_instance_of_a_library_class_binds_on_its_own_objects() {
     );
 }
 
+/// Stores that cannot reach the object of the call: through an instance of a library class no
+/// class of the object derives from, of a subclass's `__init__` into its own instances where the
+/// call constructs the object, and of an `update` from a choice between two displays naming other
+/// keys. The getter's annotation, or the method, stays exact. Beside each, the nearest store that
+/// may reach it: the class derives from the library class, the object is a parameter, a base's
+/// `__init__` stores it, code hands the object on or takes the subclass's `__init__`
+/// for it, another method of the subclass stores it, one of
+/// the displays names it or grew before the call. A name code binds
+/// again makes no object of the class, and is not followed.
+const OTHER_OBJECTS_STORES: &str = r#"import argparse
+import time
+from types import SimpleNamespace
+
+import pkg.other_objects as module
+
+
+class Remote:
+    def send(self):
+        time.sleep(1)
+
+
+class Local:
+    def send(self):
+        pass
+
+
+class Apart:
+    @property
+    def apart(self) -> Remote:
+        return Remote()
+
+    def post(self):
+        time.sleep(1)
+
+    def put(self):
+        time.sleep(1)
+
+    @staticmethod
+    def ring():
+        time.sleep(1)
+
+
+Apart.apart = Remote()
+
+
+def scratch():
+    ns = SimpleNamespace()
+    ns.apart = Local()
+    ns.post = lambda: None
+    ns.ring = lambda: None
+    return ns
+
+
+def configure(args: argparse.Namespace, hook):
+    args.put = hook
+
+
+async def stored_on_a_namespace(apart: Apart):
+    apart.apart.send()  # EFF101
+    Apart().apart.send()  # EFF101
+    apart.post()  # EFF101
+    Apart().put()  # EFF101
+
+
+class Nearer(Apart):
+    async def near(self):
+        super().post()  # EFF101
+
+
+async def on_the_class():
+    Apart.ring()  # EFF101
+
+
+async def read_off_the_class(apart: Apart):
+    post = Apart.post
+    post(apart)  # EFF101
+
+
+class Scope(SimpleNamespace):
+    @property
+    def scope(self) -> Remote:
+        return Remote()
+
+    def patch(self):
+        time.sleep(1)
+
+
+Scope.scope = Remote()
+
+
+def swap(ns: SimpleNamespace):
+    ns.scope = Local()
+    ns.patch = lambda: None
+
+
+async def stored_on_its_base():
+    Scope().scope.send()  # EFF101 [heuristic]
+    Scope().patch()  # EFF101 [heuristic]
+
+
+class Plain:
+    def patch(self):
+        time.sleep(1)
+
+
+async def one_of_two(either: Plain | Scope, plain: Plain):
+    either.patch()  # EFF101 [heuristic]
+    plain.patch()  # EFF101
+
+
+class Parent:
+    @property
+    def link(self) -> Remote:
+        return Remote()
+
+
+class Child(Parent):
+    pass
+
+
+Child.link = Remote()
+
+
+class Fake(Child):
+    def __init__(self):
+        self.link = Local()
+
+
+def rearm(obj):
+    Fake.__init__(obj)
+
+
+async def a_subclass_stores_it(given: Child):
+    Child().link.send()  # EFF101
+    child = Child()
+    child.link.send()  # EFF101
+    module.Child().link.send()  # EFF101
+    given.link.send()  # EFF101 [heuristic]
+
+
+async def the_init_of_the_subclass_gets_it():
+    child = Child()
+    Fake.__init__(child)
+    child.link.send()  # EFF101 [heuristic]
+
+
+async def a_helper_gets_it():
+    child = Child()
+    rearm(child)
+    child.link.send()  # EFF101 [heuristic]
+
+
+class Lent:
+    @property
+    def lent(self) -> Remote:
+        return Remote()
+
+
+class Lender(Lent):
+    pass
+
+
+Lender.lent = Remote()
+
+
+class Borrowed(Lender):
+    def __init__(self):
+        self.lent = Local()
+
+
+Lender.arm = Borrowed.__init__
+
+
+async def a_class_takes_the_init_of_its_subclass():
+    lender = Lender()
+    lender.arm()
+    lender.lent.send()  # EFF101 [heuristic]
+
+
+class Plugged:
+    def __init__(self, plugin):
+        plugin.configure(self)
+
+    @property
+    def backend(self) -> Remote:
+        return Remote()
+
+
+Plugged.backend = Remote()
+
+
+class Offline(Plugged):
+    def configure(self):
+        self.backend = Local()
+
+
+async def its_constructor_hands_it_to_another_method():
+    plugged = Plugged(Offline)
+    plugged.backend.send()  # EFF101 [heuristic]
+
+
+class Socket(Plugged):
+    @property
+    def wire(self) -> Remote:
+        return Remote()
+
+
+Socket.wire = Remote()
+
+
+class Dry(Socket):
+    def __init__(self):
+        self.wire = Local()
+
+    configure = __init__
+
+
+async def its_constructor_hands_it_to_the_init_under_another_name():
+    socket = Socket(Dry)
+    socket.wire.send()  # EFF101 [heuristic]
+
+
+class Copied:
+    @property
+    def copied(self) -> Remote:
+        return Remote()
+
+
+Copied.copied = Remote()
+
+
+class Copy(Copied):
+    def __init__(self, parent: Copied):
+        self.copied = parent.copied
+
+
+async def a_subclass_copies_it():
+    Copied().copied.send()  # EFF101
+
+
+class Rebound:
+    @property
+    def rebound(self) -> Remote:
+        return Remote()
+
+
+Rebound.rebound = Remote()
+
+
+class Quiet(Rebound):
+    def __init__(self):
+        self.rebound = Local()
+
+
+def replace():
+    global Rebound
+    Rebound = Quiet
+
+
+async def a_name_bound_again():
+    Rebound().rebound.send()
+
+
+class Filling:
+    def __init__(self):
+        self.filled = Local()
+
+    @property
+    def filled(self) -> Remote:
+        return Remote()
+
+
+class Filled(Filling):
+    pass
+
+
+Filling.filled = Remote()
+
+
+async def a_base_stores_it():
+    Filled().filled.send()  # EFF101 [heuristic]
+
+
+class Chosen:
+    def __init__(self, host=None, port=1):
+        self.__dict__.update({"port": port} if host else {"host": host})
+
+    @property
+    def chosen(self) -> Remote:
+        return Remote()
+
+
+Chosen.chosen = Remote()
+
+
+async def updated_under_other_keys(chosen: Chosen):
+    chosen.chosen.send()  # EFF101
+
+
+class Named:
+    def __init__(self, host=None, port=1):
+        self.__dict__.update({"port": port} if host else {"named": Local()})
+
+    @property
+    def named(self) -> Remote:
+        return Remote()
+
+
+Named.named = Remote()
+
+
+async def updated_under_its_name(named: Named):
+    named.named.send()  # EFF101 [heuristic]
+
+
+class Grown:
+    def __init__(self, key, host=None):
+        first = {"port": 1}
+        if host:
+            first[key] = Local()
+        self.__dict__.update(first if host else {"host": host})
+
+    @property
+    def grown(self) -> Remote:
+        return Remote()
+
+
+Grown.grown = Remote()
+
+
+async def updated_from_a_display_that_grew(grown: Grown):
+    grown.grown.send()  # EFF101 [heuristic]
+"#;
+
+#[test]
+fn a_store_that_cannot_reach_the_object_of_the_call_keeps_it_exact() {
+    check_marks(
+        "other_objects_stores",
+        &[("pkg/other_objects.py", OTHER_OBJECTS_STORES)],
+        &["EFF101"],
+    );
+}
+
+/// A method a helper calls on its parameter, for a contract on the functions that hand it the
+/// object: a store of the name through an instance of a library class leaves the method the one
+/// that runs, except on an object whose class derives from the library class.
+#[test]
+fn a_helper_runs_the_method_a_store_on_another_object_cannot_replace() {
+    let p = Project::new("other_objects_helper");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"entries\"\nscopes = [\"app.entry_*\"]\nforbid = [\"blocking\"]\n",
+    )
+    .write(
+        "app.py",
+        r#"import time
+from types import SimpleNamespace
+
+
+class Apart:
+    def send(self):
+        time.sleep(1)
+
+
+class Scope(SimpleNamespace):
+    def send(self):
+        time.sleep(1)
+
+
+def scratch():
+    ns = SimpleNamespace()
+    ns.send = lambda: None
+    return ns
+
+
+def relay(obj):
+    obj.send()
+
+
+def entry_new():
+    relay(Apart())
+
+
+def entry_given(apart: Apart):
+    relay(apart)
+
+
+def entry_scope():
+    relay(Scope())
+"#,
+    );
+    let (_, stdout, stderr) = p.check(&["--output-format", "json"]);
+    let diags: Vec<Value> = serde_json::from_str(&stdout).expect(&stderr);
+    let found: Vec<&str> = (diags.iter())
+        .filter_map(|d| d["qualname"].as_str())
+        .collect();
+    assert_eq!(found, ["entry_new", "entry_given"], "{stdout}");
+}
+
 /// Stores of the names read below through a receiver read from one attribute or one global. Where
 /// only the constructor of one class stores the attribute, or only the module the global, and
 /// binds it to an object at hand (one the code makes, a parameter, a literal), the store binds on

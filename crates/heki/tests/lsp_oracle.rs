@@ -6543,6 +6543,7 @@ fn steps_library_state_replaced() -> Vec<Step> {
     const CLASSES: &str = "import requests\n\nfrom pkg.replst_deco import offline\n\n\n@offline\nclass Local(requests.Session):\n    pass\n";
     const USE: &str = "import requests\n\nfrom pkg.replst_classes import Local\n\n\nasync def fetch(url):\n    return requests.Session().get(url)\n\n\nasync def local(url):\n    return Local().get(url)\n";
     const DATA: &str = "import requests\n\n\ndef configure(session: requests.Session):\n    session.verify = False\n";
+    const ADAPTERS: &str = "def configure(options):\n    options.adapters = {}\n";
     let sends = DATA.replace("session.verify = False", "session.send = print");
     let untyped = |text: &str| text.replace("session: requests.Session", "session");
     let protocol = |text: &str| {
@@ -6613,6 +6614,36 @@ fn steps_library_state_replaced() -> Vec<Step> {
             vec![save("pkg/replst_configure.py", &protocol(DATA))],
         )
         .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
+        Step::new(
+            "another module stores a dict under `adapters`, which a session reads",
+            vec![Action::Create(
+                "pkg/replst_adapters.py",
+                ADAPTERS.to_owned(),
+            )],
+        )
+        .reported(
+            "pkg/replst_use.py",
+            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
+        ),
+        Step::new(
+            "the module stores a callable there, then data again",
+            vec![
+                save("pkg/replst_adapters.py", &ADAPTERS.replace("{}", "print")),
+                save("pkg/replst_adapters.py", ADAPTERS),
+            ],
+        )
+        .reported(
+            "pkg/replst_use.py",
+            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
+        ),
+        Step::new(
+            "only a test module stores it",
+            vec![
+                Action::Create("tests/test_replst.py", ADAPTERS.to_owned()),
+                save("pkg/replst_adapters.py", ""),
+            ],
+        )
+        .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
     ]
 }
 
@@ -6629,10 +6660,18 @@ fn steps_stored_constructed() -> Vec<Step> {
     const STORE: &str =
         "from pkg.stcon_classes import Sender\n\n\ndef install(obj):\n    obj.send = Sender()\n";
     const USE: &str = "import time\n\n\nclass Remote:\n    def send(self):\n        time.sleep(1)\n\n\nasync def run(remote: Remote):\n    remote.send()\n";
+    const ANY_OBJECT: &str = "def install(obj, hook):\n    obj.send = hook\n";
     let new = CLASSES.replace(
         "    pass\n",
         "    def __new__(cls):\n        return print\n",
     );
+    let namespace = format!(
+        "import argparse\n\n\n{}",
+        ANY_OBJECT.replace("obj,", "obj: argparse.Namespace,")
+    );
+    let derived = USE
+        .replace("import time\n", "import argparse\nimport time\n")
+        .replace("class Remote:", "class Remote(argparse.Namespace):");
     vec![
         Step::new(
             "the decorator returns its class",
@@ -6662,6 +6701,29 @@ fn steps_stored_constructed() -> Vec<Step> {
             vec![save("pkg/stcon_classes.py", CLASSES)],
         )
         .reported("pkg/stcon_use.py", &[(10, "EFF101")]),
+        Step::new(
+            "the module stores any value, through any object",
+            vec![save("pkg/stcon_store.py", ANY_OBJECT)],
+        )
+        .reported("pkg/stcon_use.py", &[(10, "EFF101 [heuristic]")]),
+        Step::new(
+            "the object is an instance of a library class `Remote` does not derive from",
+            vec![save("pkg/stcon_store.py", &namespace)],
+        )
+        .reported("pkg/stcon_use.py", &[(10, "EFF101")]),
+        Step::new(
+            "`Remote` derives from it",
+            vec![save("pkg/stcon_use.py", &derived)],
+        )
+        .reported("pkg/stcon_use.py", &[(11, "EFF101 [heuristic]")]),
+        Step::new(
+            "the module stores a display there",
+            vec![save(
+                "pkg/stcon_store.py",
+                &namespace.replace("= hook", "= [hook]"),
+            )],
+        )
+        .reported("pkg/stcon_use.py", &[(11, "EFF101")]),
     ]
 }
 
@@ -6713,7 +6775,7 @@ fn steps_library_subclass_state() -> Vec<Step> {
         // An instance of the library class looks a name up in its own `__dict__` first too:
         // a store under it through a receiver of no class of a value that may be a callable, what
         // a helper returns, leaves the library's method a candidate only
-        // (`ProjectDecls::any_callable_stored_untyped`), a display does not.
+        // (`ProjectDecls::callable_stored_on`), a display does not.
         Step::new(
             "a call of a library class's method",
             vec![Action::Create("pkg/libsub_fetch.py", FETCH.to_owned())],

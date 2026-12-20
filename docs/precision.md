@@ -215,9 +215,11 @@ Exact claims hold in every run consistent with ten assumptions:
   attribute that the project stores into the instances of a subclass. A store of a name the catalog
   says a library class's methods look up (R3) binds it on that class and its instances, also into
   the class of the same name in the library's package that no catalog row names, which may be the
-  same class under another import path, and a value that may be a callable stored under such a name
-  through a receiver of no project class (no annotation, `Any`, a protocol, a library class) may bind
-  it on any of them. A class decorator in the
+  same class under another import path, and a value stored under such a name through a receiver of no
+  project class (no annotation, `Any`, a protocol) may bind it on any of them, and through an
+  instance of a library class on those that may be objects of that class: any
+  value under a name the library reads (a dict of adapters, a connection pool), and one that may be a
+  callable under the name of the method called or of the constructor. A class decorator in the
   project binds the class's name to what it returns, which is the class only where every return of
   the decorator returns its parameter, and a project `__new__` along the class's MRO may return an
   object of another class or one an earlier call made: a method, property or `__call__` run on an

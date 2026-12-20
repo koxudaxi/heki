@@ -17912,7 +17912,11 @@ impl BlindCall {
         };
         // A value a module stores under the name through a receiver of no project class may be
         // what the lookup finds first.
-        let complete = complete && !project.any_callable_stored_untyped(method, asker);
+        let objects = || match exact {
+            true => vec![class.to_owned()],
+            false => project.value_classes(class),
+        };
+        let complete = complete && !project.callable_stored_on(method, objects, asker);
         let (targets, binds) = callee.into_project()?;
         let mut callees = Vec::new();
         for callee in targets {
