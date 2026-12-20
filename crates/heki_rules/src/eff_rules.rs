@@ -1953,6 +1953,8 @@ impl Boundary {
             Some(class) => {
                 self.allows_named(cx, class, cx.decls.class_qualname(class).unwrap_or(class))
             }
+            // A call heki knows only by its declaration runs no method an entry could name.
+            None if site.project_callees().is_empty() => site.declared().is_empty(),
             None => (site.project_callees().iter()).all(|bc| self.allows_callee(&bc.callee)),
         }
     }
@@ -2726,10 +2728,7 @@ pub(crate) fn eff201(
     let call_edges = OnceLock::new();
     let boundaries = boundaries(cx, &call_edges)?;
     let sites = cx.sites_by_caller();
-    let references = if boundaries
-        .iter()
-        .any(|b| b.calls && b.references != References::Ignored)
-    {
+    let references = if boundaries.iter().any(|b| b.calls) {
         cx.reference_sites_by_caller()
     } else {
         Cow::default()

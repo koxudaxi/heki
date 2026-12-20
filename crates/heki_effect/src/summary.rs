@@ -1310,6 +1310,19 @@ impl ReadOn {
     }
 }
 
+/// How a site uses the member a protocol declares ([`Extractor::declared_site`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Declared {
+    /// A call of a method.
+    Called,
+    /// A read of a property, which calls its getter.
+    Getter,
+    /// An operator or a builtin running a special method.
+    Special,
+    /// A method handed on.
+    HandedOn,
+}
+
 /// Which classes a write under a name heki cannot read may add an attribute to
 /// ([`Unresolved::Name`] rather than [`Unresolved::Existing`]).
 #[derive(Debug, Clone, Copy)]
@@ -2049,6 +2062,8 @@ struct Extractor<'a> {
     /// The walks of [`Self::reference_sites`] passed their budget: the function hands on
     /// project functions heki does not list.
     references_open: bool,
+    /// The calls heki knows only by a declaration ([`Dispatch::declared_call`]).
+    declared_calls: Vec<CallSite>,
     /// `(call, argument)`: a callable a library API runs (`Self::handed_callable`), and the one
     /// each `functools.partial` object it is holds, by the call handing it over.
     handed: FxHashSet<(VarId, VarId)>,
@@ -2604,6 +2619,7 @@ impl<'a> Extractor<'a> {
                 || opt_in.task_scopes
                 || contracts.is_some_and(|c| c.references()),
             references_open: false,
+            declared_calls: Vec::new(),
             handed: FxHashSet::default(),
             raised: FxHashSet::default(),
             external: Vec::new(),
@@ -5123,6 +5139,7 @@ impl<'a> Extractor<'a> {
         if self.contracts.is_some_and(|c| c.reference_bases()) {
             references.extend(self.base_sites());
         }
+        references.append(&mut self.declared_calls);
         if self.opt_in.kept_values {
             self.kept_value_points();
         }
@@ -6604,7 +6621,8 @@ impl<'a> Extractor<'a> {
             _ => Vec::new(),
         };
         if constructs.is_none() && callees.is_empty() {
-            return None;
+            let (recv, name) = self.bound_method(var)?;
+            return self.declared_site(recv, &name, span, Declared::HandedOn);
         }
         let attr = match self.defs.get(&var).map(|d| &d.kind) {
             Some(InstKind::AttrLoad { attr, .. }) => Some(attr.as_str()),
@@ -9412,6 +9430,9 @@ impl<'a> Extractor<'a> {
     ) {
         self.alternative_calls.insert((bb, index));
         let alternatives = self.callable_alternatives(alternatives, call);
+        if !(alternatives.iter()).any(|(a, _)| matches!(a.callee, Callee::Project(..))) {
+            self.called_by_declaration(name, call);
+        }
         // A target is left out only beside a target that runs (`Self::held_alternatives`): not
         // once the call can take none of those.
         let runs = (alternatives.iter()).any(|(a, out)| !out && a.callee != Callee::Unresolved);
@@ -9890,7 +9911,7 @@ impl<'a> Extractor<'a> {
     /// The methods instruction `kind` (`None` for the block's end) runs on its operands and
     /// the values a getter reads. An iterable's item keeps the iterable's provenance.
     fn implicit_calls_at(
-        &self,
+        &mut self,
         bb: BlockId,
         kind: Option<&InstKind>,
         methods: impl IntoIterator<Item = ImplicitMethod>,
@@ -9944,7 +9965,13 @@ impl<'a> Extractor<'a> {
                     let gives = matches!(kind, Some(InstKind::SubscriptLoad { obj, .. }) if *obj == s.value)
                         || matches!(kind, Some(InstKind::IterNext { .. }));
                     let gives = gives.then_some(ReturnStep::ITSELF);
-                    for callee in self.cx.special_method_targets(val, s.methods) {
+                    let callees = self.cx.special_method_targets(val, s.methods);
+                    if callees.is_empty() {
+                        // The first of them the protocol declares is the one Python runs.
+                        (s.methods.iter())
+                            .any(|m| self.declared_call(s.value, m, span, Declared::Special));
+                    }
+                    for callee in callees {
                         calls.push(ImplicitCall {
                             getter: None,
                             gives,
@@ -10129,7 +10156,11 @@ impl<'a> Extractor<'a> {
         attr: &str,
         span: Span,
     ) {
-        let Some(callee) = self.cx.resolve_attr_load(self.val(obj), attr) else {
+        let callee = self.cx.resolve_attr_load(self.val(obj), attr);
+        if matches!(callee, None | Some(Callee::TooMany(_))) {
+            self.declared_call(obj, attr, span, Declared::Getter);
+        }
+        let Some(callee) = callee else {
             return;
         };
         let (recv, recv_is_self) = self.receiver(obj, bb);
@@ -11938,6 +11969,9 @@ impl<'a> Extractor<'a> {
         if self.opt_in.imports && matches!(callee, Callee::Unresolved | Callee::TooMany(_)) {
             self.maybe_import_by_name(bb, name, call);
         }
+        if self.one_of.is_none() && !matches!(callee, Callee::Project(..)) {
+            self.called_by_declaration(name, call);
+        }
         let sites_before = self.sites.len();
         let made = self.call(bb, &callee, call);
         if self.sites.len() > sites_before {
@@ -13143,6 +13177,7 @@ impl<'a> Extractor<'a> {
             item_loops
         };
         let declared = through.and_then(|(p, name)| project.mro_method(&p, &name));
+        let declared = declared.into_iter().collect();
         (receiver.is_some() || !providers.is_empty() || protocol.is_some() || item_loops != 0).then(
             || {
                 Box::new(Dispatch {
@@ -13156,11 +13191,89 @@ impl<'a> Extractor<'a> {
                     item_loops,
                     item_overrides,
                     declared,
+                    declared_call: false,
                     protocol,
                     recv_params: 0,
                 })
             },
         )
+    }
+
+    /// The methods the project protocols `recv` is typed with declare under `name`, one per
+    /// protocol of a union. A class beside them is passed over, as it is where implementations
+    /// run (`c: Closer | IO[str]`): one with a method heki models makes a call site. Off a class
+    /// object (`type(c)`) a property is the property itself, and an operator the metaclass's.
+    fn declarations(&self, recv: VarId, name: &str, how: Declared) -> Vec<FuncKey> {
+        let project = self.cx.project;
+        let protocols: Vec<String> = match self.val(recv).map(Val::closed) {
+            Some(Val::Inst(class, _)) => vec![class.clone()],
+            Some(Val::Union(classes)) => classes.iter().cloned().collect(),
+            _ if matches!(how, Declared::Getter | Declared::Special) => Vec::new(),
+            _ => self.protocol_type_of(recv).into_iter().collect(),
+        };
+        (protocols.iter())
+            .filter(|p| project.protocol_declares(p, name))
+            .filter_map(|p| project.mro_method(p, name))
+            .collect()
+    }
+
+    /// The site, with no callees, of a use at `span` of the member `name` of `recv` that heki
+    /// knows only by the declarations of protocols ([`Self::declarations`]), when a contract
+    /// judges calls and they declare what `how` uses.
+    fn declared_site(
+        &self,
+        recv: VarId,
+        name: &str,
+        span: Span,
+        how: Declared,
+    ) -> Option<CallSite> {
+        if !self.contracts.is_some_and(|c| c.declared_calls()) {
+            return None;
+        }
+        let declared = self.declarations(recv, name, how);
+        let fits = |k: &FuncKey| {
+            let decl = self.cx.project.function_decl(k);
+            decl.is_some_and(|d| d.reads_as_property()) == (how == Declared::Getter)
+        };
+        if declared.is_empty() || !declared.iter().all(fits) {
+            return None;
+        }
+        let protocol = (self.typed_protocol(recv)).or_else(|| self.protocol_type_of(recv));
+        let dispatch = Dispatch {
+            declared,
+            declared_call: how != Declared::HandedOn,
+            protocol,
+            recv_params: self.origin(recv).may_params,
+            ..Dispatch::default()
+        };
+        Some(CallSite {
+            dispatch: Some(Box::new(dispatch)),
+            ..self.handed_site(span, self.shape.loop_depth(self.pos.0), Vec::new(), None)
+        })
+    }
+
+    /// Keep a call heki knows only by a declaration ([`Self::declared_site`]). Returns whether it
+    /// is one.
+    fn declared_call(&mut self, recv: VarId, name: &str, span: Span, how: Declared) -> bool {
+        let site = self.declared_site(recv, name, span, how);
+        let is_one = site.is_some();
+        self.declared_calls.extend(site);
+        is_one
+    }
+
+    /// Keep the call `call` of `name` ([`Self::call_inst`]), which runs no implementation heki
+    /// lists, by the declaration of the protocol its receiver is typed with.
+    fn called_by_declaration(&mut self, name: &str, call: &Call<'_>) {
+        if !self.contracts.is_some_and(|c| c.declared_calls()) {
+            return;
+        }
+        let method = match call.value {
+            Some(value) => self.bound_method(value),
+            None => call.recv_var.map(|recv| (recv, name.to_owned())),
+        };
+        if let Some((recv, name)) = method {
+            self.declared_call(recv, &name, call.span, Declared::Called);
+        }
     }
 
     /// The classes `call`'s receiver holds an instance of one of: the class of a union the call
@@ -13542,6 +13655,14 @@ impl<'a> Extractor<'a> {
                 None,
             );
         }
+        // A generator function's body runs where what it returns is iterated, and an `async
+        // def`'s where its coroutine is awaited: a callee calling it without awaiting runs neither.
+        // A function an offloading decorator runs on a worker gets the worker's site below.
+        let cx = self.cx;
+        let body_runs = |key: &FuncKey| {
+            (cx.project.function_decl(key))
+                .is_some_and(|d| !d.is_generator && (!d.is_async || awaited))
+        };
         let Callee::Project(targets, _) = &callee else {
             if member.is_none()
                 && runner != Runner::Helper
@@ -13550,14 +13671,19 @@ impl<'a> Extractor<'a> {
             {
                 self.note_blind_callable(bb, target, &callee, (call, runner));
             }
+            // The API calls the bound method: no reference hands it on.
+            if self.contracts.is_some_and(|c| c.declared_calls())
+                && let Some((recv, name)) = self.bound_method(target)
+                && member.is_none()
+                && (runner != Runner::Helper
+                    || (self.declarations(recv, &name, Declared::Called).iter()).all(body_runs))
+                && self.declared_call(recv, &name, call.span, Declared::Called)
+            {
+                self.handed.extend(call.dst.map(|dst| (dst, callable)));
+                self.handed
+                    .extend(partial.iter().flat_map(|p| p.calls.iter().copied()));
+            }
             return None;
-        };
-        // A generator function's body runs where what it returns is iterated, and an `async
-        // def`'s where its coroutine is awaited: a callee calling it without awaiting runs neither.
-        // A function an offloading decorator runs on a worker gets the worker's site below.
-        let body_runs = |key: &FuncKey| {
-            (self.cx.project.function_decl(key))
-                .is_some_and(|d| !d.is_generator && (!d.is_async || awaited))
         };
         if runner == Runner::Helper && !targets.iter().all(body_runs) {
             return None;

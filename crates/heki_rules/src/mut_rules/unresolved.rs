@@ -10,7 +10,7 @@
 //! ratchets them down as annotations and refactorings make the accesses visible to the typed
 //! rules.
 
-use super::call_owners::CallOwnerRule;
+use super::call_owners::{CallOwnerRule, calls_of};
 use super::{
     Accessed, Allowance, AllowedExamples, ClassMembers, ContractTarget, Entering, FamilyMembers,
     MemberNames, Membership, MergedReports, Named, OwnerRule, ReadOwnerRule, UnresolvedMode,
@@ -19,7 +19,7 @@ use super::{
 use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
-use heki_effect::{Access, ClassObjectOf, Construction, FuncKey, Unresolved};
+use heki_effect::{Access, Asker, ClassObjectOf, Construction, FuncKey, Unresolved};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::path::Path;
@@ -373,6 +373,17 @@ pub(super) fn mut207(
         return;
     }
     let sites = cx.sites_by_caller();
+    let references = cx.reference_sites_by_caller();
+    // `MUT204` judges `type(h)._m()` by the declaration of the protocol typing `h`, as `h._m()`.
+    let by_declaration = |rule: &CallOwnerRule<'_>, key: &FuncKey, span: Span| {
+        let here = references.get(key).into_iter().flatten().map(|(_, s)| s);
+        here.filter(|s| s.is_declared_call() && s.span == span)
+            .any(|s| {
+                let listed = (s.receiver_protocol())
+                    .and_then(|p| cx.decls.protocol_implementers(p, Asker::Tests));
+                listed.is_some() && !rule.targets.called(cx.decls, s).is_empty()
+            })
+    };
     // An object of unknown class is no class's own `self`.
     let no_class = FxHashSet::default();
     let mut classified: FxHashMap<(usize, &FuncKey, u64, &str), Vec<usize>> = FxHashMap::default();
@@ -437,6 +448,7 @@ pub(super) fn mut207(
                 if hits.is_empty()
                     || through_allowed_protocol(cx, &rule.allowance, a.protocol.as_deref(), &a.name)
                     || (rule.allowance).allows_decorator_call(cx, key, a.span)
+                    || by_declaration(rule, key, a.span)
                 {
                     continue;
                 }
@@ -501,7 +513,7 @@ pub(super) fn mut207(
     reports.emit(cx, ("MUT207", "allowed callers"), out, |examples| {
         let allowances = strict.iter().map(|&(c, r)| (c, &r.allowance));
         for (key, path, _, placed) in placed_functions(cx, allowances, |_| true) {
-            for &(_, site) in sites.get(key).into_iter().flatten() {
+            for &(_, site) in calls_of(&sites, &references, key) {
                 for &contract in &placed {
                     let rule = &rules[contract];
                     let called = rule.targets.called(cx.decls, site).into_iter().flatten();

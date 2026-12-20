@@ -741,8 +741,15 @@ pub struct Dispatch {
     /// The method a project protocol declares, when the receiver is typed with the protocol
     /// (`h._helper()` with `h: Host`): the call contracts judge the call by that declaration,
     /// the type the code calls it through, while the callees are the implementations it runs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub declared: Option<FuncKey>,
+    /// Several only where heki lists no implementation ([`Self::declared_call`]): one per
+    /// protocol of a union.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared: Vec<FuncKey>,
+    /// A call heki knows only by [`Self::declared`], as no analyzed class implements the protocol
+    /// or too many do. What it runs is unknown, so it is no call site: it is kept among the
+    /// references ([`FileSummary::reference_sites`]), for the call contracts alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub declared_call: bool,
     /// The project protocol the receiver is typed with, when it declares the method
     /// (`pkg.Host` of `h.build()` with `h: Host`), as the receiver expression tells it: a static
     /// method binds no receiver to a parameter, and a class method binds the class, so the
@@ -4294,8 +4301,13 @@ impl CallSite {
 
 impl CallSite {
     /// The method the protocol typing the receiver declares ([`Dispatch::declared`]).
-    pub fn declared(&self) -> Option<&FuncKey> {
-        self.dispatch.as_ref()?.declared.as_ref()
+    pub fn declared(&self) -> &[FuncKey] {
+        (self.dispatch.as_deref()).map_or(&[], |d| d.declared.as_slice())
+    }
+
+    /// Whether the reference site is a call ([`Dispatch::declared_call`]).
+    pub fn is_declared_call(&self) -> bool {
+        self.dispatch.as_ref().is_some_and(|d| d.declared_call)
     }
 
     /// The methods of the type the receiver is typed with that the call runs through it: the
@@ -4306,9 +4318,9 @@ impl CallSite {
     /// overrides the method of: the callees are what the call runs.
     pub fn through_type(&self) -> impl Iterator<Item = &FuncKey> {
         let dispatch = self.dispatch.as_deref();
-        let declared = dispatch.and_then(|d| d.declared.as_ref());
+        let declared = self.declared();
         let overridden = dispatch.filter(|d| {
-            declared.is_none()
+            declared.is_empty()
                 && !d.of_union
                 && (!d.providers.is_empty() || !d.item_overrides.is_empty())
         });
@@ -4319,7 +4331,7 @@ impl CallSite {
                 (!provided && d.item_overrides.binary_search(&i).is_err()).then_some(&bc.callee)
             })
         });
-        declared.into_iter().chain(own)
+        declared.iter().chain(own)
     }
 
     /// Parameters of the caller the receiver of a class method's or a static method's call may be
@@ -4435,8 +4447,9 @@ pub struct FileSummary {
     /// The references handing a project function, method, or class on to be called later
     /// (passed, stored, returned, yielded, or raised), each as the site of what calling the
     /// value calls, at the load (local, IR-free; empty unless a call contract sets
-    /// `references = "calls"`, [`Contracts::references`]). None is a call: no call edge,
-    /// effect, or binding comes from them.
+    /// `references = "calls"`, [`Contracts::references`]), and the calls heki knows only by a
+    /// declaration ([`Dispatch::declared_call`]). No call edge, effect, or binding comes from
+    /// them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reference_sites: Vec<CallSite>,
     /// Declarations other modules need for name and receiver resolution (shared with the

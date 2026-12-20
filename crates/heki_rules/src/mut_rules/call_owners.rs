@@ -17,8 +17,8 @@ use crate::allowance_uses::AllowanceUses;
 use crate::allowance_uses::par;
 use crate::patterns::{ModuleIndex, PartIndex};
 use crate::{
-    CheckContext, DottedPattern, RuleConfigError, def_spellings, last_name, module_of,
-    split_last_dot,
+    CheckContext, DottedPattern, RuleConfigError, SitesByCaller, def_spellings, last_name,
+    module_of, split_last_dot,
 };
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
@@ -127,8 +127,8 @@ impl CallTargets {
     /// ([`CallSite::module_member`]), the class it constructs, or every candidate the target
     /// names.
     pub(crate) fn called_at(&self, i: usize, site: &CallSite) -> Vec<String> {
-        if let Some(declared) = site.declared() {
-            return vec![declared.fqn()];
+        if !site.declared().is_empty() {
+            return site.declared().iter().map(FuncKey::fqn).collect();
         }
         if let Some(member) = site.module_member.as_deref()
             && self.functions.matchers[i].names_def(&member.fqn(), &member.qualname)
@@ -247,8 +247,8 @@ fn receiver_classes(bc: &BoundCallee) -> impl Iterator<Item = &str> {
 /// receiver declares ([`CallSite::declared`]), else the project functions it may call.
 fn judged_callees(site: &CallSite) -> Box<dyn Iterator<Item = &FuncKey> + '_> {
     match site.declared() {
-        Some(declared) => Box::new(std::iter::once(declared)),
-        None => Box::new(site.project_callees().iter().map(|bc| &bc.callee)),
+        [] => Box::new(site.project_callees().iter().map(|bc| &bc.callee)),
+        declared => Box::new(declared.iter()),
     }
 }
 
@@ -476,15 +476,18 @@ impl FunctionMatchers {
     /// ascending: those it satisfies, and for the method the protocol typing the receiver
     /// declares, also those of the classes implementing the protocol ([`Self::through_protocol`]).
     fn judging(&self, decls: &ProjectDecls, site: &CallSite) -> Vec<Vec<usize>> {
-        let Some(declared) = site.declared() else {
+        if site.declared().is_empty() {
             let callees = site.project_callees().iter();
             return callees.map(|bc| self.calling(bc)).collect();
+        }
+        let naming = |declared: &FuncKey| {
+            let mut found = self.matching(declared);
+            found.extend(self.through_protocol(decls, site));
+            found.sort_unstable();
+            found.dedup();
+            found
         };
-        let mut found = self.matching(declared);
-        found.extend(self.through_protocol(decls, site));
-        found.sort_unstable();
-        found.dedup();
-        vec![found]
+        site.declared().iter().map(naming).collect()
     }
 
     /// The `Class.method` matchers a call through a value typed with a project protocol that
@@ -732,10 +735,8 @@ pub(crate) fn called_members(targets: &CallTargets, group: &[usize], site: &Call
 /// The callee shown for `site` in a call chain: the constructed class or the first candidate.
 pub(crate) fn site_callee(site: &CallSite) -> String {
     site.constructs.clone().unwrap_or_else(|| {
-        site.project_callees()
-            .first()
-            .map(|bc| bc.callee.fqn())
-            .unwrap_or_default()
+        let callees = site.project_callees().iter().map(|bc| &bc.callee);
+        (callees.chain(site.declared()).next()).map_or_else(String::new, FuncKey::fqn)
     })
 }
 
@@ -747,7 +748,7 @@ pub(crate) fn call_verb(site: &CallSite, reference: bool) -> &'static str {
         "subclasses"
     } else if site.is_read {
         "reads"
-    } else if reference {
+    } else if reference && !site.is_declared_call() {
         "hands on"
     } else if site.constructs.is_some() {
         "constructs"
@@ -761,11 +762,10 @@ pub(crate) fn call_verb(site: &CallSite, reference: bool) -> &'static str {
 /// protocol, and the method is the protocol's declaration ([`CallSite::declared`]) or, for a
 /// reference, which keeps none, the one the site names.
 fn through_allowed_protocol(cx: &CheckContext<'_>, allowance: &Allowance, site: &CallSite) -> bool {
-    let (Some(bc), Some(protocol)) = (site.project_callees().first(), site.receiver_protocol())
+    let (Some(method), Some(protocol)) = (judged_callees(site).next(), site.receiver_protocol())
     else {
         return false;
     };
-    let method = site.declared().unwrap_or(&bc.callee);
     let name = method
         .qualname
         .rsplit('.')
@@ -789,10 +789,22 @@ fn receiver_params(site: &CallSite) -> u64 {
     if site.constructs.is_some() {
         return 0;
     }
-    site.project_callees()
-        .first()
-        .and_then(|bc| bc.params.first())
-        .map_or(0, |o| o.may_params)
+    match site.project_callees() {
+        [] => site.recv_params(),
+        [bc, ..] => bc.params.first().map_or(0, |o| o.may_params),
+    }
+}
+
+/// The calls the function `key` makes: its call sites, and the calls heki knows only by a
+/// declaration, which are among the reference sites ([`CallSite::is_declared_call`]).
+pub(super) fn calls_of<'t, 'a>(
+    sites: &'t SitesByCaller<'a>,
+    references: &'t SitesByCaller<'a>,
+    key: &FuncKey,
+) -> impl Iterator<Item = &'t (&'a Path, &'a CallSite)> {
+    let declared = references.get(key).into_iter().flatten();
+    let declared = declared.filter(|(_, site)| site.is_declared_call());
+    sites.get(key).into_iter().flatten().chain(declared)
 }
 
 /// A call (or a reference) of targets of a `call-owners` contract, made in `caller`, as its
@@ -970,11 +982,7 @@ pub(crate) fn mut204<'c>(
     let sites = cx.sites_by_caller();
     // Asked once per run, as `mut203` does.
     let delegations = Delegations::default();
-    let references = if rules.iter().any(|r| r.references != References::Ignored) {
-        cx.reference_sites_by_caller()
-    } else {
-        Cow::default()
-    };
+    let references = cx.reference_sites_by_caller();
     let mut callers: Vec<&FuncKey> = sites.keys().chain(references.keys()).copied().collect();
     callers.sort();
     callers.dedup();
@@ -1135,7 +1143,7 @@ pub(crate) fn mut204<'c>(
                     examples.add((&c, name), key, path);
                 }
             }
-            for &(_, site) in sites.get(key).into_iter().flatten() {
+            for &(_, site) in calls_of(&sites, &references, key) {
                 for (c, groups) in contracts.called(cx.decls, site) {
                     let rule = &rules[c];
                     if placed.binary_search(&c).is_err() {

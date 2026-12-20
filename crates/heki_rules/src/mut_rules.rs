@@ -3913,7 +3913,7 @@ impl Handover {
     fn hands_over(self, c: &Caller<'_>) -> bool {
         match self {
             Self::Every => true,
-            Self::ByImplementation => c.site.declared().is_none(),
+            Self::ByImplementation => c.site.declared().is_empty(),
         }
     }
 }
@@ -5242,9 +5242,11 @@ impl References {
         }
     }
 
-    /// Whether the reference site `site` counts as a call.
+    /// Whether the reference site `site` counts as a call, or is one
+    /// ([`CallSite::is_declared_call`]).
     pub(crate) fn counts(self, site: &CallSite) -> bool {
         match self {
+            _ if site.is_declared_call() => true,
             Self::Ignored => false,
             Self::Calls => !site.is_base && !site.is_read,
             Self::CallsAndBases => !site.is_read,
