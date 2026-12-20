@@ -20055,3 +20055,52 @@ fn a_walk_mirrors_home_doubling_its_places_stays_within_its_budget() {
         "{found:?}"
     );
 }
+
+/// A frozen model and `functions` pairs of functions reading its configuration through `names`
+/// conditional aliases: one given it as a parameter, one reading it from the class and passing it
+/// on. With `changed`, the last alias of the last function given it unfreezes the model.
+fn aliased_configurations(functions: usize, names: usize, changed: bool) -> String {
+    let uses: String = (0..names)
+        .map(|i| {
+            let next = i + 1;
+            format!("    c{next} = c{i} if flags[{i}] else c0\n    print(c{next}.get(\"k{i}\"))\n")
+        })
+        .collect();
+    let mut text = String::from(
+        "from pydantic import BaseModel, ConfigDict\n\n\nclass Row(BaseModel):\n    \
+         model_config = ConfigDict(frozen=True)\n    value: int = 0\n\n\n\
+         def store(row: Row) -> None:\n    row.value = 1\n",
+    );
+    for k in 0..functions {
+        let change = match changed && k + 1 == functions {
+            true => format!("    c{names}[\"frozen\"] = False\n"),
+            false => String::new(),
+        };
+        text.push_str(&format!(
+            "\n\ndef describe_{k}(c0: ConfigDict, flags: list[bool]) -> None:\n{uses}{change}\
+             \n\ndef show_{k}(flags: list[bool]) -> None:\n    c0 = Row.model_config\n    \
+             describe_{k}(c0, flags)\n{uses}"
+        ));
+    }
+    text
+}
+
+/// Whether a function changes a model's configuration walks the names holding it once each: the
+/// store stays refused when every name only reads it, and the last name's change is found.
+#[test]
+fn a_configuration_held_by_many_names_is_followed_in_linear_steps() {
+    for changed in [false, true] {
+        let found = check_linear(800, |names| {
+            let p = Project::new(&format!("bounds_configuration_{changed}_{names}"));
+            p.write(
+                "pyproject.toml",
+                "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"value\"\n\
+                 targets = [\"m.Row.value\"]\nallowed-writers = [\"m.describe_0\"]\n",
+            )
+            .write("m.py", &aliased_configurations(4, names, changed));
+            p
+        });
+        let written = found.iter().any(|d| d["rule_code"] == "MUT201");
+        assert_eq!(written, changed, "{found:?}");
+    }
+}

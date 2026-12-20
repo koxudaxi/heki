@@ -4652,8 +4652,12 @@ These are not seen by default:
   `NamedTuple` or a frozen dataclass (also through `setattr` and `delattr`), and an annotated
   public field of a frozen pydantic model. A subclass that unfreezes the model or defines
   `__setattr__` makes it a write again, and so does a second `class` statement of the same name
-  (`if TYPE_CHECKING:`) or a `model_config` replaced after the class body. `object.__setattr__`,
-  a `cached_property` and a change in place of what the field holds (also by `+=`) are writes.
+  (`if TYPE_CHECKING:`), a `model_config` replaced after the class body or changed in place
+  (`Settings.model_config["frozen"] = False`), also by a function given the configuration, or a
+  subclass of the `NamedTuple` whose body binds the field to a value (`value = 0`). A
+  configuration kept in a container or an attribute counts as changed, as heki does not follow it
+  there. `object.__setattr__`, a `cached_property` and a change in place of what the field holds
+  (also by `+=`) are writes.
 
 ### Removed keys
 

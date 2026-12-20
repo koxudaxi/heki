@@ -2862,3 +2862,465 @@ fn a_store_the_class_refuses_writes_nothing() {
     .collect();
     assert_eq!(reported(&p, &[], "pkg/refused.py"), expected);
 }
+
+/// A module of `allowed-writers` with classes that refuse a store, each with the code that lets
+/// it through again, or that looks as if it did.
+const LETTING: &str = r#"import sys
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, NamedTuple
+
+from pydantic import BaseModel, ConfigDict
+
+
+class Hidden(NamedTuple):
+    value: int
+
+
+class Hiding(Hidden):
+    value = 0
+
+
+class Mixed(NamedTuple):
+    value: int
+
+
+class Mixin:
+    value = 0
+
+
+class Mixing(Mixin, Mixed):
+    pass
+
+
+class Kept(NamedTuple):
+    value: int
+
+
+class Annotating(Kept):
+    value: int
+
+
+class Slotted(Kept):
+    __slots__ = ()
+    value = 0
+
+
+class Listed(Kept, Sequence):
+    __slots__ = ()
+    value = 0
+
+
+class Slots(NamedTuple):
+    value: int
+
+
+class Sometimes(Slots):
+    if sys.version_info < (3, 11):
+        __slots__ = ()
+    value = 0
+
+
+class Checked(Kept):
+    if TYPE_CHECKING:
+        value = 0
+
+
+class Behind(Kept, Mixin):
+    pass
+
+
+class Item(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    value: int = 0
+
+
+Item.model_config["frozen"] = False
+
+
+class Popped(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    value: int = 0
+
+    @classmethod
+    def thaw(cls) -> None:
+        config = cls.model_config
+        config.pop("frozen")
+
+
+class Updated(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    value: int = 0
+
+
+Updated.model_config.update({"frozen": False})
+
+
+class Handed(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    value: int = 0
+
+
+def thaw(config: ConfigDict) -> None:
+    config["frozen"] = False
+
+
+thaw(Handed.model_config)
+
+
+class InBody(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    model_config["frozen"] = False
+    value: int = 0
+
+
+class Elsewhere(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    value: int = 0
+
+
+class Titled(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    model_config["title"] = "titled"
+    value: int = 0
+
+
+Titled.model_config["title"] = "Titled"
+Titled.model_config.update(title="titled", frozen=True)
+Titled.model_config["frozen"] = True
+Titled.model_config.setdefault("frozen", False)
+OPEN = dict(Titled.model_config)
+OPEN["frozen"] = False
+OPEN.update(Titled.model_config)
+"#;
+
+/// Another module changing the configuration of a model in place.
+const THAWING: &str = r#"from pkg.letting import Elsewhere
+
+Elsewhere.model_config["frozen"] = False
+"#;
+
+const LET: &str = r#"from pkg.letting import (
+    Behind,
+    Elsewhere,
+    Handed,
+    Hidden,
+    InBody,
+    Item,
+    Kept,
+    Mixed,
+    Popped,
+    Slots,
+    Titled,
+    Updated,
+)
+
+
+def stores_a_field_a_subclass_hides(h: Hidden) -> None:
+    h.value = 1
+
+
+def sets_a_field_a_subclass_hides(h: Hidden) -> None:
+    setattr(h, "value", 1)
+
+
+def stores_a_field_a_mixin_hides(m: Mixed) -> None:
+    m.value = 1
+
+
+def stores_a_field_a_subclass_hides_on_some_versions(s: Slots) -> None:
+    s.value = 1
+
+
+def stores_a_field_no_subclass_hides(k: Kept) -> None:
+    k.value = 1
+
+
+def stores_a_field_a_mixin_after_the_tuple_names(b: Behind) -> None:
+    b.value = 1
+
+
+def stores_on_a_model_thawed_by_key(i: Item) -> None:
+    i.value = 1
+
+
+def deletes_from_a_model_thawed_by_key(i: Item) -> None:
+    del i.value
+
+
+def stores_on_a_model_thawed_through_an_alias(p: Popped) -> None:
+    p.value = 1
+
+
+def stores_on_a_model_thawed_by_an_update(u: Updated) -> None:
+    u.value = 1
+
+
+def stores_on_a_model_thawed_by_a_helper(h: Handed) -> None:
+    h.value = 1
+
+
+def stores_on_a_model_thawed_in_its_body(i: InBody) -> None:
+    i.value = 1
+
+
+def stores_on_a_model_thawed_by_another_module(e: Elsewhere) -> None:
+    e.value = 1
+
+
+def stores_on_a_model_that_stays_frozen(t: Titled) -> None:
+    t.value = 1
+"#;
+
+/// A class that refuses a store may let it through again: a class before the `NamedTuple` along
+/// the MRO binds the field to a value, which hides the tuple's read-only descriptor, or code
+/// changes `frozen` in the configuration of a pydantic model in place, which each store reads.
+/// The store is then a write. It stays none where the subclass only annotates the field, binds
+/// it for type checkers alone, has no `__dict__` to keep it in, or names the mixin after the
+/// tuple, and where the code reads or copies the configuration, changes another key of it, or
+/// sets `frozen` to `True`.
+#[test]
+fn a_store_a_class_lets_through_again_is_a_write() {
+    let targets = [
+        "Hidden",
+        "Mixed",
+        "Kept",
+        "Item",
+        "Popped",
+        "Updated",
+        "Handed",
+        "InBody",
+        "Elsewhere",
+        "Titled",
+        "Slots",
+    ]
+    .map(|class| format!("\"{class}.value\""))
+    .join(", ");
+    let config = format!(
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"values\"\ntargets = [{targets}]\n\
+         allowed-writers = [\"pkg.letting.*\"]\n"
+    );
+    let p = Project::new("let_through_stores");
+    p.write("pyproject.toml", &config)
+        .write("pkg/__init__.py", "")
+        .write("pkg/letting.py", LETTING)
+        .write("pkg/thawing.py", THAWING)
+        .write("pkg/let.py", LET);
+    let expected: BTreeSet<(String, String)> = [
+        "stores_a_field_a_subclass_hides",
+        "sets_a_field_a_subclass_hides",
+        "stores_a_field_a_mixin_hides",
+        "stores_a_field_a_subclass_hides_on_some_versions",
+        "stores_on_a_model_thawed_by_key",
+        "deletes_from_a_model_thawed_by_key",
+        "stores_on_a_model_thawed_through_an_alias",
+        "stores_on_a_model_thawed_by_an_update",
+        "stores_on_a_model_thawed_by_a_helper",
+        "stores_on_a_model_thawed_in_its_body",
+        "stores_on_a_model_thawed_by_another_module",
+    ]
+    .into_iter()
+    .map(|q| (q.to_owned(), "MUT201".to_owned()))
+    .collect();
+    assert_eq!(reported(&p, &[], "pkg/let.py"), expected);
+}
+
+/// What code may do with the configuration of the frozen pydantic model `M`, and whether the
+/// model may take a store of its field after it: it may once the configuration is in a container
+/// or among `*args`, where heki does not follow it.
+const CONFIG_USES: &[(&str, bool)] = &[
+    ("M.model_config.clear()", true),
+    ("del M.model_config[\"frozen\"]", true),
+    ("M.model_config.update(OPEN)", true),
+    ("M.model_config.update(OPTIONS)", true),
+    ("M.model_config.update(**OPEN)", true),
+    (
+        "CONFIG_M = M.model_config\nCONFIG_M[\"frozen\"] = False",
+        true,
+    ),
+    (
+        "def merge_M() -> None:\n    config = M.model_config\n    config |= {\"frozen\": False}\n\n\nmerge_M()",
+        true,
+    ),
+    (
+        "def extend_M() -> None:\n    config = M.model_config\n    config |= OPEN\n\n\nextend_M()",
+        true,
+    ),
+    (
+        "def title_M() -> None:\n    config = M.model_config\n    config |= {\"title\": \"m\"}\n\n\ntitle_M()",
+        false,
+    ),
+    (
+        "for model in (M,):\n    model.model_config = ConfigDict(frozen=False)",
+        true,
+    ),
+    ("thaw(\"m\", config=M.model_config)", true),
+    ("pass_on(M.model_config)", true),
+    ("Tool().thaw(M.model_config)", true),
+    ("describe(M.model_config)", false),
+    ("copied(M.model_config)", false),
+    ("shown(M.model_config)", false),
+    ("wide = {**M.model_config}\nwide[\"frozen\"] = False", false),
+    ("kept = [M.model_config]\nkept[0][\"frozen\"] = False", true),
+    (
+        "kept = dict(m=M.model_config)\nkept[\"m\"][\"frozen\"] = False",
+        true,
+    ),
+    ("thaw_each(M.model_config)", true),
+    ("run(thaw_one, M.model_config)", true),
+    (
+        "def apply_M(callback) -> None:\n    callback(M.model_config)\n\n\napply_M(thaw_one)",
+        true,
+    ),
+    ("BaseModel.model_config.clear()", false),
+    (
+        "for key in (\"title\", \"frozen\"):\n    M.model_config[key] = False",
+        true,
+    ),
+    (
+        "for key in (\"title\", \"extra\"):\n    M.model_config[key] = \"m\"",
+        false,
+    ),
+    ("M.model_config[f\"fro{SUFFIX}\"] = False", true),
+    ("M.model_config[f\"title{SUFFIX}\"] = \"m\"", false),
+    ("describe(config_of(M))", false),
+    ("M.model_config.update(ConfigDict(title=\"m\"))", false),
+    (
+        "M.model_config.update(dict(title=\"m\", frozen=True))",
+        false,
+    ),
+    ("M.model_config.update(ConfigDict(frozen=False))", true),
+    ("M.model_config.update(dict(OPEN))", true),
+    ("describe(config=M.model_config)", false),
+    ("describe(**M.model_config)", false),
+    ("copy.deepcopy(M.model_config)[\"frozen\"] = False", false),
+    ("MERGED_M = M.model_config | OPEN", false),
+    ("CONFIGS_M = [M.model_config]", true),
+];
+
+const CONFIG_HELPERS: &str = r#"import copy
+
+from pydantic import BaseModel, ConfigDict
+
+OPEN: dict[str, bool] = {"frozen": False}
+OPTIONS = {"frozen": False, "title": "open"}
+SUFFIX = str("zen")
+
+
+def thaw(title: str, *, config: ConfigDict) -> None:
+    config["frozen"] = False
+
+
+def pass_on(config: ConfigDict) -> None:
+    thaw("passed", config=config)
+
+
+def describe(config: ConfigDict | None = None, **options: object) -> str:
+    known = config if config is not None else {}
+    return str(known.get("title"))
+
+
+def config_of(model: type[BaseModel]) -> ConfigDict:
+    return model.model_config
+
+
+def shown(config) -> None:
+    for key in config:
+        print(key)
+
+
+def thaw_one(config) -> None:
+    config["frozen"] = False
+
+
+def run(callback, config: ConfigDict) -> None:
+    callback(config)
+
+
+def thaw_each(*configs) -> None:
+    for config in configs:
+        config["frozen"] = False
+
+
+def copied(config) -> dict[str, object]:
+    print(len(config))
+    return dict(config)
+
+
+class Tool:
+    def thaw(self, config: ConfigDict) -> None:
+        config["frozen"] = False
+
+
+def fill(engine, values: dict[str, object]) -> None:
+    for key, value in values.items():
+        engine.model_config[key] = value
+    engine.model_config.update(values)
+"#;
+
+/// Each use of a model's configuration in [`CONFIG_USES`] makes a store on the model a write
+/// exactly where the configuration may no longer be frozen after it. A helper handed the
+/// configuration counts by what it does with that parameter, and code changing keys heki cannot
+/// read of the `model_config` of an object of no known class changes no model.
+#[test]
+fn a_use_of_a_configuration_thaws_the_model_it_may_change() {
+    let mut models = CONFIG_HELPERS.to_owned();
+    let mut uses = String::from("from pkg import models\n");
+    let mut targets = Vec::new();
+    let mut expected = BTreeSet::new();
+    for (i, (code, thaws)) in CONFIG_USES.iter().enumerate() {
+        let model = format!("M{i}");
+        models.push_str(&format!(
+            "\n\nclass {model}(BaseModel):\n    model_config = ConfigDict(frozen=True)\n    value: int = 0\n\n\n{}\n",
+            code.replace("M.", &format!("{model}.")).replace("_M", &format!("_{i}")).replace("(M,", &format!("({model},")).replace("(M)", &format!("({model})"))
+        ));
+        uses.push_str(&format!(
+            "\n\ndef use_{i}(m: models.{model}) -> None:\n    m.value = 1\n"
+        ));
+        targets.push(format!("\"{model}.value\""));
+        if *thaws {
+            expected.insert((format!("use_{i}"), "MUT201".to_owned()));
+        }
+    }
+    let p = Project::new("configuration_uses");
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+             [[tool.heki.write-owners]]\nname = \"values\"\ntargets = [{}]\n\
+             allowed-writers = [\"pkg.models.*\"]\n",
+            targets.join(", ")
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/models.py", &models)
+    .write("pkg/uses.py", &uses);
+    assert_eq!(reported(&p, &[], "pkg/uses.py"), expected, "{models}");
+}
+
+/// A function taking any pydantic model by its annotation may change the configuration of every
+/// model of the project, also under a key heki cannot read or in a helper it hands the
+/// configuration to. One that only reads it there changes none.
+#[test]
+fn a_function_taking_any_model_thaws_every_model_it_may_change() {
+    let cases = [
+        ("cls.model_config.clear()", true),
+        ("thaw(cls.model_config)", true),
+        ("model.model_config.clear()", true),
+        ("thaw(model.model_config)", true),
+        ("title(model.model_config)", false),
+        ("cls.model_config[title(cls.model_config)] = False", true),
+        ("title(cls.model_config)", false),
+        ("cls.model_config.update(title=\"m\")", false),
+    ];
+    for (i, (code, thaws)) in cases.into_iter().enumerate() {
+        let p = Project::new(&format!("any_model_configured_{i}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"value\"\ntargets = [\"Row.value\"]\nallowed-writers = [\"models.*\"]\n",
+        )
+        .write("models.py", &format!("from pydantic import BaseModel, ConfigDict\n\n\nclass Row(BaseModel):\n    model_config = ConfigDict(frozen=True)\n    value: int = 0\n\n\ndef thaw(config) -> None:\n    config[\"frozen\"] = False\n\n\ndef title(config) -> str:\n    return str(config.get(\"title\"))\n\n\ndef configure(cls: type[BaseModel], model: BaseModel) -> None:\n    {code}\n"))
+        .write("use.py", "from models import Row\n\n\ndef store(row: Row) -> None:\n    row.value = 1\n");
+        assert_eq!(!reported(&p, &[], "use.py").is_empty(), thaws, "{code}");
+    }
+}

@@ -131,6 +131,7 @@ pub(crate) mod tables {
         pub(crate) ElsewhereOnClasses = "index ProjectDecls::elsewhere.on_classes";
         pub(crate) ElsewhereOnClassesBuilt = "index ProjectDecls::elsewhere.on_classes_built";
         pub(crate) ElsewhereUnnamedOnClasses = "index ProjectDecls::elsewhere.unnamed_on_classes";
+        pub(crate) ElsewhereThawedConfigs = "index ProjectDecls::elsewhere.thawed_configs";
         pub(crate) ElsewhereHookedClasses = "index ProjectDecls::elsewhere.hooked_classes";
         pub(crate) ElsewhereStateSetOn = "index ProjectDecls::elsewhere.state_set_on";
         pub(crate) ElsewhereHookParamClasses = "index ProjectDecls::elsewhere.hook_param_classes";
@@ -1183,6 +1184,13 @@ pub struct StoresElsewhere {
     /// object holds ([`ProjectDecls::bound_on_class`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub unnamed_on_classes: BTreeSet<String>,
+    /// The classes whose pydantic configuration it may change in place under the key `frozen`
+    /// (`Settings.model_config["frozen"] = False`, `cls.model_config.pop(key)`) or replace, its
+    /// own classes included, by fqn: the project class the receiver is the class object or an
+    /// instance of, or `pydantic.BaseModel` where it may be any model
+    /// ([`ProjectDecls::model_frozen`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub thawed_configs: BTreeSet<String>,
     /// The globals of other project modules, by fqn, whose object it hands to code that may
     /// change it without changing it itself (`register(ROWS)`, `holder.rows = ROWS`,
     /// `return ROWS` after `from pkg.facts import ROWS`): the table such a global holds is
@@ -2406,6 +2414,11 @@ pub struct FunctionDecl {
     /// `setattr` (`cls.get = quiet`), whose calls [`StoresElsewhere::handed_unknown`] notes.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub stores_on_params: u64,
+    /// The parameters (bit `i < 64`) whose value, read as the configuration of a pydantic model,
+    /// the function may change under the key `frozen` or hands on (`stores::thaws_params`): what a
+    /// call handing a `model_config` there asks. Only those of functions that are no methods.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub thaws_params: u64,
     /// The parameters (bit `i`; a nested scope's captured ones at their positions) whose value
     /// the function calls on its own thread, itself, in a nested function it calls, or through
     /// a function it hands the value to ([`handed::complete`]): a call binding one to a known
@@ -2432,12 +2445,12 @@ pub struct FunctionDecl {
     pub calls_members: Option<Box<[CalledMember]>>,
 }
 
-/// [`FunctionDecl::stores_on_params`] of `f`: the parameters an attribute store or a `setattr`
-/// call of its body has as its object, unchanged. Only those of functions that are no methods
-/// are read.
-fn stores_on_params(f: &IrFunction) -> u64 {
+/// [`FunctionDecl::stores_on_params`] and [`FunctionDecl::thaws_params`] of `f`: the parameters
+/// an attribute store or a `setattr` call of its body has as its object, unchanged, and those
+/// it changes as a configuration. Only those of functions that are no methods are read.
+fn changed_params(f: &IrFunction) -> (u64, u64) {
     if f.owner_class_qualname.is_some() || f.params.is_empty() {
-        return 0;
+        return (0, 0);
     }
     let shape = FnShape::new(f);
     let param = |v: VarId| {
@@ -2465,7 +2478,7 @@ fn stores_on_params(f: &IrFunction) -> u64 {
             mask |= 1u64 << k;
         }
     }
-    mask
+    (mask, stores::thaws_params(f, &shape))
 }
 
 /// The objects one definition's decorators are bound to ([`FunctionDecl::decorator_objects`]).
@@ -4912,7 +4925,7 @@ fn model_setting(
     };
     // Pydantic refuses a class setting both; the nested `Config` decides when it is there (a
     // class, a dict display or a `ConfigDict(...)` call bound to the name).
-    match heki_ast::class_setting(text, "Config", key) {
+    match heki_ast::class_setting(text, "Config", key, heki_ir::is_read_only_builtin) {
         None => {}
         Some(heki_ast::ClassSetting::Unset { callee }) if config_dict(&callee) => {
             return ModelSetting::Unset;
@@ -4922,7 +4935,7 @@ fn model_setting(
         }
         Some(_) => return ModelSetting::Open,
     }
-    match heki_ast::class_setting(text, "model_config", key) {
+    match heki_ast::class_setting(text, "model_config", key, heki_ir::is_read_only_builtin) {
         None => ModelSetting::Unset,
         Some(heki_ast::ClassSetting::Unset { callee }) if config_dict(&callee) => {
             ModelSetting::Unset
@@ -9836,8 +9849,7 @@ impl ProjectDecls {
             let frozen = mro.iter().any(|c| {
                 self.read(|k| k.note(KeyKind::ClassFact, c));
                 self.frozen.contains(c)
-            }) || self.model_setting_of(member, PYDANTIC_MODELS, |d| &d.model_frozen)
-                == MergedSetting::Set(Some("True"));
+            }) || self.model_frozen(member, asker);
             if frozen {
                 // Only a store past the class's `__setattr__` rebinds the field.
                 return !self.attr_stored_past_guard(attr)
@@ -10078,63 +10090,97 @@ impl ProjectDecls {
     }
 
     /// Whether storing or deleting `attr` on a value of the project class `class` raises instead
-    /// of writing, on the class and on each project subclass the code `asker` names. A class
-    /// along its MRO declares `attr` as a field of a `NamedTuple` or of a frozen stdlib
-    /// dataclass, which refuse it, or its pydantic configuration is frozen and a class along
-    /// the MRO annotates `attr`, which is no private name (a frozen model stores `_cache`). The
-    /// configuration is read at each store, so no class along the MRO may bind `model_config`
-    /// after its body. No project class along the MRO binds `attr` to code without annotating
-    /// it (a property, a `cached_property`, `ClassDecl::code_attrs`, where an annotated field's
-    /// specifier call is no code) or binds `__setattr__` or `__delattr__`, in its body or after
-    /// it, and none has another `class` statement that may make it instead (`if TYPE_CHECKING:`
-    /// around a frozen one, `ClassDecl::other_bases`). `object.__setattr__` gets past the
-    /// class's own refusal, so this is the answer for a plain store, `setattr` and `delattr`
-    /// only.
+    /// of writing, on the class and on each project subclass the code `asker` names
+    /// ([`Self::instance_refuses`]). `object.__setattr__` gets past the class's own refusal, so
+    /// this is the answer for a plain store, `setattr` and `delattr` only.
     pub fn store_raises(&self, class: &str, attr: &str, asker: Asker) -> bool {
         let class = self.canonical(class);
-        if !self.is_project_class(&class) {
-            return false;
-        }
-        let refuses = |member: &String| {
-            let mro = self.mro(member);
-            let field = mro.iter().any(|c| {
+        self.is_project_class(&class)
+            && self.instance_refuses(&class, attr, asker)
+            && (self.subclasses_of(&class, asker).iter())
+                .all(|c| self.instance_refuses(c, attr, asker))
+    }
+
+    /// Whether storing or deleting `attr` on an instance of exactly the canonical project class
+    /// `class` raises, as the code `asker` names sees the class. Something along its MRO refuses
+    /// the store: the `__setattr__` of a frozen stdlib dataclass with the field `attr`, the
+    /// read-only descriptor of a `NamedTuple` field no class before the tuple hides
+    /// ([`Self::tuple_field_hidden`]), or the configuration of a frozen pydantic model
+    /// ([`Self::model_frozen`]) a class along the MRO annotates `attr` in, which is no private
+    /// name (a frozen model stores `_cache`). And nothing gets the store past it: no class
+    /// outside the project comes before that dataclass or tuple that may bind `attr` or a
+    /// `__setattr__` heki does not read, no project class along the MRO binds `attr` to code
+    /// without annotating it (a property, a `cached_property`, `ClassDecl::code_attrs`, where an
+    /// annotated field's specifier call is no code) or binds `__setattr__` or `__delattr__`, in
+    /// its body or after it, and none has another `class` statement that may make it instead
+    /// (`if TYPE_CHECKING:` around a frozen one, `ClassDecl::other_bases`).
+    fn instance_refuses(&self, class: &str, attr: &str, asker: Asker) -> bool {
+        let mro = self.mro(class);
+        let field_of = |by: Generated| {
+            mro.iter().position(|c| {
                 self.read(|k| k.note(KeyKind::ClassFact, c));
                 let own = self.class(c).and_then(|d| d.init_fields.as_deref());
-                own.is_some_and(|own| {
-                    matches!(
-                        own.by,
-                        Generated::NamedTuple | Generated::Dataclass { frozen: true }
-                    ) && own.fields.iter().any(|f| &*f.name == attr)
-                })
-            });
-            let annotated = |c: &String| {
-                self.class(c)
-                    .is_some_and(|d| d.attr_types.contains_key(attr))
-            };
-            let frozen_model = || {
-                !attr.starts_with('_')
-                    && mro.iter().any(annotated)
-                    && mro.iter().any(|c| PYDANTIC_MODELS.contains(&c.as_str()))
-                    && self.model_setting_of(member, PYDANTIC_MODELS, |d| &d.model_frozen)
-                        == MergedSetting::Set(Some("True"))
-                    && !mro
-                        .iter()
-                        .any(|c| self.bound_on_class(c, "model_config", asker))
-            };
-            let hooked = |c: &String| {
-                self.read(|k| k.note(KeyKind::ClassFact, c));
-                self.class(c).is_some_and(|d| {
-                    d.properties.contains(attr)
-                        || d.code_attrs.contains(attr) && !d.attr_types.contains_key(attr)
-                        || !d.other_bases.is_empty()
-                        || self.bound_on_class(c, attr, asker)
-                        || (ATTR_HOOKS.iter())
-                            .any(|n| d.members.contains(*n) || self.bound_on_class(c, n, asker))
-                })
-            };
-            (field || frozen_model()) && !mro.iter().any(hooked)
+                own.is_some_and(|own| own.by == by && own.fields.iter().any(|f| &*f.name == attr))
+            })
         };
-        refuses(&class) && self.subclasses_of(&class, asker).iter().all(refuses)
+        let read_before = |at: usize| {
+            let mut before = mro[..at].iter().filter(|c| self.class(c).is_none());
+            !before.any(|c| outside_may_define(c, attr))
+        };
+        let annotated = |c: &String| {
+            self.class(c)
+                .is_some_and(|d| d.attr_types.contains_key(attr))
+        };
+        let hooked = |c: &String| {
+            self.read(|k| k.note(KeyKind::ClassFact, c));
+            self.class(c).is_some_and(|d| {
+                d.properties.contains(attr)
+                    || d.code_attrs.contains(attr) && !d.attr_types.contains_key(attr)
+                    || !d.other_bases.is_empty()
+                    || self.bound_on_class(c, attr, asker)
+                    || (ATTR_HOOKS.iter())
+                        .any(|n| d.members.contains(*n) || self.bound_on_class(c, n, asker))
+            })
+        };
+        let refused = field_of(Generated::Dataclass { frozen: true }).is_some_and(read_before)
+            || field_of(Generated::NamedTuple)
+                .is_some_and(|at| read_before(at) && !self.tuple_field_hidden(&mro, at, attr))
+            || (!attr.starts_with('_')
+                && mro.iter().any(annotated)
+                && self.model_frozen(class, asker));
+        refused && !mro.iter().any(hooked)
+    }
+
+    /// Whether a class before the `NamedTuple` at `tuple` of `mro` binds its field `attr` in the
+    /// body (`value = 0` in a subclass, or in a mixin named before it): the lookup on the class
+    /// then finds that value in place of the tuple's read-only descriptor, so a store binds the
+    /// name in the instance's `__dict__`. An annotation without a value binds nothing. Where every
+    /// class always gives `__slots__`, as the classes of the modules [`ABC_MODULES`] do, and none of them
+    /// a `__dict__`, the instance has no place for it.
+    fn tuple_field_hidden(&self, mro: &[String], tuple: usize, attr: &str) -> bool {
+        let hides = |c: &String| self.class(c).is_some_and(|d| d.may_replace_method(attr));
+        let gives_dict = |(at, c): (usize, &String)| match self.class(c) {
+            Some(d) => {
+                at != tuple
+                    && !(d.binds_value("__slots__") && !d.extra_members.contains("__dict__"))
+            }
+            None => {
+                let module = c.rsplit_once('.').map_or("", |(module, _)| module);
+                !PLAIN_BASES.contains(&c.as_str()) && !ABC_MODULES.contains(&module)
+            }
+        };
+        mro[..tuple].iter().any(hides) && mro.iter().enumerate().any(gives_dict)
+    }
+
+    /// Whether the merged pydantic configuration of the project class `class` is frozen at every
+    /// store the code `asker` names sees. Pydantic reads `model_config` at each store, so no code
+    /// may replace it on a class along the MRO after the body, or on a receiver that may be any
+    /// class, or change its `frozen` in place ([`Self::config_thawed`]).
+    fn model_frozen(&self, class: &str, asker: Asker) -> bool {
+        self.model_setting_of(class, PYDANTIC_MODELS, |d| &d.model_frozen)
+            == MergedSetting::Set(Some("True"))
+            && !(self.mro(class).iter()).any(|c| self.bound_on_class(c, MODEL_CONFIG, asker))
+            && !self.config_thawed(class, asker)
     }
 
     /// Whether `class` is a project class and every class a value of it may be under R2
@@ -16339,6 +16385,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         }
         let is_staticmethod = f.has_decorator(&["staticmethod"], heki_ast::Branches::Any);
         let (readonly_params, mutable_params) = param_accesses(f, &decls);
+        let (stores_on_params, thaws_params) = changed_params(f);
         let decl = FunctionDecl {
             is_async: matches!(f.kind, FunctionKind::Async | FunctionKind::AsyncGenerator),
             is_staticmethod,
@@ -16423,7 +16470,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             awaits_params: 0,
             handing: None,
             passes_params: 0,
-            stores_on_params: stores_on_params(f),
+            stores_on_params,
+            thaws_params,
             calls_members: None,
         };
         if !is_overload(f) {
@@ -16951,6 +16999,9 @@ const CAP_WRAPPERS: &[&str] = &[
 /// The pydantic classes a model derives from, whose configuration [`ProjectDecls::held_len`]
 /// reads.
 const PYDANTIC_MODELS: &[&str] = &["pydantic.BaseModel", "pydantic.main.BaseModel"];
+
+/// The attribute holding a pydantic model's merged configuration, which each store reads.
+const MODEL_CONFIG: &str = "model_config";
 
 /// The sequence classes whose instances no code changes in place ([`ProjectDecls::held_len`]).
 const IMMUTABLE_SEQUENCES: &[&str] = &[

@@ -2049,6 +2049,36 @@ fn reported_tiers(p: &Project, version: &str) -> Vec<(String, String)> {
     out
 }
 
+/// A frozen model keeps the checked length of a tuple field although a function stores the
+/// field, as the store raises. Where code changes `frozen` in the model's configuration, the
+/// store binds a tuple of any length, so the loop is reported as for an unfrozen model.
+#[test]
+fn a_thawed_model_keeps_no_checked_length() {
+    let model = r#"import sqlite3
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Request(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    tags: tuple[str, ...] = Field(max_length=3)
+
+
+def run(req: Request, conn: sqlite3.Connection):
+    for t in req.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+def widen(req: Request, tags: tuple[str, ...]):
+    req.tags = tags
+"#;
+    let thawed = format!("{model}\n\nRequest.model_config[\"frozen\"] = False\n");
+    let p = Project::new("sizes_thawed_model");
+    p.write("frozen.py", model).write("thawed.py", &thawed);
+    let expected = [("thawed.py:13".to_owned(), "EFF103 [heuristic]".to_owned())];
+    assert_eq!(reported_tiers(&p, "py312"), expected);
+}
+
 #[test]
 fn a_length_construction_checks_makes_the_size_rules_heuristic() {
     // A list whose length constructing the instance checks at 16 or fewer, by a pydantic

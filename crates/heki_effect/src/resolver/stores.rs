@@ -18,11 +18,12 @@ use unnamed::{HandedArguments, NameFrom, Namespace, Objects, UnnamedReach, Walks
 use super::init_containers::Paths;
 use super::{
     ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, ClassDecorator, ClassStore,
-    ConstructionFacts, ConstructionSite, HookSite, InitStep, KeyKind, MemberRead, ModuleDecls,
-    NewStore, ParamGlobal, ProjectDecls, RestoreStores, RestoredBy, StateKeys, StoreDependency,
-    StoreFallbacks, StoreTarget, StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx,
-    UnsetPath, aliases_of, is_any_callable, is_any_module, is_summarized_function,
-    kept_in_declarations, names_in_one, of_any_class, own_class_swap, self_aliases, tables,
+    ConstructionFacts, ConstructionSite, HookSite, InitStep, KeyKind, MODEL_CONFIG, MemberRead,
+    ModuleDecls, NewStore, PYDANTIC_MODELS, ParamGlobal, ProjectDecls, RestoreStores, RestoredBy,
+    StateKeys, StoreDependency, StoreFallbacks, StoreTarget, StoredElsewhere, StoredName,
+    StoresElsewhere, Table, TypeCtx, UnsetPath, aliases_of, is_any_callable, is_any_module,
+    is_summarized_function, kept_in_declarations, names_in_one, of_any_class, own_class_swap,
+    self_aliases, tables,
 };
 use crate::ModuleInput;
 use crate::infer::{Inferred, Keeping, KeptTypes};
@@ -272,6 +273,12 @@ fn state_set_key(class: &str) -> String {
 /// starts with.
 fn unnamed_on_class_key(class: &str) -> String {
     format!("@{class}")
+}
+
+/// The key an answer of [`ProjectDecls::config_thawed`] notes for `class`: the class after a
+/// question mark, which no fqn starts with.
+fn thawed_config_key(class: &str) -> String {
+    format!("?{class}")
 }
 
 /// The key an answer of [`ProjectDecls::new_stored_along`] notes: it changes when what a store
@@ -850,6 +857,7 @@ struct Foreign {
     any_module_globals: BTreeSet<String>,
     on_classes: BTreeSet<StoredName>,
     unnamed_on_classes: BTreeSet<String>,
+    thawed_configs: BTreeSet<String>,
     handed_on: BTreeSet<String>,
     hook_sites: Vec<HookSite>,
     new_stores: BTreeSet<NewStore>,
@@ -950,6 +958,7 @@ impl Foreign {
             any_module_globals: self.any_module_globals,
             on_classes: self.on_classes,
             unnamed_on_classes: self.unnamed_on_classes,
+            thawed_configs: self.thawed_configs,
             handed_on: self.handed_on,
             hook_sites: self.hook_sites,
             new_stores: self.new_stores,
@@ -983,6 +992,7 @@ impl Foreign {
             && out.any_module_globals.is_empty()
             && out.on_classes.is_empty()
             && out.unnamed_on_classes.is_empty()
+            && out.thawed_configs.is_empty()
             && out.handed_on.is_empty()
             && out.hook_sites.is_empty()
             && out.new_stores.is_empty()
@@ -2547,7 +2557,8 @@ fn insts(f: &IrFunction) -> impl Iterator<Item = &Inst> {
 /// code that may change it
 /// (`register(ITEMS)`, `holder.items = ITEMS`, the same test the module of a table uses on
 /// its own loads, [`heki_ir::FnIndex::changed_vars`]) is listed too, as
-/// [`ChangedLoad::handed_on`].
+/// [`ChangedLoad::handed_on`], and so is a model's configuration
+/// ([`Classifier::thaws_config`]).
 fn changed_loads<'f>(
     input: &'f ModuleInput<'_>,
     cx: &TypeCtx<'_>,
@@ -2583,11 +2594,12 @@ fn changed_loads<'f>(
     // Another module's object, by the name of an import or an attribute of one.
     let from_import = |of: &LoadOf<'_>| match of {
         LoadOf::Name(name) => imported.contains(name),
-        LoadOf::Attr(obj, _) => {
-            (crate::lambdas::dotted_name(shape, true, *obj)).is_some_and(|dotted| {
-                let root = dotted.split('.').next().unwrap_or("");
-                imported.contains(root) || local_imports.contains(root)
-            })
+        LoadOf::Attr(obj, attr) => {
+            *attr == MODEL_CONFIG
+                || (crate::lambdas::dotted_name(shape, true, *obj)).is_some_and(|dotted| {
+                    let root = dotted.split('.').next().unwrap_or("");
+                    imported.contains(root) || local_imports.contains(root)
+                })
         }
         LoadOf::Import(_) => true,
         LoadOf::Listing => false,
@@ -3098,6 +3110,22 @@ pub(crate) enum AttrName<'f> {
     Built { head: String, tail: String },
     /// One heki cannot read: any name.
     Unknown,
+}
+
+impl AttrName<'_> {
+    /// Whether it may be `name`.
+    fn may_be(&self, name: &str) -> bool {
+        match self {
+            AttrName::Named(n) => n == name,
+            AttrName::OneOf(names) => names.iter().any(|n| n == name),
+            AttrName::Built { head, tail } => {
+                name.len() >= head.len() + tail.len()
+                    && name.starts_with(&**head)
+                    && name.ends_with(&**tail)
+            }
+            AttrName::KeyOf(_) | AttrName::Unknown => true,
+        }
+    }
 }
 
 /// What a loop over a value takes from it, when heki can name it ([`Iterated::items`]).
@@ -4030,6 +4058,187 @@ pub(crate) enum NamespaceOp<'f> {
     HandsOn,
 }
 
+/// The variables of `f` holding the object `v` holds, through copies and phis, `v` included.
+fn holding(
+    budget: &Budget,
+    f: &IrFunction,
+    shape: &FnShape<'_>,
+    v: VarId,
+) -> Answer<FxHashSet<VarId>> {
+    let mut held: FxHashSet<VarId> = FxHashSet::default();
+    let next = |v: VarId, out: &mut Vec<VarId>| {
+        for u in shape.readers(v) {
+            match *u {
+                Use::Phi(b, i) => out.push(f.blocks[b.0 as usize].phis[i as usize].dst),
+                Use::Inst(b, i) => {
+                    let kind = &f.blocks[b.0 as usize].insts[i as usize].kind;
+                    if let InstKind::Copy { dst, .. } = kind {
+                        out.push(*dst);
+                    }
+                }
+                Use::Terminator(_) => {}
+            }
+        }
+    };
+    let walked = reach(budget, [v], next, |v| {
+        held.insert(v);
+        Visit::<()>::Expand
+    });
+    walked.map(|_| held)
+}
+
+/// The names and the values `ns.update(other)` stores where `other` is a dict display
+/// written in the call (`ns.update({"host": host})`), which no code changes before it, whose
+/// keys are string literals: those of `ns.update(host=host)`.
+fn display_entries(shape: &FnShape<'_>, other: VarId) -> Option<Vec<(String, VarId)>> {
+    let InstKind::DictLiteral { entries, .. } = &shape.inst(other)?.kind else {
+        return None;
+    };
+    (entries.iter())
+        .map(|entry| match entry {
+            heki_ir::DictEntry::KeyValue { key, value, .. } => {
+                Some((shape.str_const(*key)?.to_owned(), *value))
+            }
+            heki_ir::DictEntry::Unpack { .. } => None,
+        })
+        .collect()
+}
+
+/// The keys and values `config.update(other)` stores where the call writes them out: those of a
+/// dict display ([`display_entries`]), or the keywords of `dict(...)` or `ConfigDict(...)`.
+fn config_entries(shape: &FnShape<'_>, other: VarId) -> Option<Vec<(String, VarId)>> {
+    match &shape.inst(other)?.kind {
+        InstKind::Call {
+            callee,
+            args,
+            kwargs,
+            ..
+        } if args.is_empty()
+            && matches!(callee.rsplit('.').next(), Some("dict" | "ConfigDict")) =>
+        {
+            let entry = |(key, value): &(Option<String>, VarId)| Some((key.clone()?, *value));
+            kwargs.iter().map(entry).collect()
+        }
+        _ => display_entries(shape, other),
+    }
+}
+
+/// Whether `kind`, which reads a frozen model's configuration held by `held`, may change what
+/// the configuration says of `frozen`, `None` where it hands the configuration on: a change in
+/// place ([`namespace_op`]) under a key `frozen` takes for that one, `key` naming the key a
+/// variable holds and `keys` those of a mapping. A use that only reads it ([`only_reads`]) changes
+/// nothing. A store of `True` leaves the model frozen, and so does a `setdefault`, which finds the
+/// key there.
+fn thaws(
+    shape: &FnShape<'_>,
+    kind: &InstKind,
+    held: &FxHashSet<VarId>,
+    key: impl Fn(VarId) -> AttrName<'static>,
+    keys: impl Fn(VarId) -> AttrName<'static>,
+    frozen: impl Fn(&AttrName<'_>) -> bool,
+) -> Option<bool> {
+    let named = |name: &str| frozen(&AttrName::Named(Cow::Borrowed(name)));
+    let opens = |value: VarId| shape.bool_const(value) != Some(true);
+    let stores = |other: VarId| match config_entries(shape, other) {
+        Some(entries) => entries.iter().any(|(k, v)| named(k) && opens(*v)),
+        None => frozen(&keys(other)),
+    };
+    Some(match namespace_op(kind, held, key) {
+        NamespaceOp::Reads => false,
+        NamespaceOp::Stores { name, value } => {
+            let keeps =
+                matches!(kind, InstKind::MethodCall { method, .. } if method == "setdefault");
+            !keeps && frozen(&name) && opens(value)
+        }
+        NamespaceOp::Removes(name) => frozen(&name),
+        NamespaceOp::RemovesAll | NamespaceOp::StoresAny { value: None } => {
+            frozen(&AttrName::Unknown)
+        }
+        NamespaceOp::Updates(keywords) => keywords.iter().any(|(keyword, value)| {
+            (keyword.as_deref())
+                .map_or_else(|| frozen(&keys(*value)), |k| named(k) && opens(*value))
+        }),
+        NamespaceOp::StoresAny { value: Some(other) } => stores(other),
+        NamespaceOp::HandsOn => match kind {
+            // `config |= other` changes it, `config | other` makes a new one.
+            InstKind::BinOp {
+                in_place, lhs, rhs, ..
+            } => *in_place && held.contains(lhs) && stores(*rhs),
+            _ if only_reads(kind, held) => false,
+            _ => return None,
+        },
+    })
+}
+
+/// Whether `kind`, which uses a mapping held by `held` otherwise than through one of its methods
+/// or items, only reads it there: it iterates the keys, unpacks the items, or gives it to a
+/// builtin that keeps no reference to it (`dict(config)`, `len(config)`). A generator expression
+/// may read it too: its body holds no statement.
+fn only_reads(kind: &InstKind, held: &FxHashSet<VarId>) -> bool {
+    let given = |kwargs: &[(Option<String>, VarId)]| {
+        (kwargs.iter()).any(|(name, v)| name.is_some() && held.contains(v))
+    };
+    match kind {
+        InstKind::MakeIter { .. } | InstKind::UnaryOp { .. } => true,
+        _ if kind.comprehension_operands().is_some() => true,
+        InstKind::DictLiteral { entries, .. } => !entries.iter().any(|entry| {
+            matches!(entry, heki_ir::DictEntry::KeyValue { value, .. } if held.contains(value))
+        }),
+        InstKind::Call {
+            callee,
+            args,
+            kwargs,
+            ..
+        } => {
+            let kept = !heki_ir::is_read_only_builtin(callee);
+            !given(kwargs) && !(kept && args.iter().any(|a| held.contains(a)))
+        }
+        InstKind::MethodCall { args, kwargs, .. } => {
+            !given(kwargs) && !args.iter().any(|a| held.contains(a))
+        }
+        _ => false,
+    }
+}
+
+/// Whether an instruction of `f` that uses the configuration its variables `held` hold may change
+/// it, as `changes` says. A `return` of it counts as a read: such a function is an accessor.
+fn may_change(
+    f: &IrFunction,
+    shape: &FnShape<'_>,
+    held: &FxHashSet<VarId>,
+    changes: impl Fn(&InstKind) -> bool,
+) -> bool {
+    (held.iter().flat_map(|v| shape.readers(*v))).any(|u| match *u {
+        Use::Inst(b, i) => changes(&f.block(b).insts[i as usize].kind),
+        Use::Terminator(_) | Use::Phi(..) => false,
+    })
+}
+
+/// [`super::FunctionDecl::thaws_params`] of `f`, whose shape is `shape`: the parameters whose
+/// value, read as a model's configuration, `f` may change under the key `frozen` ([`thaws`]) or
+/// hands on otherwise than by returning it.
+pub(super) fn thaws_params(f: &IrFunction, shape: &FnShape<'_>) -> u64 {
+    let budget = Budget::of_function("configurations handed to a function", f);
+    let key = |v: VarId| match shape.str_const(v) {
+        Some(name) => AttrName::Named(Cow::Owned(name.to_owned())),
+        None => AttrName::Unknown,
+    };
+    let changes = |param: VarId| {
+        let changed = |held: FxHashSet<VarId>| {
+            may_change(f, shape, &held, |kind| {
+                let any = |_| AttrName::Unknown;
+                thaws(shape, kind, &held, key, any, |name| name.may_be("frozen")).unwrap_or(true)
+            })
+        };
+        holding(&budget, f, shape, param)
+            .map(changed)
+            .open_means(true)
+    };
+    (f.params.iter().take(64).enumerate())
+        .filter(|(_, p)| changes(p.var))
+        .fold(0, |mask, (k, _)| mask | 1u64 << k)
+}
+
 /// The methods of a namespace that store nothing in it.
 const NAMESPACE_READS: &[&str] = &[
     "get",
@@ -4321,6 +4530,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
         let budget = Budget::of_function("store additions", f);
         let additions: Closure<VarId, Added> = Closure::new();
         for load in &self.s.changed {
+            if let LoadOf::Attr(model, MODEL_CONFIG) = load.of {
+                self.thaws_config(&mut out, model, load.dst);
+            }
             if load.handed_on {
                 self.handed_on(&mut out, load);
                 continue;
@@ -4809,24 +5021,6 @@ impl<'c, 'f> Classifier<'c, 'f> {
         self.traced(|def| key_name(self.cx, self.s.f, var, def, &self.vals))
     }
 
-    /// The names and the values `ns.update(other)` stores where `other` is a dict display
-    /// written in the call (`ns.update({"host": host})`), which no code changes before it, whose
-    /// keys are string literals: those of `ns.update(host=host)`.
-    fn display_entries(&self, other: VarId) -> Option<Vec<(String, VarId)>> {
-        let shape = &self.s.shape;
-        let InstKind::DictLiteral { entries, .. } = &shape.inst(other)?.kind else {
-            return None;
-        };
-        (entries.iter())
-            .map(|entry| match entry {
-                heki_ir::DictEntry::KeyValue { key, value, .. } => {
-                    Some((shape.str_const(*key)?.to_owned(), *value))
-                }
-                heki_ir::DictEntry::Unpack { .. } => None,
-            })
-            .collect()
-    }
-
     /// The names the keys of `other` name, stored by `ns.update(other)` ([`update_keys`]).
     fn update_keys(&self, other: VarId) -> AttrName<'static> {
         self.traced(|def| update_keys(self.cx, self.s.f, other, def, &self.vals))
@@ -4909,6 +5103,13 @@ impl<'c, 'f> Classifier<'c, 'f> {
             out.foreign.new_stores.insert(tie);
         }
         let foreign = &mut out.foreign;
+        // A configuration replaced on a class (`for model in (Settings,): model.model_config =
+        // config`), or on any model where the class is not known. One replaced through a
+        // parameter is asked of the classes handed to it.
+        if !through && names.contains(&MODEL_CONFIG) {
+            let any_model = (!known).then(|| PYDANTIC_MODELS[0].to_owned());
+            (foreign.thawed_configs).extend(classes.iter().cloned().chain(any_model));
+        }
         match name {
             AttrName::Named(n) => {
                 foreign.on_classes.insert(StoredName::Named(n.to_string()));
@@ -6091,28 +6292,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
     fn namespace(&self, out: &mut Sink<'_>, ns: VarId, obj: VarId) {
         let shape = &self.s.shape;
         let f = self.s.f;
-        let mut held: FxHashSet<VarId> = FxHashSet::default();
-        let next = |v: VarId, out: &mut Vec<VarId>| {
-            for u in shape.readers(v) {
-                match *u {
-                    Use::Phi(b, i) => out.push(f.blocks[b.0 as usize].phis[i as usize].dst),
-                    Use::Inst(b, i) => {
-                        let kind = &f.blocks[b.0 as usize].insts[i as usize].kind;
-                        if let InstKind::Copy { dst, .. } = kind {
-                            out.push(*dst);
-                        }
-                    }
-                    Use::Terminator(_) => {}
-                }
-            }
-        };
-        let complete = reach(&self.budget, [ns], next, |v| {
-            held.insert(v);
-            Visit::<()>::Expand
-        });
-        if complete.is_open() {
+        let Answer::Known(held) = holding(&self.budget, f, shape, ns) else {
             return self.unnamed(out, obj, None, &AttrName::Unknown, Unnamed::Namespace);
-        }
+        };
         let mut ops = NamespaceUses::default();
         let mut sorted: Vec<VarId> = held.iter().copied().collect();
         sorted.sort_unstable();
@@ -6153,6 +6335,144 @@ impl<'c, 'f> Classifier<'c, 'f> {
         }
     }
 
+    /// Files the classes whose configuration `config`, read from `model`, the function may change
+    /// under the key `frozen` ([`StoresElsewhere::thawed_configs`]): by a change in place
+    /// ([`thaws`]), or by handing it to code that may change it ([`Self::hands_to_change`]).
+    /// Where heki does not know the class of `model` ([`Self::configured_classes`]), only a
+    /// change naming the key counts, of any model: many objects that are no model have a
+    /// `model_config`, and code storing keys heki cannot read there would else thaw every model
+    /// of the project.
+    fn thaws_config(&self, out: &mut Sink<'_>, model: VarId, config: VarId) {
+        let classes = self.configured_classes(model);
+        let known = !classes.is_empty();
+        let frozen = |name: &AttrName<'_>| match name {
+            AttrName::KeyOf(_) | AttrName::Unknown => known,
+            name => name.may_be("frozen"),
+        };
+        let shape = &self.s.shape;
+        let changes = |held: &FxHashSet<VarId>| {
+            may_change(self.s.f, shape, held, |kind| {
+                let (key, keys) = (|v| self.key_name(v), |v| self.update_keys(v));
+                thaws(shape, kind, held, key, keys, frozen)
+                    .unwrap_or_else(|| known && self.hands_to_change(kind, held))
+            })
+        };
+        let held = holding(&self.budget, self.s.f, shape, config);
+        if held.map(|held| changes(&held)).open_means(known) {
+            let any_model = [PYDANTIC_MODELS[0].to_owned()];
+            (out.foreign.thawed_configs).extend(
+                classes
+                    .into_iter()
+                    .chain(any_model.into_iter().filter(|_| !known)),
+            );
+        }
+    }
+
+    /// Whether `kind`, which hands on a model's configuration held by `held`, gives it to code
+    /// that may change its `frozen`. A call does not where the callee is a library's, or a
+    /// project function changing no parameter the configuration binds
+    /// ([`super::FunctionDecl::thaws_params`]). Kept anywhere else (a global, an attribute, a
+    /// display, a closure), code heki does not follow may change it.
+    fn hands_to_change(&self, kind: &InstKind, held: &FxHashSet<VarId>) -> bool {
+        let project = self.cx.project;
+        let (callee, args, kwargs, star_from) = match kind {
+            // `dict(row=config)` keeps it as a value ([`only_reads`]).
+            InstKind::Call { callee, .. } if heki_ir::is_read_only_builtin(callee) => return true,
+            InstKind::Call {
+                callee_var: Some(callee),
+                args,
+                kwargs,
+                star_from,
+                ..
+            } => (*callee, args, kwargs, *star_from),
+            InstKind::MethodCall {
+                recv,
+                args,
+                kwargs,
+                star_from,
+                ..
+            } => (*recv, args, kwargs, *star_from),
+            _ => return true,
+        };
+        let called = match (kind, self.types.ty(callee)) {
+            (InstKind::Call { .. }, Some(Ty::Ref(fqn))) => Some(project.canonical(fqn)),
+            _ => None,
+        };
+        let decl = (called.as_deref())
+            .and_then(|fqn| project.split_module(fqn))
+            .and_then(|(module, qualname)| module.functions.get(qualname))
+            .filter(|d| !d.is_method && d.called_as_defined && !d.definitions_differ);
+        let Some(decl) = decl.filter(|_| star_from.is_none()) else {
+            return !self.of_a_library(callee);
+        };
+        let arguments = super::binding::Arguments {
+            positional: args.len(),
+            first: 0,
+            keywords: kwargs,
+            unpacked: false,
+        };
+        let reads = (0..64u8).filter(|k| decl.thaws_params & (1u64 << k) == 0);
+        let read: FxHashSet<_> = reads.map(|k| arguments.bound(decl, k)).collect();
+        let by_position = |(p, a): (usize, &VarId)| {
+            held.contains(a) && !read.contains(&super::binding::Bound::Position(p))
+        };
+        // The items unpacked (`**config`) are no configuration.
+        let by_keyword = |(i, (name, v)): (usize, &(Option<String>, VarId))| {
+            let given = name.is_some() && held.contains(v);
+            given && !read.contains(&super::binding::Bound::Keyword(i))
+        };
+        args.iter().enumerate().any(by_position) || kwargs.iter().enumerate().any(by_keyword)
+    }
+
+    /// Whether inference resolves `v` outside the project: a function, class or module of a
+    /// library by its name, or an instance of library classes alone.
+    fn of_a_library(&self, v: VarId) -> bool {
+        let project = self.cx.project;
+        match self.types.ty(v) {
+            Some(Ty::Ref(c) | Ty::Class(c)) => {
+                project.split_module(c).is_none() && project.module(c).is_none()
+            }
+            Some(t) => {
+                !t.members().is_empty()
+                    && (t.members().iter()).all(|o| !project.is_project_class(&o.class))
+            }
+            None => false,
+        }
+    }
+
+    /// The classes, by fqn, `model` is the class object or an instance of, a subclass of one
+    /// included: project classes, or `pydantic.BaseModel` for one typed as any model
+    /// (`type[BaseModel]`). Empty where it may be no model at all: a value of no class heki
+    /// knows, of another library class, or of a protocol.
+    fn configured_classes(&self, model: VarId) -> Vec<String> {
+        let project = self.cx.project;
+        let f = self.s.f;
+        // Inference gives a parameter annotated `type[C]` no type where `C` is outside the
+        // project.
+        let annotated = || {
+            let k = super::binding::own_param(f, self.s.shape.copy_root(model))?;
+            let annotation = f.params[usize::from(k)].annotation.as_deref()?;
+            self.decls.resolve_signature_ty(f, annotation)
+        };
+        let classes = match self.types.ty(model).cloned().or_else(annotated) {
+            _ if self.known_class_objects(model) => self.class_objects(model),
+            Some(Ty::Class(c)) => vec![project.canonical(&c)],
+            Some(t) => (t.members().iter())
+                .map(|o| project.canonical(&o.class))
+                .collect(),
+            None => Vec::new(),
+        };
+        let model = |c: String| {
+            let any = PYDANTIC_MODELS.contains(&c.as_str());
+            let own = project.is_project_class(&c) && project.protocol(&c).is_none();
+            match any {
+                true => Some(PYDANTIC_MODELS[0].to_owned()),
+                false => own.then_some(c),
+            }
+        };
+        (classes.into_iter().map(model).collect::<Option<_>>()).unwrap_or_default()
+    }
+
     /// What `kind`, which reads a namespace (`held`), stores or removes through it
     /// ([`namespace_op`]).
     fn namespace_use(&self, kind: &InstKind, held: &FxHashSet<VarId>, ops: &mut NamespaceUses) {
@@ -6186,7 +6506,8 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 }
             }
             NamespaceOp::StoresAny { value } => {
-                if let Some(entries) = value.and_then(|other| self.display_entries(other)) {
+                if let Some(entries) = value.and_then(|other| display_entries(&self.s.shape, other))
+                {
                     ops.named.extend(entries);
                     return;
                 }
@@ -7265,6 +7586,9 @@ pub(super) struct Elsewhere {
     /// The canonical project classes some module stores into under a name heki cannot read
     /// through their class object ([`StoresElsewhere::unnamed_on_classes`]).
     unnamed_on_classes: Metered<FxHashMap<String, Asker>, tables::ElsewhereUnnamedOnClasses>,
+    /// The canonical classes whose pydantic configuration some module may change in place
+    /// ([`StoresElsewhere::thawed_configs`]), with the code that sees the change ([`seen_by`]).
+    thawed_configs: Metered<FxHashMap<String, Asker>, tables::ElsewhereThawedConfigs>,
     /// The canonical project classes a special method, or a name stored through a parameter, is
     /// stored on after their body ([`StoresElsewhere::hook_sites`]), with its name: a special
     /// method through their class object, either through
@@ -7605,6 +7929,8 @@ impl Elsewhere {
                 .into_iter()
                 .map(|c| unnamed_on_class_key(c)),
         );
+        let thawed = changed_keys(&self.thawed_configs, &after.thawed_configs);
+        out.extend(thawed.into_iter().map(|c| thawed_config_key(c)));
         for module in self.held.keys().chain(after.held.keys()) {
             if self.held.get(module) != after.held.get(module) {
                 out.insert(module.clone());
@@ -7757,6 +8083,9 @@ impl ProjectDecls {
             }
             for class in &stores.unnamed_on_classes {
                 seen_by(out.unnamed_on_classes.entry(self.canonical(class)), by);
+            }
+            for class in &stores.thawed_configs {
+                seen_by(out.thawed_configs.entry(self.canonical(class)), by);
             }
             for site in &stores.hook_sites {
                 for class in &site.classes {
@@ -8811,6 +9140,18 @@ impl ProjectDecls {
     pub(super) fn unnamed_on_class(&self, class: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, &unnamed_on_class_key(class)));
         (self.elsewhere.unnamed_on_classes.get(class)).is_some_and(|by| sees(*by, asker))
+    }
+
+    /// Whether a module whose code the code `asker` names sees may change the pydantic
+    /// configuration of the model `class` under the key `frozen`
+    /// ([`StoresElsewhere::thawed_configs`]), on any class along its MRO.
+    pub(super) fn config_thawed(&self, class: &str, asker: Asker) -> bool {
+        let along = self.mro(class);
+        let along = along.iter().map(String::as_str);
+        along.chain([PYDANTIC_MODELS[0]]).any(|c| {
+            self.read(|k| k.note(KeyKind::GrownGlobal, &thawed_config_key(c)));
+            (self.elsewhere.thawed_configs.get(c)).is_some_and(|by| sees(*by, asker))
+        })
     }
 
     /// Whether `name` may be bound on one of the canonical `classes` once its body has run,

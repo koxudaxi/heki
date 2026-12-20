@@ -1048,10 +1048,69 @@ pub enum ClassSetting {
         callee: Option<String>,
         value: String,
     },
-    /// Anything else: the name bound more than once or under a statement that may not run, to
-    /// another expression, with a key heki cannot read (`**options`, a positional argument),
-    /// or `key` given a value that is no string literal.
+    /// Anything else: the name bound more than once or under a statement that may not run, its
+    /// object changed by the body (`model_config["frozen"] = False`), bound to another
+    /// expression, with a key heki cannot read (`**options`, a positional argument), or `key`
+    /// given a value that is no string literal.
     Open,
+}
+
+/// The uses of `name` in the statements of a class body, for [`class_setting`]: whether one may
+/// change the object the name holds under `key`. An item read, a reading method, a store or an
+/// `update` of other keys written out, a `**name` argument, and an argument of a builtin
+/// `reads_only` accepts change nothing. Any other use hands the object on.
+struct SettingUses<'n> {
+    name: &'n str,
+    key: &'n str,
+    reads_only: fn(&str) -> bool,
+    changed: bool,
+}
+
+impl<'a> ruff_python_ast::visitor::Visitor<'a> for SettingUses<'_> {
+    fn visit_annotation(&mut self, _: &'a ruff_python_ast::Expr) {}
+
+    fn visit_expr(&mut self, expr: &'a ruff_python_ast::Expr) {
+        use ruff_python_ast::{Expr, Identifier};
+        let (name, key) = (self.name, self.key);
+        let held = |e: &Expr| matches!(e, Expr::Name(n) if n.id.as_str() == name);
+        match expr {
+            Expr::Name(_) => self.changed |= held(expr),
+            Expr::Subscript(item) if held(&item.value) => {
+                let written = item.slice.as_string_literal_expr();
+                let other = written.is_some_and(|k| k.value.to_str() != key);
+                self.changed |= !(other || item.ctx.is_load());
+                self.visit_expr(&item.slice);
+            }
+            Expr::Call(call) => {
+                let (args, keywords) = (&call.arguments.args, &call.arguments.keywords);
+                let mut names = keywords.iter().map(|k| k.arg.as_ref());
+                match &*call.func {
+                    Expr::Attribute(method) if held(&method.value) => {
+                        self.changed |= match method.attr.as_str() {
+                            "get" | "keys" | "values" | "items" | "copy" => false,
+                            "update" => {
+                                let other = |k: Option<&Identifier>| k.is_some_and(|k| k != key);
+                                !(args.is_empty() && names.all(other))
+                            }
+                            _ => true,
+                        };
+                    }
+                    func => self.visit_expr(func),
+                }
+                let reads = matches!(&*call.func, Expr::Name(f) if (self.reads_only)(&f.id));
+                for arg in args.iter().filter(|a| !(reads && held(a))) {
+                    self.visit_expr(arg);
+                }
+                for k in keywords
+                    .iter()
+                    .filter(|k| k.arg.is_some() || !held(&k.value))
+                {
+                    self.visit_expr(&k.value);
+                }
+            }
+            _ => ruff_python_ast::visitor::walk_expr(self, expr),
+        }
+    }
 }
 
 /// What the class statement `text` (its body indented as written) binds `name` to in its body,
@@ -1059,7 +1118,15 @@ pub enum ClassSetting {
 /// class `name` of no bases it defines binds `key` to (`class Config: frozen = True`). `None`
 /// when the body does not bind `name` at its top level by assignment or class statement and
 /// binds it nowhere else either.
-pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> {
+/// A use of the bound object that changes none of its items leaves the binding as written;
+/// `reads_only` accepts the builtins that only read an argument.
+pub fn class_setting(
+    text: &str,
+    name: &str,
+    key: &str,
+    reads_only: fn(&str) -> bool,
+) -> Option<ClassSetting> {
+    use ruff_python_ast::visitor::Visitor;
     use ruff_python_ast::{Expr, Stmt};
     let parsed = parse_module(text).ok()?;
     let [Stmt::ClassDef(class)] = parsed.suite() else {
@@ -1074,6 +1141,12 @@ pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> 
     let mut values = Vec::new();
     let mut elsewhere = false;
     let mut nested = Vec::new();
+    let mut uses = SettingUses {
+        name,
+        key,
+        reads_only,
+        changed: false,
+    };
     for stmt in &class.body {
         match stmt {
             Stmt::Assign(a) if a.targets.iter().any(binds) => {
@@ -1084,7 +1157,8 @@ pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> 
                 }
             }
             Stmt::AnnAssign(a) if binds(&a.target) => values.extend(a.value.as_deref()),
-            Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::Expr(_) | Stmt::Pass(_) => {}
+            Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::Expr(_) => uses.visit_stmt(stmt),
+            Stmt::Pass(_) => {}
             Stmt::FunctionDef(f) => elsewhere |= f.name.as_str() == name,
             Stmt::ClassDef(c) if c.name.as_str() == name => nested.push(c),
             Stmt::ClassDef(_) => {}
@@ -1096,7 +1170,9 @@ pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> 
             }
         }
     }
-    if elsewhere || values.len() + nested.len() > 1 {
+    // Where the body binds the name nowhere, its uses are those of a name around the class.
+    let changed = uses.changed && values.len() + nested.len() > 0;
+    if elsewhere || changed || values.len() + nested.len() > 1 {
         return Some(ClassSetting::Open);
     }
     if let [config] = nested.as_slice() {
@@ -1294,6 +1370,7 @@ mod tests {
 
     #[test]
     fn class_setting_reads_literals_and_a_nested_config_class() {
+        let no_builtin: fn(&str) -> bool = |_| false;
         let literal = |value: &str| ClassSetting::Literal {
             callee: None,
             value: value.to_owned(),
@@ -1336,13 +1413,22 @@ mod tests {
                 Some(literal("True")),
             ),
             ("class M:\n    class Other:\n        frozen = True\n", None),
+            // The name of a class around the body.
+            (
+                "class M:\n    config: Config = Field(default_factory=Config)\n",
+                None,
+            ),
         ];
         for (text, expected) in cases {
-            assert_eq!(&class_setting(text, "Config", "frozen"), expected, "{text}");
+            assert_eq!(
+                &class_setting(text, "Config", "frozen", no_builtin),
+                expected,
+                "{text}"
+            );
         }
         let dict = "class M:\n    model_config = {\"frozen\": False}\n";
         assert_eq!(
-            class_setting(dict, "model_config", "frozen"),
+            class_setting(dict, "model_config", "frozen", no_builtin),
             Some(literal("False"))
         );
     }
@@ -1370,11 +1456,13 @@ mod tests {
 
     #[test]
     fn class_setting_reads_one_literal_binding() {
+        let no_builtin: fn(&str) -> bool = |_| false;
         let read = |body: &str| {
             class_setting(
                 &format!("class A(B):\n{body}"),
                 "model_config",
                 "regex_engine",
+                |builtin| builtin == "len",
             )
         };
         let literal = |callee: Option<&str>, value: &str| ClassSetting::Literal {
@@ -1412,19 +1500,43 @@ mod tests {
             "    model_config = other = ConfigDict()\n",
             "    if X:\n        model_config = ConfigDict()\n",
             "    def model_config(self): ...\n",
+            "    model_config = {}\n    model_config['regex_engine'] = 'python-re'\n",
+            "    model_config = {}\n    model_config[KEY] = 'python-re'\n",
+            "    model_config = {}\n    model_config.update(regex_engine='python-re')\n",
+            "    model_config = {}\n    model_config |= {'regex_engine': 'python-re'}\n",
+            "    model_config = {}\n    del model_config['regex_engine']\n",
+            "    model_config = {}\n    model_config.update(**OPTIONS)\n",
+            "    model_config = {}\n    model_config.clear()\n",
+            "    model_config = {}\n    old = model_config.pop('regex_engine')\n",
+            "    model_config = {}\n    old: str = model_config.pop('regex_engine')\n",
+            "    model_config = {}\n    configure(model_config)\n",
+            "    model_config = {}\n    configure(config=model_config)\n",
+            "    model_config = {}\n    configs = [model_config]\n",
         ] {
             assert_eq!(read(open), Some(ClassSetting::Open), "{open}");
+        }
+        // Another key, a read, and a change of another object leave the setting as bound.
+        for kept in [
+            "    model_config = {}\n    model_config['title'] = 'a'\n",
+            "    model_config = {}\n    model_config.get('regex_engine')\n",
+            "    model_config = {}\n    model_config.update(title='a')\n",
+            "    model_config = {}\n    other['regex_engine'] = 1\n    other.update(**model_config)\n",
+            "    model_config = {}\n    size = len(model_config)\n",
+            "    model_config = {}\n    title: str = model_config['title']\n",
+        ] {
+            let unset = ClassSetting::Unset { callee: None };
+            assert_eq!(read(kept), Some(unset), "{kept}");
         }
         assert_eq!(
             read("    if X:\n        y = 1\n    pass\n    'doc'\n"),
             None
         );
         assert_eq!(
-            class_setting("x = 1\n", "model_config", "regex_engine"),
+            class_setting("x = 1\n", "model_config", "regex_engine", no_builtin),
             Some(ClassSetting::Open)
         );
         assert_eq!(
-            class_setting("class (:\n", "model_config", "regex_engine"),
+            class_setting("class (:\n", "model_config", "regex_engine", no_builtin),
             None
         );
         assert_eq!(
