@@ -1189,6 +1189,43 @@ class Unpooled(Pool):
 Unpooled.conn = Local()
 
 
+class Quiet(Remote):
+    pass
+
+
+def make_local(cls):
+    return Local()
+
+
+Quiet.__new__ = staticmethod(make_local)
+
+
+class Loud(Remote):
+    pass
+
+
+class Silenced(Service):
+    pass
+
+
+Silenced.typed = Quiet()
+
+
+class Amplified(Service):
+    pass
+
+
+Amplified.typed = Loud()
+
+
+async def a_store_of_a_subclass_whose_new_gives_another_object():
+    Silenced().typed.send()
+
+
+async def a_store_of_a_subclass_of_the_annotated_class():
+    Amplified().typed.send()  # EFF101
+
+
 async def a_store_past_the_body_hides_the_getter():
     Offline().client.send()
 
@@ -11207,6 +11244,200 @@ const NEW_SCOPE_BUILTIN: &str = r#"from pkg.model import other_new
 
 int.__new__ = other_new
 "#;
+
+/// Calling a class runs its metaclass's `__call__`, and `type.__call__` the `__new__` the class
+/// holds: a metaclass whose method stores `__new__` on the class it runs on, and one whose
+/// `__call__`, or the next one it may call, is bound after the class body, may give an object
+/// of another class. A metaclass that registers its classes, that stores another name on them,
+/// whose `__call__` passes the call on or keeps one instance, or whose own `__call__` ends the
+/// call before the one bound again, also where a base names the metaclass bound again, gives an
+/// instance of the class.
+const METACLASS_CONSTRUCTS: &str = r#"import time
+
+REGISTRY = {}
+
+
+class Local:
+    def run(self):
+        pass
+
+
+def other(cls, *args, **kwargs):
+    return Local()
+
+
+class Waits:
+    def run(self):
+        time.sleep(1)
+
+
+class Swaps(type):
+    def __init__(cls, name, bases, ns):
+        super().__init__(name, bases, ns)
+        cls.__new__ = staticmethod(other)
+
+
+class Swapped(Waits, metaclass=Swaps):
+    pass
+
+
+class SwappedChild(Swapped):
+    pass
+
+
+class SwapsToo(Swaps):
+    pass
+
+
+class SwappedToo(Waits, metaclass=SwapsToo):
+    pass
+
+
+class SwapsMade(type):
+    def __new__(mcls, name, bases, ns):
+        made = super().__new__(mcls, name, bases, ns)
+        made.__new__ = staticmethod(other)
+        return made
+
+
+class SwappedMade(Waits, metaclass=SwapsMade):
+    pass
+
+
+class SwapsLater(type):
+    def swap(cls):
+        setattr(cls, "__new__", staticmethod(other))
+
+
+class SwappedLater(Waits, metaclass=SwapsLater):
+    pass
+
+
+SwappedLater.swap()
+
+
+class Root(type):
+    pass
+
+
+class PassesOn(Root):
+    def __call__(cls, *args, **kwargs):
+        return super().__call__(*args, **kwargs)
+
+
+class Ends(Root):
+    def __call__(cls, *args, **kwargs):
+        return type.__call__(cls, *args, **kwargs)
+
+
+class KeepsNext(Root):
+    kept = {}
+
+    def __call__(cls, *args, **kwargs):
+        if cls not in cls.kept:
+            cls.kept[cls] = super().__call__(*args, **kwargs)
+        return cls.kept[cls]
+
+
+class Replaced(Waits, metaclass=Root):
+    pass
+
+
+class KeptNext(Waits, metaclass=KeepsNext):
+    pass
+
+
+class EndsBeforeItsBases(Replaced, metaclass=Ends):
+    pass
+
+
+class ReplacedNext(Waits, metaclass=PassesOn):
+    pass
+
+
+class EndsBefore(Waits, metaclass=Ends):
+    pass
+
+
+Root.__call__ = other
+
+
+class Registers(type):
+    def __init__(cls, name, bases, ns):
+        super().__init__(name, bases, ns)
+        cls.label = name.lower()
+        REGISTRY[name] = cls
+
+
+class Registered(Waits, metaclass=Registers):
+    pass
+
+
+class Delegates(type):
+    def __call__(cls, *args, **kwargs):
+        made = super().__call__(*args, **kwargs)
+        return made
+
+
+class Delegated(Waits, metaclass=Delegates):
+    pass
+
+
+class KeepsOne(type):
+    kept = {}
+
+    def __call__(cls, *args, **kwargs):
+        if cls not in cls.kept:
+            cls.kept[cls] = super().__call__(*args, **kwargs)
+        return cls.kept[cls]
+
+
+class Single(Waits, metaclass=KeepsOne):
+    pass
+
+
+async def new_stored():
+    Swapped().run()  # EFF101 [heuristic]
+    SwappedChild().run()  # EFF101 [heuristic]
+    SwappedToo().run()  # EFF101 [heuristic]
+    SwappedMade().run()  # EFF101 [heuristic]
+    SwappedLater().run()  # EFF101 [heuristic]
+
+
+async def call_replaced():
+    Replaced().run()  # EFF101 [heuristic]
+    ReplacedNext().run()  # EFF101 [heuristic]
+    KeptNext().run()  # EFF101 [heuristic]
+
+
+async def ends_before():
+    EndsBefore().run()  # EFF101
+
+
+async def ends_before_its_bases():
+    EndsBeforeItsBases().run()  # EFF101
+
+
+async def registered():
+    Registered().run()  # EFF101
+
+
+async def delegated():
+    Delegated().run()  # EFF101
+
+
+async def single():
+    Single().run()  # EFF101
+"#;
+
+#[test]
+fn a_metaclass_storing_new_or_replaced_call_makes_no_exact_instance() {
+    check_marks(
+        "metaclass_constructs",
+        &[("pkg/app.py", METACLASS_CONSTRUCTS)],
+        &["EFF101"],
+    );
+}
 
 #[test]
 fn an_override_on_one_parameter_reaching_one_on_another_needs_both() {
