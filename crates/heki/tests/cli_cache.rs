@@ -515,13 +515,18 @@ fn the_kept_analysis_of_a_file_does_not_depend_on_the_order_files_are_analyzed_i
         ];
         let run = check(&p.dir, &[], &env);
         assert_eq!(run.0, 0, "{run:?}");
+        // The state of the analysis names every file, and whether its compressed text spells a
+        // name out depends on the digests around it.
+        let state = manifest(&packs(&cache).remove(0))["state"].clone();
         (entries(&cache).into_iter())
+            .filter(|entry| entry.file_name().unwrap() != state.as_str().unwrap())
             .map(|entry| std::fs::read(entry).unwrap())
             .filter(|bytes| bytes.windows(9).any(|w| w == b"m_user.py"))
             .collect::<Vec<_>>()
     };
     let first = kept("first");
-    assert_eq!(first.len(), 1);
+    let found: Vec<_> = first.iter().map(|b| b.escape_ascii().to_string()).collect();
+    assert_eq!(found.len(), 1, "{found:#?}");
     std::fs::rename(p.dir.join("pkg/a_maker.py"), p.dir.join("pkg/z_maker.py")).unwrap();
     let last = kept("last");
     assert!(first == last, "the entries of pkg/m_user.py differ");
