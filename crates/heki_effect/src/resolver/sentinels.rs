@@ -727,7 +727,7 @@ const BUILTINS: &[&str] = &["classmethod", "setattr", "staticmethod", "type"];
 /// [`super::module_read`] with the targets of the module's imports): by the fqn of its import or
 /// of the module's own binding, or a dotted path below one (`pkg.store.Store`), or a class the
 /// module body defines, read there.
-fn named_path(
+pub(super) fn named_path(
     input: &ModuleInput<'_>,
     (shape, imports): (&FnShape<'_>, &FxHashMap<Span, String>),
     decls: &ModuleDecls,
