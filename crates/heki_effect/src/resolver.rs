@@ -382,10 +382,20 @@ const MAX_STAR_IMPORT_DEPTH: usize = 128;
 /// never order each other in an MRO, as two distinct classes do not.
 const UNKNOWN_BASE: &str = "<unknown";
 
+/// What the qualname of a class a call makes starts with ([`SparseDecls::made_classes`]).
+const MADE: &str = "<made>.";
+
 /// Whether the base `base` of a [`ClassDecl`] is one heki names no class for
 /// ([`UNKNOWN_BASE`]).
 pub fn is_unknown_base(base: &str) -> bool {
     base.starts_with(UNKNOWN_BASE)
+}
+
+/// Name each unknown base among the `bases` of a class of `module` after it ([`UNKNOWN_BASE`]).
+fn name_unknown_bases(bases: &mut [String], module: &str, qualname: &str) {
+    for (i, base) in (bases.iter_mut().enumerate()).filter(|(_, b)| *b == UNKNOWN_BASE) {
+        *base = format!("{UNKNOWN_BASE} {module}.{qualname} {i}>");
+    }
 }
 
 /// Upper bound on the attribute loads behind a module-level constant's value
@@ -1704,6 +1714,9 @@ pub struct ClassDecl {
     /// The class statement unpacks a mapping of keywords (`**options`), which may pass any.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unpacks_keywords: bool,
+    /// A base is the builtin `type`, which [`Self::bases`] leaves out: the class is a metaclass.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extends_type: bool,
     /// The `frozen=` keyword of the class statement (`class C(Base, frozen=False)`).
     pub frozen_keyword: Option<bool>,
     /// The `kw_only=` keyword of the class statement (`class C(Base, kw_only=True)`).
@@ -3459,6 +3472,10 @@ pub struct SparseDecls {
     /// is computed (`getattr(Store, name)`): completion finds them ([`ModuleDecls::structural`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub taken_by_type: Box<[TakenRead]>,
+    /// The classes the module's calls make ([`sentinels::made_classes`]). The class hierarchy
+    /// names each [`MADE`] and its place here; no list of the module's definitions has it.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub made_classes: Box<[ClassDecl]>,
     /// The members of project protocols that the module's classes take from bases outside the
     /// project ([`library_members`]), by class qualname, sorted, each class's members sorted by
     /// name. Completion finds them, so pass 1 has none ([`ModuleDecls::structural`]).
@@ -3887,6 +3904,14 @@ impl ModuleDecls {
     /// ([`Self::key_tables`]).
     pub fn table_or_keys(&self, name: &str) -> Option<&Table> {
         self.tables.get(name).or_else(|| self.key_tables.get(name))
+    }
+
+    /// The classes of the module by qualname, those its calls make among them
+    /// ([`SparseDecls::made_classes`]).
+    fn every_class(&self) -> impl Iterator<Item = (String, &ClassDecl)> {
+        let made = self.sparse.iter().flat_map(|s| &*s.made_classes);
+        let made = (made.enumerate()).map(|(at, class)| (format!("{MADE}{at}"), class));
+        (self.classes.iter().map(|(q, class)| (q.clone(), &**class))).chain(made)
     }
 
     /// Whether a statement of the module itself binds the module global `name` at run time: an
@@ -6164,6 +6189,8 @@ pub struct ProjectDecls {
     outside_instances: KeptAnswers<String, Option<Arc<[String]>>>,
     /// [`Self::reads_own_class`], by class and asker.
     own_class_reads: KeptAnswers<(String, Asker), bool>,
+    /// The classes [`Self::binds_before`] asks, by base and asker, cleared with the MROs.
+    binders: KeptAnswers<(String, Asker), Arc<Binders>>,
     /// The answers of [`Self::never_has`] so far, by class, name and the code that asks. Every
     /// store of a value of one class asks it, and the answer walks the class's subclasses. They
     /// are cleared with the reads along the bases ([`Self::forget_class_reads`]), and the stubs
@@ -6589,6 +6616,9 @@ type AliasBinders = (usize, Arc<[String]>);
 /// [`DISPATCH_CLASS_LIMIT`] of them.
 type AliasFamily = Option<Option<Arc<[String]>>>;
 
+/// The classes of [`ProjectDecls::binds_before`] by the names they bind.
+type Binders = FxHashMap<String, BTreeSet<String>>;
+
 /// The parts of MROs past a class ([`ProjectDecls::super_tails`]), each `None` for an MRO without
 /// it; `None` past [`SUPER_TAIL_LIMIT`] of them.
 type SuperTails = Option<Arc<[Option<Arc<[String]>>]>>;
@@ -6747,6 +6777,7 @@ impl ProjectDecls {
             attr_reads: Default::default(),
             outside_instances: Default::default(),
             own_class_reads: Default::default(),
+            binders: Default::default(),
             never_has: Default::default(),
             new_instances: Default::default(),
         }
@@ -7043,6 +7074,7 @@ impl ProjectDecls {
         self.attr_reads.clear();
         self.outside_instances.clear();
         self.own_class_reads.clear();
+        self.binders.clear();
         self.never_has.clear();
         self.new_instances.clear();
     }
@@ -7064,7 +7096,7 @@ impl ProjectDecls {
             if let Some(key) = fixtures::conftest_key(m) {
                 (pytest_modules.entry(key).or_default()).push(m.module_name.clone());
             }
-            for (qualname, class) in &m.classes {
+            for (qualname, class) in m.every_class().filter(|(q, c)| out.makes_class(q, c)) {
                 let fqn = format!("{}.{qualname}", m.module_name);
                 if m.test_module {
                     in_tests.insert(fqn.clone());
@@ -7079,12 +7111,13 @@ impl ProjectDecls {
                 // A class a type checker reads as a subclass may be one at run time: an
                 // instance of the base may be one of it. So may a class another of its `class`
                 // statements derives from the base.
+                // With a value as a base it may derive from any class ([`Self::binds_before`]).
+                let value = qualname.contains("<locals>") || qualname.starts_with(MADE);
                 let bases = class.bases.iter().chain(class.other_bases.iter().flatten());
-                for base in bases.filter(|b| !is_unknown_base(b)) {
-                    subclasses
-                        .entry(out.chase(base, Chase::Bases))
-                        .or_default()
-                        .push(fqn.clone());
+                for base in bases.filter(|b| value || !is_unknown_base(b)) {
+                    let unknown = is_unknown_base(base).then_some(UNKNOWN_BASE);
+                    let base = out.chase(unknown.unwrap_or(base), Chase::Bases);
+                    subclasses.entry(base).or_default().push(fqn.clone());
                 }
             }
             for (qualname, f) in &m.functions {
@@ -7207,6 +7240,72 @@ impl ProjectDecls {
             modules.dedup();
             self.pytest_modules.insert(key, modules);
         }
+    }
+
+    /// Whether `class`, of the qualname `qualname`, is a class: what a call by name makes is one
+    /// where the name is a metaclass, not a function handed a name, a tuple and a dict.
+    fn makes_class(&self, qualname: &str, class: &ClassDecl) -> bool {
+        let stubs = heki_kb::StubTable::embedded();
+        let of_type = |c: &String| {
+            c == "builtins.type"
+                || self.class(c).is_some_and(|d| d.extends_type)
+                || (stubs.class_mro(c)).is_some_and(|mro| mro.contains(&"builtins.type"))
+        };
+        let metaclass = |m: &String| self.mro(&self.canonical(m)).iter().any(of_type);
+        !qualname.starts_with(MADE) || class.metaclass.as_ref().is_none_or(metaclass)
+    }
+
+    /// Whether a class before `base` that `counts` binds `name`, along the MRO of a class a call
+    /// makes below `base`, or for [`UNKNOWN_BASE`] of one with a value as a base. There a private
+    /// name counts only where a project class binds it, as a library base or an unread namespace
+    /// seldom does. The classes are walked once per base and filed by the names they bind, those
+    /// outside the project under the empty name.
+    fn binds_before(
+        &self,
+        base: &str,
+        name: &str,
+        asker: Asker,
+        counts: impl Fn(&String) -> bool,
+    ) -> bool {
+        let value = base == UNKNOWN_BASE;
+        let is_base = |c: &String| c == base || value && is_unknown_base(c);
+        let found = self.kept(&self.binders, (base.to_owned(), asker), || {
+            let mut found = Binders::default();
+            let below = self.subclasses_of(base, asker).into_iter();
+            for c in below.filter(|c| value || c.contains(MADE)) {
+                let mro = self.mro(&c);
+                let at = mro.iter().rposition(is_base).unwrap_or(0);
+                for c in &mro[..at] {
+                    self.read(|k| k.note(KeyKind::ClassFact, c));
+                    let names = self
+                        .class(c)
+                        .map(|d| d.members.union(&d.extra_members).cloned());
+                    let names = names.map_or_else(|| vec![String::new()], Iterator::collect);
+                    for name in names {
+                        found.entry(name).or_default().insert(c.clone());
+                    }
+                }
+            }
+            Arc::new(found)
+        });
+        let of = |name: &str| found.get(name).into_iter().flatten();
+        let outside = !(value && crate::callgraph::is_private_name(name));
+        of(name).any(&counts) || outside && of("").any(|c| outside_may_define(c, name) && counts(c))
+    }
+
+    /// Whether an instance of the project class `class` may be one of a class with a value as a
+    /// base (`class Fake(Quiet, base)`), which may derive from any project class, and finds `name`
+    /// before that base: in a class neither above `class` nor below it, whose lookups heki reads.
+    fn any_subclass_binds(&self, class: &str, name: &str, asker: Asker) -> bool {
+        let read = |c: &String| self.derives_from(class, c) || self.derives_from(c, class);
+        self.is_project_class(class) && self.binds_before(UNKNOWN_BASE, name, asker, |c| !read(c))
+    }
+
+    /// Whether a class a call makes, or one with a value as a base, may replace the member `name`
+    /// of the project class `class` on an instance of it.
+    pub(crate) fn made_below(&self, class: &str, name: &str, asker: Asker) -> bool {
+        self.any_subclass_binds(class, name, asker)
+            || self.binds_before(class, name, asker, |_| true)
     }
 
     /// The members the project's modules take off a class ([`TakenRead`]), each with the read and
@@ -9876,8 +9975,14 @@ impl ProjectDecls {
         (!rebound).then_some(declared)
     }
 
+    /// The class `fqn` names, one a call makes included ([`SparseDecls::made_classes`]).
     fn class(&self, fqn: &str) -> Option<&ClassDecl> {
-        self.definition(fqn, |m| &m.classes)
+        let made = || {
+            let (module, at) = fqn.contains('<').then(|| fqn.split_once(MADE))??;
+            let sparse = (self.module(module.strip_suffix('.')?)?.sparse).as_ref()?;
+            sparse.made_classes.get(at.parse::<usize>().ok()?)
+        };
+        self.definition(fqn, |m| &m.classes).or_else(made)
     }
 
     /// The function `fqn` names ([`Symbol::Function`]).
@@ -12237,7 +12342,7 @@ impl ProjectDecls {
     /// of; in no order. A name under a project module that no definition holds is none.
     pub fn outside_bases(&self) -> impl Iterator<Item = &str> {
         (self.subclasses.keys())
-            .filter(|class| !self.in_project_module(class))
+            .filter(|class| !self.in_project_module(class) && !is_unknown_base(class))
             .map(String::as_str)
     }
 
@@ -12340,8 +12445,9 @@ impl ProjectDecls {
 
     /// The methods defined directly in the project class `class`.
     pub fn methods_of(&self, class: &str) -> Vec<FuncKey> {
-        self.split_module(class)
-            .into_iter()
+        // No `def` statement defines a method of a class a call makes.
+        (self.split_module(class).into_iter())
+            .filter(|(_, rest)| !rest.starts_with(MADE))
             .flat_map(|(m, rest)| {
                 let prefix = format!("{rest}.");
                 m.functions
@@ -15075,9 +15181,10 @@ impl ProjectDecls {
         asker: Asker,
     ) -> bool {
         let class = self.canonical(class);
-        self.every_instance_class(&class, excluded, asker, |c| {
-            self.runs_a_target((c, on), &class, method, callee, kb, asker)
-        })
+        !self.any_subclass_binds(&class, method, asker)
+            && self.every_instance_class(&class, excluded, asker, |c| {
+                self.runs_a_target((c, on), &class, method, callee, kb, asker)
+            })
     }
 
     /// Whether `each` holds for the project class `class` and every project subclass of it the
@@ -15181,7 +15288,8 @@ impl ProjectDecls {
         if exact {
             return taken(&class).is_some_and(|k| keys.contains(&k));
         }
-        self.every_class_finds(&class, keys, asker, taken)
+        !self.any_subclass_binds(&class, attr, asker)
+            && self.every_class_finds(&class, keys, asker, taken)
     }
 
     /// Whether reading `attr` through `super()` in the project class `owner` runs one of the
@@ -16952,21 +17060,15 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             let read = values.iter().flatten().cloned();
             candidate_bases.extend(read.filter_map(|(base, why)| Some((base, why?))));
         }
-        let mut unknown_base = false;
-        for (i, base) in bases.iter_mut().enumerate() {
+        for base in &mut bases {
             // A library class imported by another of its names is the class the catalog lists.
             if let Some(class) = kb.class_aliases.get(base.as_str()) {
                 base.clone_from(class);
             }
-            if base == UNKNOWN_BASE {
-                *base = format!(
-                    "{UNKNOWN_BASE} {}.{} {i}>",
-                    decls.module_name, class.qualname
-                );
-                // A base heki names no class for has an unknown metaclass.
-                unknown_base = true;
-            }
         }
+        name_unknown_bases(&mut bases, &decls.module_name, &class.qualname);
+        // A base heki names no class for has an unknown metaclass.
+        let unknown_base = bases.iter().any(|b| is_unknown_base(b));
         let tuple_base = tuple_call.map(|(place, fields)| {
             Box::new(TupleBase {
                 base: format!(
@@ -16989,6 +17091,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         // `type` is no name the module binds: it stays the builtin unless the module rebinds it.
         // A mapping of keywords heki does not read (`**options`) may pass `metaclass`.
         let unpacks_keywords = keyword("**").is_some();
+        let extends_type = class.bases.contains(&Some("type".to_owned())) && !decls.binds("type");
         let custom_metaclass = unknown_base
             || unpacks_keywords
             || metaclass_text.is_some_and(|text| {
@@ -17059,6 +17162,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         c.metaclass = metaclass;
         c.custom_metaclass = custom_metaclass;
         c.unpacks_keywords = unpacks_keywords;
+        c.extends_type = extends_type;
         c.frozen_keyword = frozen_keyword;
         c.kw_only_keyword = kw_only_keyword;
         c.init_keyword = init_keyword;
@@ -17498,6 +17602,10 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         decls.sparse.get_or_insert_with(Box::default).taken_reads = taken_reads;
     }
     fields::init_fields(input, &mut decls);
+    let made_classes = sentinels::made_classes(input, &decls);
+    if !made_classes.is_empty() {
+        decls.sparse.get_or_insert_with(Box::default).made_classes = made_classes;
+    }
     decls.copy_registrations = sentinels::copy_registrations(input, &decls);
     decls.abc_registrations = sentinels::abc_registrations(input, &decls);
     returns::record_return_facts(input, &mut decls, kb);
@@ -21097,29 +21205,8 @@ pub(crate) fn own_class_swap(
             )
         )
     };
-    // The display holds the names only while nothing else reads it: an item store, `update`,
-    // `setdefault` or a call it is handed to may add any name before the class is made.
     let call = shape.inst(shape.copy_root(value))?;
-    if !read_only_by(shape, shape.copy_root(namespace), call) {
-        return None;
-    }
-    // `{}` is a display without entries. A dict comprehension builds its dict otherwise, from
-    // an accumulator its loop fills, and is no display.
-    let keys: Vec<String> = match def(namespace)? {
-        InstKind::DictLiteral { entries, .. } => (entries.iter())
-            .map(|entry| match entry {
-                DictEntry::KeyValue { key, value } if plain_value(*value) => match def(*key) {
-                    Some(InstKind::Const {
-                        literal: ConstLiteral::Str(k),
-                        ..
-                    }) => Some(k.clone()),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect::<Option<_>>()?,
-        _ => return None,
-    };
+    let keys = display_keys(shape, namespace, call, plain_value, false)?;
     // A special name changes more than its own lookup (`__getattribute__`, `__getattr__` and
     // the descriptor methods change every lookup, `__eq__` unbinds `__hash__`), apart from the
     // ones the class only keeps.
@@ -21131,6 +21218,42 @@ pub(crate) fn own_class_swap(
         return None;
     }
     Some(keys)
+}
+
+/// The names the namespace `namespace` of the class `call` makes binds: the keys of a dict display
+/// whose values `binds` takes, with `calls` the keywords of a `dict(...)`. `None` for any other.
+fn display_keys(
+    shape: &FnShape<'_>,
+    namespace: VarId,
+    call: &Inst,
+    binds: impl Fn(VarId) -> bool,
+    calls: bool,
+) -> Option<Vec<String>> {
+    // The display holds the names only while nothing else reads it: an item store, `update`,
+    // `setdefault` or a call it is handed to may add any name before the class is made.
+    let root = shape.copy_root(namespace);
+    if !read_only_by(shape, root, call) {
+        return None;
+    }
+    // `{}` is a display without entries. A dict comprehension builds its dict otherwise, from
+    // an accumulator its loop fills, and is no display.
+    let key = |entry: &DictEntry| match entry {
+        DictEntry::KeyValue { key, value } if binds(*value) => {
+            shape.str_const(shape.copy_root(*key)).map(str::to_owned)
+        }
+        _ => None,
+    };
+    let keyword = |(name, value): &(Option<String>, VarId)| name.clone().filter(|_| binds(*value));
+    match &shape.inst(root)?.kind {
+        InstKind::DictLiteral { entries, .. } => entries.iter().map(key).collect(),
+        InstKind::Call {
+            callee,
+            args,
+            kwargs,
+            ..
+        } if calls && callee == "dict" && args.is_empty() => kwargs.iter().map(keyword).collect(),
+        _ => None,
+    }
 }
 
 /// The special names a class namespace may bind that change no lookup but their own.
@@ -24546,7 +24669,8 @@ impl<'a> TypeCtx<'a> {
             if any.complete || !project.every_instance_class(&class, &outside, asker, |_| true) {
                 return any;
             }
-            let (mut keys, mut complete) = (any.keys.to_vec(), true);
+            let open = project.any_subclass_binds(&class, name, asker);
+            let (mut keys, mut complete) = (any.keys.to_vec(), !open);
             project.every_instance_class(&class, &outside, asker, |c| {
                 let one = self.exact_member_targets(c, name);
                 keys.extend(one.keys.iter().cloned());

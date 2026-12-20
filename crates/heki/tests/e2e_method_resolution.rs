@@ -16888,3 +16888,287 @@ class ReaderOfSub:
 fn restores_and_families_are_solved_with_the_stores_they_read() {
     check_marks("revived", &[("pkg/revived.py", REVIVED)], &["EFF101"]);
 }
+
+/// A call on a parameter of the class `Client`, and the class `Quiet` whose method of the name
+/// does not block.
+const MADE_HEAD: &str = r#"import abc
+import time
+import types
+
+
+class Client:
+    def fetch(self):
+        time.sleep(1)
+
+
+class Quiet:
+    def fetch(self):
+        pass
+
+
+async def run(client: Client):
+    client.fetch()  # EFF101
+"#;
+
+/// A class a call makes (`type(name, bases, namespace)`, a metaclass called by name,
+/// `types.new_class`) and a class of a function whose base is a value are subclasses as one of a
+/// `class` statement with named bases is: where one finds another method before the class's own,
+/// the call has one candidate. One that binds other names, or has only library bases, leaves the
+/// report exact.
+#[test]
+fn a_class_a_call_makes_may_override_the_method_called() {
+    const OPEN: &str = "# EFF101 [heuristic]";
+    const EXACT: &str = "# EFF101";
+    for (name, mark, code) in [
+        ("mixin", OPEN, "T = type(\"T\", (Quiet, Client), {})\n"),
+        (
+            "mixin_last",
+            EXACT,
+            "T = type(\"T\", (Client, Quiet), {})\n",
+        ),
+        (
+            "display",
+            OPEN,
+            "T = type(\"T\", (Client,), {\"fetch\": print})\n",
+        ),
+        (
+            "display_other",
+            EXACT,
+            "T = type(\"T\", (Client,), {\"label\": 1})\n",
+        ),
+        // heki reads no name of a namespace built before the call.
+        (
+            "namespace",
+            OPEN,
+            "names = {}\nnames[\"fetch\"] = print\nT = type(\"T\", (Client,), names)\n",
+        ),
+        (
+            "dict_call",
+            OPEN,
+            "T = type(\"T\", (Client,), dict(fetch=print))\n",
+        ),
+        (
+            "dict_call_other",
+            EXACT,
+            "def make(bases):\n    return type(\"T\", bases, dict(label=1))\n",
+        ),
+        (
+            "factory",
+            OPEN,
+            "def make(base):\n    return type(base.__name__, (base,), {\"fetch\": print})\n",
+        ),
+        (
+            "factory_other",
+            EXACT,
+            "def make(base):\n    return type(base.__name__, (base,), {\"label\": 1})\n",
+        ),
+        (
+            "type_of_base",
+            OPEN,
+            "def make(base):\n    return type(base)(\"T\", (base,), {\"fetch\": print})\n",
+        ),
+        (
+            "metaclass",
+            OPEN,
+            "T = abc.ABCMeta(\"T\", (Quiet, Client), {})\n",
+        ),
+        (
+            "project_metaclass",
+            OPEN,
+            "class Meta(type):\n    pass\n\n\nT = Meta(\"T\", (Quiet, Client), {})\n",
+        ),
+        (
+            "builtins_type",
+            OPEN,
+            "import builtins\n\nT = builtins.type(\"T\", (Quiet, Client), {})\n",
+        ),
+        (
+            "builtins_metaclass",
+            OPEN,
+            "import builtins\n\n\nclass Meta(builtins.type):\n    pass\n\n\nT = Meta(\"T\", (Quiet, Client), {})\n",
+        ),
+        (
+            "unpacked_after",
+            OPEN,
+            "def make(*bases):\n    return type(\"T\", (Quiet, *bases), {})\n",
+        ),
+        (
+            "unpacked_before",
+            OPEN,
+            "def make(*mixins):\n    return type(\"T\", (*mixins, Client), {})\n",
+        ),
+        // The call on a `Loud` runs `Loud.fetch` with the class or without it.
+        (
+            "mixin_below_the_class",
+            EXACT,
+            "class Loud(Client):\n    def fetch(self):\n        time.sleep(2)\n\n\ndef make(base):\n    return type(\"T\", (Loud, base), {})\n",
+        ),
+        // The parameter hides the builtin: no call here makes a class.
+        (
+            "parameter_named_type",
+            EXACT,
+            "def fail(path, type=OSError):\n    return type(2, \"missing\", path)\n",
+        ),
+        (
+            "local_named_type",
+            EXACT,
+            "def fail(path):\n    type = OSError\n    return type(2, \"missing\", path)\n",
+        ),
+        // Called without a tuple of bases, the class of an object makes an instance.
+        (
+            "instance_of_the_class",
+            EXACT,
+            "class Pair:\n    def __init__(self, name, kinds, options):\n        pass\n\n    def swap(self, name, kinds, options):\n        return type(self)(name, kinds, options)\n",
+        ),
+        // `Pair` is no metaclass: the call makes an instance.
+        (
+            "plain_class",
+            EXACT,
+            "class Pair:\n    def __init__(self, name, kinds, options):\n        pass\n\n\nT = Pair(\"T\", (Quiet, Client), {})\n",
+        ),
+        // A function handed the same arguments makes no class heki knows of.
+        (
+            "no_metaclass",
+            EXACT,
+            "def pair(name, kinds, options):\n    return kinds\n\n\nT = pair(\"T\", (Quiet, Client), {})\n",
+        ),
+        (
+            "new_class",
+            OPEN,
+            "T = types.new_class(\"T\", (Quiet, Client))\n",
+        ),
+        (
+            "new_class_keyword",
+            OPEN,
+            "T = types.new_class(\"T\", bases=(Quiet, Client))\n",
+        ),
+        (
+            "new_class_body",
+            OPEN,
+            "T = types.new_class(\"T\", (Client,), {}, lambda names: names.update(fetch=print))\n",
+        ),
+        (
+            "new_class_options",
+            OPEN,
+            "def make(**options):\n    return types.new_class(\"T\", (Client,), **options)\n",
+        ),
+        // The base of a class statement is a parameter.
+        (
+            "statement",
+            OPEN,
+            "def make(base):\n    class T(base):\n        def fetch(self):\n            pass\n\n    return T\n",
+        ),
+        (
+            "statement_on_a_branch",
+            OPEN,
+            "def make(base, offline):\n    if offline:\n        class T(base):\n            def fetch(self):\n                pass\n    else:\n        class T(base):\n            pass\n    return T\n",
+        ),
+        (
+            "statement_mixin",
+            OPEN,
+            "def make(base):\n    class T(Quiet, base):\n        pass\n\n    return T\n",
+        ),
+        (
+            "statement_subclass",
+            OPEN,
+            "def make(base):\n    class Middle(base):\n        pass\n\n    class T(Middle):\n        def fetch(self):\n            pass\n\n    return T\n",
+        ),
+        (
+            "statement_other",
+            EXACT,
+            "def make(base):\n    class T(base):\n        def close(self):\n            pass\n\n    return T\n",
+        ),
+        // No instance of a class of library bases is a `Client`.
+        (
+            "library",
+            EXACT,
+            "T = type(\"T\", (types.SimpleNamespace,), {\"fetch\": print})\n",
+        ),
+        (
+            "exception",
+            EXACT,
+            "T = type(\"T\", (Exception,), {\"fetch\": print})\n",
+        ),
+    ] {
+        let head = MADE_HEAD.replace(EXACT, mark);
+        let source = format!("{head}\n\n{code}");
+        check_marks(
+            &format!("made_class_{name}"),
+            &[("pkg/app.py", &source)],
+            &["EFF101"],
+        );
+    }
+}
+
+/// Below a base that is a value, a private name counts only where heki reads that a project class
+/// binds it: not for a namespace heki cannot read, nor for a library base. A special name of a
+/// library base counts, and so does any name of an unread namespace directly below the class.
+#[test]
+fn a_private_name_before_a_base_that_is_a_value_counts_where_heki_reads_it() {
+    let head = "import socketserver\nimport time\n\n\nclass Client:\n    def __enter__(self):\n        time.sleep(1)\n\n    def _start(self):\n        time.sleep(1)\n\n    def start(self):\n        time.sleep(1)\n\n\nclass Mixin(socketserver.BaseRequestHandler):\n    pass\n\n\nclass Closing(socketserver.TCPServer):\n    pass\n\n\nasync def run(client: Client):\n    client.__enter__()  # SPECIAL\n    client._start()  # PRIVATE\n    client.start()  # PUBLIC\n";
+    const EXACT: &str = "EFF101";
+    const OPEN: &str = "EFF101 [heuristic]";
+    for (name, [special, private, public], code) in [
+        (
+            "unread",
+            [OPEN, EXACT, OPEN],
+            "def make(base, methods):\n    return type(\"T\", (base,), {**methods})\n",
+        ),
+        (
+            "unread_below",
+            [OPEN, OPEN, OPEN],
+            "def make(methods):\n    return type(\"T\", (Client,), {**methods})\n",
+        ),
+        (
+            "library",
+            [EXACT, EXACT, EXACT],
+            "def make(base):\n    class T(Mixin, base):\n        pass\n\n    return T\n",
+        ),
+        (
+            "library_special",
+            [OPEN, EXACT, EXACT],
+            "def make(base):\n    class T(Closing, base):\n        pass\n\n    return T\n",
+        ),
+        (
+            "read",
+            [EXACT, OPEN, EXACT],
+            "def make(base):\n    return type(\"T\", (base,), {\"_start\": print})\n",
+        ),
+        (
+            "read_statement",
+            [EXACT, OPEN, EXACT],
+            "def make(base):\n    class T(base):\n        def _start(self):\n            pass\n\n    return T\n",
+        ),
+    ] {
+        let head = (head.replace("SPECIAL", special)).replace("PRIVATE", private);
+        let source = format!("{}\n\n{code}", head.replace("PUBLIC", public));
+        let files = [("pkg/app.py", &*source)];
+        check_marks(&format!("private_name_{name}"), &files, &["EFF101"]);
+    }
+}
+
+/// A class only test code makes is no instance the code outside the tests may get; one another
+/// module makes is. A method read off an object of the class itself is its own, and the result of
+/// a replaced method keeps its report, but not where code stores a method under a computed name on
+/// another subclass: heki names no result there, with a made class or without one.
+#[test]
+fn a_made_class_counts_for_the_code_that_may_meet_it() {
+    let made = "from pkg.app import Client, Quiet\n\nT = type(\"T\", (Quiet, Client), {})\n";
+    let own = format!("{MADE_HEAD}\n\nasync def own():\n    Client().fetch()  # EFF101\n");
+    let open = own.replacen("# EFF101", "# EFF101 [heuristic]", 1);
+    let tests = [("pkg/app.py", &*own), ("tests/test_app.py", made)];
+    check_marks("made_class_in_tests", &tests, &["EFF101"]);
+    let other = [("pkg/app.py", &*open), ("pkg/fake.py", made)];
+    check_marks("made_class_elsewhere", &other, &["EFF101"]);
+    let maker = format!(
+        "{MADE_HEAD}\n\nclass Maker:\n    def build(self):\n        return Client()\n\n\nasync def use(maker: Maker):\n    maker.build().fetch()  # EFF101 [heuristic]\n\n\nT = type(\"T\", (Maker,), {{\"build\": lambda self: Quiet()}})\n"
+    );
+    check_marks("made_class_result", &[("pkg/app.py", &maker)], &["EFF101"]);
+    let stores = "class Timed(Maker):\n    pass\n\n\ndef check(cls, wrap):\n    for name in [\"build\"]:\n        setattr(cls, name, wrap(getattr(cls, name)))\n\n\ncheck(Timed, print)\n";
+    let (own, made) = maker.rsplit_once("  # EFF101 [heuristic]").unwrap();
+    for (name, made) in [("stores", ""), ("stores_and_made", made)] {
+        let source = format!("{own}{made}\n\n{stores}");
+        let files = [("pkg/app.py", &*source)];
+        check_marks(&format!("made_class_result_{name}"), &files, &["EFF101"]);
+    }
+}

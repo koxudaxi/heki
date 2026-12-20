@@ -255,8 +255,8 @@ fn predicate_classes(
 }
 
 /// The name the class object `callee` is read under, `named` giving what a name holds: a
-/// global of the function's module, what an import in the function binds, or a member of a
-/// module.
+/// global of the function's module, what an import or a class statement in the function binds,
+/// or a member of a module.
 fn class_read<'n>(
     cx: &TypeCtx<'_>,
     shape: &FnShape<'_>,
@@ -267,7 +267,7 @@ fn class_read<'n>(
         InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => {
             Some(format!("{}.{name}", cx.module_name()))
         }
-        InstKind::Import { .. } => named(callee).map(str::to_owned),
+        InstKind::Import { .. } | InstKind::MakeClosure { .. } => named(callee).map(str::to_owned),
         InstKind::AttrLoad { obj, attr, .. } => named(*obj)
             .filter(|m| cx.project.module(m).is_some())
             .map(|module| format!("{module}.{attr}")),
