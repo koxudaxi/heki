@@ -18020,6 +18020,63 @@ fn steps_protocol_implementers() -> Vec<Step> {
     ]
 }
 
+// A class whose module stores a method of it again past the body, twice, and a call of the method
+// outside the call owners of the one the body bound, with a module storing that one again.
+const LAST_STORE: &str = "class Posting:\n    def flush(self) -> None:\n        pass\n\n    commit = flush\n\n\ndef noop(self) -> None:\n    pass\n\n\nprint(\"dry run\")\nPosting.commit = staticmethod(noop)\nPosting.commit = noop\n";
+const LAST_STORE_USE: &str = "from pkg.last_store import Posting\n\n\ndef post(posting: Posting) -> None:\n    posting.commit()\n";
+const LAST_STORE_AGAIN: &str =
+    "from pkg.last_store import Posting\n\nPosting.commit = Posting.flush\n";
+
+/// What a class holds under a name its module stores again past the body (`ClassStore::replaces`):
+/// the last store of the name in the class's module, unless another module stores the name too.
+fn steps_last_stores() -> Vec<Step> {
+    const USE: &str = "pkg/last_store_use.py";
+    const OF_THE_BODY: Reported = &[(5, "MUT204")];
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"postings\"\ntargets = [\"pkg.last_store.Posting.flush\"]\nallowed-callers = [\"pkg.last_store\"]\n"
+    );
+    vec![
+        Step::new(
+            "the class's module stores another function under the name last",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/last_store.py", LAST_STORE.to_owned()),
+                Action::Create(USE, LAST_STORE_USE.to_owned()),
+            ],
+        )
+        .reported(USE, &[]),
+        Step::new(
+            "another module puts the method of the body back",
+            vec![Action::Create(
+                "pkg/last_store_again.py",
+                LAST_STORE_AGAIN.to_owned(),
+            )],
+        )
+        .reported(USE, OF_THE_BODY),
+        Step::new(
+            "the other module goes",
+            vec![Action::Delete("pkg/last_store_again.py")],
+        )
+        .reported(USE, &[]),
+        Step::new(
+            "the last store of the class's module puts it back",
+            vec![save(
+                "pkg/last_store.py",
+                &format!("{LAST_STORE}Posting.commit = Posting.flush\n"),
+            )],
+        )
+        .reported(USE, OF_THE_BODY),
+        Step::new(
+            "the last store is a lambda that runs no code",
+            vec![save(
+                "pkg/last_store.py",
+                &format!("{LAST_STORE}Posting.commit = lambda self: None\n"),
+            )],
+        )
+        .reported(USE, &[]),
+    ]
+}
+
 // A protocol, a class implementing it in its body, a call outside the call owners of that class's
 // method through the protocol in a third module, and a class in a second module that takes its
 // members from a base outside the project.
@@ -20151,6 +20208,7 @@ sessions!(editing, Session::start, {
     test_files: steps_test_files,
     protocol_implementers: steps_protocol_implementers,
     library_implementers: steps_library_implementers,
+    last_stores: steps_last_stores,
     subclass_overrides: steps_subclass_overrides,
     project_assumptions: steps_project_assumptions,
     declarations: steps_declarations,

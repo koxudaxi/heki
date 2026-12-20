@@ -941,9 +941,19 @@ fn bound_on_paths(
     (!paths.is_empty() && !one_name).then_some((paths, defined))
 }
 
-/// The value `staticmethod(value)` wraps, when `value` holds such a call of the builtin
-/// (`trusted`: the module does not rebind the name).
+/// The value `staticmethod(value)` wraps ([`wrapped_in`]).
 fn static_method_of(shape: &FnShape<'_>, value: VarId, trusted: bool) -> Option<VarId> {
+    wrapped_in(shape, value, "staticmethod", trusted)
+}
+
+/// The value a call of the builtin `descriptor` (`staticmethod`, `classmethod`) wraps, when
+/// `value` holds such a call (`trusted`: the module does not rebind the name).
+pub(super) fn wrapped_in(
+    shape: &FnShape<'_>,
+    value: VarId,
+    descriptor: &str,
+    trusted: bool,
+) -> Option<VarId> {
     match shape.inst(shape.copy_root(value)).map(|i| &i.kind) {
         Some(InstKind::Call {
             callee,
@@ -951,7 +961,7 @@ fn static_method_of(shape: &FnShape<'_>, value: VarId, trusted: bool) -> Option<
             kwargs,
             star_from: None,
             ..
-        }) if trusted && callee == "staticmethod" && kwargs.is_empty() && args.len() == 1 => {
+        }) if trusted && callee == descriptor && kwargs.is_empty() && args.len() == 1 => {
             Some(args[0])
         }
         _ => None,
