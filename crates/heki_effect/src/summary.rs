@@ -1031,6 +1031,10 @@ fn merged_or_tested(f: &IrFunction) -> FxHashSet<VarId> {
 fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKey) {
     // A name defined twice is not followed by the registration contexts.
     into.dispatch = None;
+    // Either definition may run: the function is not the one call the first returns.
+    if let Some(walks) = into.walks.as_deref_mut() {
+        walks.forget_returned_call();
+    }
     // The threads either definition starts.
     if let Some(starts) = (other.guarded.as_deref()).map(|g| &g.thread_starts)
         && !starts.is_empty()
@@ -2701,6 +2705,7 @@ impl<'a> Extractor<'a> {
                 at: c.at,
                 span: self.sites[c.site].span,
                 candidates: &c.params,
+                recv: c.recv,
             })
             .collect();
         let external = |at: (BlockId, usize)| match self.callees.get(&at) {
@@ -2745,6 +2750,7 @@ impl<'a> Extractor<'a> {
             constants: &self.cx.ir().constants,
             captured: &captured,
             captures_of: &captures_of,
+            may_be_replaced: self.summary.decorator_may_replace,
         })
     }
 

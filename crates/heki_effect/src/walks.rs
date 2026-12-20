@@ -21,7 +21,9 @@
 //!   filter. A test of a value's type (`isinstance`) only drops values that are no objects: it
 //!   is no test of its own, and the other tests of its condition are. A function returning such
 //!   a test ([`WalkFacts::returns_test`]) is compared by the tests it makes where a walk calls it
-//!   as a predicate.
+//!   as a predicate. A function that does nothing but return a call's result, or its negation
+//!   (`return is_extension(key)`), is that call: [`Filter::made_by`] has both, so two walks that
+//!   test the result of one call make the same filters whatever functions they call it through.
 //!
 //! Where a key is tested equal to a literal (`if key == "components":`, `case "components":`),
 //! the code that runs only then reads the place of that key, not of any key.
@@ -46,14 +48,16 @@ use heki_env::WalkArgument;
 use heki_ir::walk::{
     Answer, BitSet, Budget, Closure, Def, FnShape, Join, KeySet, Use, Visit, reach,
 };
-use heki_ir::{BinOpKind, FnIndex, FunctionId, InPlaceChanges, ModuleConstants, Terminator};
+use heki_ir::{
+    BinOpKind, FnIndex, FunctionId, FunctionKind, InPlaceChanges, ModuleConstants, Terminator,
+};
 use heki_ir::{BlockId, BuiltinKind, CompareOpKind, ConstLiteral, InstKind, IrFunction};
 use heki_ir::{Inst, UnaryOpKind, VarId};
 use heki_kb::{ArgFact, LiteralValue};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::rc::Rc;
 
@@ -294,7 +298,9 @@ pub struct WalkFilter {
     pub span: Span,
     /// The tests of the parameters that hold where it tests ([`WalkFacts::guards`]).
     pub guards: u32,
-    /// The call of a [`FilterTest::Call`], by its place in [`WalkFacts::calls`].
+    /// The call of a [`FilterTest::Call`], by its place in [`WalkFacts::calls`]. Of a test the
+    /// function returns ([`WalkFacts::returns_test`]), only where the function does nothing but
+    /// return the call's result or its negation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<u32>,
 }
@@ -370,6 +376,11 @@ impl WalkFacts {
         self
     }
 
+    /// The function may do more than return the result of one call ([`WalkFilter::call`]).
+    pub(crate) fn forget_returned_call(&mut self) {
+        (self.returns_test.iter_mut().flatten()).for_each(|t| t.call = None);
+    }
+
     fn guards_of(&self, index: u32) -> &[InputGuard] {
         (self.guards.get(index as usize)).map_or(&[], Vec::as_slice)
     }
@@ -381,6 +392,8 @@ pub(crate) struct LocalCall<'c> {
     pub at: (BlockId, usize),
     pub span: Span,
     pub candidates: &'c [(FuncKey, Vec<(u8, VarId)>)],
+    /// The receiver the callees bind to their first parameter, which `candidates` leaves out.
+    pub recv: Option<VarId>,
 }
 
 /// What the summary of a function knows that its walk facts read.
@@ -406,6 +419,8 @@ pub(crate) struct LocalInput<'f, 'c> {
     pub captured: &'c dyn Fn(&str) -> Option<u8>,
     /// The parameters of the function that a generator expression it makes reads.
     pub captures_of: &'c dyn Fn(FunctionId) -> Vec<u8>,
+    /// A decorator may return another function than this one.
+    pub may_be_replaced: bool,
 }
 
 /// The tests a condition is made of. A test of a value's type is a condition of no tests: it
@@ -469,6 +484,8 @@ struct Atom {
     test: FilterTest,
     span: Span,
     call: Option<u32>,
+    /// The block making it.
+    at: BlockId,
 }
 
 /// A key tested equal to a literal on every way to a block: the places from `base` along
@@ -600,10 +617,12 @@ pub(crate) fn local_facts(input: &LocalInput<'_, '_>) -> Option<Box<WalkFacts>> 
         }
     }
     local.note_filters();
+    let returned_conds = std::mem::take(&mut local.returned_conds);
+    let call = local.returned_call();
+    let returns_test = returned_test(&returned_conds, call, |bb| local.guard_set(bb));
     let Local {
         mut facts,
         yields,
-        returned_conds,
         sets,
         ..
     } = local;
@@ -612,7 +631,7 @@ pub(crate) fn local_facts(input: &LocalInput<'_, '_>) -> Option<Box<WalkFacts>> 
     facts.returns = if facts.generator { yields } else { returns };
     facts.returns.retain(Sym::carries_place);
     facts.open |= !normalized(&mut facts.returns);
-    facts.returns_test = returned_test(&returned_conds);
+    facts.returns_test = returns_test;
     if f.is_module_body {
         facts.constants = module_constants(input, &sets);
     }
@@ -636,10 +655,15 @@ fn const_fact(literal: &ConstLiteral) -> Option<ArgFact> {
     held.then(|| literal_fact(literal)).flatten()
 }
 
-/// [`WalkFacts::returns_test`] of a function returning the conditions `conds`. A test of a set
+/// [`WalkFacts::returns_test`] of a function returning the conditions `conds`, each test with the
+/// guards of the block making it and with `call`, the one call the function is. A test of a set
 /// no literal of which heki knows it starts with is left out (as no filter of a home), and a
 /// condition of only such tests too: a function returning one is compared by its name.
-fn returned_test(conds: &[Cond]) -> Option<Vec<WalkFilter>> {
+fn returned_test(
+    conds: &[Cond],
+    call: Option<u32>,
+    mut guards: impl FnMut(BlockId) -> u32,
+) -> Option<Vec<WalkFilter>> {
     let mut joined: Option<Cond> = None;
     for c in conds {
         let atoms: Vec<Atom> = (c.atoms.iter())
@@ -654,19 +678,21 @@ fn returned_test(conds: &[Cond]) -> Option<Vec<WalkFilter>> {
             .join(&Cond { atoms });
     }
     let joined = joined?;
-    let filters = joined.atoms.iter().flat_map(|a| {
-        (a.tested.iter().filter_map(place_of))
-            .filter(|(base, _)| matches!(base, Base::Param(_)))
-            .map(|(base, path)| WalkFilter {
-                base,
-                path: path.to_vec(),
-                test: a.test.clone(),
-                span: a.span,
-                guards: 0,
-                call: None,
-            })
-    });
-    Some(filters.collect())
+    let mut filters = Vec::new();
+    for a in &joined.atoms {
+        let guards = guards(a.at);
+        let places = (a.tested.iter().filter_map(place_of))
+            .filter(|(base, _)| matches!(base, Base::Param(_)));
+        filters.extend(places.map(|(base, path)| WalkFilter {
+            base,
+            path: path.to_vec(),
+            test: a.test.clone(),
+            span: a.span,
+            guards,
+            call,
+        }));
+    }
+    Some(filters)
 }
 
 /// [`WalkFacts::constants`] of a module's body, whose displays are `sets`: the literals each
@@ -839,6 +865,7 @@ impl<'c> Local<'_, '_, 'c> {
                 test,
                 span,
                 call: None,
+                at: self.at,
             };
             self.conds.insert(dst, Cond { atoms: vec![atom] });
         }
@@ -1175,6 +1202,64 @@ impl<'c> Local<'_, '_, 'c> {
         if let Some(mut texts) = args.first().and_then(|a| self.texts(*a)) {
             texts.sort();
             self.atom(dst, recv, test(texts), span);
+        }
+    }
+
+    /// The call whose result, or its negation, is all the function returns: the one call of a
+    /// body without branches that does nothing else, of one function, handing on parameters as
+    /// they are and literals.
+    fn returned_call(&self) -> Option<u32> {
+        let f = self.input.f;
+        let [bb] = *self.input.shape.rpo() else {
+            return None;
+        };
+        let block = f.block(bb);
+        let Terminator::Return(Some(returned)) = block.terminator else {
+            return None;
+        };
+        if f.kind != FunctionKind::Sync || self.input.may_be_replaced {
+            return None;
+        }
+        let mut calls = 0;
+        for (i, inst) in block.insts.iter().enumerate() {
+            match &inst.kind {
+                InstKind::Const { .. }
+                | InstKind::Copy { .. }
+                | InstKind::LoadGlobal { .. }
+                | InstKind::LoadDeref { .. }
+                | InstKind::LoadName { .. }
+                | InstKind::AttrLoad { .. }
+                | InstKind::UnaryOp {
+                    op: UnaryOpKind::Not,
+                    ..
+                } => {}
+                InstKind::Call {
+                    kwargs, star_from, ..
+                }
+                | InstKind::MethodCall {
+                    kwargs, star_from, ..
+                } => {
+                    calls += 1;
+                    let call = self.calls_at.get(&(bb, i))?;
+                    let [(_, params)] = call.candidates else {
+                        return None;
+                    };
+                    let as_is = |v: VarId| match self.held(v) {
+                        [Sym::Place(Base::Param(_), path)] => path.is_empty(),
+                        [Sym::Const(_)] => true,
+                        _ => false,
+                    };
+                    let spread = star_from.is_some() || kwargs.iter().any(|(k, _)| k.is_none());
+                    if spread || !params.iter().all(|(_, v)| as_is(*v)) {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        match self.conds.get(&returned)?.atoms.as_slice() {
+            [atom] if calls == 1 => atom.call,
+            _ => None,
         }
     }
 
@@ -1691,12 +1776,21 @@ impl<'c> Local<'_, '_, 'c> {
         }
     }
 
+    /// Whether `v` holds the object whose method the function is.
+    fn is_own_object(&self, v: VarId) -> bool {
+        let f = self.input.f;
+        let own = [Sym::Place(Base::Param(0), Vec::new())];
+        f.owner_class_qualname.is_some()
+            && !f.has_decorator(&["staticmethod"], heki_ast::Branches::Any)
+            && *self.held(v) == own
+    }
+
     /// A project call: one [`WalkCall`] for each callee when it hands on a place.
     fn walk_project_call(&mut self, bb: BlockId, dst: VarId, c: &LocalCall<'_>) {
         let mut results = Vec::new();
         let mut atoms = Vec::new();
         for (callee, params) in c.candidates {
-            let args: Vec<(u8, Vec<Sym>)> = (params.iter())
+            let mut args: Vec<(u8, Vec<Sym>)> = (params.iter())
                 .map(|(p, v)| (*p, self.held(*v).to_vec()))
                 .filter(|(_, values)| !values.is_empty())
                 .collect();
@@ -1710,6 +1804,9 @@ impl<'c> Local<'_, '_, 'c> {
                     _ => None,
                 })
                 .collect();
+            if let Some(recv) = c.recv.filter(|v| self.is_own_object(*v)) {
+                args.push((0, self.held(recv).to_vec()));
+            }
             let call = self.record_call(bb, callee.clone(), args, c.span);
             results.push(Sym::Place(Base::Call(call), Vec::new()));
             // The call may test the key or the item it is handed, as a predicate.
@@ -1722,6 +1819,7 @@ impl<'c> Local<'_, '_, 'c> {
                 test,
                 span: c.span,
                 call: Some(call),
+                at: bb,
             });
         }
         if !atoms.is_empty() {
@@ -1783,6 +1881,7 @@ fn looks_like_key(k: &str) -> bool {
 /// What the bases of a function's values hold: the values its parameters receive (`None`: each
 /// parameter stands for itself, as in the function's own facts), and the results of its calls
 /// known so far.
+#[derive(Clone, Copy)]
 struct Bound<'b> {
     params: Option<&'b FxHashMap<u8, Vec<Sym>>>,
     results: &'b [Vec<Sym>],
@@ -1925,7 +2024,7 @@ pub struct WalkSite {
 
 /// What a walk reaches.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Walked {
+pub struct Walked<'i> {
     /// Each place it reads, with the first place reading it (by function, then position).
     pub reads: BTreeMap<Vec<Step>, WalkSite>,
     /// Each place it hands to a function it ends at, with the first call doing so.
@@ -1936,10 +2035,95 @@ pub struct Walked {
     /// Each test of a place where the walk decides whether it goes on with a key or an item,
     /// with the first site making it. A predicate's call stands for the tests the predicate
     /// makes, and drops out when it tests a value's type.
-    pub filters: BTreeMap<(Vec<Step>, FilterTest), WalkSite>,
+    pub filters: BTreeMap<PlacedTest<'i>, Filter<'i>>,
+    /// The tests it makes besides through functions that only return another one's result: no
+    /// filters of a home, which is compared by the calls it makes ([`Filter::made_by`]).
+    pub also: BTreeMap<PlacedTest<'i>, WalkSite>,
+    /// The calls whose results it tests that make none of [`Self::filters`].
+    tested: BTreeSet<SameCalls<'i>>,
     /// The walk reaches a function whose facts are open, or ran past its budget: what it reads
     /// is not known.
     pub open: bool,
+}
+
+impl<'i> Walked<'i> {
+    /// The calls whose results it tests, and the calls each of them only returns the result of.
+    pub fn tested_calls(&self) -> impl Iterator<Item = &TestedCall<'i>> {
+        let filters = self.filters.values().flat_map(|f| &f.made_by);
+        filters.chain(&self.tested).flat_map(|same| same.iter())
+    }
+}
+
+/// A test and the place it tests.
+pub type PlacedTest<'i> = (Vec<Step>, &'i FilterTest);
+
+/// A call and, in order, the calls it only returns the result of.
+type SameCalls<'i> = Rc<Vec<TestedCall<'i>>>;
+
+/// Where a walk makes a filter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Filter<'i> {
+    pub at: WalkSite,
+    /// The calls it comes from where the walk tests their results, sorted: none of a call that
+    /// may run several functions.
+    made_by: Vec<SameCalls<'i>>,
+}
+
+impl<'i> Filter<'i> {
+    /// Whether a walk testing the results of the calls `tested` makes the filter: each call it
+    /// comes from is one of them, or only returns the result of one.
+    pub fn is_made_by(&self, tested: &BTreeSet<&TestedCall<'i>>) -> bool {
+        let made = |same: &SameCalls<'i>| same.iter().any(|c| tested.contains(c));
+        !self.made_by.is_empty() && self.made_by.iter().all(made)
+    }
+}
+
+/// [`keep_site`] of a filter, with the calls of each.
+fn keep_filter<'i>(
+    into: &mut BTreeMap<PlacedTest<'i>, Filter<'i>>,
+    key: PlacedTest<'i>,
+    filter: Filter<'i>,
+) -> bool {
+    let Some(kept) = into.get_mut(&key) else {
+        into.insert(key, filter);
+        return true;
+    };
+    let mut changed = false;
+    if filter.at < kept.at {
+        kept.at = filter.at;
+        changed = true;
+    }
+    for same in filter.made_by {
+        if let Err(at) = kept.made_by.binary_search(&same) {
+            kept.made_by.insert(at, same);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// A call whose result a walk tests: the function, and what its parameters receive.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TestedCall<'i> {
+    pub func: &'i FuncKey,
+    /// The places and the constants the parameters receive, constant defaults among them. None
+    /// for a parameter receiving a value heki does not know.
+    args: Vec<(u8, Vec<Sym>)>,
+    /// The first parameter receives the object whose method tests the result: its class.
+    receiver: Option<Rc<str>>,
+}
+
+impl TestedCall<'_> {
+    /// Whether heki knows what the parameter `param` receives.
+    pub fn knows(&self, param: usize) -> bool {
+        let known = |(p, v): &(u8, Vec<Sym>)| usize::from(*p) == param && !v.is_empty();
+        (param == 0 && self.receiver.is_some()) || self.args.iter().any(known)
+    }
+
+    /// Whether a parameter receives a value heki does not know.
+    pub fn is_open(&self) -> bool {
+        self.args.iter().any(|(_, v)| v.is_empty())
+    }
 }
 
 /// [`keep_site`] of each entry of `from`: whether `into` changed.
@@ -1954,19 +2138,27 @@ fn keep_first<K: Clone + Ord, V: Clone + Ord>(
     changed
 }
 
-impl Join for Walked {
+impl Join for Walked<'_> {
     fn join(&mut self, other: &Self) -> bool {
         let reads = keep_first(&mut self.reads, &other.reads);
         let ends = keep_first(&mut self.ends, &other.ends);
         let recursive = keep_first(&mut self.recursive, &other.recursive);
-        let filters = keep_first(&mut self.filters, &other.filters);
+        let also = keep_first(&mut self.also, &other.also);
+        let mut tests = false;
+        for (key, filter) in &other.filters {
+            tests |= keep_filter(&mut self.filters, key.clone(), filter.clone());
+        }
+        for same in &other.tested {
+            tests |= self.tested.insert(Rc::clone(same));
+        }
         let open = other.open && !self.open;
         self.open |= other.open;
-        reads || ends || recursive || filters || open
+        reads || ends || recursive || also || tests || open
     }
 
     fn weight(&self) -> usize {
-        1 + self.reads.len() + self.ends.len() + self.recursive.len() + self.filters.len()
+        let tests = self.filters.len() + self.also.len() + self.tested.len();
+        1 + self.reads.len() + self.ends.len() + self.recursive.len() + tests
     }
 }
 
@@ -1992,6 +2184,7 @@ struct Node {
 pub struct Walks<'i> {
     summary_of: &'i dyn Fn(&FuncKey) -> Option<&'i EffectSummary>,
     is_end: &'i dyn Fn(&FuncKey) -> bool,
+    binds_receiver: &'i dyn Fn(&FuncKey) -> bool,
     budget: Budget,
     funcs: RefCell<Vec<FuncKey>>,
     func_ids: RefCell<FxHashMap<FuncKey, u32>>,
@@ -2000,20 +2193,23 @@ pub struct Walks<'i> {
     next_of: RefCell<FxHashMap<u32, Vec<u32>>>,
     callees_of: RefCell<FxHashMap<u32, Vec<u32>>>,
     reach: Closure<u32, KeySet<u32>>,
-    walked: Closure<u32, Walked>,
+    walked: Closure<u32, Walked<'i>>,
 }
 
 impl<'i> Walks<'i> {
     /// `units`: the size of the facts the walks may read (their reads and calls), which sets
-    /// their budget ([`Budget::of_graph`]).
+    /// their budget ([`Budget::of_graph`]). `binds_receiver`: the function is a method whose first
+    /// parameter receives its object.
     pub fn new(
         summary_of: &'i dyn Fn(&FuncKey) -> Option<&'i EffectSummary>,
         is_end: &'i dyn Fn(&FuncKey) -> bool,
+        binds_receiver: &'i dyn Fn(&FuncKey) -> bool,
         units: usize,
     ) -> Self {
         Self {
             summary_of,
             is_end,
+            binds_receiver,
             budget: Budget::of_graph("heki_effect::walks::Walks", units),
             funcs: RefCell::default(),
             func_ids: RefCell::default(),
@@ -2085,7 +2281,7 @@ impl<'i> Walks<'i> {
     }
 
     /// What the walk from `start` reaches.
-    pub fn walk_from(&self, start: &WalkStart) -> Walked {
+    pub fn walk_from(&self, start: &WalkStart) -> Walked<'i> {
         let func = self.func_number(&start.func);
         let mut args = vec![(
             start.document,
@@ -2128,7 +2324,7 @@ impl<'i> Walks<'i> {
     }
 
     /// What the walk from the node `n` reaches.
-    fn walk_node(&self, n: u32) -> Answer<std::rc::Rc<Walked>> {
+    fn walk_node(&self, n: u32) -> Answer<std::rc::Rc<Walked<'i>>> {
         self.walked.ask(
             &self.budget,
             n,
@@ -2138,7 +2334,7 @@ impl<'i> Walks<'i> {
     }
 
     /// What the node `n` reads itself, its calls to follow kept for the closure.
-    fn node_reads(&self, n: u32) -> Walked {
+    fn node_reads(&self, n: u32) -> Walked<'i> {
         let node = self.nodes.borrow()[n as usize].clone();
         let mut out = Walked::default();
         let facts = self.walk_facts(node.func);
@@ -2159,7 +2355,7 @@ impl<'i> Walks<'i> {
         let mut results: Vec<Vec<Sym>> = Vec::with_capacity(facts.calls.len());
         // The calls testing a key or an item, with the arguments they receive.
         let tests: FxHashSet<u32> = facts.filters.iter().filter_map(|f| f.call).collect();
-        let mut predicates: FxHashMap<u32, Predicate> = FxHashMap::default();
+        let mut predicates: FxHashMap<u32, Predicate<'i>> = FxHashMap::default();
         for (call_at, call) in (0u32..).zip(&facts.calls) {
             let bound = Bound {
                 params: Some(&params),
@@ -2226,57 +2422,157 @@ impl<'i> Walks<'i> {
                 }
             }
         }
+        // Whether the call site of `c` runs one function: its candidates are recorded in a row.
+        let runs_one = |c: usize| {
+            let span = facts.calls[c].span;
+            (facts.calls[c.saturating_sub(1)..].iter().take(3))
+                .filter(|o| o.span == span)
+                .count()
+                == 1
+        };
+        let receiver: Option<Rc<str>> = (key.qualname.rsplit_once('.'))
+            .filter(|_| !predicates.is_empty() && (self.binds_receiver)(&key))
+            .map(|(class, _)| format!("{}.{class}", key.module).into());
         for filter in facts.filters.iter().filter(|f| may_hold(f.guards)) {
             let tested: Vec<Vec<Step>> = (bound.place_values(filter.base, &filter.path).iter())
                 .filter_map(|v| v.root_place().map(<[Step]>::to_vec))
                 .collect();
-            let predicate = filter.call.and_then(|c| predicates.get(&c));
-            let Some((func, callee, args)) = predicate else {
+            let predicate = filter.call.and_then(|c| Some((c, predicates.get(&c)?)));
+            let Some((call, (func, callee, args))) = predicate else {
                 for place in tested {
-                    keep_site(
-                        &mut out.filters,
-                        (place, filter.test.clone()),
-                        site(filter.span),
-                    );
+                    let made = Filter {
+                        at: site(filter.span),
+                        made_by: Vec::new(),
+                    };
+                    keep_filter(&mut out.filters, (place, &filter.test), made);
                 }
                 continue;
             };
+            let same = Rc::new(if runs_one(call as usize) {
+                self.same_calls(&facts.calls[call as usize], bound, receiver.clone())
+            } else {
+                Vec::new()
+            });
+            if let [_, .., last] = same.as_slice() {
+                for (test, at) in self.literal_tests(last) {
+                    keep_site(&mut out.also, test, at);
+                }
+            }
             // A predicate stands for the tests it makes of what it is handed: those it returns,
             // or those deciding its own walk, which come with it.
-            match callee.returns_test.as_deref() {
-                Some(tests) => {
-                    for (test, at) in handed_tests(func, tests, args) {
-                        keep_site(&mut out.filters, test, at);
-                    }
-                }
+            let tests = match callee.returns_test.as_deref() {
+                Some(tests) => handed_tests(func, tests, args),
                 None if (handed_tests(func, &callee.filters, args).iter())
-                    .any(|((place, _), _)| tested.contains(place)) => {}
-                None => {
-                    for place in tested {
-                        keep_site(
-                            &mut out.filters,
-                            (place, filter.test.clone()),
-                            site(filter.span),
-                        );
-                    }
+                    .any(|((place, _), _)| tested.contains(place)) =>
+                {
+                    Vec::new()
                 }
+                None => {
+                    let at = site(filter.span);
+                    (tested.into_iter())
+                        .map(|place| ((place, &filter.test), at.clone()))
+                        .collect()
+                }
+            };
+            if tests.is_empty() {
+                out.tested.insert(same);
+                continue;
+            }
+            for (test, at) in tests {
+                let made_by = vec![Rc::clone(&same)];
+                keep_filter(&mut out.filters, test, Filter { at, made_by });
             }
         }
         self.next_of.borrow_mut().insert(n, next);
         out
     }
+
+    /// The call `call` of a function whose values are `bound` and whose own object is one of
+    /// `receiver`, and while a function does nothing but return the result of another call, that
+    /// call: each gives the same result or its negation.
+    fn same_calls(
+        &self,
+        call: &'i WalkCall,
+        bound: Bound<'_>,
+        receiver: Option<Rc<str>>,
+    ) -> Vec<TestedCall<'i>> {
+        let mut seen: FxHashSet<&FuncKey> = FxHashSet::default();
+        let mut same = Vec::new();
+        let mut next = Some(self.tested_call(call, bound, receiver));
+        while let Some(call) = next.take() {
+            if !self.budget.take(1) || !seen.insert(call.func) {
+                break;
+            }
+            let facts = self.facts_of(call.func);
+            let returned = facts.returns_test.iter().flatten().find_map(|t| t.call);
+            if let Some(returned) = returned {
+                let params = call.args.iter().cloned().collect();
+                let bound = Bound {
+                    params: Some(&params),
+                    results: &[],
+                };
+                let receiver = call.receiver.clone();
+                next = Some(self.tested_call(&facts.calls[returned as usize], bound, receiver))
+                    .filter(|c| !(self.is_end)(c.func) && !resolves_reference(&c.args));
+            }
+            same.push(call);
+        }
+        same
+    }
+
+    /// `call` with the values its arguments have in the function making it.
+    fn tested_call(
+        &self,
+        call: &'i WalkCall,
+        bound: Bound<'_>,
+        receiver: Option<Rc<str>>,
+    ) -> TestedCall<'i> {
+        let own = [Sym::Place(Base::Param(0), Vec::new())];
+        let (mut args, mut of) = (Vec::with_capacity(call.args.len()), None);
+        for (p, values) in &call.args {
+            let known = bound.bound_values(values);
+            if *p == 0 && known.is_empty() && *values == own && receiver.is_some() {
+                of.clone_from(&receiver);
+            } else {
+                args.push((*p, known));
+            }
+        }
+        for (p, fact) in &self.facts_of(&call.callee).defaults {
+            if !call.args.iter().any(|(q, _)| q == p) {
+                args.push((*p, vec![Sym::Const(Box::new(fact.clone()))]));
+            }
+        }
+        args.sort();
+        TestedCall {
+            func: &call.callee,
+            args,
+            receiver: of,
+        }
+    }
+
+    /// The literal tests the function of `call` returns, of the places the call hands it, each
+    /// with where it makes it. None under a test of the parameters that what they receive may
+    /// not pass.
+    fn literal_tests(&self, call: &TestedCall<'i>) -> Vec<(PlacedTest<'i>, WalkSite)> {
+        let facts = self.facts_of(call.func);
+        let params = call.args.iter().cloned().collect();
+        let tests = (facts.returns_test.iter().flatten())
+            .filter(|t| !matches!(t.test, FilterTest::Call { .. }))
+            .filter(|t| pass(facts.guards_of(t.guards), &params));
+        handed_tests(call.func, tests, &params)
+    }
 }
 
 /// A call of a predicate: the function, its facts and the values of its parameters.
-type Predicate<'a> = (&'a FuncKey, &'a WalkFacts, FxHashMap<u8, Vec<Sym>>);
+type Predicate<'i> = (&'i FuncKey, &'i WalkFacts, FxHashMap<u8, Vec<Sym>>);
 
 /// The tests `tests` of a predicate `func`'s parameters at the places a call hands it (`args`),
 /// each with where the predicate makes it.
-fn handed_tests(
+fn handed_tests<'i>(
     func: &FuncKey,
-    tests: &[WalkFilter],
+    tests: impl IntoIterator<Item = &'i WalkFilter>,
     args: &FxHashMap<u8, Vec<Sym>>,
-) -> Vec<((Vec<Step>, FilterTest), WalkSite)> {
+) -> Vec<(PlacedTest<'i>, WalkSite)> {
     let bound = Bound {
         params: Some(args),
         results: &[],
@@ -2289,7 +2585,7 @@ fn handed_tests(
                     func: func.clone(),
                     span: t.span,
                 };
-                out.push(((place.to_vec(), t.test.clone()), at));
+                out.push(((place.to_vec(), &t.test), at));
             }
         }
     }
@@ -2321,6 +2617,18 @@ fn holds(guards: &[InputGuard], params: &FxHashMap<u8, Vec<Sym>>) -> bool {
         !values.iter().all(|v| {
             matches!(v, Sym::Const(fact) if fact_outcome(fact, &g.test, false) == Some(!g.holds))
         })
+    })
+}
+
+/// Whether the tests `guards` hold with the values `params` receive: every value of each
+/// parameter is a constant passing it.
+fn pass(guards: &[InputGuard], params: &FxHashMap<u8, Vec<Sym>>) -> bool {
+    guards.iter().all(|g| {
+        let values = params.get(&g.subject.param).map_or(&[][..], Vec::as_slice);
+        !values.is_empty()
+            && values.iter().all(|v| {
+                matches!(v, Sym::Const(fact) if fact_outcome(fact, &g.test, false) == Some(g.holds))
+            })
     })
 }
 
