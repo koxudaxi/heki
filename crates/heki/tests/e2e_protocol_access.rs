@@ -2397,6 +2397,45 @@ fn a_call_through_a_protocol_is_judged_by_its_declaration_without_an_implementat
     assert_eq!(declared_reports(&p, "MUT204"), implemented);
 }
 
+/// `bool(x)` of a union of protocols runs one method of each: the first of `__bool__` and `__len__`
+/// the protocol declares. They are the alternatives of one call, so a contract that targets one of
+/// them alone does not report it.
+#[test]
+fn a_special_call_on_a_union_runs_one_declared_method_of_each_protocol() {
+    let both = "both calls pkg.host.Truthy.__bool__ or pkg.host.Sized.__len__";
+    let one = "one calls pkg.host.Truthy.__bool__";
+    let cases: [(&str, &[&str]); 2] = [
+        (r#""pkg.host.Truthy.__bool__""#, &[one]),
+        (
+            r#""pkg.host.Truthy.__bool__", "pkg.host.Sized.__len__""#,
+            &[both, one],
+        ),
+    ];
+    for (i, (targets, expected)) in cases.into_iter().enumerate() {
+        let p = Project::new(&format!("protocol_declared_union_{i}"));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n\
+                 [[tool.heki.call-owners]]\nname = \"truth\"\ntargets = [{targets}]\n\
+                 allowed-callers = [\"pkg.other.*\"]\n"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write(
+            "pkg/host.py",
+            "from typing import Protocol\n\n\nclass Truthy(Protocol):\n    def __bool__(self) -> bool: ...\n\n\n\
+             class Sized(Protocol):\n    def __len__(self) -> int: ...\n",
+        )
+        .write(
+            "pkg/use.py",
+            "from pkg.host import Sized, Truthy\n\n\ndef both(x: Truthy | Sized) -> bool:\n    return bool(x)\n\n\n\
+             def one(x: Truthy) -> bool:\n    return bool(x)\n",
+        );
+        assert_eq!(declared_reports(&p, "MUT204"), expected, "{targets}");
+    }
+}
+
 /// The keys of a `call-owners` contract read a call heki knows only by its declaration as they
 /// read one an implementation runs: each form of target, the allowed callers, the protocols, the
 /// calls through the caller's own receiver, and the modes of `references`.

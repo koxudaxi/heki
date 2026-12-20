@@ -2154,20 +2154,22 @@ fn comprehension_join<'f>(
 fn scope_join<'f>(w: &ListingWalks<'_, 'f>, root: VarId) -> Option<(Span, &'f str, Vec<String>)> {
     let shape = w.shape;
     let (inner, element, first) = own_scope(w, root)?;
-    let mut lists = 0;
-    for i in shape.f.blocks.iter().flat_map(|b| &b.insts) {
+    let mut lists = Vec::new();
+    let insts = (shape.f.blocks.iter()).flat_map(|b| b.insts.iter().map(|i| (b.id, i)));
+    for (at, i) in insts {
         let reads = |o: &VarId| shape.copy_root(*o) == root;
         if matches!(i.kind, InstKind::Copy { .. }) || !i.kind.operands().iter().any(reads) {
             continue;
         }
         if w.listed_again(&i.kind).is_some() {
-            lists += 1;
+            lists.push(at);
         } else if !sorts(&i.kind) {
             return None;
         }
     }
     let generator = matches!(shape.inst(root)?.kind, InstKind::MakeGenExpr { .. });
-    if generator && lists != 1 {
+    // A loop may list it again, and the generator is empty by then.
+    if generator && !matches!(lists[..], [at] if shape.innermost(at).is_none()) {
         return None;
     }
     let (span, table) = joined(w, first)?;

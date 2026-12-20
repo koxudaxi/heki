@@ -10740,6 +10740,14 @@ impl ProjectDecls {
         self.value_classes_for(class, Asker::Tests)
     }
 
+    /// The classes an object typed `class` may be an object of: `class` itself, which
+    /// [`Self::value_classes`] leaves out when it is a library class, and those. A store through a
+    /// receiver typed with the library class lands on it ([`Self::callable_stored_on`]).
+    pub(crate) fn object_classes(&self, class: &str) -> Vec<String> {
+        let itself = std::iter::once(class.to_owned());
+        itself.chain(self.value_classes(class)).collect()
+    }
+
     /// The project classes whose bodies may supply an attribute of a value of the class `class`
     /// in the code `asker` names under assumption R2 (a value typed `class` is an instance of
     /// it or of a project subclass, one outside the test modules for the code of other
@@ -23315,10 +23323,10 @@ impl<'a> TypeCtx<'a> {
         let objects = || match recv {
             Some(Val::Inst(class, InstReach::Exact)) => vec![class.clone()],
             Some(Val::Ref(class) | Val::Class(class) | Val::Super(class)) => {
-                self.project.value_classes(class)
+                self.project.object_classes(class)
             }
             recv => (recv.map_or(&[][..], Val::instance_classes).iter())
-                .flat_map(|class| self.project.value_classes(class))
+                .flat_map(|class| self.project.object_classes(class))
                 .collect(),
         };
         holds && (self.project).callable_stored_on(name, objects, self.asker())

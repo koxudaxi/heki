@@ -3366,6 +3366,35 @@ async def tn_any(url):
     );
 }
 
+/// A method stored through a receiver typed with a library class lands on the objects of that
+/// class, also where the project has no subclass of it and the catalog names no method it calls.
+/// One stored through another library class leaves the exact report.
+#[test]
+fn a_method_stored_on_its_library_class_opens_the_claim() {
+    let cases = [
+        ("subprocess.Popen", "EFF101 [heuristic]"),
+        ("ftplib.FTP", "EFF101"),
+    ];
+    for (i, (class, rule)) in cases.into_iter().enumerate() {
+        let p = Project::new(&format!("cat_library_class_replaced_{i}"));
+        p.write(
+            "app.py",
+            "import subprocess\n\n\nasync def finish(process: subprocess.Popen):\n    process.wait()\n",
+        );
+        p.write(
+            "patches.py",
+            &format!(
+                "import ftplib\nimport subprocess\n\n\ndef quiet(held: {class}):\n    held.wait = lambda: 0\n"
+            ),
+        );
+        assert_eq!(
+            check_in(&p, "app.py", "EFF101"),
+            vec![d(5, rule, "finish", "subprocess.Popen.wait")],
+            "{class}"
+        );
+    }
+}
+
 #[test]
 fn project_code_replacing_what_a_client_runs_leaves_it_unestablished() {
     // A class decorator returning a subclass that overrides `request` binds the class's name to
