@@ -3375,6 +3375,10 @@ pub struct SparseDecls {
     /// [`ProjectDecls::taken_members`] files.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub taken_reads: Box<[TakenRead]>,
+    /// [`Self::taken_reads`] whose receiver its type tells (`Store.export(live)`), or whose name
+    /// is computed (`getattr(Store, name)`): completion finds them ([`ModuleDecls::structural`]).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub taken_by_type: Box<[TakenRead]>,
     /// The members of project protocols that the module's classes take from bases outside the
     /// project ([`library_members`]), by class qualname, sorted, each class's members sorted by
     /// name. Completion finds them, so pass 1 has none ([`ModuleDecls::structural`]).
@@ -3383,17 +3387,18 @@ pub struct SparseDecls {
 }
 
 /// A member the code of a module reads off an object it names (`Store.export`), to bind it in a
-/// class body, store it, or call it with a receiver of its own ([`SparseDecls::taken_reads`]).
+/// class body, store it, or hand it a receiver of its own ([`SparseDecls::taken_reads`]).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TakenRead {
     /// What it reads the member off, by the fqn the module gives that name: a class of the
     /// module, an import, or a dotted path below one (`pkg.store.Store`).
     pub holder: String,
-    /// The member's name.
+    /// The member's name as the class holds it (`_Store__export`), empty for any member, where
+    /// the code computes it and nothing tells which names it may be (`getattr(Store, name)`).
     pub name: String,
     /// The class whose instances run it as `self`, by the fqn the module gives it: the class
-    /// whose body reads it, the class object a store binds it on, or the class whose method
-    /// passes its own `self` first. `None` where any object may.
+    /// whose body reads it, the class object a store binds it on, or the class of the object
+    /// the code hands it. `None` where any object may.
     pub binder: Option<String>,
 }
 
@@ -3888,6 +3893,7 @@ impl ModuleDecls {
         out.global_capacities.clear();
         if let Some(sparse) = out.sparse.as_deref_mut() {
             sparse.library_members = Box::default();
+            sparse.taken_by_type = Box::default();
             if *sparse == SparseDecls::default() {
                 out.sparse = None;
             }
@@ -6974,14 +6980,17 @@ impl ProjectDecls {
             subs.sort();
             subs.dedup();
         }
-        // Only a name some project class defines a method under is asked about.
-        let methods: FxHashSet<&str> = (out.modules.values())
+        // Only a name some project class defines a method under is asked about, and any name.
+        let mut methods: FxHashSet<Cow<'_, str>> = (out.modules.values())
             .flat_map(|m| m.functions.keys())
-            .filter_map(|qualname| Some(qualname.rsplit_once('.')?.1))
+            .filter(|qualname| qualname.contains('.'))
+            .map(|qualname| mangling::member_name(qualname))
             .collect();
+        methods.insert(Cow::Borrowed(""));
         for m in out.modules.values() {
-            let reads = m.sparse.as_deref().map_or(&[][..], |s| &s.taken_reads);
-            for read in reads.iter().filter(|r| methods.contains(r.name.as_str())) {
+            let reads =
+                (m.sparse.iter()).flat_map(|s| s.taken_reads.iter().chain(&s.taken_by_type));
+            for read in reads.filter(|r| methods.contains(r.name.as_str())) {
                 let by_holder = taken_members.entry(read.name.clone()).or_default();
                 (by_holder.entry(out.canonical(&read.holder)).or_default()).push(TakenMember {
                     binder: read.binder.as_deref().map(|b| out.canonical(b)),
@@ -12552,8 +12561,8 @@ impl ProjectDecls {
     /// outside the family of the project class `owner` (`owner`, its subclasses), or for any
     /// object, reading it off a class of that family whose lookup finds it ([`Self::taken_members`]:
     /// `export = Store.export` in a class body, also wrapped in `staticmethod`, a store of it on
-    /// another class, `Store.export(self)` in a method of another class): the method then runs
-    /// on instances of a class that need not derive from `owner`.
+    /// another class, `Store.export(live)`, or any member, `getattr(Store, name)`): the method
+    /// then runs on instances of a class that need not derive from `owner`.
     pub(crate) fn bound_elsewhere(
         &self,
         owner: &str,
@@ -12562,13 +12571,18 @@ impl ProjectDecls {
         asker: Asker,
     ) -> bool {
         let name = mangling::member_name(qualname);
-        self.read(|k| k.note(KeyKind::TakenMember, &name));
-        let Some(by_holder) = self.taken_members.get(name.as_ref()) else {
+        let named = [name.as_ref(), ""].map(|name| {
+            self.read(|k| k.note(KeyKind::TakenMember, name));
+            self.taken_members.get(name)
+        });
+        if named.iter().all(Option::is_none) {
             return false;
-        };
+        }
         let mut family = std::iter::once(owner.to_owned()).chain(self.subclasses_of(owner, asker));
         family.any(|holder| {
-            let mut binders = (by_holder.get(&holder).into_iter().flatten())
+            let mut binders = (named.iter().flatten())
+                .filter_map(|by_holder| by_holder.get(&holder))
+                .flatten()
                 .filter(|t| stores::sees(t.by, asker));
             binders.any(|t| {
                 (t.binder.as_ref()).is_none_or(|b| !self.mro(b).iter().any(|c| c == owner))
@@ -16879,7 +16893,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     decls.file_constants = file_constants(input, &decls, &stores);
     decls.object_sentinels = sentinels::object_sentinels(input, &decls);
     sentinels::named_attrs(input, &mut decls);
-    let taken_reads = sentinels::taken_reads(input, &decls);
+    let taken_reads = sentinels::taken_reads(input, &decls, None);
     if !taken_reads.is_empty() {
         decls.sparse.get_or_insert_with(Box::default).taken_reads = taken_reads;
     }
@@ -20799,6 +20813,10 @@ fn complete_decls(
     crate::capacity::record(input, &cx, &mut decls);
     let cx = cx.keeping_types(&kept, crate::infer::Keeping::Shares);
     decls.field_values = fields::field_values(input, &cx, &decls);
+    let taken_by_type = sentinels::taken_reads(input, &decls, Some(&cx));
+    if !taken_by_type.is_empty() {
+        decls.sparse.get_or_insert_with(Box::default).taken_by_type = taken_by_type;
+    }
     forwarded::complete(input, &mut decls, project);
     handed::complete(input, &mut decls, project, kb);
     let library = library_members(&decls, project, kb);
@@ -21756,7 +21774,7 @@ impl Val {
     /// The value calls through the value resolve on: the one a [`Val::Open`] holds, any other
     /// as it is. Only resolution reads through: whether the targets found are every target is
     /// asked of the value itself, and an open one never has every target.
-    pub(crate) fn closed(&self) -> &Val {
+    pub fn closed(&self) -> &Val {
         match self {
             Val::Open(held) => held,
             _ => self,

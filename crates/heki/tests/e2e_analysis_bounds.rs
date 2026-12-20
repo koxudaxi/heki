@@ -2140,6 +2140,80 @@ fn walrus_stores_in_one_comprehension(names: usize) -> String {
     lines.join("\n") + "\n"
 }
 
+/// `reads` reads of one method, each bound to the same name on a branch of its own, so that each
+/// reaches every join after it; the function then only names the method.
+fn method_reads_into_one_name(reads: usize) -> String {
+    let mut lines = vec![
+        "from functools import cache\n\n\nclass Store:\n    @cache\n    def rows(self, key):"
+            .to_owned(),
+        "        return [key]\n\n    def export(self):\n        self.rows(1).append(2)".to_owned(),
+        "\n\ndef pick(flags):\n    export = Store.export".to_owned(),
+    ];
+    for i in 0..reads {
+        lines.push(format!("    if flags[{i}]:\n        export = Store.export"));
+    }
+    lines.push("    return export.__name__\n".to_owned());
+    lines.join("\n")
+}
+
+/// Who runs a method read off a class is found once per variable the method goes through, however
+/// many reads reach it: nothing runs it here, and the report of the method stays exact.
+#[test]
+fn reads_of_a_method_off_its_class_are_followed_once_per_variable() {
+    let shape = |reads: usize| {
+        let p = Project::new(&format!("bounds_taken_reads_{reads}"));
+        p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+            .write("m.py", &method_reads_into_one_name(reads));
+        p
+    };
+    let found = check_linear(2048, shape);
+    let reports: Vec<&Value> = (found.iter().filter(|d| d["rule_code"] == "MUT114"))
+        .map(|d| &d["certainty"])
+        .collect();
+    assert_eq!(reports, ["exact"]);
+}
+
+/// A function copying a member of one class to each of `classes` classes under a name it is handed
+/// reads the values it infers once, not once per copy.
+#[test]
+fn members_copied_under_computed_names_are_read_in_linear_time() {
+    let timed = |classes: usize| {
+        let p = Project::new(&format!("bounds_copied_members_{classes}"));
+        let adapters: String = (0..classes)
+            .map(|i| format!("class Adapter{i}:\n    pass\n\n\n"))
+            .collect();
+        let copies: String = (0..classes)
+            .map(|i| format!("    setattr(Adapter{i}, \"run\", getattr(Store, names[{i}]))\n"))
+            .collect();
+        let store = "from functools import cache\n\n\nclass Store:\n    @cache\n    \
+                     def rows(self, key):\n        return [key]\n\n    \
+                     def export(self):\n        self.rows(1).append(2)\n\n\n";
+        p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+            .write(
+                "m.py",
+                &format!("{store}{adapters}def install(names):\n{copies}"),
+            );
+        let started = std::time::Instant::now();
+        let args = [
+            "check",
+            "--select",
+            "MUT114",
+            "--output-format",
+            "json",
+            ".",
+        ];
+        let out = run(&p, &args, &[0]);
+        let elapsed = started.elapsed();
+        let found: Vec<Value> = serde_json::from_slice(&out).unwrap();
+        let reports: Vec<String> = (found.iter())
+            .map(|d| d["certainty"].as_str().unwrap().to_owned())
+            .collect();
+        (reports, elapsed)
+    };
+    let heuristic = || vec!["heuristic".to_owned()];
+    assert_eq!(timed_linear(300, 3_000, timed), (heuristic(), heuristic()));
+}
+
 /// The store of its own each read of such a cell sees is found with a fact per block and cell,
 /// within the budget of the comprehension: past it a read sees every value the cell may hold,
 /// here still a `Model`. Each read in the function is of `Model._given`, and so are those of the

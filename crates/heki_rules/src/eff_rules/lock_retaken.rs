@@ -32,7 +32,7 @@ use heki_effect::ProjectDecls;
 use heki_effect::held::{self, Change, HeldSet};
 use heki_effect::locks::{self, LockSteps, ObjRef, SiteLock, Taken};
 use heki_effect::ownership;
-use heki_effect::{EffectSummary, FuncKey, TypeCtx, anchors_call_site};
+use heki_effect::{EffectSummary, FuncKey, TypeCtx, Val, anchors_call_site};
 
 use heki_ir::walk::{Answer, FnShape};
 use heki_ir::{BlockId, FunctionKind, Inst, InstKind, IrFunction, VarId};
@@ -73,7 +73,7 @@ fn handoff_key(f: &IrFunction, lock: &ObjRef) -> Option<ModuleLock> {
 }
 
 /// The locks some function of the module releases where it does not hold them: a signal
-/// between threads.
+/// between threads. A lock of an open receiver counts: an instance of the class may be one.
 fn handoffs(
     cx: &CheckContext<'_>,
     tcx: &TypeCtx<'_>,
@@ -90,7 +90,9 @@ fn handoffs(
             continue;
         }
         let key = CheckContext::key(unit, f);
-        let steps = lock_steps(cx, tcx, sites, f, &key);
+        let types = tcx.infer(f).into_iter();
+        let types = types.map(|(v, held)| (v, held.closed().clone())).collect();
+        let steps = lock_steps(cx, tcx, sites, f, (&key, &types));
         for lock in locks::unheld_releases(&steps.shape, &steps.locks) {
             out.extend(handoff_key(f, &lock));
         }
@@ -144,7 +146,7 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
         }
         let key = CheckContext::key(unit, f);
         let sites = sites.get_or_insert_with(|| cx.sites_by_span(unit));
-        let steps = lock_steps(cx, &tcx, sites, f, &key);
+        let steps = lock_steps(cx, &tcx, sites, f, (&key, &tcx.infer(f)));
         if steps.locks.taken.is_empty() {
             continue;
         }
@@ -297,7 +299,7 @@ fn lock_steps<'f>(
     tcx: &TypeCtx<'_>,
     sites: &SitesBySpan<'_>,
     f: &'f IrFunction,
-    key: &FuncKey,
+    (key, types): (&FuncKey, &FxHashMap<VarId, Val>),
 ) -> Steps<'f> {
     let defs: FxHashMap<VarId, &Inst> = f
         .blocks
@@ -306,10 +308,9 @@ fn lock_steps<'f>(
         .filter_map(|i| Some((i.kind.dst()?, i)))
         .collect();
     let def = |v: VarId| defs.get(&v).copied();
-    let types = tcx.infer(f);
     let live = ownership::Live::of(f, &defs);
     let rebound = |inst: &Inst| -> Vec<ObjRef> {
-        let own = locks::rebound_name(tcx, f, key, &types, &def, &inst.kind);
+        let own = locks::rebound_name(tcx, f, key, types, &def, &inst.kind);
         let mut names: Vec<ObjRef> = own.into_iter().collect();
         if anchors_call_site(&inst.kind) {
             let here = sites.at(&key.qualname, inst.span);
@@ -317,7 +318,7 @@ fn lock_steps<'f>(
         }
         names
     };
-    let locks = locks::lock_steps(tcx, f, key, &types, &def, &live, &rebound);
+    let locks = locks::lock_steps(tcx, f, key, types, &def, &live, &rebound);
     Steps {
         shape: FnShape::new(f),
         live,

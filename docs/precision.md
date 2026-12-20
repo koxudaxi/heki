@@ -231,9 +231,12 @@ Exact claims hold in every run consistent with ten assumptions:
   without the tests, and for test code it is any subclass. A premise that goes through a method
   call holds only when every implementation in such a subclass has it. The `self` of a method is
   such a value unless code takes the method for another class or any object (`flush =
-  Defines.flush` in another class body, `Live.export = Store.export`, `Store.export(self)` in a
-  method of `Live`, `staticmethod(Store.export)`): then it may be another object, and a call
-  through it has no exact claim.
+  Defines.flush` in another class body, `Live.export = Store.export`, `Store.export(live)` for a
+  `Live`, also through a local name, `functools.partial` or `types.MethodType`,
+  `staticmethod(Store.export)`): then it may be another object, and a call through it has no
+  exact claim. A method the code only keeps or passes on (`EXPORT = Store.export` in a module,
+  `HANDLERS = [Store.export]`, `map(Store.export, stores)`) is taken to run on instances of its
+  class.
   A value annotated with a nominal container ABC (`Sequence`, `Mapping`, `Set`, and their mutable
   ABCs) is one of its family's builtins or another library class implementing it, taken to run
   what the builtin runs, or a project class implementing it (deriving from it or from a class of

@@ -12857,6 +12857,109 @@ fn a_store_through_an_instance_of_a_library_class_binds_on_its_own_objects() {
     );
 }
 
+/// Code that hands an object to the `__init__` of a subclass stores what that one stores into any
+/// object it may hand: by name, through a helper, and in a function the class holds as a method.
+const HANDED_OBJECTS_STORES: &str = r#"import time
+
+
+class Remote:
+    def send(self):
+        time.sleep(1)
+
+
+class Local:
+    def send(self):
+        pass
+
+
+class Parent:
+    @property
+    def link(self) -> Remote:
+        return Remote()
+
+
+class Worn(Parent):
+    pass
+
+
+Worn.link = Remote()
+
+
+class Dressed(Worn):
+    def __init__(self):
+        self.link = Local()
+
+
+def dress(obj):
+    Dressed.__init__(obj)
+
+
+async def the_init_of_the_subclass_gets_it():
+    worn = Worn()
+    Dressed.__init__(worn)
+    worn.link.send()  # EFF101 [heuristic]
+
+
+async def a_helper_gets_it():
+    worn = Worn()
+    dress(worn)
+    worn.link.send()  # EFF101 [heuristic]
+
+
+async def a_helper_may_get_it():
+    Worn().link.send()  # EFF101 [heuristic]
+
+
+class Kept(Parent):
+    pass
+
+
+Kept.link = Remote()
+
+
+class Blank(Kept):
+    def __init__(self):
+        self.link = Local()
+
+
+def blank(self):
+    Blank.__init__(self)
+
+
+Kept.reset = blank
+
+
+async def a_function_the_class_holds_hands_it_on():
+    kept = Kept()
+    kept.reset()
+    kept.link.send()  # EFF101 [heuristic]
+
+
+class Plain(Parent):
+    pass
+
+
+Plain.link = Remote()
+
+
+class Other(Plain):
+    def __init__(self):
+        self.link = Local()
+
+
+async def no_code_hands_it_on():
+    Plain().link.send()  # EFF101
+"#;
+
+#[test]
+fn a_store_in_an_init_code_hands_an_object_may_reach_any_object_of_the_class() {
+    check_marks(
+        "handed_objects_stores",
+        &[("pkg/handed_objects.py", HANDED_OBJECTS_STORES)],
+        &["EFF101"],
+    );
+}
+
 /// Stores that cannot reach the object of the call: through an instance of a library class no
 /// class of the object derives from, of a subclass's `__init__` into its own instances where the
 /// call constructs the object, and of an `update` from a choice between two displays naming other
@@ -12985,28 +13088,12 @@ class Fake(Child):
         self.link = Local()
 
 
-def rearm(obj):
-    Fake.__init__(obj)
-
-
 async def a_subclass_stores_it(given: Child):
     Child().link.send()  # EFF101
     child = Child()
     child.link.send()  # EFF101
     module.Child().link.send()  # EFF101
     given.link.send()  # EFF101 [heuristic]
-
-
-async def the_init_of_the_subclass_gets_it():
-    child = Child()
-    Fake.__init__(child)
-    child.link.send()  # EFF101 [heuristic]
-
-
-async def a_helper_gets_it():
-    child = Child()
-    rearm(child)
-    child.link.send()  # EFF101 [heuristic]
 
 
 class Lent:
