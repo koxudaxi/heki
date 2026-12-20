@@ -3298,7 +3298,7 @@ pub struct ModuleDecls {
     /// The module may bind a global no statement names: through the dict `globals()` returns,
     /// or `exec` (`heki_ir::ModuleConstants::dynamic`), or through its own module object
     /// (`setattr(sys.modules[__name__], name, f)`, or an object put in its place there), other
-    /// than its `__getattr__` caching a name it serves.
+    /// than its `__getattr__` caching a name it serves, or as [`public::publishes_members`] says.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub binds_unnamed: bool,
     /// The modules the module's runtime star imports name (`from ._utils import *`), in source
@@ -17269,7 +17269,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     decls.namespace_all =
         decls.exports.is_none() && getattr_exports::body_lists_namespace(input.ir);
     let constants = &input.ir.constants;
-    decls.binds_unnamed = constants.dynamic && !constants.getattr_rebinds;
+    decls.binds_unnamed = (constants.dynamic && !constants.getattr_rebinds)
+        || public::publishes_members(input, &decls, &import_targets);
     let star_imports: Box<[String]> = stars.into_iter().map(|(_, module)| module).collect();
     decls.star_imports = (!star_imports.is_empty()).then_some(star_imports);
     let names = ImportNames {

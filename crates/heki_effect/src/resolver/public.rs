@@ -380,6 +380,46 @@ fn public_member(name: &str) -> bool {
     !name.starts_with('_') || (name.len() > 4 && name.starts_with("__") && name.ends_with("__"))
 }
 
+/// Whether the module publishes the members of an enumeration as globals no statement names, by
+/// `enum.global_enum` (or a backport of the name), which binds them in the module defining the
+/// class it gets, or by `IntEnum._convert_(name, __name__, ...)`, in the module it names.
+pub(super) fn publishes_members(
+    input: &ModuleInput<'_>,
+    decls: &ModuleDecls,
+    imports: &FxHashMap<heki_ast::Span, String>,
+) -> bool {
+    let last = |text: &str| text.rsplit('.').next() == Some("global_enum");
+    let renamed = imports.values().any(|target| last(target));
+    let publishes = |text: &str| {
+        last(text) || (renamed && decls.resolve_dotted(text, false).is_some_and(|t| last(&t)))
+    };
+    let own = |f: &IrFunction, args: &[VarId]| {
+        let path = |v| super::sentinels::named_path(input, (&FnShape::new(f), imports), decls, v);
+        let name = &decls.module_name;
+        let of_module = |p: String| decls.classes.keys().any(|c| p == format!("{name}.{c}"));
+        (args.first()).is_some_and(|v| path(*v).is_none_or(of_module))
+    };
+    let own_name = |f: &IrFunction, v: VarId| {
+        let shape = FnShape::new(f);
+        let read = shape.inst(shape.copy_root(v)).map(|i| &i.kind);
+        matches!(read, Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. })
+            if name == "__name__")
+    };
+    input.ir.functions.iter().any(|f| {
+        let mut insts = f.blocks.iter().flat_map(|b| &b.insts);
+        let decorates = |d: &String| publishes(super::decorator_parts(d).0);
+        (f.is_class_body && f.decorators.iter().any(decorates))
+            || insts.any(|i| match &i.kind {
+                InstKind::Call { callee, args, .. } => publishes(callee) && own(f, args),
+                InstKind::MethodCall { method, .. } if method == "_convert_" => {
+                    i.kind.operands().into_iter().any(|v| own_name(f, v))
+                }
+                InstKind::MethodCall { method, args, .. } => last(method) && own(f, args),
+                _ => false,
+            })
+    })
+}
+
 /// What a public module exports ([`ProjectDecls::public_module`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicModule {

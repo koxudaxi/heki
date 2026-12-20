@@ -21162,6 +21162,23 @@ fn steps_public_api() -> Vec<Step> {
             )],
         )
         .present(&[("lib/__init__.py", "IMP107")]),
+        // The members of the enumeration become names of the module defining it.
+        Step::new(
+            "an enumeration publishes its members there",
+            vec![save(
+                "lib/__init__.py",
+                "import enum\n\nfrom lib._impl import fetch as fetch\n\n\n@enum.global_enum\nclass _Kind(enum.IntFlag):\n    parse = 1\n",
+            )],
+        )
+        .absent(&[("lib/__init__.py", "IMP107")]),
+        Step::new(
+            "it publishes them no longer",
+            vec![save(
+                "lib/__init__.py",
+                "import enum\n\nfrom lib._impl import fetch as fetch\n\n\nclass _Kind(enum.IntFlag):\n    parse = 1\n",
+            )],
+        )
+        .present(&[("lib/__init__.py", "IMP107")]),
         Step::new(
             "it exports the function again",
             vec![save("lib/__init__.py", INTERFACE_INIT)],

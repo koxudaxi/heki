@@ -2214,6 +2214,68 @@ fn a_name_out_of_all_is_exact_only_where_its_import_fails() {
             &[],
             true,
         ),
+        // An enumeration binds its members in the module defining it, under names no statement
+        // spells.
+        (
+            "published_by_a_decorator",
+            "import enum\n\n\n@enum.global_enum\nclass _Command(enum.IntFlag):\n    close = 1\n",
+            &[],
+            true,
+        ),
+        (
+            "published_by_a_renamed_decorator",
+            "from enum import IntFlag\nfrom enum import global_enum as publish\n\n\n@publish\nclass _Command(IntFlag):\n    close = 1\n",
+            &[],
+            true,
+        ),
+        (
+            "published_by_a_call",
+            "import enum\n\n\nclass _Command(enum.IntFlag):\n    close = 1\n\n\nenum.global_enum(_Command)\n",
+            &[],
+            true,
+        ),
+        (
+            "published_by_an_imported_call",
+            "from enum import IntFlag, global_enum\n\n_Command = IntFlag(\"_Command\", \"close\")\nglobal_enum(_Command)\n",
+            &[],
+            true,
+        ),
+        (
+            "published_by_a_conversion",
+            "import enum\n\nfrom pkg import _impl\n\nenum.IntEnum._convert_(\"_Command\", __name__, lambda name: name == \"close\", source=_impl)\n",
+            &[("pkg/_impl.py", "close = 1\n")],
+            true,
+        ),
+        (
+            "published_by_a_conversion_by_keyword",
+            "import enum\n\nfrom pkg import _impl\n\nenum.IntEnum._convert_(\"_Command\", module=__name__, filter=lambda name: name == \"close\", source=_impl)\n",
+            &[("pkg/_impl.py", "close = 1\n")],
+            true,
+        ),
+        (
+            "converted_for_another_module",
+            "import enum\n\nfrom pkg import _impl\n\nenum.IntEnum._convert_(\"_Command\", \"pkg._impl\", lambda name: name == \"close\", source=_impl)\n",
+            &[("pkg/_impl.py", "close = 1\n")],
+            false,
+        ),
+        (
+            "published_where_it_is_defined",
+            "import enum\n\nfrom pkg._impl import Command\n\nenum.global_enum(Command)\n",
+            &[(
+                "pkg/_impl.py",
+                "import enum\n\n\nclass Command(enum.IntFlag):\n    close = 1\n",
+            )],
+            false,
+        ),
+        (
+            "decorated_in_another_module",
+            "from pkg._impl import Command\n",
+            &[(
+                "pkg/_impl.py",
+                "import enum\n\n\n@enum.global_enum\nclass Command(enum.IntFlag):\n    close = 1\n",
+            )],
+            false,
+        ),
         (
             "another_class",
             "import sys\nimport types\n\n\nclass _Module(types.ModuleType):\n    close = 1\n\n\n\
