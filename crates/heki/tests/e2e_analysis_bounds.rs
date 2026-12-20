@@ -20359,6 +20359,49 @@ fn a_configuration_held_by_many_names_is_followed_in_linear_steps() {
     }
 }
 
+/// `steps` functions calling each other down to one that binds the import name the base of a class
+/// is read through to another module, each read again below the class. With `run`, the module body
+/// calls the first above the class.
+fn loader_below_calls(steps: usize, run: bool) -> String {
+    let calls: String = (0..steps)
+        .map(|i| format!("def step_{i}():\n    step_{}()\n\n\n", i + 1))
+        .collect();
+    let reads: String = (0..steps).map(|i| format!("print(step_{i})\n")).collect();
+    let called = if run { "step_0()\n\n\n" } else { "" };
+    format!(
+        "import importlib\n\nimport pkg.models as backend\n\n\n{calls}def step_{steps}():\n    \
+         global backend\n    backend = importlib.import_module(\"pkg.remote\")\n\n\n{called}\
+         class Client(backend.Backend):\n    pass\n\n\n{reads}\n\nasync def send(url):\n    \
+         Client().get(url)\n"
+    )
+}
+
+/// Whether a store into an import name may have run by a class statement follows each function
+/// once, from the first place that may run it, however many places below read it again.
+#[test]
+fn the_functions_a_module_body_may_have_run_are_followed_once() {
+    for (run, certainty) in [(true, "heuristic"), (false, "exact")] {
+        let found = check_linear(4_000, |steps| {
+            let p = Project::new(&format!("bounds_loader_below_calls_{run}_{steps}"));
+            p.write("pkg/__init__.py", "")
+                .write(
+                    "pkg/models.py",
+                    "import requests\n\n\nclass Backend:\n    def get(self, url):\n        \
+                     return requests.get(url)\n",
+                )
+                .write("pkg/here.py", &loader_below_calls(steps, run));
+            p
+        });
+        let reported: Vec<&Value> = (found.iter())
+            .filter(|d| d["rule_code"] == "EFF101")
+            .collect();
+        assert!(
+            reported.len() == 1 && reported[0]["certainty"] == certainty,
+            "{found:?}"
+        );
+    }
+}
+
 /// What `IMP107` reports after the project of `sources(n)` (the files before the change and
 /// after it) lost `n` names its snapshot records, at a tenth of `n` and at `n` ([`timed_linear`]).
 fn names_lost(name: &str, n: usize, sources: impl Fn(usize) -> [Vec<(String, String)>; 2]) {

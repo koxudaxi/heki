@@ -5199,7 +5199,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 } => Some(*v),
                 _ => None,
             });
-            let container = |v: &VarId| matches!(self.types.ty(*v), Some(Ty::Inst(o)) if !o.open && Container::of_class(&o.class).is_some());
+            let container = |v: &VarId| matches!(self.types.ty(*v), Some(Ty::Inst(o)) if o.open.is_none() && Container::of_class(&o.class).is_some());
             let containers: FxHashSet<VarId> = receivers.filter(container).collect();
             (!containers.is_empty() && !f.is_class_body).then(|| {
                 heki_ir::FnIndex::new(f, &self.cx.ir.constants)
@@ -9397,6 +9397,12 @@ impl ProjectDecls {
             && (stores.get(module))
                 .and_then(|names| names.get(name))
                 .is_some_and(|&by| sees(by, asker))
+    }
+
+    /// Whether the project stores anything through a parameter handed a module
+    /// ([`Self::param_stored`]).
+    pub(super) fn stored_through_params(&self) -> bool {
+        self.elsewhere.param_stores.len() > 0
     }
 
     /// Whether another project module stores into the global `fqn` of `m`, by name in any

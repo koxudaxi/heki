@@ -3328,7 +3328,7 @@ impl<'a> Extractor<'a> {
 
     /// The project class of `var`, when it is an instance of one class.
     fn project_class(&self, var: VarId) -> Option<String> {
-        match self.val(var)? {
+        match self.val(var)?.tied() {
             Val::Inst(c, _) if self.cx.project.is_project_class(c) => Some(c.clone()),
             _ => None,
         }
@@ -3340,7 +3340,7 @@ impl<'a> Extractor<'a> {
     /// project classes, sorted.
     fn typed_project_classes(&self, var: VarId) -> Option<Vec<String>> {
         let project = self.cx.project;
-        let mut classes: Vec<String> = match self.val(var)? {
+        let mut classes: Vec<String> = match self.val(var)?.tied() {
             Val::Inst(c, _) => vec![c.clone()],
             Val::Union(cs) => cs
                 .iter()
@@ -3367,14 +3367,10 @@ impl<'a> Extractor<'a> {
     }
 
     /// The project classes a value of `val` may be an instance of, with the classes
-    /// implementing a protocol among them.
+    /// implementing a protocol among them, as the contracts read it ([`Val::tied`]).
     fn classes_of(&self, val: Option<&Val>) -> Vec<String> {
         let project = self.cx.project;
-        let classes: &[String] = match val {
-            Some(Val::Inst(c, _)) => std::slice::from_ref(c),
-            Some(Val::Union(cs)) => cs,
-            _ => &[],
-        };
+        let classes = val.map_or(&[][..], |v| v.tied().instance_classes());
         let mut out: Vec<String> = Vec::new();
         for c in classes.iter().filter(|c| project.is_project_class(c)) {
             let implementers = project.protocol_implementers(c, self.cx.asker());
@@ -4532,7 +4528,7 @@ impl<'a> Extractor<'a> {
             }
             InstKind::MethodCall {
                 recv, method, args, ..
-            } => match self.val(*recv)? {
+            } => match self.val(*recv)?.tied() {
                 Val::Ref(owner) => {
                     let fqn = project.object_named(&format!("{owner}.{method}"), self.cx.asker());
                     if fqn == "builtins.object.__new__"
@@ -4594,10 +4590,7 @@ impl<'a> Extractor<'a> {
         let ty = self.inferred.ty(var)?;
         match ty.through_open() {
             Ty::Partial(callable, held, keywords) if *held != Held::Positions => {
-                let val = match callable.val()? {
-                    val if ty.is_open() && !callable.is_open() => Val::Open(Box::new(val)),
-                    val => val,
-                };
+                let val = (**callable).clone().opened_as(ty.opening()).val()?;
                 let inner = self.cx.called_keywords(Some(&val));
                 Some(TypedPartial {
                     names: Ty::named(callable).to_vec(),
@@ -4613,6 +4606,7 @@ impl<'a> Extractor<'a> {
     /// The project class calling `callee` constructs (`Model`, `cls` in a class method).
     fn class_called(&self, callee: VarId) -> Option<String> {
         self.val(callee)?
+            .tied()
             .class_object(self.cx.project)
             .map(str::to_owned)
     }
@@ -6977,7 +6971,7 @@ impl<'a> Extractor<'a> {
     /// writes the class attribute.
     fn named_class(&self, var: VarId) -> Option<String> {
         let project = self.cx.project;
-        let class = match self.val(var)? {
+        let class = match self.val(var)?.tied() {
             Val::Ref(fqn) => {
                 matches!(project.symbol(fqn), resolver::Symbol::Class(_)).then_some(fqn)
             }
@@ -8504,7 +8498,8 @@ impl<'a> Extractor<'a> {
         let mut seeds: FxHashSet<VarId> = FxHashSet::default();
         for i in self.f.blocks.iter().flat_map(|b| &b.insts) {
             // Any instance result (a superset: the recorder learns the allocations).
-            let instance = |v: &VarId| matches!(self.types.get(v), Some(Val::Inst(_, _)));
+            let instance =
+                |v: &VarId| matches!(self.types.get(v).map(Val::tied), Some(Val::Inst(..)));
             let maybe = match &i.kind {
                 InstKind::Call { dst, callee_var, .. } => {
                     (instance(dst)
@@ -8645,7 +8640,7 @@ impl<'a> Extractor<'a> {
     /// instance of a project class whose write of `attr` stores the value itself and runs no
     /// code (`ProjectDecls::attr_write_stores_value`).
     fn link_holder(&self, obj: VarId, attr: &str) -> Option<VarId> {
-        let Some(Val::Inst(class, _)) = self.types.get(&obj) else {
+        let Some(Val::Inst(class, _)) = self.types.get(&obj).map(Val::tied) else {
             return None;
         };
         (self.may_be_new(obj)
@@ -15486,7 +15481,7 @@ impl<'a> Extractor<'a> {
             // Nothing establishes that the objects it holds were copied too.
             return original.is_some() && depth == heki_kb::CopyDepth::Shallow;
         };
-        let classes = value.instance_classes();
+        let classes = value.tied().instance_classes();
         !classes.is_empty()
             && classes.iter().all(|class| {
                 matches!(
