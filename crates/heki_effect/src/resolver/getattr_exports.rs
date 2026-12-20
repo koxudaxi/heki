@@ -28,9 +28,10 @@
 
 use super::{
     Asker, DirListing, FunctionDecl, GetattrExports, HookArg, HookParam, KeyServes, LazyListing,
-    MadeBy, MadeHook, ModuleDecls, ProjectDecls, Symbol, Ty, TypeCtx, complete_decls,
+    MadeBy, MadeHook, ModuleDecls, PlainServes, ProjectDecls, Symbol, Ty, TypeCtx, complete_decls,
 };
 use crate::ModuleInput;
+use crate::imports::may_run_code;
 use crate::infer::ParamCells;
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, Join, KeySet, Sparse, Visit, fixpoint, reach};
@@ -276,6 +277,9 @@ struct Decided {
     closed: bool,
     /// What the one `return` that only `"__all__"` among the names reaches gives.
     all: Option<VarId>,
+    /// The names the hook returns a value for when it runs no code but its tests of the name
+    /// ([`Hook::plain_serves`]).
+    plain: Option<PlainServes>,
 }
 
 /// Reads hooks against the declarations of their module.
@@ -375,6 +379,10 @@ impl Decider<'_> {
             literals: reads.tested_literals(),
             closed,
             all,
+            plain: table_cell
+                .is_none()
+                .then(|| reads.plain_serves(&reaching))
+                .flatten(),
             ..Decided::default()
         };
         for (key, served) in served {
@@ -464,6 +472,18 @@ enum Reaching<'n> {
 impl<'n> Reaching<'n> {
     fn all() -> Self {
         Reaching::AllBut(KeySet::new())
+    }
+
+    /// The names `self` lets through for none, and none for the ones it lets through.
+    fn complement(&self) -> Self {
+        match self {
+            Reaching::Only(names) => Reaching::AllBut(names.clone()),
+            Reaching::AllBut(names) => Reaching::Only(names.clone()),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        matches!(self, Reaching::Only(names) if names.is_empty())
     }
 
     /// The names of both `self` and `test`, the names a test lets take an edge.
@@ -925,6 +945,101 @@ impl<'h> Hook<'h> {
         let d = self.decider;
         let fqn = format!("{}.{}", d.module, self.global_loaded(self.callee(v)?)?);
         matches!(d.project.symbol(&fqn), Symbol::Function(..)).then_some(fqn)
+    }
+
+    /// The names the hook returns a value for, when it runs no code but its tests of the name
+    /// ([`LazyListing::plain`]): every branch of a block a served name reaches is an equality or
+    /// membership test of the name that [`Self::compared`] reads, and every instruction there
+    /// runs no code of its own ([`Self::is_inert`]). A name then takes the one path its tests
+    /// give, and is served when a `return` reaches it and no `raise` does. Past an unread test,
+    /// a call or an attribute read, the hook may raise `AttributeError` or load the submodule
+    /// of a name that `names_reaching` lets reach a `return`.
+    fn plain_serves(&self, reaching: &Facts<Reaching<'h>>) -> Option<PlainServes> {
+        let (f, rpo) = (self.shape.f, self.shape.rpo());
+        let (mut returns, mut raises): (Option<Reaching<'h>>, Option<Reaching<'h>>) = (None, None);
+        let reached = rpo.iter().enumerate();
+        for (b, reach) in reached.filter_map(|(i, b)| Some((b, reaching.get(i)?))) {
+            let slot = match f.block(*b).terminator {
+                Terminator::Return(_) => &mut returns,
+                Terminator::Raise(_) | Terminator::Unreachable => &mut raises,
+                Terminator::Jump(_) | Terminator::Branch { .. } => continue,
+            };
+            match slot.as_mut() {
+                Some(joined) => {
+                    joined.join(reach);
+                }
+                None => *slot = Some(reach.clone()),
+            }
+        }
+        let served = returns?.within(&raises.map_or_else(Reaching::all, |r| r.complement()));
+        let inert = rpo.iter().enumerate().all(|(i, b)| {
+            let reached = reaching
+                .get(i)
+                .is_some_and(|r| !r.within(&served).is_empty());
+            !reached || self.is_inert(f.block(*b))
+        });
+        let (except, names) = match &served {
+            Reaching::Only(names) => (false, names),
+            Reaching::AllBut(names) => (true, names),
+        };
+        (inert && self.tables_fixed()).then(|| PlainServes {
+            except,
+            names: names.iter().map(|n| (*n).to_owned()).collect(),
+        })
+    }
+
+    /// Whether every table of the module the hook's tests read is fixed: nothing in the module
+    /// changes it in place or hands it on, by any name ([`heki_ir::ModuleConstants::tables`]).
+    /// The tables ([`Self::loaded_table`]) otherwise hold what the module's display says even
+    /// where a helper empties them.
+    fn tables_fixed(&self) -> bool {
+        let fixed = |v: VarId| {
+            (self.global_loaded(v))
+                .is_none_or(|name| self.decider.ir.constants.tables.contains(name))
+        };
+        (self.shape.f.blocks.iter().flat_map(|b| &b.insts)).all(|i| match &i.kind {
+            InstKind::Compare {
+                op: CompareOpKind::In | CompareOpKind::NotIn,
+                rhs,
+                ..
+            } => fixed(*rhs),
+            InstKind::SubscriptLoad { obj, .. } => fixed(*obj),
+            InstKind::MethodCall { recv, .. } => fixed(*recv),
+            _ => true,
+        })
+    }
+
+    /// Whether the block runs no code of the program: its instructions are tests of the name
+    /// that [`Self::compared`] reads exactly (`is` tests decide only some names), reads of a
+    /// table by the name, or run none of their own ([`runs_no_code`]), and so is its branch.
+    fn is_inert(&self, block: &heki_ir::BasicBlock) -> bool {
+        let shape = self.shape;
+        let exact = |op: &CompareOpKind, lhs: VarId, rhs: VarId| {
+            matches!(
+                op,
+                CompareOpKind::Eq | CompareOpKind::NotEq | CompareOpKind::In | CompareOpKind::NotIn
+            ) && self.compared(*op, lhs, rhs).is_some()
+        };
+        let inert = |kind: &InstKind| match kind {
+            InstKind::Compare { op, lhs, rhs, .. } => exact(op, *lhs, *rhs),
+            InstKind::UnaryOp {
+                op: UnaryOpKind::Not,
+                operand,
+                ..
+            } => {
+                matches!(self.shape.inst(self.shape.copy_root(*operand)), Some(i) if matches!(&i.kind, InstKind::Compare { .. }))
+            }
+            InstKind::SubscriptLoad { dst, .. } | InstKind::MethodCall { dst, .. } => {
+                self.keyed_value(*dst).is_some()
+            }
+            InstKind::Import { .. } => false,
+            other => runs_no_code(self.decider.ir, shape, other),
+        };
+        let branches_on_the_name = match block.terminator {
+            Terminator::Branch { cond, .. } => self.test(cond).is_some(),
+            _ => true,
+        };
+        branches_on_the_name && block.insts.iter().all(|i| inert(&i.kind))
     }
 
     /// The literal names the hook's tests name.
@@ -1590,7 +1705,7 @@ fn lazy_listing(
     own: Option<&Result<(&IrFunction, VarId, Decided), MadeBy>>,
 ) -> Option<LazyListing> {
     let ir = input.ir;
-    let (served, binds_served, warns, globals, closed) = match own? {
+    let (served, binds_served, warns, globals, closed, plain) = match own? {
         Ok((hook, name, decided)) => {
             let unbound = |key: &&String| !decls.binds(key);
             let served: Box<[String]> = decided.names.iter().filter(unbound).cloned().collect();
@@ -1599,9 +1714,10 @@ fn lazy_listing(
             let binds = binds_every_served(ir, &served, decls, hook, *name);
             let mut globals = own_globals(&FnShape::new(hook), decls);
             globals.push(format!("{}.__getattr__", decls.module_name));
-            (served, binds, warns, globals.into(), decided.closed)
+            let plain = decided.plain.clone().filter(|_| defined_first(ir));
+            (served, binds, warns, globals.into(), decided.closed, plain)
         }
-        Err(_) => (Box::default(), false, false, Box::default(), false),
+        Err(_) => (Box::default(), false, false, Box::default(), false, None),
     };
     let body = ir.function(ir.module_fn);
     let all = (decls.exports.is_some())
@@ -1645,6 +1761,49 @@ fn lazy_listing(
         globals,
         listings: listings.into(),
         closed,
+        plain,
+    })
+}
+
+/// Whether the instruction runs no code of the program: [`may_run_code`] says none, or it is a
+/// `set` or `dict` display of string constants, which the interpreter hashes without calling any.
+fn runs_no_code(ir: &ModuleIr, shape: &FnShape<'_>, kind: &InstKind) -> bool {
+    let constant = |v: VarId| shape.str_const(shape.copy_root(v)).is_some();
+    match kind {
+        InstKind::AllocBuiltin {
+            kind: BuiltinKind::Set | BuiltinKind::Dict,
+            elems,
+            ..
+        } => elems.iter().all(|e| constant(*e)),
+        InstKind::DictLiteral { entries, .. } => entries
+            .iter()
+            .all(|e| matches!(e, heki_ir::DictEntry::KeyValue { key, .. } if constant(*key))),
+        kind => !may_run_code(ir, kind),
+    }
+}
+
+/// Whether the module body defines `__getattr__` on every path to its end (not under `if
+/// TYPE_CHECKING:` or another condition, where the module may have no hook), and runs no code
+/// before the definition that may import a module: a module another one imports while the
+/// body runs finds the hook only if it is defined by then. The decorators of a definition run
+/// before it binds its name, and no instruction of the body shows them
+/// ([`heki_ir::ModuleIr::statement_uses`]). Sites that import before it are the import graph's to
+/// read ([`ModuleImports::hook_comes_first`]).
+fn defined_first(ir: &ModuleIr) -> bool {
+    let body = ir.function(ir.module_fn);
+    let shape = FnShape::new(body);
+    let store = |i: &heki_ir::Inst| matches!(&i.kind, InstKind::StoreGlobal { name, .. } if name == "__getattr__");
+    let defines = (body.blocks.iter()).find_map(|b| Some((b, b.insts.iter().find(|i| store(i))?)));
+    let dominators = shape.dominators();
+    defines.is_some_and(|(defining, def)| {
+        (shape.rpo().iter())
+            .filter(|b| matches!(body.block(**b).terminator, Terminator::Return(_)))
+            .all(|end| dominators.dominates(defining.id, *end))
+            && (body.blocks.iter().flat_map(|b| &b.insts))
+                .all(|i| i.span.start >= def.span.end || runs_no_code(ir, &shape, &i.kind))
+            && (ir.functions.iter())
+                .filter(|f| f.enclosing == Some(ir.module_fn))
+                .all(|f| (f.decorator_spans.iter()).all(|at| at.start >= def.span.end))
     })
 }
 

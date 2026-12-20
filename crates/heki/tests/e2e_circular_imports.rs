@@ -984,6 +984,32 @@ fn a_failure_in_package_code_leaves_no_premise_open() {
     assert!(open_premises(&suppressed).is_empty());
 }
 
+/// `from pkg import settings` of a name the package's `__getattr__` returns loads no submodule,
+/// so no chain reaches the import in `pkg/settings.py` that would fail while `pkg.client` loads.
+/// A hook that raises for the name leaves the chain and the failure.
+#[test]
+fn a_hook_returning_the_name_leaves_no_chain_to_a_failing_import() {
+    let serves = "def __getattr__(name):\n    if name == \"settings\":\n        return {}\n    raise AttributeError(name)\n";
+    let p = project(
+        "circular_imports_hook",
+        &[
+            ("pyproject.toml", PACKAGE_PYPROJECT),
+            ("pkg/__init__.py", serves),
+            ("pkg/client.py", "from pkg import settings\n\nDEBUG = 1\n"),
+            ("pkg/settings.py", "from pkg.client import DEBUG\n"),
+        ],
+    );
+    assert_eq!(reports(&p), Vec::<String>::new());
+    p.write(
+        "pkg/__init__.py",
+        "def __getattr__(name):\n    raise AttributeError(name)\n",
+    );
+    assert_eq!(
+        reports(&p),
+        ["pkg/settings.py:1 [pkg.client.DEBUG] pkg.client"]
+    );
+}
+
 /// An application: a project without packaging metadata, its root marked by an empty
 /// `heki.toml`, with `files`.
 fn application(name: &str, files: &[(&str, &str)]) -> Project {

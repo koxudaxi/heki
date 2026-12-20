@@ -86,6 +86,44 @@ fn a_name_the_package_binds_nowhere_may_be_a_submodule_outside_the_files() {
     );
 }
 
+/// `from pkg import name` takes what the package's `__getattr__` returns for the name, and loads
+/// the submodule only when the hook has no such attribute or loads it itself: where the hook only
+/// tests the name and returns a value, the import loads the package alone.
+#[test]
+fn a_package_hook_returning_the_name_leaves_the_submodule_unloaded() {
+    let p = Project::new("imports_hook_serves");
+    p.write(
+        "pkg/__init__.py",
+        "def __getattr__(name):\n    if name == \"lex\":\n        return 1\n    raise AttributeError(name)\n",
+    )
+    .write("pkg/lex.py", "")
+    .write("pkg/user.py", "from pkg import lex\nfrom . import lex as again\n");
+    let (code, report, err) = imports(&p, "pkg.user", &[]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "pkg.user"),
+        strings(&[
+            "1 from lex body always -> pkg",
+            "2 from lex body always -> pkg",
+        ])
+    );
+    assert_eq!(loads(&report, "pkg.user").0, strings(&["pkg"]));
+    p.write(
+        "pkg/__init__.py",
+        "def __getattr__(name):\n    if name == \"other\":\n        return 1\n    raise AttributeError(name)\n",
+    );
+    let (code, report, err) = imports(&p, "pkg.user", &[]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "pkg.user"),
+        strings(&[
+            "1 from lex body always -> pkg.lex",
+            "2 from lex body always -> pkg.lex",
+        ])
+    );
+    assert_eq!(loads(&report, "pkg.user").0, strings(&["pkg", "pkg.lex"]));
+}
+
 /// `(project modules, other modules)` loading `name` loads while it loads.
 fn loads(report: &Value, name: &str) -> (Vec<String>, Vec<String>) {
     let loads = &module(report, name)["loads"];

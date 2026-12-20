@@ -485,6 +485,309 @@ fn a_star_import_of_the_submodule_import_closes_no_cycle_through_it() {
     );
 }
 
+/// The package `tools` whose `__getattr__` is `hook`: `client` imports `settings` from it, and
+/// `settings` imports `client` back, so the cycle exists exactly when `from tools import
+/// settings` loads `tools/settings.py`.
+fn hooked_package(hook: &str) -> Project {
+    project(
+        "import_cycles_hook",
+        &[
+            ("tools/__init__.py", hook),
+            (
+                "tools/client.py",
+                "from tools import settings\n\nDEBUG = 1\n",
+            ),
+            ("tools/settings.py", "from tools.client import DEBUG\n"),
+        ],
+    )
+}
+
+const SETTINGS_CYCLE: &str = "tools/settings.py:1 <module> [tools.client, tools.settings]";
+
+/// `from tools import settings` takes what the package's `__getattr__` returns for the name, and
+/// imports the submodule only when the hook has no such attribute (it raises `AttributeError`) or
+/// loads the submodule itself. A hook that runs nothing but tests of the name and returns a value
+/// for it closes no cycle through the submodule.
+#[test]
+fn a_hook_returning_the_name_closes_no_cycle_through_the_submodule() {
+    let value = "{\"debug\": False}";
+    let hooks = [
+        format!(
+            "def __getattr__(name):\n    if name == \"settings\":\n        return {value}\n    raise AttributeError(name)\n"
+        ),
+        // An elif chain, a membership test in a tuple, and a message naming the attribute.
+        format!(
+            "def __getattr__(name):\n    if name == \"a\":\n        return 1\n    elif name in (\"settings\", \"b\"):\n        return {value}\n    raise AttributeError(f\"no {{name}}\")\n"
+        ),
+        format!(
+            "_SERVED = {{\"settings\": {value}}}\n\n\ndef __getattr__(name):\n    if name in _SERVED:\n        return _SERVED[name]\n    raise AttributeError(name)\n"
+        ),
+        format!(
+            "def __getattr__(name):\n    match name:\n        case \"settings\":\n            return {value}\n        case _:\n            raise AttributeError(name)\n"
+        ),
+        // A hook returning a table of the module, which it does not test.
+        format!(
+            "_SETTINGS = {value}\n\n\ndef __getattr__(name):\n    if name == \"settings\":\n        return _SETTINGS\n    raise AttributeError(name)\n"
+        ),
+        // A fallback returning for every name the tests leave.
+        format!(
+            "def __getattr__(name):\n    if name == \"other\":\n        raise AttributeError(name)\n    return {value}\n"
+        ),
+        // A negated test, and a set display of names.
+        format!(
+            "def __getattr__(name):\n    if not (name == \"settings\"):\n        raise AttributeError(name)\n    return {value}\n"
+        ),
+        format!(
+            "_NAMES = {{\"settings\", \"other\"}}\n\n\ndef __getattr__(name):\n    if name in _NAMES:\n        return {value}\n    raise AttributeError(name)\n"
+        ),
+        // Code that loads modules once the hook is defined.
+        format!(
+            "import importlib\nimport sys\n\n\ndef __getattr__(name):\n    if name == \"settings\":\n        return {value}\n    raise AttributeError(name)\n\n\nimportlib.import_module(f\"tools.{{sys.argv[1]}}\")\n"
+        ),
+        // Imports and definitions before the hook that load nothing of the project.
+        "import os\n\n_NAMES = (\"settings\",)\n\n\ndef __getattr__(name):\n    if name in _NAMES:\n        return _NAMES\n    raise AttributeError(name)\n".to_owned(),
+    ];
+    for hook in &hooks {
+        assert_eq!(
+            reports(&hooked_package(hook), &[]),
+            Vec::<String>::new(),
+            "{hook}"
+        );
+    }
+}
+
+/// Every other hook keeps the import of the submodule: Python imports it when the hook raises
+/// `AttributeError` for the name or loads it itself, and heki cannot tell where the hook runs
+/// code it does not read, or where it is not defined when the package imports the module.
+#[test]
+fn a_hook_that_may_not_return_the_name_keeps_the_import_of_the_submodule() {
+    let value = "{\"debug\": False}";
+    let hooks = [
+        // Raises for the name.
+        "def __getattr__(name):\n    if name == \"other\":\n        return 1\n    raise AttributeError(name)\n".to_owned(),
+        // No hook at all.
+        String::new(),
+        // Loads the submodule itself, by name or from the package.
+        "import importlib\n\n\ndef __getattr__(name):\n    return importlib.import_module(f\".{name}\", __name__)\n".to_owned(),
+        format!(
+            "def __getattr__(name):\n    if name == \"settings\":\n        from . import settings\n        return {value}\n    raise AttributeError(name)\n"
+        ),
+        // Runs code of its own: a call, an attribute read, a test it does not read.
+        format!(
+            "import warnings\n\n\ndef __getattr__(name):\n    if name == \"settings\":\n        warnings.warn(\"old\", DeprecationWarning, stacklevel=2)\n        return {value}\n    raise AttributeError(name)\n"
+        ),
+        format!(
+            "def __getattr__(name):\n    if name.startswith(\"_\"):\n        raise AttributeError(name)\n    return {value}\n"
+        ),
+        format!(
+            "_SERVED = {{\"settings\": {value}}}\n\n\ndef __getattr__(name):\n    return _SERVED.get(name) or _missing(name)\n\n\ndef _missing(name):\n    raise AttributeError(name)\n"
+        ),
+        // Not defined on every path, or not when the package imports the module.
+        format!(
+            "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    def __getattr__(name):\n        if name == \"settings\":\n            return {value}\n        raise AttributeError(name)\n"
+        ),
+        format!(
+            "import sys\n\nif sys.version_info >= (3, 99):\n    def __getattr__(name):\n        if name == \"settings\":\n            return {value}\n        raise AttributeError(name)\n"
+        ),
+        format!(
+            "from . import client\n\n\ndef __getattr__(name):\n    if name == \"settings\":\n        return {value}\n    raise AttributeError(name)\n"
+        ),
+        // A module of the project that the package imports, or may import, before the hook.
+        format!(
+            "import tools.client\n\n\ndef __getattr__(name):\n    if name == \"settings\":\n        return {value}\n    raise AttributeError(name)\n"
+        ),
+        format!(
+            "import importlib\nimport sys\n\nimportlib.import_module(sys.argv[1])\n\n\ndef __getattr__(name):\n    if name == \"settings\":\n        return {value}\n    raise AttributeError(name)\n"
+        ),
+        format!(
+            "import importlib\nimport sys\n\nimportlib.import_module(f\"tools.{{sys.argv[1]}}\")\n\n\ndef __getattr__(name):\n    if name == \"settings\":\n        return {value}\n    raise AttributeError(name)\n"
+        ),
+        // A table the module hands to a function that may empty it.
+        format!(
+            "_SERVED = {{\"settings\": {value}}}\n\n\ndef __getattr__(name):\n    if name in _SERVED:\n        return _SERVED[name]\n    raise AttributeError(name)\n\n\ndef _disable(table):\n    table.pop(\"settings\", None)\n\n\n_disable(_SERVED)\n"
+        ),
+        // The module's class decides the attribute instead of the hook.
+        format!(
+            "import sys\nimport types\n\n\ndef __getattr__(name):\n    if name == \"settings\":\n        return {value}\n    raise AttributeError(name)\n\n\nclass _Package(types.ModuleType):\n    def __getattribute__(self, name):\n        raise AttributeError(name)\n\n\nsys.modules[__name__].__class__ = _Package\n"
+        ),
+    ];
+    for hook in &hooks {
+        assert_eq!(
+            reports(&hooked_package(hook), &[]),
+            [SETTINGS_CYCLE],
+            "{hook}"
+        );
+    }
+}
+
+/// What loads before the hook is defined, or may replace it, leaves the import of the submodule:
+/// a package that Python runs on the way to a missing leaf (`import pkg.plugins.optional`), a
+/// decorator that imports, the star import of the package itself (which imports the submodules
+/// `__all__` lists), and a star import after the definition of a module that exports its own
+/// `__getattr__`.
+#[test]
+fn what_runs_before_the_hook_or_replaces_it_keeps_the_import_of_the_submodule() {
+    let hook = "def __getattr__(name):\n    if name == \"parse\":\n        return 42\n    raise AttributeError(name)\n";
+    let package = |init: &str| {
+        project(
+            "import_cycles_hook_order",
+            &[
+                ("pkg/__init__.py", init),
+                ("pkg/plugins/__init__.py", "from pkg import parse\n"),
+                ("pkg/parse.py", "import pkg.plugins\n"),
+                (
+                    "pkg/util.py",
+                    "__all__ = [\"__getattr__\"]\n\n\ndef __getattr__(name):\n    raise AttributeError(name)\n",
+                ),
+            ],
+        )
+    };
+    let cycle = ["pkg/plugins/__init__.py:1 <module> [pkg.parse, pkg.plugins]"];
+    assert_eq!(reports(&package(hook), &[]), Vec::<String>::new());
+    let optional = "try:\n    import pkg.plugins.optional\nexcept ModuleNotFoundError:\n    pass\n";
+    assert_eq!(
+        reports(&package(&format!("{optional}\n{hook}")), &[]),
+        cycle
+    );
+    assert_eq!(
+        reports(&package(&format!("{hook}\n{optional}")), &[]),
+        Vec::<String>::new()
+    );
+    let decorated =
+        "def deco(f):\n    import pkg.plugins\n    return f\n\n\n@deco\ndef f():\n    pass\n";
+    assert_eq!(
+        reports(&package(&format!("{decorated}\n{hook}")), &[]),
+        cycle
+    );
+    assert_eq!(
+        reports(&package(&format!("{hook}\n{decorated}")), &[]),
+        Vec::<String>::new()
+    );
+    let star = "__all__ = [\"plugins\"]\nfrom pkg import *\n";
+    assert_eq!(reports(&package(&format!("{star}\n{hook}")), &[]), cycle);
+    assert_eq!(
+        reports(&package(&format!("{hook}\nfrom .util import *\n")), &[]),
+        cycle
+    );
+    let p = package(&format!("{hook}\nfrom .util import *\n"));
+    p.write("pkg/util.py", "__all__ = [\"other\"]\n\nother = 1\n");
+    assert_eq!(reports(&p, &[]), Vec::<String>::new());
+}
+
+/// The hook serves the name only as the package's own text says: another module that changes the
+/// table it reads, or rebinds the hook, may make it raise or load the submodule.
+#[test]
+fn a_hook_another_module_changes_keeps_the_import_of_the_submodule() {
+    let hook = "_SERVED = {\"settings\": 1}\n\n\ndef __getattr__(name):\n    if name in _SERVED:\n        return _SERVED[name]\n    raise AttributeError(name)\n";
+    let p = hooked_package(hook);
+    assert_eq!(reports(&p, &[]), Vec::<String>::new());
+    p.write("tools/patch.py", "import tools\n\ntools._SERVED.clear()\n");
+    assert_eq!(reports(&p, &[]), [SETTINGS_CYCLE]);
+    p.write(
+        "tools/patch.py",
+        "import tools\n\ntools.__getattr__ = len\n",
+    );
+    assert_eq!(reports(&p, &[]), [SETTINGS_CYCLE]);
+    p.write("tools/patch.py", "");
+    assert_eq!(reports(&p, &[]), Vec::<String>::new());
+}
+
+/// A hook decides only the attribute of the package a `from` import reads: `import
+/// tools.settings` and `from tools.settings import LEVEL` load the submodule whatever the hook
+/// returns, a name `__init__.py` binds wins over the hook and the submodule, a star import and
+/// an import under `TYPE_CHECKING` close no cycle by default.
+#[test]
+fn imports_of_the_submodule_by_its_own_name_ignore_the_hook() {
+    let hook = "def __getattr__(name):\n    if name == \"settings\":\n        return {\"debug\": False}\n    raise AttributeError(name)\n";
+    let p = hooked_package(hook);
+    assert_eq!(reports(&p, &[]), Vec::<String>::new());
+    for client in [
+        "import tools.settings\n\nDEBUG = 1\n",
+        "from tools.settings import LEVEL\n\nDEBUG = 1\n",
+    ] {
+        p.write("tools/client.py", client);
+        assert_eq!(reports(&p, &[]), [SETTINGS_CYCLE], "{client}");
+    }
+    p.write(
+        "tools/client.py",
+        "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from tools import settings\n\nDEBUG = 1\n",
+    );
+    assert_eq!(reports(&p, &[]), Vec::<String>::new());
+    p.write("tools/client.py", "from tools import *\n\nDEBUG = 1\n");
+    p.write(
+        "tools/__init__.py",
+        &format!("__all__ = [\"settings\"]\n\n{hook}"),
+    );
+    assert_eq!(reports(&p, &[]), Vec::<String>::new());
+    // The package binds the name itself.
+    p.write(
+        "tools/client.py",
+        "from tools import settings\n\nDEBUG = 1\n",
+    );
+    p.write(
+        "tools/__init__.py",
+        "settings = {\"debug\": False}\n\n\ndef __getattr__(name):\n    raise AttributeError(name)\n",
+    );
+    assert_eq!(reports(&p, &[]), Vec::<String>::new());
+}
+
+/// The same decision holds for the relative form inside the package, for an import in a function
+/// when `cycle-edges` counts it, and when the project root is itself the package.
+#[test]
+fn the_hook_decides_the_relative_form_the_function_form_and_the_root_package() {
+    let serves = "def __getattr__(name):\n    if name == \"settings\":\n        return {\"debug\": False}\n    raise AttributeError(name)\n";
+    let raises = "def __getattr__(name):\n    raise AttributeError(name)\n";
+    let p = hooked_package(serves);
+    p.write("tools/client.py", "from . import settings\n\nDEBUG = 1\n");
+    assert_eq!(reports(&p, &[]), Vec::<String>::new());
+    p.write("tools/__init__.py", raises);
+    assert_eq!(reports(&p, &[]), [SETTINGS_CYCLE]);
+    // An import in a function.
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.imports]\ncycle-edges = [\"body\", \"lazy\", \"function\"]\n",
+    );
+    p.write(
+        "tools/client.py",
+        "DEBUG = 1\n\n\ndef get():\n    from tools import settings\n\n    return settings\n",
+    );
+    assert_eq!(reports(&p, &[]), [SETTINGS_CYCLE]);
+    p.write("tools/__init__.py", serves);
+    assert_eq!(reports(&p, &[]), Vec::<String>::new());
+    // The root is the package: `from . import settings` reads its `__init__.py`.
+    let root = project(
+        "import_cycles_hook_root",
+        &[
+            ("__init__.py", serves),
+            ("client.py", "from . import settings\n\nDEBUG = 1\n"),
+            ("settings.py", "from .client import DEBUG\n"),
+        ],
+    );
+    assert_eq!(reports(&root, &[]), Vec::<String>::new());
+    root.write("__init__.py", raises);
+    assert_eq!(
+        reports(&root, &[]),
+        ["settings.py:1 <module> [client, settings]"]
+    );
+    root.write(
+        "__init__.py",
+        &format!("from . import client\n\n\n{serves}"),
+    );
+    assert_eq!(
+        reports(&root, &[]),
+        ["settings.py:1 <module> [client, settings]"]
+    );
+    // The star import of the root loads the modules `__all__` lists.
+    root.write(
+        "__init__.py",
+        &format!("__all__ = [\"client\"]\nfrom . import *\n\n\n{serves}"),
+    );
+    assert_eq!(
+        reports(&root, &[]),
+        ["settings.py:1 <module> [client, settings]"]
+    );
+}
+
 /// `cycle-edges` takes the timing classes by name.
 #[test]
 fn an_unknown_timing_class_is_a_configuration_error() {
