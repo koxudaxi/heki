@@ -249,6 +249,23 @@ pub const THREAD_LOCAL_CLASSES: &[&str] = &[
     "_threading_local.local",
 ];
 
+/// The attributes of the library classes that keep the objects their methods run in a container,
+/// by the class: a session sends through the adapter under the longest prefix of the URL, a client
+/// through the transport of the pattern the URL matches. Code changing the container changes what
+/// the methods run, as a store of the attribute does ([`EcosystemEntry::delegates_to`]).
+const DELEGATE_CONTAINERS: &[(&str, &str)] = &[
+    ("httpx.Client", "_mounts"),
+    ("requests.Session", "adapters"),
+];
+
+/// The library classes that keep the objects their methods run in a container under `attr`
+/// (`requests.Session` for `adapters`).
+pub fn keeping_delegates_in(attr: &str) -> impl Iterator<Item = &'static str> {
+    (DELEGATE_CONTAINERS.iter())
+        .filter(move |(_, name)| *name == attr)
+        .map(|(class, _)| *class)
+}
+
 /// The collection ABCs of `collections.abc` and their `typing` aliases, which a class statement
 /// puts in the MRO in their place. They define no `__new__`, so a subclass's instance is made by
 /// `object.__new__`, and the catalog's `<class>.__setattr__` rows say that storing an attribute

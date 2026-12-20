@@ -6637,7 +6637,9 @@ fn steps_library_state_unfollowed() -> Vec<Step> {
 /// session may be an instance of the subclass, as for a subclass binding `request` itself), so
 /// does a helper storing `send` on a session it is handed once the decorator returns its class
 /// again, also through a parameter without an annotation or a protocol types, which may hold any
-/// session, and both claims hold once the helper stores data.
+/// session, and both claims hold once the helper stores data. So does a change of the container
+/// the session keeps its adapters in, or handing it on, and a store under a name heki cannot read
+/// on an instance of the subclass, which any session may be.
 fn steps_library_state_replaced() -> Vec<Step> {
     const KEEPS: &str = "def offline(cls):\n    return cls\n";
     const AWAY: &str = "import requests\n\n\ndef offline(cls):\n    class Offline(cls):\n        def request(self, method, url, **kwargs):\n            return requests.Response()\n\n    return Offline\n";
@@ -6645,7 +6647,12 @@ fn steps_library_state_replaced() -> Vec<Step> {
     const USE: &str = "import requests\n\nfrom pkg.replst_classes import Local\n\n\nasync def fetch(url):\n    return requests.Session().get(url)\n\n\nasync def local(url):\n    return Local().get(url)\n";
     const DATA: &str = "import requests\n\n\ndef configure(session: requests.Session):\n    session.verify = False\n";
     const ADAPTERS: &str = "def configure(options):\n    options.adapters = {}\n";
+    const UNNAMED: &str = "from pkg.replst_classes import Local\n\n\ndef patch(client: Local, name, value):\n    setattr(client, name, value)\n";
     let sends = DATA.replace("session.verify = False", "session.send = print");
+    let holds = DATA.replace("verify = False", "adapters[\"https://\"] = print");
+    let reads = DATA.replace("session.verify = False", "print(len(session.adapters))");
+    let hands = (DATA.replace("Session)", "Session, fill)"))
+        .replace("session.verify = False", "fill(session.adapters)");
     let untyped = |text: &str| text.replace("session: requests.Session", "session");
     let protocol = |text: &str| {
         text.replace(
@@ -6745,6 +6752,40 @@ fn steps_library_state_replaced() -> Vec<Step> {
             ],
         )
         .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
+        Step::new(
+            "the helper stores an adapter in the container of the session",
+            vec![save("pkg/replst_configure.py", &holds)],
+        )
+        .reported(
+            "pkg/replst_use.py",
+            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
+        ),
+        Step::new(
+            "it only reads the container, then hands it on",
+            vec![
+                save("pkg/replst_configure.py", &reads),
+                save("pkg/replst_configure.py", &hands),
+            ],
+        )
+        .reported(
+            "pkg/replst_use.py",
+            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
+        ),
+        Step::new(
+            "it only reads the container",
+            vec![save("pkg/replst_configure.py", &reads)],
+        )
+        .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
+        Step::new(
+            "another module stores a name heki cannot read on an instance of the subclass",
+            vec![save("pkg/replst_adapters.py", UNNAMED)],
+        )
+        .reported(
+            "pkg/replst_use.py",
+            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
+        ),
+        Step::new("it stores none", vec![save("pkg/replst_adapters.py", "")])
+            .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
     ]
 }
 
