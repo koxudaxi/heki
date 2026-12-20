@@ -1216,7 +1216,9 @@ fn record_stores(
     ) = tables;
     decls.store_fallbacks = fallbacks.map(Box::new);
     decls.copied_tables = input.ir.constants.copied_tables.for_tables(|name| {
-        decls.table_or_keys(name).is_some() || decls.hook_cache_tables.contains_key(name)
+        decls.table_or_keys(name).is_some()
+            || decls.hook_cache_tables.contains_key(name)
+            || decls.global_types.contains_key(name)
     });
     decls.binds_unnamed |= binds_unnamed;
     decls.stores_elsewhere = with_handed(foreign, handed);
@@ -9190,15 +9192,25 @@ impl ProjectDecls {
         {
             return None;
         }
-        let stored = match (
+        let of_name = match (
             self.elsewhere.globals.get(&fqn),
             (self.elsewhere.globals_in_tests.get(&fqn)).filter(|_| in_tests),
         ) {
-            (None, None) => return Some(own.clone()),
-            (Some(stored), None) | (None, Some(stored)) => Cow::Borrowed(stored),
+            (None, None) => None,
+            (Some(stored), None) | (None, Some(stored)) => Some(Cow::Borrowed(stored)),
             (Some(production), Some(tests)) => {
                 let mut stored = production.clone();
                 stored.join(tests);
+                Some(Cow::Owned(stored))
+            }
+        };
+        let stored = match (of_name, self.changed_through_others(m, name, asker)) {
+            (None, None) => return Some(own.clone()),
+            (Some(stored), None) => stored,
+            (None, Some(through)) => Cow::Owned(through),
+            (Some(stored), Some(through)) => {
+                let mut stored = stored.into_owned();
+                stored.join(&through);
                 Cow::Owned(stored)
             }
         };
@@ -9211,6 +9223,36 @@ impl ProjectDecls {
             .joined_with(declared),
             _ => stored.joined_with(own),
         }
+    }
+
+    /// What other modules change in place of the object the global `name` of `m` holds through
+    /// another name of it (`reg._d["run"] = fast` after `HANDLERS = _d = {...}`,
+    /// [`ModuleDecls::copied_tables`]). A store that binds the other name again leaves `name`
+    /// bound to its object, so only the changes in place count.
+    fn changed_through_others(
+        &self,
+        m: &ModuleDecls,
+        name: &str,
+        asker: Asker,
+    ) -> Option<StoredElsewhere> {
+        let mut through: Option<StoredElsewhere> = None;
+        for other in m.copied_tables.aliases(name) {
+            let fqn = self.canonical(&member_fqn(&m.module_name, other));
+            self.read(|k| k.note(KeyKind::GrownGlobal, &fqn));
+            let tests =
+                (self.elsewhere.globals_in_tests.get(&fqn)).filter(|_| asker == Asker::Tests);
+            for stored in self.elsewhere.globals.get(&fqn).into_iter().chain(tests) {
+                if stored.changed.is_some() || stored.in_place {
+                    let only = StoredElsewhere {
+                        changed: stored.changed.clone(),
+                        in_place: stored.in_place,
+                        ..StoredElsewhere::default()
+                    };
+                    through.get_or_insert_with(Default::default).join(&only);
+                }
+            }
+        }
+        through
     }
 
     /// The entries of the table the global `fqn` holds ([`ModuleDecls::tables`]), through

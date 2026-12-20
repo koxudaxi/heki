@@ -474,8 +474,11 @@ fn is_immutable_kind(kind: BuiltinKind) -> bool {
 /// tables hold it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedNames {
-    /// By table, the places in [`Self::objects`] of its objects.
+    /// By table, the places in [`Self::objects`] of the objects it is bound to or views.
     tables: BTreeMap<String, Vec<usize>>,
+    /// By table, the places of the displays it copies.
+    #[serde(default)]
+    copies: BTreeMap<String, Vec<usize>>,
     /// By object, every name bound to it.
     objects: Vec<Vec<String>>,
 }
@@ -484,16 +487,29 @@ impl SharedNames {
     pub const fn new() -> Self {
         Self {
             tables: BTreeMap::new(),
+            copies: BTreeMap::new(),
             objects: Vec::new(),
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.tables.is_empty()
+        self.tables.is_empty() && self.copies.is_empty()
     }
 
     /// The names other than `table` of the objects `table` holds or copies.
     pub fn others<'a>(&'a self, table: &'a str) -> impl Iterator<Item = &'a str> {
+        let objects = [&self.tables, &self.copies]
+            .into_iter()
+            .filter_map(|places| places.get(table))
+            .flatten();
+        (objects.flat_map(|&object| &self.objects[object]))
+            .map(String::as_str)
+            .filter(move |name| *name != table)
+    }
+
+    /// The names other than `table` of the objects `table` is bound to or views: not of the
+    /// display it copies (`HANDLERS = list(_d)` is another object than `_d`).
+    pub fn aliases<'a>(&'a self, table: &'a str) -> impl Iterator<Item = &'a str> {
         let objects = self.tables.get(table).into_iter().flatten();
         (objects.flat_map(|&object| &self.objects[object]))
             .map(String::as_str)
@@ -504,6 +520,7 @@ impl SharedNames {
     pub fn for_tables(&self, keep: impl Fn(&str) -> bool) -> Self {
         let mut kept = self.clone();
         kept.tables.retain(|table, _| keep(table));
+        kept.copies.retain(|table, _| keep(table));
         if kept.is_empty() {
             kept.objects.clear();
         }
@@ -4674,8 +4691,11 @@ fn module_constants(
     let mut shared = SharedNames::new();
     let mut places: FxHashMap<VarId, usize> = FxHashMap::default();
     for (name, value, grows) in tables.iter().filter(|(n, _, _)| fixed.contains(n)) {
-        let copied = copied_display(&ix, *value).into_iter();
-        for object in copied.chain(rows(*value, *grows)) {
+        let copied = copied_display(&ix, *value).map(|object| (object, true));
+        for (object, copy) in copied
+            .into_iter()
+            .chain(rows(*value, *grows).map(|o| (o, false)))
+        {
             if let Some(names) = holding.get(&object)
                 && names.iter().any(|other| other != name)
             {
@@ -4683,7 +4703,12 @@ fn module_constants(
                 if place == shared.objects.len() {
                     shared.objects.push(names.clone());
                 }
-                shared.tables.entry(name.clone()).or_default().push(place);
+                let by_table = if copy {
+                    &mut shared.copies
+                } else {
+                    &mut shared.tables
+                };
+                by_table.entry(name.clone()).or_default().push(place);
             }
         }
     }

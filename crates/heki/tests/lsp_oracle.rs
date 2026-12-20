@@ -7865,6 +7865,55 @@ fn steps_shared_boundary() -> Vec<Step> {
     ]
 }
 
+const TA_REG: &str = "import time\n\n\ndef slow():\n    time.sleep(0.3)\n\n\nHANDLERS = _d = {\"run\": slow}\n\n\nasync def main():\n    HANDLERS[\"run\"]()\n";
+const TA_PATCH: &str =
+    "import pkg.ta_reg as reg\n\n\ndef fast():\n    pass\n\n\nreg._d[\"run\"] = fast\n";
+
+/// A module changing a table through a second name of it (`reg._d["run"] = fast` after
+/// `HANDLERS = _d = {...}`) makes the report of the call read from `HANDLERS` heuristic while
+/// it exists; a store binding the second name again leaves the report exact.
+fn steps_table_through_name() -> Vec<Step> {
+    let rebound = TA_PATCH.replace("reg._d[\"run\"] = fast", "reg._d = {}");
+    let exact = &[("pkg/ta_reg.py", "EFF101")];
+    let heuristic = &[("pkg/ta_reg.py", "EFF101 [heuristic]")];
+    vec![
+        Step::new(
+            "the registry alone",
+            vec![Action::Create("pkg/ta_reg.py", TA_REG.to_owned())],
+        )
+        .present(exact)
+        .absent(heuristic),
+        Step::new(
+            "another module changes the table through its other name",
+            vec![Action::Create("pkg/ta_patch.py", TA_PATCH.to_owned())],
+        )
+        .present(heuristic)
+        .absent(exact),
+        Step::new(
+            "it binds the other name again",
+            vec![save("pkg/ta_patch.py", &rebound)],
+        )
+        .present(exact)
+        .absent(heuristic),
+        Step::new(
+            "it changes the table again",
+            vec![save("pkg/ta_patch.py", TA_PATCH)],
+        )
+        .present(heuristic)
+        .absent(exact),
+        Step::new(
+            "the module is removed",
+            vec![Action::Delete("pkg/ta_patch.py")],
+        )
+        .present(exact)
+        .absent(heuristic),
+        Step::new(
+            "the registry is removed",
+            vec![Action::Delete("pkg/ta_reg.py")],
+        ),
+    ]
+}
+
 const RS_MODEL: &str = "from dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass Point:\n    x: int = 0\n";
 const RS_USE: &str =
     "from pkg.rs_model import Point\n\n\ndef move(p: Point) -> None:\n    p.x = 1\n";
@@ -20193,6 +20242,7 @@ sessions!(editing, Session::start, {
     property_writes: steps_property_writes,
     shared_containers: steps_shared_containers,
     shared_boundary: steps_shared_boundary,
+    table_through_name: steps_table_through_name,
     refused_stores: steps_refused_stores,
     attribute_tables: steps_attribute_tables,
     contracts: steps_contracts,
