@@ -7874,6 +7874,9 @@ const RS_HIDING: &str = "from pkg.rs_model import Point\n\n\nclass Open(Point):\
 const RS_PYDANTIC: &str = "from pydantic import BaseModel, ConfigDict\n\n\nclass Point(BaseModel):\n    model_config = ConfigDict(frozen=True)\n    x: int = 0\n";
 const RS_THAWING: &str =
     "from pkg.rs_model import Point\n\nPoint.model_config[\"frozen\"] = False\n";
+const RS_FIELD: &str = "from pydantic import BaseModel, Field\n\n\nclass Point(BaseModel):\n    x: int = Field(default=0, frozen=True)\n";
+const RS_REDECLARING: &str =
+    "from pkg.rs_model import Point\n\n\nclass Open(Point):\n    x: int = 0\n";
 
 /// A store a frozen dataclass of another module refuses raises and writes nothing: the write
 /// comes and goes as the class is thawed and frozen again. So it does as a third module gets a
@@ -7940,6 +7943,29 @@ fn steps_refused_stores() -> Vec<Step> {
             )],
         )
         .absent(&[("pkg/rs_use.py", "MUT201")]),
+        Step::new(
+            "the model freezes the field and not the model",
+            vec![save("pkg/rs_model.py", RS_FIELD)],
+        )
+        .absent(&[("pkg/rs_use.py", "MUT201")]),
+        Step::new(
+            "the field loses `frozen=True`",
+            vec![save(
+                "pkg/rs_model.py",
+                &RS_FIELD.replace("frozen=True", "frozen=False"),
+            )],
+        )
+        .present(&[("pkg/rs_use.py", "MUT201")]),
+        Step::new(
+            "the field is frozen again",
+            vec![save("pkg/rs_model.py", RS_FIELD)],
+        )
+        .absent(&[("pkg/rs_use.py", "MUT201")]),
+        Step::new(
+            "a subclass in a third module gives the field again",
+            vec![save("pkg/rs_open.py", RS_REDECLARING)],
+        )
+        .present(&[("pkg/rs_use.py", "MUT201")]),
         Step::new(
             "the files and the contract are removed",
             vec![

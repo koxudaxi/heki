@@ -3402,3 +3402,432 @@ fn a_function_taking_any_model_thaws_every_model_it_may_change() {
         assert_eq!(!reported(&p, &[], "use.py").is_empty(), thaws, "{code}");
     }
 }
+
+/// Each row is a pydantic model `{C}` (and what it needs), the receiver `{R}` a function stores
+/// through and the store, and whether the model takes it. Python's answer to each row is
+/// checked by running it with pydantic 2.
+const FIELD_ROWS: &[(&str, &str, &str, bool)] = &[
+    // The metadata of a type inside the field's type belongs to that type.
+    (
+        "class {C}(BaseModel):\n    number: list[Annotated[int, Field(frozen=True)]] = []\n",
+        "{C}",
+        "s.number = []",
+        true,
+    ),
+    // pydantic copies the field from the first base, not from the MRO: a plain mixin gives none.
+    (
+        "class {D}(BaseModel):\n    number: int = 0\n\n\nclass E{D}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n\n\nclass {C}({D}, E{D}):\n    pass\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+    (
+        "class {D}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n\n\nclass {E}({D}):\n    pass\n\n\nclass E{D}({D}):\n    number: int = 0\n\n\nclass {C}({E}, E{D}):\n    pass\n",
+        "{C}",
+        "s.number = 1",
+        false,
+    ),
+    (
+        "class {D}:\n    number: Annotated[int, Field(frozen=True)]\n\n\nclass {E}(BaseModel):\n    number: int = 0\n\n\nclass {C}({D}, {E}):\n    pass\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+    (
+        "class {D}(BaseModel):\n    number: int = 0\n\n\nclass {C}({D}):\n    if TYPE_CHECKING:\n        number: int = Field(default=0, frozen=True)\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+    (
+        "class {C}(BaseModel):\n    number: Annotated[int, Field(frozen=True)] = default\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+    (
+        "class {C}(BaseModel):\n    number: Annotated[\n        int,\n        Field(frozen=True),\n    ] = 0\n",
+        "{C}",
+        "s.number = 1",
+        false,
+    ),
+    // The branch that does not freeze the field may be the one that runs, whatever the order.
+    (
+        "class {C}(BaseModel):\n    if len('a') == 2:\n        number: int = 0\n    else:\n        number: int = Field(default=0, frozen=True)\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+    (
+        "class {C}(BaseModel):\n    if len('a') == 2:\n        number: int = Field(default=0, frozen=True)\n    else:\n        number: int = 0\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+    (
+        "class {C}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n    note: str = ''\n",
+        "{C}",
+        "s.number = 1",
+        false,
+    ),
+    (
+        "class {C}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n    note: str = ''\n",
+        "{C}",
+        "s.note = 'x'",
+        true,
+    ),
+    (
+        "class {C}(BaseModel):\n    number: int = Field(0, frozen=True)\n",
+        "{C}",
+        "del s.number",
+        false,
+    ),
+    (
+        "class {C}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n",
+        "{C}",
+        "setattr(s, 'number', 1)",
+        false,
+    ),
+    (
+        "class {C}(BaseModel):\n    number: Annotated[int, Field(frozen=True)] = 0\n",
+        "{C}",
+        "s.number = 1",
+        false,
+    ),
+    (
+        "class {C}(BaseModel):\n    number: Annotated[int, 'kg', Field(frozen=True), AfterValidator(abs)]\n",
+        "{C}",
+        "s.number = 1",
+        false,
+    ),
+    (
+        "class {C}(BaseModel):\n    number: Annotated[int, Field(frozen=False)] = 0\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+    (
+        "class {C}(BaseModel):\n    number: int = Field(default=0, frozen=False)\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+    // The value's own setting wins over the metadata's.
+    (
+        "class {C}(BaseModel):\n    number: Annotated[int, Field(frozen=True)] = Field(default=0, frozen=False)\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+    // A later metadata item may be a field specifier that thaws it, or its setting is no literal.
+    (
+        "OFF = Field(frozen=False)\n\n\nclass {C}(BaseModel):\n    number: Annotated[int, Field(frozen=True), OFF] = 0\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+    (
+        "FLAG = bool(len('a'))\n\n\nclass {C}(BaseModel):\n    number: int = Field(default=0, frozen=FLAG)\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+    // Only the top-level `Annotated` is the field's own.
+    (
+        "class {C}(BaseModel):\n    number: Annotated[int, Field(frozen=True)] | None = None\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+    (
+        "class {C}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n\n\nclass {D}({C}):\n    pass\n",
+        "{D}",
+        "s.number = 1",
+        false,
+    ),
+    (
+        "class {C}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n\n\nclass {D}({C}):\n    number: int = 0\n",
+        "{D}",
+        "s.number = 1",
+        true,
+    ),
+    (
+        "class {C}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n\n\nclass {D}({C}):\n    number: int\n",
+        "{D}",
+        "s.number = 1",
+        true,
+    ),
+    (
+        "class {C}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n\n\nclass {D}({C}):\n    number: Any\n",
+        "{D}",
+        "s.number = 1",
+        true,
+    ),
+    // A store through the parent may reach the subclass.
+    (
+        "class {C}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n\n\nclass {D}({C}):\n    number: int = 0\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+    (
+        "class {C}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n\n\nclass {D}({C}):\n    number: int = Field(default=0, frozen=True)\n",
+        "{C}",
+        "s.number = 1",
+        false,
+    ),
+    (
+        "class {C}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n\n\nclass {D}:\n    number: int = 0\n\n\nclass {E}({D}, {C}):\n    pass\n",
+        "{E}",
+        "s.number = 1",
+        true,
+    ),
+    (
+        "class {C}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n\n\nclass {D}({C}):\n    def __setattr__(self, name: str, value: object) -> None:\n        object.__setattr__(self, name, value)\n",
+        "{D}",
+        "s.number = 1",
+        true,
+    ),
+    (
+        "class {C}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n",
+        "{C}",
+        "object.__setattr__(s, 'number', 1)",
+        true,
+    ),
+    // `+=` changes a list in place before the store raises.
+    (
+        "class {C}(BaseModel):\n    number: list[int] = Field(default_factory=list, frozen=True)\n",
+        "{C}",
+        "s.number += [1]",
+        true,
+    ),
+    // Pydantic does not enforce `frozen` of a field in a dataclass.
+    (
+        "@dataclass\nclass {C}:\n    number: int = Field(default=0, frozen=True)\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+    // A field of the model's configuration, which a change of the configuration does not undo.
+    (
+        "class {C}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n\n\n{C}.model_config['frozen'] = False\n",
+        "{C}",
+        "s.number = 1",
+        false,
+    ),
+    (
+        "def {C}_made(): return 0\n\n\nclass {C}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n\n\n{C}.__setattr__ = {C}_made\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+];
+
+/// A project of `header` and one class family per row of `rows` (code, receiver, store,
+/// whether the store is a write), with a function storing through the receiver of each; the
+/// functions reported are those of the rows that write.
+fn check_store_rows(name: &str, header: &str, fields: &[&str], rows: &[(&str, &str, &str, bool)]) {
+    let mut models = header.to_owned();
+    let mut uses = String::from("from pkg import models\n");
+    let mut expected = BTreeSet::new();
+    let mut targets = Vec::new();
+    for (i, (code, receiver, store, writes)) in rows.iter().enumerate() {
+        let fill = |text: &str| {
+            ["C", "D", "E"].iter().fold(text.to_owned(), |t, l| {
+                t.replace(&format!("{{{l}}}"), &format!("{l}{i}"))
+            })
+        };
+        models.push_str(&format!("\n\n{}", fill(code)));
+        uses.push_str(&format!(
+            "\n\ndef use_{i}(s: models.{}) -> None:\n    {store}\n",
+            fill(receiver)
+        ));
+        for letter in ["C", "D", "E"] {
+            targets.extend(fields.iter().map(|f| format!("\"{letter}{i}.{f}\"")));
+        }
+        if *writes {
+            expected.insert((format!("use_{i}"), "MUT201".to_owned()));
+        }
+    }
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+             [[tool.heki.write-owners]]\nname = \"values\"\ntargets = [{}]\n\
+             allowed-writers = [\"pkg.models.*\"]\n",
+            targets.join(", ")
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/models.py", &models)
+    .write("pkg/uses.py", &uses);
+    assert_eq!(reported(&p, &[], "pkg/uses.py"), expected, "{models}");
+}
+
+/// A store or deletion a pydantic model refuses for a field given `Field(frozen=True)` (in the
+/// value or in the metadata of the annotation) writes nothing: the model's other fields take it.
+/// It is a write again where the field is frozen at none of the places pydantic reads, a subclass
+/// annotates the field again (also through a parent the receiver is typed as), code binds
+/// `__setattr__` or goes past it with `object.__setattr__`, the value changes in place before the
+/// store raises (`+=` on a list), or heki cannot read the setting.
+#[test]
+fn a_field_a_model_freezes_takes_no_store() {
+    check_store_rows(
+        "model_fields_frozen",
+        "from typing import TYPE_CHECKING, Annotated, Any\n\nfrom pydantic import AfterValidator, BaseModel, Field\nfrom pydantic.dataclasses import dataclass\n\ndefault = Field(0, frozen=False)\n",
+        &["number", "note"],
+        FIELD_ROWS,
+    );
+}
+
+/// Each row is a class made from `namedtuple("Point", "x y")`, as `FIELD_ROWS`.
+const TUPLE_ROWS: &[(&str, &str, &str, bool)] = &[
+    (
+        "class {C}(namedtuple('Point', 'x y')):\n    __slots__ = ()\n",
+        "{C}",
+        "s.x = 1",
+        false,
+    ),
+    (
+        "class {C}(namedtuple('Point', 'x y')):\n    __slots__ = ()\n",
+        "{C}",
+        "s.y = 1",
+        false,
+    ),
+    (
+        "class {C}(namedtuple('Point', 'x y')):\n    __slots__ = ()\n",
+        "{C}",
+        "del s.x",
+        false,
+    ),
+    (
+        "class {C}(namedtuple('Point', 'x y')):\n    __slots__ = ()\n",
+        "{C}",
+        "setattr(s, 'x', 1)",
+        false,
+    ),
+    // The field stays a read-only descriptor where the class has a `__dict__`, which takes
+    // other names.
+    (
+        "class {C}(namedtuple('Point', 'x y')):\n    pass\n",
+        "{C}",
+        "s.x = 1",
+        false,
+    ),
+    (
+        "class {C}(namedtuple('Point', 'x y')):\n    pass\n",
+        "{C}",
+        "s.note = 1",
+        true,
+    ),
+    (
+        "class {C}(namedtuple('Point', ['x', 'y'])):\n    __slots__ = ()\n",
+        "{C}",
+        "s.y = 1",
+        false,
+    ),
+    (
+        "class {C}(namedtuple('Point', 'x, y')):\n    __slots__ = ()\n",
+        "{C}",
+        "s.y = 1",
+        false,
+    ),
+    (
+        "class {C}(namedtuple('Point', 'x y', defaults=(0,))):\n    __slots__ = ()\n",
+        "{C}",
+        "s.x = 1",
+        false,
+    ),
+    // A field name other than those the call lists, and a call heki does not read.
+    (
+        "class {C}(namedtuple('Point', 'x y')):\n    __slots__ = ()\n",
+        "{C}",
+        "s.z = 1",
+        true,
+    ),
+    (
+        "class {C}(namedtuple('Point', 'x y', rename=True)):\n    __slots__ = ()\n",
+        "{C}",
+        "s.x = 1",
+        true,
+    ),
+    (
+        "FIELDS = 'x y'\n\n\nclass {C}(namedtuple('Point', FIELDS)):\n    __slots__ = ()\n",
+        "{C}",
+        "s.x = 1",
+        true,
+    ),
+    // A class body that binds the field hides the descriptor where the instance has a
+    // `__dict__` to keep it in.
+    (
+        "class {C}(namedtuple('Point', 'x y')):\n    __slots__ = ()\n    x = 0\n",
+        "{C}",
+        "s.x = 1",
+        false,
+    ),
+    (
+        "class {C}(namedtuple('Point', 'x y')):\n    x = 0\n",
+        "{C}",
+        "s.x = 1",
+        true,
+    ),
+    (
+        "class {D}(namedtuple('Point', 'x y')):\n    __slots__ = ()\n\n\nclass {C}({D}):\n    x = 0\n",
+        "{C}",
+        "s.x = 1",
+        true,
+    ),
+    (
+        "class {D}(namedtuple('Point', 'x y')):\n    __slots__ = ()\n\n\nclass {C}({D}):\n    __slots__ = ()\n",
+        "{C}",
+        "s.x = 1",
+        false,
+    ),
+    (
+        "class {D}:\n    x = 0\n\n\nclass {C}({D}, namedtuple('Point', 'x y')):\n    pass\n",
+        "{C}",
+        "s.x = 1",
+        true,
+    ),
+    (
+        "class {D}:\n    x = 0\n\n\nclass {C}(namedtuple('Point', 'x y'), {D}):\n    pass\n",
+        "{C}",
+        "s.x = 1",
+        false,
+    ),
+    (
+        "class {C}(namedtuple('Point', 'x y')):\n    pass\n\n\n{C}.x = 0\n",
+        "{C}",
+        "s.x = 1",
+        true,
+    ),
+    (
+        "class {C}(namedtuple('Point', 'x y')):\n    __slots__ = ()\n\n    def __setattr__(self, name, value):\n        object.__setattr__(self, name, value)\n",
+        "{C}",
+        "s.x = 1",
+        true,
+    ),
+    // Not made by `namedtuple`.
+    (
+        "class {C}(make_tuple('Point', 'x y')):\n    __slots__ = ()\n",
+        "{C}",
+        "s.x = 1",
+        true,
+    ),
+];
+
+/// A store or deletion the named tuple a class derives from (`class Point(namedtuple("Point",
+/// "x y"))`) refuses writes nothing, also where the class has a `__dict__`: the fields are
+/// read-only descriptors. A body that binds the field to a value hides the descriptor where the
+/// instance has a `__dict__` to keep it in; another name, a call heki does not read or a
+/// `__setattr__` is a write.
+#[test]
+fn a_field_of_a_named_tuple_call_takes_no_store() {
+    check_store_rows(
+        "tuple_call_fields",
+        "from collections import namedtuple\n\nfrom elsewhere import make_tuple\n",
+        &["x", "y", "z", "note"],
+        TUPLE_ROWS,
+    );
+}

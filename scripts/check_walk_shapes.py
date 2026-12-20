@@ -913,6 +913,21 @@ def attributes_of_many_classes(n: int) -> str:
     return "\n".join(lines)
 
 
+def frozen_field_bases(n: int) -> str:
+    """A pydantic model with `n` model bases, the field annotated in the last one only with
+    `Field(frozen=True)`: the walk over the bases that finds the class giving the field its
+    `frozen`, for each of ten stores on the model."""
+    lines = ["from pydantic import BaseModel, Field", ""]
+    for i in range(n):
+        lines += [f"class B{i}(BaseModel):", "    pass", ""]
+    lines += [f"class B{n}(BaseModel):"]
+    lines += [f"    f{k}: int = Field(default=0, frozen=True)" for k in range(10)] + [""]
+    bases = ", ".join(f"B{i}" for i in range(n + 1))
+    lines += [f"class M({bases}):", "    pass", "", "def change(m: M):"]
+    lines += [f"    m.f{k} = 1" for k in range(10)] + [""]
+    return "\n".join(lines)
+
+
 def container_subclass_chain(n: int) -> str:
     """A chain of subclasses of `list`, each deriving from the one before: the classes a list or
     the chain's first class may be under R2, read by a read-only parameter handed to a helper
@@ -1196,6 +1211,7 @@ FAMILIES = [
     Family(
         "container_subclass_chain", project=container_subclass_chain, placements=("project",), size=1400
     ),
+    Family("frozen_field_bases", project=frozen_field_bases, placements=("project",), size=300),
     Family(
         "try_statements_into_a_cycle",
         project=try_statements_into_a_cycle,

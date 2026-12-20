@@ -130,9 +130,12 @@ These are not seen by default:
   to an entry of a parameter (`self.data = data[key]`), or handed on by a second construction
   (a processor handing its attribute on to a third class), which no setting reports.
 - a store or deletion the class refuses, which raises and writes nothing: a field of a
-  `NamedTuple` or a frozen dataclass (also through `setattr` and `delattr`), and an annotated
-  public field of a frozen pydantic model. A subclass that unfreezes the model or defines
-  `__setattr__` makes it a write again, and so does a second `class` statement of the same name
+  `NamedTuple`, of a class deriving from `namedtuple("Point", "x y")` with the names written
+  out, or of a frozen dataclass (also through `setattr` and `delattr`), a field of a pydantic
+  model given `Field(frozen=True)` (in the value or in `Annotated[...]`), and an annotated public
+  field of a frozen pydantic model. A subclass that unfreezes the model, annotates the field
+  again without `frozen=True` or defines `__setattr__` makes it a write again, and so does a
+  second `class` statement of the same name
   (`if TYPE_CHECKING:`), a `model_config` replaced after the class body or changed in place
   (`Settings.model_config["frozen"] = False`), also by a function given the configuration, or a
   subclass of the `NamedTuple` whose body binds the field to a value (`value = 0`). A
