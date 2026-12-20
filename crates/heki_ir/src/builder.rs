@@ -1725,6 +1725,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                         target: target_text,
                         annotation: ann_text,
                         span,
+                        block: self.cur_bb,
                     });
                 }
                 if let Some(val_expr) = &aa.value {

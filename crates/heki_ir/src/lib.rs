@@ -979,6 +979,8 @@ pub struct LocalAnnotation {
     pub target: String,
     pub annotation: String,
     pub span: Span,
+    /// The block the statement starts in.
+    pub block: BlockId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

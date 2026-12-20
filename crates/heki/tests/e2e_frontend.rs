@@ -1786,7 +1786,7 @@ fn ir_newer_syntax() {
     assert_eq!(f["return_annotation"], "list[Limit]");
     assert_eq!(
         f["local_annotations"][0],
-        json!({"target": "local", "annotation": "dict[str, Limit]", "span": f["local_annotations"][0]["span"]})
+        json!({"target": "local", "annotation": "dict[str, Limit]", "span": f["local_annotations"][0]["span"], "block": 0})
     );
     assert_eq!(
         function(&ir, "Annotated.method")["return_annotation"],

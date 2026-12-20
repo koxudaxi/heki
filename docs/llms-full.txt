@@ -4670,8 +4670,9 @@ These are not seen by default:
   out, or of a frozen dataclass (also through `setattr` and `delattr`), a field of a pydantic
   model given `Field(frozen=True)` (in the value or in `Annotated[...]`), and an annotated public
   field of a frozen pydantic model. A subclass that unfreezes the model, annotates the field
-  again without `frozen=True` or defines `__setattr__` makes it a write again, and so does a
-  second `class` statement of the same name
+  again without `frozen=True` or defines `__setattr__` makes it a write again, and so does an
+  annotation the class body runs on some paths only (`if flag:`), another statement of the body
+  that binds the field (`number = Field(0)` after it), a second `class` statement of the same name
   (`if TYPE_CHECKING:`), a `model_config` replaced after the class body or changed in place
   (`Settings.model_config["frozen"] = False`), also by a function given the configuration, or a
   subclass of the `NamedTuple` whose body binds the field to a value (`value = 0`). A

@@ -1777,7 +1777,8 @@ pub struct ClassDecl {
     /// and those whose type heki does not resolve ([`Self::attr_types`] lacks them), with
     /// `false`, sorted: the class along an MRO that annotates a field first decides its `frozen`
     /// ([`ProjectDecls::instance_refuses`]), so no annotation may go unseen. A target annotated
-    /// twice, or one whose places heki cannot all read, is `false`.
+    /// twice, one bound or deleted by another statement, one annotated on some paths only, or one
+    /// whose places heki cannot all read, is `false`.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub field_frozen: Box<[(Box<str>, bool)]>,
     /// The base of the class statement that is a call of `collections.namedtuple` with the
@@ -18003,6 +18004,48 @@ fn imported_among(
         && (decls.fixed_import_dotted(dotted)).is_some_and(|fqn| among.contains(&fqn.as_str()))
 }
 
+/// The names a class body binds or deletes, for its annotated assignments.
+struct ClassBinds<'i> {
+    shape: FnShape<'i>,
+    last: LastBindings,
+    /// By name, how many statements bind or delete it, and where the last of them starts.
+    by_name: FxHashMap<&'i str, (usize, u32)>,
+}
+
+impl<'i> ClassBinds<'i> {
+    fn of(f: &'i IrFunction) -> Self {
+        let shape = FnShape::new(f);
+        let last = LastBindings::of(&shape);
+        let mut by_name: FxHashMap<&str, (usize, u32)> = FxHashMap::default();
+        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+            let name = match &inst.kind {
+                // A class body binds a name as a named copy.
+                InstKind::Copy { dst, .. } => f.var_name(*dst),
+                InstKind::Delete { name, .. } => Some(name.as_str()),
+                _ => None,
+            };
+            if let Some(name) = name {
+                let (count, start) = by_name.entry(name).or_default();
+                (*count, *start) = (*count + 1, inst.span.start);
+            }
+        }
+        Self {
+            shape,
+            last,
+            by_name,
+        }
+    }
+
+    /// Whether the statement of `ann` alone decides what its name is once the body has run:
+    /// every path runs it, and no other statement binds or deletes the name (`number: int =
+    /// Field(0, frozen=True)`, then `number = Field(0)`).
+    fn decides(&self, ann: &heki_ir::LocalAnnotation) -> bool {
+        self.last.always_runs(&self.shape, ann.block)
+            && (self.by_name.get(ann.target.as_str()))
+                .is_none_or(|&(count, start)| count == 1 && start == ann.span.start)
+    }
+}
+
 /// Whether the class-body annotation `ann` of the class `qualname` gives a pydantic field
 /// `frozen=True` for good ([`ClassDecl::field_frozen`]): every call passing `frozen` at the
 /// places that type the field ([`heki_ast::len_cap_calls`]) is a pydantic `Field` of the value or
@@ -21733,6 +21776,7 @@ fn complete_decls(
             // Class-body annotations (`fields: list[Field]`, dataclass / pydantic fields).
             let mut marks: BTreeMap<&str, bool> = BTreeMap::new();
             let mut seen: BTreeSet<&str> = BTreeSet::new();
+            let binds = OnceCell::new();
             for ann in &f.local_annotations {
                 if ann.target.contains('.') {
                     continue;
@@ -21743,7 +21787,8 @@ fn complete_decls(
                 let ty = cx.module.resolve_annotation_ty(&ann.annotation);
                 let frozen = !ann.target.starts_with('_')
                     && !input.semantic.in_type_checking(ann.span.start)
-                    && field_is_frozen(input.source, ann, &f.qualname, &decls);
+                    && field_is_frozen(input.source, ann, &f.qualname, &decls)
+                    && binds.get_or_init(|| ClassBinds::of(f)).decides(ann);
                 // Another annotation of a target (`if` branches too), before or after, gives the
                 // field back.
                 let again = !seen.insert(ann.target.as_str());

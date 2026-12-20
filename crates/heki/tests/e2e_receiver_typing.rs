@@ -3464,6 +3464,46 @@ const FIELD_ROWS: &[(&str, &str, &str, bool)] = &[
         "s.number = 1",
         true,
     ),
+    // Where no statement of the body replaces the field on the other paths, a base keeps it.
+    (
+        "class {D}(BaseModel):\n    number: int = 0\n\n\nclass {C}({D}):\n    if len('a') == 2:\n        number: int = Field(default=0, frozen=True)\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+    (
+        "class {D}(BaseModel):\n    number: int = 0\n\n\nclass {C}({D}):\n    if len('a') == 2:\n        number: Annotated[int, Field(frozen=True)]\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+    // The value bound last is the field's.
+    (
+        "class {C}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n    number = Field(default=0, frozen=False)\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+    // The annotation written last is the field's.
+    (
+        "class {C}(BaseModel):\n    number: Annotated[int, Field(frozen=True)]\n    number: int\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+    // With its value deleted the field is a plain `int`.
+    (
+        "class {C}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n    del number\n",
+        "{C}",
+        "s.number = 1",
+        true,
+    ),
+    (
+        "class {C}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n    note = Field(default='', frozen=False)\n    note: str\n",
+        "{C}",
+        "s.number = 1",
+        false,
+    ),
     (
         "class {C}(BaseModel):\n    number: int = Field(default=0, frozen=True)\n    note: str = ''\n",
         "{C}",
