@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Project, run_python};
+use common::{Project, heki_command, run_python};
 use serde_json::Value;
 
 /// A project distributing the package `pkg` (its `[project]` name).
@@ -2803,6 +2803,91 @@ fn a_module_an_extension_module_replaces_is_not_certainly_gone() {
             .map(|(target, certainty, _)| (target, certainty))
             .collect();
         assert_eq!(found, [("pkg.fast".to_owned(), certainty.to_owned())]);
+    }
+}
+
+/// However a run names the project, the build configuration read is the project's own, not that
+/// of the folder the run starts in or of one above the project.
+#[test]
+fn the_build_configuration_of_a_gone_module_is_that_of_its_project() {
+    const BUILD: &str = "[build-system]\nrequires = [\"maturin\"]\nbuild-backend = \"maturin\"\n";
+    for (row, setup, certainty) in [
+        ("plain", "setup()\n", "exact"),
+        ("built", "setup(ext_modules=[])\n", "heuristic"),
+    ] {
+        let outer = Project::new(&format!("public_api_build_above_{row}"));
+        (outer.write("pyproject.toml", BUILD)).write("side/pyproject.toml", BUILD);
+        (outer.write("in/p/pyproject.toml", "[project]\nname = \"pkg\"\n"))
+            .write("in/p/setup.py", setup)
+            .write("in/p/pkg/__init__.py", "")
+            .write("in/p/pkg/fast.py", "def run():\n    return 1\n");
+        let root = outer.dir.join("in/p");
+        let run = |from: &str, args: &[&str]| {
+            let mut command = heki_command();
+            command.args(args).current_dir(outer.dir.join(from));
+            String::from_utf8(command.output().unwrap().stdout).unwrap()
+        };
+        run("in/p", &["snapshot", "--write"]);
+        std::fs::remove_file(root.join("pkg/fast.py")).unwrap();
+        for (from, path) in [
+            (".", "in/p"),
+            (".", "./in/p"),
+            ("side", "../in/p"),
+            ("in/p", "."),
+            ("in/p/pkg", ".."),
+            (".", root.to_str().unwrap()),
+        ] {
+            let found = run(
+                from,
+                &["check", "--heuristic", "--output-format", "json", path],
+            );
+            let found: Vec<Value> = serde_json::from_str(&found).unwrap();
+            let found: Vec<_> = (found.iter())
+                .filter(|d| d["rule_code"] == "IMP107")
+                .map(|d| (d["target"].as_str(), d["certainty"].as_str()))
+                .collect();
+            let report = (Some("pkg.fast"), Some(certainty));
+            assert_eq!(found, [report], "{row}: {path} from {from}");
+        }
+    }
+}
+
+/// A module below another argument than the first is built as its own project says, whatever the
+/// project of the first one builds.
+#[test]
+fn the_build_configuration_of_a_gone_module_of_a_second_project_is_its_own() {
+    let outer = Project::new("public_api_build_of_a_second_project");
+    for (name, setup) in [("plain", "setup()\n"), ("built", "setup(ext_modules=[])\n")] {
+        outer
+            .write(
+                &format!("{name}/pyproject.toml"),
+                "[project]\nname = \"pkg\"\n",
+            )
+            .write(&format!("{name}/setup.py"), setup)
+            .write(&format!("{name}/pkg/__init__.py"), "")
+            .write(&format!("{name}/pkg/fast.py"), "def run():\n    return 1\n");
+        let run = heki_command()
+            .args(["snapshot", "--write"])
+            .current_dir(outer.dir.join(name))
+            .output();
+        assert!(run.unwrap().status.success());
+        std::fs::remove_file(outer.dir.join(name).join("pkg/fast.py")).unwrap();
+    }
+    for (first, second, certainty) in [("plain", "built", "heuristic"), ("built", "plain", "exact")]
+    {
+        let mut command = heki_command();
+        command.args(["check", "--heuristic", "--output-format", "json"]);
+        command.args([format!("../{first}/setup.py"), "pkg".to_owned()]);
+        let found = command
+            .current_dir(outer.dir.join(second))
+            .output()
+            .unwrap();
+        let found: Vec<Value> = serde_json::from_slice(&found.stdout).unwrap();
+        let found: Vec<_> = (found.iter())
+            .filter(|d| d["rule_code"] == "IMP107")
+            .map(|d| (d["target"].as_str(), d["certainty"].as_str()))
+            .collect();
+        assert_eq!(found, [(Some("pkg.fast"), Some(certainty))], "{second}");
     }
 }
 

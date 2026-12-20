@@ -770,7 +770,7 @@ impl Ty {
     }
 
     /// What reading a place of this type gives, where `handed_on` says whether the project hands
-    /// its container on, or for [`heki_ir::INNER`] one inside it.
+    /// its container on, or for [`heki_ir::INNER`] (repeated: that deep) one inside it.
     pub(crate) fn read_from_place(
         self,
         declared: Option<&Ty>,
@@ -779,15 +779,21 @@ impl Ty {
         if !self.holds_container() {
             return self;
         }
-        let inner = self.inner_handed_on(declared);
-        let t = match inner != self && handed_on(heki_ir::INNER) {
-            true => inner,
-            false => self,
-        };
+        let item = declared.and_then(Ty::held_item);
+        let t = self.map_items(|t| t.read_inside(item, &handed_on));
         match handed_on("") {
             true => t.container_handed_on(declared),
             false => t,
         }
+    }
+
+    /// [`Self::read_from_place`] for what the container of the place holds.
+    pub(crate) fn read_inside(&self, declared: Option<&Ty>, on: &dyn Fn(&str) -> bool) -> Ty {
+        if !self.holds_container() || on(heki_ir::INNER) {
+            return self.container_handed_on(declared).inner_handed_on(declared);
+        }
+        let item = declared.and_then(Ty::held_item);
+        self.map_items(|t| t.read_inside(item, &|part| on(&(part.to_owned() + heki_ir::INNER))))
     }
 
     /// The type of the items of a container, or of the values of a mapping.

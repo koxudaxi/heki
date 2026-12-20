@@ -692,6 +692,7 @@ cases = [
     { param = "transport", instance_of = ["httpx.WSGITransport", "httpx.ASGITransport", "httpx.MockTransport"], return_type = "httpx.Client(local transport)" },
     { param = "transport", passed = true, return_type = "httpx.Client(other transport)" },
 ]
+delegates_to = ["_init_proxy_transport", "_init_transport"]
 exit_suppresses = false
 opaque_to_layer3 = true
 

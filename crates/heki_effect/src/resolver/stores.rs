@@ -21,11 +21,12 @@ use super::{
     ConstructionFacts, ConstructionSite, HookSite, InitStep, KeyKind, MODEL_CONFIG, MemberRead,
     ModuleDecls, PYDANTIC_MODELS, ParamGlobal, ProjectDecls, RestoreStores, RestoredBy,
     StarBinding, StateKeys, StoreDependency, StoreFallbacks, StoreTarget, StoreTie,
-    StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx, UnsetPath, aliases_of,
+    StoredElsewhere, StoredName, StoresElsewhere, Table, TiedName, TypeCtx, UnsetPath, aliases_of,
     is_any_callable, is_any_module, is_summarized_function, kept_in_declarations, member_fqn,
     names_in_one, of_any_class, own_class_swap, self_aliases, tables,
 };
 use crate::infer::{Inferred, Keeping, KeptTypes};
+use crate::library_types::view::LibraryTypes;
 use crate::types::{Added, Change, Container, Obj, Opening, Ty};
 use crate::{ModuleInput, NameEnds};
 
@@ -34,10 +35,10 @@ use heki_ir::walk::{
     Visit, fixpoint, reach,
 };
 use heki_ir::{
-    BinOpKind, BlockId, BuiltinKind, FunctionId, InPlaceChanges, Inst, InstKind, IrFunction,
-    LastBindings, Terminator, VarId,
+    BinOpKind, BlockId, BuiltinKind, CompareOpKind, FunctionId, InPlaceChanges, Inst, InstKind,
+    IrFunction, LastBindings, Terminator, UnaryOpKind, VarId,
 };
-use heki_kb::{EffectiveEcosystemKb, FieldItems, keeping_delegates_in};
+use heki_kb::{EffectiveEcosystemKb, FieldItems, StubLayers, keeping_delegates_in};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::{Borrow, Cow};
 use std::cell::{OnceCell, RefCell};
@@ -294,11 +295,6 @@ const VISITS: u32 = 4;
 /// ([`StoreTie::Handed`]) are asked one by one. Past them, as of a helper storing hundreds of
 /// names on instances of hundreds of classes, the names are ones any class may take.
 const HANDED_PAIRS: usize = 1 << 14;
-
-/// The name in [`StoresElsewhere::tied_stores`] of a store under one of the names the functions
-/// of its receiver have already (`for name, f in inspect.getmembers(cls, inspect.isfunction):
-/// setattr(cls, name, f)`).
-const ITS_FUNCTIONS: &str = "*()";
 
 /// The join of the types of the values the stores to one name bind.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -831,8 +827,9 @@ struct ChangedLoad<'f> {
     /// and for an attribute of any class ([`Classifier::handed_on`]).
     handed_on: bool,
     /// What the function changes or hands on is a container inside the load's object
-    /// ([`heki_ir::FnIndex::holding`]): `handed_on` is set too.
-    inner: bool,
+    /// this many levels down ([`heki_ir::FnIndex::holding`]): `handed_on` is set too. 0: the
+    /// object itself.
+    inner: usize,
 }
 
 /// What a [`ChangedLoad`] reads.
@@ -877,7 +874,7 @@ struct Foreign {
     untyped_callables: BTreeSet<String>,
     param_callables: BTreeSet<(String, u8, String)>,
     param_globals: BTreeMap<(String, u8, String), ForeignStore>,
-    tied_stores: BTreeSet<(StoreTie, String, bool)>,
+    tied_stores: BTreeSet<(StoreTie, TiedName, bool)>,
     untyped_past_guard: BTreeSet<String>,
     untyped_unnamed: bool,
     untyped_unnamed_past_guard: bool,
@@ -1875,12 +1872,16 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
                         let class = project.canonical(&class);
                         out.classes.insert((callee.clone(), k, class));
                     }
-                    // The catalog classes a library name may be, or the name itself: a special
-                    // method stored on that class binds on no other.
+                    // The catalog classes a library name may be, or the class itself: a special
+                    // method stored on it binds on no other. A name heki knows no class by may
+                    // hold any object (`flask.g.job`).
                     Some(name) if outside_project(project, &name) => {
                         let mut classes = cx.kb.classes_named(&name);
-                        if classes.is_empty() {
+                        if classes.is_empty() && LibraryTypes::of(cx.kb).holds_class(&name) {
                             classes.insert(name);
+                        }
+                        if classes.is_empty() {
+                            out.unknown.insert((callee.clone(), k));
                         }
                         (out.classes).extend(classes.into_iter().map(|c| (callee.clone(), k, c)));
                     }
@@ -2657,6 +2658,7 @@ fn changed_loads<'f>(
     f: &'f IrFunction,
     shape: &FnShape<'f>,
     imported: &FxHashSet<&str>,
+    constants: &heki_ir::ModuleConstants,
 ) -> (Box<[ChangedLoad<'f>]>, Answer<InPlaceChanges<'f>>) {
     let changes = insts(f).any(|inst| {
         matches!(
@@ -2699,14 +2701,20 @@ fn changed_loads<'f>(
         })
         .collect();
     let handed = std::cell::OnceCell::new();
-    let handed = || handed.get_or_init(|| index.changed_vars(true, heki_ir::Change::HandedOn));
+    // Under the builtins a module with star imports trusts ([`storing_functions`]).
+    let handed_vars = || match std::ptr::eq(constants, &input.ir.constants) {
+        true => index.changed_vars(true, heki_ir::Change::HandedOn),
+        false => heki_ir::FnIndex::new(f, constants).changed_vars(true, heki_ir::Change::HandedOn),
+    };
+    let handed = || handed.get_or_init(handed_vars);
     let handed_on = |dst: &VarId| class_bound.contains(dst) || handed().contains(dst);
     let holds_changed = changes
         .as_ref()
         .map(|c| index.holding(c.aliased_by.keys().copied()));
     let holds_handed = std::cell::OnceCell::new();
     let holds_handed = |dst: &VarId| {
-        (holds_handed.get_or_init(|| index.holding(handed().iter().copied()))).contains(dst)
+        let items = || index.holding(handed().iter().copied().chain(index.views()));
+        holds_handed.get_or_init(items).get(dst).copied()
     };
     let imports: FxHashSet<VarId> = (insts(f).filter(|_| f.is_module_body))
         .filter_map(|inst| match inst.kind {
@@ -2748,11 +2756,12 @@ fn changed_loads<'f>(
                 }
                 _ => return None,
             };
-            let own = changed(&dst).then_some((false, false));
-            let whole = (followed(&of) && handed_on(&dst)).then_some((true, false));
-            let holds_changed = holds_changed.as_ref().map(|held| held.contains(&dst));
-            let inner = holds_changed.open_means(true) || followed(&of) && holds_handed(&dst);
-            let inner = inner.then_some((true, true));
+            let own = changed(&dst).then_some((false, 0));
+            let whole = (followed(&of) && handed_on(&dst)).then_some((true, 0));
+            let holds_changed = holds_changed.as_ref().map(|held| held.get(&dst).copied());
+            let handed = followed(&of).then(|| holds_handed(&dst)).flatten();
+            let inner = holds_changed.open_means(Some(1)).into_iter().chain(handed);
+            let inner = inner.min().map(|depth| (true, depth));
             let load = name.map(|name| (name, block, i));
             let how = own.into_iter().chain(whole).chain(inner);
             Some(how.map(move |how| (dst, of, load, how)))
@@ -3039,20 +3048,36 @@ fn storing_functions<'f>(
             imports.entry(&imp.bound_name).or_default().push(target);
         }
     }
-    // A name only a star import binds is another module's global too (`from pkg.facts import *`,
-    // then `register(ROWS)`), unless it is a class of that module.
+    // A name a star import binds is another module's global too (`from pkg.facts import *`,
+    // then `register(ROWS)`), unless it is a class of that module, as under an import of it:
+    // also one the module binds again (`ROWS |= more`). A builtin none of the star imports may
+    // bind is the real one, as there (`len(ROWS)` hands nothing on).
+    let mut constants = std::borrow::Cow::Borrowed(&input.ir.constants);
     if cx.module.star_imports.is_some() {
+        let mut loaded = FxHashSet::default();
         for inst in input.ir.functions.iter().flat_map(insts) {
             if let InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } = &inst.kind
+                && loaded.insert(name.as_str())
                 && !imports.contains_key(name.as_str())
+                // A `def` or `class` statement binds a new object.
+                && !cx.module.functions.contains_key(name.as_str())
+                && !cx.module.classes.contains_key(name.as_str())
                 && let StarBinding::Bound { origin, .. }
                 | StarBinding::BoundOrUnbound { origin, .. } =
-                    cx.project.star_binding(cx.module, name)
+                    cx.project.stars_binding(cx.module, name)
                 && cx.project.class_decl(&origin).is_none()
             {
                 imports.insert(name, vec![origin]);
             }
         }
+        let stars = (input.semantic.star_imports.iter()).filter(|star| !star.in_type_checking);
+        let binds = |b: &String| {
+            let binds = |m: String| cx.project.star_import_may_bind(cx.module_name(), &m, b);
+            (stars.clone()).any(|star| super::star_import_module(input, star).is_none_or(binds))
+        };
+        let stores = heki_ir::GlobalStores::of(&input.ir.functions);
+        let shadowed = |b: &String| !loaded.contains(b.as_str()) || stores.binds(b) || binds(b);
+        constants.to_mut().shadowed.retain(shadowed);
     }
     // The other functions run once the body has bound each name: a name the body binds again
     // to another object on every path holds that object there, never the import.
@@ -3078,7 +3103,7 @@ fn storing_functions<'f>(
             budget: &budget,
             names_builtin: &names_builtin,
         };
-        let (changed, changes) = changed_loads(input, cx, f, &shape, imported);
+        let (changed, changes) = changed_loads(input, cx, f, &shape, imported, &constants);
         // A `__setstate__` may hand its base a state it builds (`super().__setstate__(new)`).
         let restores = f.name == "__setstate__" && f.owner_class_qualname.is_some();
         let kept = class_bodies && f.is_class_body;
@@ -4786,7 +4811,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     continue;
                 }
                 self.on_class(&mut out, *obj, name, inst.span);
-                self.tied(out.foreign, *obj, name);
+                let any = matches!(name, AttrName::FunctionOf(_) | AttrName::Unknown);
+                let tested = any.then(|| self.tested(inst)).flatten();
+                self.tied(out.foreign, *obj, tested.as_ref().unwrap_or(name));
             }
             // A store giving the method's `self` a new subclass of its own class binds the names
             // its namespace binds on that class, which the class's facts keep
@@ -4855,7 +4882,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 self.thaws_config(&mut out, model, load.dst);
             }
             if let LoadOf::Attr(obj, attr) = load.of
-                && !load.inner
+                && load.inner == 0
             {
                 let waits = self.type_waits(obj);
                 waiting |= waits && keeping_delegates_in(attr).next().is_some();
@@ -4864,7 +4891,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 }
             }
             if load.handed_on {
-                if self.container_waits(load.dst) {
+                if self.container_waits(load.dst) || self.receiver_waits(load) {
                     waiting = true;
                     continue;
                 }
@@ -4879,17 +4906,8 @@ impl<'c, 'f> Classifier<'c, 'f> {
             if let LoadOf::Listing(all) = load.of {
                 changed.extend(all.of.iter().chain(all.args));
             }
-            let added = self.s.changes.as_ref().and_then(|changes| {
-                additions.ask(
-                    &budget,
-                    load.dst,
-                    |v| self.added_by(changes, v),
-                    |v, out| out.extend(changes.aliased_by.get(&v).into_iter().flatten()),
-                )
-            });
-            // Past the budget, or when heki cannot list the changes, they add what heki cannot
-            // type.
-            let added = added.open_means(Rc::new(Added::unknown()));
+            waiting |= self.receiver_waits(load);
+            let added = self.added_to(&budget, &additions, load.dst);
             self.changed_in_place(&mut out, load, &added);
         }
         // Binding the item in a copy of a namespace leaves the module's own.
@@ -4900,12 +4918,26 @@ impl<'c, 'f> Classifier<'c, 'f> {
         waiting
     }
 
+    /// What the function's changes in place of the object `v` add to it: what heki cannot type
+    /// past the budget, or when it cannot list the changes.
+    fn added_to(&self, budget: &Budget, kept: &Closure<VarId, Added>, v: VarId) -> Rc<Added> {
+        let added = self.s.changes.as_ref().and_then(|changes| {
+            let aliases = |v, out: &mut Vec<VarId>| {
+                out.extend(changes.aliased_by.get(&v).into_iter().flatten());
+            };
+            kept.ask(budget, v, |v| self.added_by(changes, v), aliases)
+        });
+        added.open_means(Rc::new(Added::unknown()))
+    }
+
     /// Joins the stores [`Self::classify`] leaves waiting, whose receivers the function's last
     /// inference types as no value: each is one through a receiver of no class.
     fn classify_waiting(&self, foreign: &mut Foreign) {
         // A receiver of no class holds no instance of a class of the module.
         let own = &mut Joins::default();
         let mut out = Sink { own, foreign };
+        let budget = Budget::of_function("waiting store additions", self.s.f);
+        let additions = Closure::new();
         for inst in insts(self.s.f) {
             let op = attr_op(&inst.kind, |v| self.vals.get(&v), |v| self.key_name(v));
             if let Some(AttrOp::Store {
@@ -4923,15 +4955,31 @@ impl<'c, 'f> Classifier<'c, 'f> {
         }
         for load in &self.s.changed {
             if let LoadOf::Attr(obj, attr) = load.of
-                && !load.inner
+                && load.inner == 0
                 && self.type_waits(obj)
             {
                 self.changes_delegates(out.foreign, obj, attr);
             }
-            if load.handed_on && self.container_waits(load.dst) {
+            let adds = || *self.added_to(&budget, &additions, load.dst) != Added::default();
+            if self.receiver_waits(load) && (load.handed_on || adds())
+                || load.handed_on && self.container_waits(load.dst)
+            {
                 self.handed_on(&mut out, load);
             }
         }
+    }
+
+    /// Whether the container `load` reads, which the function changes or hands on, waits for the
+    /// type of its receiver: what an instruction gives (no parameter), of no class yet. The last
+    /// types may tell its one class (`self.plugins.handlers`, by the stores of `plugins`).
+    fn receiver_waits(&self, load: &ChangedLoad<'_>) -> bool {
+        let (LoadOf::Attr(obj, _) | LoadOf::Dir(obj)) = load.of else {
+            return false;
+        };
+        let shape = &self.s.shape;
+        shape.inst(shape.copy_root(obj)).is_some()
+            && self.of_no_class(obj)
+            && self.holders(obj).is_empty()
     }
 
     /// Whether a method gets the object `v` on a receiver whose type waits
@@ -5226,11 +5274,8 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 }
                 // No type of what the change adds is kept for a receiver heki has no class for
                 // yet: the items are candidates.
-                if adds && self.holders(obj).is_empty() {
-                    let places = self.places(obj, attr);
-                    let any = places.is_empty() && self.of_no_class(obj);
-                    let any = any.then(|| format!(".{attr}"));
-                    out.foreign.handed_on.extend(places.into_iter().chain(any));
+                if adds && self.holders(obj).is_empty() && !self.receiver_waits(load) {
+                    self.handed_on(out, load);
                 }
             }
             LoadOf::Import(span) => {
@@ -5266,10 +5311,11 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// a project module's global can hold a table, so a name of another package (`Mapping` from
     /// `collections.abc`) is left out.
     fn handed_on(&self, out: &mut Sink<'_>, load: &ChangedLoad<'_>) {
-        if !load.inner && !self.hands_on(load.dst) {
+        // A change of the function's own stays one, whatever the types tell of its other calls.
+        if load.handed_on && load.inner == 0 && !self.hands_on(load.dst) {
             return;
         }
-        let part = if load.inner { heki_ir::INNER } else { "" };
+        let part = &heki_ir::INNER.repeat(load.inner);
         let project = self.cx.project;
         let in_project = |m: &str| project.module(m).is_some();
         let project_global =
@@ -5736,6 +5782,47 @@ impl<'c, 'f> Classifier<'c, 'f> {
         self.traced(|def| key_name(self.cx, self.s.f, var, def, &self.vals))
     }
 
+    /// The name the store `inst` (`setattr(obj, name, f)`) takes, by the nearest test before it that
+    /// tells one (`if name.startswith("on_"):`, `if name == "run":`, `if not ...: continue`).
+    fn tested(&self, inst: &Inst) -> Option<AttrName<'static>> {
+        let key = *inst.kind.operands().iter().rev().nth(1)?;
+        let shape = &self.s.shape;
+        let made = |v: VarId| Some(&shape.inst(shape.copy_root(v))?.kind);
+        let built = |head, tail| Some(AttrName::Built { head, tail });
+        let above = |b: &BlockId| shape.dominators().strict_dominator(*b);
+        let (at, _) = shape.defining(inst.kind.dst()?)?;
+        std::iter::successors(Some(at), above).find_map(|to| {
+            let [from] = shape.preds(to) else { return None };
+            let Terminator::Branch { cond, then_bb, .. } = shape.f.block(*from).terminator else {
+                return None;
+            };
+            let (mut test, mut holds) = (made(cond)?, then_bb == to);
+            while let InstKind::UnaryOp { op, operand, .. } = test
+                && *op == UnaryOpKind::Not
+            {
+                (test, holds) = (made(*operand)?, !holds);
+            }
+            let (how, name) = match test {
+                InstKind::MethodCall { method, recv, .. }
+                    if matches!(method.as_str(), "startswith" | "endswith") =>
+                {
+                    (method.as_str(), *recv)
+                }
+                InstKind::Compare { op, lhs, .. } if *op == CompareOpKind::Eq => ("==", *lhs),
+                _ => return None,
+            };
+            let operands = test.operands();
+            let [_, text] = operands[..] else { return None };
+            let text = key_text(self.cx, shape, text)?.into_owned();
+            match how {
+                _ if !holds || shape.copy_root(name) != shape.copy_root(key) => None,
+                "endswith" => built(String::new(), text),
+                // `startswith`, and `==` filed as built too: `on_start*` for `name == "on_start"`.
+                _ => built(text, String::new()),
+            }
+        })
+    }
+
     /// The names the keys of `other` name, stored by `ns.update(other)` ([`update_keys`]).
     fn update_keys(&self, other: VarId) -> AttrName<'static> {
         self.traced(|def| update_keys(self.cx, self.s.f, other, def, &self.vals))
@@ -5906,24 +5993,27 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// Files a store under `name` through `obj` that its declarations do not name the class of
     /// ([`StoresElsewhere::tied_stores`]), but the names [`Self::untyped_value`] files: a special
     /// method through a receiver that may be a class object, and any name on a library class or
-    /// an instance of one, `*` for a name heki cannot read and [`ITS_FUNCTIONS`] for one of a
-    /// function `obj` has. Python looks a special method up on the class: one stored on an
-    /// instance (`client.__init__ = f`) runs for no call.
+    /// an instance of one, `*` for a name heki cannot read. Python looks a special method up on
+    /// the class: one stored on an instance (`client.__init__ = f`) runs for no call.
     fn tied(&self, foreign: &mut Foreign, obj: VarId, name: &AttrName<'_>) {
         let (project, kb) = (self.cx.project, self.cx.kb);
         let mut names: Vec<String> = match name {
             AttrName::Named(n) => vec![n.to_string()],
             AttrName::OneOf(names) => names.clone(),
             AttrName::Built { head, tail } => vec![format!("{head}*{tail}")],
-            _ if self.names_function(name, obj) => vec![ITS_FUNCTIONS.to_owned()],
             _ => vec!["*".to_owned()],
         };
         if matches!(name, AttrName::Built { .. }) && name.may_be("__new__") {
             names.push("__new__".to_owned());
         }
         let tie = self.may_be_class(obj).then(|| self.store_tie(obj));
+        let its_function = self.names_function(name, obj);
         let mut file = |tie: &StoreTie, n: &str| {
-            (foreign.tied_stores).insert((tie.clone(), n.to_owned(), true));
+            let name = match its_function {
+                true => TiedName::ItsFunctions,
+                false => TiedName::Pattern(n.to_owned()),
+            };
+            (foreign.tied_stores).insert((tie.clone(), name, true));
         };
         let global = self.global_receiver(obj).map(StoreTie::Global);
         for n in &names {
@@ -5980,7 +6070,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             tie @ StoreTie::Any if any => tie,
             _ => return,
         };
-        (foreign.tied_stores).insert((tie, attr.to_owned(), callable));
+        (foreign.tied_stores).insert((tie, TiedName::Pattern(attr.to_owned()), callable));
     }
 
     /// Whether `v` is the instance a method gets first (`self`, not in the methods Python hands
@@ -6662,7 +6752,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             }
             _ => {}
         }
-        (foreign.tied_stores).insert((tie, attr.to_owned(), callable));
+        (foreign.tied_stores).insert((tie, TiedName::Pattern(attr.to_owned()), callable));
     }
 
     /// A store of a value `value` in the attribute `attr` of what `obj` holds; `global` is
@@ -6749,8 +6839,8 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 self.untyped_value(out.foreign, obj, attr, Some(&value));
             }
             if let Some(global) = self.global_receiver(obj) {
-                let stored = (StoreTie::Global(global), attr.to_owned(), callable);
-                out.foreign.tied_stores.insert(stored);
+                let name = TiedName::Pattern(attr.to_owned());
+                (out.foreign.tied_stores).insert((StoreTie::Global(global), name, callable));
             }
         } else {
             self.past_annotation(out.foreign, obj, attr, callable);
@@ -8538,11 +8628,10 @@ fn seen_by<K>(seen: std::collections::hash_map::Entry<'_, K, Asker>, by: Asker) 
     }
 }
 
-/// The place a name of [`StoresElsewhere::handed_on`] names, and [`heki_ir::INNER`] for the
-/// containers inside its container.
+/// The place a name of [`StoresElsewhere::handed_on`] names, and [`heki_ir::INNER`], once or more,
+/// for the containers inside its container.
 fn place_and_part(place: &str) -> (&str, &str) {
-    let inner = place.strip_suffix(heki_ir::INNER);
-    inner.map_or((place, ""), |name| (name, heki_ir::INNER))
+    place.split_at(place.find(heki_ir::INNER).unwrap_or(place.len()))
 }
 
 /// The code that sees the values modules store under a name ([`seen_by`]).
@@ -8558,7 +8647,8 @@ struct ValuesSeen {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct NamesSeen {
     any: Option<Asker>,
-    /// Under one that may be new to the class: none of a function it has ([`ITS_FUNCTIONS`]).
+    /// Under one that may be new to the class: none of a function it has
+    /// ([`TiedName::ItsFunctions`]).
     new: Option<Asker>,
 }
 
@@ -8576,12 +8666,21 @@ impl Elsewhere {
     /// run time (`head*tail`, [`StoresElsewhere::tied_stores`]) under `class*`, whose few names a
     /// lookup compares one by one ([`ProjectDecls::hooked_class`]). `class` has an entry then too.
     fn store_on_class(&mut self, class: &str, name: &str, by: Asker) {
-        // The names a library class lends a lookup are those of its methods.
-        let name = if name == ITS_FUNCTIONS { "*" } else { name };
-        let built = if name.contains('*') { "*" } else { "" };
-        self.hooked_classes.entry(class.to_owned()).or_default();
-        let names = (self.hooked_classes.entry(format!("{class}{built}"))).or_default();
+        if name.contains('*') {
+            return self.store_built_on_class(class, &[(name, by)]);
+        }
+        let names = self.hooked_classes.entry(class.to_owned()).or_default();
         seen_by(names.entry(name.to_owned()), by);
+    }
+
+    /// [`Self::store_on_class`] for names built at run time, all on one class.
+    fn store_built_on_class(&mut self, class: &str, stored: &[(&str, Asker)]) {
+        self.hooked_classes.entry(class.to_owned()).or_default();
+        let names = self.hooked_classes.entry(format!("{class}*")).or_default();
+        names.reserve(stored.len());
+        for (name, by) in stored {
+            seen_by(names.entry((*name).to_owned()), *by);
+        }
     }
 
     /// Files a store under `name` through an instance of the project class `class` in
@@ -8646,7 +8745,7 @@ type ParamGlobals<'d> = FxHashMap<(String, u8), Vec<(&'d str, &'d StoredElsewher
 
 /// The names stored through each parameter of a project function (its fqn and position), with the
 /// code that sees the values.
-type ValuesByParam = FxHashMap<(String, u8), FxHashMap<String, ValuesSeen>>;
+type ValuesByParam = FxHashMap<(String, u8), FxHashMap<TiedName, ValuesSeen>>;
 
 /// The names under which functions store named objects through their own parameters, with the
 /// code that sees each store ([`StoresElsewhere::param_callables`]), and the parameters any call
@@ -9048,18 +9147,22 @@ impl ProjectDecls {
             for (tie, name, callable) in &stores.tied_stores {
                 let key = |fqn: &str, k: u8| (self.canonical(fqn), k);
                 let stored = match tie {
-                    StoreTie::Any => out.untyped_values.entry(name.clone()),
+                    StoreTie::Any => out
+                        .untyped_values
+                        .entry(name.pattern().to_owned())
+                        .or_default(),
                     StoreTie::Param(fqn, k) => {
                         let names = through_params.values.entry(key(fqn, *k)).or_default();
-                        names.entry(name.clone())
+                        names.entry(name.clone()).or_default()
                     }
                     StoreTie::Handed(fqn, k, true) => {
                         let names = through_params.annotated.entry(key(fqn, *k)).or_default();
-                        names.entry(name.clone())
+                        names.entry(name.clone()).or_default()
                     }
                     // Filed once the stores are in ([`Self::file_stores_on_held_objects`]).
                     StoreTie::Handed(_, _, false) | StoreTie::Global(_) => continue,
                     StoreTie::Classes(classes) => {
+                        let name = name.pattern();
                         for class in classes.iter().map(|c| self.canonical(c)) {
                             if name.contains('*') {
                                 out.store_on_instance(&class, name, by);
@@ -9070,14 +9173,14 @@ impl ProjectDecls {
                         continue;
                     }
                     StoreTie::Library(class) => {
-                        if name == "__new__" {
+                        if name.pattern() == "__new__" {
                             seen_by(out.new_on_library.entry(class.clone()), by);
                         }
-                        out.store_on_class(class, name, by);
+                        out.store_on_class(class, name.pattern(), by);
                         continue;
                     }
                 };
-                stored.or_default().store(*callable, by);
+                stored.store(*callable, by);
             }
             for class in &stores.state_set_on {
                 seen_by(out.state_set_on.entry(self.canonical(class)), by);
@@ -9221,7 +9324,7 @@ impl ProjectDecls {
             if let Some((m, name)) = self.split_module(place)
                 && let Some(fallbacks) = m.store_fallbacks.as_deref()
                 && let Some((own, t)) = m.global_types.get_key_value(name)
-                && (part.is_empty() || t.inner_handed_on(None) != *t)
+                && (part.is_empty() || t.clone().read_from_place(None, |p| p == part) != *t)
                 && m.declared_items.get(name) != Some(t)
             {
                 let (_, names) = (by_module.entry(&m.module_name))
@@ -9463,7 +9566,9 @@ impl ProjectDecls {
             });
             let mut open = [None, None];
             let on_library = classes.iter().any(|c| outside_project(self, c));
-            for (name, seen) in names {
+            let mut on_classes = Vec::new();
+            for (tied, seen) in names {
+                let name = tied.pattern();
                 let special = is_special_name(name);
                 let open = *open[usize::from(special)].get_or_insert_with(|| {
                     (special && nested)
@@ -9474,28 +9579,39 @@ impl ProjectDecls {
                 });
                 let unread = name.contains('*');
                 if open && !unread {
-                    (out.untyped_values.entry(name.clone()).or_default()).join(*seen);
+                    (out.untyped_values.entry(name.to_owned()).or_default()).join(*seen);
                 } else if unread || name == "__new__" {
-                    let in_production = Some(Asker::Production);
-                    let seen_in_production =
-                        handed_to(&production, &budget, key, (&got, handovers), in_production);
-                    for class in classes.iter() {
-                        let class_by = match seen_in_production.contains(class) {
-                            true => Asker::Production,
-                            false => Asker::Tests,
-                        };
-                        let by = both(seen.any.unwrap_or(Asker::Tests), class_by);
-                        match (unread, self.is_project_class(class)) {
-                            (true, true) if name == "*" || name == ITS_FUNCTIONS => {
-                                let seen = out.unnamed_on_classes.entry(class.clone());
-                                seen.or_default().store(name == "*", by);
-                            }
-                            (true, _) => out.store_on_class(class, name, by),
-                            (false, true) => seen_by(new_classes.entry(class.clone()), by),
-                            (false, false) => {
-                                seen_by(out.new_on_library.entry(class.clone()), by);
-                            }
+                    on_classes.push((tied, seen.any.unwrap_or(Asker::Tests)));
+                }
+            }
+            if !on_classes.is_empty() {
+                let in_production = Some(Asker::Production);
+                let seen_in_production =
+                    handed_to(&production, &budget, key, (&got, handovers), in_production);
+                // What depends on the class alone is asked once for all the names.
+                for class in classes.iter() {
+                    let class_by = match seen_in_production.contains(class) {
+                        true => Asker::Production,
+                        false => Asker::Tests,
+                    };
+                    let project = self.is_project_class(class);
+                    let mut built = Vec::new();
+                    for (tied, by) in &on_classes {
+                        let (name, by) = (tied.pattern(), both(*by, class_by));
+                        if project && name == "*" {
+                            let seen = out.unnamed_on_classes.entry(class.clone());
+                            seen.or_default()
+                                .store(**tied != TiedName::ItsFunctions, by);
+                        } else if name.contains('*') {
+                            built.push((name, by));
+                        } else if project {
+                            seen_by(new_classes.entry(class.clone()), by);
+                        } else {
+                            seen_by(out.new_on_library.entry(class.clone()), by);
                         }
+                    }
+                    if !built.is_empty() {
+                        out.store_built_on_class(class, &built);
                     }
                 }
             }
@@ -9719,21 +9835,25 @@ impl ProjectDecls {
         let mut through: Option<StoredElsewhere> = None;
         for other in m.copied_tables.aliases(name) {
             let fqn = self.canonical(&member_fqn(&m.module_name, other));
-            self.read(|k| k.note(KeyKind::GrownGlobal, &fqn));
-            let tests =
-                (self.elsewhere.globals_in_tests.get(&fqn)).filter(|_| asker == Asker::Tests);
-            for stored in self.elsewhere.globals.get(&fqn).into_iter().chain(tests) {
-                if stored.changed.is_some() || stored.in_place {
-                    let only = StoredElsewhere {
-                        changed: stored.changed.clone(),
-                        in_place: stored.in_place,
-                        ..StoredElsewhere::default()
-                    };
-                    through.get_or_insert_with(Default::default).join(&only);
-                }
+            for stored in self.changed_in_place(&fqn, asker) {
+                let only = StoredElsewhere {
+                    changed: stored.changed.clone(),
+                    in_place: stored.in_place,
+                    ..StoredElsewhere::default()
+                };
+                through.get_or_insert_with(Default::default).join(&only);
             }
         }
         through
+    }
+
+    /// The stores of other modules, seen by the code `asker` names, that change the object the
+    /// global `fqn` (canonical) holds in place.
+    fn changed_in_place(&self, fqn: &str, asker: Asker) -> impl Iterator<Item = &StoredElsewhere> {
+        self.read(|k| k.note(KeyKind::GrownGlobal, fqn));
+        let tests = (self.elsewhere.globals_in_tests.get(fqn)).filter(|_| asker == Asker::Tests);
+        (self.elsewhere.globals.get(fqn).into_iter().chain(tests))
+            .filter(|stored| stored.changed.is_some() || stored.in_place)
     }
 
     /// The value of the entry `key` of the table the global `fqn` holds
@@ -9760,10 +9880,8 @@ impl ProjectDecls {
         };
         let declared = m.declared_items.get(name);
         let mut value = value.clone();
-        if handed_on(heki_ir::INNER) {
-            let item = declared.and_then(Ty::held_item);
-            value = value.map(|t| t.container_handed_on(item).inner_handed_on(item));
-        }
+        let item = declared.and_then(Ty::held_item);
+        value = value.map(|t| t.read_inside(item, &handed_on));
         if handed_on("") {
             value = value.map(|t| t.item_handed_on(declared));
         }
@@ -9789,9 +9907,9 @@ impl ProjectDecls {
     /// Whether another project module may change what the global `fqn` (canonical) of `m`
     /// holds: it stores into the name or changes its object in place
     /// ([`Self::global_stored_elsewhere`]), deletes it, or binds it again
-    /// ([`Self::rebound_elsewhere`]), or does so through another name of the object, or of the
-    /// display it copies, maybe before the copy ([`ModuleDecls::copied_tables`]). A display its
-    /// own module fixes is then fixed no longer.
+    /// ([`Self::rebound_elsewhere`]), or changes the object in place through another name of it,
+    /// or of the display it copies, maybe before the copy ([`ModuleDecls::copied_tables`]). A
+    /// display its own module fixes is then fixed no longer.
     /// With `handed_on`, code another module hands it to may too ([`Self::handed_on_elsewhere`]).
     pub(crate) fn table_changed_elsewhere(
         &self,
@@ -9800,14 +9918,16 @@ impl ProjectDecls {
         handed_on: bool,
         asker: Asker,
     ) -> bool {
-        let changed = |fqn: &str| {
-            self.global_stored_elsewhere(m, fqn, asker)
-                || self.rebound_elsewhere(fqn, asker)
-                || (handed_on && self.handed_on_elsewhere(fqn, asker))
+        let handed_on = |fqn: &str| handed_on && self.handed_on_elsewhere(fqn, asker);
+        let through = |other: &str| {
+            let fqn = member_fqn(&m.module_name, other);
+            handed_on(&fqn) || self.changed_in_place(&fqn, asker).next().is_some()
         };
         let name = fqn.rsplit('.').next().unwrap_or(fqn);
-        let mut others = m.copied_tables.others(name);
-        changed(fqn) || others.any(|name| changed(&format!("{}.{name}", m.module_name)))
+        self.global_stored_elsewhere(m, fqn, asker)
+            || self.rebound_elsewhere(fqn, asker)
+            || handed_on(fqn)
+            || m.copied_tables.others(name).any(through)
     }
 
     /// Whether another project module hands the object the global `fqn` (canonical) holds to
@@ -10196,7 +10316,8 @@ impl ProjectDecls {
     }
 
     /// [`Self::bound_outside_module`] but for the stores under the names of functions the class
-    /// has already ([`ITS_FUNCTIONS`]): each binds a name that holds a function without it.
+    /// has already ([`TiedName::ItsFunctions`]): each binds a name that holds a function without
+    /// it.
     fn new_outside_module(
         &self,
         (class, decl): (&str, Option<&ClassDecl>),
@@ -10431,6 +10552,7 @@ impl ProjectDecls {
                 state_set.extend(unknown(&held).then(|| (library.clone(), by)));
             }
             for (tie, name, callable) in &s.tied_stores {
+                let name = name.pattern();
                 match tie {
                     StoreTie::Param(fqn, k) | StoreTie::Handed(fqn, k, _)
                         if name.contains('*') || matches!(tie, StoreTie::Handed(..)) =>
@@ -10441,13 +10563,13 @@ impl ProjectDecls {
                     StoreTie::Global(fqn) => {
                         let held = held_by(fqn);
                         let classes = held.iter().flatten().flat_map(Ty::members);
-                        filed.extend(classes.map(|o| (o.class.clone(), name.clone(), by)));
+                        filed.extend(classes.map(|o| (o.class.clone(), name.to_owned(), by)));
                         if unknown(&held)
                             && !name.contains('*')
                             && !is_special_name(name)
                             && !self.names_definition(fqn)
                         {
-                            on_any.push((name.clone(), *callable, by));
+                            on_any.push((name.to_owned(), *callable, by));
                         }
                     }
                     _ => {}

@@ -11233,6 +11233,59 @@ def install(cls):
 install(Target)
 "#;
 
+/// A helper handed an object a name outside the project holds, which is no class heki knows, and
+/// one handed a class of the standard library (one the catalog lists, or only its types know) or
+/// of the catalog.
+const NEW_SCOPE_HANDED_LIBRARY_NAME: &str = r#"from flask import g
+
+from pkg.model import Target, other_new
+
+
+def offline(obj):
+    type(obj).__new__ = staticmethod(other_new)
+
+
+def load():
+    g.job = Target()
+    offline(g.job)
+"#;
+
+const NEW_SCOPE_HANDED_STDLIB: &str = r#"import pathlib
+
+from pkg.model import other_new
+
+
+def install(cls):
+    cls.__new__ = staticmethod(other_new)
+
+
+install(pathlib.Path)
+"#;
+
+const NEW_SCOPE_HANDED_STDLIB_TYPES: &str = r#"import textwrap
+
+from pkg.model import other_new
+
+
+def install(cls):
+    cls.__new__ = staticmethod(other_new)
+
+
+install(textwrap.TextWrapper)
+"#;
+
+const NEW_SCOPE_HANDED_CATALOG: &str = r#"import requests
+
+from pkg.model import other_new
+
+
+def install(cls):
+    cls.__new__ = staticmethod(other_new)
+
+
+install(requests.Session)
+"#;
+
 const NEW_SCOPE_UNUSED: &str = r#"from pkg.model import other_new
 
 
@@ -11733,6 +11786,26 @@ fn a_new_stored_after_a_body_reaches_the_classes_its_receiver_may_be() {
             "new_scope_handed",
             &[("pkg/store.py", NEW_SCOPE_HANDED)],
             &tied,
+        ),
+        (
+            "new_scope_handed_library_name",
+            &[("pkg/store.py", NEW_SCOPE_HANDED_LIBRARY_NAME)],
+            &any,
+        ),
+        (
+            "new_scope_handed_stdlib",
+            &[("pkg/store.py", NEW_SCOPE_HANDED_STDLIB)],
+            &stdlib,
+        ),
+        (
+            "new_scope_handed_stdlib_types",
+            &[("pkg/store.py", NEW_SCOPE_HANDED_STDLIB_TYPES)],
+            &stdlib,
+        ),
+        (
+            "new_scope_handed_catalog",
+            &[("pkg/store.py", NEW_SCOPE_HANDED_CATALOG)],
+            &none,
         ),
         (
             "new_scope_unused",

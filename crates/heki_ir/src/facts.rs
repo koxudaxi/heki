@@ -592,6 +592,10 @@ pub struct ModuleConstants {
     /// (`RECORDS = (OTHER, "_number")`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub imported: BTreeSet<String>,
+    /// Names fixed as those of the tables above are, bound by an import to
+    /// `types.MappingProxyType` (`false`) or to the module `types` (`true`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub proxy_imports: BTreeMap<String, bool>,
     /// Names fixed as those of the tables above are, bound on every path that finishes the module
     /// body to a tuple, list, set, or dict display (`FACTS = (Fact("a", 1), Fact("b", 2))`), to a
     /// `frozenset`, `set`, `tuple`, or `list` call of a tuple, list, or set display, or to
@@ -851,7 +855,7 @@ pub enum Change {
     /// The object, a builtin container, gets to code heki does not follow, which may add items
     /// to it: every use [`Self::Growth`] looks for but the change an instruction makes itself
     /// ([`in_place_receiver`]), which heki reads ([`FnIndex::changes_in_place`]), and the read of
-    /// an attribute that is no method adding items (`table.__class__`).
+    /// an attribute that is no method changing it ([`reads_attribute`]).
     HandedOn,
 }
 
@@ -870,9 +874,16 @@ pub fn in_place_receiver(inst: &Inst) -> Option<VarId> {
     }
 }
 
-/// `inst` reads an attribute that is no method adding an item to the object.
+/// `inst` reads an attribute that is no method changing the object, a builtin container. A saved
+/// one that gives its items (`get = table.get`) is a view of them ([`FnIndex::views`]).
 fn reads_attribute(inst: &Inst) -> bool {
-    matches!(&inst.kind, InstKind::AttrLoad { attr, .. } if !GROWING_METHODS.contains(&attr.as_str()))
+    let changing = [
+        GROWING_METHODS,
+        SHRINKING_METHODS,
+        &["__delitem__", "popleft"],
+    ];
+    matches!(&inst.kind, InstKind::AttrLoad { attr, .. }
+        if !changing.iter().any(|methods| methods.contains(&attr.as_str())))
 }
 
 /// The operand a change that adds no item changes: the container of a deleted item
@@ -903,7 +914,8 @@ const ONE_ITEM_METHODS: &[(&str, usize)] = &[
 /// The methods of a container that give one of its items, or a view of them.
 const ITEM_METHODS: &[&str] = &["get", "items", "pop", "popitem", "setdefault", "values"];
 
-/// What follows the name of a place in [`handed_on`] for the containers inside its container.
+/// What follows the name of a place in [`handed_on`] for the containers inside its container, once
+/// for each level down to the first of them.
 pub const INNER: &str = "[]";
 
 /// Methods that add the items of their one argument.
@@ -1781,10 +1793,7 @@ impl<'a> FnIndex<'a> {
             }
             // A mapping proxy has no method that changes the dict it shows.
             InstKind::Call { dst, .. } | InstKind::MethodCall { dst, .. }
-                if matches!(
-                    table_wrapper(self, *dst),
-                    Some((_, TableWrapper::MappingProxy))
-                ) => {}
+                if self.proxied(*dst).is_some() => {}
             InstKind::MethodCall {
                 dst,
                 recv,
@@ -2191,15 +2200,52 @@ impl<'a> FnIndex<'a> {
         }
     }
 
-    /// The containers one of the objects `changed` is an item of: `TABLE` for `TABLE["a"]` in
-    /// `TABLE["a"]["run"] = run`. Past the budget, every variable.
-    pub fn holding(&self, changed: impl IntoIterator<Item = VarId>) -> FxHashSet<VarId> {
-        let from: Vec<_> = (changed.into_iter().filter_map(|v| self.item_of(v))).collect();
-        if from.is_empty() {
-            return FxHashSet::default();
+    /// The mapping the mapping proxy `v` shows.
+    fn proxied(&self, v: VarId) -> Option<VarId> {
+        let (arg, wrapper) = table_wrapper(self, v)?;
+        (wrapper == TableWrapper::MappingProxy).then_some(arg)
+    }
+
+    /// The container whose items `v` gives without a way to change it: the mapping a proxy shows,
+    /// or the container of a saved method (`get = table.get`).
+    fn shown(&self, v: VarId) -> Option<VarId> {
+        match &self.source(v)?.kind {
+            InstKind::AttrLoad { obj, attr, .. }
+                if ITEM_METHODS.contains(&attr.as_str())
+                    || ["__getitem__", "__iter__", "copy"].contains(&attr.as_str()) =>
+            {
+                Some(*obj)
+            }
+            _ => self.proxied(v),
         }
+    }
+
+    /// The views of a container the function makes ([`Self::shown`]): whoever gets one may change
+    /// a container inside that one ([`Self::holding`]), which the view gives as it is
+    /// (`view["a"]["run"] = run`).
+    pub fn views(&self) -> impl Iterator<Item = VarId> {
+        let insts = self.f.blocks.iter().flat_map(|b| &b.insts);
+        (insts.filter_map(|inst| inst.kind.dst())).filter(|v| self.shown(*v).is_some())
+    }
+
+    /// The containers one of the objects `changed` is inside of, or a view of, with how many levels
+    /// down it changes, the least of them: 1 for `TABLE` in `TABLE["a"]["run"] = run`, 2 for
+    /// `MappingProxyType(TABLE["a"])`. Past the budget, every variable no level before had.
+    pub fn holding(&self, changed: impl IntoIterator<Item = VarId>) -> FxHashMap<VarId, usize> {
+        let held = |v: VarId| self.item_of(v).or_else(|| self.shown(v));
+        let mut from: Vec<_> = changed.into_iter().filter_map(held).collect();
         let budget = Budget::of_function("heki_ir::facts::FnIndex::holding", self.f);
-        self.alias_sources(&budget, from, Change::Contents)
+        let mut holding = FxHashMap::default();
+        for depth in 1.. {
+            let mut found = self.alias_sources(&budget, from, Change::Contents);
+            found.retain(|v| !holding.contains_key(v));
+            if found.is_empty() {
+                break;
+            }
+            from = found.iter().filter_map(|v| self.item_of(*v)).collect();
+            holding.extend(found.into_iter().map(|v| (v, depth)));
+        }
+        holding
     }
 
     /// `ops` and the variables they alias ([`Self::object_sources_of`], transitively): every
@@ -4751,6 +4797,7 @@ fn module_constants(
     let mut bools = BTreeMap::new();
     let mut floats = BTreeMap::new();
     let mut imported = BTreeSet::new();
+    let mut proxy_imports = BTreeMap::new();
     let mut shared = SharedTexts::default();
     let mut candidates: Vec<(String, SmallDisplay)> = Vec::new();
     // Tables by name, with the value stored and whether the display is a list or dict, which
@@ -4786,6 +4833,9 @@ fn module_constants(
             }
             if holds_imported(&ix, *value) {
                 imported.insert(name.clone());
+            }
+            if let Some(module) = proxy_import(&ix, *value) {
+                proxy_imports.insert(name.clone(), module);
             }
             // A string constant, or a tuple of them, is one entry: its text, whose length is its
             // size (both are immutable, whatever their uses).
@@ -4897,6 +4947,7 @@ fn module_constants(
     out.bools = bools;
     out.floats = floats;
     out.imported = imported;
+    out.proxy_imports = proxy_imports;
     if candidates.is_empty() {
         return out;
     }
@@ -4967,7 +5018,8 @@ fn shared_names(ix: &FnIndex<'_>, tables: &[(String, VarId, bool)]) -> SharedNam
 /// hands the object on.
 ///
 /// A name with [`INNER`] after it (`TABLE[]`) is one whose items, or theirs, the module changes or
-/// hands on (`TABLE["a"]["run"] = run`): heki reads no change of a container inside another.
+/// hands on (`TABLE["a"]["run"] = run`): heki reads no change of a container inside another. Each
+/// [`INNER`] more leaves out one level of them ([`FnIndex::holding`]).
 pub fn handed_on(
     functions: &[IrFunction],
     module_fn: FunctionId,
@@ -5015,15 +5067,22 @@ pub fn handed_on(
             .map(|i| VarId(i as u32))
             .filter(|v| ix.item_of(*v).is_some())
             .collect();
-        if !items.is_empty() {
-            let changed = match f.is_class_body {
-                true => ix.changed_or_bound_vars(Change::Contents),
-                false => ix.changed_of(&FxHashSet::default(), &items, Change::Contents),
-            };
-            let holding = ix.holding(changed);
-            let names = held.iter().filter(|(_, object)| holding.contains(object));
-            out.extend(names.map(|(name, _)| format!("{name}{INNER}")));
-        }
+        let mut changed = match f.is_class_body {
+            _ if items.is_empty() => FxHashSet::default(),
+            true => ix.changed_or_bound_vars(Change::Contents),
+            false => ix.changed_of(&FxHashSet::default(), &items, Change::Contents),
+        };
+        // A proxy of a table the module body binds is another name of the table
+        // ([`ModuleConstants::copied_tables`]).
+        let other = |v: &VarId| {
+            f.id != module_fn || ix.proxied(*v).is_none_or(|of| ix.item_of(of).is_some())
+        };
+        changed.extend(ix.views().filter(other));
+        let holding = ix.holding(changed);
+        out.extend(held.iter().filter_map(|(name, object)| {
+            let depth = *holding.get(object)?;
+            Some((*name).to_owned() + &INNER.repeat(depth))
+        }));
         let mut first: FxHashMap<VarId, &str> = FxHashMap::default();
         for &(name, object) in &held {
             let kept = f.id == module_fn && !loads.contains(&object);
@@ -5311,16 +5370,6 @@ enum TableWrapper {
 /// `types.MappingProxyType`, imported from `types` (`MappingProxyType({...})`) or read from the
 /// module (`types.MappingProxyType({...})`).
 fn table_wrapper(ix: &FnIndex<'_>, value: VarId) -> Option<(VarId, TableWrapper)> {
-    let types_import = |v: VarId, member: Option<&str>| {
-        matches!(
-            &ix.source(v).map(|i| &i.kind),
-            Some(InstKind::Import { module, name, is_lazy: false, relative: false, .. })
-                if match member {
-                    Some(member) => module.as_deref() == Some("types") && name == member,
-                    None => module.is_none() && name == "types",
-                }
-        )
-    };
     match &ix.source(value)?.kind {
         InstKind::Call {
             callee_var,
@@ -5333,7 +5382,7 @@ fn table_wrapper(ix: &FnIndex<'_>, value: VarId) -> Option<(VarId, TableWrapper)
             let wrapper = match ix.builtin(*callee_var, callee) {
                 Some("frozenset" | "tuple") => Some(TableWrapper::Copy { grows: false }),
                 Some("set" | "list") => Some(TableWrapper::Copy { grows: true }),
-                _ => (callee_var.is_some_and(|c| types_import(c, Some("MappingProxyType"))))
+                _ => (callee_var.and_then(|c| proxy_import(ix, c)) == Some(false))
                     .then_some(TableWrapper::MappingProxy),
             };
             wrapper.map(|wrapper| (args[0], wrapper))
@@ -5346,8 +5395,28 @@ fn table_wrapper(ix: &FnIndex<'_>, value: VarId) -> Option<(VarId, TableWrapper)
             star_from: None,
             ..
         } if kwargs.is_empty() && args.len() == 1 && method == "MappingProxyType" => {
-            types_import(*recv, None).then_some((args[0], TableWrapper::MappingProxy))
+            (proxy_import(ix, *recv) == Some(true)).then_some((args[0], TableWrapper::MappingProxy))
         }
+        _ => None,
+    }
+}
+
+/// Whether `v` is the module `types` (`true`) or its `MappingProxyType` (`false`), by an import
+/// of the function or of the module ([`ModuleConstants::proxy_imports`]).
+fn proxy_import(ix: &FnIndex<'_>, v: VarId) -> Option<bool> {
+    match &ix.source(v)?.kind {
+        InstKind::Import {
+            module,
+            name,
+            is_lazy: false,
+            relative: false,
+            ..
+        } => match (module.as_deref(), name.as_str()) {
+            (Some("types"), "MappingProxyType") => Some(false),
+            (None, "types") => Some(true),
+            _ => None,
+        },
+        InstKind::LoadGlobal { name, .. } => ix.module.proxy_imports.get(name).copied(),
         _ => None,
     }
 }

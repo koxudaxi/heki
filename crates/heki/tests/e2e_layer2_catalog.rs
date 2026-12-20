@@ -4465,6 +4465,148 @@ fn replacing_what_a_library_client_runs_leaves_no_exact_call() {
             )],
         ),
         (
+            "under a name built with the prefix of what its constructor calls",
+            false,
+            &[(
+                "app.py",
+                "import httpx\n\n\ndef local(*args, **kwargs):\n    return httpx.MockTransport(lambda request: httpx.Response(200))\n\n\ndef install(kind):\n    setattr(httpx.Client, f\"_init_{kind}\", local)\n\n\ninstall(\"transport\")\n\n\nasync def fetch():\n    return httpx.Client().get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "under a name built with another private prefix",
+            true,
+            &[(
+                "app.py",
+                "import httpx\n\n\ndef local(*args, **kwargs):\n    return httpx.MockTransport(lambda request: httpx.Response(200))\n\n\ndef install(kind):\n    setattr(httpx.Client, f\"_label_{kind}\", local)\n\n\ninstall(\"transport\")\n\n\nasync def fetch():\n    return httpx.Client().get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "by a subclass that makes its own transport",
+            false,
+            &[(
+                "app.py",
+                "import httpx\n\n\nclass Local(httpx.Client):\n    def _init_transport(self, *args, **kwargs):\n        return httpx.MockTransport(lambda request: httpx.Response(200))\n\n\nasync def fetch():\n    return Local().get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "by a subclass with a private method of its own",
+            true,
+            &[(
+                "app.py",
+                "import httpx\n\n\nclass Local(httpx.Client):\n    def _label(self, *args, **kwargs):\n        return httpx.MockTransport(lambda request: httpx.Response(200))\n\n\nasync def fetch():\n    return Local().get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "under the names of the methods of an instance of a project subclass",
+            false,
+            &[(
+                "app.py",
+                "import inspect\n\nimport requests\n\n\nclass Api(requests.Session):\n    pass\n\n\nasync def fetch():\n    session = Api()\n    for name, method in inspect.getmembers(session, inspect.ismethod):\n        if name == \"request\":\n            setattr(session, name, lambda *a, **kw: requests.Response())\n    return session.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "under the names of the methods of an instance, through a parameter",
+            false,
+            &[(
+                "app.py",
+                "import inspect\n\nimport requests\n\n\nclass Api(requests.Session):\n    pass\n\n\ndef patch(session: Api):\n    for name, method in inspect.getmembers(session, inspect.ismethod):\n        if name == \"request\":\n            setattr(session, name, lambda *a, **kw: requests.Response())\n\n\nasync def fetch():\n    session = Api()\n    patch(session)\n    return session.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "under the names of the methods of a global of another module",
+            false,
+            &[
+                (
+                    "app.py",
+                    "import inspect\n\nimport requests\n\nfrom shared import session\n\n\ndef patch():\n    for name, method in inspect.getmembers(session, inspect.ismethod):\n        if name == \"request\":\n            setattr(session, name, lambda *a, **kw: requests.Response())\n\n\nasync def fetch():\n    return session.get(\"https://example.org/\")\n",
+                ),
+                (
+                    "shared.py",
+                    "import inspect\n\nimport requests\n\n\nclass Api(requests.Session):\n    pass\n\n\nsession = Api()\n",
+                ),
+            ],
+        ),
+        (
+            "on another object under the names of the methods of an instance",
+            true,
+            &[(
+                "app.py",
+                "import inspect\n\nimport requests\n\n\nclass Api(requests.Session):\n    pass\n\n\nclass Log:\n    pass\n\n\nasync def fetch():\n    session = Api()\n    log = Log()\n    for name, method in inspect.getmembers(session, inspect.ismethod):\n        if name == \"request\":\n            setattr(log, name, method)\n    return session.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "under the names of its methods with a prefix of its own",
+            true,
+            &[(
+                "app.py",
+                "import inspect\n\nimport requests\n\n\nclass Api(requests.Session):\n    pass\n\n\nasync def fetch():\n    session = Api()\n    for name, method in inspect.getmembers(session, inspect.ismethod):\n        if name.startswith(\"on_\"):\n            setattr(session, name, lambda *a, **kw: requests.Response())\n    return session.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "under the names of its methods with a prefix of its own, in a try",
+            true,
+            &[(
+                "app.py",
+                "import inspect\n\nimport requests\n\n\nclass Api(requests.Session):\n    pass\n\n\nasync def fetch():\n    session = Api()\n    for name, method in inspect.getmembers(session, inspect.ismethod):\n        if name.startswith(\"on_\"):\n            try:\n                setattr(session, name, lambda *a, **kw: requests.Response())\n            except AttributeError:\n                pass\n    return session.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "under the names of its members left by a test of their end",
+            true,
+            &[(
+                "app.py",
+                "import inspect\n\nimport requests\n\n\nclass Api(requests.Session):\n    pass\n\n\nasync def fetch():\n    session = Api()\n    for name, method in inspect.getmembers(session, callable):\n        if not name.endswith(\"_hook\"):\n            continue\n        setattr(session, name, lambda *a, **kw: requests.Response())\n    return session.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "under the one name of a method of its own",
+            true,
+            &[(
+                "app.py",
+                "import inspect\n\nimport requests\n\n\nclass Api(requests.Session):\n    pass\n\n\nasync def fetch():\n    session = Api()\n    for name, method in inspect.getmembers(session, inspect.ismethod):\n        if name == \"on_start\":\n            setattr(session, name, lambda *a, **kw: requests.Response())\n    return session.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "under the names of its methods with a prefix of what its methods call",
+            false,
+            &[(
+                "app.py",
+                "import inspect\n\nimport requests\n\n\nclass Api(requests.Session):\n    pass\n\n\nasync def fetch():\n    session = Api()\n    for name, method in inspect.getmembers(session, inspect.ismethod):\n        if name.startswith(\"req\"):\n            setattr(session, name, lambda *a, **kw: requests.Response())\n    return session.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "under the names of its methods without a prefix",
+            false,
+            &[(
+                "app.py",
+                "import inspect\n\nimport requests\n\n\nclass Api(requests.Session):\n    pass\n\n\nasync def fetch():\n    session = Api()\n    for name, method in inspect.getmembers(session, inspect.ismethod):\n        if not name.startswith(\"_\"):\n            setattr(session, name, lambda *a, **kw: requests.Response())\n    return session.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "under the names of its methods where another value has the prefix",
+            false,
+            &[(
+                "app.py",
+                "import inspect\n\nimport requests\n\n\nclass Api(requests.Session):\n    pass\n\n\nasync def fetch():\n    session = Api()\n    for name, method in inspect.getmembers(session, inspect.ismethod):\n        if method.__qualname__.startswith(\"on_\"):\n            setattr(session, name, lambda *a, **kw: requests.Response())\n    return session.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "through a saved method of its adapters",
+            false,
+            &[(
+                "app.py",
+                "import requests\n\n\nasync def fetch():\n    session = requests.Session()\n    clear = session.adapters.clear\n    clear()\n    return session.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "beside a saved method that asks its adapters for their names",
+            true,
+            &[(
+                "app.py",
+                "import requests\n\n\nasync def fetch():\n    session = requests.Session()\n    names = session.adapters.keys\n    print(list(names()))\n    return session.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
             "a plain adapter mounted on it",
             true,
             &[

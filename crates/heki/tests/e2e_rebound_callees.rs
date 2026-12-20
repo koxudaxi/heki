@@ -2264,6 +2264,53 @@ async def through_an_alias(url):
 
 async def made_through_an_alias(url):
     Remote().get(url)  # EFF101 [heuristic]
+
+
+async def declared_alias(client: pkg.models.Transport, url):
+    client.get(url)  # EFF101 [heuristic]
+
+
+async def alias_of_an_alias(client: models.Again, url):
+    client.get(url)  # EFF101 [heuristic]
+
+
+async def type_statement(client: pkg.models.Stated, url):
+    client.get(url)  # EFF101 [heuristic]
+
+
+async def alias_of_a_union(client: pkg.models.Maybe, url):
+    if client is not None:
+        client.get(url)  # EFF101 [heuristic]
+
+
+async def alias_in_a_union(client: pkg.models.Transport | None, url):
+    if client is not None:
+        client.get(url)  # EFF101 [heuristic]
+
+
+async def alias_of_a_list(clients: pkg.models.Many, url):
+    for client in clients:
+        client.get(url)  # EFF101 [heuristic]
+
+
+async def alias_in_a_list(clients: list[pkg.models.Transport], url):
+    for client in clients:
+        client.get(url)  # EFF101 [heuristic]
+
+
+def make_alias(value) -> pkg.models.Transport:
+    return value
+
+
+class Keeper:
+    client: pkg.models.Transport
+
+    async def alias_of_an_attribute(self, url):
+        self.client.get(url)  # EFF101 [heuristic]
+
+
+async def alias_of_a_result(value, url):
+    make_alias(value).get(url)  # EFF101 [heuristic]
 "#;
 
 /// A module importing the class from the submodule itself reads the class, also beside reads of
@@ -2273,7 +2320,7 @@ fn a_base_read_off_a_swapped_submodule_is_one_candidate() {
     let direct = r#"import collections.abc
 
 import pkg.models
-from pkg.models import Backend, Group
+from pkg.models import Backend, Group, Maybe, Transport
 
 Named = Backend
 Nested = Group.Inner
@@ -2364,9 +2411,18 @@ async def annotated_item(clients: collections.abc.Iterable[Backend], url):
 
 async def annotated_alias(client: Named, url):
     client.get(url)  # EFF101
+
+
+async def declared_alias(client: Transport, url):
+    client.get(url)  # EFF101
+
+
+async def alias_of_a_union(client: Maybe, url):
+    if client is not None:
+        client.get(url)  # EFF101
 "#;
-    let nested = "\n\nclass Group:\n    class Inner:\n        def get(self, url):\n            time.sleep(1)\n";
-    let models = [IMPORTED_MODELS, nested].concat();
+    let nested = "\n\nclass Group:\n    class Inner:\n        def get(self, url):\n            time.sleep(1)\n\n\nTransport: TypeAlias = Backend\nAgain: TypeAlias = Transport\nMaybe: TypeAlias = Backend | None\nMany: TypeAlias = list[Backend]\ntype Stated = Backend\n";
+    let models = ["from typing import TypeAlias\n", IMPORTED_MODELS, nested].concat();
     let files = |reader: &str, direct: &str, swap: &str, name: &str| {
         check_marks(
             name,

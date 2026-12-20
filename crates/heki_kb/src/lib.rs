@@ -4193,6 +4193,8 @@ mod tests {
         "build_request",
         "send",
     ];
+    /// What the constructor of `httpx.Client` looks up to make the transports it keeps.
+    const HTTPX_INIT_READS: [&str; 2] = ["_init_proxy_transport", "_init_transport"];
     /// What `send` of `requests.Session` looks up on the session, through the redirects it
     /// follows, to the adapter of the URL (requests 2.34, `sessions.py`).
     const REQUESTS_SEND_READS: &[&str] = &[
@@ -4208,10 +4210,13 @@ mod tests {
     /// What `request` of `requests.Session` looks up besides `send`'s.
     const REQUESTS_REQUEST_READS: &[&str] =
         &["merge_environment_settings", "prepare_request", "send"];
-    /// The `delegates_to` of the catalog row of a request method of `httpx.Client` or
+    /// The `delegates_to` of the catalog row of `httpx.Client`, or of a request method of it or
     /// `requests.Session`: `send` reads its own names, `request` (and `stream`) those and its
     /// own, and a verb (`get`) calls `request`.
     fn client_delegates(symbol: &str) -> Option<Vec<String>> {
+        if symbol == "httpx.Client" {
+            return Some(HTTPX_INIT_READS.map(str::to_owned).to_vec());
+        }
         let (class, method) = symbol.rsplit_once('.')?;
         let (send, request): (&[&str], &[&str]) = match class {
             "httpx.Client" => (HTTPX_SEND_READS, HTTPX_REQUEST_READS),
