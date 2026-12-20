@@ -2214,6 +2214,95 @@ fn members_copied_under_computed_names_are_read_in_linear_time() {
     assert_eq!(timed_linear(300, 3_000, timed), (heuristic(), heuristic()));
 }
 
+/// `methods` methods, each handing its `self` on to the one before it, the last one bound by
+/// another class: that class's instances run the first, whose report is heuristic.
+#[test]
+fn methods_handing_their_self_on_are_followed_once_each() {
+    let shape = |methods: usize| {
+        let p = Project::new(&format!("bounds_handed_on_{methods}"));
+        let steps: String = (1..=methods)
+            .map(|i| {
+                let before = i - 1;
+                format!("\n    def step{i}(self):\n        Store.step{before}(self)\n")
+            })
+            .collect();
+        let store = "from functools import cache\n\n\nclass Store:\n    @cache\n    \
+                     def rows(self, key):\n        return [key]\n\n    \
+                     def step0(self):\n        self.rows(1).append(2)\n";
+        let live = format!("class Live:\n    step = Store.step{methods}\n");
+        p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+            .write("m.py", &format!("{store}{steps}\n\n{live}"));
+        p
+    };
+    let found = check_linear(512, shape);
+    let reports: Vec<&Value> = (found.iter().filter(|d| d["rule_code"] == "MUT114"))
+        .map(|d| &d["certainty"])
+        .collect();
+    assert_eq!(reports, ["heuristic"]);
+}
+
+/// A method handing its `self` to the methods of `classes` classes, which as many classes bind,
+/// and as many classes calling a member of their own under a computed name: no pair of classes is
+/// kept, and a computed name is looked up along the class it is read off alone.
+#[test]
+fn methods_many_classes_borrow_hand_their_self_on_in_linear_time() {
+    const STORE: &str = "from functools import cache\n\n\nclass Store:\n    @cache\n    \
+                         def rows(self, key):\n        return [key]\n\n    \
+                         def validate(self):\n        self.rows(1).append(2)\n";
+    let each = |classes: usize, text: &dyn Fn(usize) -> String| -> String {
+        (0..classes).map(text).collect()
+    };
+    let borrowed = |classes: usize| {
+        let fields = each(classes, &|i| {
+            format!("class Field{i}:\n    def validate(self):\n        pass\n")
+        });
+        let calls = each(classes, &|i| format!("        Field{i}.validate(self)\n"));
+        let records = each(classes, &|i| {
+            format!("class Record{i}:\n    validate = Schema.validate\n")
+        });
+        format!(
+            "{STORE}{fields}class Schema(Store):\n    def validate(self):\n        \
+             Store.validate(self)\n{calls}{records}"
+        )
+    };
+    let computed = |classes: usize| {
+        let handlers = each(classes, &|i| {
+            format!(
+                "class Handler{i}(Base):\n    def handle{i}(self):\n        \
+                 Base.run(self)\n\n    def dispatch(self, name):\n        \
+                 getattr(Handler{i}, name)(self)\n"
+            )
+        });
+        format!("{STORE}class Base:\n    def run(self):\n        pass\n{handlers}")
+    };
+    let timed = |label: &str, text: &dyn Fn(usize) -> String, classes: usize| {
+        let p = Project::new(&format!("bounds_borrowed_{label}_{classes}"));
+        p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+            .write("m.py", &text(classes));
+        let args = [
+            "check",
+            "--select",
+            "MUT114",
+            "--output-format",
+            "json",
+            ".",
+        ];
+        let started = std::time::Instant::now();
+        let out = run(&p, &args, &[0, 1]);
+        let elapsed = started.elapsed();
+        let found: Vec<Value> = serde_json::from_slice(&out).unwrap();
+        let reports: Vec<String> = (found.iter())
+            .map(|d| d["certainty"].as_str().unwrap().to_owned())
+            .collect();
+        (reports, elapsed)
+    };
+    let both = |certainty: &str| (vec![certainty.to_owned()], vec![certainty.to_owned()]);
+    let found = timed_linear(300, 3_000, |n| timed("shared", &borrowed, n));
+    assert_eq!(found, both("heuristic"));
+    let found = timed_linear(300, 3_000, |n| timed("computed", &computed, n));
+    assert_eq!(found, both("exact"));
+}
+
 /// The store of its own each read of such a cell sees is found with a fact per block and cell,
 /// within the budget of the comprehension: past it a read sees every value the cell may hold,
 /// here still a `Model`. Each read in the function is of `Model._given`, and so are those of the

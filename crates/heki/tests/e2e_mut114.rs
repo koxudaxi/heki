@@ -6875,6 +6875,42 @@ const TAKEN_ELSEWHERE: &[(&str, &str, &str)] = &[
         "",
         "class Live:\n    export, label = Store.export, \"live\"\n\n    def rows(self, key):\n        return [key]\n",
     ),
+    // A class binding an override that hands its `self` on to the method.
+    (
+        "pkg/handed_on.py",
+        "",
+        "class Sub(Store):\n    def export(self):\n        Store.export(self)\n\n\nclass Live:\n    def rows(self, key):\n        return [key]\n\n    export = Sub.export\n",
+    ),
+    // The same two calls up, through another name of `self`.
+    (
+        "pkg/handed_on_twice.py",
+        "",
+        "class Sub(Store):\n    def export(self):\n        me = self\n        Store.export(me)\n\n\nclass Low(Sub):\n    def export(self):\n        Sub.export(self)\n\n\nclass Live:\n    def rows(self, key):\n        return [key]\n\n    export = Low.export\n",
+    ),
+    // A class deriving from the store binds it: which class runs the override is not kept.
+    (
+        "pkg/handed_on_near.py",
+        "",
+        "class Sub(Store):\n    def export(self):\n        Store.export(self)\n\n\nclass Near(Store):\n    export = Sub.export\n",
+    ),
+    // An override called on an instance of the other class.
+    (
+        "pkg/handed_on_call.py",
+        "",
+        "class Sub(Store):\n    def export(self):\n        Store.export(self)\n\n\nclass Live:\n    def rows(self, key):\n        return [key]\n\n\nSub.export(Live())\n",
+    ),
+    // A function nested in the override hands on its `self`.
+    (
+        "pkg/handed_on_nested.py",
+        "",
+        "class Sub(Store):\n    def export(self):\n        return [Store.export(self) for _ in range(2)]\n\n\nclass Live:\n    def rows(self, key):\n        return [key]\n\n    export = Sub.export\n",
+    ),
+    // Two methods handing their `self` to each other, one of them bound under a computed name.
+    (
+        "pkg/handed_on_in_turn.py",
+        "",
+        "class Sub(Store):\n    def export(self):\n        Store.export(self)\n        Sub.again(self)\n\n    def again(self):\n        Sub.export(self)\n\n\nclass Live:\n    def rows(self, key):\n        return [key]\n\n\ndef borrow(name):\n    setattr(Live, name, getattr(Sub, name))\n",
+    ),
 ];
 
 /// The method has a private name, which the code outside the class writes as the class holds it.
@@ -6930,7 +6966,8 @@ class Live:
 /// `functools.partial` binds it, a read of the method's name, a call the method is passed to
 /// (`functools.wraps`, `map`, a test), a copy of other members by name, a receiver a test or a
 /// class pattern narrows to a `Store`, a method kept to compare it with, also under a computed
-/// name, and bindings under `if TYPE_CHECKING:`, also of a method read outside it.
+/// name, and bindings under `if TYPE_CHECKING:`, also of a method read outside it. Also another
+/// class binding a method that calls this one on a new instance.
 const TAKEN_IN_FAMILY: &str = r#"import functools
 import types
 
@@ -6943,6 +6980,10 @@ class Sub(Store):
         export = Store.export
         export(self)
         super().export()
+
+    def other(self):
+        Store.export(Store())
+        return self
 
 
 def pass_on(store: Store, sub: Sub | None, name: str):
@@ -6991,6 +7032,7 @@ def wrapped(stores: list[Store]):
 
 
 class Commands:
+    other = Sub.other
     label = Store.export.__name__
     if TYPE_CHECKING:
         export = Store.export
@@ -7034,6 +7076,12 @@ fn mut114_a_method_code_hands_a_receiver_of_another_class_has_an_open_receiver()
         ("pkg/decorated_store.py", 10, "heuristic"),
         ("pkg/dotted_store.py", 10, "heuristic"),
         ("pkg/field_store.py", 11, "heuristic"),
+        ("pkg/handed_on.py", 10, "heuristic"),
+        ("pkg/handed_on_call.py", 10, "heuristic"),
+        ("pkg/handed_on_in_turn.py", 10, "heuristic"),
+        ("pkg/handed_on_near.py", 10, "heuristic"),
+        ("pkg/handed_on_nested.py", 10, "heuristic"),
+        ("pkg/handed_on_twice.py", 10, "heuristic"),
         ("pkg/kept.py", 11, "exact"),
         ("pkg/local_name.py", 10, "heuristic"),
         ("pkg/method_type.py", 11, "heuristic"),
