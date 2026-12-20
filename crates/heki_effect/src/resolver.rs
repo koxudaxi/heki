@@ -3447,8 +3447,9 @@ pub struct TakenRead {
     pub name: String,
     /// The class whose instances run it as `self`, by the fqn the module gives it: the class
     /// whose body reads it, the class object a store binds it on, or the class of the object
-    /// the code hands it. `None` where any object may.
-    pub binder: Option<String>,
+    /// the code hands it. The bases of a class without a name of its own (`type(name, bases,
+    /// namespace)`), and none where any object may.
+    pub binder: Vec<String>,
     /// The method of the binder handing on its own `self` (`Store.export(self)`), by qualname:
     /// every other object that runs the method runs the member too
     /// ([`ProjectDecls::members_handed_on`]).
@@ -5922,9 +5923,8 @@ pub struct ProjectDecls {
     alias_names: Metered<FxHashSet<String>, tables::AliasNames>,
     /// The classes that take a member read off a class (`export = Store.export` in a class body,
     /// `Live.export = Store.export`, `Store.export(self)`: [`SparseDecls::taken_reads`]), and the
-    /// reads that hand it to any object, by the name read and the class it is read off
-    /// (canonical): their instances may run the method the lookup of the name along that
-    /// class's MRO finds ([`Self::bound_elsewhere`]).
+    /// reads that hand it to any object, by the name and the class of the method the read finds
+    /// ([`Self::members_taken`]): their instances may run it ([`Self::bound_elsewhere`]).
     taken_members: Metered<TakenMembers, tables::TakenMembers>,
     /// Every project class deriving (transitively) from `TypedDict`.
     typed_dicts: Metered<FxHashSet<String>, tables::TypedDicts>,
@@ -6994,7 +6994,6 @@ impl ProjectDecls {
         let mut returning_names = FxHashSet::default();
         let mut binding_names = FxHashSet::default();
         let mut alias_names = FxHashSet::default();
-        let mut taken_members = TakenMembers::default();
         let mut pytest_modules: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let plugins = fixtures::plugin_modules(out.modules.values().map(|m| &**m));
         for m in out.modules.values() {
@@ -7049,24 +7048,6 @@ impl ProjectDecls {
             subs.sort();
             subs.dedup();
         }
-        // Only a name some project class defines a method under is asked about, and any name.
-        let mut methods: FxHashSet<Cow<'_, str>> = (out.modules.values())
-            .flat_map(|m| m.functions.keys())
-            .filter(|qualname| qualname.contains('.'))
-            .map(|qualname| mangling::member_name(qualname))
-            .collect();
-        methods.insert(Cow::Borrowed(""));
-        for m in out.modules.values() {
-            let reads =
-                (m.sparse.iter()).flat_map(|s| s.taken_reads.iter().chain(&s.taken_by_type));
-            for read in reads.filter(|r| methods.contains(r.name.as_str())) {
-                let by_holder = taken_members.entry(read.name.clone()).or_default();
-                (by_holder.entry(out.canonical(&read.holder)).or_default()).push(TakenMember {
-                    binder: read.binder.as_deref().map(|b| out.canonical(b)),
-                    by: Asker::of(m.test_module),
-                });
-            }
-        }
         self.production_subclasses = (subclasses.iter())
             .filter(|(_, subs)| subs.iter().any(|c| in_tests.contains(c)))
             .map(|(class, subs)| {
@@ -7080,7 +7061,6 @@ impl ProjectDecls {
         self.returning_names = Metered::new(returning_names);
         self.binding_names = Metered::new(binding_names);
         self.alias_names = Metered::new(alias_names);
-        self.taken_members = Metered::new(taken_members);
         // Before the indexes below: `Self::value_classes` of a family's class reads it.
         self.families = Metered::new(self.family_members());
         self.forget_class_reads();
@@ -7108,9 +7088,19 @@ impl ProjectDecls {
         .collect();
         self.forget_class_reads();
         // Before the indexes below: what a class's instances hold reads who runs its methods.
+        let mut taken_members = TakenMembers::default();
+        for (name, holder, read, m) in self.members_taken() {
+            let by_holder = taken_members.entry(name).or_default();
+            (by_holder.entry(holder).or_default()).push(TakenMember {
+                binder: read.binder.iter().map(|b| self.canonical(b)).collect(),
+                by: Asker::of(m.test_module),
+            });
+        }
+        self.taken_members = Metered::new(taken_members);
         for (name, holder, by) in self.members_handed_on() {
             let by_holder = self.taken_members.entry(name).or_default();
-            (by_holder.entry(holder).or_default()).push(TakenMember { binder: None, by });
+            let binder = Vec::new();
+            (by_holder.entry(holder).or_default()).push(TakenMember { binder, by });
         }
         for binders in (self.taken_members.values_mut()).flat_map(FxHashMap::values_mut) {
             binders.sort_by(|a, b| {
@@ -7158,6 +7148,43 @@ impl ProjectDecls {
         }
     }
 
+    /// The members the project's modules take off a class ([`TakenRead`]), each with the read and
+    /// its module: the method the read finds ([`Self::method_held`]), by the name and the class
+    /// defining it, or any member of the class read from, by an empty name.
+    fn members_taken(&self) -> impl Iterator<Item = (String, String, &TakenRead, &ModuleDecls)> {
+        let reads = self.modules.values().flat_map(|m| {
+            let reads = m
+                .sparse
+                .iter()
+                .flat_map(|s| s.taken_reads.iter().chain(&s.taken_by_type));
+            reads.map(move |read| (m, read))
+        });
+        reads.filter_map(|(m, read)| {
+            let holder = self.canonical(&read.holder);
+            if read.name.is_empty() {
+                return Some((String::new(), holder, read, &**m));
+            }
+            let method = self.method_held(holder, &read.name)?;
+            let name = mangling::member_name(&method.qualname).into_owned();
+            Some((name, class_of(&method), read, &**m))
+        })
+    }
+
+    /// The method reading `name` off the class `class` finds along its MRO, through the names
+    /// class bodies bind to a method: of the same class or of one of its module (`export_data =
+    /// export`, [`Self::own_binding`]), or of a class of another module ([`Self::class_alias`]).
+    fn method_held(&self, mut class: String, name: &str) -> Option<FuncKey> {
+        let mut name = name.to_owned();
+        for _ in 0..MAX_ALIAS_CHASE {
+            let Some((named, _)) = self.class_alias(&class, &name, Asker::Tests) else {
+                break;
+            };
+            let (of, attr) = named.rsplit_once('.')?;
+            (class, name) = (self.canonical(of), attr.to_owned());
+        }
+        self.mro_method(&class, &name)
+    }
+
     /// The members, by name and holder, that a method some object outside its own family runs
     /// hands its `self` on to ([`TakenRead::handed_by`]), and the code that sees it: with `export =
     /// Sub.export` in `class Live:`, a `Live` runs what `Sub.export` calls as
@@ -7165,18 +7192,12 @@ impl ProjectDecls {
     /// not kept, so each member is taken for any object, also where the only borrower of
     /// `Sub.export` derives from `Store`.
     fn members_handed_on(&self) -> Vec<(String, String, Asker)> {
-        let mut handing: FxHashMap<FuncKey, Vec<(&str, String, Asker)>> = FxHashMap::default();
-        for m in self.modules.values() {
-            let reads =
-                (m.sparse.iter()).flat_map(|s| s.taken_reads.iter().chain(&s.taken_by_type));
-            for read in reads.filter(|r| self.taken_members.contains_key(&r.name)) {
-                let Some(qualname) = read.handed_by.clone() else {
-                    continue;
-                };
+        let mut handing: FxHashMap<FuncKey, Vec<(String, String, Asker)>> = FxHashMap::default();
+        for (name, holder, read, m) in self.members_taken() {
+            if let Some(qualname) = read.handed_by.clone() {
                 let module = m.module_name.clone();
                 let handed = handing.entry(FuncKey { module, qualname }).or_default();
-                let holder = self.canonical(&read.holder);
-                handed.push((&read.name, holder, Asker::of(m.test_module)));
+                handed.push((name, holder, Asker::of(m.test_module)));
             }
         }
         let mut by_class: FxHashMap<String, Vec<&FuncKey>> = FxHashMap::default();
@@ -7220,7 +7241,7 @@ impl ProjectDecls {
             // Unmetered: the walk ends, visiting every method once.
             let budget = Budget::unmetered("members handed on");
             let _ = reach(&budget, borrowed, next, |method| {
-                out.extend(handed(method).map(|(n, h, _)| ((*n).to_owned(), h.clone(), asker)));
+                out.extend(handed(method).map(|(n, h, _)| (n.clone(), h.clone(), asker)));
                 Visit::<()>::Expand
             });
         }
@@ -7229,7 +7250,7 @@ impl ProjectDecls {
 
     /// Whether `taken` runs the member on an object that need not derive from the class `owner`.
     fn runs_outside(&self, taken: &TakenMember, owner: &str) -> bool {
-        (taken.binder.as_ref()).is_none_or(|b| !self.mro(b).iter().any(|c| c == owner))
+        !(taken.binder.iter()).any(|b| self.mro(b).iter().any(|c| c == owner))
     }
 
     /// [`Self::changed_paths`].
@@ -12826,11 +12847,12 @@ impl ProjectDecls {
 
     /// Whether code `asker` names takes the method `qualname` of `module` for a project class
     /// outside the family of the project class `owner` (`owner`, its subclasses), or for any
-    /// object, reading it off a class of that family whose lookup finds it ([`Self::taken_members`]:
-    /// `export = Store.export` in a class body, also wrapped in `staticmethod`, a store of it on
-    /// another class, `Store.export(live)`, or any member, `getattr(Store, name)`), or takes so
-    /// a method that hands its `self` on to it ([`Self::members_handed_on`]): the method then
-    /// runs on instances of a class that need not derive from `owner`.
+    /// object, reading it off a class of that family under any name that finds it
+    /// ([`Self::taken_members`]: `export = Store.export` in a class body, also wrapped in
+    /// `staticmethod`, a store of it on another class, `Store.export(live)`, or any member,
+    /// `getattr(Store, name)`), or takes so a method that hands its `self` on to it
+    /// ([`Self::members_handed_on`]): the method then runs on instances of a class that need not
+    /// derive from `owner`.
     pub(crate) fn bound_elsewhere(
         &self,
         owner: &str,
@@ -12839,23 +12861,20 @@ impl ProjectDecls {
         asker: Asker,
     ) -> bool {
         let name = mangling::member_name(qualname);
-        let named = [name.as_ref(), ""].map(|name| {
+        let taken = |name: &str, holder: &str| {
             self.read(|k| k.note(KeyKind::TakenMember, name));
-            self.taken_members.get(name)
-        });
-        if named.iter().all(Option::is_none) {
-            return false;
-        }
-        let mut family = std::iter::once(owner.to_owned()).chain(self.subclasses_of(owner, asker));
-        family.any(|holder| {
-            let mut binders = (named.iter().flatten())
-                .filter_map(|by_holder| by_holder.get(&holder))
-                .flatten()
-                .filter(|t| stores::sees(t.by, asker));
-            binders.any(|t| self.runs_outside(t, owner))
-                && (self.mro_method(&holder, &name))
-                    .is_some_and(|k| k.module == module && k.qualname == qualname)
-        })
+            let takers = (self.taken_members.get(name)).and_then(|by_holder| by_holder.get(holder));
+            (takers.into_iter().flatten())
+                .any(|t| stores::sees(t.by, asker) && self.runs_outside(t, owner))
+        };
+        let with_any = |holder: &str| {
+            let finds = |k: FuncKey| k.module == module && k.qualname == qualname;
+            taken("", holder) && self.mro_method(holder, &name).is_some_and(finds)
+        };
+        taken(&name, owner)
+            || with_any(owner)
+            || (self.taken_members.contains_key("")
+                && (self.subclasses_of(owner, asker).iter()).any(|holder| with_any(holder)))
     }
 
     /// The method `name` defined directly in project class `class`.
@@ -22746,15 +22765,15 @@ struct SuperLookup {
     rebound: bool,
 }
 
-/// The classes that take a member read off a class, by the name read and the class read from
+/// The classes that take a member read off a class, by the member's name and class
 /// ([`ProjectDecls::taken_members`]).
 type TakenMembers = FxHashMap<String, FxHashMap<String, Vec<TakenMember>>>;
 
 /// A class that takes a member read off a class ([`ProjectDecls::taken_members`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct TakenMember {
-    /// The class whose instances run it, by fqn ([`TakenRead::binder`]); `None` for any object.
-    binder: Option<String>,
+    /// The classes the object running it derives from, by fqn ([`TakenRead::binder`]).
+    binder: Vec<String>,
     /// The code whose runs see the binding: that of a test module, or all code.
     by: Asker,
 }
