@@ -14,6 +14,8 @@
 //!   `class Exit(IntEnum)`), or the result of a project function that reports and returns an
 //!   exit status.
 
+use std::borrow::Cow;
+
 use crate::consumption::resolve_inst;
 use crate::resolver::HandedPart;
 use crate::{Callee, TypeCtx, Val};
@@ -171,7 +173,8 @@ fn handed_back_root(
 ) -> VarId {
     let val = |v: VarId| types.get(&v);
     let method_callee = |recv: VarId, method: &str| tcx.resolve_method(types.get(&recv), method);
-    let partial = |v: VarId| tcx.partial_object(types, &|v| shape.inst(v), v);
+    let partial =
+        |v: VarId| tcx.partial_object(&|v| types.get(&v).map(Cow::Borrowed), &|v| shape.inst(v), v);
     let mut v = shape.copy_root(v);
     for _ in 0..MAX_HANDED_BACK {
         let handed = (shape.inst(v))

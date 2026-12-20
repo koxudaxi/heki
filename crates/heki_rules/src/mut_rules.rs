@@ -2653,6 +2653,10 @@ struct Matchers {
     /// The literal entries without a module part (`pkg.mod.Store.add`, `add`), by their last
     /// name: they name the functions whose qualname ends in it, in either spelling.
     by_last: FxHashMap<String, Vec<usize>>,
+    /// The entries `<stem>.*` of a literal stem without a module part (`pkg.mod.Store.*`), by the
+    /// last name of the stem: each name they match starts with the stem, so that name is one of
+    /// the function's module or of its qualname, in either spelling.
+    by_stem: FxHashMap<String, Vec<usize>>,
     /// The other entries.
     rest: Vec<usize>,
 }
@@ -2661,6 +2665,7 @@ struct Matchers {
 enum MatcherKey<'m> {
     Module(&'m str),
     Last(&'m str),
+    Stem(&'m str),
     Any,
 }
 
@@ -2681,6 +2686,12 @@ impl Matchers {
                         .or_default()
                         .push(position);
                 }
+                MatcherKey::Stem(last) => {
+                    out.by_stem
+                        .entry(last.to_owned())
+                        .or_default()
+                        .push(position);
+                }
                 MatcherKey::Any => out.rest.push(position),
             }
         }
@@ -2691,17 +2702,23 @@ impl Matchers {
     /// The positions of the entries that can name `key` (some more than once), the others never
     /// naming it ([`FunctionMatcher::encloses`]): a literal entry names the function by its last
     /// name, a function or class holding it by a name of its qualname, its module by the last
-    /// name of the module.
+    /// name of the module; an entry `<stem>.*` also by a package holding the module.
     fn candidates(&self, key: &FuncKey) -> Vec<usize> {
         let mut out: Vec<usize> = (self.by_module.get(&key.module).into_iter().flatten())
             .copied()
             .collect();
-        if !self.by_last.is_empty() {
+        if !self.by_last.is_empty() || !self.by_stem.is_empty() {
+            let mut add = |entries: &FxHashMap<String, Vec<usize>>, name: &str| {
+                out.extend(entries.get(name).into_iter().flatten());
+            };
             let module_last = key.module.rsplit('.').next().unwrap_or(&key.module);
-            let mut add = |name: &str| out.extend(self.by_last.get(name).into_iter().flatten());
-            add(module_last);
+            add(&self.by_last, module_last);
+            (key.module.split('.')).for_each(|name| add(&self.by_stem, name));
             for qualname in qualname_spellings(&key.qualname).take(2) {
-                qualname.split('.').for_each(&mut add);
+                for name in qualname.split('.') {
+                    add(&self.by_last, name);
+                    add(&self.by_stem, name);
+                }
             }
         }
         out.extend(&self.rest);
@@ -3216,7 +3233,8 @@ impl FunctionMatcher {
     }
 
     /// What the [`Matchers`] index files the entry under: the module of a literal module part,
-    /// the last name of a literal text without one, or neither (tried for every function).
+    /// the last name of a literal text without one, or of the literal stem of `<stem>.*`, or
+    /// none of them (tried for every function).
     fn index_key(&self) -> MatcherKey<'_> {
         let plain = self.outside.is_none()
             && self.method.is_empty()
@@ -3229,6 +3247,9 @@ impl FunctionMatcher {
                 let text = self.whole.name().text();
                 MatcherKey::Last(text.rsplit('.').next().unwrap_or(text))
             }
+            None => (self.whole.name().literal_stem()).map_or(MatcherKey::Any, |stem| {
+                MatcherKey::Stem(stem.rsplit('.').next().unwrap_or(stem))
+            }),
             _ => MatcherKey::Any,
         }
     }
@@ -9420,12 +9441,22 @@ mod matcher_index_tests {
             "pkg.store.Store",
             "pkg.store",
             "store",
+            "pkg.*",
+            "pkg.store.*",
+            "store.*",
+            "pkg.store.Store.*",
+            "Store.add.*",
+            "Store.__run.*",
+            "Store._Store__run.*",
+            "vendor.*",
+            "pkg.s*.*",
         ];
         let list: Vec<FunctionMatcher> = (texts.iter())
             .map(|t| FunctionMatcher::place(t, "test").unwrap())
             .collect();
         let matchers = Matchers::new(list.clone());
         assert!(!matchers.by_module.is_empty() && !matchers.by_last.is_empty());
+        assert!(!matchers.by_stem.is_empty());
         for (module, qualname) in [
             ("pkg.store", "Store.add"),
             ("pkg.store", "Store.add.inner"),
@@ -9439,6 +9470,8 @@ mod matcher_index_tests {
             ("pkg.store", "<module>"),
             ("pkg.store", "Store.add.<locals>.inner"),
             ("pkg.store.sub", "helper"),
+            ("pkg.store", "Store.__run.<locals>.<lambda>"),
+            ("vendor.pkg.store", "Store.add"),
         ] {
             let key = FuncKey {
                 module: module.to_owned(),

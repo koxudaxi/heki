@@ -753,6 +753,16 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
     out
 }
 
+/// The names a class has.
+#[derive(Default)]
+struct ClassNames<'a> {
+    names: FxHashSet<&'a str>,
+    /// Whether the code may give the class any attribute: it or a project base stores attributes
+    /// heki cannot name, or the code writes names computed at run time on objects typed with one
+    /// of them (which may be instances of the class).
+    unnamed: bool,
+}
+
 /// What the entries are matched against: the project's functions and classes, and the names
 /// the classes have.
 struct ProjectNames<'a> {
@@ -783,7 +793,10 @@ struct ProjectNames<'a> {
     strict: bool,
     /// The names each class has ([`Self::names_of`]), found once, without and with the keys only
     /// read.
-    names: [FxHashMap<String, FxHashSet<&'a str>>; 2],
+    names: [FxHashMap<String, ClassNames<'a>>; 2],
+    /// The names each class gives its instances and subclasses itself, found once: every class
+    /// below it has them too.
+    own_names: FxHashMap<String, ClassNames<'a>>,
     /// The top-level modules of the analyzed files.
     project_modules: FxHashSet<&'a str>,
     /// The modules of the analyzed files and the packages holding them, namespace packages
@@ -1013,6 +1026,7 @@ impl<'a> ProjectNames<'a> {
             computed,
             strict: cx.config.lint.unmatched_contract_entries == Some(UnmatchedEntries::Error),
             names: Default::default(),
+            own_names: FxHashMap::default(),
             function_forms: None,
             class_forms: None,
             nearest_left: NearestBudget(
@@ -1216,15 +1230,6 @@ impl<'a> ProjectNames<'a> {
         picked
     }
 
-    /// Whether the code may give `class` any attribute: it or a project base stores attributes
-    /// heki cannot name, or the code writes names computed at run time on objects typed with
-    /// one of them (which may be instances of `class`).
-    fn has_unnamed(&self, cx: &CheckContext<'a>, class: &str) -> bool {
-        std::iter::once(class.to_owned())
-            .chain(cx.decls.ancestors_of(class))
-            .any(|c| self.computed.contains(c.as_str()) || cx.decls.adds_unnamed_attrs(&c))
-    }
-
     /// The names `class` has: those it and its project bases declare, and those the code
     /// accesses on objects typed with it. A `__dict__` key the code only reads counts when
     /// `with_dict_reads`.
@@ -1233,18 +1238,25 @@ impl<'a> ProjectNames<'a> {
         cx: &CheckContext<'a>,
         class: &str,
         with_dict_reads: bool,
-    ) -> &FxHashSet<&'a str> {
+    ) -> &ClassNames<'a> {
         let found = usize::from(with_dict_reads);
         if !self.names[found].contains_key(class) {
-            let mut names: FxHashSet<&str> = FxHashSet::default();
+            let mut has = ClassNames::default();
             for c in std::iter::once(class.to_owned()).chain(cx.decls.ancestors_of(class)) {
-                names.extend(cx.decls.declared_names(&c));
+                let own = (self.own_names.entry(c)).or_insert_with_key(|c| ClassNames {
+                    names: cx.decls.declared_names(c).into_iter().collect(),
+                    unnamed: self.computed.contains(c.as_str()) || cx.decls.adds_unnamed_attrs(c),
+                });
+                has.names.extend(&own.names);
+                has.unnamed |= own.unnamed;
             }
-            names.extend(self.accessed.get(class).into_iter().flatten().copied());
+            has.names
+                .extend(self.accessed.get(class).into_iter().flatten());
             if with_dict_reads {
-                names.extend(self.dict_read.get(class).into_iter().flatten().copied());
+                has.names
+                    .extend(self.dict_read.get(class).into_iter().flatten());
             }
-            self.names[found].insert(class.to_owned(), names);
+            self.names[found].insert(class.to_owned(), has);
         }
         &self.names[found][class]
     }
@@ -1761,13 +1773,13 @@ fn attribute_writes<'t, 'a>(
         let mut selected: Vec<(&String, &'a str)> = Vec::new();
         let mut unnamed = false;
         for class in family {
-            let has = names.names_of(cx, class, with_dict_reads).clone();
+            let has = names.names_of(cx, class, with_dict_reads);
             selected.extend(
-                (has.into_iter())
+                (has.names.iter())
                     .filter(|n| target.matches_attr(n))
-                    .map(|n| (class, n)),
+                    .map(|n| (class, *n)),
             );
-            unnamed |= names.has_unnamed(cx, class);
+            unnamed |= has.unnamed;
         }
         if unnamed && !names.strict {
             named_at_run_time = true;
@@ -2370,7 +2382,7 @@ fn glob_holder_named(
 /// project class, and its attribute part a name of the class family ([`ProjectNames::names_of`]).
 /// A glob attribute part needs the class only, and a glob class part what holds it
 /// ([`glob_holder_named`]). An entry target is judged by its attribute. A family the code gives
-/// attributes named at run time ([`ProjectNames::has_unnamed`]) may have any: the entry names
+/// attributes named at run time ([`ClassNames::unnamed`]) may have any: the entry names
 /// something unless the contracts are strict ([`ProjectNames::strict`]).
 fn judge_attribute<'a>(
     cx: &CheckContext<'a>,
@@ -2408,6 +2420,7 @@ fn judge_attribute<'a>(
             let fqn = names.classes[i].fqn.clone();
             if names
                 .names_of(cx, &fqn, with_dict_reads)
+                .names
                 .iter()
                 .any(|n| target.matches_attr(n))
             {
@@ -2423,11 +2436,11 @@ fn judge_attribute<'a>(
     let mut named_at_run_time = false;
     for class in family {
         let has = names.names_of(cx, class, with_dict_reads);
-        if has.iter().any(|n| target.matches_attr(n)) {
+        if has.names.iter().any(|n| target.matches_attr(n)) {
             return Ok(None);
         }
-        known.extend(has.iter().copied());
-        named_at_run_time |= names.has_unnamed(cx, class);
+        known.extend(&has.names);
+        named_at_run_time |= has.unnamed;
     }
     if named_at_run_time && !names.strict {
         return Ok(None);

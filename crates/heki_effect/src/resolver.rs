@@ -790,8 +790,16 @@ pub fn module_prefix(name: &str, mut is_module: impl FnMut(&str) -> bool) -> Opt
         if is_module(&name[..end]) {
             return Some(&name[..end]);
         }
-        end = name[..end].rfind('.')?;
+        // The parts of a name are a few bytes long, where a search made for long text costs
+        // more than it saves.
+        end = name.as_bytes()[..end].iter().rposition(|b| *b == b'.')?;
     }
+}
+
+/// `holder.name`. Each step of a chase of a name builds one, so it is joined rather than
+/// formatted.
+fn member_fqn(holder: &str, name: &str) -> String {
+    [holder, ".", name].concat()
 }
 
 pub use heki_semantic::{RootPackage, loaded_module, resolve_relative_module};
@@ -5686,12 +5694,76 @@ pub struct DerivedPasses {
     completed: DerivedDecls,
 }
 
+/// The project modules by name, read as the map they are kept in but for [`Self::get`].
+#[derive(Debug, Default)]
+struct ModuleTable {
+    by_name: Metered<FxHashMap<String, Arc<ModuleDecls>>, tables::Modules>,
+    /// A bit for each name in the table ([`Self::bit`]); empty without one. A bit a removed
+    /// module set stays.
+    names: Vec<u64>,
+}
+
+impl ModuleTable {
+    /// The words of [`Self::names`]: 4 KiB, where a few thousand modules leave most bits unset.
+    const WORDS: usize = 512;
+
+    /// The module `name`. Resolving a dotted name asks for each prefix of it
+    /// ([`module_prefix`]), and most are no module: their bit says so without hashing the name.
+    #[inline]
+    fn get(&self, name: &str) -> Option<&Arc<ModuleDecls>> {
+        let (word, bit) = Self::bit(name);
+        if self.names.get(word).copied().unwrap_or(0) & bit == 0 {
+            // A read of the table like any other, for the shapes that compare its reads.
+            tables::Modules::count(1);
+            return None;
+        }
+        self.by_name.get(name)
+    }
+
+    fn insert(&mut self, module: Arc<ModuleDecls>) {
+        let (word, bit) = Self::bit(&module.module_name);
+        self.names.resize(Self::WORDS, 0);
+        self.names[word] |= bit;
+        self.by_name.insert(module.module_name.clone(), module);
+    }
+
+    fn remove(&mut self, name: &str) -> Option<Arc<ModuleDecls>> {
+        self.by_name.remove(name)
+    }
+
+    /// The word and the bit of `name`, from its length and its last four bytes.
+    fn bit(name: &str) -> (usize, u64) {
+        let tail = name.as_bytes().last_chunk().copied().unwrap_or_default();
+        let mixed = u64::from(u32::from_le_bytes(tail) ^ (name.len() as u32).rotate_right(8))
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        ((mixed >> 55) as usize, 1 << ((mixed >> 49) & 63))
+    }
+}
+
+impl std::ops::Deref for ModuleTable {
+    type Target = Metered<FxHashMap<String, Arc<ModuleDecls>>, tables::Modules>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.by_name
+    }
+}
+
+impl FromIterator<Arc<ModuleDecls>> for ModuleTable {
+    fn from_iter<I: IntoIterator<Item = Arc<ModuleDecls>>>(modules: I) -> Self {
+        let mut out = Self::default();
+        for m in modules {
+            out.insert(m);
+        }
+        out
+    }
+}
+
 /// Declarations of every project module plus derived indexes.
 #[derive(Debug, Default)]
 pub struct ProjectDecls {
     /// Shared with the index's file summaries and the other passes: one copy of each module's
     /// declarations.
-    modules: Metered<FxHashMap<String, Arc<ModuleDecls>>, tables::Modules>,
+    modules: ModuleTable,
     /// Each name the modules' pytest declarations mention, with those modules, sorted
     /// ([`fixtures::PytestDecls::names`]), the modules whose calls of a name bound to
     /// `parametrize` in another module name a parameter ([`fixtures::aliased_parametrize`]),
@@ -6239,6 +6311,27 @@ struct Followed {
     opened: bool,
 }
 
+/// Where the chase of `fqn` that found `found` ended: at the name itself where it names nothing
+/// heki may read ([`Chase::Values`], [`Chase::Held`]); and [`Followed::opened`].
+fn chase_end(fqn: &str, found: Option<Followed>) -> (String, bool) {
+    let opened = found.as_ref().is_some_and(|found| found.opened);
+    let name = found.map_or_else(|| fqn.to_owned(), |found| found.name);
+    (name, opened)
+}
+
+/// What a name gives where code reads it ([`ProjectDecls::object_or_paths`]).
+pub(crate) struct NamedObject {
+    /// The value when the module or class body binds the name last to different objects on
+    /// different paths ([`ModuleDecls::alias_paths`], [`ProjectDecls::class_aliases`]): one of
+    /// them, each through [`ProjectDecls::object_named`], a definition of the module or class as
+    /// the object its statement made.
+    pub(crate) on_paths: Option<Ty>,
+    /// The object the name stands for otherwise ([`ProjectDecls::object_named`]).
+    pub(crate) object: String,
+    /// [`Followed::opened`].
+    opened: bool,
+}
+
 /// `a`, `a.b`, and `a.b.c` of `a.b.c`.
 fn dotted_prefixes(name: &str) -> impl Iterator<Item = &str> {
     name.match_indices('.')
@@ -6351,11 +6444,10 @@ impl OnPaths {
 
 impl ProjectDecls {
     pub fn new(modules: impl IntoIterator<Item = impl Into<Arc<ModuleDecls>>>) -> Self {
-        let mut out = Self::default();
-        for m in modules {
-            let m = m.into();
-            out.modules.insert(m.module_name.clone(), m);
-        }
+        let mut out = Self {
+            modules: modules.into_iter().map(Into::into).collect(),
+            ..Self::default()
+        };
         out.rebuild_indexes();
         out
     }
@@ -6401,9 +6493,7 @@ impl ProjectDecls {
         // Every field: a new one is either derived from the modules, and kept in
         // `DerivedDecls`, or an answer kept per lookup, which new declarations start without.
         Self {
-            modules: (modules.into_iter())
-                .map(|m| (m.module_name.clone(), m))
-                .collect(),
+            modules: modules.into_iter().collect(),
             pytest_modules,
             subclasses,
             production_subclasses,
@@ -6485,8 +6575,7 @@ impl ProjectDecls {
     /// Replace (or add) one module's declarations; the derived indexes are rebuilt because a
     /// base may be canonicalized through any module.
     pub fn replace(&mut self, decls: impl Into<Arc<ModuleDecls>>) {
-        let decls = decls.into();
-        self.modules.insert(decls.module_name.clone(), decls);
+        self.modules.insert(decls.into());
         self.rebuild_indexes();
     }
 
@@ -7056,7 +7145,14 @@ impl ProjectDecls {
     /// ([`Self::param_stored`]): a call through the name reads it as one candidate, for a call
     /// in the code `asker` names.
     pub(crate) fn import_param_stored(&self, m: &ModuleDecls, name: &str, asker: Asker) -> bool {
-        self.param_stored(&format!("{}.{name}", m.module_name), asker)
+        self.param_stored(&m.module_name, name, asker)
+    }
+
+    /// Whether a store through a parameter binds the submodule `fqn` on its package
+    /// ([`Self::param_stored`]), for a call in the code `asker` names.
+    fn submodule_param_stored(&self, fqn: &str, asker: Asker) -> bool {
+        fqn.rsplit_once('.')
+            .is_some_and(|(package, name)| self.param_stored(package, name, asker))
     }
 
     /// [`Self::import_param_stored`] for an import name the module alias `alias` of `m` read its
@@ -7379,7 +7475,9 @@ impl ProjectDecls {
                 }
                 continue;
             };
-            let stored = |attr: &str| self.bound_on_class(c, attr, asker);
+            // The class of the name ([`Self::class`]): no class is read of an unread module.
+            let declared = (!m.unread).then_some(decl.as_ref());
+            let stored = |attr: &str| self.bound_on_declared((c, declared), attr, asker);
             let rebinds_name = || {
                 stored(name)
                     || *untyped.get_or_init(|| self.callable_stored_untyped(name, asker))
@@ -8456,12 +8554,7 @@ impl ProjectDecls {
     /// [`Self::chase`], and whether it went past an import name another module stores into
     /// ([`Followed::opened`]).
     fn chased(&self, fqn: &str, how: Chase) -> (String, bool) {
-        let found = self.follow(fqn, how);
-        let opened = found.as_ref().is_some_and(|found| found.opened);
-        (
-            found.map_or_else(|| fqn.to_owned(), |found| found.name),
-            opened,
-        )
+        chase_end(fqn, self.follow(fqn, how))
     }
 
     /// [`Self::chase`]: `None` only for [`Chase::Values`] and [`Chase::Held`]. A module alias
@@ -8492,7 +8585,7 @@ impl ProjectDecls {
                 }
                 // A store through a parameter handed the package: a call through it alone reads
                 // it ([`Self::param_stored`]).
-                opened |= objects && self.param_stored(&m.module_name, how.asker());
+                opened |= objects && self.submodule_param_stored(&m.module_name, how.asker());
                 break;
             }
             let (first, tail) = match rest.split_once('.') {
@@ -8520,12 +8613,12 @@ impl ProjectDecls {
             // ([`Self::param_stored`]).
             let param_stored = |target: &str| {
                 self.import_param_stored(m, first, how.asker())
-                    || (tail.is_some() && self.param_stored(target, how.asker()))
+                    || (tail.is_some() && self.submodule_param_stored(target, how.asker()))
             };
             let target = match m.imports.get(first) {
                 Some(_) if values && m.fixed_import(first).is_none() => return None,
                 Some(_) if held && rebound() => return None,
-                // Another binding of the name on another path: one of them ([`Self::named_on_paths`]).
+                // Another binding of the name on another path: one of them ([`NamedObject::on_paths`]).
                 Some(_) if m.alias_paths.contains_key(first) => break,
                 Some(target) if held && swapped(target) => return None,
                 Some(target) => {
@@ -8593,7 +8686,7 @@ impl ProjectDecls {
                 }
             };
             let next = match tail {
-                Some(t) => format!("{target}.{t}"),
+                Some(t) => member_fqn(target, t),
                 None => target.clone(),
             };
             if next == cur {
@@ -8749,7 +8842,7 @@ impl ProjectDecls {
     /// [`Self::import_name_stored`]), for a read in the code `asker` names: it is then no longer
     /// the object its module binds.
     fn alias_rebound(&self, module: &str, name: &str, asker: Asker) -> bool {
-        self.rebound_elsewhere_canonical(&format!("{module}.{name}"), asker)
+        self.rebound_elsewhere_canonical(&member_fqn(module, name), asker)
     }
 
     /// The object the name `fqn` stands for: through re-exports, as [`Self::canonical`], and
@@ -8775,7 +8868,11 @@ impl ProjectDecls {
     /// [`Self::named_through`], and whether the chase went past an import name another module
     /// stores into ([`Followed::opened`]).
     fn followed_through(&self, fqn: &str, how: Chase) -> (String, bool) {
-        let (named, opened) = self.chased(fqn, how);
+        self.past_class_body(self.chased(fqn, how), how)
+    }
+
+    /// [`Self::followed_through`] of a name chased already ([`Self::chased`]).
+    fn past_class_body(&self, (named, opened): (String, bool), how: Chase) -> (String, bool) {
         match self.class_aliased(&named, how.asker()) {
             Some(target) => {
                 let (named, again) = self.chased(&target, how);
@@ -8798,20 +8895,31 @@ impl ProjectDecls {
             .map(|(named, _)| named.into_owned())
     }
 
-    /// The value the name `fqn` gives when its module or class body binds it last to different
-    /// objects on different paths ([`ModuleDecls::alias_paths`], [`Self::class_aliases`]): one
-    /// of them, each through [`Self::object_named`], a definition of the module or class as the
-    /// object its statement made. For a read in the code `asker` names.
-    pub(crate) fn named_on_paths(&self, fqn: &str, asker: Asker) -> Option<Ty> {
+    /// What the name `fqn` gives where code reads it, for a read in the code `asker` names: both
+    /// answers read one chase of the name.
+    pub(crate) fn object_or_paths(&self, fqn: &str, asker: Asker) -> NamedObject {
+        let how = Chase::Objects(asker);
+        let found = self.follow(fqn, how);
+        let on_paths = found.as_ref().and_then(|f| self.named_on_paths(f, asker));
+        let (object, opened) = self.past_class_body(chase_end(fqn, found), how);
+        NamedObject {
+            on_paths,
+            object,
+            opened,
+        }
+    }
+
+    /// [`NamedObject::on_paths`] of a name whose chase ([`Chase::Objects`]) found `found`.
+    fn named_on_paths(&self, found: &Followed, asker: Asker) -> Option<Ty> {
         let Followed {
             name: named,
             definition,
             ..
-        } = self.follow(fqn, Chase::Objects(asker))?;
-        if definition {
+        } = found;
+        if *definition {
             return None;
         }
-        let (m, rest) = self.split_module(&named)?;
+        let (m, rest) = self.split_module(named)?;
         if let Some(objects) = m.alias_paths.get(rest) {
             let objects = objects.iter().map(|o| {
                 let definition = o
@@ -8845,17 +8953,17 @@ impl ProjectDecls {
 
     /// The value the name `fqn` gives: a project global holding an instance is that instance,
     /// a module alias the object it names, a name bound to different objects on different paths
-    /// one of them ([`Self::named_on_paths`]), anything else the object of that name. For a read
+    /// one of them ([`NamedObject::on_paths`]), anything else the object of that name. For a read
     /// in the code `asker` names.
     /// Past an import name another module stores into, the value is one candidate
     /// ([`Followed::opened`]).
     pub(crate) fn named_ty(&self, fqn: &str, asker: Asker) -> Ty {
-        let (named, opened) = self.followed_through(fqn, Chase::Objects(asker));
-        let ty = match self.named_on_paths(fqn, asker) {
+        let named = self.object_or_paths(fqn, asker);
+        let ty = match named.on_paths {
             Some(t) => t,
-            None => self.object_ty(named, asker),
+            None => self.object_ty(named.object, asker),
         };
-        if opened { ty.opened() } else { ty }
+        if named.opened { ty.opened() } else { ty }
     }
 
     /// [`Self::named_ty`] of the object `fqn` names ([`Self::object_named`]).
@@ -9308,10 +9416,27 @@ impl ProjectDecls {
     }
 
     fn class(&self, fqn: &str) -> Option<&ClassDecl> {
-        match self.symbol(fqn) {
-            Symbol::Class(c) => Some(c),
-            _ => None,
-        }
+        self.definition(fqn, |m| &m.classes)
+    }
+
+    /// The function `fqn` names ([`Symbol::Function`]).
+    fn function(&self, fqn: &str) -> Option<&FunctionDecl> {
+        self.definition(fqn, |m| &m.functions)
+            .filter(|_| self.class(fqn).is_none())
+    }
+
+    /// The definition `fqn` names among those `of` gives of its module, as [`Self::symbol`]
+    /// finds it, but without deciding what a name that is none of them is.
+    fn definition<'s, T>(
+        &'s self,
+        fqn: &str,
+        of: impl FnOnce(&'s ModuleDecls) -> &'s BTreeMap<String, Box<T>>,
+    ) -> Option<&'s T> {
+        let (m, rest) = self.split_module(fqn)?;
+        (!m.unread)
+            .then(|| of(m).get(m.definition_path(rest).as_ref()))
+            .flatten()
+            .map(Box::as_ref)
     }
 
     /// The declaration of the project class `fqn`.
@@ -18748,7 +18873,7 @@ fn module_aliases(
 /// `typing_extensions` fallback), nor any name where a
 /// star import, `exec`, or `globals()` may bind any. A definition of the module among the
 /// objects is the object its statement made, whatever its name holds later
-/// ([`ProjectDecls::named_on_paths`]). Each comes with the names of the module's imports those
+/// ([`NamedObject::on_paths`]). Each comes with the names of the module's imports those
 /// bindings read their objects through ([`ModuleDecls::alias_imports`]), sorted.
 fn definitions_bound_again<'i>(
     input: &ModuleInput<'_>,
@@ -22071,6 +22196,9 @@ pub struct TypeCtx<'a> {
     /// [`ProjectDecls::function_taken`] by class and name, asked once per module (the module's
     /// summaries are one recording, which the first answer's reads join).
     taken: RefCell<FxHashMap<(String, String), Option<FuncKey>>>,
+    /// [`Self::global`] by name, asked once per module as [`Self::taken`] is: every read of a
+    /// name in the module gives the same.
+    globals: RefCell<FxHashMap<String, Ty>>,
     /// What reading the module's globals and its classes' attributes gives while
     /// [`stores::record`] decides their types.
     store_reads: Option<&'a dyn stores::StoreReads>,
@@ -22262,6 +22390,7 @@ impl<'a> TypeCtx<'a> {
             bindings: std::cell::OnceCell::new(),
             repeated: std::cell::OnceCell::new(),
             taken: RefCell::default(),
+            globals: RefCell::default(),
             store_reads: None,
             seeded: None,
             fixture_joins: RefCell::default(),
@@ -22432,6 +22561,16 @@ impl<'a> TypeCtx<'a> {
 
     /// Value of a module-level name read inside this module.
     pub(crate) fn global(&self, name: &str) -> Ty {
+        if let Some(known) = self.globals.borrow().get(name) {
+            return known.clone();
+        }
+        let value = self.global_value(name);
+        (self.globals.borrow_mut()).insert(name.to_owned(), value.clone());
+        value
+    }
+
+    /// [`Self::global`], decided from the declarations.
+    fn global_value(&self, name: &str) -> Ty {
         // A name the module body binds to different objects on different paths holds one of
         // them, also when an import is among them.
         let own = || format!("{}.{name}", self.module_name());
@@ -22551,9 +22690,7 @@ impl<'a> TypeCtx<'a> {
     /// alone ([`ProjectDecls::name_holds`]), and calling it runs that one signature
     /// ([`decl_predicate`]).
     pub(crate) fn called_predicate(&self, fqn: &str) -> Option<&'a TypePredicate> {
-        let Symbol::Function(_, decl) = self.called_symbol(fqn) else {
-            return None;
-        };
+        let decl = self.project.function(fqn)?;
         // A method named as a function may be called with its receiver first (`f = C.is_x;
         // f(c, v)`): only a static method's first positional argument is the one it tests.
         let receiver_first = decl.is_method && !decl.is_staticmethod;
@@ -22572,21 +22709,22 @@ impl<'a> TypeCtx<'a> {
         let Callee::Project(keys, _) = &callee else {
             return None;
         };
-        if !project.instance_targets_complete(
-            (class, LookupOn::Instance),
-            method,
-            Excluded::NONE,
-            &callee,
-            self.kb,
-            self.asker(),
-        ) {
-            return None;
-        }
+        // Asked of the definitions first: few methods declare a predicate, and whether heki lists
+        // every definition is a walk of the subclasses.
         let mut each = keys
             .iter()
             .map(|k| project.function_decl(k).and_then(decl_predicate));
         let first = each.next()??;
-        each.all(|p| p == Some(first)).then_some(first)
+        let complete = each.all(|p| p == Some(first))
+            && project.instance_targets_complete(
+                (class, LookupOn::Instance),
+                method,
+                Excluded::NONE,
+                &callee,
+                self.kb,
+                self.asker(),
+            );
+        complete.then_some(first)
     }
 
     fn called_symbol(&self, fqn: &str) -> Symbol<'a> {
@@ -24001,11 +24139,12 @@ impl<'a> TypeCtx<'a> {
                 }
                 // A module alias called through its module (`aliased.nap(1)`) is the object it
                 // names, as the name imported from the module is.
-                let name = format!("{fqn}.{method}");
-                if let Some(Ty::OneOf(objects)) = self.project.named_on_paths(&name, self.asker()) {
+                let name = member_fqn(fqn, method);
+                let named = self.project.object_or_paths(&name, self.asker());
+                if let Some(Ty::OneOf(objects)) = named.on_paths {
                     return named_targets(&objects, |f| self.call_targets(Some(Recv::Ref(f))));
                 }
-                let target = self.outside_object(self.project.object_named(&name, self.asker()));
+                let target = self.outside_object(named.object);
                 self.call_targets(Some(Recv::Ref(&target)))
             }
             Some(Recv::Class(class)) => {

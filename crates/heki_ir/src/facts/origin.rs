@@ -270,7 +270,8 @@ impl<'m> ItemOrigins<'m> {
             })
     }
 
-    fn index(&self, f: FunctionId) -> Rc<FnIndex<'m>> {
+    /// The index of function `f`, one for all the questions about it.
+    pub fn index(&self, f: FunctionId) -> Rc<FnIndex<'m>> {
         Rc::clone(
             self.indexes
                 .borrow_mut()

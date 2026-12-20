@@ -162,15 +162,18 @@ enum ElementHash {
 /// [`ElementHash`] of the lists of one module, the types of each function inferred once.
 struct ElementHashes<'c, 'a> {
     cx: &'c CheckContext<'a>,
-    unit: &'c ModuleUnit<'a>,
+    unit: &'c crate::UnitRun<'c, 'a>,
+    /// One for all the functions: those nested in one function each read its types.
+    tcx: Option<TypeCtx<'c>>,
     types: FxHashMap<FunctionId, FxHashMap<VarId, Val>>,
 }
 
 impl<'c, 'a> ElementHashes<'c, 'a> {
-    fn new(cx: &'c CheckContext<'a>, unit: &'c ModuleUnit<'a>) -> Self {
+    fn new(cx: &'c CheckContext<'a>, unit: &'c crate::UnitRun<'c, 'a>) -> Self {
         Self {
             cx,
             unit,
+            tcx: None,
             types: FxHashMap::default(),
         }
     }
@@ -224,8 +227,8 @@ impl<'c, 'a> ElementHashes<'c, 'a> {
             return None;
         }
         let (cx, unit) = (self.cx, self.unit);
-        let types = (self.types.entry(f))
-            .or_insert_with(|| TypeCtx::new(&unit.input, cx.decls, cx.kb).infer(func));
+        let tcx = self.tcx.get_or_insert_with(|| unit.type_ctx(cx));
+        let types = (self.types.entry(f)).or_insert_with(|| tcx.infer(func));
         let mut hashing = None;
         for v in values {
             let classes: Vec<&str> = match types.get(&v)? {

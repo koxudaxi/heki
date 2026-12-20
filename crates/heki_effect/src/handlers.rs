@@ -195,7 +195,8 @@ pub fn class_named(
 /// `test`) names, through re-exports and module aliases: a module-level name, or an attribute of
 /// one naming a module or a class (`builtins.RuntimeError`, `errors.Base` for `Base =
 /// Exception`), each object a name bound on several paths may hold
-/// ([`ProjectDecls::named_on_paths`]), and none for anything else (a local variable, a call).
+/// ([`crate::resolver::NamedObject::on_paths`]), and none for anything else (a local variable, a
+/// call).
 pub fn classes_named(
     shape: &FnShape<'_>,
     tcx: &TypeCtx<'_>,
@@ -219,7 +220,7 @@ fn one_named(mut named: Vec<String>) -> Option<String> {
 
 /// The fqns of the objects `obj.attr` names when the value `obj` (computed in block `at`) names
 /// modules or classes ([`classes_named`]): per object `obj` may be, each object of a name bound
-/// on several paths ([`ProjectDecls::named_on_paths`]).
+/// on several paths ([`crate::resolver::NamedObject::on_paths`]).
 fn member_named(
     shape: &FnShape<'_>,
     tcx: &TypeCtx<'_>,
@@ -234,8 +235,9 @@ fn member_named(
     (owners.named().iter())
         .flat_map(|owner| {
             let name = format!("{owner}.{attr}");
-            (decls.named_on_paths(&name, tcx.asker()))
-                .unwrap_or_else(|| Ty::Ref(decls.object_named(&name, tcx.asker())))
+            let named = decls.object_or_paths(&name, tcx.asker());
+            (named.on_paths)
+                .unwrap_or(Ty::Ref(named.object))
                 .named()
                 .to_vec()
         })
