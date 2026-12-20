@@ -896,6 +896,15 @@ impl ModelSetting {
     }
 }
 
+/// The `collections.namedtuple(...)` call a class derives from ([`ClassDecl::tuple_base`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TupleBase {
+    /// The unknown base of the class that stands for the tuple ([`ClassDecl::bases`]).
+    pub base: Box<str>,
+    /// The field names, in order.
+    pub fields: Box<[Box<str>]>,
+}
+
 /// What a pydantic model's merged configuration gives one key ([`ProjectDecls::model_setting`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MergedSetting<'a> {
@@ -911,6 +920,17 @@ pub enum MergedSetting<'a> {
 }
 
 impl ClassDecl {
+    /// Whether the class annotates or binds the field `attr`, and if so whether it gives it
+    /// `Field(frozen=True)` ([`Self::field_frozen`]).
+    fn field_frozen_by(&self, attr: &str) -> Option<bool> {
+        match self.field_frozen.binary_search_by(|(a, _)| (**a).cmp(attr)) {
+            Ok(at) => Some(self.field_frozen[at].1),
+            Err(_) => {
+                (self.attr_types.contains_key(attr) || self.members.contains(attr)).then_some(false)
+            }
+        }
+    }
+
     /// Whether the body binds `model_config` or `Config`: a model's configuration, which may ask
     /// it to validate its fields' defaults (`validate_default`) or the values written to them
     /// (`validate_assignment`).
@@ -1737,6 +1757,21 @@ pub struct ClassDecl {
     /// ([`ProjectDecls::validated_len`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub field_len_caps: Box<[(Box<str>, CheckedLen, bool)]>,
+    /// The class-body annotations that give a pydantic field `Field(frozen=True)`, with `true`
+    /// (`number: int = Field(default=0, frozen=True)`, `Annotated[int, Field(frozen=True)]`),
+    /// and those whose type heki does not resolve ([`Self::attr_types`] lacks them), with
+    /// `false`, sorted: the class along an MRO that annotates a field first decides its `frozen`
+    /// ([`ProjectDecls::instance_refuses`]), so no annotation may go unseen. A target annotated
+    /// twice, or one whose places heki cannot all read, is `false`.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub field_frozen: Box<[(Box<str>, bool)]>,
+    /// The base of the class statement that is a call of `collections.namedtuple` with the
+    /// field names written out (`class Point(namedtuple("Point", "x y"))`): one unknown base,
+    /// which stands in the MRO for the tuple whose read-only descriptors hold the fields
+    /// ([`ProjectDecls::instance_refuses`]). Only a class of a module's body whose statement
+    /// the module runs once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tuple_base: Option<Box<TupleBase>>,
     /// The attributes whose length the class's own `__post_init__` caps through `self` at every
     /// return (`if len(self.nodes) > 3: raise`, `heki_ir::FnIndex::attr_len_caps_at_returns`),
     /// each with the cap, sorted ([`ProjectDecls::validated_len`]).
@@ -10345,12 +10380,15 @@ impl ProjectDecls {
     /// `class` raises, as the code `asker` names sees the class. Something along its MRO refuses
     /// the store: the `__setattr__` of a frozen stdlib dataclass with the field `attr`, the
     /// read-only descriptor of a `NamedTuple` field no class before the tuple hides
-    /// ([`Self::tuple_field_hidden`]), or the configuration of a frozen pydantic model
-    /// ([`Self::model_frozen`]) a class along the MRO annotates `attr` in, which is no private
-    /// name (a frozen model stores `_cache`). And nothing gets the store past it: no class
-    /// outside the project comes before that dataclass that may have a `__setattr__` of its own
-    /// ([`outside_may_hook_stores`]; an attribute `attr` of one changes nothing, as the
-    /// dataclass refuses the store before any lookup) or before that tuple that may bind `attr`
+    /// ([`Self::tuple_field_hidden`], also where the tuple is a `namedtuple(...)` call), the
+    /// configuration of a frozen pydantic model ([`Self::model_frozen`]) a class along the MRO
+    /// annotates `attr` in, or the `Field(frozen=True)` of the class that annotates `attr` first
+    /// in a pydantic model (`ClassDecl::field_frozen`; a subclass annotating it again gives it
+    /// back), these two for no private name (a frozen model stores `_cache`). And nothing gets
+    /// the store past it: no class outside the project comes before that dataclass or field that
+    /// may have a `__setattr__` of its own ([`outside_may_hook_stores`]; an attribute `attr` of
+    /// one changes nothing for the dataclass, which refuses the store before any lookup), or
+    /// before that tuple or field that may bind `attr`
     /// and so hide the descriptor, no project class along the MRO binds `attr` to code
     /// without annotating it (a property, a `cached_property`, `ClassDecl::code_attrs`, where an
     /// annotated field's specifier call is no code) or binds `__setattr__` or `__delattr__`, in
@@ -10381,16 +10419,86 @@ impl ProjectDecls {
                         .any(|n| d.members.contains(*n) || self.bound_on_class(c, n, asker))
             })
         };
+        let frozen_field = || {
+            let model = mro.iter().any(|c| PYDANTIC_MODELS.contains(&c.as_str()));
+            let by = self
+                .field_freezer(class, attr)
+                .flatten()
+                .filter(|_| model)?;
+            let at = mro.iter().position(|c| *c == by)?;
+            // A plain class annotating the field before it may give it back.
+            let mixin = |c: &String| {
+                let is_model =
+                    || (self.mro(c).iter()).any(|m| PYDANTIC_MODELS.contains(&m.as_str()));
+                self.class(c)
+                    .is_some_and(|d| d.field_frozen_by(attr).is_some())
+                    && !is_model()
+            };
+            (!mro[..at].iter().any(mixin)).then_some(at)
+        };
+        // The class derives from a `namedtuple(...)` call that lists the field: the base stands
+        // for the tuple.
+        let called_tuple = || {
+            mro.iter().find_map(|c| {
+                self.read(|k| k.note(KeyKind::ClassFact, c));
+                let tuple = self.class(c)?.tuple_base.as_deref()?;
+                tuple
+                    .fields
+                    .iter()
+                    .any(|f| &**f == attr)
+                    .then(|| mro.iter().position(|m| **m == *tuple.base))?
+            })
+        };
+        let tuple_refuses = |at: usize| {
+            !outside(at).any(|c| outside_may_define(c, attr))
+                && !self.tuple_field_hidden(&mro, at, attr)
+        };
         let refused = field_of(Generated::Dataclass { frozen: true })
             .is_some_and(|at| !outside(at).any(|c| outside_may_hook_stores(c)))
-            || field_of(Generated::NamedTuple).is_some_and(|at| {
-                !outside(at).any(|c| outside_may_define(c, attr))
-                    && !self.tuple_field_hidden(&mro, at, attr)
-            })
+            || field_of(Generated::NamedTuple).is_some_and(tuple_refuses)
+            || called_tuple().is_some_and(tuple_refuses)
             || (!attr.starts_with('_')
-                && mro.iter().any(annotated)
-                && self.model_frozen(class, asker));
+                && (frozen_field().is_some_and(|at| {
+                    !outside(at).any(|c| outside_may_hook_stores(c) || outside_may_define(c, attr))
+                }) || mro.iter().any(annotated) && self.model_frozen(class, asker)));
         refused && !mro.iter().any(hooked)
+    }
+
+    /// The class that gives the pydantic field `attr` of `class` its `Field(frozen=True)`
+    /// (`ClassDecl::field_frozen`): the class itself where it annotates the field, else what the
+    /// first base that is a model gives, as pydantic copies the field from there and not from the
+    /// MRO. The outer `None`: no class annotates it; the inner: its `frozen` is not `True`.
+    fn field_freezer(&self, class: &str, attr: &str) -> Option<Option<String>> {
+        let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::field_freezer");
+        let names = std::cell::RefCell::new(vec![class.to_owned()]);
+        let mut ids: FxHashMap<String, usize> = FxHashMap::default();
+        ids.insert(class.to_owned(), 0);
+        let is_model =
+            |c: &str| (self.mro(c).iter()).any(|m| PYDANTIC_MODELS.contains(&m.as_str()));
+        let next = |id: usize, out: &mut Vec<usize>| {
+            let class = names.borrow()[id].clone();
+            for base in self.class(&class).iter().flat_map(|d| d.bases.iter()) {
+                let base = self.chase(base, Chase::Reexports);
+                if !is_model(&base) {
+                    continue;
+                }
+                let id = *ids.entry(base).or_insert_with_key(|base| {
+                    names.borrow_mut().push(base.clone());
+                    names.borrow().len() - 1
+                });
+                out.push(id);
+            }
+        };
+        let visit = |id: usize| {
+            let c = names.borrow()[id].clone();
+            self.read(|k| k.note(KeyKind::ClassFact, &c));
+            match self.class(&c).and_then(|d| d.field_frozen_by(attr)) {
+                Some(frozen) => Visit::Stop(frozen.then_some(c)),
+                None => Visit::Expand,
+            }
+        };
+        // Unmetered: the walk ends, visiting each base once.
+        reach(&budget, [0], next, visit).open_means(Some(None))
     }
 
     /// Whether a class before the `NamedTuple` at `tuple` of `mro` binds its field `attr` in the
@@ -10401,15 +10509,17 @@ impl ProjectDecls {
     /// a `__dict__`, the instance has no place for it.
     fn tuple_field_hidden(&self, mro: &[String], tuple: usize, attr: &str) -> bool {
         let hides = |c: &String| self.class(c).is_some_and(|d| d.may_replace_method(attr));
-        let gives_dict = |(at, c): (usize, &String)| match self.class(c) {
-            Some(d) => {
-                at != tuple
-                    && !(d.binds_value("__slots__") && !d.extra_members.contains("__dict__"))
-            }
-            None => {
-                let module = c.rsplit_once('.').map_or("", |(module, _)| module);
-                !PLAIN_BASES.contains(&c.as_str()) && !ABC_MODULES.contains(&module)
-            }
+        let gives_dict = |(at, c): (usize, &String)| {
+            at != tuple
+                && match self.class(c) {
+                    Some(d) => {
+                        !(d.binds_value("__slots__") && !d.extra_members.contains("__dict__"))
+                    }
+                    None => {
+                        let module = c.rsplit_once('.').map_or("", |(module, _)| module);
+                        !PLAIN_BASES.contains(&c.as_str()) && !ABC_MODULES.contains(&module)
+                    }
+                }
         };
         mro[..tuple].iter().any(hides) && mro.iter().enumerate().any(gives_dict)
     }
@@ -16401,22 +16511,46 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                 .map(|(_, target, _, _)| target)
         };
         let mut bases: Vec<String> = Vec::new();
+        let mut tuple_call: Option<(usize, Vec<String>)> = None;
         let in_module_body = statement_in_module_body(semantic, class);
         if in_module_body {
             // The module body names its bases through the module's names; an expression
             // (`with_metaclass(Meta)`, `*bases`) is an unknown base.
-            bases.extend(class.bases.iter().filter_map(|b| {
-                let Some(b) = b else {
-                    return Some(UNKNOWN_BASE.to_owned());
-                };
-                let head = b.split('[').next().unwrap_or(b).trim();
-                let (first, rest) = head.split_once('.').unwrap_or((head, ""));
-                match imported_here(first) {
-                    Some(target) if rest.is_empty() => Some(target.clone()),
-                    Some(target) => Some(format!("{target}.{rest}")),
-                    None => module_base(&decls, head),
-                }
-            }));
+            let named: Vec<Option<String>> = (class.bases.iter())
+                .map(|b| {
+                    let Some(b) = b else {
+                        return Some(UNKNOWN_BASE.to_owned());
+                    };
+                    let head = b.split('[').next().unwrap_or(b).trim();
+                    let (first, rest) = head.split_once('.').unwrap_or((head, ""));
+                    match imported_here(first) {
+                        Some(target) if rest.is_empty() => Some(target.clone()),
+                        Some(target) => Some(format!("{target}.{rest}")),
+                        None => module_base(&decls, head),
+                    }
+                })
+                .collect();
+            bases.extend(named.iter().flatten().cloned());
+            // The call that makes a base a tuple is read from the statement; the base stays the
+            // unknown one.
+            let text = (class.bases.iter().any(Option::is_none))
+                .then(|| {
+                    input
+                        .source
+                        .get(class.span.start as usize..class.span.end as usize)
+                })
+                .flatten()
+                .filter(|text| runs && text.contains("namedtuple"));
+            tuple_call = text
+                .into_iter()
+                .flat_map(heki_ast::tuple_bases)
+                .find_map(|t| {
+                    let made = decls.resolve_dotted(&t.callee, false);
+                    let unknown = named.get(t.index)?.as_deref() == Some(UNKNOWN_BASE);
+                    let place = named[..t.index].iter().flatten().count();
+                    (unknown && made.as_deref() == Some("collections.namedtuple"))
+                        .then_some((place, t.fields))
+                });
         } else {
             let values = scoped.get(&class.span).map_or(&[][..], Vec::as_slice);
             // A starred base (`*bases`) gives classes at a place among the bases heki does not
@@ -16442,6 +16576,16 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                 unknown_base = true;
             }
         }
+        let tuple_base = tuple_call.map(|(place, fields)| {
+            Box::new(TupleBase {
+                base: format!(
+                    "{UNKNOWN_BASE} {}.{} {place}>",
+                    decls.module_name, class.qualname
+                )
+                .into(),
+                fields: fields.into_iter().map(Into::into).collect(),
+            })
+        });
         let keyword = |name: &str| {
             class
                 .keywords
@@ -16519,6 +16663,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         } else {
             c.bases = bases;
         }
+        c.tuple_base = tuple_base.filter(|_| !again || replaces);
         c.metaclass = metaclass;
         c.custom_metaclass = custom_metaclass;
         c.unpacks_keywords = unpacks_keywords;
@@ -17372,14 +17517,8 @@ fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     for f in &input.ir.functions {
         if f.is_class_body {
             let members = decls.classes.get(&f.qualname).map(|c| &c.members);
-            let imported = |dotted: &str, among: &[&str]| {
-                let head = dotted.split('.').next().unwrap_or(dotted);
-                // A name the class body binds is no import.
-                if members.is_some_and(|m| m.contains(head)) {
-                    return false;
-                }
-                (decls.fixed_import_dotted(dotted)).is_some_and(|fqn| among.contains(&fqn.as_str()))
-            };
+            let imported =
+                |dotted: &str, among: &[&str]| imported_among(decls, members, dotted, among);
             let value = |cap: heki_ast::CapValue| match cap {
                 heki_ast::CapValue::Int(n) => CheckedLen::At(n),
                 // A name the class body binds is that binding.
@@ -17389,7 +17528,7 @@ fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                     .map_or(CheckedLen::Unread, |n| {
                         CheckedLen::At(u32::try_from((*n).max(0)).unwrap_or(u32::MAX))
                     }),
-                heki_ast::CapValue::Other => CheckedLen::Unread,
+                heki_ast::CapValue::Bool(_) | heki_ast::CapValue::Other => CheckedLen::Unread,
             };
             let mut caps: Vec<(Box<str>, CheckedLen, bool)> = Vec::new();
             for a in (f.local_annotations.iter()).filter(|a| !a.target.contains('.')) {
@@ -17454,6 +17593,88 @@ fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                 .collect();
         }
     }
+}
+
+/// The pydantic callables that give a field its settings (`Field(frozen=True)`).
+const PYDANTIC_FIELDS: &[&str] = &["pydantic.Field", "pydantic.fields.Field"];
+
+/// Whether `dotted`, a name written in the body of a class binding `members`, is an import of one
+/// of `among` ([`len_caps`], [`field_is_frozen`]): a name the class body binds is no import.
+fn imported_among(
+    decls: &ModuleDecls,
+    members: Option<&BTreeSet<String>>,
+    dotted: &str,
+    among: &[&str],
+) -> bool {
+    let head = dotted.split('.').next().unwrap_or(dotted);
+    !members.is_some_and(|m| m.contains(head))
+        && (decls.fixed_import_dotted(dotted)).is_some_and(|fqn| among.contains(&fqn.as_str()))
+}
+
+/// Whether the class-body annotation `ann` of the class `qualname` gives a pydantic field
+/// `frozen=True` for good ([`ClassDecl::field_frozen`]): every call passing `frozen` at the
+/// places that type the field ([`heki_ast::len_cap_calls`]) is a pydantic `Field` of the value or
+/// of the top-level `Annotated` and passes `True`, and heki reads every metadata item of that
+/// `Annotated` (a string, a pydantic or `annotated_types` call) and its value (no name or call
+/// but a `Field`): a name, a `**` mapping, a union or another call may bring a `frozen` that
+/// comes later or wins, and the store stays a write.
+fn field_is_frozen(
+    source: &str,
+    ann: &heki_ir::LocalAnnotation,
+    qualname: &str,
+    decls: &ModuleDecls,
+) -> bool {
+    let text = source.get(ann.span.start as usize..ann.span.end as usize);
+    let Some(text) = text.filter(|t| t.contains("frozen") && !t.contains("**")) else {
+        return false;
+    };
+    let members = decls.classes.get(qualname).map(|c| &c.members);
+    let imported = |dotted: &str, among: &[&str]| imported_among(decls, members, dotted, among);
+    let annotated =
+        |head: &str| imported(head, &["typing.Annotated", "typing_extensions.Annotated"]);
+    let calls = heki_ast::len_cap_calls(text, &["frozen"]);
+    let metadata =
+        subscript(&ann.annotation).filter(|_| split_top_level(&ann.annotation, '|').len() == 1);
+    let readable = metadata.is_none_or(|(head, inner)| {
+        !annotated(head)
+            || split_top_level(inner, ',').iter().skip(1).all(|item| {
+                let item = item.trim();
+                item.is_empty()
+                    || item.starts_with(['"', '\''])
+                    || item.split_once('(').is_some_and(|(callee, _)| {
+                        imported(callee, PYDANTIC_FIELDS)
+                            || decls.fixed_import_dotted(callee).is_some_and(|f| {
+                                f.starts_with("annotated_types.")
+                                    || f.starts_with("pydantic.") && !f.contains("FieldInfo")
+                            })
+                    })
+            })
+    });
+    let at_places = |c: &heki_ast::CapCall| match &c.heads[..] {
+        [] => true,
+        [head] => annotated(head) && metadata.is_some_and(|(h, _)| h == head),
+        _ => false,
+    };
+    // A name or a call as the value may be a `Field(frozen=False)` that wins over the metadata.
+    let value = (text.split_once(ann.annotation.as_str())).map_or("", |(_, rest)| {
+        rest.trim_start().trim_start_matches('=').trim_start()
+    });
+    let plain = value.is_empty()
+        || !value.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '(')
+        || ["True", "False", "None"]
+            .iter()
+            .any(|k| value.starts_with(k))
+        || value
+            .split_once('(')
+            .is_some_and(|(callee, _)| imported(callee, PYDANTIC_FIELDS));
+    readable
+        && plain
+        && !calls.is_empty()
+        && calls.iter().all(|c| {
+            at_places(c)
+                && imported(&c.callee, PYDANTIC_FIELDS)
+                && c.cap == heki_ast::CapValue::Bool(true)
+        })
 }
 
 /// By class qualname, what the `__init__` methods of the class name: `(__init__,
@@ -20929,6 +21150,8 @@ fn complete_decls(
     for f in &input.ir.functions {
         if f.is_class_body {
             // Class-body annotations (`fields: list[Field]`, dataclass / pydantic fields).
+            let mut marks: BTreeMap<&str, bool> = BTreeMap::new();
+            let mut seen: BTreeSet<&str> = BTreeSet::new();
             for ann in &f.local_annotations {
                 if ann.target.contains('.') {
                     continue;
@@ -20936,11 +21159,30 @@ fn complete_decls(
                 if annotation_allows_none(&ann.annotation) {
                     optional_attrs.push((&f.qualname, &ann.target));
                 }
-                if let Some(t) = cx.module.resolve_annotation_ty(&ann.annotation)
+                let ty = cx.module.resolve_annotation_ty(&ann.annotation);
+                let frozen = !ann.target.starts_with('_')
+                    && !input.semantic.in_type_checking(ann.span.start)
+                    && field_is_frozen(input.source, ann, &f.qualname, &decls);
+                // Another annotation of a target (`if` branches too), before or after, gives the
+                // field back.
+                let again = !seen.insert(ann.target.as_str());
+                match marks.get_mut(ann.target.as_str()) {
+                    Some(mark) => *mark = false,
+                    None if frozen || ty.is_none() => {
+                        marks.insert(&ann.target, frozen && !again);
+                    }
+                    None => {}
+                }
+                if let Some(t) = ty
                     && let Some(class) = decls.classes.get_mut(&f.qualname)
                 {
                     class.attr_types.entry(ann.target.clone()).or_insert(t);
                 }
+            }
+            if let Some(class) = decls.classes.get_mut(&f.qualname) {
+                class.field_frozen = (marks.into_iter())
+                    .map(|(a, frozen)| (a.into(), frozen))
+                    .collect();
             }
             continue;
         }

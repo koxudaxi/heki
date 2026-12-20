@@ -941,7 +941,7 @@ pub fn subscripts_with_values(text: &str) -> Vec<String> {
 }
 
 /// A call an annotated statement makes at a place that types what it binds, passing a length
-/// cap ([`len_cap_calls`]).
+/// cap or another asked keyword (`frozen`, [`len_cap_calls`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapCall {
     /// The callee as a dotted name (`Field`, `pydantic.conlist`).
@@ -960,6 +960,8 @@ pub enum CapValue {
     Int(u32),
     /// A name, which only its binding gives a value.
     Name(String),
+    /// `True` or `False`.
+    Bool(bool),
     /// Any other expression (`-1`, `3.0`, `limits.TAGS`, `cap()`).
     Other,
 }
@@ -993,6 +995,7 @@ pub fn len_cap_calls(text: &str, keywords: &[&str]) -> Vec<CapCall> {
                             _ => CapValue::Other,
                         },
                         Expr::Name(n) => CapValue::Name(n.id.to_string()),
+                        Expr::BooleanLiteral(b) => CapValue::Bool(b.value),
                         _ => CapValue::Other,
                     };
                     found.push(CapCall {
@@ -1030,6 +1033,69 @@ pub fn len_cap_calls(text: &str, keywords: &[&str]) -> Vec<CapCall> {
     walk(&stmt.annotation, keywords, &mut Vec::new(), &mut found);
     if let Some(value) = &stmt.value {
         walk(value, keywords, &mut Vec::new(), &mut found);
+    }
+    found
+}
+
+/// A base of a class statement that is a call of a dotted name making a named tuple
+/// (`namedtuple("Point", "x y")`, [`tuple_bases`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TupleBase {
+    /// The place of the base among the positional arguments of the class statement.
+    pub index: usize,
+    /// The callee as a dotted name, which only the module's names resolve.
+    pub callee: String,
+    /// The field names, in order, written out in the call.
+    pub fields: Vec<String>,
+}
+
+/// The positional bases of the class statement `text` that call a dotted name with a type name
+/// and the field names written out as one string (`"x y"`, `"x, y"`) or a list or tuple of
+/// strings, and no `rename=` or `**` mapping. Which of them make a named tuple is for the
+/// module's names to say. Text that is no class statement gives none.
+pub fn tuple_bases(text: &str) -> Vec<TupleBase> {
+    use ruff_python_ast::{Expr, Stmt};
+    let Ok(parsed) = parse_module(text) else {
+        return Vec::new();
+    };
+    let [Stmt::ClassDef(class)] = parsed.suite() else {
+        return Vec::new();
+    };
+    let Some(arguments) = class.arguments.as_deref() else {
+        return Vec::new();
+    };
+    let text_of = |e: &Expr| {
+        e.as_string_literal_expr()
+            .map(|s| s.value.to_str().to_owned())
+    };
+    let mut found = Vec::new();
+    for (index, base) in arguments.args.iter().enumerate() {
+        let Expr::Call(call) = base else {
+            continue;
+        };
+        let [_, names] = call.arguments.args.as_ref() else {
+            continue;
+        };
+        let keywords = &call.arguments.keywords;
+        let plain = keywords
+            .iter()
+            .all(|k| k.arg.as_ref().is_some_and(|a| a.as_str() != "rename"));
+        let fields: Option<Vec<String>> = match names {
+            Expr::List(l) => l.elts.iter().map(text_of).collect(),
+            Expr::Tuple(t) => t.elts.iter().map(text_of).collect(),
+            names => text_of(names).map(|n| {
+                (n.replace(',', " ").split_whitespace())
+                    .map(str::to_owned)
+                    .collect()
+            }),
+        };
+        if let (true, Some(callee), Some(fields)) = (plain, dotted_name(&call.func), fields) {
+            found.push(TupleBase {
+                index,
+                callee,
+                fields,
+            });
+        }
     }
     found
 }
@@ -1496,6 +1562,41 @@ mod tests {
         assert!(keyword_strings("f()(pattern='a')\nfor", "pattern").is_empty());
         assert!(keyword_strings("f()(pattern='a')", "pattern").is_empty());
         assert!(keyword_strings("f(pattern=b'a')", "pattern").is_empty());
+    }
+
+    #[test]
+    fn tuple_bases_read_the_field_names_written_out() {
+        let bases = |text: &str| -> Vec<(usize, String, Vec<String>)> {
+            (tuple_bases(text).into_iter())
+                .map(|b| (b.index, b.callee, b.fields))
+                .collect()
+        };
+        let xy = vec!["x".to_owned(), "y".to_owned()];
+        let one = |callee: &str| vec![(0, callee.to_owned(), xy.clone())];
+        let src = |args: &str| format!("class P(namedtuple({args})):\n    __slots__ = ()\n");
+        assert_eq!(bases(&src("'P', 'x y'")), one("namedtuple"));
+        assert_eq!(bases(&src("'P', 'x, y'")), one("namedtuple"));
+        assert_eq!(
+            bases(&src("'P', ['x', 'y'], defaults=[0]")),
+            one("namedtuple")
+        );
+        assert_eq!(
+            bases(&src("'P', ('x', 'y'), module='m'")),
+            one("namedtuple")
+        );
+        assert_eq!(
+            bases("class P(Mixin, collections.namedtuple('P', 'x y')):\n    pass\n"),
+            vec![(1, "collections.namedtuple".to_owned(), xy.clone())]
+        );
+        assert!(bases(&src("'P', 'x y', rename=True")).is_empty());
+        assert!(bases(&src("'P', FIELDS")).is_empty());
+        assert!(bases(&src("'P', ['x', y]")).is_empty());
+        assert!(bases(&src("'P', 'x y', **options")).is_empty());
+        assert!(bases("class P(Base):\n    pass\n").is_empty());
+        assert!(bases("class P:\n    pass\n").is_empty());
+        assert!(bases("class P(f(1)):\n    pass\n").is_empty());
+        assert!(bases("x = 1\n").is_empty());
+        assert!(bases("class P(:\n").is_empty());
     }
 
     #[test]
