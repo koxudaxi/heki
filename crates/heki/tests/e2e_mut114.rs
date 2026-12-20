@@ -6911,6 +6911,84 @@ const TAKEN_ELSEWHERE: &[(&str, &str, &str)] = &[
         "",
         "class Sub(Store):\n    def export(self):\n        Store.export(self)\n        Sub.again(self)\n\n    def again(self):\n        Sub.export(self)\n\n\nclass Live:\n    def rows(self, key):\n        return [key]\n\n\ndef borrow(name):\n    setattr(Live, name, getattr(Sub, name))\n",
     ),
+    // The class body gives the method a second name, which the other class reads.
+    (
+        "pkg/alias_borrowed.py",
+        "",
+        "    export_data = export\n\n\nclass Live:\n    def rows(self, key):\n        return [key]\n\n    export = Store.export_data\n",
+    ),
+    // The second name is called on an instance of the other class.
+    (
+        "pkg/alias_called.py",
+        "",
+        "    export_data = export\n\n\nclass Live:\n    def rows(self, key):\n        return [key]\n\n\nStore.export_data(Live())\n",
+    ),
+    // A subclass gives the second name.
+    (
+        "pkg/alias_subclass.py",
+        "",
+        "class Sub(Store):\n    dump = Store.export\n\n\nclass Live:\n    def rows(self, key):\n        return [key]\n\n    export = Sub.dump\n",
+    ),
+    // Both the override and the method it hands its `self` on to are read by second names.
+    (
+        "pkg/alias_handed_on.py",
+        "",
+        "    export_data = export\n\n\nclass Sub(Store):\n    def export(self):\n        Store.export_data(self)\n\n    send = export\n\n\nclass Live:\n    def rows(self, key):\n        return [key]\n\n    export = Sub.send\n",
+    ),
+    // The method's own `__get__` binds it to an instance of the other class.
+    (
+        "pkg/bound_get.py",
+        "",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n\nlive = Live()\nlive.export = Store.export.__get__(live, Live)\n",
+    ),
+    // The namespace `type()` makes a class of holds it.
+    (
+        "pkg/type_namespace.py",
+        "",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n\nMade = type(\"Made\", (Live,), {\"export\": Store.export})\n",
+    ),
+    // The namespace is filled item by item.
+    (
+        "pkg/type_filled.py",
+        "",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n\nnamespace = {}\nfor name in (\"export\", \"rows\"):\n    namespace[name] = getattr(Store, name)\nMade = type(\"Made\", (Live,), namespace)\n",
+    ),
+    // The code does not name the bases.
+    (
+        "pkg/type_bases.py",
+        "",
+        "def make(bases):\n    return type(\"Made\", bases, dict(export=Store.export))\n",
+    ),
+    // They are those of another class.
+    (
+        "pkg/type_bases_read.py",
+        "",
+        "def make(cls):\n    return type(\"Made\", cls.__bases__, {\"export\": Store.export})\n",
+    ),
+    // One namespace makes a class deriving from the class, and its items another class.
+    (
+        "pkg/type_spread.py",
+        "",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n\nnamespace = {\"export\": Store.export}\nMade = type(\"Made\", (Store,), namespace)\nOther = type(\"Other\", (Live,), {**namespace, \"label\": \"live\"})\n",
+    ),
+    // A function makes the class of a namespace it gets.
+    (
+        "pkg/type_helper.py",
+        "",
+        "def make(namespace):\n    return type(\"Made\", (), namespace)\n\n\nmake({\"export\": Store.export})\n",
+    ),
+    // `types.new_class` hands the namespace to a function.
+    (
+        "pkg/new_class.py",
+        "import types\n",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n\nMade = types.new_class(\"Made\", (Live,), {}, lambda ns: ns.update(export=Store.export))\n",
+    ),
+    // A metaclass adds it to the namespace it makes the class of.
+    (
+        "pkg/metaclass_new.py",
+        "",
+        "class Meta(type):\n    def __new__(mcs, name, bases, namespace):\n        namespace[\"export\"] = Store.export\n        return super().__new__(mcs, name, bases, namespace)\n",
+    ),
 ];
 
 /// The method has a private name, which the code outside the class writes as the class holds it.
@@ -6960,6 +7038,76 @@ class Live:
     def rows(self, key):
         return [key]
 "#;
+
+/// A subclass of another module gives the method a second name, which a class of a third module
+/// binds.
+const ALIASING_SUB: &str = r#"from pkg.aliased_store import Store
+
+
+class Sub(Store):
+    dump = Store.export
+"#;
+const ALIASED_LIVE: &str = r#"from pkg.aliased_sub import Sub
+
+
+class Live:
+    export = Sub.dump
+
+    def rows(self, key):
+        return [key]
+"#;
+
+/// The neighbours of the second names, of `__get__` and of the namespaces: each module below holds
+/// `BORROWED_STORE`'s class with lines that run the method on its instances only.
+const NAMED_IN_FAMILY: &[(&str, &str)] = &[
+    // A second name read in the method's own family.
+    (
+        "pkg/family_alias.py",
+        "    export_data = export\n\n\nclass Low(Store):\n    again = Store.export_data\n",
+    ),
+    // A dict of handlers stays one in a module that only asks `type()` for a class.
+    (
+        "pkg/family_dict.py",
+        "HANDLERS = {\"export\": Store.export}\nprint(type(HANDLERS))\n",
+    ),
+    // `__get__` binding an instance of the class.
+    ("pkg/family_get.py", "Store.export.__get__(Store())()\n"),
+    // `__get__` binding nothing, as a read off the class does.
+    (
+        "pkg/family_get_none.py",
+        "Store.export.__get__(None, Store)\n",
+    ),
+    // Another method's second name read outside its family.
+    (
+        "pkg/family_other_alias.py",
+        "class Mixin:\n    def label(self):\n        return \"mixin\"\n\n    title = label\n\n\nclass Other:\n    name = Mixin.title\n",
+    ),
+    // `type()` makes a class deriving from the class.
+    (
+        "pkg/family_type.py",
+        "Made = type(\"Made\", (Store,), {\"again\": Store.export})\n",
+    ),
+    // The same beside another base.
+    (
+        "pkg/family_type_mixin.py",
+        "class Mixin:\n    pass\n\n\nMade = type(\"Made\", (Mixin, Store), {\"again\": Store.export})\n",
+    ),
+    // The same where the other base derives from the class.
+    (
+        "pkg/family_type_indirect.py",
+        "class Mixin:\n    pass\n\n\nclass Low(Store):\n    pass\n\n\nMade = type(\"Made\", (Mixin, Low), {\"again\": Store.export})\n",
+    ),
+    // The namespaces take the items of another dict.
+    (
+        "pkg/family_type_items.py",
+        "items = {\"again\": Store.export}\nmore = {\"label\": \"more\"}\nmore.update(items)\nnamespaces = (type(\"A\", (Store,), {**items}), type(\"B\", (Store,), dict(items)), type(\"C\", (Store,), items.copy()), type(\"D\", (Store,), items | {\"label\": \"d\"}), type(\"E\", (Store,), more))\n",
+    ),
+    // A dict held by an attribute of another class is no namespace of it.
+    (
+        "pkg/family_type_table.py",
+        "class Other:\n    pass\n\n\nitems = {\"again\": Store.export}\nMade = type(\"Made\", (Store,), items)\nTable = type(\"Table\", (Other,), {\"items\": items})\n",
+    ),
+];
 
 /// The neighbours that keep the receiver: a subclass passing its own `self`, also through a local
 /// name, a call on a new instance, a receiver the code types as a `Store`, also where
@@ -7063,18 +7211,40 @@ fn mut114_a_method_code_hands_a_receiver_of_another_class_has_an_open_receiver()
     p.write("pkg/chosen_store.py", BORROWED_STORE);
     p.write("pkg/chosen_live.py", CHOSEN_LIVE);
     p.write("pkg/private_store.py", PRIVATE_STORE);
+    p.write("pkg/aliased_store.py", BORROWED_STORE);
+    p.write("pkg/aliased_sub.py", ALIASING_SUB);
+    p.write("pkg/aliased_live.py", ALIASED_LIVE);
+    for (path, tail) in NAMED_IN_FAMILY {
+        p.write(path, &format!("{BORROWED_STORE}\n\n{tail}"));
+    }
     p.write(
         "pkg/kept.py",
         &format!("from typing import TYPE_CHECKING\n{BORROWED_STORE}\n\n{TAKEN_IN_FAMILY}"),
     );
     let expected: &[(&str, u64, &str)] = &[
+        ("pkg/alias_borrowed.py", 10, "heuristic"),
+        ("pkg/alias_called.py", 10, "heuristic"),
+        ("pkg/alias_handed_on.py", 10, "heuristic"),
+        ("pkg/alias_subclass.py", 10, "heuristic"),
+        ("pkg/aliased_store.py", 10, "heuristic"),
         ("pkg/any_receiver.py", 10, "heuristic"),
+        ("pkg/bound_get.py", 10, "heuristic"),
         ("pkg/chosen_store.py", 10, "heuristic"),
         ("pkg/computed_name.py", 10, "heuristic"),
         ("pkg/conditional.py", 11, "heuristic"),
         ("pkg/constant_name.py", 10, "heuristic"),
         ("pkg/decorated_store.py", 10, "heuristic"),
         ("pkg/dotted_store.py", 10, "heuristic"),
+        ("pkg/family_alias.py", 10, "exact"),
+        ("pkg/family_dict.py", 10, "exact"),
+        ("pkg/family_get.py", 10, "exact"),
+        ("pkg/family_get_none.py", 10, "exact"),
+        ("pkg/family_other_alias.py", 10, "exact"),
+        ("pkg/family_type.py", 10, "exact"),
+        ("pkg/family_type_indirect.py", 10, "exact"),
+        ("pkg/family_type_items.py", 10, "exact"),
+        ("pkg/family_type_mixin.py", 10, "exact"),
+        ("pkg/family_type_table.py", 10, "exact"),
         ("pkg/field_store.py", 11, "heuristic"),
         ("pkg/handed_on.py", 10, "heuristic"),
         ("pkg/handed_on_call.py", 10, "heuristic"),
@@ -7084,8 +7254,10 @@ fn mut114_a_method_code_hands_a_receiver_of_another_class_has_an_open_receiver()
         ("pkg/handed_on_twice.py", 10, "heuristic"),
         ("pkg/kept.py", 11, "exact"),
         ("pkg/local_name.py", 10, "heuristic"),
+        ("pkg/metaclass_new.py", 10, "heuristic"),
         ("pkg/method_type.py", 11, "heuristic"),
         ("pkg/namespace.py", 10, "heuristic"),
+        ("pkg/new_class.py", 11, "heuristic"),
         ("pkg/own_self.py", 10, "heuristic"),
         ("pkg/paired.py", 10, "heuristic"),
         ("pkg/partial_called.py", 11, "heuristic"),
@@ -7096,6 +7268,12 @@ fn mut114_a_method_code_hands_a_receiver_of_another_class_has_an_open_receiver()
         ("pkg/starred.py", 10, "heuristic"),
         ("pkg/static_copy.py", 10, "heuristic"),
         ("pkg/stored.py", 10, "heuristic"),
+        ("pkg/type_bases.py", 10, "heuristic"),
+        ("pkg/type_bases_read.py", 10, "heuristic"),
+        ("pkg/type_filled.py", 10, "heuristic"),
+        ("pkg/type_helper.py", 10, "heuristic"),
+        ("pkg/type_namespace.py", 10, "heuristic"),
+        ("pkg/type_spread.py", 10, "heuristic"),
         ("pkg/typed_receiver.py", 10, "heuristic"),
     ];
     let diags = diagnostics(&p, &["--select", "MUT114"]);

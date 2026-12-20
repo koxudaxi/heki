@@ -7334,9 +7334,14 @@ fn steps_abc_instance_test() -> Vec<Step> {
     let passing = format!("{BORROW_LIVE}\n    def dump(self):\n        Store.export(self)\n");
     let storing = format!("{BORROW_LIVE}\n\nLive.export = Store.export\n");
     const BORROW_SUB: &str = "from pkg.borrow_store import Store\n\n\nclass Sub(Store):\n    def export(self):\n        Store.export(self)\n";
+    const BORROW_ALIAS: &str = "from pkg.borrow_store import Store\n\n\nclass Sub(Store):\n    dump = Store.export\n\n    def label(self):\n        return \"sub\"\n";
+    let other_alias =
+        BORROW_ALIAS.replace("    dump = Store.export\n\n", "") + "\n    dump = label\n";
+    const BORROW_MADE: &str = "from pkg.borrow_live import Live\nfrom pkg.borrow_store import Store\n\nMade = type(\"Made\", (Live,), {\"export\": Store.export})\n";
     const NAMING: &str = "from pkg.borrow_live import Live\nfrom pkg.borrow_sub import Sub\n\n\ndef run(live: Live):\n    print(live, Sub)\n";
     let calling = NAMING.replace("print(live, Sub)", "Sub.export(live)");
     let overriding = (borrowing.replace("Store", "Sub")).replace("borrow_store", "borrow_sub");
+    let by_alias = overriding.replace("Sub.export", "Sub.dump");
     let near_live = BORROW_LIVE.replace("class Live:", "class Live(Store):");
     const BORROW_DUMP: &str = "from pkg.borrow_live import Live\nfrom pkg.borrow_store import Store\n\n\ndef dump(live: Live):\n    Store.export(live)\n";
     // A subclass overrides the cached method with one returning a new list.
@@ -7496,6 +7501,41 @@ fn steps_abc_instance_test() -> Vec<Step> {
         Step::new(
             "the function only names the classes again",
             vec![save("pkg/borrow_call.py", NAMING)],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "the subclass gives the method a second name",
+            vec![save("pkg/borrow_sub.py", BORROW_ALIAS)],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "a class of a new module binds the method by that name",
+            vec![Action::Create("pkg/borrow_alias.py", by_alias)],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "an unsaved edit gives the name to another method",
+            vec![Action::Change("pkg/borrow_sub.py", other_alias)],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "the name is the method's again",
+            vec![save("pkg/borrow_sub.py", BORROW_ALIAS)],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "the class binding it goes",
+            vec![Action::Delete("pkg/borrow_alias.py")],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "a new module makes a class of a namespace holding the method",
+            vec![Action::Create("pkg/borrow_made.py", BORROW_MADE.to_owned())],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "that module goes",
+            vec![Action::Delete("pkg/borrow_made.py")],
         )
         .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
     ]

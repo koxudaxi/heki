@@ -289,10 +289,12 @@ same subscript, with its tier.
 
 In a method that changes what `self.rows(key)` returned, the report is exact while `self` is an
 instance of the method's class or a subclass. Code that hands the method another object makes it
-heuristic: `Store.export(live)` or `functools.partial(Store.export, live)` for a `live` of another
-class, and `export = Store.export` in the body of a class that does not derive from `Store`. So
-does such a class binding `Sub.export`, where that method calls `Store.export(self)`. The
-[rule page](rules/cached-result-mutation.md) lists what counts.
+heuristic: `Store.export(live)`, `functools.partial(Store.export, live)` or
+`Store.export.__get__(live)` for a `live` of another class, and `export = Store.export` in the body
+of a class that does not derive from `Store`, also where `type("T", (Live,), {"export":
+Store.export})` makes that class. So does such a class binding `Sub.export`, where that method
+calls `Store.export(self)`, or binding a second name a class body gives the method (`export_data =
+export`). The [rule page](rules/cached-result-mutation.md) lists what counts.
 
 An exact `MUT114` report is an error, so it fails the run. A heuristic one fails it only under `fail-on = "warning"`, a contract with `fail = true`, or `MUT114` in the lint settings' `fail` list. A producer that is not cached, such as a function that returns a module-level dict it never fills itself, is covered by a `readonly-returns` contract, which also takes precedence over a cache or a memo where `MUT202` runs on the file. A change of what such a producer returns is then a `MUT202` report with the tier, the severity, and the failing of the run the `MUT114` report has where `MUT114` runs, also under `fail = false`. A comment that suppresses `MUT202` but not `MUT114` on the line leaves the `MUT114` report as with no contract. Where `MUT202` does not run on the file, and for a change below the result that a contract without `deep = true` leaves out, `MUT114` reports the change. A function that returns such a producer's value on some paths and a cached value on others hands out both, and a change of it is reported under each rule. A copy chosen by a test of a condition and changed under a test of the same condition (`data = settings(lang).copy() if preview else settings(lang)`, then `if preview: data["title"] = ...`) is not reported under either rule, for a condition not set again between the tests that is a `bool`, a number, a string, or a tuple, or a union of them, whose truth no change can turn, or a value of no class heki knows that the function only tests. A condition a loop sets before the choice keeps one value for the round. Tier: unchanged. A function returning a tuple hands out at each position what it holds there, and an item of a slice with constant bounds (`pair()[1:][0]`) is the element at a position the slice holds for the tuple's length. A call whose constant arguments decide the tests of the function's parameters that a return is behind (`bundle(key, return_down=True)` past `if return_down: return up, dict(down)`) gets nothing from the returns they rule out, also through a function that hands its own parameter on. A default argument, or one heki cannot evaluate, keeps every return.
 
