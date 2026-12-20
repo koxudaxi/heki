@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -230,6 +231,304 @@ def test_a_version_input_cannot_publish(release: dict[str, Any], tmp_path: Path)
     result = run_step(script, {**os.environ, **env})
     assert result.returncode == 1
     assert "builds and checks only" in result.stdout
+
+
+MAIN_RUN = "https://github.com/o/r/actions/runs/7"
+EXPRESSION_TOKEN = re.compile(
+    r"\s*(?:(?P<call>\w+\(\))|(?P<string>'[^']*')|(?P<operator>&&|\|\||[=!]=|!|[()])|(?P<name>[A-Za-z_][\w.-]*))"
+)
+PYTHON_OPERATORS = {"&&": "and", "||": "or", "!": "not"}
+
+
+def evaluate(expression: str, context: dict[str, Any]) -> bool:
+    """A job's condition, with the operators the conditions of `release.yml` use. A name the context
+    does not hold is empty, as GitHub reads it."""
+    source = expression.strip().removeprefix("${{").removesuffix("}}").rstrip()
+    python, at = [], 0
+    while at < len(source):
+        token = EXPRESSION_TOKEN.match(source, at)
+        assert token, source[at:]
+        at = token.end()
+        # `!` binds tighter than Python's `not`: only a call or a group may follow it.
+        assert python[-1:] != ["not"] or token["call"] or token["operator"] == "(", source
+        if name := token["call"] or token["name"]:
+            python.append(f"value({name!r})")
+        else:
+            python.append(token["string"] or PYTHON_OPERATORS.get(token["operator"], token["operator"]))
+    names = {"value": lambda name: context.get(name, "")}
+    return bool(eval(" ".join(python), {"__builtins__": {}}, names))
+
+
+def release_run(
+    release: dict[str, Any],
+    *,
+    main_run: str = "",
+    ends: dict[str, str] | None = None,
+    **context: Any,
+) -> dict[str, str]:
+    """The result of every job of a run in which `main-ci` outputs `main_run`, the jobs in `ends` end
+    as it says if they run, and every other job that runs succeeds."""
+    results: dict[str, str] = {}
+    ancestors: dict[str, set[str]] = {}
+    for name, job in release["jobs"].items():
+        needs = job.get("needs", [])
+        needs = [needs] if isinstance(needs, str) else needs
+        ancestors[name] = set(needs).union(*(ancestors[need] for need in needs))
+        condition = job.get("if", "")
+        # The `needs` context holds the jobs `needs` names, and no job further back.
+        known = {f"needs.{need}.result": results[need] for need in needs}
+        if "main-ci" in needs and results["main-ci"] != "skipped":
+            known["needs.main-ci.outputs.run"] = main_run
+        # A condition without a status function also requires every job before it, however far
+        # back, to have succeeded: https://github.com/actions/runner/issues/2205.
+        runs = "()" in condition or all(results[each] == "success" for each in ancestors[name])
+        if runs and condition:
+            runs = evaluate(condition, {**context, "cancelled()": False, **known})
+        results[name] = (ends or {}).get(name, "success") if runs else "skipped"
+    return results
+
+
+RELEASE_EVENT = {"github.event_name": "release", "github.ref": "refs/tags/v0.1.2"}
+
+
+@pytest.mark.parametrize(
+    ("main_run", "ends", "ci", "uploads"),
+    [
+        pytest.param(MAIN_RUN, {}, "skipped", True, id="main's run found"),
+        pytest.param("", {}, "success", True, id="no run found, CI passes"),
+        pytest.param("", {"ci": "failure"}, "failure", False, id="no run found, CI fails"),
+        pytest.param("", {"ci": "cancelled"}, "cancelled", False, id="no run found, CI cancelled"),
+        pytest.param("", {"main-ci": "failure"}, "success", True, id="search fails, CI passes"),
+        pytest.param("", {"main-ci": "cancelled"}, "success", True, id="search cancelled, CI passes"),
+        pytest.param(
+            "", {"main-ci": "failure", "ci": "failure"}, "failure", False, id="search and CI fail"
+        ),
+        # An output of a job that then failed counts as no run.
+        pytest.param(MAIN_RUN, {"main-ci": "failure"}, "success", True, id="failed search, CI passes"),
+        pytest.param(
+            MAIN_RUN,
+            {"main-ci": "failure", "ci": "failure"},
+            "failure",
+            False,
+            id="failed search, CI fails",
+        ),
+        *(
+            pytest.param(run, {job: end}, ci, False, id=f"{job} {end}, {found}")
+            for run, ci, found in [(MAIN_RUN, "skipped", "run found"), ("", "success", "CI passes")]
+            for job in ["version", "wheels", "sdist", "smoke", "versions"]
+            for end in ["failure", "cancelled"]
+        ),
+    ],
+)
+def test_pypi_uploads_only_after_ci_and_every_check(
+    release: dict[str, Any], main_run: str, ends: dict[str, str], ci: str, uploads: bool
+) -> None:
+    results = release_run(
+        release, main_run=main_run, ends=ends, **RELEASE_EVENT, **{"vars.PUBLISH_CRATES": "true"}
+    )
+    assert results["ci"] == ci
+    after = "success" if uploads else "skipped"
+    assert {name: results[name] for name in ("pypi", "docs", "crates-io")} == {
+        "pypi": after,
+        "docs": after,
+        "crates-io": after,
+    }
+
+
+@pytest.mark.parametrize("main_run", [MAIN_RUN, ""])
+def test_the_upload_requires_each_needed_job_by_itself(
+    release: dict[str, Any], main_run: str
+) -> None:
+    """A failed wheel also skips the jobs behind it; the condition does not rely on that."""
+    pypi = release["jobs"]["pypi"]
+    ready = {f"needs.{need}.result": "success" for need in pypi["needs"]}
+    ready |= {**RELEASE_EVENT, "cancelled()": False, "needs.main-ci.outputs.run": main_run}
+    ready["needs.ci.result"] = "skipped" if main_run else "success"
+    assert evaluate(pypi["if"], ready)
+    assert not evaluate(pypi["if"], {**ready, "cancelled()": True})
+    # A CI that ran and passed is enough without the search.
+    required = set(pypi["needs"]) - (set() if main_run else {"main-ci"})
+    for need in required:
+        for end in {"failure", "cancelled", "skipped"} - {ready[f"needs.{need}.result"]}:
+            assert not evaluate(pypi["if"], {**ready, f"needs.{need}.result": end}), (need, end)
+
+
+@pytest.mark.parametrize("main_run", [MAIN_RUN, ""])
+@pytest.mark.parametrize("end", ["failure", "cancelled"])
+def test_nothing_follows_a_failed_upload(release: dict[str, Any], main_run: str, end: str) -> None:
+    results = release_run(
+        release,
+        main_run=main_run,
+        ends={"pypi": end},
+        **RELEASE_EVENT,
+        **{"vars.PUBLISH_CRATES": "true"},
+    )
+    assert (results["pypi"], results["docs"], results["crates-io"]) == (end, "skipped", "skipped")
+
+
+def test_the_crates_wait_for_the_repository_variable(release: dict[str, Any]) -> None:
+    results = release_run(release, main_run=MAIN_RUN, **RELEASE_EVENT)
+    assert (results["docs"], results["crates-io"]) == ("success", "skipped")
+
+
+@pytest.mark.parametrize("main_run", [MAIN_RUN, ""])
+@pytest.mark.parametrize(
+    ("ref", "publish", "ends", "uploads"),
+    [
+        pytest.param("refs/heads/main", True, {}, True, id="publish from main"),
+        pytest.param("refs/heads/topic", True, {}, False, id="publish from a branch"),
+        pytest.param("refs/heads/main", False, {}, False, id="build from main"),
+        pytest.param("refs/heads/topic", False, {}, False, id="build from a branch"),
+        # `publish` with a `version` fails in the job `version`.
+        pytest.param("refs/heads/main", True, {"version": "failure"}, False, id="publish a version"),
+    ],
+)
+def test_a_manual_run_builds_and_publishes_only_from_main(
+    release: dict[str, Any],
+    main_run: str,
+    ref: str,
+    publish: bool,
+    ends: dict[str, str],
+    uploads: bool,
+) -> None:
+    context = {
+        "github.event_name": "workflow_dispatch",
+        "github.ref": ref,
+        "inputs.publish": publish,
+        "vars.PUBLISH_CRATES": "true",
+    }
+    results = release_run(release, main_run=main_run, ends=ends, **context)
+    assert results["ci"] == ("skipped" if main_run else "success")
+    built = "skipped" if ends else "success"
+    assert {results[name] for name in ("wheels", "sdist", "smoke", "versions")} == {built}
+    assert results["pypi"] == ("success" if uploads else "skipped")
+    # Only a release deploys the docs or publishes the crates.
+    assert (results["docs"], results["crates-io"]) == ("skipped", "skipped")
+
+
+SHA = "f4ab5d4b915f847a3da99e55d1f9435fce04e7c6"
+MAIN_RUNS = (
+    "/repos/o/r/actions/workflows/ci.yml/runs"
+    f"?event=push&branch=main&head_sha={SHA}&status=success"
+)
+PASSED = {
+    "event": "push",
+    "head_branch": "main",
+    "head_sha": SHA,
+    "status": "completed",
+    "conclusion": "success",
+    "html_url": MAIN_RUN,
+}
+
+
+@pytest.mark.parametrize(
+    ("answer", "found"),
+    [
+        pytest.param({"workflow_runs": [PASSED]}, True, id="passed"),
+        pytest.param(
+            {"workflow_runs": [{**PASSED, "conclusion": "failure", "html_url": "x"}, PASSED]},
+            True,
+            id="a failed and a passed run",
+        ),
+        pytest.param({"workflow_runs": []}, False, id="no run"),
+        *(
+            pytest.param({"workflow_runs": [{**PASSED, **other}]}, False, id=" ".join(other))
+            for other in (
+                {"status": "in_progress", "conclusion": None},
+                {"status": "in_progress"},
+                {"conclusion": "failure"},
+                {"conclusion": "cancelled"},
+                {"event": "workflow_dispatch"},
+                {"head_branch": "topic"},
+                {"head_sha": "0" * 40},
+            )
+        ),
+        pytest.param({"workflow_runs": [{**PASSED, "html_url": None}]}, False, id="no address"),
+        pytest.param({"message": "Server Error"}, False, id="no list of runs"),
+        pytest.param("not an object", False, id="not an object"),
+        pytest.param(None, False, id="an error"),
+    ],
+)
+def test_the_search_finds_only_a_passed_push_run_of_main_for_the_commit(
+    release: dict[str, Any], tmp_path: Path, answer: Any, found: bool
+) -> None:
+    github = FakeGitHub(tmp_path / "fake-gh")
+    github.respond(MAIN_RUNS, answer)
+    output, summary = tmp_path / "output", tmp_path / "summary"
+    env = {
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_SHA": SHA,
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+    script = step(release["jobs"]["main-ci"], "Find the successful push run for this commit")["run"]
+    # GitHub runs a step with `bash -e`.
+    result = run_step(f"set -e\n{script}", {**github.environment(), **env})
+    assert result.returncode == 0, result.stderr
+    assert github.requests() == [MAIN_RUNS]
+    assert outputs(output) == {"run": MAIN_RUN if found else ""}
+    for text in (result.stdout, summary.read_text(encoding="utf-8")):
+        assert (f"CI passed on main for {SHA}: {MAIN_RUN}" in text) is found
+        assert (f"No successful CI run on main for {SHA} was found" in text) is not found
+    assert ("::warning::" in result.stdout) is (answer is None)
+
+
+def test_only_the_search_reads_the_runs(release: dict[str, Any]) -> None:
+    assert release["permissions"] == {"contents": "read"}
+    jobs = release["jobs"]
+    assert {name: job["permissions"] for name, job in jobs.items() if "permissions" in job} == {
+        "main-ci": {"actions": "read"},
+        "ci": {"contents": "read"},
+        "pypi": {"id-token": "write"},
+        "docs": {"contents": "read"},
+        "crates-io": {"id-token": "write"},
+    }
+    assert jobs["main-ci"]["outputs"] == {"run": "${{ steps.find.outputs.run }}"}
+    assert [step["id"] for step in jobs["main-ci"]["steps"]] == ["find"]
+
+
+def strings(node: Any, path: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], str]]:
+    """Every string of a workflow with its path: a step goes by its name, its id, or its action."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield from strings(value, (*path, str(key)))
+    elif isinstance(node, list):
+        for each in node:
+            step = each if isinstance(each, dict) else {}
+            label = step.get("name") or step.get("id") or step.get("uses", "").split("@")[0]
+            yield from strings(each, (*path, label) if label else path)
+    elif isinstance(node, str):
+        yield path, node
+
+
+def test_ci_tells_a_push_from_a_release_only_to_write_caches() -> None:
+    """A release takes main's push run in place of a run of its own, so the two must check the same:
+    whatever else a run is told by (its event, its ref, an input) is listed here with what it
+    decides. The comparisons with `pull_request` are false in both."""
+    same = re.compile(
+        r"github\.event_name [!=]= 'pull_request'|github\.event\.pull_request\.[\w.]+"
+        r"|github\.(?:workspace|token)\b|GITHUB_(?:WORKSPACE|OUTPUT|ENV|PATH|STEP_SUMMARY)\b"
+    )
+    told = re.compile(r"\bgithub\.\w+|\bGITHUB_\w+|\b(?:inputs|secrets|vars)\.\w+")
+    ci = load("ci.yml")
+    found = {
+        (*path, text)
+        for part in ("env", "concurrency", "jobs")
+        for path, text in strings(ci[part], (part,))
+        if told.search(same.sub("", text))
+    }
+    group = "ci-${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}"
+    build = ("jobs", "coverage-build", "steps")
+    sccache = "${{ github.event_name == 'push' && 'READ_WRITE' || 'READ_ONLY' }}"
+    assert found == {
+        ("concurrency", "group", group),
+        # The class of the change: `code` for both (`test_every_run_but_a_pull_request_is_code`).
+        ("jobs", "changes", "steps", "files", "env", "EVENT", "${{ github.event_name }}"),
+        (*build, "Archive the tests that read the documentation", "if", "github.event_name == 'push'"),
+        (*build, "actions/cache/save", "if", "github.event_name == 'push'"),
+        ("jobs", "cpython", "steps", "env", "SCCACHE_GHA_RW_MODE", sccache),
+        ("jobs", "memory", "steps", "env", "SCCACHE_GHA_RW_MODE", sccache),
+    }
 
 
 def test_the_dispatch_inputs(release: dict[str, Any], sync: dict[str, Any]) -> None:

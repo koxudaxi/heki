@@ -172,7 +172,8 @@ jobs:
           args: --out dist
       - run: uv run --only-group release --isolated twine check dist/*
       # ci.yml's Linux tests are built and run from the unpacked source distribution (`build
-      # coverage tests` and its shards), which the `ci` job below runs on the release commit.
+      # coverage tests` and its shards), on the release commit: in the run `main-ci` below finds,
+      # or in the `ci` job.
       - name: heki builds and runs from the source distribution
         run: |
           uv venv .sdist-smoke
@@ -265,10 +266,50 @@ jobs:
           if [ -n "$RELEASE_VERSION" ]; then set -- --version "$RELEASE_VERSION"; fi
           uv run --only-group release --isolated python scripts/release_check.py versions dist "$@"
 
+  main-ci:
+    # A release commit is a commit of main, and main's push run of ci.yml runs the same jobs and
+    # tests as the `ci` job below (`test_release_workflows.py` checks that ci.yml tells the two
+    # apart only to write caches). This job looks for that run: the same commit, finished, and
+    # successful. After an error, or without such a run, the output is empty and `ci` runs.
+    name: CI run of main
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - name: Find the successful push run for this commit
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The filter repeats the query's conditions: GitHub ignores a parameter it does not know.
+        run: |
+          runs="/repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
+          query="event=push&branch=main&head_sha=$GITHUB_SHA&status=success"
+          if ! answer="$(gh api "$runs?$query")"; then
+            echo "::warning::The CI runs of main could not be read."
+            answer=""
+          fi
+          url="$(jq -r --arg sha "$GITHUB_SHA" '
+            [.workflow_runs[]
+              | select(.event == "push" and .head_branch == "main" and .head_sha == $sha)
+              | select(.status == "completed" and .conclusion == "success")
+              | .html_url][0] // ""' <<< "$answer")" || url=""
+          if [ -n "$url" ]; then
+            message="CI passed on main for $GITHUB_SHA: $url"
+          else
+            message="No successful CI run on main for $GITHUB_SHA was found: this run runs CI."
+          fi
+          echo "$message"
+          echo "$message" >> "$GITHUB_STEP_SUMMARY"
+          echo "run=$url" >> "$GITHUB_OUTPUT"
+
   ci:
     # The correctness gates (tests, LSP oracle, rewrite differential tests, CPython checks) on
-    # the exact commit being published: CI on pull requests and on main does not cover a tag.
+    # the exact commit being published, unless `main-ci` found the run that passed them.
     name: CI
+    needs: main-ci
+    if: ${{ !cancelled() && !(needs.main-ci.result == 'success' && needs.main-ci.outputs.run != '') }}
     uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository] the workflow files of the commit being released
     permissions:
       contents: read
@@ -281,8 +322,20 @@ jobs:
     name: publish to PyPI
     # The `pypi` environment, which PyPI's trusted publisher names, admits only main and release
     # tags as well.
-    if: github.event_name == 'release' || (inputs.publish && github.ref == 'refs/heads/main')
-    needs: [ci, wheels, sdist, smoke, versions]
+    # GitHub skips a job behind a skipped one, however far back, unless its condition calls a
+    # status function. `!cancelled()` lifts that for a skipped `ci`, and with it the check that
+    # the needed jobs passed, so the condition names the result of each.
+    if: >-
+      ${{ !cancelled()
+      && (github.event_name == 'release' || (inputs.publish && github.ref == 'refs/heads/main'))
+      && needs.wheels.result == 'success'
+      && needs.sdist.result == 'success'
+      && needs.smoke.result == 'success'
+      && needs.versions.result == 'success'
+      && (needs.ci.result == 'success'
+      || (needs.ci.result == 'skipped'
+      && needs.main-ci.result == 'success' && needs.main-ci.outputs.run != '')) }}
+    needs: [main-ci, ci, wheels, sdist, smoke, versions]
     runs-on: ubuntu-24.04
     environment:
       name: pypi
@@ -298,10 +351,11 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   docs:
-    # The production site documents a release once its distributions are on PyPI.
+    # The production site documents a release once its distributions are on PyPI. As for `pypi`,
+    # `!cancelled()` is for a skipped `ci`.
     name: production docs
     needs: [pypi]
-    if: github.event_name == 'release'
+    if: ${{ !cancelled() && github.event_name == 'release' && needs.pypi.result == 'success' }}
     uses: ./.github/workflows/docs.yml # zizmor: ignore[self-repository] the workflow files of the commit being released
     # A called workflow sees no secret unless the caller passes them: the deploy job needs
     # the two Cloudflare secrets.
@@ -317,9 +371,14 @@ jobs:
     # crates.io does not accept as a dependency, so they must be published or vendored; and
     # `heki_kb` embeds `kb/` from the repository root, outside its crate archive, so the
     # catalogs must move into the crate. `cargo publish --workspace` packages and verifies
-    # every crate before it uploads the first one.
+    # every crate before it uploads the first one. As for `pypi`, `!cancelled()` is for a skipped
+    # `ci`.
     name: publish to crates.io
-    if: github.event_name == 'release' && vars.PUBLISH_CRATES == 'true'
+    if: >-
+      ${{ !cancelled()
+      && github.event_name == 'release' && vars.PUBLISH_CRATES == 'true'
+      && needs.version.result == 'success'
+      && needs.pypi.result == 'success' }}
     needs: [version, pypi]
     runs-on: ubuntu-24.04
     environment:
