@@ -242,7 +242,8 @@ pub struct WalkRead {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WalkCall {
     pub callee: FuncKey,
-    /// What each parameter of the callee receives, by its place among the callee's parameters.
+    /// What each parameter of the callee receives, by its place among the callee's parameters:
+    /// nothing for a value heki does not know. A parameter left out receives no argument.
     pub args: Vec<(u8, Vec<Sym>)>,
     pub span: Span,
     /// The tests of the parameters that hold where it calls ([`WalkFacts::guards`]).
@@ -394,6 +395,9 @@ pub(crate) struct LocalCall<'c> {
     pub candidates: &'c [(FuncKey, Vec<(u8, VarId)>)],
     /// The receiver the callees bind to their first parameter, which `candidates` leaves out.
     pub recv: Option<VarId>,
+    /// For each of `candidates`, the parameters the call may hand a value `candidates` does not
+    /// show: one `*` or `**` unpacks, or one a partial object holds.
+    pub unread: Vec<Vec<u8>>,
 }
 
 /// What the summary of a function knows that its walk facts read.
@@ -1789,10 +1793,10 @@ impl<'c> Local<'_, '_, 'c> {
     fn walk_project_call(&mut self, bb: BlockId, dst: VarId, c: &LocalCall<'_>) {
         let mut results = Vec::new();
         let mut atoms = Vec::new();
-        for (callee, params) in c.candidates {
+        for ((callee, params), unread) in c.candidates.iter().zip(&c.unread) {
             let mut args: Vec<(u8, Vec<Sym>)> = (params.iter())
                 .map(|(p, v)| (*p, self.held(*v).to_vec()))
-                .filter(|(_, values)| !values.is_empty())
+                .chain(unread.iter().map(|p| (*p, Vec::new())))
                 .collect();
             if !args.iter().flat_map(|(_, v)| v).any(Sym::carries_place) {
                 continue;
@@ -2106,8 +2110,9 @@ fn keep_filter<'i>(
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TestedCall<'i> {
     pub func: &'i FuncKey,
-    /// The places and the constants the parameters receive, constant defaults among them. None
-    /// for a parameter receiving a value heki does not know.
+    /// The places and the constants the parameters receive, among them the constant default of a
+    /// parameter receiving no argument. None for a parameter receiving a value heki does not
+    /// know.
     args: Vec<(u8, Vec<Sym>)>,
     /// The first parameter receives the object whose method tests the result: its class.
     receiver: Option<Rc<str>>,

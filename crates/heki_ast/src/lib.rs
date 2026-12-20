@@ -1125,7 +1125,16 @@ impl<'a> ruff_python_ast::visitor::Visitor<'a> for SettingUses<'_> {
                             "get" | "keys" | "values" | "items" | "copy" => false,
                             "update" => {
                                 let other = |k: Option<&Identifier>| k.is_some_and(|k| k != key);
-                                !(args.is_empty() && names.all(other))
+                                let others = |arg: &Expr| {
+                                    arg.as_dict_expr().is_some_and(|dict| {
+                                        dict.items.iter().all(|item| {
+                                            (item.key.as_ref())
+                                                .and_then(Expr::as_string_literal_expr)
+                                                .is_some_and(|k| k.value.to_str() != key)
+                                        })
+                                    })
+                                };
+                                !(args.iter().all(others) && names.all(other))
                             }
                             _ => true,
                         };
@@ -1541,6 +1550,11 @@ mod tests {
             "    model_config = {}\n    model_config |= {'regex_engine': 'python-re'}\n",
             "    model_config = {}\n    del model_config['regex_engine']\n",
             "    model_config = {}\n    model_config.update(**OPTIONS)\n",
+            "    model_config = {}\n    model_config.update(OPTIONS)\n",
+            "    model_config = {}\n    model_config.update({'title': 'a', **OPTIONS})\n",
+            "    model_config = {}\n    model_config.update({KEY: 'python-re'})\n",
+            "    model_config = {}\n    model_config.update({'title': 'a', 'regex_engine': 'python-re'})\n",
+            "    model_config = {}\n    model_config.update({'title': 'a'}, regex_engine='python-re')\n",
             "    model_config = {}\n    model_config.clear()\n",
             "    model_config = {}\n    old = model_config.pop('regex_engine')\n",
             "    model_config = {}\n    old: str = model_config.pop('regex_engine')\n",
@@ -1555,6 +1569,7 @@ mod tests {
             "    model_config = {}\n    model_config['title'] = 'a'\n",
             "    model_config = {}\n    model_config.get('regex_engine')\n",
             "    model_config = {}\n    model_config.update(title='a')\n",
+            "    model_config = {}\n    model_config.update({'title': 'a', 'extra': 'forbid'})\n",
             "    model_config = {}\n    other['regex_engine'] = 1\n    other.update(**model_config)\n",
             "    model_config = {}\n    size = len(model_config)\n",
             "    model_config = {}\n    title: str = model_config['title']\n",

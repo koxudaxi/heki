@@ -10233,8 +10233,10 @@ impl ProjectDecls {
     /// ([`Self::tuple_field_hidden`]), or the configuration of a frozen pydantic model
     /// ([`Self::model_frozen`]) a class along the MRO annotates `attr` in, which is no private
     /// name (a frozen model stores `_cache`). And nothing gets the store past it: no class
-    /// outside the project comes before that dataclass or tuple that may bind `attr` or a
-    /// `__setattr__` heki does not read, no project class along the MRO binds `attr` to code
+    /// outside the project comes before that dataclass that may have a `__setattr__` of its own
+    /// ([`outside_may_hook_stores`]; an attribute `attr` of one changes nothing, as the
+    /// dataclass refuses the store before any lookup) or before that tuple that may bind `attr`
+    /// and so hide the descriptor, no project class along the MRO binds `attr` to code
     /// without annotating it (a property, a `cached_property`, `ClassDecl::code_attrs`, where an
     /// annotated field's specifier call is no code) or binds `__setattr__` or `__delattr__`, in
     /// its body or after it, and none has another `class` statement that may make it instead
@@ -10248,10 +10250,7 @@ impl ProjectDecls {
                 own.is_some_and(|own| own.by == by && own.fields.iter().any(|f| &*f.name == attr))
             })
         };
-        let read_before = |at: usize| {
-            let mut before = mro[..at].iter().filter(|c| self.class(c).is_none());
-            !before.any(|c| outside_may_define(c, attr))
-        };
+        let outside = |at: usize| mro[..at].iter().filter(|c| self.class(c).is_none());
         let annotated = |c: &String| {
             self.class(c)
                 .is_some_and(|d| d.attr_types.contains_key(attr))
@@ -10267,9 +10266,12 @@ impl ProjectDecls {
                         .any(|n| d.members.contains(*n) || self.bound_on_class(c, n, asker))
             })
         };
-        let refused = field_of(Generated::Dataclass { frozen: true }).is_some_and(read_before)
-            || field_of(Generated::NamedTuple)
-                .is_some_and(|at| read_before(at) && !self.tuple_field_hidden(&mro, at, attr))
+        let refused = field_of(Generated::Dataclass { frozen: true })
+            .is_some_and(|at| !outside(at).any(|c| outside_may_hook_stores(c)))
+            || field_of(Generated::NamedTuple).is_some_and(|at| {
+                !outside(at).any(|c| outside_may_define(c, attr))
+                    && !self.tuple_field_hidden(&mro, at, attr)
+            })
             || (!attr.starts_with('_')
                 && mro.iter().any(annotated)
                 && self.model_frozen(class, asker));
@@ -17401,6 +17403,18 @@ fn outside_may_define(base: &str, name: &str) -> bool {
             || std::iter::once(base)
                 .chain(runtime_builtin(base))
                 .any(|c| stubs_may_bind(stubs, c, name)))
+}
+
+/// Whether `base`, a class outside the project along an MRO, may have a `__setattr__` or
+/// `__delattr__` of its own ([`ATTR_HOOKS`]), which a store runs instead of that of a class after
+/// it: one its stubs declare, or any of a class whose stubs heki does not read.
+fn outside_may_hook_stores(base: &str) -> bool {
+    let stubs = heki_kb::StubTable::embedded();
+    let class = runtime_builtin(base).unwrap_or(base);
+    !PLAIN_BASES.contains(&base)
+        && (stubs.source(class).is_some()
+            || !stubs.holds_class(class)
+            || ATTR_HOOKS.iter().any(|n| stubs.declares(class, n)))
 }
 
 /// Whether `base`, a class outside the project that a project class derives from

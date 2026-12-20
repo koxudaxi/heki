@@ -6987,6 +6987,9 @@ mirrors = [{ function = "pkg.report.measure", arguments = { kind = "openapi", sc
 - Whether a test is of a key, of its item, or of a changed copy of the key (`key.lower()`,
   `key.strip()`): they have one place, so `is_extension(key.lower())` in the home and
   `is_extension(key)` in the mirror are the same filter.
+- Which object a method runs on: two objects of one class count as the same one, so when `walk`
+  and `audit` both skip the keys `self.excluded(key)` selects, `Policy("_").walk(doc)` in the
+  home and `Policy(".").audit(doc)` in the mirror make the same filter.
 - What else a function returns beside the tests heki reads in it
   (`return is_extension(key) and len(key) > 2`). So when the home tests through a function that
   only returns another one's result (`def skip(key): return is_extension(key)`), a mirror that

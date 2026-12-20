@@ -2867,9 +2867,11 @@ fn a_store_the_class_refuses_writes_nothing() {
 /// it through again, or that looks as if it did.
 const LETTING: &str = r#"import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
 from pydantic import BaseModel, ConfigDict
+from vendor import Recorder
 
 
 class Hidden(NamedTuple):
@@ -2981,6 +2983,7 @@ class Elsewhere(BaseModel):
 class Titled(BaseModel):
     model_config = ConfigDict(frozen=True)
     model_config["title"] = "titled"
+    model_config.update({"title": "titled"})
     value: int = 0
 
 
@@ -2991,6 +2994,37 @@ Titled.model_config.setdefault("frozen", False)
 OPEN = dict(Titled.model_config)
 OPEN["frozen"] = False
 OPEN.update(Titled.model_config)
+
+
+@dataclass(frozen=True)
+class Batch:
+    count: list[int]
+    value: int = 0
+
+
+class Counted(Sequence, Batch):
+    def __len__(self) -> int:
+        return len(self.count)
+
+    def __getitem__(self, i: int) -> int:
+        return self.count[i]
+
+
+class Valued(Mixin, Batch):
+    pass
+
+
+class Storing:
+    def __setattr__(self, name: str, value: object) -> None:
+        object.__setattr__(self, name, value)
+
+
+class Stored(Storing, Batch):
+    pass
+
+
+class Recorded(Recorder, Batch):
+    pass
 "#;
 
 /// Another module changing the configuration of a model in place.
@@ -3001,6 +3035,7 @@ Elsewhere.model_config["frozen"] = False
 
 const LET: &str = r#"from pkg.letting import (
     Behind,
+    Counted,
     Elsewhere,
     Handed,
     Hidden,
@@ -3009,9 +3044,12 @@ const LET: &str = r#"from pkg.letting import (
     Kept,
     Mixed,
     Popped,
+    Recorded,
     Slots,
+    Stored,
     Titled,
     Updated,
+    Valued,
 )
 
 
@@ -3069,6 +3107,26 @@ def stores_on_a_model_thawed_by_another_module(e: Elsewhere) -> None:
 
 def stores_on_a_model_that_stays_frozen(t: Titled) -> None:
     t.value = 1
+
+
+def stores_a_frozen_field_a_library_class_names(c: Counted) -> None:
+    c.count = []
+
+
+def extends_a_frozen_field_a_library_class_names(c: Counted) -> None:
+    c.count += [2]
+
+
+def stores_a_frozen_field_a_mixin_names(v: Valued) -> None:
+    v.value = 1
+
+
+def stores_past_a_frozen_class_through_a_mixin(s: Stored) -> None:
+    s.value = 1
+
+
+def stores_past_a_frozen_class_through_an_unknown_class(r: Recorded) -> None:
+    r.value = 1
 "#;
 
 /// A class that refuses a store may let it through again: a class before the `NamedTuple` along
@@ -3077,7 +3135,10 @@ def stores_on_a_model_that_stays_frozen(t: Titled) -> None:
 /// The store is then a write. It stays none where the subclass only annotates the field, binds
 /// it for type checkers alone, has no `__dict__` to keep it in, or names the mixin after the
 /// tuple, and where the code reads or copies the configuration, changes another key of it, or
-/// sets `frozen` to `True`.
+/// sets `frozen` to `True`. A frozen dataclass refuses the store in its `__setattr__`, so a class
+/// before it lets the store through only with a `__setattr__` of its own, which a class heki does
+/// not know may have: one that only has an attribute of the field's name changes nothing, and
+/// `+=` on the list the field holds changes that list in place.
 #[test]
 fn a_store_a_class_lets_through_again_is_a_write() {
     let targets = [
@@ -3092,8 +3153,14 @@ fn a_store_a_class_lets_through_again_is_a_write() {
         "Elsewhere",
         "Titled",
         "Slots",
+        "Valued",
+        "Stored",
+        "Recorded",
     ]
     .map(|class| format!("\"{class}.value\""))
+    .into_iter()
+    .chain(["\"Counted.count\"".to_owned()])
+    .collect::<Vec<_>>()
     .join(", ");
     let config = format!(
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
@@ -3118,11 +3185,22 @@ fn a_store_a_class_lets_through_again_is_a_write() {
         "stores_on_a_model_thawed_by_a_helper",
         "stores_on_a_model_thawed_in_its_body",
         "stores_on_a_model_thawed_by_another_module",
+        "extends_a_frozen_field_a_library_class_names",
+        "stores_past_a_frozen_class_through_a_mixin",
+        "stores_past_a_frozen_class_through_an_unknown_class",
     ]
     .into_iter()
     .map(|q| (q.to_owned(), "MUT201".to_owned()))
     .collect();
     assert_eq!(reported(&p, &[], "pkg/let.py"), expected);
+    let in_place: BTreeSet<(String, String)> = BTreeSet::from([(
+        "extends_a_frozen_field_a_library_class_names".to_owned(),
+        "MUT108".to_owned(),
+    )]);
+    assert_eq!(
+        reported(&p, &["--select", "MUT108"], "pkg/let.py"),
+        in_place
+    );
 }
 
 /// What code may do with the configuration of the frozen pydantic model `M`, and whether the
