@@ -158,10 +158,33 @@ pub fn at_entry<'c>(
     n: usize,
     change: impl Fn(BlockId, usize) -> Option<&'c Change>,
 ) -> Vec<Option<HeldSet>> {
+    at_entry_by_edges(shape, n, change, |_, _| None)
+}
+
+/// [`at_entry`] where an edge changes the acquisitions too: `edge(from, to)` is what the edge
+/// does after everything `from` did, on a normal edge and on an exception edge alike. A change
+/// that follows one way out of a block, not every way (a loop running out of items, as against
+/// leaving it by `break`), is told here.
+pub fn at_entry_by_edges<'c>(
+    shape: &FnShape<'_>,
+    n: usize,
+    change: impl Fn(BlockId, usize) -> Option<&'c Change>,
+    edge: impl Fn(BlockId, BlockId) -> Option<&'c Change>,
+) -> Vec<Option<HeldSet>> {
     let f = shape.f;
     let mut ins: Vec<Option<HeldSet>> = vec![None; f.blocks.len()];
     ins[0] = Some(HeldSet::empty(n));
-    let meet = |slot: &mut Option<HeldSet>, incoming: &HeldSet| -> bool {
+    let meet = |slot: &mut Option<HeldSet>, incoming: &HeldSet, along: Option<&Change>| -> bool {
+        let shifted;
+        let incoming = match along {
+            Some(_) => {
+                let mut after = incoming.clone();
+                after.apply(along);
+                shifted = after;
+                &shifted
+            }
+            None => incoming,
+        };
         match slot {
             Some(cur) => cur.meet(incoming),
             None => {
@@ -185,10 +208,10 @@ pub fn at_entry<'c>(
                 throughout.meet(&state);
             }
             for s in bb.terminator.successors() {
-                changed |= meet(&mut ins[s.0 as usize], &state);
+                changed |= meet(&mut ins[s.0 as usize], &state, edge(b, s));
             }
             if let Some(e) = bb.exc_target {
-                changed |= meet(&mut ins[e.0 as usize], &throughout);
+                changed |= meet(&mut ins[e.0 as usize], &throughout, edge(b, e));
             }
         }
         if !changed {

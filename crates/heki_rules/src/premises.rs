@@ -960,7 +960,7 @@ pub const HANDLE_HELD: Premise = Premise {
     name: "Handle held",
     states: "a `with` over a call the ecosystem catalog marks `holds_path` holds the handle on every path to the change, and nothing the holder runs on the way closes the handle, hands it to a call, binds the name its path is reached by, or changes the working directory",
     decided_in: &[
-        "heki_effect::held::at_entry",
+        "heki_effect::held::at_entry_by_edges",
         "heki_effect::fs_paths::HandleSteps::of",
         "heki_effect::ProjectIndex::site_rebinds",
     ],

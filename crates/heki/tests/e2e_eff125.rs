@@ -12,6 +12,8 @@
 //! test of the platform (and every way their names are bound again), a set kept in a local
 //! variable, a module tuple, and a helper raising on Windows before the change. It leaves out
 //! changes after the working directory moves, and reports changes after loops joining two tests.
+//! A third reports changes in a loop over a listing and after a loop only `break` leaves, and
+//! leaves out changes after a loop that can run out of items.
 
 mod common;
 
@@ -1049,6 +1051,167 @@ def drain_either(path: str, first: str, second: str) -> None:
         os.remove(path)
 "#;
 
+/// Changes around loops over a listing (`os.scandir`), which closes itself where it runs out of
+/// items, and over a file, which a loop never closes.
+const LISTINGS: &str = r#""""Changes around the loops of a handle held by a `with`."""
+
+import os
+import shutil
+
+
+def listing_deleted_in_the_loop(directory: str) -> None:
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            print(entry.name)
+            shutil.rmtree(directory)
+
+
+def listing_deleted_in_an_inner_loop(directory: str, names: list[str]) -> None:
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            for name in names:
+                shutil.rmtree(directory)
+
+
+def listing_left_only_by_break(directory: str) -> None:
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if entry.is_file():
+                break
+        else:
+            return
+        shutil.rmtree(directory)
+
+
+def listing_left_only_by_break_or_a_raise(directory: str) -> None:
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if entry.is_file():
+                break
+        else:
+            raise FileNotFoundError(directory)
+        shutil.rmtree(directory)
+
+
+def listing_run_out_before_the_change(directory: str) -> None:
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            print(entry.name)
+        shutil.rmtree(directory)
+
+
+def listing_left_by_break_or_run_out(directory: str) -> None:
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if entry.is_file():
+                break
+        shutil.rmtree(directory)
+
+
+def listing_run_out_in_the_else(directory: str) -> None:
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            print(entry.name)
+        else:
+            shutil.rmtree(directory)
+
+
+def listing_run_out_before_the_end_of_the_else(directory: str) -> None:
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if entry.is_dir():
+                continue
+            print(entry.name)
+        else:
+            print("done")
+        shutil.rmtree(directory)
+
+
+def listing_run_out_after_a_return(directory: str) -> str | None:
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if entry.is_dir():
+                return entry.name
+        shutil.rmtree(directory)
+    return None
+
+
+def listing_run_out_in_nested_loops(directory: str, names: list[str]) -> None:
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            for name in names:
+                print(name)
+        shutil.rmtree(directory)
+
+
+def listing_taken_item_by_item(directory: str) -> None:
+    with os.scandir(directory) as entries:
+        while next(entries, None) is not None:
+            continue
+        shutil.rmtree(directory)
+
+
+def listing_closed_after_break(directory: str) -> None:
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            break
+        entries.close()
+        shutil.rmtree(directory)
+
+
+def listing_deleted_after_its_with(directory: str) -> None:
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            break
+    shutil.rmtree(directory)
+
+
+def listing_failing_before_the_change(directory: str) -> None:
+    with os.scandir(directory) as entries:
+        try:
+            for entry in entries:
+                print(entry.name)
+        except OSError:
+            shutil.rmtree(directory)
+
+
+def listing_failing_before_the_cleanup(directory: str) -> None:
+    with os.scandir(directory) as entries:
+        try:
+            for entry in entries:
+                print(entry.name)
+        finally:
+            shutil.rmtree(directory)
+
+
+def file_deleted_after_the_loop(path: str) -> None:
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            print(line)
+        os.remove(path)
+
+
+def file_deleted_after_break(path: str) -> None:
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            break
+        os.remove(path)
+
+
+def file_deleted_in_the_loop(path: str) -> None:
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            os.remove(path)
+
+
+def file_deleted_in_the_else(path: str) -> None:
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            print(line)
+        else:
+            os.remove(path)
+"#;
+
 fn reports(p: &Project) -> Vec<String> {
     let (code, stdout, stderr) = p.check(&["--output-format", "json", "--select", "EFF125", "."]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
@@ -1145,6 +1308,30 @@ fn a_change_kept_off_windows_by_a_helper_or_after_a_move_of_the_working_director
         "pkg/gated_calls.py:94: `helper_replaced_by_an_import` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 92) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/loops.py:11: `drain` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 7) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/loops.py:18: `drain_either` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 15) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+    ];
+    assert_eq!(reports(&p), expected);
+}
+
+#[test]
+fn a_listing_stays_open_until_its_loop_runs_out_of_items() {
+    let p = Project::new("eff125_listings");
+    p.write("pyproject.toml", PYPROJECT);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/listings.py", LISTINGS);
+    // No report: a change after a loop over a listing that can run out of items (the listing
+    // closes itself there), also one `break` can leave, a change in the `else` clause, after a
+    // `while` taking the items by `next`, after `close()` and after the `with`, and a change in
+    // a handler or a `finally` of a `try` around the loop (the listing closes itself when it
+    // fails). A loop over a file never closes it.
+    let expected = [
+        "pkg/listings.py:11: `listing_deleted_in_the_loop` deletes `directory` (`shutil.rmtree`) while the handle from `os.scandir` (line 8) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/listings.py:136: `file_deleted_after_the_loop` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 133) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/listings.py:143: `file_deleted_after_break` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 140) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/listings.py:149: `file_deleted_in_the_loop` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 147) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/listings.py:157: `file_deleted_in_the_else` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 153) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/listings.py:18: `listing_deleted_in_an_inner_loop` deletes `directory` (`shutil.rmtree`) while the handle from `os.scandir` (line 15) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/listings.py:28: `listing_left_only_by_break` deletes `directory` (`shutil.rmtree`) while the handle from `os.scandir` (line 22) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/listings.py:38: `listing_left_only_by_break_or_a_raise` deletes `directory` (`shutil.rmtree`) while the handle from `os.scandir` (line 32) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
     ];
     assert_eq!(reports(&p), expected);
 }

@@ -3,8 +3,9 @@
 //! change with `PermissionError`, where POSIX allows it.
 //!
 //! A handle is held from a `with` over a call the catalog marks `holds_path` to the exit of that
-//! statement, on every path ([`held::at_entry`]), until it is closed, handed to a call (which may
-//! close it), or the name its path is reached by is bound again ([`HandleSteps::of`]). A change
+//! statement, on every path ([`held::at_entry_by_edges`]), until it is closed, handed to a call
+//! (which may close it), a loop over a listing runs out of items, or the name its path is reached
+//! by is bound again ([`HandleSteps::of`]). A change
 //! is a call the catalog marks `changes_paths`, or a call whose every implementation changes the
 //! path whenever it returns, in the caller's names through the arguments of each call
 //! ([`heki_effect::ProjectIndex::site_path_changes`]). The two sides name the same path, or the
@@ -111,9 +112,12 @@ fn findings(
     steps: &HandleSteps,
 ) -> Vec<Finding> {
     let f = px.shape.f;
-    let entry = held::at_entry(px.shape, steps.taken.len(), |b, i| {
-        steps.changes.get(&(b, i))
-    });
+    let entry = held::at_entry_by_edges(
+        px.shape,
+        steps.taken.len(),
+        |b, i| steps.changes.get(&(b, i)),
+        |from, to| steps.exhausted.get(&(from, to)),
+    );
     let reached = (entry.into_iter().enumerate())
         .filter_map(|(b, state)| Some((BlockId(b as u32), state?)))
         .filter(|(bb, _)| live.block(*bb));

@@ -42,8 +42,11 @@ It does not report:
 - a change after the `with` ends, or after the handle is closed (`handle.close()`).
 - a change after the handle is used in a way that may close it: handed to a call
   (`json.dump(data, handle)`, also the call making the change), stored, captured by a closure,
-  or read through another attribute than `name` (`handle.buffer`, a bound `handle.close`). A
-  loop over an `os.scandir` listing closes it at its end.
+  or read through another attribute than `name` (`handle.buffer`, a bound `handle.close`).
+- a change after a loop over an `os.scandir` listing that can run out of items: the listing
+  closes itself there, also when a `break` can leave the loop earlier. A change in the loop, or
+  after a loop that only `break` can leave (its `else` clause returns or raises), is reported:
+  the listing is open there.
 - a change no run on Windows reaches: behind `if sys.platform != "win32":`,
   `if os.name != "nt":`, `if platform.system() != "Windows":`,
   `if sys.platform in ("linux", "darwin"):` (a tuple, also one bound to a module global, or a
@@ -127,7 +130,10 @@ No automatic fix.
 
 ## Known limitations
 A handle bound to a name without a `with` (`handle = open(path)`) and a handle kept in an
-attribute (opened in `__init__`) are not followed yet. Neither is a path passed on more than one
+attribute (opened in `__init__`) are not followed yet. A change after a loop over a listing that
+a `break` can leave is not reported, though the listing is open on the path through the `break`:
+it is closed on the path where the loop runs out of items, and the report claims the handle
+open on every path. Neither is a path passed on more than one
 call deep as a value the caller builds (`publish(base / "x")`), nor a path a helper reaches as
 an attribute of an object the caller keeps in a local variable (`journal.compact()`). A test of
 the platform kept in a module global (`IS_WINDOWS = sys.platform == "win32"`) does not keep a
