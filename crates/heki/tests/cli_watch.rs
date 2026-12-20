@@ -1164,6 +1164,25 @@ fn watch_reports_a_directory_it_cannot_list_until_it_can() {
 }
 
 #[test]
+fn watch_keeps_a_package_whose_directory_holds_data_files() {
+    let p = Project::new("watch_data_directory");
+    p.write("pyproject.toml", "[project]\nname = \"pkg\"\n")
+        .write("pkg/__init__.py", "")
+        .write("pkg/data/__init__.py", "")
+        .write("pkg/data/words.csv", "")
+        .write("pkg/empty/__init__.py", "");
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "2");
+    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 3 file(s)");
+    std::fs::remove_file(p.dir.join("pkg/data/__init__.py")).unwrap();
+    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 2 file(s)");
+    std::fs::remove_file(p.dir.join("pkg/empty/__init__.py")).unwrap();
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 1 file(s)");
+    let out = child.wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("`pkg.empty`"));
+}
+
+#[test]
 fn watch_notices_an_included_file_created_after_the_include_failed_the_load() {
     let p = Project::new("watch_include_recovers");
     let text = "class Model:\n    def __init__(self) -> None:\n        self.fields: list[int] = []\n\n\ndef bad_write(m: Model) -> None:\n    m.fields = [2]\n";

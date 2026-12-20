@@ -68,7 +68,8 @@ pub use selection::{
     heuristic_hint, not_failing_note, shows_next_steps,
 };
 pub use snapshot::{
-    ApiSnapshot, SNAPSHOT_FILE, SnapshotError, SummarySnapshot, placed_report_files,
+    ApiSnapshot, SNAPSHOT_FILE, SnapshotError, SummarySnapshot, directories_asked,
+    placed_report_files,
 };
 pub use unit::ModuleUnit;
 

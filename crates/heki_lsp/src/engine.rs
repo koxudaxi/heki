@@ -14,16 +14,16 @@ use heki_effect::{
 pub use heki_rules::Selectors;
 use heki_rules::project::{
     ExcludeSet, Facts, FileError, IndexFacts, ParsedFile, Project, ProjectEnv, ProjectError,
-    ProjectOptions, RulesRun, discovers, exclude_set, parse_source, rel_posix, retain_unsuppressed,
-    unread_module,
+    ProjectOptions, RulesRun, data_directories, discovers, exclude_set, parse_source, rel_posix,
+    retain_unsuppressed, unread_module,
 };
 use heki_rules::{
     CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, FoldedCount, ModuleUnit,
     ProjectLayout, ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE, SNAPSHOT_RULES,
     SelectionError, SentinelTestKey, SharedSites, SnapshotError, StaleWriteKey, SummarySnapshot,
     chain_facts, check_project, circular_failure_files, deep_copy_files, dependency_report_files,
-    development_import_files, example_digest, example_digests, family_readers, import_cycle_files,
-    kept_removals_in, lazy_setup_files, placed_report_files, sentinel_tests_in,
+    development_import_files, directories_asked, example_digest, example_digests, family_readers,
+    import_cycle_files, kept_removals_in, lazy_setup_files, placed_report_files, sentinel_tests_in,
     stale_writes_by_file,
 };
 use rayon::prelude::*;
@@ -607,6 +607,11 @@ impl SideTables {
     }
 }
 
+/// The module name and the path of each of `files`.
+fn modules_of(files: &BTreeMap<PathBuf, FileMeta>) -> impl Iterator<Item = (&str, &Path)> {
+    (files.iter()).map(|(path, meta)| (meta.module_name.as_str(), path.as_path()))
+}
+
 /// What the configured contracts of `cfg` read across functions.
 fn contract_reach(cfg: &heki_env::HekiConfig, selection: &RuleSelection) -> ContractReach {
     ContractReach {
@@ -894,7 +899,7 @@ impl Workspace {
         )
         .map_err(EngineError::Rules)?;
         // Each file's IR and semantic model go as soon as its summary is made.
-        let (summaries, decls) = summarize_project_with_reads(
+        let (summaries, mut decls) = summarize_project_with_reads(
             project.files.iter().zip(parsed).collect(),
             |(file, module)| file.input_of(module),
             &project.unread,
@@ -931,6 +936,13 @@ impl Workspace {
             })
             .chain(unread)
             .collect();
+        decls.set_data_directories(data_directories(
+            &project.env.root,
+            &selection,
+            snapshot.as_ref(),
+            modules_of(&files),
+            &|path| opts.removed.is_some_and(|removed| removed.contains(path)),
+        ));
         let reach = contract_reach(env_cfg, &selection);
         let example_owners = ExampleOwners::new(env_cfg);
         // Every file's text goes before propagation: only the index stays.
@@ -1129,6 +1141,7 @@ impl Workspace {
             stats: EngineStats::default(),
         };
         ws.stats.indexed_files = ws.index.files.len();
+        ws.note_data_directories(&|_| false);
         let extras = ws.check_extras(texts);
         let (env, index) = (&ws.env, &ws.index);
         let project_shared =
@@ -2724,6 +2737,33 @@ impl Workspace {
             speculated.entry(path.clone()).or_insert(None);
         }
         speculated
+    }
+
+    /// Look again for the directories that `IMP107` may read as namespace packages
+    /// ([`data_directories`], with `gone`); returns the files whose checks that affects. A change
+    /// of files that are no modules, or the deletion of a module, can change them.
+    pub fn note_data_directories(&mut self, gone: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
+        let (selection, snapshot) = (&self.selection, self.snapshot.as_ref());
+        let files = modules_of(&self.files);
+        let held = data_directories(&self.env.root, selection, snapshot, files, gone);
+        let change = self.decls.set_data_directories(held);
+        self.check_reads.reading(&change).cloned().collect()
+    }
+
+    /// The directories of the modules the summary snapshot records and the project no longer
+    /// has, and of the names it records that their package no longer binds: a file that appears in
+    /// one, or the last one to go, changes a report ([`Self::note_data_directories`]).
+    pub fn gone_module_directories(&self) -> impl Iterator<Item = PathBuf> {
+        let (decls, snapshot) = (self.decls.completed(), self.snapshot.as_ref());
+        let asked = directories_asked(&self.selection, snapshot, modules_of(&self.files));
+        let reported = move |name: &str| {
+            let (package, member) = name.rsplit_once('.').unwrap_or_default();
+            snapshot.is_some_and(|s| s.api.modules.contains_key(name))
+                || !decls
+                    .module(package)
+                    .is_some_and(|m| m.binds_at_end(member))
+        };
+        (asked.into_iter()).filter_map(move |(name, dir)| reported(&name).then_some(dir))
     }
 
     /// Drop a deleted file; returns the files it affects.

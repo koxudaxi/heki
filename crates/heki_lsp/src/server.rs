@@ -277,8 +277,8 @@ struct State {
     last_edited: Option<usize>,
     /// The client registers file watchers on request (`workspace/didChangeWatchedFiles`).
     watch_files: bool,
-    /// The paths the client was asked to watch (see [`State::loaded_watch_change`]).
-    watched_loaded: Vec<PathBuf>,
+    /// The globs the client was asked to watch (see [`State::loaded_watch_change`]).
+    watched_loaded: Vec<String>,
     docs: FxHashMap<PathBuf, Doc>,
     /// Last published heki diagnostics per file (code actions read them).
     diags: FxHashMap<PathBuf, Published>,
@@ -600,6 +600,7 @@ impl State {
             return (pubs, errors);
         };
         pubs.extend(self.reanalyze_except(path, &text, &loaded));
+        self.note_data_directories();
         pubs.extend(self.flush_pending());
         (pubs, errors)
     }
@@ -680,8 +681,22 @@ impl State {
                 }
             }
         }
+        self.note_data_directories();
         pubs.extend(self.flush_pending());
         (pubs, errors)
+    }
+
+    /// Queue the files whose checks the files on the disk that are no modules change
+    /// ([`Workspace::note_data_directories`]).
+    fn note_data_directories(&mut self) {
+        for folder in &mut self.folders {
+            if let Some(ws) = folder.workspace.as_mut() {
+                // Other files are not watched all the time: the disk tells whether they are there.
+                let python = |path: &Path| path.extension().is_some_and(|e| e == "py");
+                let gone = |path: &Path| python(path) && self.deleted.contains(path);
+                folder.rechecked.extend(ws.note_data_directories(&gone));
+            }
+        }
     }
 
     /// Workspace folders were added or removed: the files a removed folder showed show what
@@ -714,12 +729,18 @@ impl State {
     }
 
     /// What the client has to be told so that it watches the baselines and the `include`d
-    /// files the last loads named: the registration made for others is withdrawn, then the new
-    /// one is made.
+    /// files the last loads named, and the directories [`Workspace::gone_module_directories`]
+    /// tells, whatever files they hold, with the files of their name beside them (an extension
+    /// module or its source): the registration made for others is withdrawn, then the new one is
+    /// made.
     fn loaded_watch_change(&mut self) -> Option<(bool, Option<Registration>)> {
-        let loaded: Vec<PathBuf> = (self.folders.iter())
-            .flat_map(|f| f.baseline.iter().chain(&f.included).chain(&f.config))
-            .cloned()
+        let glob = |path: &Path| literal_glob(&path.to_string_lossy());
+        let files = (self.folders.iter())
+            .flat_map(|f| f.baseline.iter().chain(&f.included).chain(&f.config));
+        let directories = (self.folders.iter().filter_map(|f| f.workspace.as_ref()))
+            .flat_map(Workspace::gone_module_directories)
+            .flat_map(|directory| ["/**", ".*"].map(|files| glob(&directory) + files));
+        let loaded: Vec<String> = (files.map(|path| glob(path)).chain(directories))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
@@ -802,6 +823,7 @@ impl State {
             }
         }
         if queued {
+            self.note_data_directories();
             pubs.extend(self.flush_pending());
         }
         self.diags.remove(path);
@@ -886,14 +908,14 @@ fn literal_glob_for(path: &str, backslash_separates: bool) -> String {
         .collect()
 }
 
-/// `workspace/didChangeWatchedFiles` registration for the files the last load read besides
-/// the project (the baseline, the `include`d files), whatever their names and places.
-fn loaded_files_registration(paths: &[PathBuf]) -> Registration {
+/// `workspace/didChangeWatchedFiles` registration for the files `globs` name besides those of
+/// the project ([`State::loaded_watch_change`]).
+fn loaded_files_registration(globs: &[String]) -> Registration {
     let options = DidChangeWatchedFilesRegistrationOptions {
-        watchers: paths
+        watchers: globs
             .iter()
-            .map(|path| FileSystemWatcher {
-                glob_pattern: GlobPattern::String(literal_glob(&path.to_string_lossy())),
+            .map(|glob| FileSystemWatcher {
+                glob_pattern: GlobPattern::String(glob.clone()),
                 kind: None,
             })
             .collect(),
@@ -1345,6 +1367,7 @@ impl LanguageServer for Backend {
         let ((pubs, errors), gate) =
             Self::publishing(&work, &self.state, move |st| st.saved(&path)).await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
+        self.watch_loaded_files();
     }
 
     async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
@@ -1381,6 +1404,7 @@ impl LanguageServer for Backend {
         })
         .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
+        self.watch_loaded_files();
     }
 
     async fn code_action(&self, params: CodeActionParams) -> RpcResult<Option<CodeActionResponse>> {

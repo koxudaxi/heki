@@ -455,6 +455,7 @@ impl Report {
                 self.record_unreadable(ws, p, &FileError::unreadable(p, &e));
             }
         }
+        rechecked.extend(ws.note_data_directories(&|_| false));
         for (p, out) in ws.refresh_edited(affected, rechecked, &Source::read, &texts) {
             self.record(&p, out);
         }

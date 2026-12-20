@@ -5132,6 +5132,13 @@ impl ProjectDeclarations {
         &self.decls
     }
 
+    /// These, with [`ProjectDecls::set_data_directories`] of `found`.
+    pub fn with_data_directories(mut self, found: BTreeMap<String, ModuleFound>) -> Self {
+        let decls = Arc::get_mut(&mut self.decls).expect("no analysis shares them yet");
+        decls.set_data_directories(found);
+        self
+    }
+
     /// Pass 1 of the modules where it is not the projection of their completed declarations,
     /// by module name, taken out. Empty unless kept ([`project_declarations_keeping_pass1`]).
     pub fn take_pass1(&mut self) -> Vec<(String, Arc<ModuleDecls>)> {

@@ -11,7 +11,7 @@
 mod api;
 mod signature;
 
-pub use api::{ApiSnapshot, placed_report_files};
+pub use api::{ApiSnapshot, directories_asked, placed_report_files};
 pub(crate) use api::{compares_interface, imp107};
 
 use crate::eff_rules::effect_name;

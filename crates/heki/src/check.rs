@@ -159,7 +159,7 @@ pub(crate) fn read(
     format: OutputFormat,
     overrides: Option<&FxHashMap<PathBuf, String>>,
 ) -> Result<(ProjectSources, RuleSelection, Option<SummarySnapshot>)> {
-    let project = Project::read(&ProjectOptions {
+    let mut project = Project::read(&ProjectOptions {
         paths,
         config: analysis.config.as_deref(),
         working_dir: None,
@@ -182,6 +182,7 @@ pub(crate) fn read(
         analysis.snapshot.as_deref(),
         format,
     )?;
+    project.note_data_directories(&selection, snapshot.as_ref());
     Ok((project, selection, snapshot))
 }
 

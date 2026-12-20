@@ -401,7 +401,7 @@ fn run_inputs(
             format!("{:?}|{:?}|{:?}", env.runtime, env.layout, env.python),
             format!("{:?}|{}", env.catalogs, heki_kb::builtin_digest()),
             format!("{selection:?}|{selectors:?}|{analysis:?}"),
-            format!("{snapshot:?}|{baseline:?}"),
+            format!("{snapshot:?}|{baseline:?}|{:?}", project.data_directories),
             command.key(),
         ]
     };
