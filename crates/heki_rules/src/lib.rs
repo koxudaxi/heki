@@ -3068,6 +3068,13 @@ impl NamePart {
         (!last.contains(['*', '?'])).then_some(last)
     }
 
+    /// The literal stem of a text `<stem>.*`, which matches the stem and every dotted name
+    /// starting with it; `None` for any other text.
+    pub fn literal_stem(&self) -> Option<&str> {
+        (self.text.strip_suffix(".*"))
+            .filter(|stem| !stem.is_empty() && !stem.contains(GLOB_CHARACTERS))
+    }
+
     /// Whether the part names `module.qualname`, a project definition's fqn, as Python reads a
     /// dotted name: the whole name, anchored at its top-level module, or a dotted suffix of its
     /// qualname (`Model.fields`), never one starting inside the module's name (`pkg.run` does

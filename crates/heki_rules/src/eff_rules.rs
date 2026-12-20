@@ -1038,10 +1038,9 @@ pub(crate) fn data_origin(
                 .ok()
                 .and_then(|i| f.block(block).insts.get(i))
                 .ok_or(not_the_data)?;
-            let types = tcx.infer(f);
-            let shape = FnShape::new(f);
+            let ix = walk.0.index(origin.function);
             let unsized_call = &premises::LIBRARY_CALL_WITHOUT_ITEMS;
-            let called = match tcx.call_items_by_declarations(&types, &|v| shape.inst(v), inst) {
+            let called = match tcx.call_items_by_declarations(f, &|v| ix.shape.inst(v), inst) {
                 Ok(called) => called,
                 Err(NoItems::Passed(passed)) => {
                     return passed_origins(tcx, walk, origin, passed, hops, named);

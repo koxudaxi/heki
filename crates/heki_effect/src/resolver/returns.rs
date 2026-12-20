@@ -26,6 +26,7 @@ use heki_ir::{
 use heki_kb::{ArgFact, EffectiveEcosystemKb, LiteralValue, ResultItems};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -160,10 +161,11 @@ impl TypeCtx<'_> {
     /// handing back what a callable it is handed returns ([`heki_kb::ResultOf`]:
     /// `asyncio.to_thread(f, x)`), those of calling the callable, through at most
     /// [`MAX_HANDED_CALLS`] such calls, as typing follows them. A `functools.partial` object
-    /// calls the callable it holds. `types` and `def` are those of the function making the call.
-    pub fn call_items<'i>(
+    /// calls the callable it holds. `val` and `def` give the value and the definition of a
+    /// variable of the function making the call.
+    pub fn call_items<'i, 'v>(
         &self,
-        types: &FxHashMap<VarId, Val>,
+        val: &dyn Fn(VarId) -> Option<Cow<'v, Val>>,
         def: &dyn Fn(VarId) -> Option<&'i Inst>,
         inst: &'i Inst,
         returned: &dyn Fn(&FuncKey) -> Option<ReturnedItems>,
@@ -193,7 +195,7 @@ impl TypeCtx<'_> {
         let mut handed_calls = 0;
         loop {
             if let Called::Value(v) = called
-                && let Some(partial) = self.partial_object(types, def, v)
+                && let Some(partial) = self.partial_object(val, def, v)
             {
                 let (callable, args) = passed
                     .through_partial(partial)
@@ -202,10 +204,10 @@ impl TypeCtx<'_> {
             }
             let callee = match called {
                 Called::Value(v) => match bound_method(def, v) {
-                    Some((recv, method)) => self.resolve_method(types.get(&recv), method),
-                    None => self.resolve_call(types.get(&v)),
+                    Some((recv, method)) => self.resolve_method(val(recv).as_deref(), method),
+                    None => self.resolve_call(val(v).as_deref()),
                 },
-                Called::Method(recv, method) => self.resolve_method(types.get(&recv), method),
+                Called::Method(recv, method) => self.resolve_method(val(recv).as_deref(), method),
             };
             let symbol = match callee {
                 Callee::External(symbol) => symbol,
@@ -235,16 +237,18 @@ impl TypeCtx<'_> {
         }
     }
 
-    /// [`Self::call_items`] with the return facts of the declarations.
+    /// [`Self::call_items`] of a call in `f`, with the return facts of the declarations. Reads
+    /// the few values it needs from the types of `f`: each scope nested in `f` asks again.
     pub fn call_items_by_declarations<'i>(
         &self,
-        types: &FxHashMap<VarId, Val>,
+        f: &IrFunction,
         def: &dyn Fn(VarId) -> Option<&'i Inst>,
         inst: &'i Inst,
     ) -> Result<CallItems, NoItems> {
         let project = self.project;
+        let types = self.infer_types(f);
         self.call_items(
-            types,
+            &|v| types.seen_val(v).map(Cow::Owned),
             def,
             inst,
             &|key| returned_items(project, key),
@@ -286,9 +290,9 @@ impl TypeCtx<'_> {
     }
 
     /// The `functools.partial` object this function makes that `v` holds ([`Partial::of`]).
-    pub(crate) fn partial_object<'i>(
+    pub(crate) fn partial_object<'i, 'v>(
         &self,
-        types: &FxHashMap<VarId, Val>,
+        val: &dyn Fn(VarId) -> Option<Cow<'v, Val>>,
         def: &dyn Fn(VarId) -> Option<&'i Inst>,
         v: VarId,
     ) -> Option<Partial> {
@@ -300,7 +304,7 @@ impl TypeCtx<'_> {
             cur
         };
         Partial::of(v, copied, |object| {
-            self.partial_parts(&def(object)?.kind, &|v| types.get(&v))
+            self.partial_parts(&def(object)?.kind, val)
         })
     }
 
@@ -311,7 +315,7 @@ impl TypeCtx<'_> {
     pub(crate) fn partial_parts<'k, 'v>(
         &self,
         kind: &'k InstKind,
-        val: &dyn Fn(VarId) -> Option<&'v Val>,
+        val: &dyn Fn(VarId) -> Option<Cow<'v, Val>>,
     ) -> Option<(VarId, &'k [VarId], &'k [(Option<String>, VarId)], bool)> {
         let (callee, args, kwargs, star_from) = match kind {
             InstKind::Call {
@@ -320,7 +324,12 @@ impl TypeCtx<'_> {
                 kwargs,
                 star_from,
                 ..
-            } => (self.resolve_call(val(*c)), args, kwargs, star_from),
+            } => (
+                self.resolve_call(val(*c).as_deref()),
+                args,
+                kwargs,
+                star_from,
+            ),
             InstKind::MethodCall {
                 recv,
                 method,
@@ -329,7 +338,7 @@ impl TypeCtx<'_> {
                 star_from,
                 ..
             } => (
-                self.resolve_method(val(*recv), method),
+                self.resolve_method(val(*recv).as_deref(), method),
                 args,
                 kwargs,
                 star_from,
@@ -1552,7 +1561,13 @@ impl<'f> ReturnFacts<'_, 'f> {
         // Pass 1 follows no project call to the argument it is passed.
         let called = self
             .cx
-            .call_items(&types, &def, inst, returned, &|_| None)
+            .call_items(
+                &|v| types.get(&v).map(Cow::Borrowed),
+                &def,
+                inst,
+                returned,
+                &|_| None,
+            )
             .ok()?;
         called
             .items

@@ -10,6 +10,8 @@ mod source;
 pub mod text;
 
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use thiserror::Error;
 
 pub use save::{create_private, write_atomically};
@@ -869,7 +871,40 @@ pub fn decorated_with(decorators: &[String], names: &[&str], branches: Branches)
 /// the text before its first `(`, is what the decorator names.
 pub fn decorator_is_plain(text: &str) -> bool {
     let dotted = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.');
-    text.trim().chars().all(dotted) || matches!(decorator_uses(text).as_slice(), [Some(_)])
+    text.trim().chars().all(dotted) || PLAIN_CALLS.with_borrow_mut(|known| known.is_plain(text))
+}
+
+thread_local! {
+    /// The decorator texts this thread parsed for [`decorator_is_plain`].
+    static PLAIN_CALLS: RefCell<PlainCalls> = RefCell::default();
+}
+
+/// Whether each of some decorator texts is plain ([`decorator_is_plain`]): each fact read from a
+/// decorator asks, all those of a module together, and only a parse tells.
+#[derive(Default)]
+struct PlainCalls {
+    by_text: HashMap<Box<str>, bool>,
+    /// The bytes of the texts.
+    bytes: usize,
+}
+
+impl PlainCalls {
+    /// The bytes of text past which the answers are dropped: more than the decorators of a
+    /// large test module have.
+    const MAX_BYTES: usize = 64 * 1024;
+
+    fn is_plain(&mut self, text: &str) -> bool {
+        if let Some(plain) = self.by_text.get(text) {
+            return *plain;
+        }
+        let plain = matches!(decorator_uses(text).as_slice(), [Some(_)]);
+        if self.bytes + text.len() > Self::MAX_BYTES {
+            *self = Self::default();
+        }
+        self.bytes += text.len();
+        self.by_text.insert(text.into(), plain);
+        plain
+    }
 }
 
 /// The heads of the subscripts in the type expression `text` that hold, past their first
@@ -1650,6 +1685,20 @@ def nested():
         );
         assert!(fits("e = (1,"), "comments are fine inside brackets");
         assert!(fits("y\"\"\""));
+    }
+
+    #[test]
+    fn a_decorator_text_keeps_its_answer_past_the_limit_of_those_kept() {
+        let long = "x".repeat(1000);
+        let mut known = PlainCalls::default();
+        for i in (0..100).chain(0..100) {
+            let call = format!("mark.each(\"{long}\", {i})");
+            let either = format!("first({i}) if c else second(\"{long}\")");
+            assert!(known.is_plain(&call) && known.is_plain(&call));
+            assert!(!known.is_plain(&either) && !known.is_plain(&either));
+            assert!(known.bytes <= PlainCalls::MAX_BYTES);
+            assert_eq!(known.by_text.get(either.as_str()), Some(&false));
+        }
     }
 
     #[test]

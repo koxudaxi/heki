@@ -14275,7 +14275,8 @@ impl<'a> Extractor<'a> {
         &self,
         kind: &'a InstKind,
     ) -> Option<(VarId, &'a [VarId], &'a [(Option<String>, VarId)], bool)> {
-        self.cx.partial_parts(kind, &|v| self.val(v))
+        self.cx
+            .partial_parts(kind, &|v| self.val(v).map(Cow::Borrowed))
     }
 
     /// A call site in block `bb` with the caller's guards there.

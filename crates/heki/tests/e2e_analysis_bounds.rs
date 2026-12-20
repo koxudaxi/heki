@@ -19705,7 +19705,8 @@ fn getter_callbacks_bound_the_receiver_paths_they_keep() {
 }
 
 /// All uses of the same getter in a function share the work of reading its many names.
-/// A getter wider than the type keeps is read with unknown names at every use.
+/// A getter wider than the type keeps (256 names) is read with unknown names at every use, at
+/// both sizes compared.
 #[test]
 fn repeated_getter_calls_share_the_work_of_reading_names() {
     let shape = |n: usize, width: usize| {
@@ -19724,7 +19725,7 @@ fn repeated_getter_calls_share_the_work_of_reading_names() {
         p
     };
     check_past_budgets(400, &["summary::getter_reads"], |n| shape(n, 160));
-    check_linear(512, |n| shape(n, n));
+    check_linear(512, |n| shape(n, n + 256));
 }
 
 /// A function calling `n` functions that each import a module of their own, and one handing a

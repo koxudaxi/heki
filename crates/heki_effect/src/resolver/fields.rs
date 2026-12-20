@@ -1289,12 +1289,13 @@ fn named_objects(t: &Ty) -> &[String] {
 }
 
 /// The objects the name `fqn` may stand for at module scope: each one its module binds it to
-/// on different paths ([`ProjectDecls::named_on_paths`]), else the one through re-exports and
+/// on different paths ([`super::NamedObject::on_paths`]), else the one through re-exports and
 /// module aliases ([`ProjectDecls::object_named`]).
 fn objects_named(project: &ProjectDecls, fqn: &str) -> Vec<String> {
-    match project.named_on_paths(fqn, super::Asker::Production) {
+    let named = project.object_or_paths(fqn, super::Asker::Production);
+    match named.on_paths {
         Some(t) => named_objects(&t).to_vec(),
-        None => vec![project.object_named(fqn, super::Asker::Production)],
+        None => vec![named.object],
     }
 }
 

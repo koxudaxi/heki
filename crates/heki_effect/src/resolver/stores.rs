@@ -22,8 +22,8 @@ use super::{
     ModuleDecls, NewStore, PYDANTIC_MODELS, ParamGlobal, ProjectDecls, RestoreStores, RestoredBy,
     StateKeys, StoreDependency, StoreFallbacks, StoreTarget, StoredElsewhere, StoredName,
     StoresElsewhere, Table, TypeCtx, UnsetPath, aliases_of, is_any_callable, is_any_module,
-    is_summarized_function, kept_in_declarations, names_in_one, of_any_class, own_class_swap,
-    self_aliases, tables,
+    is_summarized_function, kept_in_declarations, member_fqn, names_in_one, of_any_class,
+    own_class_swap, self_aliases, tables,
 };
 use crate::ModuleInput;
 use crate::infer::{Inferred, Keeping, KeptTypes};
@@ -7593,8 +7593,9 @@ pub(super) struct Elsewhere {
     /// stored on after their body ([`StoresElsewhere::hook_sites`]), with its name: a special
     /// method through their class object, either through
     /// a parameter of a function a class decorator of theirs names or a call hands them to
-    /// ([`StoresElsewhere::handed_classes`]).
-    hooked_classes: Metered<FxHashMap<(String, String), Asker>, tables::ElsewhereHookedClasses>,
+    /// ([`StoresElsewhere::handed_classes`]). By class, then by name: every lookup of a member
+    /// asks it of each class along the MRO.
+    hooked_classes: Metered<FxHashMap<String, SeenBy<String>>, tables::ElsewhereHookedClasses>,
     /// The canonical project classes, and library classes, whose instances code may give a
     /// state the catalog rows of their library class do not describe
     /// ([`StoresElsewhere::state_set_on`]), with the code that sees it.
@@ -7609,13 +7610,14 @@ pub(super) struct Elsewhere {
     /// ([`seen_by`], [`ProjectDecls::package_attr_stored`]).
     package_attrs: Metered<FxHashMap<String, Asker>, tables::ElsewherePackageAttrs>,
     /// The names a store through a parameter binds on a project module a call hands it
-    /// (`install(api)` with `def install(module): module.backend = remote`): an import name of
-    /// the module, keyed as [`ProjectDecls::import_name_stored`] keys it (`app.backend`), or a
-    /// submodule whose package is handed over, by canonical fqn (`pkg.model`), with the code that
-    /// sees the store ([`seen_by`]). Only a call through the name reads it, as one candidate
-    /// ([`ProjectDecls::param_stored`]): a class statement reading its base through the name,
-    /// and a value read through it, stay what the import gave.
-    param_stores: Metered<FxHashMap<String, Asker>, tables::ElsewhereParamStores>,
+    /// (`install(api)` with `def install(module): module.backend = remote`), by the module: an
+    /// import name of the module, as [`ProjectDecls::import_name_stored`] gives it
+    /// (`app.backend`), or a submodule whose package is handed over, by canonical fqn
+    /// (`pkg.model`), with the code that sees the store ([`seen_by`]). Only a call through the
+    /// name reads it, as one candidate ([`ProjectDecls::param_stored`]): a class statement
+    /// reading its base through the name, and a value read through it, stay what the import
+    /// gave.
+    param_stores: Metered<FxHashMap<String, SeenBy<String>>, tables::ElsewhereParamStores>,
     /// The canonical project classes a store binding `__new__` may bind it on, with the code that
     /// sees it ([`StoresElsewhere::new_stores`]): through their class object, or through a
     /// parameter the project hands them.
@@ -7937,7 +7939,7 @@ impl Elsewhere {
             }
         }
         let hooked = changed_keys(&self.hooked_classes, &after.hooked_classes);
-        out.extend(hooked.into_iter().map(|(c, _)| hooked_class_key(c)));
+        out.extend(hooked.into_iter().map(|c| hooked_class_key(c)));
         let state_set = changed_keys(&self.state_set_on, &after.state_set_on);
         out.extend(state_set.into_iter().map(|c| state_set_key(c)));
         out.extend(
@@ -7945,11 +7947,12 @@ impl Elsewhere {
                 .into_iter()
                 .cloned(),
         );
-        out.extend(
-            changed_keys(&self.param_stores, &after.param_stores)
-                .into_iter()
-                .cloned(),
-        );
+        for module in changed_keys(&self.param_stores, &after.param_stores) {
+            let names = ([self, after].into_iter())
+                .filter_map(|e| e.param_stores.get(module))
+                .flat_map(|names| names.keys());
+            out.extend(names.map(|name| member_fqn(module, name)));
+        }
         if self.new_on_classes != after.new_on_classes
             || self.new_on_library != after.new_on_library
             || self.new_on_any != after.new_on_any
@@ -8089,8 +8092,8 @@ impl ProjectDecls {
             }
             for site in &stores.hook_sites {
                 for class in &site.classes {
-                    let key = (self.canonical(class), site.name.clone());
-                    seen_by(out.hooked_classes.entry(key), by);
+                    let names = out.hooked_classes.entry(self.canonical(class)).or_default();
+                    seen_by(names.entry(site.name.clone()), by);
                 }
                 if let Some((fqn, k)) = &site.through_param {
                     let on_param = hook_params.entry((self.canonical(fqn), *k)).or_default();
@@ -8269,7 +8272,7 @@ impl ProjectDecls {
             {
                 let stored = match from {
                     Some(_) => out.package_attrs.entry(submodule),
-                    None => out.param_stores.entry(submodule),
+                    None => (out.param_stores.entry(package).or_default()).entry(name.to_owned()),
                 };
                 seen_by(stored, Asker::of(test));
             }
@@ -8280,7 +8283,12 @@ impl ProjectDecls {
             match (from, test) {
                 // A store through a parameter is read by a call through the name alone
                 // ([`Elsewhere::param_stores`]).
-                (None, _) => seen_by(out.param_stores.entry(name), Asker::of(test)),
+                (None, _) => {
+                    let module = owner.module_name.as_str();
+                    let names = out.param_stores.entry(module.to_owned()).or_default();
+                    let name = name[module.len() + 1..].to_owned();
+                    seen_by(names.entry(name), Asker::of(test));
+                }
                 (Some(_), true) => out.globals_in_tests.entry(name).or_default().join(t),
                 (Some(_), false) => out.globals.entry(name).or_default().join(t),
             }
@@ -8421,10 +8429,8 @@ impl ProjectDecls {
                 };
                 for (name, stored_by) in names {
                     let seen = both(*stored_by, by);
-                    seen_by(
-                        out.hooked_classes.entry((class.clone(), name.clone())),
-                        seen,
-                    );
+                    let on_class = out.hooked_classes.entry(class.clone()).or_default();
+                    seen_by(on_class.entry(name.clone()), seen);
                     let on_param = out.hook_param_classes.entry(key.clone()).or_default();
                     seen_by(on_param.entry(class.clone()), seen);
                 }
@@ -8534,8 +8540,9 @@ impl ProjectDecls {
     /// as the code `asker` names sees it ([`Elsewhere::hooked_classes`]).
     fn hooked_class(&self, class: &str, name: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, &hooked_class_key(class)));
-        let key = (class.to_owned(), name.to_owned());
-        (self.elsewhere.hooked_classes.get(&key)).is_some_and(|by| sees(*by, asker))
+        (self.elsewhere.hooked_classes.get(class))
+            .and_then(|names| names.get(name))
+            .is_some_and(|by| sees(*by, asker))
     }
 
     /// The fallbacks of the module `m` and the names whose fallbacks hold, where another module
@@ -8555,7 +8562,7 @@ impl ProjectDecls {
     /// ([`Elsewhere::globals_in_tests`]), joined the same way. A change in place of the object
     /// (any method call on it) leaves the name bound to it.
     pub(super) fn global_type(&self, m: &ModuleDecls, name: &str, asker: Asker) -> Option<Ty> {
-        let fqn = self.canonical(&format!("{}.{name}", m.module_name));
+        let fqn = self.canonical(&member_fqn(&m.module_name, name));
         self.read(|k| k.note(KeyKind::GrownGlobal, &fqn));
         let fallback = self.fallbacks_of(m).and_then(|(fallbacks, held)| {
             let fallback = fallbacks.globals.get(name)?;
@@ -8658,14 +8665,17 @@ impl ProjectDecls {
         (self.elsewhere.package_attrs.get(fqn)).is_some_and(|&by| sees(by, asker))
     }
 
-    /// Whether a store through a parameter binds the import name or the submodule `fqn` of a
-    /// module a call hands it ([`Elsewhere::param_stores`]), for a call in the code `asker`
-    /// names. Every chase of a call asks it at each import it passes, so a project with no such
-    /// store looks nothing up.
-    pub(super) fn param_stored(&self, fqn: &str, asker: Asker) -> bool {
-        self.read(|k| k.note(KeyKind::GrownGlobal, fqn));
+    /// Whether a store through a parameter binds the import name or the submodule `name` of the
+    /// project module `module` a call hands it ([`Elsewhere::param_stores`]), for a call in the
+    /// code `asker` names. Every chase of a call asks it at each import it passes, so a project
+    /// with no such store looks nothing up.
+    pub(super) fn param_stored(&self, module: &str, name: &str, asker: Asker) -> bool {
+        self.read(|k| k.note(KeyKind::GrownGlobal, &member_fqn(module, name)));
         let stores = &self.elsewhere.param_stores;
-        stores.len() > 0 && (stores.get(fqn)).is_some_and(|&by| sees(by, asker))
+        stores.len() > 0
+            && (stores.get(module))
+                .and_then(|names| names.get(name))
+                .is_some_and(|&by| sees(by, asker))
     }
 
     /// Whether another project module stores into the global `fqn` of `m`, by name in any
@@ -8932,11 +8942,20 @@ impl ProjectDecls {
     /// (`ClassDecl::rebound_attrs`), or on its class object ([`Self::class_object_bound`]), for
     /// a read in the code `asker` names.
     pub(super) fn bound_on_class(&self, class: &str, name: &str, asker: Asker) -> bool {
+        self.bound_on_declared((class, self.class(class)), name, asker)
+    }
+
+    /// [`Self::bound_on_class`] of a class with its declaration ([`Self::class`]): a lookup asks
+    /// several names of each class along an MRO, and finds the declaration once.
+    pub(super) fn bound_on_declared(
+        &self,
+        (class, decl): (&str, Option<&ClassDecl>),
+        name: &str,
+        asker: Asker,
+    ) -> bool {
         self.read(|k| k.note(KeyKind::ClassFact, class));
-        let own = self
-            .class(class)
-            .is_some_and(|d| d.rebound_attrs.contains(name));
-        own || self.class_object_bound(class, name, asker)
+        decl.is_some_and(|d| d.rebound_attrs.contains(name) || d.class_stores.contains_key(name))
+            || self.bound_outside_module((class, decl), name, asker)
     }
 
     /// Whether code heki reads may bind `name` on the class object of the project class `class`
@@ -8953,20 +8972,22 @@ impl ProjectDecls {
     /// ([`is_special_name`], R1). A store on a subclass is asked of that subclass.
     pub(crate) fn class_object_bound(&self, class: &str, name: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::ClassFact, class));
-        let own = self
-            .class(class)
-            .is_some_and(|d| d.class_stores.contains_key(name));
-        own || self.bound_outside_module(class, name, asker)
+        let decl = self.class(class);
+        decl.is_some_and(|d| d.class_stores.contains_key(name))
+            || self.bound_outside_module((class, decl), name, asker)
     }
 
     /// [`Self::class_object_bound`] but for the stores of the class's own module.
-    fn bound_outside_module(&self, class: &str, name: &str, asker: Asker) -> bool {
+    fn bound_outside_module(
+        &self,
+        (class, decl): (&str, Option<&ClassDecl>),
+        name: &str,
+        asker: Asker,
+    ) -> bool {
         let elsewhere = self.rebound_owner(class)
-            && self.rebound_elsewhere_canonical(&format!("{class}.{name}"), asker);
+            && self.rebound_elsewhere_canonical(&member_fqn(class, name), asker);
         let unfollowed = is_special_name(name)
-            && self
-                .class(class)
-                .is_some_and(|d| self.decorated_unfollowed(d))
+            && decl.is_some_and(|d| self.decorated_unfollowed(d))
             && self.bound_on_classes(name, asker);
         elsewhere
             || self.hooked_class(class, name, asker)
@@ -8986,10 +9007,11 @@ impl ProjectDecls {
         asker: Asker,
     ) -> Option<&ClassStore> {
         self.read(|k| k.note(KeyKind::ClassFact, class));
-        let store = self.class(class)?.class_stores.get(name)?;
+        let decl = self.class(class);
+        let store = decl?.class_stores.get(name)?;
         let sole = store.every_path
             && !self.has_custom_metaclass(class)
-            && !self.bound_outside_module(class, name, asker);
+            && !self.bound_outside_module((class, decl), name, asker);
         sole.then_some(store)
     }
 
