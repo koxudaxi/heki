@@ -7333,6 +7333,10 @@ fn steps_abc_instance_test() -> Vec<Step> {
     );
     let passing = format!("{BORROW_LIVE}\n    def dump(self):\n        Store.export(self)\n");
     let storing = format!("{BORROW_LIVE}\n\nLive.export = Store.export\n");
+    const BORROW_SUB: &str = "from pkg.borrow_store import Store\n\n\nclass Sub(Store):\n    def export(self):\n        Store.export(self)\n";
+    const NAMING: &str = "from pkg.borrow_live import Live\nfrom pkg.borrow_sub import Sub\n\n\ndef run(live: Live):\n    print(live, Sub)\n";
+    let calling = NAMING.replace("print(live, Sub)", "Sub.export(live)");
+    let overriding = (borrowing.replace("Store", "Sub")).replace("borrow_store", "borrow_sub");
     let near_live = BORROW_LIVE.replace("class Live:", "class Live(Store):");
     const BORROW_DUMP: &str = "from pkg.borrow_live import Live\nfrom pkg.borrow_store import Store\n\n\ndef dump(live: Live):\n    Store.export(live)\n";
     // A subclass overrides the cached method with one returning a new list.
@@ -7457,6 +7461,41 @@ fn steps_abc_instance_test() -> Vec<Step> {
         Step::new(
             "the new module goes",
             vec![Action::Delete("pkg/borrow_dump.py")],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "a subclass in a new module hands its self on to the method",
+            vec![Action::Create("pkg/borrow_sub.py", BORROW_SUB.to_owned())],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "the other class binds the override in its body",
+            vec![save("pkg/borrow_live.py", &overriding)],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "an unsaved edit takes that binding out",
+            vec![Action::Change("pkg/borrow_live.py", BORROW_LIVE.to_owned())],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "that edit is saved",
+            vec![save("pkg/borrow_live.py", BORROW_LIVE)],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "a function of a third module names both classes",
+            vec![Action::Create("pkg/borrow_call.py", NAMING.to_owned())],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "an unsaved edit calls the override on an instance of the other class",
+            vec![Action::Change("pkg/borrow_call.py", calling)],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "the function only names the classes again",
+            vec![save("pkg/borrow_call.py", NAMING)],
         )
         .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
     ]

@@ -3449,6 +3449,11 @@ pub struct TakenRead {
     /// whose body reads it, the class object a store binds it on, or the class of the object
     /// the code hands it. `None` where any object may.
     pub binder: Option<String>,
+    /// The method of the binder handing on its own `self` (`Store.export(self)`), by qualname:
+    /// every other object that runs the method runs the member too
+    /// ([`ProjectDecls::members_handed_on`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handed_by: Option<String>,
 }
 
 /// The members classes take from bases outside the project, by class qualname
@@ -6764,11 +6769,7 @@ impl ProjectDecls {
             &before.alias_names,
             &self.alias_names,
         );
-        for name in (before.taken_members.keys()).chain(self.taken_members.keys()) {
-            if before.taken_members.get(name) != self.taken_members.get(name) {
-                out.insert(KeyKind::TakenMember, name);
-            }
-        }
+        self.taken_changes(&before.taken_members, &mut out);
         differ(&mut out, KeyKind::ClassFact, &before.frozen, &self.frozen);
         differ(
             &mut out,
@@ -6866,6 +6867,19 @@ impl ProjectDecls {
         out
     }
 
+    /// Note in `out` the names of the members other classes took `before` than now.
+    fn taken_changes(
+        &self,
+        before: &Metered<TakenMembers, tables::TakenMembers>,
+        out: &mut DeclKeys,
+    ) {
+        for name in before.keys().chain(self.taken_members.keys()) {
+            if before.get(name) != self.taken_members.get(name) {
+                out.insert(KeyKind::TakenMember, name);
+            }
+        }
+    }
+
     /// The joins only the completed declarations decide, which [`DeclPasses`] compares across
     /// an update.
     fn completed_joins(&self) -> CompletedJoins {
@@ -6875,6 +6889,7 @@ impl ProjectDecls {
             self.held_values.clone(),
             self.rebound_owners.clone(),
             self.protocols.clone(),
+            self.taken_members.clone(),
         )
     }
 
@@ -7052,15 +7067,6 @@ impl ProjectDecls {
                 });
             }
         }
-        for binders in taken_members
-            .values_mut()
-            .flat_map(|by_holder| by_holder.values_mut())
-        {
-            binders.sort_by(|a, b| {
-                (&a.binder, a.by == Asker::Tests).cmp(&(&b.binder, b.by == Asker::Tests))
-            });
-            binders.dedup();
-        }
         self.production_subclasses = (subclasses.iter())
             .filter(|(_, subs)| subs.iter().any(|c| in_tests.contains(c)))
             .map(|(class, subs)| {
@@ -7101,6 +7107,17 @@ impl ProjectDecls {
         })
         .collect();
         self.forget_class_reads();
+        // Before the indexes below: what a class's instances hold reads who runs its methods.
+        for (name, holder, by) in self.members_handed_on() {
+            let by_holder = self.taken_members.entry(name).or_default();
+            (by_holder.entry(holder).or_default()).push(TakenMember { binder: None, by });
+        }
+        for binders in (self.taken_members.values_mut()).flat_map(FxHashMap::values_mut) {
+            binders.sort_by(|a, b| {
+                (&a.binder, a.by == Asker::Tests).cmp(&(&b.binder, b.by == Asker::Tests))
+            });
+            binders.dedup();
+        }
         self.setstate_called = self.modules.values().any(|m| m.calls_setstate);
         self.elsewhere = self.stores_elsewhere();
         self.file_stores_through_globals();
@@ -7139,6 +7156,80 @@ impl ProjectDecls {
             modules.dedup();
             self.pytest_modules.insert(key, modules);
         }
+    }
+
+    /// The members, by name and holder, that a method some object outside its own family runs
+    /// hands its `self` on to ([`TakenRead::handed_by`]), and the code that sees it: with `export =
+    /// Sub.export` in `class Live:`, a `Live` runs what `Sub.export` calls as
+    /// `Store.export(self)`, through any number of such methods. Which class runs the method is
+    /// not kept, so each member is taken for any object, also where the only borrower of
+    /// `Sub.export` derives from `Store`.
+    fn members_handed_on(&self) -> Vec<(String, String, Asker)> {
+        let mut handing: FxHashMap<FuncKey, Vec<(&str, String, Asker)>> = FxHashMap::default();
+        for m in self.modules.values() {
+            let reads =
+                (m.sparse.iter()).flat_map(|s| s.taken_reads.iter().chain(&s.taken_by_type));
+            for read in reads.filter(|r| self.taken_members.contains_key(&r.name)) {
+                let Some(qualname) = read.handed_by.clone() else {
+                    continue;
+                };
+                let module = m.module_name.clone();
+                let handed = handing.entry(FuncKey { module, qualname }).or_default();
+                let holder = self.canonical(&read.holder);
+                handed.push((&read.name, holder, Asker::of(m.test_module)));
+            }
+        }
+        let mut by_class: FxHashMap<String, Vec<&FuncKey>> = FxHashMap::default();
+        for method in handing.keys() {
+            by_class.entry(class_of(method)).or_default().push(method);
+        }
+        // The methods handing on their `self` that a read of `name` off `holder` finds.
+        let found = |holder: &str, name: &str| -> Vec<&FuncKey> {
+            let key = |name: &str| self.mro_method(holder, name);
+            if !name.is_empty() {
+                let method = key(name).and_then(|k| handing.get_key_value(&k));
+                return method.map(|(method, _)| method).into_iter().collect();
+            }
+            let mro = self.mro(holder);
+            let held = mro.iter().filter_map(|c| by_class.get(c)).flatten();
+            held.filter(|m| key(&mangling::member_name(&m.qualname)).as_ref() == Some(m))
+                .copied()
+                .collect()
+        };
+        let mut out = Vec::new();
+        for asker in [Asker::Production, Asker::Tests] {
+            let taken = (self.taken_members.iter())
+                .flat_map(|(name, by_holder)| by_holder.iter().map(move |(h, t)| (name, h, t)));
+            let borrowed = taken.flat_map(|(name, holder, takers)| {
+                let outside = |method: &&FuncKey| {
+                    let owner = class_of(method);
+                    (takers.iter())
+                        .any(|t| stores::sees(t.by, asker) && self.runs_outside(t, &owner))
+                };
+                found(holder, name)
+                    .into_iter()
+                    .filter(outside)
+                    .collect::<Vec<_>>()
+            });
+            let handed = |method: &FuncKey| {
+                (handing[method].iter()).filter(|(_, _, by)| stores::sees(*by, asker))
+            };
+            let next = |method: &FuncKey, out: &mut Vec<_>| {
+                out.extend(handed(method).flat_map(|(name, holder, _)| found(holder, name)));
+            };
+            // Unmetered: the walk ends, visiting every method once.
+            let budget = Budget::unmetered("members handed on");
+            let _ = reach(&budget, borrowed, next, |method| {
+                out.extend(handed(method).map(|(n, h, _)| ((*n).to_owned(), h.clone(), asker)));
+                Visit::<()>::Expand
+            });
+        }
+        out
+    }
+
+    /// Whether `taken` runs the member on an object that need not derive from the class `owner`.
+    fn runs_outside(&self, taken: &TakenMember, owner: &str) -> bool {
+        (taken.binder.as_ref()).is_none_or(|b| !self.mro(b).iter().any(|c| c == owner))
     }
 
     /// [`Self::changed_paths`].
@@ -12737,8 +12828,9 @@ impl ProjectDecls {
     /// outside the family of the project class `owner` (`owner`, its subclasses), or for any
     /// object, reading it off a class of that family whose lookup finds it ([`Self::taken_members`]:
     /// `export = Store.export` in a class body, also wrapped in `staticmethod`, a store of it on
-    /// another class, `Store.export(live)`, or any member, `getattr(Store, name)`): the method
-    /// then runs on instances of a class that need not derive from `owner`.
+    /// another class, `Store.export(live)`, or any member, `getattr(Store, name)`), or takes so
+    /// a method that hands its `self` on to it ([`Self::members_handed_on`]): the method then
+    /// runs on instances of a class that need not derive from `owner`.
     pub(crate) fn bound_elsewhere(
         &self,
         owner: &str,
@@ -12760,10 +12852,9 @@ impl ProjectDecls {
                 .filter_map(|by_holder| by_holder.get(&holder))
                 .flatten()
                 .filter(|t| stores::sees(t.by, asker));
-            binders.any(|t| {
-                (t.binder.as_ref()).is_none_or(|b| !self.mro(b).iter().any(|c| c == owner))
-            }) && (self.mro_method(&holder, &name))
-                .is_some_and(|k| k.module == module && k.qualname == qualname)
+            binders.any(|t| self.runs_outside(t, owner))
+                && (self.mro_method(&holder, &name))
+                    .is_some_and(|k| k.module == module && k.qualname == qualname)
         })
     }
 
@@ -15743,6 +15834,7 @@ type CompletedJoins = (
     Metered<FxHashMap<(String, String), BoundObjects>, tables::HeldValues>,
     Metered<FxHashSet<String>, tables::ReboundOwners>,
     Metered<FxHashMap<String, ImplementedBy>, tables::Protocols>,
+    Metered<TakenMembers, tables::TakenMembers>,
 );
 
 impl DeclPasses {
@@ -15935,7 +16027,10 @@ impl DeclPasses {
         }
         out.insert(KeyKind::Module, module);
         self.completed.public_changes(before_public, &mut out);
-        let (elsewhere, field_values, held_values, rebound_owners, protocols) = before_stores;
+        let (elsewhere, field_values, held_values, rebound_owners, protocols, taken) =
+            before_stores;
+        // Completion finds the calls whose receiver a type tells ([`SparseDecls::taken_by_type`]).
+        self.completed.taken_changes(taken, &mut out);
         for key in elsewhere.changes(&self.completed.elsewhere) {
             out.insert(KeyKind::GrownGlobal, &key);
         }
@@ -22662,6 +22757,14 @@ struct TakenMember {
     binder: Option<String>,
     /// The code whose runs see the binding: that of a test module, or all code.
     by: Asker,
+}
+
+/// The class defining the method `key`, by fqn.
+fn class_of(key: &FuncKey) -> String {
+    let fqn = key.fqn();
+    fqn.rsplit_once('.')
+        .map_or("", |(class, _)| class)
+        .to_owned()
 }
 
 /// What the body of a project class binds a name to ([`ProjectDecls::own_binding`]).

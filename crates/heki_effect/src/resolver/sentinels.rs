@@ -9,6 +9,7 @@ use super::{
     dataclass_args, is_summarized_function, keyword_bool, literal_value, qualifiers,
 };
 use crate::ModuleInput;
+use crate::infer::ParamCells;
 use crate::types::{Getter, HeldKeywords, Ty};
 
 use heki_ast::Span;
@@ -236,9 +237,10 @@ pub(super) fn taken_reads(
     };
     // Whether each path read so far names a project class.
     let mut classes: FxHashMap<String, bool> = FxHashMap::default();
+    let cells = OnceCell::new();
     let mut out = Vec::new();
     for f in &input.ir.functions {
-        let reads = MemberReads::of(f, input, decls, &imports);
+        let reads = MemberReads::of(f, input, decls, (&imports, &cells));
         for (bb, inst) in (f.blocks.iter()).flat_map(|b| b.insts.iter().map(|i| (b.id, i))) {
             let member = (reads.member(bb, &inst.kind))
                 .filter(|(_, name, _, taker)| taker.as_ref().is_none_or(|t| due(name, t)));
@@ -256,13 +258,20 @@ pub(super) fn taken_reads(
             };
             let takers = taker.map_or_else(|| reads.takers(dst), |t| vec![t]);
             let takers = takers.iter().filter(|t| due(&name, t));
-            for binder in takers.flat_map(|taker| reads.binders(taker, types)) {
+            let binders = takers.flat_map(|taker| {
+                let handed_by = match taker {
+                    Taker::Own { method, .. } => Some(method),
+                    _ => None,
+                };
+                (reads.binders(taker, types).into_iter()).map(move |b| (b, handed_by))
+            });
+            for (binder, handed_by) in binders {
                 for name in reads.names_read(&name, types) {
-                    let (holder, binder) = (holder.clone(), binder.clone());
                     out.push(TakenRead {
-                        holder,
+                        holder: holder.clone(),
                         name,
-                        binder,
+                        binder: binder.clone(),
+                        handed_by: handed_by.cloned(),
                     });
                 }
             }
@@ -285,6 +294,11 @@ enum Name<'k> {
 enum Taker {
     /// The instances of a class the code names.
     Class(String),
+    /// The `self` of a method of a class the module defines.
+    Own {
+        class: String,
+        method: String,
+    },
     /// The object a variable holds in a block.
     Object(VarId, BlockId),
     Any,
@@ -297,6 +311,8 @@ struct MemberReads<'a> {
     /// What the module's import statements bind ([`super::import_statement_targets`]).
     imports: &'a FxHashMap<Span, String>,
     shape: FnShape<'a>,
+    /// The parameters of enclosing functions that nested scopes read.
+    cells: &'a OnceCell<ParamCells>,
     /// The class of the instance the method gets first, with the variables holding it.
     receiver: Option<(&'a str, FxHashSet<VarId>)>,
     /// Per variable, who runs the member it holds ([`Self::takers`]).
@@ -311,19 +327,15 @@ impl<'a> MemberReads<'a> {
         f: &'a IrFunction,
         input: &'a ModuleInput<'a>,
         decls: &'a ModuleDecls,
-        imports: &'a FxHashMap<Span, String>,
+        (imports, cells): (&'a FxHashMap<Span, String>, &'a OnceCell<ParamCells>),
     ) -> Self {
-        let owner = f.owner_class_qualname.as_deref().filter(|_| {
-            !f.is_class_body
-                && is_summarized_function(f)
-                && !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any)
-        });
         Self {
             input,
             decls,
             imports,
             shape: FnShape::new(f),
-            receiver: (owner.zip(f.params.first()))
+            cells,
+            receiver: (instance_owner(f).zip(f.params.first()))
                 .map(|(owner, p)| (owner, super::self_aliases(f, p.var))),
             run_by: Closure::new(),
             vals: OnceCell::new(),
@@ -413,7 +425,7 @@ impl<'a> MemberReads<'a> {
     fn binders(&self, taker: &Taker, types: Option<&TypeCtx<'_>>) -> Vec<Option<String>> {
         let (v, bb) = match taker {
             Taker::Any => return vec![None],
-            Taker::Class(class) => return vec![Some(class.clone())],
+            Taker::Class(class) | Taker::Own { class, .. } => return vec![Some(class.clone())],
             Taker::Object(v, bb) => (*v, *bb),
         };
         let inferred = types.map(|cx| cx.infer_types(self.shape.f));
@@ -517,8 +529,8 @@ impl<'a> MemberReads<'a> {
     }
 
     /// The object a call in the block `bb` passes at the position `at`, if it passes one: the
-    /// `self` of the method making it, or what the argument holds, any object from a `*` argument
-    /// on.
+    /// `self` of the method making it or enclosing the scope that makes it, or what the argument
+    /// holds, any object from a `*` argument on.
     fn handed(
         &self,
         bb: BlockId,
@@ -530,10 +542,24 @@ impl<'a> MemberReads<'a> {
             return Some(Taker::Any);
         }
         let arg = *args.get(at)?;
-        let own = (self.receiver.as_ref())
-            .filter(|(_, selfs)| selfs.contains(&self.shape.copy_root(arg)))
-            .map(|(owner, _)| Taker::Class(format!("{}.{owner}", self.decls.module_name)));
-        Some(own.unwrap_or(Taker::Object(arg, bb)))
+        let root = self.shape.copy_root(arg);
+        let f = self.shape.f;
+        let own = match (&self.receiver, self.shape.inst(root).map(|i| &i.kind)) {
+            (Some((owner, selfs)), _) if selfs.contains(&root) => Some((*owner, f)),
+            (_, Some(InstKind::LoadDeref { name, .. })) => {
+                let cells = self.cells.get_or_init(|| ParamCells::of(self.input.ir));
+                (cells.param(self.input.ir, f, name))
+                    .filter(|(_, param)| *param == 0)
+                    .and_then(|(method, _)| Some((instance_owner(method)?, method)))
+            }
+            _ => None,
+        };
+        Some(
+            own.map_or(Taker::Object(arg, bb), |(owner, method)| Taker::Own {
+                class: format!("{}.{owner}", self.decls.module_name),
+                method: method.qualname.clone(),
+            }),
+        )
     }
 
     /// `kind` where it is a call.
@@ -575,6 +601,14 @@ impl<'a> MemberReads<'a> {
             star_from: *star_from,
         })
     }
+}
+
+/// The class whose instance `f` gets first, where it is a method that gets one.
+fn instance_owner(f: &IrFunction) -> Option<&str> {
+    f.owner_class_qualname.as_deref().filter(|_| {
+        is_summarized_function(f)
+            && !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any)
+    })
 }
 
 /// A call, with what it calls: a builtin by its name, or the path of a named object
