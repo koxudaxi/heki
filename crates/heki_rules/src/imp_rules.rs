@@ -25,7 +25,8 @@ use crate::allowance_uses::{AllowanceUses, EntryMarks, Judging};
 use crate::mut_rules::{contract_places, reports_unresolved};
 use crate::patterns::PartIndex;
 use crate::{
-    CheckContext, GLOB_CHARACTERS, NamePart, RuleConfigError, RuleSelection, has_glob_syntax,
+    CheckContext, GLOB_CHARACTERS, NamePart, RuleConfigError, RuleSelection, SummarySnapshot,
+    has_glob_syntax,
 };
 use heki_diagnostics::{ContractEntry, Diagnostic, Reached, RelatedLocation};
 use heki_effect::code_kind::CodeKind;
@@ -42,6 +43,7 @@ use shared_walk::SharedWalk;
 pub use shared_walk::UnjudgedImporters;
 pub(crate) use shared_walk::unjudged_importers;
 use std::cell::{OnceCell, RefCell};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 const SECTION: &str = "import-boundaries";
@@ -1269,6 +1271,9 @@ struct Run<'r, 'c, 'g> {
     out: &'r mut Vec<Diagnostic>,
 }
 
+/// The rules without a contract that always read the import graph of the whole project.
+pub(crate) const GRAPH_RULES: [&str; 4] = ["IMP101", "IMP102", "IMP104", "IMP302"];
+
 /// The targets of the whole project's imports, with what resolving them read of the
 /// declarations in a kept state ([`crate::ProjectShared`]).
 pub(crate) type KeptTargets = (ImportTargets, Arc<DeclKeys>);
@@ -1300,6 +1305,38 @@ pub(crate) fn package_loads_dynamically(graph: &ImportGraph<'_>, packaged: &[boo
     (graph.may_load_dynamically(package, &budget)).open_means(true)
 }
 
+/// Every name under which some module of the project may put a module the project has no file of
+/// ([`heki_effect::imports::ModuleImports::modules_placed`]), whatever loads it: where none of
+/// them may be a gone module, [`modules_placed`] need not walk the import graph.
+pub(crate) fn placed_anywhere<'a>(cx: &CheckContext<'a>) -> &'a BTreeSet<Named> {
+    (cx.shared_tables().placed_anywhere).get_or_init(|| {
+        let facts = cx.index.files.values().filter_map(|f| f.imports());
+        facts.flat_map(|i| &i.modules_placed).cloned().collect()
+    })
+}
+
+/// The names under which code that importing a module below the package `package` runs before
+/// Python looks for the module, that of `package` and of the packages above it, may put a module
+/// the project has no file of ([`ImportGraph::modules_placed`]). Open past the budget of the
+/// walk over `graph` ([`project_graph`]).
+pub(crate) fn modules_placed(
+    cx: &CheckContext<'_>,
+    graph: &ImportGraph<'_>,
+    package: &str,
+) -> Answer<BTreeSet<Named>> {
+    let above = package.match_indices('.').map(|(dot, _)| &package[..dot]);
+    let packages: Vec<u32> = (above.chain([package]))
+        .filter_map(|p| graph.module(p))
+        .collect();
+    let packaged = |m: u32| {
+        let name = graph.name(ModuleRef::Project(m));
+        cx.code_kind(graph.path(m), name) == CodeKind::Package
+    };
+    let budget = graph.budget("import_modules_placed");
+    (graph.modules_placed(packages, packaged, &budget))
+        .map(|names| names.into_iter().cloned().collect())
+}
+
 fn import_targets<'a>(cx: &CheckContext<'a>) -> &'a KeptTargets {
     (cx.shared_tables().import_targets)
         .get()
@@ -1310,10 +1347,13 @@ fn import_targets<'a>(cx: &CheckContext<'a>) -> &'a KeptTargets {
 /// its graph will take them ([`crate::ProjectShared`]): no check then reads what resolving them
 /// reads. `kept`: the checks of the state record what they read, and an `import-boundaries`
 /// contract walking imports takes what resolving them read as the check's own.
-pub(crate) fn prepare_import_targets(cx: &CheckContext<'_>, kept: bool) {
-    if ["IMP101", "IMP102", "IMP104", "IMP302"]
-        .iter()
-        .any(|code| cx.selection.is_enabled(code))
+pub(crate) fn prepare_import_targets(
+    cx: &CheckContext<'_>,
+    snapshot: Option<&SummarySnapshot>,
+    kept: bool,
+) {
+    if GRAPH_RULES.iter().any(|code| cx.selection.is_enabled(code))
+        || crate::snapshot::compares_interface(cx.selection, snapshot)
         || walks_imports(cx.config, cx.selection)
     {
         (cx.shared_tables().import_targets).get_or_init(|| {

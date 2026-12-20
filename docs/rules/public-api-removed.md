@@ -30,6 +30,21 @@ bind, and the names its `__getattr__` serves. Each class and function is recorde
 public paths that reach it, so a definition that moves between private modules changes
 nothing. Additions are never reported.
 
+A report is exact when the recorded use fails now. It is heuristic, and left out of the output
+unless `--heuristic` asks for it, when something recorded left the interface and code that uses
+it may still work:
+
+- a name the module no longer exports, while `from module import name` still finds it or may: a
+  statement of the module binds it on some path, a star import binds it, the `__getattr__` of the
+  module may serve it, a submodule has the name, or the module binds names heki does not read
+  (`globals()[name] = value`). When the name left the `__all__`, `from module import *` no
+  longer gives it. When a module without an `__all__` now has only a plain import of it, type
+  checkers report the code that imports it from there.
+- a module without a file, when its directory still holds modules (it is then a namespace
+  package with no names of its own), or when code the package loads may lead the import
+  elsewhere: it puts a module into `sys.modules` under that name (`sys.modules["pkg.old"] = new`)
+  or under one heki cannot read, adds an import hook, or changes the `__path__` of the package.
+
 The rule runs once the project has a summary snapshot: nothing is reported before the first
 `heki snapshot --write`.
 
@@ -39,8 +54,8 @@ It does not report:
   (one built by a loop or a function call), a star import of a module outside the project or of
   one heki cannot tell that of, a global bound through `globals()` or `exec`, a
   `__getattr__` that may return a value for a name it does not test for, or whose table another
-  module changes (`pkg._LAZY["fetch"] = path`), or code of the project
-  that may bind the name on the module object (`setattr(sys.modules[__name__], name, f)`,
+  module changes (`pkg._LAZY["fetch"] = path`, also through another name of the table), or code
+  of the project that may bind the name on the module object (`setattr(sys.modules[__name__], name, f)`,
   `pkg.fetch = f` in another module).
 - a name, when code of the project binds or changes the `__all__` through a module object. One
   that changes the `__all__` of a module heki cannot tell, as a decorator does with
@@ -56,26 +71,31 @@ It does not report:
 - a member of a class with a base outside the project (other than `object`, `abc.ABC`,
   `typing.Generic`, and `typing.Protocol`), a metaclass other than `type` and `abc.ABCMeta`, a
   decorator other than `dataclass`, `total_ordering`, `unique`, `final`, and
-  `runtime_checkable`, an attribute set by a name heki does not know, or a `__getattr__` or
-  `__getattribute__`.
+  `runtime_checkable`, an attribute set by a name heki does not know, a body that calls `exec` or
+  changes the dict `locals()` or `vars()` returns, a `__slots__` that is no display of string
+  literals (`__slots__ = _FIELDS`), or a `__getattr__` or `__getattribute__`.
 - a member or a name that is gone, when a store under a name heki does not know may bind it:
   `setattr(cls, name, f)` in a helper that a call hands the class (`install(Client, "close")`),
   in a loop over a list that holds the class, or on a class the code looks up (`type(obj)`,
   `Base.__subclasses__()`). Where heki cannot tell what such a store is given, it counts every
   class and module the project passes to a call, returns, or keeps in a container or an
-  attribute. Such a store counts as one that replaces a function the project defines, and its
-  parameters, only where the code names the class or the module it stores on.
+  attribute. A name that left an `__all__`, a function the project defines, and its parameters are
+  another matter: there such a store counts only where the code names the class or the module it
+  stores on, or hands it to the helper.
 - a special method that is gone (`__repr__`): `object` or a base gives most of them.
 - the parameters of a function with a decorator that may change them, of a property, of an
-  overloaded function, or of a name the module binds to more than one definition.
+  overloaded function, or of a name the module binds to more than one definition or binds again
+  after the `def` (`fetch = cached(fetch)`). heki does not see a name bound again through
+  `globals()` or `exec`.
 - a module gone from the files a run over part of the project leaves out.
 
 ## What a report states
 
-A report states that code outside the project that uses the interface the summary snapshot
-records, by the public path the report names, fails now: importing the module or the name
-raises `ImportError`, reading the member raises `AttributeError`, or a call the recorded
-parameters took raises `TypeError` or binds an argument to another parameter.
+An exact report states that code outside the project that uses the interface the summary snapshot
+records, by the public path the report names, fails now: importing the name raises `ImportError`,
+importing the module raises it (or, where a directory of its name is left, gives an empty
+namespace package), reading the member raises `AttributeError`, or a call the recorded parameters
+took raises `TypeError` or binds an argument to another parameter.
 
 Its premises:
 
@@ -91,18 +111,31 @@ Its premises:
 - **Every member known**: each class along the MRO of the class is a project class or one of
   `object`, `abc.ABC`, `typing.Generic`, and `typing.Protocol`, and none has a metaclass other than
   `type` and `abc.ABCMeta`, another decorator than those above, an attribute set by a name heki
-  does not know, also through an object that may be the class, or a `__getattr__` or
-  `__getattribute__`. Established for every report of a member.
+  does not know, also through an object that may be the class or through the namespace of the
+  class body (`locals()`, `vars()`, `exec`), a `__slots__` heki does not read, or a
+  `__getattr__` or `__getattribute__`.
+  Established for every report of a member.
 - **Parameters known**: the function's name is bound to one definition, which no decorator that
   may change its parameters wraps, which is no property or overload, and which no store of the
   project on the module or the class object may replace. Established for every report of a call.
 - **Recorded**: the summary snapshot records the module, the name, the member, or the
-  parameters under the public path, and the project no longer gives it. Established for every
-  report.
+  parameters under the public path, and the project no longer gives it: no module or directory of
+  modules has the name, the module neither exports the name nor gives it to `from module import
+  name`, the class does not have the member, or a call the recorded parameters took fails or binds
+  an argument to another parameter. Open for a name the module still has or may have, for a module
+  whose directory still holds modules, for a name or a module that code importing the package runs
+  may put into `sys.modules`, and for a module an import hook may serve or a changed `__path__` may
+  lead to. heki reads the code of the project for this: a library the package imports, a string it
+  hands to `exec`, a store under a name heki cannot read on an object heki cannot tell
+  (`setattr(import_module(path), name, value)`), the module `sys` handed to a function, and, for a
+  name that was no module, an import hook and a key of `sys.modules` heki cannot read, are taken
+  not to give back what is gone.
 
 Not part of the claim: whether code outside the project uses it, and whether the change was
 announced. A snapshot written by another version of heki may record the interface as that
-version read it: `heki check` says so once.
+version read it: `heki check` says so once. Names an older version recorded although the `__all__`
+does not list them are heuristic reports, as the module still has them, until
+`heki snapshot --write` records the interface again.
 
 ## Why is this bad?
 A library release that drops a name, a method, or a parameter its users call breaks them on

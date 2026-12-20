@@ -67,7 +67,9 @@ pub use selection::{
     EffectiveSelectors, RECOMMEND_HINT, RuleSelection, SelectionError, Selectors, checked_line,
     heuristic_hint, not_failing_note, shows_next_steps,
 };
-pub use snapshot::{ApiSnapshot, SNAPSHOT_FILE, SnapshotError, SummarySnapshot};
+pub use snapshot::{
+    ApiSnapshot, SNAPSHOT_FILE, SnapshotError, SummarySnapshot, placed_report_files,
+};
 pub use unit::ModuleUnit;
 
 use allowance_uses::{AllowanceUses, Judging, par};
@@ -1962,6 +1964,8 @@ pub struct ProjectShared {
     pub(crate) shared_holders: OnceLock<mut_rules::SharedHolders>,
     /// `IMP101`'s groups of modules importing each other.
     pub(crate) cycle_groups: OnceLock<imp_rules::ClosedCycles>,
+    /// The names any module of the project may put a module under (read from the index alone).
+    pub(crate) placed_anywhere: OnceLock<std::collections::BTreeSet<heki_effect::imports::Named>>,
 }
 
 impl ProjectShared {
@@ -1984,7 +1988,7 @@ impl ProjectShared {
             .expect("the engine judges with its declarations");
         self.of(
             &check_context(units, config, kb, index, selection, extras, (decls, self)),
-            extras.layout.root,
+            extras,
             true,
         );
         judging
@@ -2090,16 +2094,16 @@ impl ProjectShared {
             (decls, &restored),
         );
         let reports = reports.into_iter().map(Ok).collect();
-        restored.of_given(&cx, extras.layout.root, true, Some(reports));
+        restored.of_given(&cx, extras, true, Some(reports));
         drop(cx);
         Some(restored)
     }
 
-    /// Judge this state for the project at `root` ([`GuardedView::of`]), once. `kept`: a caller
+    /// Judge this state for the project of `extras` ([`GuardedView::of`]), once. `kept`: a caller
     /// keeps the state for checks that record what they read (the LSP engine's), so what
     /// building the view and `MUT202`'s table reads is recorded for them.
-    fn of(&self, cx: &CheckContext<'_>, root: &Path, kept: bool) -> &Judged {
-        self.of_given(cx, root, kept, None)
+    fn of(&self, cx: &CheckContext<'_>, extras: &CheckExtras<'_>, kept: bool) -> &Judged {
+        self.of_given(cx, extras, kept, None)
     }
 
     /// This state moved to the new places of the file at `path`, whose facts are the ones of
@@ -2138,7 +2142,7 @@ impl ProjectShared {
     fn of_given(
         &self,
         cx: &CheckContext<'_>,
-        root: &Path,
+        extras: &CheckExtras<'_>,
         kept: bool,
         given: Option<SharedReports>,
     ) -> &Judged {
@@ -2159,7 +2163,7 @@ impl ProjectShared {
             let (owners, boundaries, imports) = (
                 || mut_rules::prepare_owner_rules(cx),
                 || eff_rules::prepare_boundaries(cx),
-                || imp_rules::prepare_import_targets(cx, kept),
+                || imp_rules::prepare_import_targets(cx, extras.snapshot, kept),
             );
             let judge = |run: &ProjectRun| match run {
                 ProjectRun::Shared(rule) => {
@@ -2173,7 +2177,12 @@ impl ProjectShared {
             par::pair(owners, || par::pair(boundaries, imports));
             let guarded = cx.selection.is_enabled("EFF117").then(|| {
                 recorded(cx.decls, kept, || {
-                    GuardedView::of(cx.index, cx.decls, root, &cx.config.test_files)
+                    GuardedView::of(
+                        cx.index,
+                        cx.decls,
+                        extras.layout.root,
+                        &cx.config.test_files,
+                    )
                 })
             });
             let readonly = recorded(cx.decls, kept, || mut_rules::ReadOnlyReturns::new(cx));
@@ -2363,7 +2372,7 @@ pub fn check_project(
             uses.forget(&allowance_uses::Judgment::File(u.input.path.clone()));
         }
     }
-    let judged = shared.of(&cx, extras.layout.root, extras.project_shared.is_some());
+    let judged = shared.of(&cx, extras, extras.project_shared.is_some());
     // Each rule reports into a list of its own, and the lists are joined in the table's order:
     // the reports, and the configuration error returned, are those of the rules run one after
     // another. A rule over the checked files reports in them only.

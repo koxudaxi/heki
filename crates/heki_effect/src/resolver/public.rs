@@ -4,7 +4,7 @@
 //! re-exports ([`exported`]), and the project functions and classes those names reach
 //! ([`public_paths`]).
 
-use super::{Asker, ModuleDecls, ProjectDecls, Symbol, aliases_of};
+use super::{Asker, ModuleDecls, ProjectDecls, Search, Symbol, aliases_of};
 use crate::ModuleInput;
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{BinOpKind, BuiltinKind, Change, InstKind, IrFunction, LastBindings, VarId};
@@ -418,9 +418,7 @@ pub(crate) fn exported(project: &ProjectDecls, m: &ModuleDecls) -> PublicModule 
             .filter(|n| public_name(n))
             .cloned(),
     );
-    let served = (m.getattr_exports.iter()).flat_map(|g| g.served.keys());
-    let listed = (m.lazy_listing.iter()).flat_map(|l| l.served.iter());
-    names.extend(served.chain(listed).filter(|n| public_name(n)).cloned());
+    names.extend(hook_names(m).filter(|n| public_name(n)).cloned());
     let stars_known = star_names(project, m, &mut names);
     PublicModule {
         names: names.into_iter().collect(),
@@ -440,23 +438,122 @@ fn own_globals(m: &ModuleDecls) -> impl Iterator<Item = &String> {
         .chain(stored.into_iter().flatten())
 }
 
-/// Whether heki knows every name the module `m` binds and its `__getattr__` serves, its star
-/// imports aside ([`PublicModule::decided`]).
+/// The names heki knows the `__getattr__` of the module `m` serves.
+fn hook_names(m: &ModuleDecls) -> impl Iterator<Item = &String> {
+    let served = (m.getattr_exports.iter()).flat_map(|g| g.served.keys());
+    served.chain((m.lazy_listing.iter()).flat_map(|l| l.served.iter()))
+}
+
+/// Whether heki knows every name the module `m` exports without an `__all__`, its star imports
+/// aside ([`PublicModule::decided`]).
 fn names_known(project: &ProjectDecls, m: &ModuleDecls) -> bool {
+    // An `__all__` its `__getattr__` serves is one heki reads only as the namespace's names.
+    let all_read = m.namespace_all || !(m.binds("__all__") || m.hook_all);
+    all_read && namespace_known(project, m) && !project.binds_unnamed_global(m)
+}
+
+/// Whether heki knows every name the statements of the module `m` bind and its `__getattr__`
+/// serves, its star imports aside.
+fn namespace_known(project: &ProjectDecls, m: &ModuleDecls) -> bool {
     // Another module may add a name to the table the hook reads (`pkg._LAZY["fetch"] = path`).
     // What it does with a value the hook returns decides no name.
     let fixed = |global: &String| {
         let name = global.rsplit('.').next().unwrap_or(global);
-        match m.table_or_keys(name) {
+        // A module whose hook keeps what it serves has its tables only for the hook.
+        match (m.table_or_keys(name)).or_else(|| m.hook_cache_tables.get(name)) {
             Some(_) => !project.table_changed_elsewhere(m, global, Asker::Production),
             None => !project.rebound_elsewhere(global, Asker::Production),
         }
     };
     let hook_closed = !m.binds("__getattr__")
         || (m.lazy_listing.as_ref()).is_some_and(|l| l.closed && l.globals.iter().all(fixed));
-    // An `__all__` its `__getattr__` serves is one heki reads only as the namespace's names.
-    let all_read = m.namespace_all || !(m.binds("__all__") || m.hook_all);
-    !m.unread && !m.binds_unnamed && all_read && hook_closed && !project.binds_unnamed_global(m)
+    !m.unread && !m.binds_unnamed && hook_closed
+}
+
+/// What `from module import name` finds in a project module at run time, whatever the module
+/// exports ([`ProjectDecls::import_finds`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportFinds {
+    /// Nothing: the import raises `ImportError`.
+    Nothing,
+    /// No attribute of the module, but its submodule of that name ([`ModuleFound::File`],
+    /// [`ModuleFound::Namespace`]), which the import loads. `module.name` finds it only once
+    /// some code has loaded it.
+    Submodule,
+    /// An attribute: a statement of the module may bind the name, a star import of it binds it,
+    /// or its `__getattr__` serves it.
+    Attribute,
+    /// heki cannot tell.
+    Open,
+}
+
+/// What importing a module by a name below a package of the project finds
+/// ([`ProjectDecls::module_found`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModuleFound {
+    /// The project's module of that name.
+    File,
+    /// A directory of the project without `__init__.py` that holds a module: a namespace
+    /// package, with no name of its own.
+    Namespace,
+    /// No module of the project, and code changes the `__path__` the import searches, which may
+    /// lead it to a directory heki does not see.
+    Open,
+    /// No module.
+    Nothing,
+}
+
+/// [`ProjectDecls::import_finds`] for the public names `names` of the module `m`. The answers are
+/// those [`exported`] joins for every name, and what a module holds besides what it exports: its
+/// imports, and the submodules of a package. What other code binds on the module object is
+/// [`ProjectDecls::bound_after_module_body`]'s answer.
+pub(super) fn import_finds(
+    project: &ProjectDecls,
+    m: &ModuleDecls,
+    names: &[&String],
+) -> Vec<ImportFinds> {
+    let mut bound = BTreeSet::new();
+    let known = star_names(project, m, &mut bound) && namespace_known(project, m);
+    bound.extend(own_globals(m).chain(hook_names(m)).cloned());
+    let finds = |name: &String| {
+        if m.binds(name) || bound.contains(name) {
+            return ImportFinds::Attribute;
+        }
+        // A module that binds `__path__` is a package to the import system.
+        if !known || (!m.is_package && m.binds("__path__")) {
+            return ImportFinds::Open;
+        }
+        if !m.is_package {
+            return ImportFinds::Nothing;
+        }
+        match module_found(project, &format!("{}.{name}", m.module_name)) {
+            ModuleFound::File | ModuleFound::Namespace => ImportFinds::Submodule,
+            ModuleFound::Open => ImportFinds::Open,
+            ModuleFound::Nothing => ImportFinds::Nothing,
+        }
+    };
+    names.iter().map(|name| finds(name)).collect()
+}
+
+/// [`ProjectDecls::module_found`].
+pub(super) fn module_found(project: &ProjectDecls, name: &str) -> ModuleFound {
+    // The key this notes changes too when a module appears below the name, or the last one
+    // there goes ([`super::DeclPasses::namespaces_changed`]).
+    if project.module(name).is_some() {
+        return ModuleFound::File;
+    }
+    let below = |m: &String| {
+        m.strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with('.'))
+    };
+    if project.modules.keys().any(below) {
+        return ModuleFound::Namespace;
+    }
+    let package = name.rsplit_once('.').map_or("", |(package, _)| package);
+    match project.search_under(package) {
+        Search::Project => ModuleFound::Nothing,
+        Search::ProjectFirst | Search::Anywhere => ModuleFound::Open,
+    }
 }
 
 /// What the `__all__` of a project module lists ([`listed`]).
@@ -608,7 +705,8 @@ pub struct PublicMembers {
     /// one of [`MEMBERLESS_BASES`], none has a metaclass but `type` and `abc.ABCMeta`, another
     /// `class` statement, a decorator outside [`PLAIN_CLASS_DECORATORS`] or one heki cannot
     /// resolve, an attribute set on an instance or on the class object by a name heki does not
-    /// know, or a `__getattr__` or `__getattribute__`.
+    /// know, a body that may bind names heki does not read ([`super::ClassDecl::dynamic_body`]),
+    /// or a `__getattr__` or `__getattribute__`.
     pub decided: bool,
 }
 
@@ -657,6 +755,7 @@ pub(super) fn members(project: &ProjectDecls, class: &str) -> PublicMembers {
             && d.other_bases.is_empty()
             && !d.stores_any_attr
             && !d.adds_unnamed_attrs
+            && !d.dynamic_body
             && !d.unresolved_decorator
             && (d.decorators.iter()).all(|c| PLAIN_CLASS_DECORATORS.contains(&c.head.as_str()))
             && !hooks.iter().any(|h| d.members.contains(*h));

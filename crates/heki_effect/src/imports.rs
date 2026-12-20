@@ -302,6 +302,12 @@ pub struct ModuleImports {
     /// another time than heki places it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub loads_dynamically: bool,
+    /// The names code of the module, anywhere in it, may give a module under which no file of
+    /// the project has it: the keys it stores in `sys.modules`
+    /// (`sys.modules["pkg.old"] = new`), and every name (the empty text) when heki cannot read
+    /// one, when other code gets the table, or when the code adds a finder.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub modules_placed: BTreeSet<Named>,
 }
 
 /// The name of [`ModuleImports::names_read`] for any name of any module, private ones
@@ -331,6 +337,7 @@ impl ModuleImports {
             && self.code_before == other.code_before
             && self.names_read == other.names_read
             && self.loads_dynamically == other.loads_dynamically
+            && self.modules_placed == other.modules_placed
     }
 
     /// Whether the module may have bound `name` before its site `k` runs: it binds the name
@@ -857,13 +864,15 @@ fn handles(f: &IrFunction, from: BlockId, to: BlockId) -> bool {
 
 /// The import facts of `input`: its import statements, read from the semantic model and placed
 /// in the IR, and `by_name`, the by-name calls the summary found among the file's `calls`.
-/// `None` for a typing stub, whose imports never run.
+/// `changes` is what the file's code does to the import system
+/// ([`ModuleImports::loads_dynamically`], [`ModuleImports::modules_placed`]). `None` for a typing
+/// stub, whose imports never run.
 pub(crate) fn module_imports(
     input: &ModuleInput<'_>,
     cx: &crate::resolver::TypeCtx<'_>,
     mut by_name: Vec<ImportSite>,
     calls: &[CallSite],
-    loads_dynamically: bool,
+    (loads_dynamically, modules_placed): (bool, BTreeSet<Named>),
 ) -> Option<ModuleImports> {
     if is_stub(&input.path) {
         return None;
@@ -927,6 +936,7 @@ pub(crate) fn module_imports(
         sites,
         names_read,
         loads_dynamically,
+        modules_placed,
     })
 }
 

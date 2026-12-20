@@ -18,7 +18,7 @@ use crate::fs_paths;
 use crate::guarded;
 use crate::guards::{self, GuardInputs, LocalGuards, per_item_bit};
 use crate::held;
-use crate::imports::{ImportSite, module_imports};
+use crate::imports::{ImportSite, Named as NamedModule, module_imports};
 use crate::infer::CellKey;
 use crate::invalidation::{self, Events, FlowWrite, FuncFlow, Reach, SiteFlow};
 use crate::invokes;
@@ -376,6 +376,7 @@ fn extract_module(
     prepare_binding_tests(&cx, &input.path, contracts, opt_in, &cell_aliases);
     let mut imported_by_name: Vec<ImportSite> = Vec::new();
     let mut loads_dynamically = false;
+    let mut modules_placed = BTreeSet::new();
     // What the module's own lookups above rest on, every function's facts may rest on.
     let module_used_environment = used_environment.get();
     // The qualnames defined more than once, whose merged shared state is normalized once.
@@ -411,6 +412,7 @@ fn extract_module(
             mut blind,
             imports: by_name,
             loads_dynamically: function_loads_dynamically,
+            modules_placed: function_places,
             mut unawaited,
             passed_functions,
             forwards_to,
@@ -436,6 +438,7 @@ fn extract_module(
         cell_aliases.extend(cells);
         imported_by_name.extend(by_name);
         loads_dynamically |= function_loads_dynamically;
+        modules_placed.extend(function_places);
         if opt_in.dispatch {
             summary.dispatch = crate::dispatch::extract(&cx, input.ir, f);
         }
@@ -472,6 +475,7 @@ fn extract_module(
             blind.extend(facts.blind);
             imported_by_name.extend(facts.imports);
             loads_dynamically |= facts.loads_dynamically;
+            modules_placed.extend(facts.modules_placed);
             unawaited.extend(facts.unawaited);
             // The class body's call indices become indices into the function's.
             let base = u32::try_from(sites.len()).unwrap_or(u32::MAX);
@@ -630,7 +634,7 @@ fn extract_module(
             &cx,
             imported_by_name,
             &file.call_sites,
-            loads_dynamically,
+            (loads_dynamically, modules_placed),
         )
     {
         file.opt_in_tables_mut().imports = Some(Box::new(imports));
@@ -1521,6 +1525,8 @@ struct Extracted {
     imports: Vec<ImportSite>,
     /// [`crate::imports::ModuleImports::loads_dynamically`], of the function's own body.
     loads_dynamically: bool,
+    /// [`crate::imports::ModuleImports::modules_placed`], of the function's own body.
+    modules_placed: BTreeSet<NamedModule>,
     /// [`FileSummary::unawaited_handoffs`].
     unawaited: Vec<UnawaitedHandoff>,
     /// What calling each of [`Extractor::passed_values`] runs ([`Extractor::passed_function`]).
@@ -2088,6 +2094,8 @@ struct Extractor<'a> {
     imports: Vec<ImportSite>,
     /// [`Extracted::loads_dynamically`], with [`OptInFacts::imports`].
     loads_dynamically: bool,
+    /// [`Extracted::modules_placed`], with [`OptInFacts::imports`].
+    modules_placed: BTreeSet<NamedModule>,
     /// The failures of the by-name imports the function's handlers take, built on first use.
     import_handlers: OnceCell<crate::imports::ImportHandlers<'a, 'a>>,
     /// The project functions handed to a library call that calls them without awaiting what
@@ -2629,6 +2637,7 @@ impl<'a> Extractor<'a> {
             blind: Vec::new(),
             imports: Vec::new(),
             loads_dynamically: false,
+            modules_placed: BTreeSet::new(),
             import_handlers: OnceCell::new(),
             unawaited: Vec::new(),
             passed_values: Vec::new(),
@@ -5126,7 +5135,9 @@ impl<'a> Extractor<'a> {
             self.decorator_patches();
         }
         if self.opt_in.imports {
-            self.loads_dynamically |= self.reaches_import_system();
+            let (changes, placed) = self.import_system_changes();
+            self.loads_dynamically |= changes;
+            self.modules_placed = placed;
         }
         if self.contracts.is_some_and(|c| c.import_probes()) {
             self.import_probes();
@@ -5326,6 +5337,7 @@ impl<'a> Extractor<'a> {
             blind: self.blind,
             imports: self.imports,
             loads_dynamically: self.loads_dynamically,
+            modules_placed: self.modules_placed,
             unawaited: self.unawaited,
             passed_functions,
             forwards_to,

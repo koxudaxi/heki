@@ -960,7 +960,8 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         shared_state: selection.is_enabled("EFF124"),
         blind_spots: false,
         parameter_methods: false,
-        imports: ["IMP101", "IMP102", "IMP104", "IMP302"]
+        // `IMP107` reads them too, with a snapshot ([`crate::IndexFacts::of`]).
+        imports: crate::imp_rules::GRAPH_RULES
             .iter()
             .any(|code| selection.is_enabled(code)),
         only_read: false,

@@ -469,6 +469,48 @@ fn is_immutable_kind(kind: BuiltinKind) -> bool {
     matches!(kind, BuiltinKind::Tuple | BuiltinKind::Str)
 }
 
+/// The names of the objects that tables of a module hold, or are copies of
+/// ([`ModuleConstants::copied_tables`]). The names of an object are kept once, however many
+/// tables hold it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedNames {
+    /// By table, the places in [`Self::objects`] of its objects.
+    tables: BTreeMap<String, Vec<usize>>,
+    /// By object, every name bound to it.
+    objects: Vec<Vec<String>>,
+}
+
+impl SharedNames {
+    pub const fn new() -> Self {
+        Self {
+            tables: BTreeMap::new(),
+            objects: Vec::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tables.is_empty()
+    }
+
+    /// The names other than `table` of the objects `table` holds or copies.
+    pub fn others<'a>(&'a self, table: &'a str) -> impl Iterator<Item = &'a str> {
+        let objects = self.tables.get(table).into_iter().flatten();
+        (objects.flat_map(|&object| &self.objects[object]))
+            .map(String::as_str)
+            .filter(move |name| *name != table)
+    }
+
+    /// The same for the tables `keep` holds for.
+    pub fn for_tables(&self, keep: impl Fn(&str) -> bool) -> Self {
+        let mut kept = self.clone();
+        kept.tables.retain(|table, _| keep(table));
+        if kept.is_empty() {
+            kept.objects.clear();
+        }
+        kept
+    }
+}
+
 /// Module-level names the code fixes: bound once, by the module body, outside loops, and
 /// never rebound (no other store, `del`, `global` assignment, later star import, or dynamic
 /// globals). A change through `globals()` that binds only names the namespace lacks (a module
@@ -531,11 +573,11 @@ pub struct ModuleConstants {
     /// display leaves the name out ([`ModuleConstants::mapping_keys`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dict_keys: BTreeMap<String, Vec<String>>,
-    /// The names of [`Self::tables`] bound to a copy of a display other names hold
-    /// (`_LAZY = frozenset(_names)`), each with those names: code another module runs before the
-    /// copy may change the display.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub copied_tables: BTreeMap<String, Vec<String>>,
+    /// The names of [`Self::tables`] bound to an object other names hold (`_registry = _LAZY`),
+    /// or to a copy of one (`_LAZY = frozenset(_names)`), each with those names: another module
+    /// may change the object through them, for a copy in code that runs before it is made.
+    #[serde(default, skip_serializing_if = "SharedNames::is_empty")]
+    pub copied_tables: SharedNames,
     /// Names of the builtins the module may rebind: those it stores or deletes as globals, and
     /// all of them when it has a star import.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -4062,7 +4104,26 @@ fn globals_writes(
     module: &ModuleConstants,
     missing_name: Option<VarId>,
 ) -> GlobalsWrites {
-    let dict_call = |kind: &InstKind| match kind {
+    namespace_writes(f, module, &["globals"], missing_name)
+}
+
+/// Whether the class body `body` of a module with the constants `module` may bind names its
+/// statements do not spell: it runs `exec`, or changes the dict `locals()` or `vars()` returns
+/// there, its namespace, or hands it on ([`namespace_writes`]). A body that only reads the dict
+/// (`NAMES = [n for n in locals()]`) binds what its statements say.
+pub fn class_body_binds_unread(body: &IrFunction, module: &ModuleConstants) -> bool {
+    const NAMESPACE: &[&str] = &["locals", "vars"];
+    let reads = (body.blocks.iter().flat_map(|b| &b.insts))
+        .filter(|i| namespace_call(&i.kind, NAMESPACE).is_some())
+        .count();
+    // Every other hazard is `exec`, a frame, or the builtin under a name this does not read.
+    body.a1_hazards.len() != reads
+        || namespace_writes(body, module, NAMESPACE, None) != GlobalsWrites::None
+}
+
+/// The dict the call `kind` of one of the builtins `calls` without arguments returns.
+fn namespace_call(kind: &InstKind, calls: &[&str]) -> Option<VarId> {
+    match kind {
         InstKind::Call {
             dst,
             callee,
@@ -4070,13 +4131,26 @@ fn globals_writes(
             args,
             kwargs,
             ..
-        } if args.is_empty() && kwargs.is_empty() && callee == "globals" => Some(*dst),
+        } if args.is_empty() && kwargs.is_empty() && calls.contains(&callee.as_str()) => Some(*dst),
         _ => None,
-    };
+    }
+}
+
+/// [`globals_writes`] for the dict the builtins `calls` return in `f`.
+fn namespace_writes(
+    f: &IrFunction,
+    module: &ModuleConstants,
+    calls: &[&str],
+    missing_name: Option<VarId>,
+) -> GlobalsWrites {
     let insts = || f.blocks.iter().flat_map(|b| &b.insts);
-    let dicts: FxHashSet<VarId> = insts().filter_map(|i| dict_call(&i.kind)).collect();
+    let dicts: FxHashSet<VarId> = insts()
+        .filter_map(|i| namespace_call(&i.kind, calls))
+        .collect();
     let names_globals = |kind: &InstKind| match kind {
-        InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => name == "globals",
+        InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => {
+            calls.contains(&name.as_str())
+        }
         _ => false,
     };
     if dicts.is_empty() && !insts().any(|i| names_globals(&i.kind)) {
@@ -4421,8 +4495,16 @@ fn module_constants(
             missing_name_param(f, module_fn, functions).is_some()
                 && globals_writes(f, &out, None) == GlobalsWrites::Any
         });
+    // A hook that keeps what it serves binds a global only under a name code asks the module for,
+    // and a load of a builtin asks it for none: the code below reads the real builtins
+    // (`_LAZY = frozenset({...})`, `set(_LAZY)` in `__dir__`).
+    let real_builtins = (out.getattr_rebinds).then(|| ModuleConstants {
+        dynamic: false,
+        ..out.clone()
+    });
+    let trusting = real_builtins.as_ref().unwrap_or(&out);
     // Ints first: displays and later ints may use them (`range(N)` only through loads).
-    let ix = FnIndex::new(module, &out);
+    let ix = FnIndex::new(module, trusting);
     // Whether a store binds its name after every star import depends on the last one only. A
     // change through `globals()` that binds only missing names acts as one at the start of the
     // body: it may bind a name the body does not bind on every path, but none the body binds on
@@ -4430,9 +4512,7 @@ fn module_constants(
     // import cycle) may run its `__getattr__` for a name the body binds later; the body's store
     // then replaces what the hook bound, so the name holds the body's value after the load.
     let missing = (writes == GlobalsWrites::Missing).then_some(0);
-    let last = (star_imports.iter().copied().chain(missing))
-        .max()
-        .map(|end| (LastBindings::of(&ix.shape), end));
+    let last_star = (star_imports.iter().copied().chain(missing)).max();
     let mut ints = BTreeMap::new();
     let mut strs = BTreeMap::new();
     let mut str_tuples = BTreeMap::new();
@@ -4446,6 +4526,14 @@ fn module_constants(
     let mut tables: Vec<(String, VarId, bool)> = Vec::new();
     let mut str_tables = BTreeMap::new();
     let bound_always = std::cell::OnceCell::new();
+    let past_checking = std::cell::OnceCell::new();
+    let always_runs = |block: BlockId| {
+        let last = bound_always.get_or_init(|| LastBindings::of(&ix.shape));
+        last.always_runs(&ix.shape, block)
+            || past_checking
+                .get_or_init(|| past_type_checking(&ix, last))
+                .contains(&block)
+    };
     let mut dict_displays = DictDisplays::new(&ix);
     // Names bound to dict displays by one conditional expression or more, with the displays.
     let mut keyed: Vec<(String, VarId, Rc<DisplayKeys>)> = Vec::new();
@@ -4460,7 +4548,7 @@ fn module_constants(
             // A star import binds the public names of its module, or those its `__all__` lists,
             // which may start with an underscore.
             let star_rebinds =
-                last.is_some_and(|(last, end)| !last.overrides(&ix.shape, bb.id, inst, end));
+                last_star.is_some_and(|end| inst.span.start < end || !always_runs(bb.id));
             if !stores.once(name) || star_rebinds {
                 continue;
             }
@@ -4497,8 +4585,7 @@ fn module_constants(
             // ([`LastBindings::always_runs`]): each read of it the body makes later is the value
             // stored. Bound on some paths only, a read after they join may find no binding.
             if let Some(grows) = table_display(&ix, *value)
-                && (bound_always.get_or_init(|| LastBindings::of(&ix.shape)))
-                    .always_runs(&ix.shape, bb.id)
+                && always_runs(bb.id)
             {
                 tables.push((name.clone(), *value, grows));
                 if let Some(values) = shared.dict_values(&ix, *value) {
@@ -4506,8 +4593,7 @@ fn module_constants(
                 }
             }
             if let Some(found) = dict_displays.of(*value)
-                && (bound_always.get_or_init(|| LastBindings::of(&ix.shape)))
-                    .always_runs(&ix.shape, bb.id)
+                && always_runs(bb.id)
             {
                 keyed.push((name.clone(), *value, found));
             }
@@ -4545,7 +4631,7 @@ fn module_constants(
         .collect();
     let changed = match mutable.is_empty() {
         true => FxHashSet::default(),
-        false => grown_by_functions(functions, module_fn, &out, &mutable, Change::Contents),
+        false => grown_by_functions(functions, module_fn, trusting, &mutable, Change::Contents),
     };
     // Names bound to one display (`FACTS = ALIAS = [...]`) hold one object: a change through
     // one of them changes the rows of each, of a mapping proxy of it, and of a later copy.
@@ -4559,31 +4645,46 @@ fn module_constants(
                 .filter(|display| grown.contains(display)),
         )
         .collect();
-    let dict_keys = fixed_dict_keys(&ix, functions, module_fn, &out, keyed);
+    let dict_keys = fixed_dict_keys(&ix, functions, module_fn, trusting, keyed);
+    let rows = |value: VarId, grows: bool| grows.then(|| rows_object(&ix, value));
+    let held: FxHashSet<VarId> = (tables.iter())
+        .filter_map(|(_, value, grows)| rows(*value, *grows))
+        .chain(copied.iter().copied())
+        .collect();
     let mut holding: FxHashMap<VarId, Vec<String>> = FxHashMap::default();
-    for inst in (module.blocks.iter().flat_map(|b| &b.insts)).filter(|_| !copied.is_empty()) {
+    for inst in (module.blocks.iter().flat_map(|b| &b.insts)).filter(|_| !held.is_empty()) {
         if let InstKind::StoreGlobal { name, value } = &inst.kind
-            && let display = ix.shape.copy_root(*value)
-            && copied.contains(&display)
+            && let object = ix.shape.copy_root(*value)
+            && held.contains(&object)
         {
-            holding.entry(display).or_default().push(name.clone());
+            holding.entry(object).or_default().push(name.clone());
         }
     }
-    let mut copied_tables: BTreeMap<String, Vec<String>> = (tables.iter())
-        .filter_map(|(name, value, _)| {
-            let names = holding.get(&copied_display(&ix, *value)?)?;
-            Some((name.clone(), names.clone()))
-        })
-        .collect();
-    out.tables = (tables.iter())
+    let fixed: BTreeSet<String> = (tables.iter())
         .filter(|(_, value, _)| !changed_objects.contains(&rows_object(&ix, *value)))
         .filter(|(_, value, _)| {
             copied_display(&ix, *value).is_none_or(|display| !changed_objects.contains(&display))
         })
         .map(|(name, _, _)| name.clone())
         .collect();
-    copied_tables.retain(|name, _| out.tables.contains(name));
-    out.copied_tables = copied_tables;
+    let mut shared = SharedNames::new();
+    let mut places: FxHashMap<VarId, usize> = FxHashMap::default();
+    for (name, value, grows) in tables.iter().filter(|(n, _, _)| fixed.contains(n)) {
+        let copied = copied_display(&ix, *value).into_iter();
+        for object in copied.chain(rows(*value, *grows)) {
+            if let Some(names) = holding.get(&object)
+                && names.iter().any(|other| other != name)
+            {
+                let place = *places.entry(object).or_insert(shared.objects.len());
+                if place == shared.objects.len() {
+                    shared.objects.push(names.clone());
+                }
+                shared.tables.entry(name.clone()).or_default().push(place);
+            }
+        }
+    }
+    out.tables = fixed;
+    out.copied_tables = shared;
     str_tables.retain(|name, _| out.tables.contains(name));
     out.dict_keys = dict_keys;
     out.ints = ints;
@@ -5000,6 +5101,39 @@ fn bool_constant(ix: &FnIndex<'_>, name: &str, value: VarId) -> Option<(String, 
         } if TYPING.contains(&imported.as_str()) => Some((format!("{name}.TYPE_CHECKING"), false)),
         _ => None,
     }
+}
+
+/// The first block of the side of `if TYPE_CHECKING:` that runs (its `else:`, or the body of `if
+/// not TYPE_CHECKING:`), for each such test of the module body `ix` that every path runs
+/// ([`LastBindings::always_runs`]): no run takes the paths around that block.
+fn past_type_checking(ix: &FnIndex<'_>, last: &LastBindings) -> FxHashSet<BlockId> {
+    let is_false = |test: VarId| match ix.source(test).map(|i| &i.kind) {
+        Some(InstKind::AttrLoad { obj, attr, .. }) => bool_constant(ix, "", *obj)
+            .is_some_and(|(key, _)| key.strip_prefix('.') == Some(attr.as_str())),
+        _ => bool_constant(ix, "", test).is_some_and(|(key, value)| key.is_empty() && !value),
+    };
+    // A block that may raise into a handler may end before its test.
+    (ix.f.blocks.iter().filter(|b| b.exc_target.is_none()))
+        .filter_map(|b| {
+            let Terminator::Branch {
+                cond,
+                then_bb,
+                else_bb,
+            } = b.terminator
+            else {
+                return None;
+            };
+            let (test, side) = match ix.source(cond).map(|i| &i.kind) {
+                Some(InstKind::UnaryOp {
+                    op: UnaryOpKind::Not,
+                    operand,
+                    ..
+                }) => (*operand, then_bb),
+                _ => (cond, else_bb),
+            };
+            (is_false(test) && last.always_runs(&ix.shape, b.id)).then_some(side)
+        })
+        .collect()
 }
 
 /// The functions that receive their first iterable from the function creating them (a

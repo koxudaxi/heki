@@ -14,6 +14,7 @@ use heki_ast::Span;
 use heki_ir::walk::{Answer, Use, Visit, reach};
 use heki_ir::{BlockId, CompareOpKind, InstKind, LastBindings, Terminator, VarId};
 use heki_kb::ArgSlot;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// An argument by position and keyword ([`resolver::passed_var`]).
@@ -26,6 +27,9 @@ const IMPORTLIB_PACKAGE: Slot<'static> = (Some(1), Some("package"));
 fn slot(arg: &ArgSlot) -> Slot<'_> {
     (arg.arg, arg.param.as_deref())
 }
+
+/// Any module: every name starts with the empty text.
+const ANY_MODULE: Named = Named::Under(String::new());
 
 /// The table of the modules imports find, by name.
 const SYS_MODULES: &str = "sys.modules";
@@ -138,7 +142,7 @@ pub(super) fn loads_dynamically(symbol: &str) -> bool {
 }
 
 /// A value of the import system: what code may do with it and still leave imports finding the
-/// modules heki names ([`Extractor::reaches_import_system`]).
+/// modules heki names ([`Extractor::import_system_changes`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ImportObject {
     /// One of [`IMPORT_MODULES`].
@@ -245,13 +249,14 @@ fn passes(args: &[VarId], kwargs: &[(Option<String>, VarId)], var: VarId) -> boo
 
 impl Extractor<'_> {
     /// Whether code of the function may change what imports find
-    /// ([`crate::imports::ModuleImports::loads_dynamically`]): a use of a value of the import
+    /// ([`crate::imports::ModuleImports::loads_dynamically`]), and the names it may put a module
+    /// under ([`crate::imports::ModuleImports::modules_placed`]): a use of a value of the import
     /// system ([`ImportObject`]) other than one that only reads it. A local alias or a merge of
     /// the value is followed to its own uses; anything else, an argument of a call heki does not
     /// know reads it, a store in a global, a class attribute, an attribute or a container, a
     /// return, leaves it to code heki does not follow, which may change it. One pass over the
     /// function, each variable once, on the function's walk budget.
-    pub(super) fn reaches_import_system(&self) -> bool {
+    pub(super) fn import_system_changes(&self) -> (bool, BTreeSet<Named>) {
         let f = self.shape.f;
         let defined = (f.params.iter().map(|p| p.var))
             .chain(
@@ -272,11 +277,10 @@ impl Extractor<'_> {
         // A package that changes its search path gets submodules from directories heki does not
         // see; a store into another module's is a write of its attribute
         // ([`module_store_reaches_imports`]).
-        if insts().any(
+        let mut changes = insts().any(
             |inst| matches!(&inst.kind, InstKind::StoreGlobal { name, .. } if name == PACKAGE_PATH),
-        ) {
-            return true;
-        }
+        );
+        let mut placed = BTreeSet::new();
         let named_objects = insts().filter_map(|inst| match &inst.kind {
             InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name }
                 if name == "__builtins__" =>
@@ -294,26 +298,84 @@ impl Extractor<'_> {
             _ => None,
         });
         let uses = |(var, object): (VarId, ImportObject)| {
-            (self.shape.readers(var).iter()).map(move |&at| self.import_use(var, object, at))
+            (self.shape.readers(var).iter()).map(move |&at| (at, self.import_use(var, object, at)))
         };
         let next = |value, out: &mut Vec<_>| {
-            out.extend(uses(value).filter_map(|used| match used {
+            out.extend(uses(value).filter_map(|(_, used)| match used {
                 ImportUse::Follows(next, object) => Some((next, object)),
                 _ => None,
             }));
         };
-        let visit = |value| {
-            if uses(value).any(|used| matches!(used, ImportUse::Escapes)) {
-                Visit::Stop(())
-            } else {
-                Visit::Expand
+        let visit = |(var, object)| {
+            for (at, _) in
+                uses((var, object)).filter(|(_, used)| matches!(used, ImportUse::Escapes))
+            {
+                changes = true;
+                placed.extend(self.places(var, object, at));
             }
+            Visit::<()>::Expand
         };
         // Past the budget the function may do anything with the values not yet visited.
-        !matches!(
-            reach(&self.walk_budget, valued.chain(named_objects), next, visit),
-            Answer::Known(None)
-        )
+        let open = reach(&self.walk_budget, valued.chain(named_objects), next, visit).is_open();
+        placed.extend(open.then_some(ANY_MODULE));
+        (changes || open, placed)
+    }
+
+    /// The names the use `at` of `object`, held by `var`, which leaves it changed or handed on
+    /// ([`ImportUse::Escapes`]), may put a module under: the key of a store into `sys.modules`,
+    /// and any name when heki cannot read it, where other code gets the table, or where the code
+    /// changes the finders. The directories the import system searches are the question of
+    /// [`crate::resolver::ProjectDecls::module_found`].
+    fn places(&self, var: VarId, object: ImportObject, at: Use) -> Vec<Named> {
+        let any = || vec![ANY_MODULE];
+        let kind = match at {
+            Use::Inst(b, i) => Some(&self.shape.f.block(b).insts[i as usize].kind),
+            _ => None,
+        };
+        match object {
+            ImportObject::Table(SYS_MODULES) => match kind {
+                Some(InstKind::SubscriptStore {
+                    obj, index, value, ..
+                }) if *obj == var && *index != var && *value != var => self.placed_under(*index),
+                Some(InstKind::MethodCall {
+                    recv, method, args, ..
+                }) if *recv == var && matches!(method.as_str(), "setdefault" | "__setitem__") => {
+                    args.first().map_or_else(any, |&key| self.placed_under(key))
+                }
+                // Without its entry, the import looks for the module again.
+                Some(InstKind::SubscriptDelete { .. }) => Vec::new(),
+                Some(InstKind::MethodCall { recv, method, .. })
+                    if *recv == var && matches!(method.as_str(), "pop" | "clear") =>
+                {
+                    Vec::new()
+                }
+                _ => any(),
+            },
+            ImportObject::Table("sys.meta_path" | "sys.path_hooks") => any(),
+            // A new table in place of one of them (`sys.modules = {**sys.modules, name: module}`).
+            ImportObject::Module("sys") => match kind {
+                Some(InstKind::AttrStore { attr, .. })
+                    if matches!(attr.as_str(), "modules" | "meta_path" | "path_hooks") =>
+                {
+                    any()
+                }
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    /// The module names the key `key` of `sys.modules` may be.
+    fn placed_under(&self, key: VarId) -> Vec<Named> {
+        let Some(texts) = self.package_texts(key) else {
+            return vec![ANY_MODULE];
+        };
+        (texts.into_iter())
+            .map(|text| match text {
+                Text::Whole(name) => Named::Module(name.to_string()),
+                Text::Head(head) => Named::Under(head.to_string()),
+            })
+            .collect()
     }
 
     fn import_use(&self, var: VarId, object: ImportObject, at: Use) -> ImportUse {
@@ -825,8 +887,8 @@ impl Extractor<'_> {
         Some((named, Spelling::of_each(relative)))
     }
 
-    /// Every text the `package` argument of an import may hold: the texts the code fixes, or the
-    /// module's own name ([`Self::own_name_of`]).
+    /// Every text the `package` argument of an import, or a key of `sys.modules`, may hold: the
+    /// texts the code fixes, or the module's own name ([`Self::own_name_of`]).
     fn package_texts(&self, package: VarId) -> Option<Vec<Text>> {
         match self.own_name_of(package) {
             Some(named) => Some(vec![Text::Whole(Arc::from(named))]),

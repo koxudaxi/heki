@@ -243,7 +243,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
                 || run.cache.read_derived(&state.decls),
             )
         },
-        || IndexFacts::of(run.facts, &env.cfg, &env.kb, run.selection),
+        || IndexFacts::of(run.facts, &env.cfg, &env.kb, run.selection, run.snapshot),
     );
     let (entries, derived) = (entries?, derived?);
     let facts = facts.map_err(|_| DOES_NOT_FIT)?;

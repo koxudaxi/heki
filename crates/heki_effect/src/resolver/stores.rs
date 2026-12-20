@@ -1214,10 +1214,9 @@ fn record_stores(
         decls.hook_cache_tables,
     ) = tables;
     decls.store_fallbacks = fallbacks.map(Box::new);
-    decls.copied_tables = (input.ir.constants.copied_tables.iter())
-        .filter(|(name, _)| decls.table_or_keys(name).is_some())
-        .map(|(name, of)| (name.clone(), of.clone()))
-        .collect();
+    decls.copied_tables = input.ir.constants.copied_tables.for_tables(|name| {
+        decls.table_or_keys(name).is_some() || decls.hook_cache_tables.contains_key(name)
+    });
     decls.binds_unnamed |= binds_unnamed;
     decls.stores_elsewhere = with_handed(foreign, handed);
 }
@@ -9149,8 +9148,9 @@ impl ProjectDecls {
     /// Whether another project module may change what the global `fqn` (canonical) of `m`
     /// holds: it stores into the name or changes its object in place
     /// ([`Self::global_stored_elsewhere`]), deletes it, or binds it again
-    /// ([`Self::rebound_elsewhere`]), or so changes the display it copies, maybe before the copy
-    /// ([`ModuleDecls::copied_tables`]). A display its own module fixes is then fixed no longer.
+    /// ([`Self::rebound_elsewhere`]), or does so through another name of the object, or of the
+    /// display it copies, maybe before the copy ([`ModuleDecls::copied_tables`]). A display its
+    /// own module fixes is then fixed no longer.
     pub(crate) fn table_changed_elsewhere(&self, m: &ModuleDecls, fqn: &str, asker: Asker) -> bool {
         let changed = |fqn: &str| {
             self.global_stored_elsewhere(m, fqn, asker)
@@ -9158,8 +9158,8 @@ impl ProjectDecls {
                 || self.handed_on_elsewhere(fqn, asker)
         };
         let name = fqn.rsplit('.').next().unwrap_or(fqn);
-        let copied = m.copied_tables.get(name).into_iter().flatten();
-        changed(fqn) || { copied }.any(|name| changed(&format!("{}.{name}", m.module_name)))
+        let mut others = m.copied_tables.others(name);
+        changed(fqn) || others.any(|name| changed(&format!("{}.{name}", m.module_name)))
     }
 
     /// Whether another project module hands the object the global `fqn` (canonical) holds to

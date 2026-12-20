@@ -20134,3 +20134,72 @@ fn a_configuration_held_by_many_names_is_followed_in_linear_steps() {
         assert_eq!(written, changed, "{found:?}");
     }
 }
+
+/// What `IMP107` reports after the project of `sources(n)` (the files before the change and
+/// after it) lost `n` names its snapshot records, at a tenth of `n` and at `n` ([`timed_linear`]).
+fn names_lost(name: &str, n: usize, sources: impl Fn(usize) -> [Vec<(String, String)>; 2]) {
+    let found = timed_linear(n / 10, n, |n| {
+        let p = Project::new(&format!("{name}_{n}"));
+        p.write("pyproject.toml", "[project]\nname = \"pkg\"\n");
+        let [before, after] = sources(n);
+        let write = |files: &[(String, String)]| {
+            for (path, text) in files {
+                p.write(path, text);
+            }
+        };
+        write(&before);
+        let (code, _, stderr) = p.heki(&["snapshot", "--write"]);
+        assert_eq!(code, 0, "{stderr}");
+        write(&after);
+        let ((_, stdout, _), took) =
+            common::timed(|| p.check(&["--select", "IMP107", "--output-format", "json"]));
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        (diags.len(), took)
+    });
+    assert_eq!(found, (n / 10, n));
+}
+
+/// Ten thousand names that left the `__all__` of one module, which star-imports them still: what
+/// the star import binds is found once, not once per name.
+#[test]
+fn the_names_a_module_still_star_imports_are_found_once() {
+    names_lost("bounds_names_left_all", 10_000, |n| {
+        let names: Vec<String> = (0..n).map(|i| format!("item{i}")).collect();
+        let items: String = names.iter().map(|x| format!("{x} = 1\n")).collect();
+        let init = |all: &[String]| {
+            let text = format!("from pkg._items import *\n\n__all__ = {all:?}\n");
+            vec![("pkg/__init__.py".to_owned(), text)]
+        };
+        let mut before = init(&names);
+        before.push(("pkg/_items.py".to_owned(), items));
+        [before, init(&[])]
+    });
+}
+
+/// One name gone from each of three thousand modules, also where the package may put a module
+/// under any of them: the import graph of the project is built at most once, not per module.
+#[test]
+fn a_name_gone_from_each_of_many_modules_builds_one_import_graph() {
+    let places = "import sys\n\n\ndef alias(name, module):\n    \
+                  sys.modules[f\"pkg.{name}\"] = module\n";
+    for (name, init) in [("gone", ""), ("placed", places)] {
+        names_gone_from_each(&format!("bounds_names_{name}"), init);
+    }
+}
+
+/// [`names_lost`] with one name of each of three thousand modules of a package with `init`.
+fn names_gone_from_each(name: &str, init: &str) {
+    names_lost(name, 3_000, |n| {
+        let models = |head: &str| -> Vec<(String, String)> {
+            (0..n)
+                .map(|i| {
+                    let text = format!("{head}class Model{i}:\n    id: int\n");
+                    (format!("pkg/model_{i}.py"), text)
+                })
+                .collect()
+        };
+        let mut before = models("SCHEMA_VERSION = 1\n\n\n");
+        before.push(("pkg/__init__.py".to_owned(), init.to_owned()));
+        [before, models("")]
+    });
+}

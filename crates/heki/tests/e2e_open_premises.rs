@@ -2151,3 +2151,51 @@ fn a_file_that_does_not_parse_is_named_by_its_report() {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
 }
+
+/// `IMP107`: the module still has the name, or code may give back what is gone.
+#[test]
+fn a_public_name_or_module_the_project_may_still_give() {
+    const LISTED: &str = "__all__ = [\"close\"]\n\n\ndef close():\n    return 1\n";
+    const ADDS: &str = "import sys\n\nfrom pkg import _impl\n\nsys.modules[\"pkg.util\"] = _impl\n";
+    // Each row: the package and whether `pkg/util.py` stays, and what the report leaves open.
+    let rows: [(&str, &str, bool, Option<&str>); 5] = [
+        ("name_gone", "__all__ = []\n", true, None),
+        (
+            "name_bound",
+            "__all__ = []\n\n\ndef close():\n    return 1\n",
+            true,
+            Some("still-found"),
+        ),
+        (
+            "name_served",
+            "__all__ = []\n\n\ndef __getattr__(name):\n    return name\n",
+            true,
+            Some("may-be-found"),
+        ),
+        ("module_gone", LISTED, false, None),
+        ("module_placed", ADDS, false, Some("may-be-found")),
+    ];
+    for (row, init, stays, open) in rows {
+        let p = Project::new(&format!("open_interface_{row}"));
+        p.write("pyproject.toml", "[project]\nname = \"pkg\"\n")
+            .write("pkg/_impl.py", "")
+            .write("pkg/util.py", "")
+            .write("pkg/__init__.py", if stays { LISTED } else { init });
+        let (code, _, stderr) = p.heki(&["snapshot", "--write"]);
+        assert_eq!(code, 0, "{stderr}");
+        p.write("pkg/__init__.py", init);
+        if !stays {
+            std::fs::remove_file(p.dir.join("pkg/util.py")).unwrap();
+        }
+        let (code, stdout, stderr) = p.heki(&["dump-open-premises", "--select", "IMP107", "."]);
+        assert_eq!(code, 0, "{stderr}");
+        let out: Value = serde_json::from_str(&stdout).unwrap();
+        let found = out["reports"].as_array().unwrap();
+        assert_eq!(found.len(), 1, "{row}: {found:#?}");
+        let certainty = if open.is_none() { "exact" } else { "heuristic" };
+        assert_eq!(found[0]["certainty"], certainty, "{row}");
+        let expected = open.map(|cause| ("Recorded".to_owned(), cause.to_owned()));
+        let expected: Vec<(String, String)> = expected.into_iter().collect();
+        assert_eq!(open_of(&found[0]), expected, "{row}");
+    }
+}

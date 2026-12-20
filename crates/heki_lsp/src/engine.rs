@@ -23,7 +23,8 @@ use heki_rules::{
     SelectionError, SentinelTestKey, SharedSites, SnapshotError, StaleWriteKey, SummarySnapshot,
     chain_facts, check_project, circular_failure_files, deep_copy_files, dependency_report_files,
     development_import_files, example_digest, example_digests, family_readers, import_cycle_files,
-    kept_removals_in, lazy_setup_files, sentinel_tests_in, stale_writes_by_file,
+    kept_removals_in, lazy_setup_files, placed_report_files, sentinel_tests_in,
+    stale_writes_by_file,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -191,10 +192,11 @@ enum ShownAt {
 }
 
 /// The files the selected import rules that read every module's imports report in: `IMP101`'s,
-/// `IMP102`'s, `IMP104`'s, and `IMP302`'s, sorted.
+/// `IMP102`'s, `IMP104`'s, `IMP107`'s of a gone module or name, and `IMP302`'s, sorted.
 fn import_report_files(
     env: &ProjectEnv,
     selection: &RuleSelection,
+    snapshot: Option<&SummarySnapshot>,
     index: &ProjectIndex,
     decls: &heki_effect::ProjectDecls,
 ) -> Result<Vec<PathBuf>, heki_rules::RuleConfigError> {
@@ -215,6 +217,7 @@ fn import_report_files(
     files.extend(development_import_files(
         selection, &env.cfg, layout, index, decls,
     ));
+    files.extend(placed_report_files(selection, snapshot, index, decls));
     files.sort();
     files.dedup();
     Ok(files)
@@ -504,7 +507,7 @@ pub struct Workspace {
     /// lazy setup steps read whether any function removes them).
     kept_removals: FxHashMap<PathBuf, BTreeSet<String>>,
     /// The files the import rules reading every module's imports report in, as of the latest
-    /// analysis ([`import_report_files`]): kept while `IMP101`, `IMP102`, `IMP104`, or `IMP302`
+    /// analysis ([`import_report_files`]): kept while `IMP101`, `IMP102`, `IMP104`, `IMP107`, or `IMP302`
     /// is selected (`Workspace::note_import_reports`).
     import_report_files: Vec<PathBuf>,
     /// Whether the targets of the project's imports moved since the last `note_import_reports`
@@ -564,6 +567,7 @@ impl SideTables {
     fn of(
         env: &ProjectEnv,
         selection: &RuleSelection,
+        snapshot: Option<&SummarySnapshot>,
         index: &ProjectIndex,
         decls: &heki_effect::ProjectDecls,
     ) -> Result<Self, EngineError> {
@@ -592,8 +596,8 @@ impl SideTables {
         } else {
             FxHashMap::default()
         };
-        let import_report_files =
-            import_report_files(env, selection, index, decls).map_err(EngineError::Rules)?;
+        let import_report_files = import_report_files(env, selection, snapshot, index, decls)
+            .map_err(EngineError::Rules)?;
         Ok(Self {
             stale_writes,
             sentinel_tests,
@@ -881,8 +885,14 @@ impl Workspace {
             contracts,
             typed_writes,
             opt_in,
-        } = IndexFacts::of(facts, env_cfg, &project.env.kb, &selection)
-            .map_err(EngineError::Rules)?;
+        } = IndexFacts::of(
+            facts,
+            env_cfg,
+            &project.env.kb,
+            &selection,
+            snapshot.as_ref(),
+        )
+        .map_err(EngineError::Rules)?;
         // Each file's IR and semantic model go as soon as its summary is made.
         let (summaries, decls) = summarize_project_with_reads(
             project.files.iter().zip(parsed).collect(),
@@ -964,12 +974,13 @@ impl Workspace {
         // of files take.
         check_project(&[], &env.cfg, &env.kb, &index, &selection, &extras)
             .map_err(EngineError::Rules)?;
+        let completed = decls.completed();
         let SideTables {
             stale_writes,
             sentinel_tests,
             kept_removals,
             import_report_files,
-        } = SideTables::of(&env, &selection, &index, decls.completed())?;
+        } = SideTables::of(&env, &selection, snapshot.as_ref(), &index, completed)?;
         let stats = EngineStats {
             indexed_files: index.files.len(),
             ..EngineStats::default()
@@ -1081,7 +1092,8 @@ impl Workspace {
         );
         let reach = contract_reach(&env.cfg, &selection);
         let example_owners = ExampleOwners::new(&env.cfg);
-        let tables = SideTables::of(&env, &selection, &index, decls.completed())?;
+        let completed = decls.completed();
+        let tables = SideTables::of(&env, &selection, snapshot.as_ref(), &index, completed)?;
         let mut ws = Self {
             env,
             selection,
@@ -1938,8 +1950,8 @@ impl Workspace {
         deep_copy_files(&self.index)
     }
 
-    /// Record the files `IMP101`, `IMP102`, `IMP104`, and `IMP302` report in against the current
-    /// index. Their reports read the imports of every module: when some file's imports changed
+    /// Record the files `IMP101`, `IMP102`, `IMP104`, `IMP107` (a gone module or name), and `IMP302`
+    /// report in against the current index. Their reports read the imports of every module: when some file's imports changed
     /// (`imports_changed`), or those files did, the files reporting before and after need a new
     /// check, and are returned.
     fn note_import_reports(&mut self, imports_changed: bool) -> Vec<PathBuf> {
@@ -1947,6 +1959,7 @@ impl Workspace {
         let now = import_report_files(
             &self.env,
             &self.selection,
+            self.snapshot.as_ref(),
             &self.index,
             self.decls.completed(),
         )
@@ -3079,7 +3092,7 @@ mod tests {
         };
         let env = Project::read(&opts).unwrap().env_with_catalogs().unwrap();
         let selection = ws.selection.clone();
-        let facts = IndexFacts::of(Facts::Check, &env.cfg, &env.kb, &selection).unwrap();
+        let facts = IndexFacts::of(Facts::Check, &env.cfg, &env.kb, &selection, None).unwrap();
         Workspace::restore(env, &paths, selection, None, facts, restored, None, &texts)
     }
 

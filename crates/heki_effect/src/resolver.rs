@@ -69,7 +69,7 @@ mod handed;
 mod init_containers;
 mod package_paths;
 pub(crate) mod public;
-pub use public::{PublicMembers, PublicModule};
+pub use public::{ImportFinds, ModuleFound, PublicMembers, PublicModule};
 mod returns;
 mod sentinels;
 pub(crate) mod stores;
@@ -1636,6 +1636,11 @@ pub struct ClassDecl {
     /// heki reads binds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unresolved_decorator: bool,
+    /// A `class` statement of the class may bind names in its body that heki does not read
+    /// ([`heki_ir::class_body_binds_unread`]), as [`heki_ir::ModuleConstants::dynamic`] says of a
+    /// module, or a `__slots__` it does not (`__slots__ = _FIELDS`), whose names Python binds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic_body: bool,
     /// The resolved `metaclass=` of the class statement.
     pub metaclass: Option<String>,
     /// The class statement names a metaclass other than `type` and `abc.ABCMeta`, also one heki
@@ -3043,10 +3048,10 @@ pub struct ModuleDecls {
     /// `__getattr__` serves.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub key_tables: BTreeMap<String, Table>,
-    /// The tables that copy a display other globals of the module hold
+    /// The tables whose object, or the display they copy, other globals of the module hold
     /// ([`heki_ir::ModuleConstants::copied_tables`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub copied_tables: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "heki_ir::SharedNames::is_empty")]
+    pub copied_tables: heki_ir::SharedNames,
     /// The annotations of the module globals that declare their items (`SLOTS: dict[str, Slot]`,
     /// `HANDLERS: dict[str, Callable]`), by name: what another module changing the object in
     /// place leaves of the type, whose items the values stored may refine
@@ -3155,6 +3160,12 @@ pub struct ModuleDecls {
     /// [`Self::alias_paths`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub rebound_definitions: BTreeSet<String>,
+    /// Those of [`Self::rebound_definitions`] a statement of the module binds again, where that
+    /// also holds every definition because code may bind any global behind the IR
+    /// ([`heki_ir::ModuleConstants::dynamic`]); `None` where it holds these alone
+    /// ([`Self::binds_again`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebound_by_statement: Option<Box<BTreeSet<String>>>,
     /// The module's classes and functions whose `class` or `def` statement a function or a
     /// class body runs under a `global` declaration of the name (`global Config`, then
     /// `class Config: ...` in `_define`), by qualname, with the qualname of that scope
@@ -3480,8 +3491,9 @@ pub struct LazyListing {
     /// function returns.
     #[serde(default, skip_serializing_if = "<[DirListing]>::is_empty")]
     pub listings: Box<[DirListing]>,
-    /// Only names the hook tests for reach a `return` of it: it raises for every other name, so
-    /// it serves no name past those it decides.
+    /// Only names the hook tests for reach a `return` of it, and nothing in the module changes
+    /// the tables it tests them against ([`heki_ir::ModuleConstants::tables`]): it raises for
+    /// every other name, so it serves no name past those it decides.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closed: bool,
     /// The names the hook returns a value for, when it decides every name by tests of the name
@@ -3786,6 +3798,15 @@ impl ModuleDecls {
             || (self.unknown_globals.contains(name) && !self.type_checking_only.contains(name))
     }
 
+    /// Whether a statement of the module binds the name of its definition `qualname` to another
+    /// object than its `def` or `class` statement makes (`fetch = cached(fetch)`). A store
+    /// through `globals()` does not count: it mostly binds names the module lacks.
+    pub fn binds_again(&self, qualname: &str) -> bool {
+        (self.rebound_by_statement.as_deref())
+            .unwrap_or(&self.rebound_definitions)
+            .contains(qualname)
+    }
+
     /// Whether the module may bind its global `name` at run time: a statement of its own binds
     /// it ([`Self::binds`]), or one of its star imports may.
     pub fn may_bind(&self, name: &str) -> bool {
@@ -3852,7 +3873,7 @@ impl ModuleDecls {
         out.global_types.clear();
         out.tables.clear();
         out.key_tables.clear();
-        out.copied_tables.clear();
+        out.copied_tables = heki_ir::SharedNames::new();
         out.hook_cache_tables.clear();
         out.declared_items.clear();
         out.stores_elsewhere = None;
@@ -5378,7 +5399,8 @@ const TYPED_DICT_KEYLESS_BASES: &[&str] = &[
 #[repr(u8)]
 pub enum KeyKind {
     /// A module name looked up, whether or not such a module exists (one that appears or
-    /// disappears answers differently).
+    /// disappears answers differently, also when it is the first or the last one below the name,
+    /// [`ProjectDecls::module_found`]).
     Module,
     /// A class whose direct project subclasses were listed (class hierarchy analysis).
     Subclasses,
@@ -8189,6 +8211,18 @@ impl ProjectDecls {
     pub fn public_module(&self, module: &str) -> Option<&PublicModule> {
         self.read(|k| k.note(KeyKind::Public, module));
         self.public_index().modules.get(module)
+    }
+
+    /// What `from module import name` finds in the project module `module` at run time, for each
+    /// of the public names `names`. Names that code binds through the module object under a name
+    /// heki reads are left out: [`Self::bound_after_module_body`] tells them.
+    pub fn import_finds(&self, module: &str, names: &[&String]) -> Vec<ImportFinds> {
+        (self.module(module)).map_or_else(Vec::new, |m| public::import_finds(self, m, names))
+    }
+
+    /// What importing the module `name` finds, a name below a package of the project.
+    pub fn module_found(&self, name: &str) -> ModuleFound {
+        public::module_found(self, name)
     }
 
     /// The public members of the project class `class` ([`public::members`]).
@@ -15601,15 +15635,20 @@ impl DeclPasses {
         let before_completed = self.completed.indexes();
         let before_stores = self.completed.completed_joins();
         let before_public = self.completed.public_built();
+        let appears = !self.completed.modules.contains_key(&name);
         self.structural.replace(completed.structural());
         self.completed.replace(completed);
-        self.changed(
+        let mut changed = self.changed(
             &name,
             Some(&before),
             Some(&before_completed),
             &before_stores,
             before_public.as_deref(),
-        )
+        );
+        if appears {
+            self.namespaces_changed(&name, &mut changed);
+        }
+        changed
     }
 
     /// Forget a deleted module; returns what changed.
@@ -15620,13 +15659,26 @@ impl DeclPasses {
         let before_public = self.completed.public_built();
         self.structural.remove(module);
         self.completed.remove(module);
-        self.changed(
+        let mut changed = self.changed(
             module,
             Some(&before),
             Some(&before_completed),
             &before_stores,
             before_public.as_deref(),
-        )
+        );
+        self.namespaces_changed(module, &mut changed);
+        changed
+    }
+
+    /// Note in `changed` the directories without `__init__.py` above `module`, which appeared or
+    /// is gone: the first module below one makes the directory a namespace package, the last one
+    /// to go ends it ([`ProjectDecls::module_found`]).
+    fn namespaces_changed(&self, module: &str, changed: &mut DeclKeys) {
+        for package in dotted_prefixes(module) {
+            if !self.completed.modules.contains_key(package) {
+                changed.insert(KeyKind::Module, package);
+            }
+        }
     }
 
     /// What changed when `module`'s declarations did: the module, the hierarchy indexes of
@@ -15738,14 +15790,18 @@ pub(crate) fn update_module_decls(
     let completed = Arc::new(completed);
     let before_stores = passes.completed.completed_joins();
     let before_public = passes.completed.public_built();
+    let appears = !passes.completed.modules.contains_key(name);
     passes.completed.replace(Arc::clone(&completed));
-    let changed = passes.changed(
+    let mut changed = passes.changed(
         name,
         before.as_ref(),
         before_completed.as_ref(),
         &before_stores,
         before_public.as_deref(),
     );
+    if appears {
+        passes.namespaces_changed(name, &mut changed);
+    }
     (changed, completed, reads, restructured)
 }
 
@@ -16164,7 +16220,9 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     type_names::type_names(input, &mut decls);
     let rebound = rebound_imports(input, &stores, &decls, &bindings);
     decls.rebound_imports = (!rebound.is_empty()).then(|| Box::new(rebound));
-    decls.rebound_definitions = rebound_definitions(input, &stores, &decls, &bindings);
+    let (definitions, again) = rebound_definitions(input, &stores, &decls, &bindings);
+    decls.rebound_definitions = definitions;
+    decls.rebound_by_statement = again.map(Box::new);
     let stars = runtime_star_imports(input);
     let late = late_stars(&decls, &bindings, &stars);
     decls.late_stars = (!late.is_empty()).then(|| Box::new(late));
@@ -16372,7 +16430,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             });
             let body = bodies.get(&class.id).copied();
             c.extra_members
-                .extend(body.into_iter().flat_map(class_slots));
+                .extend(body.into_iter().flat_map(|f| class_slots(f).0));
         }
         c.members = members;
     }
@@ -17781,8 +17839,9 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
 
 /// The slots the class body `f` lists in `__slots__` ([`ClassDecl::extra_members`]): a string
 /// names one slot, a tuple, list or set display its string items, and a dict display its string
-/// keys (the values document the slots). A value heki does not read lists none.
-fn class_slots(f: &IrFunction) -> Vec<String> {
+/// keys (the values document the slots). A value heki does not read lists none; `true` when it
+/// reads every one.
+fn class_slots(f: &IrFunction) -> (Vec<String>, bool) {
     let shape = FnShape::new(f);
     let name = |v: &VarId| shape.str_const(shape.copy_root(*v)).map(str::to_owned);
     // An unpacked dict is no string: it names none.
@@ -17792,23 +17851,24 @@ fn class_slots(f: &IrFunction) -> Vec<String> {
     // An assignment binds the name with a copy of its value.
     let values = (f.blocks.iter().flat_map(|b| &b.insts)).filter_map(|inst| match &inst.kind {
         InstKind::Copy { dst, src } if f.var_name(*dst) == Some("__slots__") => {
-            shape.inst(shape.copy_root(*src)).map(|i| &i.kind)
+            Some(shape.inst(shape.copy_root(*src)).map(|i| &i.kind))
         }
         _ => None,
     });
-    let mut slots = Vec::new();
+    let mut slots: Vec<Option<String>> = Vec::new();
     for value in values {
         match value {
-            InstKind::Const {
+            Some(InstKind::Const {
                 literal: ConstLiteral::Str(s),
                 ..
-            } => slots.push(s.clone()),
-            InstKind::AllocBuiltin { elems, .. } => slots.extend(elems.iter().filter_map(name)),
-            InstKind::DictLiteral { entries, .. } => slots.extend(entries.iter().filter_map(key)),
-            _ => {}
+            }) => slots.push(Some(s.clone())),
+            Some(InstKind::AllocBuiltin { elems, .. }) => slots.extend(elems.iter().map(name)),
+            Some(InstKind::DictLiteral { entries, .. }) => slots.extend(entries.iter().map(key)),
+            _ => slots.push(None),
         }
     }
-    slots
+    let read = slots.iter().all(Option::is_some);
+    (slots.into_iter().flatten().collect(), read)
 }
 
 /// By method name, sorted: the spans of the definitions a class body may leave bound
@@ -19329,7 +19389,8 @@ fn late_stars(
         .collect()
 }
 
-/// [`ModuleDecls::rebound_definitions`]. A `def` or `class` statement binds its name to the
+/// [`ModuleDecls::rebound_definitions`] and [`ModuleDecls::rebound_by_statement`]. A `def` or
+/// `class` statement binds its name to the
 /// object it makes (`MakeClosure` of a function of that name), at module level by a store
 /// (`stores` counts every store of a module global), in a class body by the value itself; any
 /// other store of the name is another object, unless the module body binds the name to named
@@ -19340,7 +19401,7 @@ fn rebound_definitions(
     stores: &GlobalStores<'_>,
     decls: &ModuleDecls,
     bindings: &BodyBindings<'_>,
-) -> BTreeSet<String> {
+) -> (BTreeSet<String>, Option<BTreeSet<String>>) {
     let mut out = BTreeSet::new();
     let mut by_statement: FxHashMap<&str, u32> = FxHashMap::default();
     let defines = |qualname: &str| decls.functions.contains_key(qualname);
@@ -19379,7 +19440,6 @@ fn rebound_definitions(
         }
         out.extend(code_replaced(input, f, decls));
     }
-    let dynamic = input.ir.constants.dynamic;
     // A name the module body binds again to named objects only holds them
     // (`ModuleDecls::aliases`, `ModuleDecls::alias_paths`): a call through the name runs them,
     // and a value naming the definition is the object its statement made.
@@ -19390,21 +19450,23 @@ fn rebound_definitions(
     let made_in = decls.made_in.as_deref();
     let bound_late =
         |q: &str| made_in.is_some_and(|m| m.contains_key(q)) && !bindings.always_binds(q);
+    let own = || {
+        (decls.functions.keys().chain(decls.classes.keys())).filter(|q: &&String| !q.contains('.'))
+    };
     out.extend(
-        decls
-            .functions
-            .keys()
-            .chain(decls.classes.keys())
-            .filter(|q| !q.contains('.'))
+        own()
             .filter(|q| {
-                dynamic
-                    || !(resolved(q)
-                        || (stores.exactly(q, by_statement.get(q.as_str()).copied().unwrap_or(0))
-                            && !bound_late(q)))
+                !(resolved(q)
+                    || (stores.exactly(q, by_statement.get(q.as_str()).copied().unwrap_or(0))
+                        && !bound_late(q)))
             })
             .cloned(),
     );
-    out
+    let again = (input.ir.constants.dynamic).then(|| out.clone());
+    if again.is_some() {
+        out.extend(own().cloned());
+    }
+    (out, again)
 }
 
 /// The functions of the module whose `__code__` `f` stores or deletes, by qualname: a
@@ -20239,6 +20301,7 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         readonly: BTreeSet<String>,
         decorators: Vec<ClassDecorator>,
         unresolved_decorator: bool,
+        dynamic_body: bool,
         transform: Option<Transform>,
     }
     let resolve = |name: &str| decls.resolve_dotted(name, true);
@@ -20300,6 +20363,8 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             readonly,
             decorators,
             unresolved_decorator,
+            dynamic_body: heki_ir::class_body_binds_unread(body, &input.ir.constants)
+                || !class_slots(body).1,
             transform: body
                 .decorators
                 .iter()
@@ -20332,6 +20397,7 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                 readonly,
                 decorators: Vec::new(),
                 unresolved_decorator: false,
+                dynamic_body: false,
                 transform: None,
             });
         }
@@ -20344,6 +20410,7 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             c.readonly_attrs.extend(f.readonly);
             c.decorators.extend(f.decorators);
             c.unresolved_decorator |= f.unresolved_decorator;
+            c.dynamic_body |= f.dynamic_body;
             c.transform = Transform::join(c.transform.take(), f.transform);
         }
     }
@@ -22344,6 +22411,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     getattr_loads: BTreeSet::new(),
     getattr_rebinds: false,
     rebound_definitions: BTreeSet::new(),
+    rebound_by_statement: None,
     made_in: None,
     stores_elsewhere: None,
     field_values: None,
@@ -22365,7 +22433,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     lazy_listing: None,
     hook_cache_tables: BTreeMap::new(),
     key_tables: BTreeMap::new(),
-    copied_tables: BTreeMap::new(),
+    copied_tables: heki_ir::SharedNames::new(),
     path_changes: None,
     str_constants: BTreeMap::new(),
     literal_constants: BTreeMap::new(),
