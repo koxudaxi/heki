@@ -6803,7 +6803,112 @@ const TAKEN_ELSEWHERE: &[(&str, &str, &str)] = &[
         "",
         "def borrow(cls):\n    cls.dump = staticmethod(Store.export)\n    return cls\n",
     ),
+    // A local name holding it, called with another `self`.
+    (
+        "pkg/local_name.py",
+        "",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n    def dump(self):\n        export = Store.export\n        export(self)\n",
+    ),
+    // A receiver of another class.
+    (
+        "pkg/typed_receiver.py",
+        "",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n\ndef dump(live: Live):\n    Store.export(live)\n",
+    ),
+    // A receiver of any class.
+    (
+        "pkg/any_receiver.py",
+        "",
+        "def dump(live):\n    Store.export(live)\n",
+    ),
+    // `functools.partial` and `types.MethodType` binding one.
+    (
+        "pkg/partial_live.py",
+        "import functools\n",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n\ndef bind(live: Live):\n    return functools.partial(Store.export, live)\n",
+    ),
+    // The receiver comes with the call of the `partial`.
+    (
+        "pkg/partial_called.py",
+        "import functools\n",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n\ndef dump(live: Live):\n    export = functools.partial(Store.export)\n    export(live)\n",
+    ),
+    // The same by `types.MethodType`.
+    (
+        "pkg/method_type.py",
+        "from types import MethodType\n",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n\ndef bind(live: Live):\n    return MethodType(Store.export, live)\n",
+    ),
+    // The receiver comes out of a list.
+    (
+        "pkg/starred.py",
+        "",
+        "def dump(args):\n    Store.export(*args)\n",
+    ),
+    // The name is a constant of the module.
+    (
+        "pkg/constant_name.py",
+        "",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n\nNAME = \"export\"\nsetattr(Live, NAME, getattr(Store, NAME))\n",
+    ),
+    // Any member, read under a computed name.
+    (
+        "pkg/computed_name.py",
+        "",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n\ndef borrow(name):\n    setattr(Live, name, getattr(Store, name))\n",
+    ),
+    // Any member, read from the namespace of the class.
+    (
+        "pkg/namespace.py",
+        "",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n\ndef borrow(name):\n    setattr(Live, name, vars(Store)[name])\n",
+    ),
+    // A class body binding it on one branch.
+    (
+        "pkg/conditional.py",
+        "import os\n",
+        "class Live:\n    export = Store.export if os.getenv(\"EXTENDED\") else None\n\n    def rows(self, key):\n        return [key]\n",
+    ),
+    // A class body binding it with another name.
+    (
+        "pkg/paired.py",
+        "",
+        "class Live:\n    export, label = Store.export, \"live\"\n\n    def rows(self, key):\n        return [key]\n",
+    ),
 ];
+
+/// The method has a private name, which the code outside the class writes as the class holds it.
+const PRIVATE_STORE: &str = r#"from functools import cache
+
+
+class Store:
+    @cache
+    def rows(self, key):
+        return [key]
+
+    def __export(self):
+        self.rows(1).append(2)
+
+
+class Live:
+    dump = Store._Store__export
+
+    def rows(self, key):
+        return [key]
+"#;
+
+/// A class of another module binds the method on one branch.
+const CHOSEN_LIVE: &str = r#"import os
+
+from pkg.chosen_store import Store
+
+
+class Live:
+    export = Store.export if os.getenv("EXTENDED") else None
+
+    def rows(self, key):
+        return [key]
+"#;
 
 /// Another module stores the method on a class of the store's module.
 const PATCHER: &str =
@@ -6820,11 +6925,69 @@ class Live:
         return [key]
 "#;
 
-/// The neighbours that keep the receiver: a subclass passing its own `self`, a call on a new
-/// instance, a read of the method's name, and bindings under `if TYPE_CHECKING:`.
-const TAKEN_IN_FAMILY: &str = r#"class Sub(Store):
+/// The neighbours that keep the receiver: a subclass passing its own `self`, also through a local
+/// name, a call on a new instance, a receiver the code types as a `Store`, also where
+/// `functools.partial` binds it, a read of the method's name, a call the method is passed to
+/// (`functools.wraps`, `map`, a test), a copy of other members by name, a receiver a test or a
+/// class pattern narrows to a `Store`, a method kept to compare it with, also under a computed
+/// name, and bindings under `if TYPE_CHECKING:`, also of a method read outside it.
+const TAKEN_IN_FAMILY: &str = r#"import functools
+import types
+
+
+class Sub(Store):
     def dump(self):
         Store.export(self)
+
+    def again(self):
+        export = Store.export
+        export(self)
+        super().export()
+
+
+def pass_on(store: Store, sub: Sub | None, name: str):
+    Store.export(store)
+    if sub is not None:
+        Store.export(sub)
+    made = Store()
+    Store.export(made)
+    bound = functools.partial(Store.export, store)
+    return bound, types.MethodType(Store.export, made), callable(getattr(Store, name))
+
+
+def narrowed(source: Store | Commands):
+    if isinstance(source, Store):
+        export = Store.export
+        export(source)
+    match source:
+        case Store():
+            Store.export(source)
+
+
+def checked(store: Store):
+    export = Store.export
+    if TYPE_CHECKING:
+        Commands.dump = export
+    export(store)
+
+
+for name in ("rows", "label"):
+    setattr(functools, name, getattr(Store, name))
+
+
+NAME = "export"
+EXPORT = Store.export
+ORIGINAL = {NAME: Store.__dict__[NAME]}
+
+
+def replaced(store: Store, name: str):
+    original = getattr(Store, name)
+    return getattr(store.export, "__func__", None) is not EXPORT, original
+
+
+@functools.wraps(Store.export)
+def wrapped(stores: list[Store]):
+    return list(map(Store.export, stores))
 
 
 class Commands:
@@ -6855,20 +7018,37 @@ fn mut114_a_method_code_hands_a_receiver_of_another_class_has_an_open_receiver()
     p.write("pkg/patcher.py", PATCHER);
     p.write("pkg/dotted_store.py", BORROWED_STORE);
     p.write("pkg/dotted_live.py", DOTTED_LIVE);
+    p.write("pkg/chosen_store.py", BORROWED_STORE);
+    p.write("pkg/chosen_live.py", CHOSEN_LIVE);
+    p.write("pkg/private_store.py", PRIVATE_STORE);
     p.write(
         "pkg/kept.py",
         &format!("from typing import TYPE_CHECKING\n{BORROWED_STORE}\n\n{TAKEN_IN_FAMILY}"),
     );
     let expected: &[(&str, u64, &str)] = &[
+        ("pkg/any_receiver.py", 10, "heuristic"),
+        ("pkg/chosen_store.py", 10, "heuristic"),
+        ("pkg/computed_name.py", 10, "heuristic"),
+        ("pkg/conditional.py", 11, "heuristic"),
+        ("pkg/constant_name.py", 10, "heuristic"),
         ("pkg/decorated_store.py", 10, "heuristic"),
         ("pkg/dotted_store.py", 10, "heuristic"),
         ("pkg/field_store.py", 11, "heuristic"),
         ("pkg/kept.py", 11, "exact"),
+        ("pkg/local_name.py", 10, "heuristic"),
+        ("pkg/method_type.py", 11, "heuristic"),
+        ("pkg/namespace.py", 10, "heuristic"),
         ("pkg/own_self.py", 10, "heuristic"),
+        ("pkg/paired.py", 10, "heuristic"),
+        ("pkg/partial_called.py", 11, "heuristic"),
+        ("pkg/partial_live.py", 11, "heuristic"),
         ("pkg/patched_store.py", 10, "heuristic"),
+        ("pkg/private_store.py", 10, "heuristic"),
         ("pkg/set_store.py", 10, "heuristic"),
+        ("pkg/starred.py", 10, "heuristic"),
         ("pkg/static_copy.py", 10, "heuristic"),
         ("pkg/stored.py", 10, "heuristic"),
+        ("pkg/typed_receiver.py", 10, "heuristic"),
     ];
     let diags = diagnostics(&p, &["--select", "MUT114"]);
     let mut reports: Vec<(&str, u64, &str)> = diags

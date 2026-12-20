@@ -1288,8 +1288,8 @@ fn eff109_walks_past_branches_to_the_helper_acquisitions() {
 /// Code that takes a lock again on purpose, not reported: it gives the lock back first inside
 /// the `with` (`release()`), the helper it calls tests a module global it sets first (a lazy
 /// initialization under the lock), or another thread gives the lock back as a signal (some
-/// function releases it without holding it). A tested global the holder does not set is no
-/// such guard.
+/// function releases it without holding it, also one another class takes for its instances). A
+/// tested global the holder does not set is no such guard.
 const ON_PURPOSE: &str = r#"import threading
 
 _LIB = None
@@ -1360,6 +1360,27 @@ class Solver:
         self._started.acquire()
         self._started.release()
         return t
+
+
+class Poller:
+    def __init__(self) -> None:
+        self._started = threading.Lock()
+
+    def poll(self) -> None:
+        self._started.release()
+
+    def start(self) -> None:
+        self._started.acquire()
+        threading.Thread(target=self.poll, daemon=True).start()
+        self._started.acquire()
+        self._started.release()
+
+
+class Feed:
+    poll = Poller.poll
+
+    def __init__(self) -> None:
+        self._started = threading.Lock()
 "#;
 
 #[test]

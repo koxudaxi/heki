@@ -7269,8 +7269,8 @@ fn steps_sentinel_identity() -> Vec<Step> {
 /// a lambda on the value unpacked from a tuple holding the tested one, and in another module on
 /// what a helper returns stays heuristic: the code does not establish the class of these
 /// receivers. A call on `self` turns heuristic once a class of another module binds the method
-/// in its body, passes its own `self` to it, or gets it stored on it, and exact again once none
-/// does, unsaved and saved. The server and the CLI are
+/// in its body, passes its own `self` to it, or gets it stored on it, or a module hands it an
+/// instance of that class, and exact again once none does, unsaved and saved. The server and the CLI are
 /// compared on certainty and message at each step.
 fn steps_abc_instance_test() -> Vec<Step> {
     const PLAIN: &str = "from functools import cache\n\nfrom pkg.catalog_meta import CatalogMeta\n\n\nclass Catalog:\n    @cache\n    def items(self, key: str) -> list[str]:\n        return [key]\n";
@@ -7300,6 +7300,11 @@ fn steps_abc_instance_test() -> Vec<Step> {
     );
     let passing = format!("{BORROW_LIVE}\n    def dump(self):\n        Store.export(self)\n");
     let storing = format!("{BORROW_LIVE}\n\nLive.export = Store.export\n");
+    let near_live = BORROW_LIVE.replace("class Live:", "class Live(Store):");
+    const BORROW_DUMP: &str = "from pkg.borrow_live import Live\nfrom pkg.borrow_store import Store\n\n\ndef dump(live: Live):\n    Store.export(live)\n";
+    // A subclass overrides the cached method with one returning a new list.
+    const BORROWED: Reported = &[(10, "MUT112"), (10, "MUT114")];
+    const BORROW_ANY: &str = "from pkg.borrow_live import Live\nfrom pkg.borrow_store import Store\n\n\ndef borrow(name):\n    setattr(Live, name, getattr(Store, name))\n";
     vec![
         Step::new(
             "a true isinstance test of a class another module defines leaves its instances",
@@ -7394,6 +7399,31 @@ fn steps_abc_instance_test() -> Vec<Step> {
         Step::new(
             "the plain class is saved again",
             vec![save("pkg/borrow_live.py", BORROW_LIVE)],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "a function of a new module hands the method an instance of the other class",
+            vec![Action::Create("pkg/borrow_dump.py", BORROW_DUMP.to_owned())],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "the other class derives from the store",
+            vec![save("pkg/borrow_live.py", &near_live)],
+        )
+        .reported("pkg/borrow_store.py", BORROWED),
+        Step::new(
+            "the new module copies members under a computed name",
+            vec![save("pkg/borrow_dump.py", BORROW_ANY)],
+        )
+        .reported("pkg/borrow_store.py", BORROWED),
+        Step::new(
+            "the other class derives from nothing again",
+            vec![save("pkg/borrow_live.py", BORROW_LIVE)],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "the new module goes",
+            vec![Action::Delete("pkg/borrow_dump.py")],
         )
         .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
     ]
