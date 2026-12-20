@@ -2698,6 +2698,44 @@ impl<'a> Extractor<'a> {
         self.summary.result_cache = Some(ResultCache::Memo(Box::new(found.memo)));
     }
 
+    /// [`walks::LocalCall::unread`] of `call`. A parameter left to its literal default is bound to
+    /// what heki knows of that default ([`Bindings::defaults`]), one unpacking may bind to nothing.
+    fn unread_params(&self, call: &ProjectCall) -> Vec<Vec<u8>> {
+        let (bb, at) = call.at;
+        let unpacks = matches!(
+            &self.f.block(bb).insts[at].kind,
+            InstKind::Call { kwargs, star_from, .. } | InstKind::MethodCall { kwargs, star_from, .. }
+                if star_from.is_some() || kwargs.iter().any(|(name, _)| name.is_none())
+        );
+        let callees = self.sites[call.site].project_callees();
+        let unread = |(callee, bound): &(FuncKey, Vec<(u8, VarId)>)| {
+            let decl = self.cx.project.function_decl(callee)?;
+            let passed = callees.iter().find(|c| c.callee == *callee)?;
+            let fact = |p: u8| {
+                passed
+                    .params
+                    .get(usize::from(p))?
+                    .binding
+                    .as_ref()?
+                    .fact
+                    .as_ref()
+            };
+            let may_receive = |p: &u8| match decl.defaults.iter().find(|(q, _)| q == p) {
+                Some((_, default)) => fact(*p).is_none_or(|f| **f != *default),
+                None => unpacks,
+            };
+            let unread = (0..=u8::MAX)
+                .take(decl.param_names.len())
+                .skip(usize::from(call.recv.is_some()))
+                .filter(|p| !bound.iter().any(|(q, _)| q == p))
+                .filter(may_receive);
+            Some(unread.collect())
+        };
+        (call.params.iter())
+            .map(|callee| unread(callee).unwrap_or_default())
+            .collect()
+    }
+
     /// [`walks::local_facts`] of the function.
     fn walk_facts(&self) -> Option<Box<walks::WalkFacts>> {
         let calls: Vec<walks::LocalCall<'_>> = (self.project_calls.iter())
@@ -2706,6 +2744,7 @@ impl<'a> Extractor<'a> {
                 span: self.sites[c.site].span,
                 candidates: &c.params,
                 recv: c.recv,
+                unread: self.unread_params(c),
             })
             .collect();
         let external = |at: (BlockId, usize)| match self.callees.get(&at) {

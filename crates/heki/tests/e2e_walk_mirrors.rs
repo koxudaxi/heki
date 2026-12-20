@@ -2456,11 +2456,15 @@ fn a_set_heki_does_not_know_every_member_of_matches_any_test_of_membership() {
 }
 
 /// Predicates, functions that only return the result of one, and functions that do more.
-const PREDICATES: &str = r#"import re
+const PREDICATES: &str = r#"import functools
+import re
 import sys
 
 EXTENSIONS = "extension"
 PRIVATE = "private"
+PUBLIC = False
+FLAGS = (False,)
+OPTIONS = {"public": False}
 
 
 def is_extension(key):
@@ -2526,6 +2530,17 @@ def skips(key, *, public=True):
 
 
 def skips_as(key, public):
+    return skips(key, public=public)
+
+
+def skips_by(key, public=True):
+    return skips(key, public=public)
+
+
+skips_private = functools.partial(skips_by, public=False)
+
+
+def skips_for(key, public=PUBLIC):
     return skips(key, public=public)
 
 
@@ -2606,6 +2621,9 @@ else:
 
 
 class Keys:
+    def is_public(self):
+        return False
+
     def skip(self, key):
         return self._extension(key)
 
@@ -2685,6 +2703,9 @@ fn a_function_that_only_returns_a_calls_result_is_that_call() {
         (r#"starts(key, "x-")"#, "starts_extension(key)"),
         ("starts_extension(key)", r#"starts(key, "x-")"#),
         ("skips_as(key, True)", "skips(key)"),
+        ("skips_by(key)", "skips(key)"),
+        ("skips(key)", "skips_by(key)"),
+        ("skips_by(key, True)", "skips(key)"),
         (r#"key.startswith("x-")"#, "extension_mode(key)"),
         ("Keys().skip(key)", "is_extension(key)"),
         ("wrapped(key) or not is_path(key)", "is_extension(key)"),
@@ -2699,7 +2720,9 @@ fn a_function_that_only_returns_a_calls_result_is_that_call() {
     // constant, or through a function that does more than return it: one that returns more,
     // changes the result or the value it hands on, does not return it, or may run another
     // function for this version or this class. Or heki does not know an argument: one that
-    // `*args` or `**kwargs` takes, a constant of the module, or the object of a method.
+    // `*args` or `**kwargs` takes, a constant of the module, or the object of a method. Such an
+    // argument is not the default of the parameter it is handed to, nor is one that unpacking, a
+    // partial object or a method of another object gives.
     let other = [
         ("wrapped(key)", "is_private(key)", "is_extension(key)"),
         (
@@ -2727,6 +2750,41 @@ fn a_function_that_only_returns_a_calls_result_is_that_call() {
         ),
         (
             "skips_as(key, False)",
+            "skips(key)",
+            "skips(key, public=public)",
+        ),
+        (
+            "skips_by(key, PUBLIC)",
+            "skips(key)",
+            "skips(key, public=public)",
+        ),
+        (
+            "skips_by(key, public=PUBLIC)",
+            "skips(key)",
+            "skips(key, public=public)",
+        ),
+        (
+            "skips_by(key, *FLAGS)",
+            "skips(key)",
+            "skips(key, public=public)",
+        ),
+        (
+            "skips_by(key, **OPTIONS)",
+            "skips(key)",
+            "skips(key, public=public)",
+        ),
+        (
+            "skips_by(key, Keys().is_public())",
+            "skips(key)",
+            "skips(key, public=public)",
+        ),
+        (
+            "skips_private(key)",
+            "skips(key)",
+            "skips(key, public=public)",
+        ),
+        (
+            "skips_for(key, *FLAGS)",
             "skips(key)",
             "skips(key, public=public)",
         ),
@@ -2795,10 +2853,10 @@ fn a_function_that_only_returns_a_calls_result_is_that_call() {
         r#"key.startswith("x-")"#,
         "is_extension(key)",
     )];
-    let names = "EXTENSIONS, Keys, PRIVATE, Policy, PrivateRules, by_mode, early, either, \
+    let names = "EXTENSIONS, FLAGS, Keys, OPTIONS, PRIVATE, PUBLIC, Policy, PrivateRules, by_mode, early, either, \
                  excluded, extension_mode, flagged, is_extension, is_path, is_private, is_text, \
                  long_extension, mode_as, overwritten, ping, pong, skip_listed, skip_private, \
-                 skips, skips_as, squeezed, starts, starts_extension, starts_private, stripped, \
+                 skips, skips_as, skips_by, skips_for, skips_private, squeezed, starts, starts_extension, starts_private, stripped, \
                  versioned, warns, wrapped, wrapped_twice, wraps_either, wraps_long, wraps_text";
     let mut walks = format!(
         "from pkg.predicates import {names}\nfrom pkg.predicates import wrapped as renamed\n"

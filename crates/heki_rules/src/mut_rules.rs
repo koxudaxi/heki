@@ -2702,7 +2702,9 @@ impl Matchers {
     /// The positions of the entries that can name `key` (some more than once), the others never
     /// naming it ([`FunctionMatcher::encloses`]): a literal entry names the function by its last
     /// name, a function or class holding it by a name of its qualname, its module by the last
-    /// name of the module; an entry `<stem>.*` also by a package holding the module.
+    /// name of the module; an entry `<stem>.*` also by a package holding the module. What holds
+    /// the function is named in both spellings whichever one the function's own name has
+    /// (`__go` in `_Parser__content`), so the names of every spelling of the qualname count.
     fn candidates(&self, key: &FuncKey) -> Vec<usize> {
         let mut out: Vec<usize> = (self.by_module.get(&key.module).into_iter().flatten())
             .copied()
@@ -2714,7 +2716,10 @@ impl Matchers {
             let module_last = key.module.rsplit('.').next().unwrap_or(&key.module);
             add(&self.by_last, module_last);
             (key.module.split('.')).for_each(|name| add(&self.by_stem, name));
-            for qualname in qualname_spellings(&key.qualname).take(2) {
+            let written = Some(Cow::Borrowed(key.qualname.as_str()));
+            let member = mangling::member_path(&key.qualname).map(Cow::Owned);
+            let source = mangling::source_path(&key.qualname).map(Cow::Owned);
+            for qualname in [written, member, source].iter().flatten() {
                 for name in qualname.split('.') {
                     add(&self.by_last, name);
                     add(&self.by_stem, name);
@@ -9450,6 +9455,19 @@ mod matcher_index_tests {
             "Store._Store__run.*",
             "vendor.*",
             "pkg.s*.*",
+            "Parser.__content",
+            "Parser._Parser__content",
+            "Parser.__content.*",
+            "pkg.store.Parser._Parser__content.*",
+            "Parser.__content.__go",
+            "_Parser__content.__go",
+            "__content.*",
+            "__go",
+            "_Parser__content__go",
+            "__Deep",
+            "__Deep.*",
+            "_Parser__content__Deep.__go",
+            "Parser.__content.__Deep.*",
         ];
         let list: Vec<FunctionMatcher> = (texts.iter())
             .map(|t| FunctionMatcher::place(t, "test").unwrap())
@@ -9457,6 +9475,22 @@ mod matcher_index_tests {
         let matchers = Matchers::new(list.clone());
         assert!(!matchers.by_module.is_empty() && !matchers.by_last.is_empty());
         assert!(!matchers.by_stem.is_empty());
+        let check = |module: &str, qualname: &str| {
+            let key = FuncKey {
+                module: module.to_owned(),
+                qualname: qualname.to_owned(),
+            };
+            let scanned: Vec<usize> = (list.iter().enumerate())
+                .filter(|(_, m)| m.names_code(&key))
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(matchers.naming(&key), scanned, "{module}:{qualname}");
+            assert_eq!(
+                matchers.any(&key),
+                !scanned.is_empty(),
+                "{module}:{qualname}"
+            );
+        };
         for (module, qualname) in [
             ("pkg.store", "Store.add"),
             ("pkg.store", "Store.add.inner"),
@@ -9473,20 +9507,25 @@ mod matcher_index_tests {
             ("pkg.store", "Store.__run.<locals>.<lambda>"),
             ("vendor.pkg.store", "Store.add"),
         ] {
-            let key = FuncKey {
-                module: module.to_owned(),
-                qualname: qualname.to_owned(),
-            };
-            let scanned: Vec<usize> = (list.iter().enumerate())
-                .filter(|(_, m)| m.names_code(&key))
-                .map(|(i, _)| i)
-                .collect();
-            assert_eq!(matchers.naming(&key), scanned, "{module}:{qualname}");
-            assert_eq!(
-                matchers.any(&key),
-                !scanned.is_empty(),
-                "{module}:{qualname}"
-            );
+            check(module, qualname);
+        }
+        // A private class or method at each level, each written as in the source or mangled.
+        for content in ["__content", "_Parser__content"] {
+            check("pkg.store", &format!("Parser.{content}"));
+            for inner in [
+                "go",
+                "__go",
+                "_Parser__content__go",
+                "__Deep.go",
+                "__Deep.__go",
+                "_Parser__content__Deep.__go",
+                "_Parser__content__Deep._Parser__content__Deep__go",
+                "<locals>.__go",
+                "<locals>.__Deep.__go",
+                "<locals>._Deep.__go.<locals>.<lambda>",
+            ] {
+                check("pkg.store", &format!("Parser.{content}.{inner}"));
+            }
         }
     }
 }
