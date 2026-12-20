@@ -3484,6 +3484,32 @@ pub struct LazyListing {
     /// it serves no name past those it decides.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closed: bool,
+    /// The names the hook returns a value for, when it decides every name by tests of the name
+    /// alone and runs no other code, and the module body defines it on every path before any code
+    /// that may import ([`getattr_exports::Hook::plain_serves`]). Only such a hook lets a `from`
+    /// import of a name it serves load no submodule ([`ProjectDecls::plain_hook_serves`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain: Option<PlainServes>,
+}
+
+/// The names a hook that decides by tests of the name alone returns a value for
+/// ([`LazyListing::plain`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlainServes {
+    /// The names are those it raises for: it returns a value for every other name.
+    pub except: bool,
+    /// In order.
+    pub names: Box<[String]>,
+}
+
+impl PlainServes {
+    pub fn serves(&self, name: &str) -> bool {
+        (self
+            .names
+            .binary_search_by(|n| n.as_str().cmp(name))
+            .is_ok())
+            != self.except
+    }
 }
 
 /// A list a module function returns that joins the module's namespace (`globals()`) with a
@@ -8752,6 +8778,25 @@ impl ProjectDecls {
             Some(_) if m.binds(name) => None,
             Some(made) => self.made_hook(m, made)?.serves(name).map(|(ty, _)| ty),
         }
+    }
+
+    /// Whether the `__getattr__` of the package `package` returns a value for `name` without
+    /// running any code that could load the submodule `package.name` ([`LazyListing::plain`]),
+    /// unless another module may change the hook or a table it reads ([`Self::lazy_listing`]):
+    /// `from package import name` takes what the hook returns, and imports no submodule.
+    pub fn plain_hook_serves(&self, package: &str, name: &str) -> bool {
+        let hook = (self.module(package))
+            .and_then(|m| Some((m, m.lazy_listing.as_deref()?.plain.as_ref()?)));
+        let Some((m, plain)) = hook else {
+            return false;
+        };
+        self.read(|k| k.note(KeyKind::GrownGlobal, &format!("{package}.__getattr__")));
+        // A star import after the definition may bind another hook.
+        let own = matches!(
+            self.late_star_binding(m, "__getattr__"),
+            StarBinding::Unbound
+        );
+        plain.serves(name) && own && self.lazy_listing(m).is_some()
     }
 
     /// How `m` lists the names its `__getattr__` serves ([`ModuleDecls::lazy_listing`]), with

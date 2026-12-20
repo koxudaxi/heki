@@ -444,6 +444,38 @@ forbid-imports = ["pkg.parse", "pkg.lex"]
     }
 }
 
+/// A `from` import of a name the package's `__getattr__` returns imports no submodule: the
+/// package is imported, and a contract forbidding the submodule has no report. A hook that may
+/// raise for the name, or that runs code of its own, leaves the import of the submodule.
+#[test]
+fn a_from_import_of_a_name_the_package_hook_returns_imports_the_package() {
+    let contract = r#"
+[[tool.heki.import-boundaries]]
+name = "no-lex-module"
+importers = ["app"]
+forbid-imports = ["pkg.lex"]
+
+[[tool.heki.import-boundaries]]
+name = "no-root"
+importers = ["other"]
+forbid-imports = ["pkg"]
+"#;
+    let p = project("imp_from_hook", contract);
+    p.write(
+        "pkg/__init__.py",
+        "def __getattr__(name):\n    if name == \"lex\":\n        return 1\n    raise AttributeError(name)\n",
+    );
+    p.write("pkg/lex.py", "");
+    p.write("app.py", "from pkg import lex\n");
+    p.write("other.py", "from pkg import lex\n");
+    assert_eq!(reports(&p), ["other.py:1 IMP201 <module> pkg.lex"]);
+    p.write(
+        "pkg/__init__.py",
+        "def __getattr__(name):\n    if name == \"other\":\n        return 1\n    raise AttributeError(name)\n",
+    );
+    assert_eq!(reports(&p), ["app.py:1 IMP201 <module> pkg.lex"]);
+}
+
 /// A dotted name of a module that a star import of it may bind (`from .impl import *`) is a
 /// name of the module, as `from pkg.api import run` takes it, and is no unmatched entry.
 #[test]

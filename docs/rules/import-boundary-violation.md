@@ -27,7 +27,9 @@ What an import loads is decided as Python decides it:
 - `import a.b.c` imports `a.b.c`. It loads `a` and `a.b` first, but it is no import of them.
 - `from a.b import c` imports the submodule `a.b.c` when the package `a.b` has it and binds no
   name `c` before importing it, and `a.b` otherwise: `from pkg import parse` imports the
-  function when `pkg/__init__.py` re-exports it (`from .parse import parse`). A report of the
+  function when `pkg/__init__.py` re-exports it (`from .parse import parse`), and the value
+  its module `__getattr__` returns for `parse` when that hook only tests the name and returns a
+  value for it ([`IMP101`](import-cycle.md) has the details). A report of the
   import of a name names it, `a.b.c`: a baseline entry holds the name, so another name of `a.b`
   is a new report.
 - Relative imports are made absolute from the importing module.

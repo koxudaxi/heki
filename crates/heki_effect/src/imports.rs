@@ -346,6 +346,19 @@ impl ModuleImports {
     pub fn runs_code_before(&self, k: usize) -> bool {
         self.code_before.is_some_and(|first| first as usize <= k)
     }
+
+    /// Whether the module defines `__getattr__` before its body can import a module of the
+    /// project, `loads_project` telling the sites that may: none of them runs while the module
+    /// loads and starts before the definition. A module that one of these imports, and that
+    /// imports a name of this one while it is still loading, finds no hook yet.
+    fn hook_comes_first(&self, loads_project: impl Fn(&ImportSite) -> bool) -> bool {
+        let defined_before =
+            (self.bound_before.get("__getattr__")).map_or(self.sites.len(), |k| *k as usize);
+        let first_load = self.sites.iter().position(|site| {
+            matches!(site.timing, Answer::Known(Timing::Body) | Answer::Open) && loads_project(site)
+        });
+        !self.loads_dynamically && first_load.is_none_or(|first| defined_before <= first)
+    }
 }
 
 /// The widest failure of a statement's import the handlers around it take
@@ -982,7 +995,7 @@ impl BodyOrder {
 /// `__init_subclass__`), an operator, an attribute or item access, iteration, formatting, a
 /// `with` statement, or a non-empty `dict` or `set` display (which hashes its items). Loads of
 /// names, constants, `list` and `tuple` displays, and making a function run none (R7).
-fn may_run_code(ir: &ModuleIr, kind: &InstKind) -> bool {
+pub(crate) fn may_run_code(ir: &ModuleIr, kind: &InstKind) -> bool {
     match kind {
         InstKind::Const { .. }
         | InstKind::Copy { .. }
@@ -1317,6 +1330,11 @@ pub struct ImportGraph<'i> {
     /// What the project modules read of each other ([`Self::read_elsewhere`]); made at the
     /// first question.
     reads: OnceCell<ReadIndex<'i>>,
+    /// Per project module, its import facts (`facts` holds them only once its sites are resolved).
+    imported: Vec<Option<&'i ModuleImports>>,
+    /// Per project module, whether it defines its `__getattr__` before its body can load a module
+    /// of the project ([`ModuleImports::hook_comes_first`]); made at the first question.
+    hook_first: Vec<OnceCell<bool>>,
 }
 
 /// The submodule `from package import name` loads when `package` is a namespace package of the
@@ -1418,7 +1436,13 @@ impl<'i> ImportGraph<'i> {
             loads: Vec::new(),
             size: 0,
             reads: OnceCell::new(),
+            imported: Vec::new(),
+            hook_first: Vec::new(),
         };
+        graph.imported = (graph.modules.iter())
+            .map(|m| owners[m.as_str()].imports())
+            .collect();
+        graph.hook_first = graph.modules.iter().map(|_| OnceCell::new()).collect();
         for i in 0..graph.modules.len() {
             let owner = owners[graph.modules[i].as_str()];
             graph.paths.push(&owner.path);
@@ -1460,8 +1484,11 @@ impl<'i> ImportGraph<'i> {
         if let (ImportForm::From(name), [Named::Module(package)]) = (&site.form, &named[..])
             && package.is_empty()
         {
-            return match decls.from_import(heki_semantic::RootPackage::FILE, name) {
-                FromImport::Submodule if decls.holds_module(name) => {
+            let init = heki_semantic::RootPackage::FILE;
+            return match decls.from_import(init, name) {
+                FromImport::Submodule
+                    if decls.holds_module(name) && !self.hook_gives(init, name, decls) =>
+                {
                     self.module_target(name, decls)
                 }
                 _ => Target::Open,
@@ -1502,6 +1529,11 @@ impl<'i> ImportGraph<'i> {
                     submodule: full.clone(),
                 };
                 match decls.from_import(&package_name, name) {
+                    FromImport::Submodule
+                        if held && self.hook_gives(&package_name, name, decls) =>
+                    {
+                        package
+                    }
                     FromImport::Submodule if held => self.module_target(&full, decls),
                     // A name the package binds nowhere is the submodule, which the project's
                     // files lack: Python finds it elsewhere (a compiled extension module) or
@@ -1530,6 +1562,52 @@ impl<'i> ImportGraph<'i> {
             },
             other => other,
         }
+    }
+
+    /// Whether `from package import name` takes what the package's `__getattr__` returns and
+    /// loads no submodule: the hook returns a value for the name with no code that could load
+    /// it ([`ProjectDecls::plain_hook_serves`]), and is defined before the package's body can
+    /// load a module that imports the name while the package still loads
+    /// ([`ModuleImports::hook_comes_first`]). Otherwise the import loads the submodule when the
+    /// hook is missing or raises for the name, or loads it itself.
+    fn hook_gives(&self, package: &str, name: &str, decls: &ProjectDecls) -> bool {
+        decls.plain_hook_serves(package, name)
+            && (self.module_ids.get(package)).is_some_and(|&id| {
+                *self.hook_first[id as usize].get_or_init(|| {
+                    (self.imported[id as usize]).is_some_and(|facts| {
+                        facts.hook_comes_first(|site| self.may_load_project(site, package))
+                    })
+                })
+            })
+    }
+
+    /// Whether the site may load a module of the project other than `package`, which the hook
+    /// of `package` is bound before: it names one, or a module below one (`import
+    /// pkg.sub.missing` runs `pkg.sub` before it finds the leaf missing), or a module that heki
+    /// cannot name.
+    fn may_load_project(&self, site: &ImportSite, package: &str) -> bool {
+        let Answer::Known(named) = &site.modules else {
+            return true;
+        };
+        let project = |module: &str| {
+            (module.match_indices('.').map(|(i, _)| &module[..i]))
+                .chain([module])
+                .any(|m| m != package && self.module_ids.contains_key(m))
+        };
+        named.iter().any(|n| match (n, &site.form) {
+            (Named::Under(_), _) => true,
+            (Named::Module(m), ImportForm::From(name)) => {
+                project(m)
+                    || project(&if m.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{m}.{name}")
+                    })
+            }
+            // `from pkg import *` in `pkg/__init__.py` imports the submodules `__all__` lists.
+            (Named::Module(m), ImportForm::Star) => m == package || project(m),
+            (Named::Module(m), _) => project(m),
+        })
     }
 
     /// The module named `name`.

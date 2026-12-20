@@ -21627,6 +21627,72 @@ fn lsp_diagnostics_equal_a_full_check_through_lazy_imports_annotations_read() {
     run_steps(s, &steps);
 }
 
+const HOOK_SERVES: &str = "def __getattr__(name):\n    if name == \"settings\":\n        return {}\n    raise AttributeError(name)\n";
+
+/// A package's `__getattr__` that returns the name a `from` import takes loads no submodule: an
+/// edit of the hook that gains or loses the name, or makes it load the submodule itself, closes
+/// or breaks the cycle `IMP101` reports through the submodule, and an edit of another module
+/// that changes the table the hook reads does the same.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_when_the_hook_gains_and_loses_the_name() {
+    let table = "_SERVED = {\"settings\": {}}\n\n\ndef __getattr__(name):\n    if name in _SERVED:\n        return _SERVED[name]\n    raise AttributeError(name)\n";
+    let files = vec![
+        ("pkg/__init__.py", HOOK_SERVES.to_owned()),
+        (
+            "pkg/client.py",
+            "from pkg import settings\n\nDEBUG = 1\n".to_owned(),
+        ),
+        (
+            "pkg/settings.py",
+            "from pkg.client import DEBUG\n".to_owned(),
+        ),
+    ];
+    let s = Session::start_with(
+        "lsp_oracle_hook_serves_name_cycles",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"IMP101\"]\n",
+        files,
+        false,
+    );
+    let steps = [
+        Step::new("the hook returns the name", Vec::new()).absent(&[("pkg/settings.py", "IMP101")]),
+        Step::new(
+            "the hook no longer returns the name",
+            vec![save(
+                "pkg/__init__.py",
+                "def __getattr__(name):\n    if name == \"other\":\n        return {}\n    raise AttributeError(name)\n",
+            )],
+        )
+        .present(&[("pkg/settings.py", "IMP101")]),
+        Step::new(
+            "the hook returns it from a table",
+            vec![save("pkg/__init__.py", table)],
+        )
+        .absent(&[("pkg/settings.py", "IMP101")]),
+        Step::new(
+            "another module empties the table",
+            vec![Action::Create(
+                "pkg/patch.py",
+                "import pkg\n\npkg._SERVED.clear()\n".to_owned(),
+            )],
+        )
+        .present(&[("pkg/settings.py", "IMP101")]),
+        Step::new(
+            "the module is gone",
+            vec![Action::Delete("pkg/patch.py")],
+        )
+        .absent(&[("pkg/settings.py", "IMP101")]),
+        Step::new(
+            "the hook calls a function before it returns the name",
+            vec![save(
+                "pkg/__init__.py",
+                "import warnings\n\n\ndef __getattr__(name):\n    if name == \"settings\":\n        warnings.warn(\"old\")\n        return {}\n    raise AttributeError(name)\n",
+            )],
+        )
+        .present(&[("pkg/settings.py", "IMP101")]),
+    ];
+    run_steps(s, &steps);
+}
+
 const COMMAND_A: &str = "import typer\nfrom pkg.b import Base\n\napp = typer.Typer()\n\n\n@app.command()\ndef make(kind: Base) -> None:\n    pass\n";
 
 /// A Typer application reads the annotations of its commands when it runs: a module that starts
