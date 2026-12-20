@@ -3043,6 +3043,10 @@ pub struct ModuleDecls {
     /// `__getattr__` serves.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub key_tables: BTreeMap<String, Table>,
+    /// The tables that copy a display other globals of the module hold
+    /// ([`heki_ir::ModuleConstants::copied_tables`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub copied_tables: BTreeMap<String, Vec<String>>,
     /// The annotations of the module globals that declare their items (`SLOTS: dict[str, Slot]`,
     /// `HANDLERS: dict[str, Callable]`), by name: what another module changing the object in
     /// place leaves of the type, whose items the values stored may refine
@@ -3198,6 +3202,10 @@ pub struct ModuleDecls {
     /// module's [`Self::exports`] is then `None`, as the names depend on the other modules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all_from: Option<Box<public::AllFrom>>,
+    /// Each call of the module's `__dir__` gives a new list ([`heki_ir::dir_is_new`]). Code that
+    /// calls any other one may get the `__all__` list itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dir_is_new: bool,
     /// The module's `__all__` lists the public names of its namespace, as a filter of
     /// `globals()` or of what the module's `__dir__` lists builds it (`[n for n in globals() if
     /// not n.startswith("_")]`), or as its `__getattr__` serves it for `"__all__"`: a star import
@@ -3818,6 +3826,7 @@ impl ModuleDecls {
         out.global_types.clear();
         out.tables.clear();
         out.key_tables.clear();
+        out.copied_tables.clear();
         out.hook_cache_tables.clear();
         out.declared_items.clear();
         out.stores_elsewhere = None;
@@ -16677,6 +16686,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     readonly_metadata(input, &mut decls);
     decls.small_globals = input.ir.constants.displays.clone();
     decls.calls_setstate = stores::calls_setstate(input);
+    let ir = input.ir;
+    decls.dir_is_new = heki_ir::dir_is_new(&ir.functions, ir.module_fn, &ir.constants);
     (decls.exports, decls.all_from) =
         public::exported_names(input).map_or((None, None), |l| l.split(&decls.imports));
     decls.namespace_all =
@@ -22297,6 +22308,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     exports: None,
     reexports: BTreeSet::new(),
     all_from: None,
+    dir_is_new: false,
     namespace_all: false,
     hook_all: false,
     binds_unnamed: false,
@@ -22308,6 +22320,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     lazy_listing: None,
     hook_cache_tables: BTreeMap::new(),
     key_tables: BTreeMap::new(),
+    copied_tables: BTreeMap::new(),
     path_changes: None,
     str_constants: BTreeMap::new(),
     literal_constants: BTreeMap::new(),

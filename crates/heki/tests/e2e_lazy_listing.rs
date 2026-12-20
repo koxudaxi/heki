@@ -532,3 +532,90 @@ fn the_oracle_base_shapes_report_and_its_counterexamples_do_not() {
         "{stdout}"
     );
 }
+
+#[test]
+fn a_list_a_comprehension_builds_is_read_through_sorted_and_list() {
+    let twice = [
+        (
+            "sorted_filtered",
+            "return sorted([n for n in [*globals(), *_LAZY] if not n.startswith('_')])",
+        ),
+        (
+            "sorted_all",
+            "return sorted([n for n in [*globals(), *_LAZY]])",
+        ),
+        (
+            "sorted_by_key",
+            "return sorted([n for n in [*globals(), *_LAZY]], key=str.lower)",
+        ),
+        (
+            "sorted_generator",
+            "return sorted(n for n in [*globals(), *_LAZY] if not n.startswith('_'))",
+        ),
+        (
+            "sorted_in_place",
+            "names = [n for n in [*globals(), *_LAZY]]\n    names.sort()\n    return names",
+        ),
+        (
+            "listed",
+            "names = [n for n in [*globals(), *_LAZY]]\n    return list(names)",
+        ),
+    ];
+    let once = [
+        (
+            "read_before_it_is_filled",
+            "names = []\n    out = sorted(names)\n    for n in [*globals(), *_LAZY]:\n        \
+             names.append(n)\n    return out",
+        ),
+        (
+            "joined_as_a_set",
+            "return sorted([n for n in {*globals(), *_LAZY}])",
+        ),
+        (
+            "other_filter",
+            "return sorted([n for n in [*globals(), *_LAZY] if n not in globals()])",
+        ),
+        (
+            "set_of_the_list",
+            "return sorted(set([n for n in [*globals(), *_LAZY]]))",
+        ),
+        (
+            "handed_on_before",
+            "names = [n for n in [*globals(), *_LAZY]]\n    _seen.append(names)\n    return \
+             sorted(names)",
+        ),
+        (
+            "generator_read_before",
+            "names = (n for n in [*globals(), *_LAZY])\n    len(list(names))\n    return \
+             sorted(names)",
+        ),
+    ];
+    // Before Python 3.12 a comprehension is a function of its own.
+    for version in ["3.11", "3.12", "3.14"] {
+        let p = Project::new(&format!("lazy-listing-sorted-{version}"));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"pkg\"\nversion = \"0\"\nrequires-python = \">={version}\"\n"
+            ),
+        );
+        p.write("pkg/__init__.py", "").write("pkg/_impl.py", IMPL);
+        let hook = ORACLE_HOOK
+            .replace("lazypkg", "pkg")
+            .replace("CACHE", "globals()[name] = value");
+        for (name, body) in twice.iter().chain(&once) {
+            p.write(
+                &format!("pkg/{name}.py"),
+                &format!("{hook}\n\ndef __dir__():\n    {body}\n"),
+            );
+        }
+        let found = reports(&p, "IMP105");
+        let mut found: Vec<&str> = (found.iter())
+            .map(|r| r.split(['/', '.']).nth(1).unwrap())
+            .collect();
+        found.sort_unstable();
+        let mut expected: Vec<&str> = twice.iter().map(|(name, _)| *name).collect();
+        expected.sort_unstable();
+        assert_eq!(found, expected, "{version}");
+    }
+}

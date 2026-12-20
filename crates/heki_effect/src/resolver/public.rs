@@ -23,8 +23,8 @@ const STAR_OWNER: &str = "heki_effect::resolver::public::star_names";
 /// The owner of the walk over the classes an exported class reaches ([`class_paths`]).
 const CLASS_OWNER: &str = "heki_effect::resolver::public::class_paths";
 
-/// The owner of the walk over the modules whose `__all__` another adds ([`listed_from`]).
-const ALL_FROM_OWNER: &str = "heki_effect::resolver::public::listed_from";
+/// The owner of the walk over the modules whose `__all__` another adds ([`listed`]).
+const ALL_FROM_OWNER: &str = "heki_effect::resolver::public::listed";
 
 /// [`ModuleDecls::all_from`]: an `__all__` the module body builds from other modules' `__all__`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -395,7 +395,7 @@ pub struct PublicModule {
 }
 
 /// The public names the module `m` exports: those its `__all__` lists, when heki reads it
-/// ([`ModuleDecls::exports`], [`listed_from`] of every module it adds); else the module's own
+/// ([`listed`]); else the module's own
 /// classes, functions, and other globals, the imports it re-exports
 /// ([`ModuleDecls::reexports`]), or every import when its `__all__` lists the namespace
 /// ([`ModuleDecls::namespace_all`]), what its star imports bind, and the names its
@@ -403,22 +403,11 @@ pub struct PublicModule {
 /// the typing specification makes it private.
 pub(crate) fn exported(project: &ProjectDecls, m: &ModuleDecls) -> PublicModule {
     let mut names: BTreeSet<String> = BTreeSet::new();
-    if let Some(listed) = m.exports.as_deref() {
-        names.extend(listed.iter().filter(|n| public_name(n)).cloned());
+    if let Some(all) = listed(project, m) {
+        names.extend(all.names.into_iter().filter(|n| public_name(n)));
         return PublicModule {
             names: names.into_iter().collect(),
-            decided: !project.listing_changed(m),
-        };
-    }
-    if let Some(listed) = m
-        .all_from
-        .as_deref()
-        .and_then(|all| listed_from(project, all))
-    {
-        names.extend(listed.into_iter().filter(|n| public_name(n)));
-        return PublicModule {
-            names: names.into_iter().collect(),
-            decided: !m.unread && !project.listing_changed(m),
+            decided: all.fixed,
         };
     }
     let imports = (m.imports.keys()).filter(|_| m.namespace_all);
@@ -454,48 +443,72 @@ fn own_globals(m: &ModuleDecls) -> impl Iterator<Item = &String> {
 /// Whether heki knows every name the module `m` binds and its `__getattr__` serves, its star
 /// imports aside ([`PublicModule::decided`]).
 fn names_known(project: &ProjectDecls, m: &ModuleDecls) -> bool {
-    let hook_closed = !m.binds("__getattr__") || m.lazy_listing.as_ref().is_some_and(|l| l.closed);
+    // Another module may add a name to the table the hook reads (`pkg._LAZY["fetch"] = path`).
+    // What it does with a value the hook returns decides no name.
+    let fixed = |global: &String| {
+        let name = global.rsplit('.').next().unwrap_or(global);
+        match m.table_or_keys(name) {
+            Some(_) => !project.table_changed_elsewhere(m, global, Asker::Production),
+            None => !project.rebound_elsewhere(global, Asker::Production),
+        }
+    };
+    let hook_closed = !m.binds("__getattr__")
+        || (m.lazy_listing.as_ref()).is_some_and(|l| l.closed && l.globals.iter().all(fixed));
     // An `__all__` its `__getattr__` serves is one heki reads only as the namespace's names.
     let all_read = m.namespace_all || !(m.binds("__all__") || m.hook_all);
     !m.unread && !m.binds_unnamed && all_read && hook_closed && !project.binds_unnamed_global(m)
 }
 
-/// The names an `__all__` built from other modules' `__all__` holds ([`ModuleDecls::all_from`]):
-/// its own, and those of each module it adds, through the modules they add in turn. `None` when
-/// one of them is no project module or has no `__all__` heki reads: the module is then read as
-/// one whose `__all__` heki does not read.
-fn listed_from<'p>(project: &'p ProjectDecls, all: &'p AllFrom) -> Option<BTreeSet<String>> {
-    let mut names: BTreeSet<String> = all.names.iter().cloned().collect();
+/// What the `__all__` of a project module lists ([`listed`]).
+struct AllNames {
+    names: BTreeSet<String>,
+    /// No code changes the list, nor one it is built from, otherwise than in the statements
+    /// heki reads it from ([`ProjectDecls::listing_changed`]).
+    fixed: bool,
+}
+
+/// What the `__all__` of `m` lists: the names its body writes ([`ModuleDecls::exports`]), or its
+/// own and those of each module it adds ([`ModuleDecls::all_from`]), through the modules they add
+/// in turn. `None` when `m` has no `__all__` heki reads, or one of the added modules is no project
+/// module or has none: the module is then read as one whose `__all__` heki does not read.
+fn listed(project: &ProjectDecls, m: &ModuleDecls) -> Option<AllNames> {
+    let mut all = AllNames {
+        names: BTreeSet::new(),
+        fixed: true,
+    };
     let mut known = true;
     let walked = reach(
         &Budget::unmetered(ALL_FROM_OWNER),
-        all.modules.iter().map(String::as_str),
+        [m.module_name.as_str()],
         |module, out| {
             let added = project.module(module).and_then(|m| m.all_from.as_deref());
-            out.extend(
-                added
-                    .into_iter()
-                    .flat_map(|a| a.modules.iter().map(String::as_str)),
-            );
+            let added = added.into_iter().flat_map(|a| &a.modules);
+            out.extend(added.map(String::as_str));
         },
         |module| {
-            let listed = project.module(module).and_then(|m| {
-                (m.exports.as_deref()).or_else(|| m.all_from.as_deref().map(|a| &*a.names))
-            });
-            match listed {
-                Some(listed) => names.extend(listed.iter().cloned()),
-                None => known = false,
-            }
-            Visit::<()>::Expand
+            let (names, m) = match project.module(module) {
+                Some(m) => match (m.exports.as_deref(), m.all_from.as_deref()) {
+                    (Some(names), _) => (names, m),
+                    (None, Some(added)) => {
+                        all.fixed &= !m.unread;
+                        (&*added.names, m)
+                    }
+                    (None, None) => {
+                        known = false;
+                        return Visit::Stop(());
+                    }
+                },
+                None => {
+                    known = false;
+                    return Visit::Stop(());
+                }
+            };
+            all.names.extend(names.iter().cloned());
+            all.fixed &= !project.listing_changed(m);
+            Visit::Expand
         },
     );
-    (known && matches!(walked, Answer::Known(_))).then_some(names)
-}
-
-/// Whether heki reads the `__all__` of `m` ([`ModuleDecls::exports`], [`listed_from`]).
-fn reads_all(project: &ProjectDecls, m: &ModuleDecls) -> bool {
-    m.exports.is_some()
-        || (m.all_from.as_deref()).is_some_and(|a| listed_from(project, a).is_some())
+    (known && matches!(walked, Answer::Known(_))).then_some(all)
 }
 
 /// Add the public names the star imports of `m` bind to `names`: a star import binds the names
@@ -511,7 +524,7 @@ fn star_names(project: &ProjectDecls, m: &ModuleDecls, names: &mut BTreeSet<Stri
         &Budget::unmetered(STAR_OWNER),
         stars.iter().map(String::as_str),
         |source, out| {
-            let star = (project.module(source)).filter(|s| !reads_all(project, s));
+            let star = (project.module(source)).filter(|s| listed(project, s).is_none());
             out.extend(
                 star.into_iter()
                     .flat_map(|s| s.star_imports.iter().flatten())
@@ -523,21 +536,13 @@ fn star_names(project: &ProjectDecls, m: &ModuleDecls, names: &mut BTreeSet<Stri
                 known = false;
                 return Visit::<()>::Prune;
             };
-            let added = (s.all_from.as_deref()).and_then(|all| listed_from(project, all));
-            let listed = s.exports.is_some() || added.is_some();
-            known &= !(listed && project.listing_changed(s));
-            match (s.exports.as_deref(), added) {
-                (Some(listed), _) => {
-                    names.extend(listed.iter().filter(|n| public_name(n)).cloned());
-                }
-                (None, Some(listed)) => {
-                    names.extend(listed.into_iter().filter(|n| public_name(n)));
-                }
-                (None, None) => {
-                    known &= names_known(project, s);
-                    let own = own_globals(s).chain(s.imports.keys());
-                    names.extend(own.filter(|n| public_name(n)).cloned());
-                }
+            if let Some(all) = listed(project, s) {
+                known &= all.fixed;
+                names.extend(all.names.into_iter().filter(|n| public_name(n)));
+            } else {
+                known &= names_known(project, s);
+                let own = own_globals(s).chain(s.imports.keys());
+                names.extend(own.filter(|n| public_name(n)).cloned());
             }
             Visit::Expand
         },

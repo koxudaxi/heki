@@ -26,15 +26,17 @@ Its premises:
 
 - **Served by the hook**: the module's own `__getattr__` returns a value for the name, which no
   statement of the module binds. heki reads the hook's tests of the name against literals or a
-  table (a dict with string keys, or a set, tuple, or list of string literals, such as
-  `_LAZY = frozenset({"Engine", "Loader"})`) and its reads of a table by the name.
+  table (a dict with string keys, or a set, tuple, or list of string literals, also one given to
+  `frozenset`, `set`, `tuple` or `list`, such as `_LAZY = frozenset(("Engine", "Loader"))`) and its
+  reads of a table by the name.
 - **Bound once read**: the hook stores the name into the module in a block every `return` of a
   value passes, or the name is a submodule of the package.
 - **Joined as a list**: the function returns `globals()` (or its keys) and the table joined as a
-  list or tuple display or a concatenation, through `sorted`, `list`, or a list comprehension whose only
-  filters are `not n.startswith(...)` tests the name passes. A set (`{*globals(), *_LAZY}`) or
-  `dict.fromkeys` around the join keeps each name once and gives no report. No other module
-  rebinds the table or changes it in place (`lazy.__all__ = []`).
+  list or tuple display or a concatenation, through `sorted`, `list`, or a list comprehension or
+  generator expression whose only filters are `not n.startswith(...)` tests the name passes
+  (`sorted([n for n in [*globals(), *_LAZY] if not n.startswith("_")])`). A set
+  (`{*globals(), *_LAZY}`) or `dict.fromkeys` around the join keeps each name once and gives no
+  report. No other module rebinds the table or changes it in place (`lazy.__all__ = []`).
 
 Every premise is established for every report: a hook heki cannot read, a store on some paths
 only, or any other filter gives no report.

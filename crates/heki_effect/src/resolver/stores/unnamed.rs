@@ -29,6 +29,9 @@ use std::rc::Rc;
 pub enum Namespace {
     Class,
     Module,
+    /// The module a string names (`setattr(sys.modules[module_name], name, f)`): only a parameter
+    /// is one ([`UnnamedStores::through_params`], [`UnnamedStores::looked_up_params`]).
+    Named,
     /// Of what some object holds under a name the code computes (`getattr(obj, name)`): any
     /// class or module, where the object may be a module. Only a look-up gives it
     /// ([`UnnamedStores::looked_up`], [`UnnamedStores::looked_up_params`]).
@@ -42,8 +45,9 @@ pub(super) enum NameFrom {
     Module(String),
     /// This parameter of the function.
     Param(VarId),
-    /// An object, which says where it is from (`f.__module__`), or a global or an import heki
-    /// does not read: any module.
+    /// An object, which says where it is from (`f.__module__`): any module.
+    Object,
+    /// A global or an import heki does not read: any module.
     Any,
     /// Any other value, a variable of an enclosing function and a name cut or built from another
     /// among them: a module some code hands on.
@@ -83,22 +87,34 @@ pub struct UnnamedStores {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub module_params: BTreeSet<(String, u8, String)>,
     /// The parameters of project functions a call hands an object it looks up
-    /// (`install(type(obj), "close")`), as `(callee, position)`, with what it may be.
+    /// (`install(type(obj), "close")`), or the name of the module some object is from
+    /// (`export(f.__module__, "fetch")`), as `(callee, position)`, with what it may be.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub looked_up_params: BTreeSet<(String, u8, Namespace)>,
     /// The globals it binds by name through its own module object, which no statement of it
     /// names (`sys.modules[__name__].fetch = f`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub own_globals: BTreeSet<String>,
-    /// The modules whose `__all__` it binds or changes through a module object: its own by name,
-    /// and [`ANY_MODULE`] for one heki does not know
-    /// (`sys.modules[f.__module__].__all__.append(f.__name__)`). Another module it names is in
-    /// [`super::StoresElsewhere::globals`].
+    /// The modules whose `__all__` it binds or changes through a module object or its namespace,
+    /// by name, and [`ANY_MODULE`] for one heki does not know
+    /// (`sys.modules[f.__module__].__all__.append(f.__name__)`,
+    /// `f.__globals__["__all__"].append(f.__name__)`). Another module whose attribute it changes
+    /// is in [`super::StoresElsewhere::globals`].
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub listing: BTreeSet<String>,
+    /// It binds or changes the item `"__all__"` of a mapping heki does not know
+    /// (`table["__all__"].append(name)`): data of the project, unless some code hands it the
+    /// namespace of a module ([`Self::namespaces`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lists_in_mapping: bool,
+    /// The modules whose namespace its code hands on as a value (`add(f.__globals__, name)`,
+    /// `return vars(module)`), by name, and [`ANY_MODULE`].
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub namespaces: BTreeSet<String>,
 }
 
-/// The name standing for any module in [`UnnamedStores::listing`]: no module's name is empty.
+/// The name standing for any module in [`UnnamedStores::listing`] and
+/// [`UnnamedStores::namespaces`]: no module's name is empty.
 pub(super) const ANY_MODULE: &str = "";
 
 impl UnnamedStores {
@@ -116,6 +132,8 @@ impl UnnamedStores {
         self.looked_up_params.extend(other.looked_up_params);
         self.own_globals.extend(other.own_globals);
         self.listing.extend(other.listing);
+        self.lists_in_mapping |= other.lists_in_mapping;
+        self.namespaces.extend(other.namespaces);
     }
 }
 
@@ -152,7 +170,7 @@ const CLASS_LOOKUPS: &[&str] = &[
 ];
 
 /// The builtins whose result holds the items of their first argument.
-const ITERATING_BUILTINS: &[&str] = &[
+pub(super) const ITERATING_BUILTINS: &[&str] = &[
     "builtins.dict",
     "builtins.enumerate",
     "builtins.iter",
@@ -179,6 +197,7 @@ const STORING_FUNCTIONS: &[&str] = &[
 struct NamedCall<'f> {
     symbol: String,
     args: &'f [VarId],
+    kwargs: &'f [(Option<String>, VarId)],
     star_from: Option<u8>,
 }
 
@@ -224,22 +243,25 @@ impl<'f> Objects<'_, 'f> {
     }
 
     fn call(&self, kind: &'f InstKind) -> Option<NamedCall<'f>> {
-        let (symbol, args, star_from) = match kind {
+        let (symbol, args, kwargs, star_from) = match kind {
             InstKind::Call {
                 callee_var: Some(callee),
                 args,
+                kwargs,
                 star_from,
                 ..
-            } => ((self.symbol)(*callee)?, args, star_from),
+            } => ((self.symbol)(*callee)?, args, kwargs, star_from),
             InstKind::MethodCall {
                 recv,
                 method,
                 args,
+                kwargs,
                 star_from,
                 ..
             } => (
                 format!("{}.{method}", (self.symbol)(*recv)?),
                 args,
+                kwargs,
                 star_from,
             ),
             _ => return None,
@@ -247,6 +269,7 @@ impl<'f> Objects<'_, 'f> {
         Some(NamedCall {
             symbol,
             args,
+            kwargs,
             star_from: *star_from,
         })
     }
@@ -419,7 +442,9 @@ impl<'f> Objects<'_, 'f> {
         if let Some(call) = self.call(kind)
             && call.symbol == "importlib.import_module"
         {
-            return call.args.first().copied();
+            let named =
+                |(k, v): &(Option<String>, VarId)| (k.as_deref() == Some("name")).then_some(*v);
+            return (call.args.first().copied()).or_else(|| call.kwargs.iter().find_map(named));
         }
         let (modules, name) = match kind {
             InstKind::SubscriptLoad { obj, index, .. } => (*obj, *index),
@@ -446,6 +471,12 @@ impl<'f> Objects<'_, 'f> {
     pub fn own_module(&self, value: VarId) -> bool {
         self.loaded_name(value)
             .is_some_and(|name| self.names_itself(name))
+    }
+
+    /// Whether `value` is the name of the module some object is from (`f.__module__`), which may
+    /// be any.
+    pub fn names_any_module(&self, value: VarId) -> bool {
+        self.names(value).contains(&NameFrom::Object)
     }
 
     /// The project modules `value` is, read from `sys.modules` or imported, or whose names it
@@ -521,17 +552,25 @@ impl<'f> Objects<'_, 'f> {
                     None => Some(NameFrom::Any),
                 }
             }
-            Some(InstKind::AttrLoad { attr, .. }) if attr == "__module__" => Some(NameFrom::Any),
+            Some(InstKind::AttrLoad { attr, .. }) if attr == "__module__" => Some(NameFrom::Object),
+            Some(kind)
+                if self.call(kind).is_some_and(|call| {
+                    call.symbol == "builtins.getattr"
+                        && matches!(call.args, [_, name, ..]
+                        if self.shape.str_const(self.shape.copy_root(*name)) == Some("__module__"))
+                }) =>
+            {
+                Some(NameFrom::Object)
+            }
             _ => Some(NameFrom::Other),
         }
     }
 
     /// What `value` may be when the function looks it up instead of getting it handed: a class
     /// read from an instance, from its base, from a module by a computed name or a listing, or
-    /// from annotations, or a module by a name that may be any module's ([`NameFrom::Any`]).
-    /// Followed
-    /// through copies, choices, loops, and the items of what they read. Past the budget it may be
-    /// either.
+    /// from annotations, or a module by a name that may be any module's ([`NameFrom::Any`],
+    /// [`NameFrom::Object`]). Followed through copies, choices, loops, and the items of what they
+    /// read. Past the budget it may be either.
     pub fn looked_up(&self, value: VarId) -> Rc<KeySet<Namespace>> {
         let root = self.shape.copy_root(value);
         if matches!(self.shape.def(root), Def::Param) {
@@ -575,7 +614,8 @@ impl<'f> Objects<'_, 'f> {
         const CLASS: &[Namespace] = &[Namespace::Class];
         const MODULE: &[Namespace] = &[Namespace::Module];
         if let Some(name) = self.loaded_name(value) {
-            let any = self.names(name).contains(&NameFrom::Any);
+            let names = self.names(name);
+            let any = names.contains(&NameFrom::Any) || names.contains(&NameFrom::Object);
             return if any { MODULE } else { &[] };
         }
         let Some(kind) = self.shape.inst(value).map(|i| &i.kind) else {
@@ -673,7 +713,8 @@ pub(super) struct UnnamedReach {
     reached: Metered<FxHashSet<String>, tables::UnnamedReached>,
     /// By fqn: those some code hands on as a value.
     handed_on: Metered<FxHashSet<String>, tables::UnnamedHandedOn>,
-    /// [`UnnamedStores::listing`] of every module.
+    /// [`UnnamedStores::listing`] of every module, and the namespaces some code hands on where
+    /// some code changes the `"__all__"` of a mapping heki does not know.
     listing: Metered<FxHashSet<String>, tables::UnnamedListing>,
     /// What a store reaches all of ([`UnnamedStores::looked_up`]).
     all: BTreeSet<Namespace>,
@@ -718,6 +759,8 @@ impl ProjectDecls {
         let mut tied: FxHashSet<String> = FxHashSet::default();
         let mut handed_on: FxHashSet<String> = FxHashSet::default();
         let mut listing: FxHashSet<String> = FxHashSet::default();
+        let mut namespaces: FxHashSet<String> = FxHashSet::default();
+        let mut lists_in_mapping = false;
         let mut all: BTreeSet<Namespace> = BTreeSet::new();
         let mut untied: BTreeSet<Namespace> = BTreeSet::new();
         let mut sites: BTreeMap<(String, u8), BTreeSet<Namespace>> = BTreeMap::new();
@@ -738,10 +781,15 @@ impl ProjectDecls {
                 modules.push(module);
             }
             listing.extend(stores.listing.iter().cloned());
+            lists_in_mapping |= stores.lists_in_mapping;
+            namespaces.extend(stores.namespaces.iter().cloned());
             untied.extend(&stores.untied);
             all.extend(&stores.looked_up);
             tied.extend(stores.tied.iter().map(|c| self.canonical(c)));
             handed_on.extend(stores.handed_on.iter().map(|o| self.canonical(o)));
+        }
+        if lists_in_mapping {
+            listing.extend(namespaces);
         }
         let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::unnamed_reach");
         let (classes, modules) = (Closure::new(), Closure::new());
@@ -759,22 +807,26 @@ impl ProjectDecls {
             );
             for on in ons {
                 let (closure, got) = match on {
-                    Namespace::Module => (&modules, handed.modules),
+                    Namespace::Module | Namespace::Named => (&modules, handed.modules),
                     _ => (&classes, handed.classes),
                 };
                 let given = (got, handed.handovers);
                 let objects = handed_to(closure, &budget, key, given, Some(Asker::Production));
                 tied.extend(objects.iter().cloned());
+                let reached = match on {
+                    Namespace::Named => Namespace::Module,
+                    on => *on,
+                };
                 if self.param_open(key, objects.is_empty(), handed.params, handed.handovers) {
-                    untied.insert(*on);
+                    untied.insert(reached);
                 }
                 let given = |found: Namespace| {
                     (giving.iter()).any(|(f, k)| looked_up.contains(&(f.clone(), *k, found)))
                 };
-                if given(*on) {
-                    all.insert(*on);
+                if given(*on) || given(reached) {
+                    all.insert(reached);
                 }
-                if *on == Namespace::Module {
+                if reached == Namespace::Module {
                     let named = giving.iter().filter_map(|k| given_modules.get(*k));
                     tied.extend(named.flatten().map(|m| (*m).to_owned()));
                 }
@@ -852,6 +904,9 @@ impl ProjectDecls {
             || listing.contains(module)
             || self.elsewhere.globals.contains_key(&all)
             || self.handed_on_elsewhere(&all, Asker::Production)
+            || (m.binds("__dir__")
+                && !m.dir_is_new
+                && self.handed_on_elsewhere(&format!("{module}.__dir__"), Asker::Production))
     }
 
     /// Whether production code heki reads may bind `name` in the project module `module` through
@@ -867,10 +922,11 @@ impl ProjectDecls {
         self.read(|k| k.note(KeyKind::GrownGlobal, &any_module_key(name)));
         self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_key(name)));
         let stored = |by: Option<&Asker>| by.is_some_and(|by| sees(*by, Asker::Production));
+        let on_library = self.elsewhere.untyped_on.get(name);
+        let on_library = on_library.is_some_and(|on| on.values().any(|by| stored(Some(by))));
         self.rebound_elsewhere(&format!("{module}.{name}"), Asker::Production)
             || stored(self.elsewhere.any_module_globals.get(name))
-            || ((stored(self.elsewhere.untyped_attrs.get(name))
-                || self.elsewhere.untyped_on.contains_key(name))
+            || ((stored(self.elsewhere.untyped_attrs.get(name)) || on_library)
                 && self.handed_on_as_value(module))
             || self.elsewhere.unnamed.contains_key(module)
             || self.unnamed_tied_to(module)

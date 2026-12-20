@@ -20696,6 +20696,9 @@ fn steps_unread_store() -> Vec<Step> {
     const GONE: &[(&str, &str)] = &[("lib/__init__.py", "IMP107")];
     let patch = "import lib\nfrom lib._impl import parse\nfrom lib._tools import install\n\n\
                  install(lib, \"parse\", parse)\n";
+    let adds = "f.__globals__[\"__all__\"].append(f.__name__)";
+    let listing =
+        "def listed(f):\n    f.__globals__[\"__all__\"].append(f.__name__)\n    return f\n";
     vec![
         Step::new(
             "the package stops exporting a function",
@@ -20764,6 +20767,65 @@ fn steps_unread_store() -> Vec<Step> {
         Step::new(
             "it lists nothing",
             vec![Action::Write("lib/_tools.py", STORES_IN_TARGET.to_owned())],
+        )
+        .present(GONE),
+        Step::new(
+            "another module adds to the item `__all__` of a table",
+            vec![Action::Write(
+                "lib/_tables.py",
+                "def add(table, name):\n    table[\"__all__\"].append(name)\n".to_owned(),
+            )],
+        )
+        .present(GONE),
+        Step::new(
+            "the helper hands it the namespace of a module",
+            vec![Action::Write(
+                "lib/_tools.py",
+                "from lib._tables import add\n\n\ndef install(target):\n    \
+                 add(target.__globals__, target.__name__)\n"
+                    .to_owned(),
+            )],
+        )
+        .absent(GONE),
+        Step::new(
+            "the helper hands on nothing",
+            vec![Action::Write("lib/_tools.py", STORES_IN_TARGET.to_owned())],
+        )
+        .present(GONE),
+        Step::new(
+            "an open module adds to the list of the module a function is from",
+            vec![Action::Create("lib/_names.py", listing.to_owned())],
+        )
+        .absent(GONE),
+        Step::new(
+            "it prints the function",
+            vec![save("lib/_names.py", &listing.replace(adds, "print(f)"))],
+        )
+        .present(GONE),
+        Step::new(
+            "it adds to the list again",
+            vec![save("lib/_names.py", listing)],
+        )
+        .absent(GONE),
+        Step::new(
+            "the helper hands a namespace on again, and the open module does nothing",
+            vec![
+                save("lib/_names.py", &listing.replace(adds, "print(f)")),
+                Action::Write(
+                    "lib/_tools.py",
+                    "from lib._tables import add\n\n\ndef install(target):\n    \
+                     add(target.__globals__, target.__name__)\n"
+                        .to_owned(),
+                ),
+            ],
+        )
+        .absent(GONE),
+        Step::new(
+            "the other module only reads the table",
+            vec![Action::Write(
+                "lib/_tables.py",
+                "def add(table, name):\n    return table[\"__all__\"], name\n".to_owned(),
+            )],
         )
         .present(GONE),
     ]

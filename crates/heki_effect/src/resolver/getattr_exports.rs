@@ -1771,20 +1771,46 @@ impl<'a, 'f> ListingWalks<'a, 'f> {
 
     /// The one element `append` adds to the list `acc` ([`appended_elements`]).
     fn appended(&self, acc: VarId) -> Option<VarId> {
-        let all = (self.appended).get_or_init(|| appended_elements(self.shape));
+        let all = (self.appended).get_or_init(|| appended_elements(self));
         all.get(&acc).copied().flatten()
+    }
+
+    /// The one argument of the call `kind` of `sorted` or `list`, which gives a new list of each
+    /// element it holds: `key=` and `reverse=` only order them.
+    fn listed_again(&self, kind: &InstKind) -> Option<VarId> {
+        match kind {
+            InstKind::Call {
+                callee_var,
+                callee,
+                args,
+                kwargs,
+                star_from: None,
+                ..
+            } if matches!(callee.as_str(), "sorted" | "list")
+                && args.len() == 1
+                && (kwargs.iter())
+                    .all(|(k, _)| matches!(k.as_deref(), Some("key" | "reverse")))
+                && listing_builtin(self.ir, self.shape, self.served, *callee_var, callee) =>
+            {
+                Some(args[0])
+            }
+            _ => None,
+        }
     }
 }
 
-/// For each value an instruction of `shape` reads (through copies), the element one
-/// `append` of it adds when that call is the only instruction reading it besides copies, and
-/// `None` when another instruction reads it or a second `append` adds another.
-fn appended_elements(shape: &FnShape<'_>) -> FxHashMap<VarId, Option<VarId>> {
+/// For each value an instruction of the function reads (through copies), the element one
+/// `append` of it adds when that call is the only instruction reading it besides copies, the
+/// calls listing it again ([`ListingWalks::listed_again`]), and its own `sort`, and `None` when
+/// another instruction reads it or a second `append` adds another.
+fn appended_elements(w: &ListingWalks<'_, '_>) -> FxHashMap<VarId, Option<VarId>> {
+    let shape = w.shape;
     let mut out: FxHashMap<VarId, Option<VarId>> = FxHashMap::default();
     let mut roots = Vec::new();
     for i in shape.f.blocks.iter().flat_map(|b| &b.insts) {
         let appended = match &i.kind {
             InstKind::Copy { .. } => continue,
+            kind if sorts(kind) || w.listed_again(kind).is_some() => continue,
             InstKind::MethodCall {
                 recv, method, args, ..
             } if method == "append" && args.len() == 1 => {
@@ -1903,56 +1929,93 @@ fn joined<'f>(w: &ListingWalks<'_, 'f>, v: VarId) -> Option<(Span, &'f str)> {
 /// `list` of it, or a list comprehension appending each element of it that only
 /// `not n.startswith("...")` tests drop, with the prefixes they drop.
 fn returned_join<'f>(w: &ListingWalks<'_, 'f>, v: VarId) -> Option<(Span, &'f str, Vec<String>)> {
-    let (ir, served, shape) = (w.ir, w.served, w.shape);
+    let shape = w.shape;
+    // The call that reads the value the chain stands at.
+    let reader = std::cell::Cell::new(None);
     let link_of = |x: VarId| {
         let x = shape.copy_root(x);
         if let Some((span, table)) = joined(w, x) {
             return Ok(Some((span, table, Vec::new())));
         }
         match shape.inst(x).map(|i| &i.kind) {
-            Some(InstKind::Call {
-                callee_var,
-                callee,
-                args,
-                kwargs,
-                star_from: None,
-                ..
-            }) if matches!(callee.as_str(), "sorted" | "list")
-                && kwargs.is_empty()
-                && listing_builtin(ir, shape, served, *callee_var, callee) =>
-            {
-                match &args[..] {
-                    [a] => Err(*a),
-                    _ => Ok(None),
-                }
-            }
             Some(InstKind::AllocBuiltin {
                 kind: BuiltinKind::List,
                 elems,
                 ..
-            }) if elems.is_empty() => Ok(comprehension_join(w, x)),
-            _ => Ok(None),
+            }) if elems.is_empty() => Ok(comprehension_join(w, x, reader.get())),
+            kind => match kind.and_then(|kind| w.listed_again(kind)) {
+                Some(list) => {
+                    reader.set(shape.defining(x).map(|(at, _)| at));
+                    Err(list)
+                }
+                None => Ok(scope_join(w, x)),
+            },
         }
     };
     chain_end(&w.returned, v, link_of).flatten()
 }
 
 /// [`returned_join`] for the list `acc` a comprehension builds: its one change appends the
-/// element the loop takes from a join ([`ListingWalks::appended`]), and each branch of the
-/// function either takes that loop's next element or tests `not element.startswith(prefix)`
-/// for a string literal.
+/// element the loop takes from a join ([`ListingWalks::appended`]), each branch of the function
+/// either takes that loop's next element or tests `not element.startswith(prefix)` for a string
+/// literal, and the call reading the list, in the block `reader`, runs once the loop has ended.
 fn comprehension_join<'f>(
     w: &ListingWalks<'_, 'f>,
     acc: VarId,
+    reader: Option<BlockId>,
 ) -> Option<(Span, &'f str, Vec<String>)> {
     let shape = w.shape;
-    let f = shape.f;
-    let kind = |v: VarId| shape.inst(shape.copy_root(v)).map(|i| &i.kind);
     let element = w.appended(acc)?;
     let iterable = shape.iterated_by(element)?;
     let (span, table) = joined(w, shape.copy_root(iterable))?;
+    let filled = reader.is_none_or(|at| {
+        let filling = (shape.defining(element)).and_then(|(b, _)| shape.innermost(b));
+        filling
+            .is_some_and(|lp| !shape.in_body(lp, at) && shape.dominators().dominates(lp.header, at))
+    });
+    if !filled {
+        return None;
+    }
+    Some((span, table, dropped_prefixes(shape, element)?))
+}
+
+/// [`comprehension_join`] for a comprehension that is a scope of its own ([`own_scope`]), whose
+/// values the function only lists again: a generator gives them once.
+fn scope_join<'f>(w: &ListingWalks<'_, 'f>, root: VarId) -> Option<(Span, &'f str, Vec<String>)> {
+    let shape = w.shape;
+    let (inner, element, first) = own_scope(w, root)?;
+    let mut lists = 0;
+    for i in shape.f.blocks.iter().flat_map(|b| &b.insts) {
+        let reads = |o: &VarId| shape.copy_root(*o) == root;
+        if matches!(i.kind, InstKind::Copy { .. }) || !i.kind.operands().iter().any(reads) {
+            continue;
+        }
+        if w.listed_again(&i.kind).is_some() {
+            lists += 1;
+        } else if !sorts(&i.kind) {
+            return None;
+        }
+    }
+    let generator = matches!(shape.inst(root)?.kind, InstKind::MakeGenExpr { .. });
+    if generator && lists != 1 {
+        return None;
+    }
+    let (span, table) = joined(w, first)?;
+    Some((span, table, dropped_prefixes(&inner, element)?))
+}
+
+/// Whether `kind` sorts a list in place, which keeps each element.
+fn sorts(kind: &InstKind) -> bool {
+    matches!(kind, InstKind::MethodCall { method, args, .. } if method == "sort" && args.is_empty())
+}
+
+/// The prefixes of the elements the loop taking `element` drops, when each branch of the function
+/// either takes that loop's next element or tests `not element.startswith(prefix)` for a string
+/// literal.
+fn dropped_prefixes(shape: &FnShape<'_>, element: VarId) -> Option<Vec<String>> {
+    let kind = |v: VarId| shape.inst(shape.copy_root(v)).map(|i| &i.kind);
     let mut dropped = Vec::new();
-    for b in &f.blocks {
+    for b in &shape.f.blocks {
         let Terminator::Branch { cond, .. } = b.terminator else {
             continue;
         };
@@ -1981,7 +2044,51 @@ fn comprehension_join<'f>(
         };
         dropped.push(prefix.to_owned());
     }
-    Some((span, table, dropped))
+    Some(dropped)
+}
+
+/// The scope of the comprehension or generator expression that gives `root`, the element its
+/// first loop takes and the scope lists or yields as it is, and the iterable of that loop in the
+/// function of `w`.
+fn own_scope<'a>(w: &ListingWalks<'a, '_>, root: VarId) -> Option<(FnShape<'a>, VarId, VarId)> {
+    let shape = w.shape;
+    let (id, first) = match &shape.inst(root)?.kind {
+        InstKind::Call {
+            callee_var,
+            callee,
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        } if kwargs.is_empty() => {
+            let id = heki_ir::comprehension_id(*callee_var, callee)?;
+            (heki_ir::FunctionId(id), *args.first()?)
+        }
+        InstKind::MakeGenExpr {
+            func_id: Some(id),
+            outer_iter,
+            ..
+        } => (*id, *outer_iter),
+        _ => return None,
+    };
+    let inner = FnShape::new(w.ir.function(id));
+    let element = match &shape.inst(root)?.kind {
+        InstKind::Call { .. } => one_append(&inner, returned_list(&inner)?, |_| false)?,
+        _ => one_yield(&inner)?,
+    };
+    let iterable = inner.copy_root(inner.iterated_by(element)?);
+    (inner.inst(iterable).is_none() && iterable == VarId(0))
+        .then(|| (inner, element, shape.copy_root(first)))
+}
+
+/// The value the one `yield` of a generator expression gives.
+fn one_yield(shape: &FnShape<'_>) -> Option<VarId> {
+    let mut given = (shape.f.blocks.iter().flat_map(|b| &b.insts)).filter_map(|i| match i.kind {
+        InstKind::Yield { value, .. } => value,
+        _ => None,
+    });
+    let value = given.next()?;
+    given.next().is_none().then(|| shape.copy_root(value))
 }
 
 /// Whether `v`, what the hook `hook` returns for `"__all__"`, lists the public names of the
@@ -2120,38 +2227,19 @@ fn lists_public_names(
             let iterable = shape.iterated_by(element);
             iterable.is_some_and(|i| source(shape.copy_root(i))) && keeps_public(shape, element)
         }
-        Some(InstKind::Call {
-            callee_var,
-            callee,
-            args,
-            kwargs,
-            star_from: None,
-            ..
-        }) if kwargs.is_empty() => comprehension_lists(
-            w,
-            root,
-            (*callee_var, callee.as_str(), args.as_slice()),
-            kept,
-            source,
-        )
-        .is_some(),
+        Some(InstKind::Call { .. }) => comprehension_lists(w, root, kept, source),
         _ => false,
     }
 }
 
-/// [`lists_public_names`] for the call `root` of a comprehension function, given as its callee
-/// and arguments: `Some` when it lists the public names of a source `source` accepts.
+/// [`lists_public_names`] for a comprehension that is a scope of its own ([`own_scope`]).
 fn comprehension_lists(
     w: &ListingWalks<'_, '_>,
     root: VarId,
-    (callee_var, callee, args): (Option<VarId>, &str, &[VarId]),
     kept: impl Fn(&InstKind) -> bool,
     source: impl Fn(VarId) -> bool,
-) -> Option<()> {
+) -> bool {
     let shape = w.shape;
-    let id = heki_ir::comprehension_id(callee_var, callee)?;
-    let comprehension = w.ir.function(heki_ir::FunctionId(id));
-    let inner = FnShape::new(comprehension);
     let reads_call = (shape.f.blocks.iter().flat_map(|b| &b.insts)).any(|i| {
         !matches!(i.kind, InstKind::Copy { .. })
             && !kept(&i.kind)
@@ -2160,14 +2248,9 @@ fn comprehension_lists(
                 .iter()
                 .any(|o| shape.copy_root(*o) == root)
     });
-    let first = args.first().filter(|_| !reads_call)?;
-    let element = one_append(&inner, returned_list(&inner)?, |_| false)?;
-    // The comprehension's first loop takes the iterable its call passes first.
-    let iterable = inner.iterated_by(element).map(|i| inner.copy_root(i));
-    (iterable.is_some_and(|i| inner.inst(i).is_none() && i == VarId(0))
-        && source(shape.copy_root(*first))
-        && keeps_public(&inner, element))
-    .then_some(())
+    !reads_call
+        && own_scope(w, root)
+            .is_some_and(|(inner, element, first)| source(first) && keeps_public(&inner, element))
 }
 
 /// The empty list every return of the comprehension function `shape` gives.

@@ -1034,13 +1034,93 @@ fn an_all_changed_through_a_module_object_is_not_read_as_written() {
             "globals_of_function",
             "f.__globals__[\"__all__\"].append(f.__name__)",
         ),
+        ("constant_key", "f.__globals__[_EXPORTS].append(f.__name__)"),
+        (
+            "constant_key_stored",
+            "f.__globals__[_EXPORTS] = [*f.__globals__[_EXPORTS], f.__name__]",
+        ),
+        (
+            "constant_key_of_vars",
+            "vars(module)[_EXPORTS].append(f.__name__)",
+        ),
+        (
+            "constant_name",
+            "getattr(module, _EXPORTS).append(f.__name__)",
+        ),
+        (
+            "globals_updated",
+            "ns = f.__globals__\n    ns.update(__all__=[*ns[\"__all__\"], f.__name__])",
+        ),
+        (
+            "globals_joined",
+            "ns = f.__globals__ if f.__name__ else module.__dict__\n    \
+             ns[\"__all__\"].append(f.__name__)",
+        ),
+        (
+            "globals_by_a_constant_name",
+            "getattr(f, _GLOBALS)[\"__all__\"].append(f.__name__)",
+        ),
+        // A copy of a namespace holds the list itself.
+        (
+            "copied_globals",
+            "dict(f.__globals__)[\"__all__\"].append(f.__name__)",
+        ),
+        (
+            "copied_globals_handed_on",
+            "_add(f.__globals__.copy(), f.__name__)",
+        ),
+        ("globals_unpacked", "_add({**f.__globals__}, f.__name__)"),
+        (
+            "globals_yielded",
+            "for ns in _spaces(f):\n        ns[\"__all__\"].append(f.__name__)",
+        ),
+        (
+            "globals_in_a_cell",
+            "ns = {}\n\n    def keep():\n        nonlocal ns\n        ns = f.__globals__\n\n    \
+             keep()\n    ns[\"__all__\"].append(f.__name__)",
+        ),
+        (
+            "module_found",
+            "inspect.getmodule(f).__all__.append(f.__name__)",
+        ),
+        (
+            "globals_by_name",
+            "getattr(f, \"__globals__\")[\"__all__\"].append(f.__name__)",
+        ),
+        (
+            "globals_of_frame",
+            "sys._getframe(1).f_globals[\"__all__\"].append(f.__name__)",
+        ),
+        // Another function gets the namespace, and changes the item of a mapping it does not know.
+        ("globals_handed_on", "_add(f.__globals__, f.__name__)"),
+        ("namespace_handed_on", "_add(module.__dict__, f.__name__)"),
+        (
+            "globals_returned",
+            "_names(f)[\"__all__\"].append(f.__name__)",
+        ),
+        // A helper reads the attribute under the name it gets.
+        (
+            "helper_reads",
+            "_read(module, \"__all__\").append(f.__name__)",
+        ),
     ];
     let used = "__all__ = []\n\n\n@public\ndef fetch():\n    return 1\n\n\n@public\ndef \
                 close():\n    return 2\n";
     for (row, code) in decorators {
+        let helper = match () {
+            () if code.starts_with("_add") => {
+                "def _add(ns, name):\n    ns[\"__all__\"].append(name)\n\n\n"
+            }
+            () if code.starts_with("_names") => "def _names(f):\n    return f.__globals__\n\n\n",
+            () if code.contains("_spaces") => "def _spaces(f):\n    yield f.__globals__\n\n\n",
+            () if code.starts_with("_read") => {
+                "def _read(module, key):\n    return getattr(module, key)\n\n\n"
+            }
+            () => "",
+        };
         let public = format!(
-            "import sys\n\n\ndef public(f):\n    module = sys.modules[f.__module__]\n    \
-             {code}\n    return f\n"
+            "import inspect\nimport sys\n\n_EXPORTS = \"__all__\"\n_GLOBALS = \"__globals__\"\n\n\n{helper}def public(f):\n    module = \
+             sys.modules[f.__module__]\n    {code}\n    return f\n"
         );
         let own = format!("{public}\n\n{used}");
         assert_eq!(run(row, &[("pkg/__init__.py", &own)]), none_gone, "{row}");
@@ -1066,6 +1146,12 @@ fn an_all_changed_through_a_module_object_is_not_read_as_written() {
         (
             "own_assigned",
             "sys.modules[__name__].__all__ = [\"fetch\", \"close\"]\n",
+        ),
+        ("own_globals", "globals()[\"__all__\"].append(\"close\")\n"),
+        ("own_locals", "locals()[\"__all__\"].append(\"close\")\n"),
+        (
+            "own_handed_on",
+            "def _add(names):\n    names.append(\"close\")\n\n\n_add(globals()[\"__all__\"])\n",
         ),
     ];
     for (row, code) in own {
@@ -1444,4 +1530,486 @@ fn the_snapshot_records_effects_when_mut103_is_enabled() {
         snapshot(&p)["functions"],
         serde_json::json!({"pkg:add": {"mutates_params": ["xs"]}})
     );
+}
+
+/// The files of a project beside the one a test writes, by path.
+type Files<'a> = &'a [(&'a str, &'a str)];
+
+/// What `IMP107` reports for `pkg` with `fetch` and `close` in its `__all__` once `close` is gone
+/// from it, with the other files `more` before and after.
+fn after_close_goes(row: &str, more: Files<'_>) -> Vec<String> {
+    const FETCH: &str = "def fetch():\n    return 1\n";
+    let p = package(&format!("public_api_listed_{row}"));
+    for (path, text) in more {
+        p.write(path, text);
+    }
+    let both =
+        format!("{FETCH}\n\ndef close():\n    return 2\n\n\n__all__ = [\"fetch\", \"close\"]\n");
+    p.write("pkg/__init__.py", &both);
+    write_snapshot(&p);
+    p.write(
+        "pkg/__init__.py",
+        &format!("{FETCH}\n\n__all__ = [\"fetch\"]\n"),
+    );
+    targets(&p)
+}
+
+#[test]
+fn data_under_the_key_all_is_no_list_of_a_module() {
+    let rows = [
+        (
+            "param",
+            "def register(table, name):\n    table[\"__all__\"].append(name)\n",
+        ),
+        (
+            "in_place",
+            "def register(table, name):\n    table[\"__all__\"] += [name]\n",
+        ),
+        (
+            "attribute",
+            "class Form:\n    def __init__(self):\n        self.errors = {}\n\n    def add(self, \
+             text):\n        self.errors.setdefault(\"__all__\", []).append(text)\n",
+        ),
+        (
+            "constant",
+            "KEY = \"__all__\"\n\n\ndef add(form, text):\n    form.errors[KEY].append(text)\n",
+        ),
+        (
+            "call",
+            "def load(path, key):\n    return []\n\n\ndef add(text):\n    load(\"x\", \
+             \"__all__\").append(text)\n",
+        ),
+        // Namespaces the code only reads, unpacks, copies, or runs code in.
+        (
+            "beside_reads",
+            "def register(table, name):\n    table[\"__all__\"].append(name)\n\n\ndef \
+             show(obj, source):\n    eval(source, vars(obj))\n    print(vars(obj), \
+             dict(**vars(obj)))\n    return [k for k in vars(obj)] + sorted(obj.__dict__)\n",
+        ),
+        // The item of a copy is bound, not the one of the module.
+        (
+            "bound_in_a_copy",
+            "import pkg\n\n\ndef context():\n    ns = vars(pkg).copy()\n    ns[\"__all__\"] = \
+             []\n    other = vars(pkg).copy()\n    other.pop(\"__all__\")\n    return ns, other\n",
+        ),
+        // A list or a set of a namespace holds its names.
+        (
+            "beside_names",
+            "def register(table, name):\n    table[\"__all__\"].append(name)\n\n\ndef show(names, \
+             obj):\n    names([*vars(obj)])\n    names({*vars(obj)} - {\"x\"})\n    return \
+             [*vars(obj), \"x\"]\n",
+        ),
+        // A display is data whatever namespaces the code hands on.
+        (
+            "display",
+            "def check(show, module):\n    errors = {\"__all__\": []}\n    \
+             errors[\"__all__\"].append(\"x\")\n    show(errors, vars(module))\n",
+        ),
+    ];
+    for (row, code) in rows {
+        let got = after_close_goes(&format!("data_{row}"), &[("pkg/_forms.py", code)]);
+        assert_eq!(got, ["pkg.close"], "{row}");
+    }
+}
+
+#[test]
+fn names_copied_from_an_all_leave_it_as_written() {
+    let copied = [
+        (
+            "extend",
+            "def names():\n    out = []\n    out.extend(pkg.__all__)\n    return out\n",
+        ),
+        ("in_place", "NAMES = []\nNAMES += pkg.__all__\n"),
+        ("update", "NAMES = set()\nNAMES.update(pkg.__all__)\n"),
+        ("union", "NAMES = {\"x\"}.union(pkg.__all__)\n"),
+        ("from_keys", "NAMES = dict.fromkeys(pkg.__all__)\n"),
+        (
+            "annotated",
+            "def add(out: list[str]) -> None:\n    out.extend(pkg.__all__)\n",
+        ),
+        (
+            "attribute",
+            "class Docs:\n    def __init__(self):\n        self.names = []\n\n    def \
+             collect(self):\n        self.names.extend(pkg.__all__)\n",
+        ),
+        ("by_name", "print(sorted(getattr(pkg, \"__all__\", [])))\n"),
+        (
+            "of_an_object",
+            "class Docs:\n    def names(self):\n        return getattr(self, \"__all__\", [])\n",
+        ),
+        (
+            "of_any_module",
+            "def names(module):\n    return getattr(module, \"__all__\", [])\n",
+        ),
+    ];
+    for (row, code) in copied {
+        let code = format!("import pkg\n\n\n{code}");
+        let got = after_close_goes(&format!("copied_{row}"), &[("pkg/_docs.py", &code)]);
+        assert_eq!(got, ["pkg.close"], "{row}");
+    }
+    // The list itself is kept, or a method of the project gets it.
+    let kept = [
+        (
+            "item",
+            "lists = []\nlists.append(pkg.__all__)\nlists[0].append(\"close\")\n",
+        ),
+        (
+            "value_of_keys",
+            "lists = dict.fromkeys((\"a\", \"b\"), pkg.__all__)\nlists[\"a\"].append(\"close\")\n",
+        ),
+        (
+            "of_a_parameter",
+            "def add(module, name):\n    module.__all__.append(name)\n",
+        ),
+        (
+            "by_name_in_a_global",
+            "names = getattr(pkg, \"__all__\")\n\n\ndef add(name):\n    \
+             names.append(name)\n\n\nadd(\"close\")\n",
+        ),
+        (
+            "item_handed_on",
+            "def add(names):\n    names.append(\"close\")\n\n\nadd(vars(pkg)[\"__all__\"])\n",
+        ),
+        (
+            "item_of_a_copy",
+            "names = vars(pkg).copy().pop(\"__all__\", [])\n\n\ndef add(name):\n    \
+             names.append(name)\n\n\nadd(\"close\")\n",
+        ),
+        (
+            "own_method",
+            "class Grow:\n    def extend(self, names):\n        \
+             names.append(\"close\")\n\n\nGrow().extend(pkg.__all__)\n",
+        ),
+        (
+            "own_method_of_a_parameter",
+            "class Grow:\n    def extend(self, names):\n        \
+             names.append(\"close\")\n\n\ndef grow(by):\n    \
+             by.extend(pkg.__all__)\n\n\ngrow(Grow())\n",
+        ),
+    ];
+    for (row, code) in kept {
+        let code = format!("import pkg\n\n\n{code}");
+        let got = after_close_goes(&format!("kept_{row}"), &[("pkg/_docs.py", &code)]);
+        assert_eq!(got, Vec::<String>::new(), "{row}");
+    }
+}
+
+#[test]
+fn an_all_added_from_a_list_code_changes_is_undecided() {
+    const CORE: &str = "def fetch():\n    return 1\n\n\ndef close():\n    return 2\n\n\n";
+    const ADDS: &str = "from pkg import _core\nfrom pkg._core import close, \
+                        fetch\n\n__all__ = []\n__all__.extend(_core.__all__)\n";
+    let filled = format!(
+        "import sys\n\n\n{CORE}__all__ = [\"fetch\"]\nsys.modules[__name__].__all__.append(\"close\")\n"
+    );
+    let written = format!("{CORE}__all__ = [\"fetch\"]\n");
+    let patch = "from pkg import _core\n\n_core.__all__.append(\"close\")\n";
+    let chained = ADDS.replace("_core", "_mid");
+    let patched = format!("from pkg import _patch\n{ADDS}");
+    let star = "from pkg._mid import *\n";
+    let none: &[&str] = &[];
+    let library = ADDS.replace(
+        "from pkg import _core\n",
+        "import json.decoder as _json\n\nfrom pkg import _core\n",
+    ) + "__all__.extend(_json.__all__)\n";
+    let rows: [(&str, &str, &str, Files<'_>, &[&str]); 6] = [
+        ("library", &library, &written, &[], none),
+        ("own_fill", ADDS, &filled, &[], none),
+        ("chain", &chained, &filled, &[("pkg/_mid.py", ADDS)], none),
+        ("star", star, &filled, &[("pkg/_mid.py", ADDS)], none),
+        (
+            "patched",
+            &patched,
+            &written,
+            &[("pkg/_patch.py", patch)],
+            none,
+        ),
+        ("written", ADDS, &written, &[], &["pkg.close"]),
+    ];
+    for (row, init, core, more, gone) in rows {
+        let p = package(&format!("public_api_added_{row}"));
+        p.write(
+            "pkg/_core.py",
+            &format!("{CORE}__all__ = [\"fetch\", \"close\"]\n"),
+        );
+        p.write("pkg/__init__.py", ADDS);
+        write_snapshot(&p);
+        p.write("pkg/__init__.py", init).write("pkg/_core.py", core);
+        for (path, text) in more {
+            p.write(path, text);
+        }
+        assert_eq!(targets(&p), gone, "{row}");
+    }
+}
+
+#[test]
+fn a_module_named_by_an_object_may_get_any_name() {
+    const HELPERS: &str = "import importlib\nimport sys\n\n\ndef _export(module_name, name, f):\n    \
+                           setattr(sys.modules[module_name], name, f)\n\n\ndef _more(owner, \
+                           name, f):\n    _export(owner, name, f)\n\n\ndef _log(owner, \
+                           name):\n    print(owner, name)\n\n\ndef _put(obj, name, f):\n    setattr(obj, name, f)\n\n\ndef \
+                           _import(owner, name, f):\n    \
+                           setattr(importlib.import_module(name=owner), name, f)\n\n\ndef \
+                           _fetch():\n    return 1\n\n\n";
+    let rows: [(&str, &str, &[&str]); 7] = [
+        (
+            "argument",
+            "_export(_fetch.__module__, \"fetch\", _fetch)\n",
+            &[],
+        ),
+        (
+            "keyword",
+            "_export(name=\"fetch\", f=_fetch, module_name=_fetch.__module__)\n",
+            &[],
+        ),
+        (
+            "handed_on",
+            "_more(_fetch.__module__, \"fetch\", _fetch)\n",
+            &[],
+        ),
+        (
+            "getattr",
+            "owner = getattr(_fetch, \"__module__\")\n_export(owner, \"fetch\", _fetch)\n",
+            &[],
+        ),
+        (
+            "only_read",
+            "_log(_fetch.__module__, \"fetch\")\n",
+            &["pkg.fetch"],
+        ),
+        (
+            "imported_by_keyword",
+            "_import(_fetch.__module__, \"fetch\", _fetch)\n",
+            &[],
+        ),
+        // The helper stores on the string itself, which is no module.
+        (
+            "receiver",
+            "_put(_fetch.__module__, \"fetch\", _fetch)\n",
+            &["pkg.fetch"],
+        ),
+    ];
+    for (row, call, gone) in rows {
+        let p = package(&format!("public_api_named_{row}"));
+        p.write("pkg/__init__.py", "def fetch():\n    return 1\n");
+        write_snapshot(&p);
+        p.write("pkg/__init__.py", &format!("{HELPERS}{call}"));
+        assert_eq!(targets(&p), gone, "{row}");
+    }
+}
+
+#[test]
+fn a_store_of_a_test_module_through_a_library_class_binds_nothing_for_users() {
+    const PATCH: &str = "from types import SimpleNamespace\n\n\ndef patch(obj: \
+                         SimpleNamespace):\n    obj.close = print\n";
+    const REGISTER: &str =
+        "import sys\n\nfrom pkg._registry import keep\n\nkeep(sys.modules[__name__])\n";
+    let rows: [(&str, &str, &[&str]); 2] = [
+        ("tests", "tests/test_patch.py", &["pkg.close"]),
+        ("production", "pkg/_patch.py", &[]),
+    ];
+    for (row, path, gone) in rows {
+        let p = package(&format!("public_api_library_store_{row}"));
+        p.write(
+            "pkg/_registry.py",
+            "SEEN = []\n\n\ndef keep(module):\n    SEEN.append(module)\n",
+        )
+        .write(path, PATCH)
+        .write(
+            "pkg/__init__.py",
+            &format!("{REGISTER}\n\ndef close():\n    return 1\n"),
+        );
+        write_snapshot(&p);
+        p.write("pkg/__init__.py", REGISTER);
+        assert_eq!(targets(&p), gone, "{row}");
+    }
+}
+
+#[test]
+fn a_hook_table_copied_from_a_display_lists_its_names() {
+    let run = |row: &str, before: &str, after: &str| {
+        let hook = "\n\ndef __getattr__(name):\n    if name in _LAZY:\n        from pkg import \
+                    _impl\n\n        return getattr(_impl, name)\n    raise \
+                    AttributeError(name)\n";
+        let p = package(&format!("public_api_table_{row}"));
+        p.write(
+            "pkg/_impl.py",
+            "class Engine:\n    pass\n\n\nclass Loader:\n    pass\n",
+        )
+        .write("pkg/__init__.py", &format!("{before}{hook}"));
+        write_snapshot(&p);
+        p.write("pkg/__init__.py", &format!("{after}{hook}"));
+        targets(&p)
+    };
+    let copies = [
+        ("frozenset_of_tuple", "frozenset((NAMES))"),
+        ("frozenset_of_list", "frozenset([NAMES])"),
+        ("set_of_tuple", "set((NAMES))"),
+        ("tuple_of_list", "tuple([NAMES])"),
+    ];
+    for (row, table) in copies {
+        let table = |names: &str| format!("_LAZY = {}\n", table.replace("NAMES", names));
+        let got = run(row, &table("\"Engine\", \"Loader\""), &table("\"Loader\","));
+        assert_eq!(got, ["pkg.Engine"], "{row}");
+    }
+    // The display gets a name before the copy, or the copy itself does.
+    let grown = [
+        (
+            "display_grown",
+            "_names = {\"Loader\"}\n_names.add(\"Engine\")\n_LAZY = frozenset(_names)\n",
+        ),
+        (
+            "display_grown_by_a_function",
+            "_names = [\"Loader\"]\n\n\ndef _add():\n    \
+             _names.append(\"Engine\")\n\n\n_add()\n_LAZY = frozenset(_names)\n",
+        ),
+        (
+            "display_grown_and_its_name_bound_again",
+            "_names = {\"Loader\"}\n_names.add(\"Engine\")\n_LAZY = \
+             frozenset(_names)\n_names = None\n",
+        ),
+        (
+            "copy_grown",
+            "_LAZY = set((\"Loader\",))\n_LAZY.add(\"Engine\")\n",
+        ),
+    ];
+    for (row, after) in grown {
+        let got = run(row, "_LAZY = frozenset({\"Engine\", \"Loader\"})\n", after);
+        assert_eq!(got, Vec::<String>::new(), "{row}");
+    }
+}
+
+#[test]
+fn an_all_the_module_dir_returns_is_as_written() {
+    let run = |row: &str, code: &str| {
+        let p = package(&format!("public_api_dir_{row}"));
+        let module = |names: &str| {
+            format!(
+                "def fetch():\n    return 1\n\n\ndef close():\n    return 2\n\n\n__all__ = [{names}]\n{code}"
+            )
+        };
+        p.write("pkg/__init__.py", &module("\"fetch\", \"close\""));
+        write_snapshot(&p);
+        if code.contains("_names") {
+            p.write(
+                "pkg/_names.py",
+                "import pkg\n\nnames = pkg.__dir__()\nnames.append(\"close\")\n",
+            );
+        }
+        p.write("pkg/__init__.py", &module("\"fetch\""));
+        targets(&p)
+    };
+    let dir = "\n\ndef __dir__():\n    return __all__\n";
+    assert_eq!(run("returned", dir), ["pkg.close"]);
+    // The module calls it and gets the list, or another module does.
+    let changed = format!("{dir}\n\n__dir__().append(\"close\")\n");
+    assert_eq!(run("changed", &changed), Vec::<String>::new());
+    let elsewhere = format!("{dir}\n\nfrom pkg import _names\n");
+    assert_eq!(run("changed_elsewhere", &elsewhere), Vec::<String>::new());
+    let by_name = "\n\ndef __dir__():\n    return globals().get(\"__all__\", [])\n";
+    assert_eq!(run("by_name", by_name), ["pkg.close"]);
+    let by_name = format!("{by_name}\n\nfrom pkg import _names\n");
+    assert_eq!(
+        run("by_name_changed_elsewhere", &by_name),
+        Vec::<String>::new()
+    );
+    let own = format!("{dir}\n\nimport sys\nsys.modules[__name__].__dir__().append(\"close\")\n");
+    assert_eq!(run("changed_by_itself", &own), Vec::<String>::new());
+    let assigned = "\n\ndef _listed():\n    return globals()[\"__all__\"]\n\n\n__dir__ = \
+                    _listed\nfrom pkg import _names\n";
+    assert_eq!(run("assigned", assigned), Vec::<String>::new());
+    // The other module gets a list of its own.
+    let copied = "\n\ndef __dir__():\n    return sorted(__all__)\n\n\nfrom pkg import _names\n";
+    assert_eq!(run("copied", copied), ["pkg.close"]);
+    let joined = "\n\ndef __dir__():\n    if len(__all__) > 3:\n        return [n for n in \
+                  __all__]\n    names = list(globals())\n    names += __all__\n    return \
+                  names\n\n\nfrom pkg import _names\n";
+    assert_eq!(run("joined", joined), ["pkg.close"]);
+    let chosen = "\n\ndef __dir__():\n    return sorted(__all__) if len(__all__) > 3 else \
+                  [*__all__]\n\n\nfrom pkg import _names\n";
+    assert_eq!(run("chosen", chosen), ["pkg.close"]);
+    assert_eq!(run("no_dir", "\n\nfrom pkg import _names\n"), ["pkg.close"]);
+}
+
+#[test]
+fn a_hook_returning_a_class_other_modules_use_serves_the_names_it_tests() {
+    let module = |names: &str| {
+        format!(
+            "class _Engine:\n    pass\n\n\ndef __getattr__(name):\n    if name in \
+             ({names}):\n        return _Engine\n    raise AttributeError(name)\n"
+        )
+    };
+    let rows: [(&str, &str, &[&str]); 2] = [
+        (
+            "used",
+            "from pkg import _Engine\n\nmade = [_Engine]\nmade.append(_Engine())\n",
+            &["pkg.Loader"],
+        ),
+        ("hook_bound", "import pkg\n\npkg.__getattr__ = print\n", &[]),
+    ];
+    for (row, user, gone) in rows {
+        let p = package(&format!("public_api_hook_class_{row}"));
+        p.write("pkg/__init__.py", &module("\"Engine\", \"Loader\""));
+        write_snapshot(&p);
+        p.write("pkg/_user.py", user);
+        p.write("pkg/__init__.py", &module("\"Engine\","));
+        assert_eq!(targets(&p), gone, "{row}");
+    }
+}
+
+#[test]
+fn a_hook_table_another_module_changes_serves_any_name() {
+    const HOOK: &str = "\n\ndef __getattr__(name):\n    if name in _LAZY:\n        from pkg import \
+                        _impl\n\n        return getattr(_impl, name)\n    raise \
+                        AttributeError(name)\n";
+    const IMPL: &str = "class Engine:\n    pass\n\n\nclass Loader:\n    pass\n";
+    let none: &[&str] = &[];
+    let rows = [
+        (
+            "set",
+            "_LAZY = {\"Loader\"}\n",
+            "pkg._LAZY.add(\"Engine\")",
+            none,
+        ),
+        (
+            "dict",
+            "_LAZY = {\"Loader\": 1}\n",
+            "pkg._LAZY[\"Engine\"] = 1",
+            none,
+        ),
+        (
+            "copy",
+            "_LAZY = set((\"Loader\",))\n",
+            "pkg._LAZY.add(\"Engine\")",
+            none,
+        ),
+        // The other module runs before the copy.
+        (
+            "copied_display",
+            "_names = [\"Loader\"]\nfrom pkg import _patch\n\n_LAZY = frozenset(_names)\n",
+            "pkg._names.append(\"Engine\")",
+            none,
+        ),
+        (
+            "read",
+            "_LAZY = {\"Loader\"}\n",
+            "print(sorted(pkg._LAZY))",
+            &["pkg.Engine"],
+        ),
+    ];
+    for (row, table, patch, gone) in rows {
+        let p = package(&format!("public_api_hook_patched_{row}"));
+        p.write("pkg/_impl.py", IMPL);
+        p.write(
+            "pkg/__init__.py",
+            &format!("_LAZY = {{\"Engine\", \"Loader\"}}\n{HOOK}"),
+        );
+        write_snapshot(&p);
+        p.write("pkg/_patch.py", &format!("import pkg\n\n{patch}\n"));
+        p.write(
+            "pkg/__init__.py",
+            &format!("{table}from pkg import _patch\n{HOOK}"),
+        );
+        assert_eq!(targets(&p), gone, "{row}");
+    }
 }

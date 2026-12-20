@@ -516,10 +516,11 @@ pub struct ModuleConstants {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub imported: BTreeSet<String>,
     /// Names fixed as those of the tables above are, bound on every path that finishes the module
-    /// body to a tuple, list, set, or dict display (`FACTS = (Fact("a", 1), Fact("b", 2))`), or
-    /// to the builtin `frozenset` of a set display or `types.MappingProxyType` of a dict display,
-    /// that nothing in the module changes, through any name bound to it (an item added, removed or replaced, the order
-    /// changed): the display's items are what the name holds.
+    /// body to a tuple, list, set, or dict display (`FACTS = (Fact("a", 1), Fact("b", 2))`), to a
+    /// `frozenset`, `set`, `tuple`, or `list` call of a tuple, list, or set display, or to
+    /// `types.MappingProxyType` of a dict display, that nothing in the module changes, through
+    /// any name bound to it (an item added, removed or replaced, the order changed): the
+    /// display's items are what the name holds.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub tables: BTreeSet<String>,
     /// Names fixed as those of the tables above are (bound once, on every path that finishes the
@@ -530,6 +531,11 @@ pub struct ModuleConstants {
     /// display leaves the name out ([`ModuleConstants::mapping_keys`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dict_keys: BTreeMap<String, Vec<String>>,
+    /// The names of [`Self::tables`] bound to a copy of a display other names hold
+    /// (`_LAZY = frozenset(_names)`), each with those names: code another module runs before the
+    /// copy may change the display.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub copied_tables: BTreeMap<String, Vec<String>>,
     /// Names of the builtins the module may rebind: those it stores or deletes as globals, and
     /// all of them when it has a star import.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -602,6 +608,8 @@ pub struct FnIndex<'a> {
     measured: OnceCell<FxHashSet<VarId>>,
     /// The length caps the branches of `f` establish ([`Self::guarded_len`]).
     guards: OnceCell<Vec<LenGuard>>,
+    /// The values its caller knows to be builtin containers ([`Self::with_containers`]).
+    containers: FxHashSet<VarId>,
     /// The branches the code of `f` decides ([`Self::decided`]).
     decided: OnceCell<Decided>,
     /// The blocks every path to another block passes, over the path facts' graph
@@ -786,6 +794,24 @@ const ONE_ITEM_METHODS: &[(&str, usize)] = &[
 /// Methods that add the items of their one argument.
 const ITEMS_METHODS: &[&str] = &["extend", "update"];
 
+/// The methods of a builtin container that only read the items of their arguments: they copy
+/// them into the container or a new one, or compare them.
+const COPYING_METHODS: &[&str] = &[
+    "difference",
+    "difference_update",
+    "extend",
+    "extendleft",
+    "intersection",
+    "intersection_update",
+    "isdisjoint",
+    "issubset",
+    "issuperset",
+    "symmetric_difference",
+    "symmetric_difference_update",
+    "union",
+    "update",
+];
+
 /// How deep [`FnIndex::container_bound`] and [`FnIndex::iter_bound`] may ask each other
 /// (`list(sorted(set(...)))` and the like); past it a size is not fixed.
 const MAX_NESTED_SIZES: u32 = 16;
@@ -812,12 +838,20 @@ impl<'a> FnIndex<'a> {
             sizes: Recursion::default(),
             measured: OnceCell::new(),
             guards: OnceCell::new(),
+            containers: FxHashSet::default(),
             decided: OnceCell::new(),
             block_dominators: OnceCell::new(),
             sign_tests: OnceCell::new(),
             recorded_trips: true,
             unfixed_bound_small: false,
         }
+    }
+
+    /// This index where the values of `containers` are lists, deques, sets, or dicts, by their
+    /// inferred types.
+    pub fn with_containers(mut self, containers: FxHashSet<VarId>) -> Self {
+        self.containers = containers;
+        self
     }
 
     /// This index with the fixed trip counts `f.loops` record decided again from its
@@ -1511,6 +1545,59 @@ impl<'a> FnIndex<'a> {
         }
     }
 
+    /// Whether the one instruction reading the value `v` is a call: a display written in it.
+    fn only_called_with(&self, v: VarId) -> bool {
+        matches!(self.shape.readers(v), [Use::Inst(b, i)]
+            if matches!(self.f.block(*b).insts[*i as usize].kind, InstKind::Call { .. }))
+    }
+
+    /// Whether `v` is a builtin container: a display, a call of the builtin that makes one, or
+    /// one of [`Self::with_containers`].
+    fn is_container(&self, v: VarId) -> bool {
+        self.containers.contains(&v)
+            || match self.source(v).map(|i| &i.kind) {
+                Some(InstKind::AllocBuiltin { .. } | InstKind::DictLiteral { .. }) => true,
+                Some(InstKind::Call {
+                    callee_var, callee, ..
+                }) => matches!(
+                    self.builtin(*callee_var, callee),
+                    Some("dict" | "frozenset" | "list" | "set")
+                ),
+                _ => false,
+            }
+    }
+
+    /// Whether `v` is an object this function makes, whichever path gives it: a container, what
+    /// `sorted` or `dir` gives, a comprehension, or the result of an operator.
+    fn is_new(&self, v: VarId) -> bool {
+        let budget = Budget::of_function("heki_ir::facts::FnIndex::is_new", self.f);
+        let made = |v: VarId| match self.shape.inst(v).map(|i| &i.kind) {
+            Some(InstKind::Copy { .. } | InstKind::BinOp { .. }) => true,
+            Some(InstKind::Call {
+                callee_var, callee, ..
+            }) if matches!(
+                self.builtin(*callee_var, callee),
+                Some("sorted" | "dir" | "tuple")
+            ) =>
+            {
+                true
+            }
+            Some(kind) => kind.comprehension_operands().is_some() || self.is_container(v),
+            None => matches!(self.shape.def(v), Def::Phi(..)),
+        };
+        self.alias_sources(&budget, vec![v]).into_iter().all(made)
+    }
+
+    /// Whether the call of `method` on `recv` only reads the items of its positional argument `i`
+    /// ([`COPYING_METHODS`], `dict.fromkeys(names)`, which keeps its second argument as the value
+    /// of every key).
+    fn copies_argument(&self, recv: VarId, method: &str, i: usize) -> bool {
+        match method {
+            "fromkeys" => i == 0 && self.builtin(Some(recv), "dict").is_some(),
+            _ => COPYING_METHODS.contains(&method) && self.is_container(recv),
+        }
+    }
+
     /// Push the operands of `inst` that it may grow or hand to code that may grow them
     /// (`list_only`: the containers are lists, so an element store by a constant index keeps
     /// their size).
@@ -1558,7 +1645,8 @@ impl<'a> FnIndex<'a> {
                 lhs, rhs, in_place, ..
             } => {
                 if *in_place {
-                    out.extend([*lhs, *rhs]);
+                    out.push(*lhs);
+                    out.extend((!self.is_container(*lhs)).then_some(*rhs));
                 }
             }
             // A mapping proxy has no method that changes the dict it shows.
@@ -1590,6 +1678,7 @@ impl<'a> FnIndex<'a> {
                         args.iter()
                             .enumerate()
                             .filter(|(i, _)| !starred(*dst, *i))
+                            .filter(|(i, _)| !self.copies_argument(*recv, method, *i))
                             .map(|(_, a)| *a),
                     );
                 }
@@ -4430,21 +4519,26 @@ fn module_constants(
         .filter(|(_, _, grows)| *grows)
         .map(|(name, _, _)| name.as_str())
         .collect();
-    let grown_tables: FxHashSet<&str> = match bound.is_empty() {
+    // The displays tables copy, which the body may change before it copies them
+    // (`_names.add("close")`, then `_LAZY = frozenset(_names)`).
+    let copied: FxHashSet<VarId> = (tables.iter())
+        .filter_map(|(_, value, _)| copied_display(&ix, *value))
+        .filter(|display| !ix.only_called_with(*display))
+        .collect();
+    // The tables' values: the body's reads of a table are its value.
+    let targets: FxHashSet<VarId> = (tables.iter())
+        .filter(|(_, _, grows)| *grows)
+        .map(|(_, value, _)| *value)
+        .chain(copied.iter().copied())
+        .collect();
+    let grown = match targets.is_empty() {
         true => FxHashSet::default(),
-        false => {
-            // The tables' values: the body's reads of a table are its value.
-            let targets: FxHashSet<VarId> = (tables.iter())
-                .filter(|(_, _, grows)| *grows)
-                .map(|(_, value, _)| *value)
-                .collect();
-            let grown = ix.changed_of(&bound, &targets);
-            (tables.iter())
-                .filter(|(_, value, grows)| *grows && grown.contains(value))
-                .map(|(name, _, _)| name.as_str())
-                .collect()
-        }
+        false => ix.changed_of(&bound, &targets),
     };
+    let grown_tables: FxHashSet<&str> = (tables.iter())
+        .filter(|(_, value, grows)| *grows && grown.contains(value))
+        .map(|(name, _, _)| name.as_str())
+        .collect();
     let mutable: FxHashSet<&str> = (tables.iter())
         .filter(|(name, _, grows)| *grows && !grown_tables.contains(name.as_str()))
         .map(|(name, _, _)| name.as_str())
@@ -4454,16 +4548,42 @@ fn module_constants(
         false => grown_by_functions(functions, module_fn, &out, &mutable, Change::Contents),
     };
     // Names bound to one display (`FACTS = ALIAS = [...]`) hold one object: a change through
-    // one of them changes the rows of each, and of a mapping proxy of it.
+    // one of them changes the rows of each, of a mapping proxy of it, and of a later copy.
     let changed_objects: FxHashSet<VarId> = (tables.iter())
         .filter(|(name, _, _)| grown_tables.contains(name.as_str()) || changed.contains(name))
         .map(|(_, value, _)| rows_object(&ix, *value))
+        .chain(
+            copied
+                .iter()
+                .copied()
+                .filter(|display| grown.contains(display)),
+        )
         .collect();
     let dict_keys = fixed_dict_keys(&ix, functions, module_fn, &out, keyed);
+    let mut holding: FxHashMap<VarId, Vec<String>> = FxHashMap::default();
+    for inst in (module.blocks.iter().flat_map(|b| &b.insts)).filter(|_| !copied.is_empty()) {
+        if let InstKind::StoreGlobal { name, value } = &inst.kind
+            && let display = ix.shape.copy_root(*value)
+            && copied.contains(&display)
+        {
+            holding.entry(display).or_default().push(name.clone());
+        }
+    }
+    let mut copied_tables: BTreeMap<String, Vec<String>> = (tables.iter())
+        .filter_map(|(name, value, _)| {
+            let names = holding.get(&copied_display(&ix, *value)?)?;
+            Some((name.clone(), names.clone()))
+        })
+        .collect();
     out.tables = (tables.iter())
         .filter(|(_, value, _)| !changed_objects.contains(&rows_object(&ix, *value)))
+        .filter(|(_, value, _)| {
+            copied_display(&ix, *value).is_none_or(|display| !changed_objects.contains(&display))
+        })
         .map(|(name, _, _)| name.clone())
         .collect();
+    copied_tables.retain(|name, _| out.tables.contains(name));
+    out.copied_tables = copied_tables;
     str_tables.retain(|name, _| out.tables.contains(name));
     out.dict_keys = dict_keys;
     out.ints = ints;
@@ -4527,7 +4647,7 @@ pub fn grown_by_functions(
         let index = FnIndex::new(f, constants);
         let grown = match f.is_class_body {
             true => index.changed_or_bound_vars(change),
-            false => index.changed_vars(true, change),
+            false => index.changed_vars(!only_for_dir(functions, module_fn, f), change),
         };
         for (dst, name) in loads {
             if grown.contains(&dst) {
@@ -4536,6 +4656,59 @@ pub fn grown_by_functions(
         }
     }
     changed
+}
+
+/// Whether each call of the module's `__dir__` gives a new object (`return sorted(__all__)`), so
+/// that code changing it changes nothing of the module. `false` where the module may bind the
+/// name to anything but a `def`, or a `def` may return an object something else holds.
+pub fn dir_is_new(
+    functions: &[IrFunction],
+    module_fn: FunctionId,
+    constants: &ModuleConstants,
+) -> bool {
+    let mut defs = functions.iter().filter(|f| f.qualname == "__dir__");
+    let body = &functions[module_fn.0 as usize];
+    let binds_def = |f: &IrFunction| {
+        let shape = FnShape::new(f);
+        (f.blocks.iter().flat_map(|b| &b.insts)).all(|i| match &i.kind {
+            InstKind::StoreGlobal { name, value } if name == "__dir__" => {
+                let made = shape.inst(shape.copy_root(*value)).map(|i| &i.kind);
+                f.id == body.id && matches!(made, Some(InstKind::MakeClosure { .. }))
+            }
+            _ => true,
+        })
+    };
+    defs.clone().next().is_some()
+        && functions.iter().all(binds_def)
+        && defs.all(|f| {
+            let index = FnIndex::new(f, constants);
+            (f.blocks.iter()).all(|b| match b.terminator {
+                Terminator::Return(Some(v)) => index.is_new(v),
+                _ => true,
+            })
+        })
+}
+
+/// Whether `f` is the module's `__dir__`, which no code of the module reads, neither by its name
+/// nor as the object its `def` in the module body makes, which only the name gets: `dir(module)`
+/// calls it, and copies what it returns.
+fn only_for_dir(functions: &[IrFunction], module_fn: FunctionId, f: &IrFunction) -> bool {
+    let named = |i: &Inst| matches!(&i.kind, InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } if name == "__dir__");
+    f.qualname == "__dir__"
+        && !(functions.iter().flat_map(|f| &f.blocks)).any(|b| b.insts.iter().any(named))
+        && (functions.iter().filter(|g| g.id == module_fn)).all(|body| {
+            let shape = FnShape::new(body);
+            (body.blocks.iter().flat_map(|b| &b.insts)).all(|i| match &i.kind {
+                InstKind::MakeClosure { dst, func_id, .. } if *func_id == Some(f.id) => {
+                    let [Use::Inst(b, i)] = shape.readers(*dst) else {
+                        return false;
+                    };
+                    let bound = &body.block(*b).insts[*i as usize].kind;
+                    matches!(bound, InstKind::StoreGlobal { .. })
+                }
+                _ => true,
+            })
+        })
 }
 
 /// The dict displays a stored value is one of, and the string keys any of them holds
@@ -4665,10 +4838,11 @@ fn fixed_dict_keys(
 }
 
 /// Whether `value` is a table display ([`ModuleConstants::tables`]), and if so whether code may
-/// change it: a tuple display (no), a list, set, or dict display (yes), or a call of the builtin
-/// `frozenset` around a set display or of `types.MappingProxyType` around a dict display (no:
-/// the proxy has no method that changes the dict, and a change of the dict through another name
-/// changes the proxy's rows, [`rows_object`]).
+/// change it: a tuple display (no), a list, set, or dict display (yes), a call of a builtin that
+/// copies a tuple, list, or set display into a new collection ([`TableWrapper::Copy`], as that
+/// collection), or of `types.MappingProxyType` around a dict display (no: the proxy has no method
+/// that changes the dict, and a change of the dict through another name changes the proxy's rows,
+/// [`rows_object`]).
 fn table_display(ix: &FnIndex<'_>, value: VarId) -> Option<bool> {
     match &ix.source(value)?.kind {
         InstKind::AllocBuiltin {
@@ -4684,28 +4858,30 @@ fn table_display(ix: &FnIndex<'_>, value: VarId) -> Option<bool> {
             let (arg, wrapper) = table_wrapper(ix, value)?;
             match (wrapper, &ix.source(arg)?.kind) {
                 (
-                    TableWrapper::Frozenset,
+                    TableWrapper::Copy { grows },
                     InstKind::AllocBuiltin {
-                        kind: BuiltinKind::Set,
+                        kind: BuiltinKind::Tuple | BuiltinKind::List | BuiltinKind::Set,
                         ..
                     },
-                )
-                | (TableWrapper::MappingProxy, InstKind::DictLiteral { .. }) => Some(false),
+                ) => Some(grows),
+                (TableWrapper::MappingProxy, InstKind::DictLiteral { .. }) => Some(false),
                 _ => None,
             }
         }
     }
 }
 
-/// A call [`table_display`] reads through: `frozenset` copies its argument, a mapping proxy is
-/// a view of it.
+/// A call [`table_display`] reads through.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TableWrapper {
-    Frozenset,
+    /// A builtin collection made of the items its argument holds when it is called: `frozenset`
+    /// or `tuple`, which no code changes, or `set` or `list`, which code may.
+    Copy { grows: bool },
+    /// A view of its argument.
     MappingProxy,
 }
 
-/// The one argument of the call at `value`, when it calls the builtin `frozenset` or
+/// The one argument of the call at `value`, when it calls a builtin that copies a collection or
 /// `types.MappingProxyType`, imported from `types` (`MappingProxyType({...})`) or read from the
 /// module (`types.MappingProxyType({...})`).
 fn table_wrapper(ix: &FnIndex<'_>, value: VarId) -> Option<(VarId, TableWrapper)> {
@@ -4728,12 +4904,13 @@ fn table_wrapper(ix: &FnIndex<'_>, value: VarId) -> Option<(VarId, TableWrapper)
             star_from: None,
             ..
         } if kwargs.is_empty() && args.len() == 1 => {
-            if ix.builtin(*callee_var, callee) == Some("frozenset") {
-                Some((args[0], TableWrapper::Frozenset))
-            } else {
-                let proxy = callee_var.is_some_and(|c| types_import(c, Some("MappingProxyType")));
-                proxy.then_some((args[0], TableWrapper::MappingProxy))
-            }
+            let wrapper = match ix.builtin(*callee_var, callee) {
+                Some("frozenset" | "tuple") => Some(TableWrapper::Copy { grows: false }),
+                Some("set" | "list") => Some(TableWrapper::Copy { grows: true }),
+                _ => (callee_var.is_some_and(|c| types_import(c, Some("MappingProxyType"))))
+                    .then_some(TableWrapper::MappingProxy),
+            };
+            wrapper.map(|wrapper| (args[0], wrapper))
         }
         InstKind::MethodCall {
             recv,
@@ -4749,8 +4926,16 @@ fn table_wrapper(ix: &FnIndex<'_>, value: VarId) -> Option<(VarId, TableWrapper)
     }
 }
 
+/// The display the collection `value` is a copy of ([`TableWrapper::Copy`]).
+fn copied_display(ix: &FnIndex<'_>, value: VarId) -> Option<VarId> {
+    match table_wrapper(ix, value)? {
+        (display, TableWrapper::Copy { .. }) => Some(ix.shape.copy_root(display)),
+        (_, TableWrapper::MappingProxy) => None,
+    }
+}
+
 /// The object whose items a table bound to `value` holds: the dict a mapping proxy shows, or
-/// the value's own object (`frozenset` made a copy). Names bound to it share its changes
+/// the value's own object (a copy is one, [`copied_display`]). Names bound to it share its changes
 /// (`TABLE = MappingProxyType(backing := {...})`, then `backing.clear()`).
 fn rows_object(ix: &FnIndex<'_>, value: VarId) -> VarId {
     match table_wrapper(ix, value) {
