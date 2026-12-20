@@ -410,3 +410,89 @@ def with_either(client: httpx.Client | None, urls: list[str]):
         "{diags:#?}"
     );
 }
+
+/// Another module changes a table in place through a second name of it (`reg._d["run"] = fast`
+/// after `HANDLERS = _d = {...}`), so a read of `HANDLERS` is no exact report of `slow`; a
+/// table another name only copies (`dict(_d)`) is another object, and stays exact.
+#[test]
+fn a_table_changed_through_another_name_gives_no_exact_report() {
+    let head = "import time\nfrom types import MappingProxyType\n\n\ndef slow():\n    time.sleep(0.3)\n\n\n";
+    let reads = "\n\nasync def main():\n    HANDLERS[\"run\"]()\n\n\nasync def looped():\n    for handler in HANDLERS.values():\n        handler()\n";
+    let list_reads = reads.replace("[\"run\"]", "[0]").replace(".values()", "");
+    let cases = [
+        (
+            "chain",
+            "HANDLERS = _d = {\"run\": slow}",
+            "reg._d[\"run\"] = fast",
+            "heuristic",
+        ),
+        (
+            "copy",
+            "_d = {\"run\": slow}\nHANDLERS = _d",
+            "reg._d[\"run\"] = fast",
+            "heuristic",
+        ),
+        (
+            "proxy",
+            "_d = {\"run\": slow}\nHANDLERS = MappingProxyType(_d)",
+            "reg._d[\"run\"] = fast",
+            "heuristic",
+        ),
+        (
+            "list",
+            "HANDLERS = _d = [slow]",
+            "reg._d[0] = fast",
+            "heuristic",
+        ),
+        (
+            "listcopy",
+            "_d = [slow]\nHANDLERS = list(_d)",
+            "reg._d[0] = fast",
+            "exact",
+        ),
+        (
+            "both",
+            "HANDLERS = _d = {\"run\": slow}",
+            "reg._d[\"run\"] = fast\nreg.HANDLERS[\"x\"] = fast",
+            "heuristic",
+        ),
+        (
+            "update",
+            "HANDLERS = _d = {\"run\": slow}",
+            "reg._d.update(run=fast)",
+            "heuristic",
+        ),
+        (
+            "newdict",
+            "_d = {\"run\": slow}\nHANDLERS = dict(_d)",
+            "reg._d[\"run\"] = fast",
+            "exact",
+        ),
+        (
+            "rebound",
+            "HANDLERS = _d = {\"run\": slow}",
+            "reg._d = {}",
+            "exact",
+        ),
+    ];
+    for (name, binding, store, certainty) in cases {
+        let p = Project::new(&format!("table_through_name_{name}"));
+        p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+            .write(
+                "reg/__init__.py",
+                &match name {
+                    "list" | "listcopy" => format!("{head}{binding}{list_reads}"),
+                    _ => format!("{head}{binding}{reads}"),
+                },
+            )
+            .write(
+                "app.py",
+                &format!("import reg\n\n\ndef fast():\n    pass\n\n\n{store}\n"),
+            );
+        let (code, stdout, stderr) = p.check(&["--select", "EFF101", "--output-format", "json"]);
+        assert!(code == 0 || code == 1, "{name}: {stdout}{stderr}");
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let exact = diags.iter().filter(|d| d["certainty"] == "exact").count();
+        assert_eq!(exact > 0, certainty == "exact", "{name}: {diags:#?}");
+    }
+}
