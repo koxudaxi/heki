@@ -9,6 +9,7 @@ rules given here.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import build_docs
@@ -44,6 +45,16 @@ def test_an_exact_rule_needs_no_false_claim_in_its_census_and_holdout_run(
         }
     ]
     assert build_docs.uncertified_exact_rules(rules) == stale
+
+
+def test_heki_runs_without_the_variables_of_the_shell(monkeypatch: pytest.MonkeyPatch) -> None:
+    names = ("DOCS_TEST", "GITHUB_ACTIONS", "HEKI_NO_CACHE", "HEKI_OUTPUT_FORMAT")
+    for name in names:
+        monkeypatch.setenv(name, "true")
+    code = f"import os; print(*(n for n in {names} if n in os.environ))"
+    python = Path(sys.executable)
+    assert build_docs.run(python, "-c", code) == "DOCS_TEST\n"
+    assert build_docs.run_in_project(python, {}, ["-c", code]).stdout == "DOCS_TEST\n"
 
 
 def test_an_exact_rule_without_a_certification_fails_and_a_heuristic_one_needs_none() -> None:

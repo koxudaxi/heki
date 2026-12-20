@@ -170,8 +170,20 @@ def shown(path: Path) -> str:
     return path.relative_to(ROOT).as_posix()
 
 
+def user_environment() -> dict[str, str]:
+    """The environment without what changes heki's output: its own variables (`--help` prints
+    the value of one that is set) and `GITHUB_ACTIONS`, which chooses an output format."""
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if name != "GITHUB_ACTIONS" and not name.startswith("HEKI_")
+    }
+
+
 def run(heki: Path, *args: str) -> str:
-    out = subprocess.run([str(heki), *args], capture_output=True, text=True, check=False)
+    out = subprocess.run(
+        [str(heki), *args], capture_output=True, text=True, check=False, env=user_environment()
+    )
     if out.returncode != 0:
         sys.exit(f"`heki {' '.join(args)}` failed ({out.returncode}):\n{out.stderr}")
     return out.stdout
@@ -414,11 +426,8 @@ def example_files(
 
 
 def run_in_project(heki: Path, files: dict[str, str], args: list[str]) -> subprocess.CompletedProcess:
-    """`heki <args>` in a new project holding `files` (and a `pyproject.toml`), as from a terminal:
-    without the variables that choose `heki check`'s output format (`GITHUB_ACTIONS` is set in
-    CI)."""
-    chosen_format = {"GITHUB_ACTIONS", "HEKI_OUTPUT_FORMAT"}
-    terminal = {k: v for k, v in os.environ.items() if k not in chosen_format}
+    """`heki <args>` in a new project holding `files` (and a `pyproject.toml`), as from a terminal
+    ([`user_environment`])."""
     with tempfile.TemporaryDirectory() as directory:
         project = Path(directory)
         files = {"pyproject.toml": '[project]\nname = "t"\n', **files}
@@ -431,7 +440,7 @@ def run_in_project(heki: Path, files: dict[str, str], args: list[str]) -> subpro
             cwd=project,
             encoding="utf-8",
             check=False,
-            env=terminal,
+            env=user_environment(),
         )
 
 
