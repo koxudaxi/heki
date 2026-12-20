@@ -7153,7 +7153,7 @@ impl ProjectDecls {
     }
 
     /// The members the project's modules take off a class ([`TakenRead`]), each with the read and
-    /// its module: the method the read finds ([`Self::method_held`]), by the name and the class
+    /// its module: each method the read may find ([`Self::methods_held`]), by the name and the class
     /// defining it, or any member of the class read from, by an empty name.
     fn members_taken(&self) -> impl Iterator<Item = (String, String, &TakenRead, &ModuleDecls)> {
         let reads = self.modules.values().flat_map(|m| {
@@ -7163,30 +7163,43 @@ impl ProjectDecls {
                 .flat_map(|s| s.taken_reads.iter().chain(&s.taken_by_type));
             reads.map(move |read| (m, read))
         });
-        reads.filter_map(|(m, read)| {
+        reads.flat_map(|(m, read)| {
             let holder = self.canonical(&read.holder);
-            if read.name.is_empty() {
-                return Some((String::new(), holder, read, &**m));
-            }
-            let method = self.method_held(holder, &read.name)?;
-            let name = mangling::member_name(&method.qualname).into_owned();
-            Some((name, class_of(&method), read, &**m))
+            let held = match read.name.is_empty() {
+                true => vec![(String::new(), holder)],
+                false => (self.methods_held(holder, &read.name).iter())
+                    .map(|k| (mangling::member_name(&k.qualname).into_owned(), class_of(k)))
+                    .collect(),
+            };
+            (held.into_iter()).map(move |(name, holder)| (name, holder, read, &**m))
         })
     }
 
-    /// The method reading `name` off the class `class` finds along its MRO, through the names
+    /// The methods reading `name` off the class `class` may find along its MRO, through the names
     /// class bodies bind to a method: of the same class or of one of its module (`export_data =
     /// export`, [`Self::own_binding`]), or of a class of another module ([`Self::class_alias`]).
-    fn method_held(&self, mut class: String, name: &str) -> Option<FuncKey> {
-        let mut name = name.to_owned();
+    /// A class defining the name on some paths only leaves the next one on the others
+    /// ([`Lookup::candidates`]). Where the module stores the name on a class past its body
+    /// (`Store.export = skip`, [`ClassDecl::class_stores`]), a read that ran before found what the
+    /// bodies define.
+    fn methods_held(&self, mut class: String, name: &str) -> Vec<FuncKey> {
+        let (mut name, mut held) = (name.to_owned(), Vec::new());
         for _ in 0..MAX_ALIAS_CHASE {
-            let Some((named, _)) = self.class_alias(&class, &name, Asker::Tests) else {
+            let named = self.class_alias(&class, &name, Asker::Tests);
+            let stored = |c: &String| {
+                self.class(c)
+                    .is_some_and(|d| d.class_stores.contains_key(&name))
+            };
+            if named.is_none() || self.mro(&class).iter().any(stored) {
+                let lookup = self.first_lookup(&class, &name, false, Chase::Reexports);
+                held.extend(lookup.candidates().cloned());
+            }
+            let Some((of, attr)) = named.as_ref().and_then(|(n, _)| n.rsplit_once('.')) else {
                 break;
             };
-            let (of, attr) = named.rsplit_once('.')?;
             (class, name) = (self.canonical(of), attr.to_owned());
         }
-        self.mro_method(&class, &name)
+        held
     }
 
     /// The members, by name and holder, that a method some object outside its own family runs
@@ -7226,15 +7239,14 @@ impl ProjectDecls {
             let taken = (self.taken_members.iter())
                 .flat_map(|(name, by_holder)| by_holder.iter().map(move |(h, t)| (name, h, t)));
             let borrowed = taken.flat_map(|(name, holder, takers)| {
-                let outside = |method: &&FuncKey| {
-                    let owner = class_of(method);
+                let outside = |class: &str| {
                     (takers.iter())
-                        .any(|t| stores::sees(t.by, asker) && self.runs_outside(t, &owner))
+                        .any(|t| stores::sees(t.by, asker) && self.runs_outside(t, class))
                 };
-                found(holder, name)
-                    .into_iter()
-                    .filter(outside)
-                    .collect::<Vec<_>>()
+                // A taker deriving from the holder derives from each class the lookup passes.
+                let methods = outside(holder).then(|| found(holder, name));
+                let methods = methods.into_iter().flatten();
+                (methods.filter(|m| outside(&class_of(m)))).collect::<Vec<_>>()
             });
             let handed = |method: &FuncKey| {
                 (handing[method].iter()).filter(|(_, _, by)| stores::sees(*by, asker))
@@ -10554,14 +10566,24 @@ impl ProjectDecls {
 
     /// Whether storing or deleting `attr` on a value of the project class `class` raises instead
     /// of writing, on the class and on each project subclass the code `asker` names
-    /// ([`Self::instance_refuses`]). `object.__setattr__` gets past the class's own refusal, so
-    /// this is the answer for a plain store, `setattr` and `delattr` only.
+    /// ([`Self::instance_refuses`]). A base of the class that is one candidate
+    /// ([`ClassDecl::candidate_bases`]) proves nothing; a subclass read through one derives from
+    /// the class where a value of it is meant. `object.__setattr__` gets past the class's own
+    /// refusal, so this is the answer for a plain store, `setattr` and `delattr` only.
     pub fn store_raises(&self, class: &str, attr: &str, asker: Asker) -> bool {
         let class = self.canonical(class);
         self.is_project_class(&class)
+            && !self.passes_candidate_base(&self.mro(&class))
             && self.instance_refuses(&class, attr, asker)
             && (self.subclasses_of(&class, asker).iter())
                 .all(|c| self.instance_refuses(c, attr, asker))
+    }
+
+    /// Whether a class of `mro` has a base that is one candidate
+    /// ([`ClassDecl::candidate_bases`]): what comes after it may be no base of it.
+    fn passes_candidate_base(&self, mro: &[String]) -> bool {
+        let mut decls = mro.iter().filter_map(|c| self.class(c));
+        decls.any(|d| !d.candidate_bases.is_empty())
     }
 
     /// Whether storing or deleting `attr` on an instance of exactly the canonical project class

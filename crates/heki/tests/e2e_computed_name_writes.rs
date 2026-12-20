@@ -1244,3 +1244,44 @@ fn an_attribute_without_an_annotation_may_hold_a_function_whatever_the_code_stor
         }
     }
 }
+
+/// An annotation names one candidate where the module may bind its name to another class before
+/// it counts, and so does the base a class takes it from: the attribute may hold a function,
+/// though `partial` is none. A class that is a `Parser` only where its base is one keeps the
+/// annotation of `Parser`.
+#[test]
+fn an_attribute_declared_by_an_import_bound_again_may_hold_a_function() {
+    let base = "from functools import partial\n\n\nclass Base:\n    def __init__(self, handler) -> None:\n        self.held: partial = handler\n";
+    let write = "import inspect\n\n\ndef f(obj):\n    for name, value in inspect.getmembers(obj, inspect.isfunction):\n        setattr(obj, name, value)  # listed\n";
+    let own = "from functools import partial as Handler\n\n{again}\n\nclass Parser:\n    def __init__(self, handler) -> None:\n        self.held: Handler = handler\n";
+    let taken =
+        "from pkg.base import Base as Handler\n\n{again}\n\nclass Parser(Handler):\n    pass\n";
+    let loud = "import importlib\nimport os\n\nfrom pkg.parser import Parser\n\nif os.environ.get(\"HANDLERS\"):\n    Parser = importlib.import_module(os.environ[\"HANDLERS\"]).Parser\n\n\nclass Loud(Parser):\n    pass\n";
+    let again = "if os.environ.get(\"HANDLERS\"):\n    Handler = importlib.import_module(os.environ[\"HANDLERS\"]).Handler\n";
+    for (name, parser, again, reported) in [
+        ("own", own, "", false),
+        ("own_bound_again", own, again, true),
+        ("taken", taken, "", false),
+        ("taken_bound_again", taken, again, true),
+        ("declared_in_the_family", own, "", false),
+    ] {
+        let parser = format!(
+            "import importlib\nimport os\n{}",
+            parser.replace("{again}", again)
+        );
+        let loud = match name {
+            "declared_in_the_family" => loud,
+            _ => "",
+        };
+        assert_reported_lines(
+            ("declared_by", name, "pkg.parser.Parser.held"),
+            &[
+                ("pkg/base.py", base),
+                ("pkg/parser.py", &parser),
+                ("pkg/loud.py", loud),
+                ("pkg/m.py", write),
+            ],
+            |text| reported && text.ends_with("  # listed"),
+        );
+    }
+}

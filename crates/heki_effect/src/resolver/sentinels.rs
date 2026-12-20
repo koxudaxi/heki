@@ -559,35 +559,59 @@ impl<'a> MemberReads<'a> {
         Some(self.shape.copy_root(*dict))
     }
 
-    /// The class `kind` makes of the namespace `v`, where it is a call `type(name, bases, v)` whose
-    /// bases the code names.
+    /// The class `kind` makes of the namespace `v`, where it is a call `type(name, bases, v)`: any
+    /// class where the code does not name the bases.
     fn made_class(&self, v: VarId, kind: &InstKind) -> Option<Taker> {
         let call = (self.call(kind)).filter(|c| c.callee.as_deref() == Some("type"))?;
         let [_, bases, namespace] = call.args else {
             return None;
         };
-        match &self.shape.inst(self.shape.copy_root(*bases))?.kind {
-            InstKind::AllocBuiltin { elems, .. } if *namespace == v => {
-                let bases = elems.iter().map(|b| self.path(*b));
-                Some(Taker::Made(bases.collect::<Option<_>>()?))
+        let of = self.shape.inst(self.shape.copy_root(*bases));
+        let bases = match of.map(|i| &i.kind) {
+            Some(InstKind::AllocBuiltin { elems, .. }) => {
+                elems.iter().map(|b| self.path(*b)).collect()
             }
             _ => None,
-        }
+        };
+        (*namespace == v).then(|| bases.map_or(Taker::Any, Taker::Made))
     }
 
-    /// Whether a call in the module makes a class of a namespace: `type(name, bases, namespace)`,
-    /// `types.new_class(name, bases, {}, body)`, or a metaclass calling `super().__new__`.
+    /// Whether a call in the module makes a class of a namespace it may be given: `type(name,
+    /// bases, namespace)`, `types.new_class(name, bases, {}, body)`, or a metaclass calling
+    /// `super().__new__`. A dict written in the call (`type(name, (Exception,), {})`) is none
+    /// another statement fills, unless it takes what one holds (`{**d}`, `{"run": d[name]}`).
     fn makes_classes(&self) -> bool {
+        let given = |shape: &FnShape<'_>, namespace: VarId| {
+            let item = |v: VarId| {
+                matches!(
+                    shape.inst(shape.copy_root(v)).map(|i| &i.kind),
+                    Some(InstKind::SubscriptLoad { .. } | InstKind::MethodCall { .. })
+                )
+            };
+            let takes = |e: &DictEntry| match e {
+                DictEntry::KeyValue { value, .. } => item(*value),
+                DictEntry::Unpack { .. } => true,
+            };
+            !(shape.inst(namespace)).is_some_and(|i| {
+                matches!(&i.kind, InstKind::DictLiteral { entries, .. }
+                    if !entries.iter().any(takes) && shape.readers(namespace).len() == 1)
+            })
+        };
         *self.classes_made.get_or_init(|| {
-            let blocks = self.input.ir.functions.iter().flat_map(|f| &f.blocks);
-            blocks.flat_map(|b| &b.insts).any(|i| match &i.kind {
-                InstKind::Call { callee, args, .. } => {
-                    callee == "new_class" || (callee == "type" && args.len() == 3)
-                }
-                InstKind::MethodCall { method, args, .. } => {
-                    method == "new_class" || (method == "__new__" && args.len() == 4)
-                }
-                _ => false,
+            self.input.ir.functions.iter().any(|f| {
+                let shape = OnceCell::new();
+                let given = |v| given(shape.get_or_init(|| FnShape::new(f)), v);
+                let mut insts = f.blocks.iter().flat_map(|b| &b.insts);
+                insts.any(|i| match &i.kind {
+                    InstKind::Call { callee, args, .. } => {
+                        callee == "new_class"
+                            || (callee == "type" && args.len() == 3 && given(args[2]))
+                    }
+                    InstKind::MethodCall { method, args, .. } => {
+                        method == "new_class" || (method == "__new__" && args.len() == 4)
+                    }
+                    _ => false,
+                })
             })
         })
     }

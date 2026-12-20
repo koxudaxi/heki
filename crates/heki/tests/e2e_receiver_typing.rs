@@ -3831,3 +3831,110 @@ fn a_field_of_a_named_tuple_call_takes_no_store() {
         TUPLE_ROWS,
     );
 }
+
+/// Classes refusing a store of `n` in three ways, and classes deriving from them by a name the
+/// module may have bound to another class before the class statement.
+const REFUSING_BASES: &str = r#"from collections import namedtuple
+from dataclasses import dataclass
+
+from pydantic import BaseModel, Field
+
+
+class Pair(namedtuple("PairBase", "n")):
+    pass
+
+
+class Model(BaseModel):
+    n: int = Field(0, frozen=True)
+
+
+@dataclass(frozen=True)
+class Frozen:
+    n: int = 0
+"#;
+const BASES_BOUND_AGAIN: &str = r#"import importlib
+import os
+
+from pkg.refusing import Frozen, Model, Pair
+from pkg.refusing import Frozen as AnyFrozen
+from pkg.refusing import Model as AnyModel
+from pkg.refusing import Pair as AnyPair
+
+if name := os.environ.get("RECORDS"):
+    AnyFrozen = importlib.import_module(name).Frozen
+    AnyModel = importlib.import_module(name).Model
+    AnyPair = importlib.import_module(name).Pair
+
+
+class OfFrozen(Frozen):
+    pass
+
+
+class OfModel(Model):
+    pass
+
+
+class OfPair(Pair):
+    pass
+
+
+class OfAnyFrozen(AnyFrozen):
+    pass
+
+
+class OfAnyModel(AnyModel):
+    pass
+
+
+class OfAnyPair(AnyPair):
+    pass
+
+
+class Below(OfAnyPair):
+    pass
+"#;
+
+/// A class whose base is one candidate may take the store the candidate refuses, and so may a
+/// class below it. A value typed as the refusing class itself refuses it: one of a class the
+/// candidate leads to derives from it.
+#[test]
+fn a_base_that_is_one_candidate_refuses_no_store() {
+    let mut uses = String::from("from pkg import deriving, refusing\n");
+    let (mut targets, mut expected) = (Vec::new(), BTreeSet::new());
+    for (class, writes) in [
+        ("refusing.Frozen", false),
+        ("refusing.Model", false),
+        ("refusing.Pair", false),
+        ("deriving.OfFrozen", false),
+        ("deriving.OfModel", false),
+        ("deriving.OfPair", false),
+        ("deriving.OfAnyFrozen", true),
+        ("deriving.OfAnyModel", true),
+        ("deriving.OfAnyPair", true),
+        ("deriving.Below", true),
+    ] {
+        let name = class.replace('.', "_");
+        uses.push_str(&format!(
+            "\n\ndef use_{name}(s: {class}) -> None:\n    s.n = 1\n"
+        ));
+        targets.push(format!("\"pkg.{class}.n\""));
+        if writes {
+            expected.insert((format!("use_{name}"), "MUT201".to_owned()));
+        }
+    }
+    let p = Project::new("candidate_bases_refuse_nothing");
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+             [[tool.heki.write-owners]]\nname = \"values\"\ntargets = [{}]\n\
+             allowed-writers = [\"pkg.deriving\"]\n",
+            targets.join(", ")
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/refusing.py", REFUSING_BASES)
+    .write("pkg/deriving.py", BASES_BOUND_AGAIN)
+    .write("pkg/uses.py", &uses);
+    assert_eq!(reported(&p, &[], "pkg/uses.py"), expected);
+}

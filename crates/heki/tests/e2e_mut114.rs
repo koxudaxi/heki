@@ -6875,6 +6875,29 @@ const TAKEN_ELSEWHERE: &[(&str, &str, &str)] = &[
         "",
         "class Live:\n    export, label = Store.export, \"live\"\n\n    def rows(self, key):\n        return [key]\n",
     ),
+    // The module stores another function under the name once the class body has read it.
+    (
+        "pkg/replaced_after.py",
+        "",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n    export = Store.export\n\n\ndef skip(self):\n    pass\n\n\nStore.export = skip\n",
+    ),
+    // A class body reading it off a subclass that overrides it on one platform, for type checkers
+    // alone, or by a method handing its `self` on there.
+    (
+        "pkg/platform.py",
+        "import sys\n",
+        "class Local(Store):\n    if sys.platform == \"win32\":\n\n        def export(self):\n            pass\n\n\nclass Live:\n    def rows(self, key):\n        return [key]\n\n    export = Local.export\n",
+    ),
+    (
+        "pkg/type_checking.py",
+        "from typing import TYPE_CHECKING\n",
+        "class Local(Store):\n    if TYPE_CHECKING:\n\n        def export(self):\n            pass\n\n\nclass Live:\n    def rows(self, key):\n        return [key]\n\n    export = Local.export\n",
+    ),
+    (
+        "pkg/platform_handed_on.py",
+        "import sys\n",
+        "class Local(Store):\n    if sys.platform == \"win32\":\n\n        def export(self):\n            Store.export(self)\n\n\nclass Live:\n    def rows(self, key):\n        return [key]\n\n    export = Local.export\n",
+    ),
     // A class binding an override that hands its `self` on to the method.
     (
         "pkg/handed_on.py",
@@ -6977,6 +7000,18 @@ const TAKEN_ELSEWHERE: &[(&str, &str, &str)] = &[
         "",
         "def make(namespace):\n    return type(\"Made\", (), namespace)\n\n\nmake({\"export\": Store.export})\n",
     ),
+    // The namespace takes the items of a dict holding it.
+    (
+        "pkg/type_unpacked.py",
+        "",
+        "HANDLERS = {\"export\": Store.export}\n\n\ndef make(name):\n    return type(name, (), {**HANDLERS})\n",
+    ),
+    // It takes one item of it.
+    (
+        "pkg/type_item.py",
+        "",
+        "class Live:\n    def rows(self, key):\n        return [key]\n\n\nHANDLERS = {\"export\": Store.export}\nMade = type(\"Made\", (Live,), {\"export\": HANDLERS[\"export\"]})\n",
+    ),
     // `types.new_class` hands the namespace to a function.
     (
         "pkg/new_class.py",
@@ -7070,6 +7105,11 @@ const NAMED_IN_FAMILY: &[(&str, &str)] = &[
         "pkg/family_dict.py",
         "HANDLERS = {\"export\": Store.export}\nprint(type(HANDLERS))\n",
     ),
+    // And in one whose classes are made of a dict written in the call.
+    (
+        "pkg/family_dict_beside_type.py",
+        "HANDLERS = {\"export\": Store.export}\n\n\ndef error_type(name):\n    return type(name, (Exception,), {\"code\": 1})\n",
+    ),
     // `__get__` binding an instance of the class.
     ("pkg/family_get.py", "Store.export.__get__(Store())()\n"),
     // `__get__` binding nothing, as a read off the class does.
@@ -7081,6 +7121,11 @@ const NAMED_IN_FAMILY: &[(&str, &str)] = &[
     (
         "pkg/family_other_alias.py",
         "class Mixin:\n    def label(self):\n        return \"mixin\"\n\n    title = label\n\n\nclass Other:\n    name = Mixin.title\n",
+    ),
+    // A class body reads the override a subclass has on every path.
+    (
+        "pkg/family_overridden.py",
+        "class Local(Store):\n    def export(self):\n        pass\n\n\nclass Live:\n    def rows(self, key):\n        return [key]\n\n    export = Local.export\n",
     ),
     // `type()` makes a class deriving from the class.
     (
@@ -7237,9 +7282,11 @@ fn mut114_a_method_code_hands_a_receiver_of_another_class_has_an_open_receiver()
         ("pkg/dotted_store.py", 10, "heuristic"),
         ("pkg/family_alias.py", 10, "exact"),
         ("pkg/family_dict.py", 10, "exact"),
+        ("pkg/family_dict_beside_type.py", 10, "exact"),
         ("pkg/family_get.py", 10, "exact"),
         ("pkg/family_get_none.py", 10, "exact"),
         ("pkg/family_other_alias.py", 10, "exact"),
+        ("pkg/family_overridden.py", 10, "exact"),
         ("pkg/family_type.py", 10, "exact"),
         ("pkg/family_type_indirect.py", 10, "exact"),
         ("pkg/family_type_items.py", 10, "exact"),
@@ -7263,17 +7310,23 @@ fn mut114_a_method_code_hands_a_receiver_of_another_class_has_an_open_receiver()
         ("pkg/partial_called.py", 11, "heuristic"),
         ("pkg/partial_live.py", 11, "heuristic"),
         ("pkg/patched_store.py", 10, "heuristic"),
+        ("pkg/platform.py", 11, "heuristic"),
+        ("pkg/platform_handed_on.py", 11, "heuristic"),
         ("pkg/private_store.py", 10, "heuristic"),
+        ("pkg/replaced_after.py", 10, "heuristic"),
         ("pkg/set_store.py", 10, "heuristic"),
         ("pkg/starred.py", 10, "heuristic"),
         ("pkg/static_copy.py", 10, "heuristic"),
         ("pkg/stored.py", 10, "heuristic"),
         ("pkg/type_bases.py", 10, "heuristic"),
         ("pkg/type_bases_read.py", 10, "heuristic"),
+        ("pkg/type_checking.py", 11, "heuristic"),
         ("pkg/type_filled.py", 10, "heuristic"),
         ("pkg/type_helper.py", 10, "heuristic"),
+        ("pkg/type_item.py", 10, "heuristic"),
         ("pkg/type_namespace.py", 10, "heuristic"),
         ("pkg/type_spread.py", 10, "heuristic"),
+        ("pkg/type_unpacked.py", 10, "heuristic"),
         ("pkg/typed_receiver.py", 10, "heuristic"),
     ];
     let diags = diagnostics(&p, &["--select", "MUT114"]);
