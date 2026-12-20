@@ -19603,6 +19603,8 @@ const WF_GEN: &str = "from pkg.wf_spec import METHODS\n\n\ndef emit(schema):\n  
 const WF_STATS: &str = "_METHODS = (\"get\", \"put\", \"query\")\n\n\ndef schemas(doc):\n    for item in doc[\"paths\"].values():\n        for method, operation in item.items():\n            if method in _METHODS:\n                yield operation[\"schema\"]\n";
 const WF_STATS_PRED: &str = "from pkg.wf_pred import wanted\n\n\ndef schemas(doc):\n    for item in doc[\"paths\"].values():\n        for method, operation in item.items():\n            if wanted(method, operation):\n                yield operation[\"schema\"]\n";
 const WF_PRED: &str = "def wanted(method, operation):\n    return method in (\"get\", \"put\", \"query\") and isinstance(operation, dict)\n";
+const WF_PRED_WRAPS: &str = "from pkg.wf_base import listed\n\n\ndef wanted(method, operation):\n    return listed(method)\n";
+const WF_BASE: &str = "def listed(method):\n    return method in (\"get\", \"put\", \"query\")\n";
 const WF_PRED_ANY: &str =
     "def wanted(method, operation):\n    return isinstance(operation, dict) and bool(method)\n";
 
@@ -19612,6 +19614,8 @@ const WF_PRED_ANY: &str =
 /// mirror's. Between, the home's test changes its text and keeps its place: the report in the
 /// mirror's module quotes the new text. Then the mirror tests the methods through a predicate of
 /// a fourth module, beside a type test, and the predicate stops testing them and starts again.
+/// Last the predicate returns the result of one in a fifth module, which loses a member and gains
+/// it again: an edit two calls away from the mirror moves its report.
 fn steps_walk_filters() -> Vec<Step> {
     vec![
         Step::new(
@@ -19657,6 +19661,24 @@ fn steps_walk_filters() -> Vec<Step> {
             vec![save("pkg/wf_pred.py", WF_PRED)],
         )
         .absent(&[("pkg/wf_stats.py", "MUT209")]),
+        Step::new(
+            "the predicate returns the result of one in another module",
+            vec![
+                Action::Create("pkg/wf_base.py", WF_BASE.to_owned()),
+                save("pkg/wf_pred.py", WF_PRED_WRAPS),
+            ],
+        )
+        .absent(&[("pkg/wf_stats.py", "MUT209")]),
+        Step::new(
+            "the predicate in the other module loses a member",
+            vec![save("pkg/wf_base.py", &WF_BASE.replace(", \"query\"", ""))],
+        )
+        .present(&[("pkg/wf_base.py", "MUT209")]),
+        Step::new(
+            "the predicate in the other module gains it again",
+            vec![save("pkg/wf_base.py", WF_BASE)],
+        )
+        .absent(&[("pkg/wf_base.py", "MUT209"), ("pkg/wf_stats.py", "MUT209")]),
     ]
 }
 

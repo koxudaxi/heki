@@ -146,6 +146,9 @@ places it compares, where the mirror iterates the same keys or items:
   `item.get("in") == "header"`), or call the same function with the same constant arguments.
 - A function that only returns a test of what it is handed (`return key.startswith("x-")`) is
   compared by that test.
+- A function that does nothing but return the result of one call (`return is_extension(key)`,
+  `return not self._skip(key)`) is that call, through any number of such functions. Two walks
+  testing the result of the same call with the same arguments make the same filter.
 - A test of membership (`key in METHODS`, `key in ("get", "put")`) is compared by its members: a
   constant of another name with the same members, or with more, is the same filter. One with
   fewer members is reported with the members it lacks, at the mirror's test:
@@ -223,6 +226,19 @@ mirrors = [{ function = "pkg.report.measure", arguments = { kind = "openapi", sc
   the literals the function adds to it before the test (`add`, `append`, `extend` or `+=` with a
   display) and leaves out those `-` takes away with a display (`{1, 2, 3} - {3}`). What a
   function the set is handed to adds, and what `discard` or `remove` takes away, is not seen.
+- Whether a test is of a key, of its item, or of a changed copy of the key (`key.lower()`,
+  `key.strip()`): they have one place, so `is_extension(key.lower())` in the home and
+  `is_extension(key)` in the mirror are the same filter.
+- What else a function returns beside the tests heki reads in it
+  (`return is_extension(key) and len(key) > 2`). So when the home tests through a function that
+  only returns another one's result (`def skip(key): return is_extension(key)`), a mirror that
+  writes the test of `is_extension` out is reported. Call one of the functions in both walks.
+- A function that does more than return one call (`return bool(is_extension(key))`, a branch, a
+  changed argument), and a call that may run several functions (a method a subclass overrides, a
+  function defined once per version): they are not followed to the call they return.
+- A call with an argument heki does not know: a module's constant, a function taking `*args` or
+  `**kwargs`, or a method of an object that is not the walk's own `self`. It is not compared with
+  another call of the function.
 - Whether a filter keeps or skips the items it selects: `key == "get"` and `key != "get"`, `and`
   and `or`, are the same filter.
 - Which branch runs for a given document: conditions on anything but the constants of `arguments`

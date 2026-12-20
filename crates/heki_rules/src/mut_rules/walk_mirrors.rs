@@ -13,14 +13,15 @@
 //! the same test, at the same place below them, or is reported where it reads them. The
 //! mirror's tests of one place count together: their members, prefixes and suffixes make one
 //! set each, whatever joins the tests. A test of membership whose members the mirror's tests
-//! lack is reported with the members it lacks. No filter is compared at or below a place the
-//! mirror misses.
+//! lack is reported with the members it lacks. A filter the home makes by testing a call's result
+//! is also made by a mirror testing the result of the same call, each through any functions that
+//! only return it. No filter is compared at or below a place the mirror misses.
 
 use super::{FunctionMatcher, Overrides};
 use crate::{CheckContext, RuleConfigError};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
-use heki_effect::walks::{FilterTest, Step, WalkSite, WalkStart, Walked, Walks};
+use heki_effect::walks::{FilterTest, Step, TestedCall, WalkSite, WalkStart, Walked, Walks};
 use heki_effect::walks::{argument_fact, place_text};
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
 use heki_env::{HekiConfig, WalkEntry, WalkMirrorRule};
@@ -157,13 +158,13 @@ fn start_in(
 }
 
 /// What the walks of `entry` reach together.
-fn walk_entry(
-    walks: &Walks<'_>,
+fn walk_entry<'i>(
+    walks: &Walks<'i>,
     decls: &ProjectDecls,
     rule: &str,
     entry: &WalkEntry,
     funcs: &[FuncKey],
-) -> Result<Walked, RuleConfigError> {
+) -> Result<Walked<'i>, RuleConfigError> {
     let mut walked = Walked::default();
     for func in funcs {
         if let Some(start) = start_of(decls, rule, entry, func)? {
@@ -203,7 +204,7 @@ struct ReachedNode<'w> {
 }
 
 impl<'w> Reached<'w> {
-    fn new(mirror: &'w Walked, handed: &'w [Vec<Step>]) -> Self {
+    fn new(mirror: &'w Walked<'w>, handed: &'w [Vec<Step>]) -> Self {
         let mut tree = Reached {
             nodes: vec![ReachedNode::default()],
         };
@@ -220,7 +221,11 @@ impl<'w> Reached<'w> {
             let n = tree.insert(place);
             tree.nodes[n].deep = true;
         }
-        for ((tested, test), site) in &mirror.filters {
+        let filters = mirror
+            .filters
+            .iter()
+            .map(|(test, filter)| (test, &filter.at));
+        for ((tested, test), site) in filters.chain(&mirror.also) {
             if let Some((anchor, below)) = anchor_of(tested) {
                 let n = tree.insert(anchor);
                 tree.nodes[n].tests.push((below, test, site));
@@ -280,6 +285,20 @@ fn walk_units(index: &ProjectIndex) -> usize {
     facts
         .map(|w| 1 + w.reads.len() + w.calls.len() + w.filters.len())
         .sum()
+}
+
+/// Whether heki knows every argument of a call: two such calls with the same arguments give the
+/// same result. A function taking `*args` or `**kwargs` may receive others.
+fn is_known(call: &TestedCall<'_>, decls: &ProjectDecls) -> bool {
+    decls.function_decl(call.func).is_some_and(|d| {
+        let keyword_only = (0..8).filter(|j| d.required_keyword_only >> j & 1 == 1);
+        let required = (0..usize::from(d.required_positional))
+            .chain(keyword_only.map(|j| usize::from(d.positional_params) + j));
+        !d.has_varargs
+            && !d.has_kwargs
+            && !call.is_open()
+            && required.into_iter().all(|p| call.knows(p))
+    })
 }
 
 /// The members of the set a test of membership names: its literals, or those of the module's
@@ -348,9 +367,11 @@ pub fn compare(
             .any(|m| m.matches(k) || m.overrides_in(decls, k))
     };
     let no_end = |_: &FuncKey| false;
+    let binds_receiver =
+        |k: &FuncKey| (decls.function_decl(k)).is_some_and(|d| d.is_method && !d.is_staticmethod);
     let units = walk_units(index);
-    let home_walks = Walks::new(&summary_of, &is_end, units);
-    let mirror_walks = Walks::new(&summary_of, &no_end, units);
+    let home_walks = Walks::new(&summary_of, &is_end, &binds_receiver, units);
+    let mirror_walks = Walks::new(&summary_of, &no_end, &binds_receiver, units);
     let home = functions_named(index, home_entry)?;
     let home_walked = walk_entry(&home_walks, decls, &rule.name, home_entry, &home)?;
     let mut places = if rule.ends_at.is_empty() {
@@ -392,7 +413,7 @@ pub fn compare(
                 && !tested.contains(&reference)
                 && !ignored(tested, &rule.ignore)
         })
-        .map(|(k, v)| (k.clone(), v.clone()))
+        .map(|((tested, test), filter)| ((tested.clone(), (*test).clone()), filter.at.clone()))
         .collect();
     let mut mirrors = Vec::new();
     for entry in &rule.mirrors {
@@ -417,7 +438,16 @@ pub fn compare(
                 (Vec::new(), Vec::new())
             } else {
                 let missing = missing_places(&places, &home_walked, &tree);
-                let unfiltered = missing_filters(&filters, &missing, &tree, index);
+                let mut unfiltered = missing_filters(&filters, &missing, &tree, index);
+                if !unfiltered.is_empty() {
+                    let tested: BTreeSet<&TestedCall<'_>> = (walked.tested_calls())
+                        .filter(|c| is_known(c, decls))
+                        .collect();
+                    unfiltered.retain(|m| {
+                        let filter = home_walked.filters.get(&(m.tested.clone(), &m.test));
+                        !filter.is_some_and(|f| f.is_made_by(&tested))
+                    });
+                }
                 (missing, unfiltered)
             };
             mirrors.push(MirrorComparison {
@@ -718,7 +748,7 @@ fn missing_filters<'t>(
 /// does not read, a place below one already missing left out.
 fn missing_places(
     places: &BTreeMap<Vec<Step>, WalkSite>,
-    home: &Walked,
+    home: &Walked<'_>,
     tree: &Reached<'_>,
 ) -> Vec<MissingPlace> {
     let mut ordered: Vec<(&Vec<Step>, &WalkSite)> = places.iter().collect();

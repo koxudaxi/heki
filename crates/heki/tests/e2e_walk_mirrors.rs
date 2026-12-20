@@ -2454,3 +2454,414 @@ fn a_set_heki_does_not_know_every_member_of_matches_any_test_of_membership() {
         "{found:#?}"
     );
 }
+
+/// Predicates, functions that only return the result of one, and functions that do more.
+const PREDICATES: &str = r#"import re
+import sys
+
+EXTENSIONS = "extension"
+PRIVATE = "private"
+
+
+def is_extension(key):
+    return key.startswith("x-")
+
+
+def is_private(key):
+    return key.startswith("_")
+
+
+def wrapped(key):
+    return is_extension(key)
+
+
+def wrapped_twice(key):
+    return wrapped(key)
+
+
+def is_path(key):
+    return not is_extension(key)
+
+
+def either(key):
+    return is_extension(key) or is_private(key)
+
+
+def wraps_either(key):
+    return either(key)
+
+
+def long_extension(key):
+    return is_extension(key) and key.isupper()
+
+
+def wraps_long(key):
+    return long_extension(key)
+
+
+def is_text(key):
+    return isinstance(key, str) and key.isupper()
+
+
+def wraps_text(key):
+    return is_text(key)
+
+
+def starts(key, prefix):
+    return key.startswith(prefix)
+
+
+def starts_extension(key):
+    return starts(key, "x-")
+
+
+def starts_private(key):
+    return starts(key, "_")
+
+
+def skips(key, *, public=True):
+    if public:
+        return is_extension(key)
+    return key.startswith("_")
+
+
+def skips_as(key, public):
+    return skips(key, public=public)
+
+
+def by_mode(key, mode):
+    if mode == "private":
+        return key.startswith("_")
+    return mode == "extension" and key.startswith("x-")
+
+
+def extension_mode(key):
+    return by_mode(key, "extension")
+
+
+def mode_as(key, mode):
+    return by_mode(key, mode)
+
+
+def early(key):
+    if key.startswith("x-"):
+        return True
+    return False
+
+
+def ping(key):
+    return pong(key)
+
+
+def pong(key):
+    return ping(key)
+
+
+def excluded(key, *prefixes):
+    return key.startswith("x-") or key.startswith(prefixes)
+
+
+def skip_listed(key):
+    return excluded(key, "_", ".")
+
+
+def flagged(key, **flags):
+    return key.startswith("x-") or flags.get("private") and key.startswith("_")
+
+
+def skip_private(key):
+    return flagged(key, private=True)
+
+
+def overwritten(key, enabled):
+    result = is_extension(key)
+    if not enabled:
+        result = key.startswith("_")
+    return result
+
+
+def stripped(key):
+    key = key.removeprefix("x-")
+    return is_extension(key)
+
+
+def squeezed(key):
+    return is_extension(re.sub("-+", "-", key))
+
+
+def warns(key):
+    print(is_extension(key))
+    return is_private(key)
+
+
+if sys.version_info < (3, 8):
+
+    def versioned(key):
+        return is_extension(key)
+
+else:
+
+    def versioned(key):
+        return key.startswith("_")
+
+
+class Keys:
+    def skip(self, key):
+        return self._extension(key)
+
+    @staticmethod
+    def _extension(key):
+        return is_extension(key)
+
+    def mirror(self, doc):
+        for key, item in doc["items"].items():
+            if self.skip(key):
+                continue
+            print(item["body"])
+
+
+class Rules:
+    def excludes(self, key):
+        return self.hides(key)
+
+    def hides(self, key):
+        return is_extension(key)
+
+    def walk(self, doc):
+        for key, item in doc["items"].items():
+            if self.hides(key):
+                continue
+            print(item["body"])
+
+
+class PrivateRules(Rules):
+    def hides(self, key):
+        return key.startswith("_")
+
+
+class Policy:
+    def __init__(self, prefix):
+        self.prefix = prefix
+
+    def excluded(self, key):
+        return key.startswith("x-") or key.startswith(self.prefix)
+
+    def skip(self, key):
+        return self.excluded(key)
+
+    def walk(self, doc):
+        for key, item in doc["items"].items():
+            if self.skip(key):
+                continue
+            print(item["body"])
+
+    def count(self, doc):
+        for key, item in doc["items"].items():
+            if self.excluded(key):
+                continue
+            print(item["body"])
+"#;
+
+#[test]
+fn a_function_that_only_returns_a_calls_result_is_that_call() {
+    // Each row: the home's test and the mirror's. In the first group both test the result of one
+    // call, or the mirror makes the home's literal test, through functions that only return
+    // another one's result: on either side, twice, negated, under an imported name, as a method,
+    // and with constants handed on. A home making one filter through two calls has both made.
+    let same = [
+        ("wrapped(key)", "is_extension(key)"),
+        ("is_extension(key)", "wrapped(key)"),
+        (r#"key.startswith("x-")"#, "wrapped_twice(key)"),
+        ("wrapped_twice(key)", "is_extension(key)"),
+        ("wrapped_twice(key)", "is_path(key)"),
+        ("not is_path(key)", "is_extension(key)"),
+        ("is_extension(key)", "not is_path(key)"),
+        ("renamed(key)", "is_extension(key)"),
+        ("is_extension(key)", "renamed(key)"),
+        ("wraps_either(key)", "either(key)"),
+        ("either(key)", "wraps_either(key)"),
+        ("wraps_long(key)", "long_extension(key)"),
+        ("wraps_text(key)", "is_text(key)"),
+        (r#"starts(key, "x-")"#, "starts_extension(key)"),
+        ("starts_extension(key)", r#"starts(key, "x-")"#),
+        ("skips_as(key, True)", "skips(key)"),
+        (r#"key.startswith("x-")"#, "extension_mode(key)"),
+        ("Keys().skip(key)", "is_extension(key)"),
+        ("wrapped(key) or not is_path(key)", "is_extension(key)"),
+        (
+            r#"mode_as(key, "extension") or mode_as(key, "private")"#,
+            r#"by_mode(key, "private") or by_mode(key, "extension")"#,
+        ),
+        ("early(key)", r#"key.startswith("x-")"#),
+        ("ping(key)", "pong(key)"),
+    ];
+    // Its nearest neighbours: the mirror makes another test, or makes the call with another
+    // constant, or through a function that does more than return it: one that returns more,
+    // changes the result or the value it hands on, does not return it, or may run another
+    // function for this version or this class. Or heki does not know an argument: one that
+    // `*args` or `**kwargs` takes, a constant of the module, or the object of a method.
+    let other = [
+        ("wrapped(key)", "is_private(key)", "is_extension(key)"),
+        (
+            "is_private(key)",
+            "wrapped_twice(key)",
+            r#"key.startswith("_")"#,
+        ),
+        ("not is_path(key)", "is_private(key)", "is_extension(key)"),
+        (
+            "is_extension(key)",
+            "not is_private(key)",
+            r#"key.startswith("x-")"#,
+        ),
+        ("either(key)", "wrapped(key)", "is_private(key)"),
+        (
+            "wraps_long(key)",
+            "is_extension(key)",
+            "long_extension(key)",
+        ),
+        ("wraps_text(key)", "isinstance(key, str)", "is_text(key)"),
+        (
+            r#"starts(key, "x-")"#,
+            "starts_private(key)",
+            r#"starts(key, "x-")"#,
+        ),
+        (
+            "skips_as(key, False)",
+            "skips(key)",
+            "skips(key, public=public)",
+        ),
+        (
+            "is_private(key)",
+            "extension_mode(key)",
+            r#"key.startswith("_")"#,
+        ),
+        (
+            "is_extension(key)",
+            "overwritten(key, False)",
+            r#"key.startswith("x-")"#,
+        ),
+        (
+            "is_extension(key)",
+            "stripped(key)",
+            r#"key.startswith("x-")"#,
+        ),
+        (
+            "is_extension(key)",
+            "squeezed(key)",
+            r#"key.startswith("x-")"#,
+        ),
+        ("is_extension(key)", "warns(key)", r#"key.startswith("x-")"#),
+        (
+            "is_extension(key)",
+            "versioned(key)",
+            r#"key.startswith("x-")"#,
+        ),
+        (
+            r#"mode_as(key, "extension") or mode_as(key, "private")"#,
+            r#"by_mode(key, "extension")"#,
+            "by_mode(key, mode)",
+        ),
+        ("early(key)", "is_private(key)", r#"key.startswith("x-")"#),
+        (
+            "skip_listed(key)",
+            r#"excluded(key, "_")"#,
+            r#"excluded(key, "_", ".")"#,
+        ),
+        (
+            "skip_private(key)",
+            "flagged(key, private=False)",
+            "flagged(key, private=True)",
+        ),
+        (
+            "mode_as(key, EXTENSIONS)",
+            "by_mode(key, PRIVATE)",
+            "by_mode(key, mode)",
+        ),
+        (
+            r#"Policy("_").skip(key)"#,
+            r#"Policy(".").excluded(key)"#,
+            "self.excluded(key)",
+        ),
+        (
+            "is_extension(key)",
+            "PrivateRules().excludes(key)",
+            r#"key.startswith("x-")"#,
+        ),
+    ];
+    // The same test, which heki does not see: `is_extension` may return more than the tests heki
+    // reads in it, so a home testing through a function around it is not compared by them.
+    let open = [(
+        "wrapped(key)",
+        r#"key.startswith("x-")"#,
+        "is_extension(key)",
+    )];
+    let names = "EXTENSIONS, Keys, PRIVATE, Policy, PrivateRules, by_mode, early, either, \
+                 excluded, extension_mode, flagged, is_extension, is_path, is_private, is_text, \
+                 long_extension, mode_as, overwritten, ping, pong, skip_listed, skip_private, \
+                 skips, skips_as, squeezed, starts, starts_extension, starts_private, stripped, \
+                 versioned, warns, wrapped, wrapped_twice, wraps_either, wraps_long, wraps_text";
+    let mut walks = format!(
+        "from pkg.predicates import {names}\nfrom pkg.predicates import wrapped as renamed\n"
+    );
+    let mut tables = "[project]\nname = \"t\"\n".to_owned();
+    let mut walk = |name: &str, test: &str| {
+        walks += &format!(
+            "\n\ndef {name}(doc):\n    for key, item in doc[\"items\"].items():\n        if \
+             {test}:\n            continue\n        print(item[\"body\"])\n"
+        );
+    };
+    let mut table = |name: &str, home: &str, mirror: &str| {
+        tables += &format!(
+            "\n[[tool.heki.walk-mirrors]]\nname = \"{name}\"\nhome = \"{home}\"\nmirrors = \
+             [\"{mirror}\"]\n"
+        );
+    };
+    let same = same.map(|(home, mirror)| (home, mirror, None));
+    let reported =
+        (other.iter().chain(&open)).map(|&(home, mirror, test)| (home, mirror, Some(test)));
+    let mut expected = Vec::new();
+    for (at, (home, mirror, test)) in same.into_iter().chain(reported).enumerate() {
+        let (home_at, mirror_at) = (format!("home{at:02}"), format!("mirror{at:02}"));
+        walk(&home_at, home);
+        walk(&mirror_at, mirror);
+        table(
+            &format!("row{at:02}"),
+            &format!("pkg.walks.{home_at}"),
+            &format!("pkg.walks.{mirror_at}"),
+        );
+        expected.extend(test.map(|test| format!("row{at:02}:items/*:{test}")));
+    }
+    for (name, test) in [
+        ("same_method", "is_extension"),
+        ("other_method", "is_private"),
+    ] {
+        walk(&format!("{name}_home"), &format!("{test}(key)"));
+        table(
+            name,
+            &format!("pkg.walks.{name}_home"),
+            "pkg.predicates.Keys.mirror",
+        );
+    }
+    // A method a subclass overrides may make either test.
+    table(
+        "overridden",
+        "pkg.predicates.Rules.walk",
+        "pkg.walks.same_method_home",
+    );
+    expected.push("overridden:items/*:is_extension(key)".to_owned());
+    expected.push(r#"overridden:items/*:key.startswith("_")"#.to_owned());
+    // Two methods of one class test the result of a method of their object.
+    table(
+        "same_object",
+        "pkg.predicates.Policy.walk",
+        "pkg.predicates.Policy.count",
+    );
+    expected.push(r#"other_method:items/*:key.startswith("_")"#.to_owned());
+    expected.sort();
+    let p = Project::new("walk_filters_of_one_call");
+    p.write("pyproject.toml", &tables);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/predicates.py", PREDICATES);
+    p.write("pkg/walks.py", &walks);
+    assert_eq!(targets(&p), expected);
+}
