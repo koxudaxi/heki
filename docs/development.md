@@ -408,12 +408,12 @@ $ python3 scripts/check_memory.py --heki target/release/heki
   `async def` entry points, and many modules and classes (every file's check reads the project's
   declarations).
 
-On every CI run (pull requests, pushes to main, and the release commit, which `release.yml` runs
-CI on), a release build also runs the three modes of `heki check` and `--watch`, and its peak
-memory as the system sees it, the lowest of three runs, stays under a coarse budget: about 25 %
-above it when the budget was set. This peak also holds what the heap count leaves out: the
-allocator's fragmentation, what the threads of the parallel work keep (a counting build runs that
-work on one thread), its mappings, and the code.
+On every CI run (pull requests, pushes to main, and the run `release.yml` starts when the release
+commit has no successful one on main), a release build also runs the three modes of `heki check`
+and `--watch`, and its peak memory as the system sees it, the lowest of three runs, stays under a
+coarse budget: about 25 % above it when the budget was set. This peak also holds what the heap
+count leaves out: the allocator's fragmentation, what the threads of the parallel work keep (a
+counting build runs that work on one thread), its mappings, and the code.
 It is the resident set size on Linux and the physical footprint on macOS, each platform with its
 own budgets.
 
@@ -822,6 +822,15 @@ once), and the release fails unless every wheel, the source distribution, and th
 declare it. Nothing is committed: `main` declares the newest release once the sync pull request
 is merged.
 
+`release.yml` uploads to PyPI only when CI passed on the commit it publishes. The release tag is
+a commit of `main`, so the job `CI run of main` looks for the run of `ci.yml` that the push to
+`main` started for exactly that commit. When that run has finished successfully, the job prints
+its URL in the log and the step summary, and the release does not run CI again. In every other case
+(no such run, a run that has not finished or did not pass, an error of the API), the release runs
+the whole CI itself, and the upload waits for it. A push run and a run called by `release.yml` have
+the same jobs and tests. The push run also writes the caches that pull requests read. The wheels,
+the source distribution, the smoke tests and the version check always run in the release.
+
 ### How a draft accumulates
 
 After each push to `main`, the workflow takes the pull requests merged at the commits the push
@@ -874,6 +883,9 @@ a corpus run, and a check of every report it adds or changes in an exact rule.
    section.
 2. Wait until no Release Draft run is queued or in progress
    (`gh run list --workflow release-draft.yml`), then reload the draft and publish it on GitHub.
+   Publish after the CI run of the release commit on `main` has passed
+   (`gh run list --workflow ci.yml --branch main`): while it is still running, the release runs
+   the whole CI a second time.
    GitHub cannot make a draft update conditional on the release still being a draft, so a run
    that updates the draft while it is published rewrites the published tag, title, and notes
    (the run then warns), and a draft page loaded before the run's update publishes without it.
@@ -902,7 +914,8 @@ as it is.
 The builds can be tried without publishing:
 `gh workflow run release.yml --ref <branch> -f version=<version>` builds and checks the
 distributions with that version (it cannot be combined with `publish`), and without `version` they
-keep the version of the committed manifests.
+keep the version of the committed manifests. It also runs the whole CI, unless the head of the
+branch is a commit whose push run on `main` passed.
 
 One-time setup, done for this repository: **Settings > Actions > General > Workflow permissions >
 Allow GitHub Actions to create and approve pull requests**, which lets the sync open its pull

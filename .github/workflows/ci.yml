@@ -9,7 +9,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-  # release.yml runs every job on the release commit before it publishes.
+  # release.yml publishes a commit whose push run on main passed, and calls this workflow when
+  # there is no such run. `test_release_workflows.py` checks that the two run the same jobs and
+  # tests: only what writes caches may depend on the event being a push.
   workflow_call:
 
 permissions:
