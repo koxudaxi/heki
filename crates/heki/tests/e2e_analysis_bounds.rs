@@ -8280,7 +8280,7 @@ fn a_max_of_thousands_of_parameters_stays_within_the_budget() {
     let owner = "heki_ir::facts::FnIndex::non_negative";
     let found = check_past_budgets(4_800, &[owner], shape);
     let codes: Vec<&str> = (found.iter()).map(common::tiered_code).collect();
-    assert!(codes.contains(&"EFF103"), "{codes:?}");
+    assert!(codes.contains(&"EFF103 [heuristic]"), "{codes:?}");
 }
 
 /// The walk through the phis a sliced name joins, for a slice stop `min()` caps whose other
@@ -8317,7 +8317,7 @@ fn empty_displays_through_a_long_chain_of_phis_stay_within_the_budget() {
     assert_eq!(queries(&check(&shape(8))), Vec::<String>::new());
     let owner = "heki_ir::facts::FnIndex::empty_where_negative";
     let found = check_past_budgets(1_600, &[owner], shape);
-    assert_eq!(queries(&found), ["EFF103"]);
+    assert_eq!(queries(&found), ["EFF103 [heuristic]"]);
 }
 
 /// The origin walk decides each question once: a chain of thousands of wrappers each of the one
@@ -19220,7 +19220,7 @@ fn calls_under_one_handler_take_linear_steps() {
 /// function, each test once for each outcome, on one budget: hundreds of tests each the `not` of
 /// a name bound to a chain of thousands of `not`s take a step per link each. Past the budget no
 /// test counts, so the `if c0:` above the loop no longer makes `n` 0 or more, the slice stop
-/// `min(n, 3)` may count from the end, and the loop stays data-sized. One test per 12.5 links
+/// `min(n, 3)` may count from the end, and the loop stays data-sized (a heuristic report). One test per 12.5 links
 /// spends the budget at both sizes (from 80 tests over 1,000 links): fewer tests leave the small
 /// shape decided, and a chain this long with as many tests as links is past the units the IR
 /// lowers a function in.
@@ -19248,7 +19248,7 @@ fn hundreds_of_tests_through_a_chain_of_nots_stay_within_the_budget() {
     let owner = "heki_ir::facts::FnIndex::implies_non_negative";
     let found = check_past_budgets(8_000, &[owner], shape);
     let codes: Vec<&str> = (found.iter()).map(common::tiered_code).collect();
-    assert!(codes.contains(&"EFF103"), "{codes:?}");
+    assert!(codes.contains(&"EFF103 [heuristic]"), "{codes:?}");
 }
 
 /// Many first calls of one function in a `try` body, as many second calls of it over another
