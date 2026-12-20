@@ -949,6 +949,10 @@ fn call_operands(kind: &InstKind) -> Option<CallOperands<'_>> {
 pub struct HandleSteps {
     pub taken: Acquisitions<Held>,
     pub changes: FxHashMap<(BlockId, usize), Change>,
+    /// What an edge gives back: a loop over a handle that closes itself when exhausted gives it
+    /// back on the edge where the loop runs out of items, and on its exception edge, never on
+    /// the way into the loop or out of it by `break`.
+    pub exhausted: FxHashMap<(BlockId, BlockId), Change>,
 }
 
 impl HandleSteps {
@@ -967,6 +971,7 @@ impl HandleSteps {
         let mut steps = Self {
             taken: Acquisitions::default(),
             changes: FxHashMap::default(),
+            exhausted: FxHashMap::default(),
         };
         // The values standing for each handle: the call making it and what its `with` binds.
         let mut handles: FxHashMap<VarId, Vec<usize>> = FxHashMap::default();
@@ -1007,12 +1012,10 @@ impl HandleSteps {
                     InstKind::ExitWith { mgr, .. } => steps.taken.exited(*mgr, inst.span),
                     _ => Vec::new(),
                 };
-                // Named by their types: the walk check ties a method call to every method of its
-                // name in the crate.
                 for v in InstKind::operands(&inst.kind) {
-                    let ks = handle_of(v).into_iter().flatten();
-                    let held = |k: usize| Acquisitions::item(&steps.taken, k);
-                    given.extend(ks.filter(|k| !Self::keeps(&inst.kind, v, held(**k))));
+                    if !Self::keeps(&inst.kind, v) {
+                        given.extend(handle_of(v).into_iter().flatten());
+                    }
                 }
                 let names = rebound(inst);
                 if !names.is_empty() {
@@ -1031,22 +1034,38 @@ impl HandleSteps {
                     steps.changes.insert((bb.id, i), Change::Give(given));
                 }
             }
+            // A `for` header branches on its `IterNext`: the iterator of a handle that closes
+            // itself is exhausted where the branch leaves the loop, or where `next` raises.
+            let Terminator::Branch { cond, else_bb, .. } = bb.terminator else {
+                continue;
+            };
+            let iterated = px.shape.iterated_by(cond).and_then(handle_of);
+            let mut ended: Vec<usize> = iterated.into_iter().flatten().copied().collect();
+            // Named by its type: the walk check ties a method call to every method of its name
+            // in the crate.
+            ended.retain(|k| Acquisitions::item(&steps.taken, *k).closes_when_exhausted);
+            if !ended.is_empty() {
+                for to in [Some(else_bb), bb.exc_target].into_iter().flatten() {
+                    steps
+                        .exhausted
+                        .insert((bb.id, to), Change::Give(ended.clone()));
+                }
+            }
         }
         steps
     }
 
-    /// Whether `kind`, which reads the handle `v` holding `held`, leaves it open: its `with`
-    /// entering and leaving it, a copy, a call of one of its methods but `close`, a read of its
-    /// `name`, and a loop over it unless that closes it at its end. A call it is handed to, a
-    /// store, a closure capturing it, or another attribute (`buffer`, a bound `close`) may close
-    /// it.
-    fn keeps(kind: &InstKind, v: VarId, held: &Held) -> bool {
+    /// Whether `kind`, which reads the handle `v`, leaves it open: its `with` entering and
+    /// leaving it, a copy, a call of one of its methods but `close`, a read of its `name`, and
+    /// the start of a loop over it (its end may close it: [`Self::exhausted`]). A call it is
+    /// handed to, a store, a closure capturing it, or another attribute (`buffer`, a bound
+    /// `close`) may close it.
+    fn keeps(kind: &InstKind, v: VarId) -> bool {
         match kind {
             InstKind::EnterWith { mgr, .. } | InstKind::ExitWith { mgr, .. } => *mgr == v,
-            InstKind::Copy { .. } => true,
+            InstKind::Copy { .. } | InstKind::MakeIter { .. } => true,
             InstKind::MethodCall { recv, method, .. } => *recv == v && method != "close",
             InstKind::AttrLoad { attr, .. } => attr == "name",
-            InstKind::MakeIter { .. } => !held.closes_when_exhausted,
             _ => false,
         }
     }
