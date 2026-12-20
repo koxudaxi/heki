@@ -5585,9 +5585,13 @@ impl<'c, 'f> Classifier<'c, 'f> {
         };
         // Through a parameter, which a class decorator or a call hands the class, any name: the
         // binding is then tied to the classes handed to it, as a store through the class object
-        // of a project class is by its module's facts.
+        // of a project class is by its module's facts. Those name no class for a receiver that
+        // is no name of one (`for cls in (Orders, Billing): cls.commit = flush`), nor for one
+        // of several names: any name then too.
         let through = through_param.is_some();
-        let special = (names.iter().copied()).filter(|n| through || is_special_name(n));
+        let any =
+            through || known && !(matches!(name, AttrName::Named(_)) && self.names_class(obj));
+        let special = (names.iter().copied()).filter(|n| any || is_special_name(n));
         let hooks = special.chain(built);
         for h in hooks {
             out.foreign.hook_sites.push(HookSite {
@@ -5636,6 +5640,22 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 (foreign.unnamed_on_classes).extend(self.class_objects(obj));
             }
         }
+    }
+
+    /// Whether the code names the class whose object the receiver `obj` is: by the name of a class
+    /// of the module or of an import, or as the class a method of it runs on. The facts of the
+    /// modules then tie a store through it to the class ([`ClassDecl::class_stores`],
+    /// [`ProjectDecls::rebound_elsewhere`]).
+    fn names_class(&self, obj: VarId) -> bool {
+        let selfs = self.s.selfs.as_ref();
+        let shape = &self.s.shape;
+        let named = match shape.inst(shape.copy_root(obj)).map(|i| &i.kind) {
+            Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => {
+                self.decls.classes.contains_key(name) || self.decls.imports.contains_key(name)
+            }
+            made => matches!(made, Some(InstKind::MakeClosure { .. })),
+        };
+        named || selfs.is_some_and(|(_, selfs)| selfs.contains(&obj)) || self.own_class_read(obj)
     }
 
     /// The project classes, by fqn, the receiver `obj` is known to be the class object of or of
@@ -8145,11 +8165,11 @@ pub(super) struct Elsewhere {
     /// The canonical classes whose pydantic configuration some module may change in place
     /// ([`StoresElsewhere::thawed_configs`]), with the code that sees the change ([`seen_by`]).
     thawed_configs: Metered<FxHashMap<String, Asker>, tables::ElsewhereThawedConfigs>,
-    /// The canonical project classes a special method, or a name stored through a parameter, is
-    /// stored on after their body ([`StoresElsewhere::hook_sites`]), with its name: a special
-    /// method through their class object, either through
-    /// a parameter of a function a class decorator of theirs names or a call hands them to
-    /// ([`StoresElsewhere::handed_classes`]). By class, then by name: every lookup of a member
+    /// The canonical project classes a special method, or a name stored through a parameter or
+    /// another receiver that does not name the class, is stored on after their body
+    /// ([`StoresElsewhere::hook_sites`]), with its name: a special method through their class
+    /// object, either through a parameter of a function a class decorator of theirs names or a
+    /// call hands them to ([`StoresElsewhere::handed_classes`]). By class, then by name: every lookup of a member
     /// asks it of each class along the MRO.
     hooked_classes: Metered<FxHashMap<String, SeenBy<String>>, tables::ElsewhereHookedClasses>,
     /// The canonical project classes, and library classes, whose instances code may give a
@@ -9123,7 +9143,7 @@ impl ProjectDecls {
 
     /// Whether `name` is stored on the canonical project class `class` after its body, a special
     /// method through its class object, or either through a parameter it is handed to (a class
-    /// decorator),
+    /// decorator) or another receiver that does not name the class (`Classifier::names_class`),
     /// as the code `asker` names sees it ([`Elsewhere::hooked_classes`]).
     fn hooked_class(&self, class: &str, name: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, &hooked_class_key(class)));
@@ -9639,11 +9659,17 @@ impl ProjectDecls {
         name: &str,
         asker: Asker,
     ) -> Option<&ClassStore> {
+        (self.class_store(class, name, asker)).filter(|store| store.every_path)
+    }
+
+    /// What the module of the project class `class` (canonical) stores under `name` on its class
+    /// object, when no other code binds the name there and nothing hooks the store, as
+    /// [`Self::sole_class_store`] asks.
+    pub(super) fn class_store(&self, class: &str, name: &str, asker: Asker) -> Option<&ClassStore> {
         self.read(|k| k.note(KeyKind::ClassFact, class));
         let decl = self.class(class);
         let store = decl?.class_stores.get(name)?;
-        let sole = store.every_path
-            && !self.has_custom_metaclass(class)
+        let sole = !self.has_custom_metaclass(class)
             && !self.bound_outside_module((class, decl), name, asker);
         sole.then_some(store)
     }

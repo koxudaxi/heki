@@ -15,6 +15,7 @@
 
 use crate::capacity::CapacityOf;
 use crate::decorators;
+use crate::imports::may_run_code;
 use crate::library_types::reader::SKIPPED_METHODS;
 use crate::library_types::view::LibraryTypes;
 use crate::only_read::{LiteralAnnotation, ParamAnnotation};
@@ -1213,7 +1214,8 @@ pub struct StoresElsewhere {
     /// Where it binds a special method under a constant name, or an attribute hook
     /// ([`ATTR_HOOKS`]) under a name built at run time, through a receiver that may be a class
     /// object, here or in its own module, and any constant name through its own parameter
-    /// ([`HookSite::through_param`]): the attribute hook stores are the places
+    /// ([`HookSite::through_param`]) or another receiver that does not name the class it is
+    /// (`for cls in (Orders, Billing): cls.commit = flush`): the attribute hook stores are the places
     /// `heki_rules::attr_hook_notes` lists. The decisions read [`Self::on_classes`] and the
     /// stores filed under the classes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1287,7 +1289,8 @@ pub struct ParamGlobal {
     pub stored: StoredElsewhere,
 }
 
-/// A store binding a special method, or any name through a parameter, after a class body
+/// A store binding a special method, or any name through a parameter or another receiver that
+/// does not name the class (`for cls in (Orders, Billing): cls.commit = flush`), after a class body
 /// ([`StoresElsewhere::hook_sites`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookSite {
@@ -1495,10 +1498,15 @@ pub(crate) enum Constructor<'d> {
 pub struct ClassStore {
     /// The fqn of the named object the store binds (a function or class the module defines and
     /// binds once, an import, an attribute of an imported module: `Transaction.commit = noop`)
-    /// where it is the module's one store or deletion of the name on the class. A value made by
-    /// a call (`C.m = wrap(C.m)`) may still run what the body bound, and is none.
+    /// where it is the module's one store or deletion of the name on the class, or
+    /// [`Self::replaces`]. A value made by a call (`C.m = wrap(C.m)`) may still run what the body
+    /// bound, and is none, but for a `staticmethod` ([`Self::named_static`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub named: Option<Box<str>>,
+    /// The store binds `staticmethod(NAME)` (`named` names `NAME`), as
+    /// [`NamedAttr::body_static`] holds for a class body.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub named_static: bool,
     /// The fqn of the object whose call gives the value, where it is the module's one store or
     /// deletion of the name on the class (`Shared.client = Remote()`, also a function's or a
     /// method's call, [`called_object`]), as [`NamedAttr::body_call`] holds for a class body.
@@ -1512,20 +1520,20 @@ pub struct ClassStore {
     /// running once the module is loaded never reads what the class body bound under the name.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub every_path: bool,
+    /// For every read once the module is loaded the class holds another object than its body
+    /// bound under the name ([`ProjectDecls::own_binding`]): [`Self::named`], or a function
+    /// whose call runs no code ([`runs_nothing`]: a lambda, a function of the module in a
+    /// `classmethod`; one that runs any may run what the body bound, `lambda self:
+    /// self.flush()`). The store is as for [`Self::every_path`], but others of the module body
+    /// may run before it ([`LastBindings::last_of`]), and so may calls of a library that run
+    /// none of the project's code (`print("dry run")`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replaces: bool,
     /// A store goes through `cls` in a class method of the class (`__init_subclass__`
     /// included), or through `type(self)` or `self.__class__` in a method: it binds the name
     /// on the class the method runs on, the class or a subclass of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub on_subclasses: bool,
-}
-
-impl ClassStore {
-    /// Whether the store binds the class's name to the named object [`Self::named`] for every
-    /// read once the module is loaded: what the class holds under the name instead of what its
-    /// body bound ([`ProjectDecls::own_binding`]).
-    pub fn replaced_by(&self) -> Option<&str> {
-        self.named.as_deref().filter(|_| self.every_path)
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -6939,8 +6947,7 @@ impl ProjectDecls {
                 if m.test_module {
                     in_tests.insert(fqn.clone());
                 }
-                let replaced =
-                    (class.class_stores.iter()).filter(|(_, store)| store.replaced_by().is_some());
+                let replaced = (class.class_stores.iter()).filter(|(_, store)| store.replaces);
                 alias_names.extend(replaced.map(|(attr, _)| attr.clone()));
                 for (attr, named) in &class.named_attrs {
                     if named.names_objects() || named.body_member.is_some() {
@@ -12383,11 +12390,15 @@ impl ProjectDecls {
     /// the class holds as it is ([`Self::member_objects`]), named for the class alias lookup;
     /// beside a method of the name on other paths, it is one heki does not name. A named object
     /// the module body stores on the class object past the `class` statement on every path
-    /// (`Transaction.commit = noop`, [`ClassStore::replaced_by`]) is what the class holds
-    /// instead, for the class alias lookup.
+    /// (`Transaction.commit = noop`, [`ClassStore::replaces`]) is what the class holds
+    /// instead, for the class alias lookup; so is a function whose call runs no code (`lambda
+    /// self: None`), which heki does not name.
     fn own_binding(&self, class: &str, name: &str) -> Own {
-        if self.replaced_on_class(class, name).is_some() {
-            return Own::Named;
+        if let Some(store) = self.replaced_on_class(class, name) {
+            return match store.named {
+                Some(_) => Own::Named,
+                None => Own::Other,
+            };
         }
         match self.body_binding(class, name) {
             Own::Member(of, attr) => match self.member_methods(&of, &attr) {
@@ -12404,13 +12415,15 @@ impl ProjectDecls {
         }
     }
 
-    /// The named object the module of the project class `class` stores under `name` on its class
-    /// object past the body on every path ([`ClassStore::replaced_by`]), which the class holds
-    /// instead of its body's binding, when no other code binds the name there, test code
-    /// included ([`Self::sole_class_store`]).
-    fn replaced_on_class(&self, class: &str, name: &str) -> Option<&str> {
-        self.sole_class_store(class, name, Asker::Tests)?
-            .replaced_by()
+    /// The store of the module of the project class `class` under `name` on its class object
+    /// past the body on every path whose object the class holds instead of its body's binding
+    /// ([`ClassStore::replaces`]), when no other code binds the name there, test code
+    /// included ([`Self::class_store`]), and none but test code a callable through a receiver
+    /// that may be the class (`for cls in (Orders, Billing): cls.commit = flush`).
+    fn replaced_on_class(&self, class: &str, name: &str) -> Option<&ClassStore> {
+        let store = self.class_store(class, name, Asker::Tests)?;
+        let on = || vec![class.to_owned()];
+        (store.replaces && !self.callable_stored_on(name, on, Asker::Production)).then_some(store)
     }
 
     /// The methods reading `attr` on the project class `of` finds, which a class body binding a
@@ -12820,6 +12833,10 @@ impl ProjectDecls {
                         return Some(MemberRead::Declared(value));
                     }
                     Own::Unbound => {}
+                    // The read finds a function the module stored, or an instance's own value.
+                    Own::Other if self.replaced_on_class(c, attr).is_some() => {
+                        return Some(MemberRead::Declared(None));
+                    }
                     _ => {
                         hiding.get_or_insert(c);
                     }
@@ -14317,8 +14334,8 @@ impl ProjectDecls {
             }
             // Stored on the class object past the body on every path, the name holds that object
             // for every read once the module is loaded, whatever the body bound.
-            if let Some(object) = replaced {
-                let names = self.objects_named(object, false, asker);
+            if let Some(store) = replaced {
+                let names = self.objects_named(store.named.as_deref()?, store.named_static, asker);
                 let hooked = self.attr_read(&class, attr).runs_hook(false);
                 return (!hooked).then_some(ClassAlias {
                     names,
@@ -19602,6 +19619,10 @@ fn code_replaced(input: &ModuleInput<'_>, f: &IrFunction, decls: &ModuleDecls) -
         .collect()
 }
 
+/// The stores and deletions of one name on one class object in a function, beside the block and
+/// start of each.
+type StoresAt = (Vec<(BlockId, u32)>, Vec<ClassStore>);
+
 /// The class attributes the module stores into or deletes outside their class bodies: on the
 /// class object (`Keys.KEY = "x"` in a function, or in the module body after the `class`
 /// statement, where the name holds the class it made; `cls.KEY = "x"` in a class method), with
@@ -19636,6 +19657,8 @@ fn class_attrs_rebound(
     };
     let mut rebound: FxHashMap<(String, String), bool> = FxHashMap::default();
     let mut on_class: FxHashMap<(String, String), Vec<ClassStore>> = FxHashMap::default();
+    let constants = &input.ir.constants;
+    let builtin = |name: &str| !constants.dynamic && !constants.shadowed.contains(name);
     let mut swaps: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
     let mut base_runs: FxHashMap<String, bool> = FxHashMap::default();
     for f in &input.ir.functions {
@@ -19649,7 +19672,51 @@ fn class_attrs_rebound(
         // Where the module body runs other code ([`code_runs`]), which may read what a class
         // holds before a store past its statement binds it: read for the first store that
         // would bind the name for every read otherwise.
-        let mut runs: Option<Vec<u32>> = None;
+        let mut runs: Option<Vec<(u32, bool)>> = None;
+        // The stores and deletions on class objects, with the block and start of each.
+        let mut stored: FxHashMap<(String, String), StoresAt> = FxHashMap::default();
+        let fixed = &|t: &str| fixed_target(t);
+        // A call handing a library function nothing but constants, of which the catalog lists
+        // all the function runs (`print("dry run")`), or wrapping a function in a descriptor.
+        let library_call = |kind: &InstKind| {
+            let (InstKind::Call {
+                dst,
+                args,
+                kwargs,
+                star_from: None,
+                ..
+            }
+            | InstKind::MethodCall {
+                dst,
+                args,
+                kwargs,
+                star_from: None,
+                ..
+            }) = kind
+            else {
+                return false;
+            };
+            let constant = |v: &VarId| {
+                let def = shape.inst(shape.copy_root(*v)).map(|i| &i.kind);
+                matches!(def, Some(InstKind::Const { .. }))
+            };
+            let symbol = match kind {
+                InstKind::Call { callee, .. }
+                    if heki_ir::is_builtin_name(callee) && builtin(callee) =>
+                {
+                    Some(format!("builtins.{callee}"))
+                }
+                _ => called_object(input, shape, *dst, decls, &globals, import_targets, fixed),
+            };
+            symbol.is_some_and(|symbol| {
+                DESCRIPTORS.contains(&symbol.as_str())
+                    || kb.invoked(&symbol).is_some()
+                        && args
+                            .iter()
+                            .chain(kwargs.iter().map(|(_, v)| v))
+                            .all(constant)
+            })
+        };
         // The first parameter of a method: the instance it runs on, or the class object in a
         // class method (`__init_subclass__` and `__class_getitem__` are ones without the
         // decorator, `__new__` gets the class too).
@@ -19743,38 +19810,77 @@ fn class_attrs_rebound(
                         *rebound.entry((class, attr.clone())).or_default() |= f.name != "__init__";
                     }
                     (_, None) => {
+                        let wrapped = |descriptor: &str| {
+                            value.and_then(|v| {
+                                sentinels::wrapped_in(shape, v, descriptor, builtin(descriptor))
+                            })
+                        };
+                        let in_static = wrapped("staticmethod");
+                        let named = in_static.or(value).and_then(|v| {
+                            stored_object(input, shape, v, decls, &globals, import_targets)
+                        });
+                        let call = value.and_then(|v| {
+                            called_object(input, shape, v, decls, &globals, import_targets, fixed)
+                        });
                         // A deletion leaves the next class's binding to a read. A store in a
                         // `try` body may not run (its value raises), and code the module runs
                         // between the `class` statement and the store reads the body's binding.
                         let made = shape.inst(shape.copy_root(*obj)).map_or(0, |i| i.span.end);
-                        let every_path = value.is_some()
+                        let always = value.is_some()
                             && through == Through::Statement
                             && bb.exc_target.is_none()
-                            && last.is_some_and(|l| l.always_runs(shape, bb.id))
-                            && !(runs
-                                .get_or_insert_with(|| code_runs(input, decls, f, &mut base_runs)))
+                            && last.is_some_and(|l| l.always_runs(shape, bb.id));
+                        let mut reads_before = |end: u32, past_library: bool| {
+                            (runs.get_or_insert_with(|| {
+                                code_runs(input, decls, f, &library_call, &mut base_runs)
+                            }))
                             .iter()
-                            .any(|&at| made < at && at < inst.span.start);
-                        let named = value.and_then(|v| {
-                            stored_object(input, shape, v, decls, &globals, import_targets)
-                        });
-                        let call = value.and_then(|v| {
-                            let fixed = &|t: &str| fixed_target(t);
-                            called_object(input, shape, v, decls, &globals, import_targets, fixed)
-                        });
+                            .any(|&(at, library)| {
+                                made < at && at < end && !(past_library && library)
+                            })
+                        };
+                        // The defaults of a lambda run before the store binds it.
+                        let replaces = always
+                            && match named {
+                                Some(_) => !reads_before(inst.span.start, true),
+                                None => {
+                                    (in_static.or_else(|| wrapped("classmethod")).or(value))
+                                        .is_some_and(|v| runs_nothing(input, shape, v))
+                                        && !reads_before(inst.span.end, true)
+                                }
+                            };
                         let store = ClassStore {
+                            every_path: always && !reads_before(inst.span.start, false),
+                            replaces,
+                            named_static: named.is_some() && in_static.is_some(),
                             named: named.map(String::into_boxed_str),
                             call: call.map(String::into_boxed_str),
-                            every_path,
                             on_subclasses: through == Through::Receiver,
                         };
-                        on_class
-                            .entry((class, attr.clone()))
-                            .or_default()
-                            .push(store);
+                        let (at, stores) = stored.entry((class, attr.clone())).or_default();
+                        at.push((bb.id, inst.span.start));
+                        stores.push(store);
                     }
                 }
             }
+        }
+        for ((class, attr), (at, mut stores)) in stored {
+            // Of several stores of the module body, the name holds what the last one every path
+            // runs bound, where none after it runs on some paths.
+            if stores.len() > 1
+                && let Some((reaching, true)) = last.map(|l| l.last_of(shape, &at))
+                && let [i] = reaching[..]
+                && stores[i].replaces
+            {
+                let (named, named_static) = (stores[i].named.take(), stores[i].named_static);
+                stores = vec![ClassStore {
+                    named,
+                    named_static,
+                    replaces: true,
+                    ..ClassStore::default()
+                }];
+            }
+            on_class.entry((class, attr)).or_default().extend(stores);
         }
         for (holder, attr) in attr_calls(input, &ix, &imports, decls, kb) {
             if let CallHolder::Var(obj) = holder
@@ -19816,33 +19922,57 @@ fn class_attrs_rebound(
     }
 }
 
-/// The starts of the instructions of the module body `f` that may run code ([`body_runs`]).
+/// The builtins that wrap the function they are handed and run none of its code.
+const DESCRIPTORS: &[&str] = &["builtins.staticmethod", "builtins.classmethod"];
+
+/// Whether `value` holds a function whose call runs no code ([`may_run_code`], a test of a
+/// value's truth): a lambda or an undecorated function of the module (`lambda self: None`).
+fn runs_nothing(input: &ModuleInput<'_>, shape: &FnShape<'_>, value: VarId) -> bool {
+    let made = match shape.inst(shape.copy_root(value)).map(|i| &i.kind) {
+        Some(InstKind::MakeClosure { func_id, .. }) => func_id.map(|id| input.ir.function(id)),
+        _ => None,
+    };
+    made.is_some_and(|f| {
+        !f.is_class_body
+            && f.decorators.is_empty()
+            && f.blocks.iter().all(|b| {
+                !matches!(b.terminator, Terminator::Branch { .. })
+                    && b.insts.iter().all(|i| !may_run_code(input.ir, &i.kind))
+            })
+    })
+}
+
+/// The starts of the instructions of the module body `f` that may run code ([`body_runs`]), each
+/// with whether it is a call `library_call` tells runs none of the project's.
 fn code_runs(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
     f: &IrFunction,
+    library_call: &dyn Fn(&InstKind) -> bool,
     base_runs: &mut FxHashMap<String, bool>,
-) -> Vec<u32> {
+) -> Vec<(u32, bool)> {
     // Whether the body of each class of the module runs code, the innermost first: a body is
     // made before the bodies of the class statements in it (their ids are greater).
     let mut classes: FxHashMap<FunctionId, bool> = FxHashMap::default();
     for g in (input.ir.functions.iter().rev()).filter(|g| g.is_class_body) {
-        let runs = !body_runs(input, decls, g, &classes, base_runs).is_empty();
+        let runs = !body_runs(input, decls, g, &classes, &|_| false, base_runs).is_empty();
         classes.insert(g.id, runs);
     }
-    body_runs(input, decls, f, &classes, base_runs)
+    body_runs(input, decls, f, &classes, library_call, base_runs)
 }
 
 /// The starts of the instructions of the module or class body `f` that may run code, outside
 /// the annotations it evaluates ([`inst_runs_code`]), and of the tests of a value's truth that
-/// may. `classes` tells, of each class body made in `f`, whether it runs code.
+/// may, each with what `library_call` tells of the instruction. `classes` tells, of each class
+/// body made in `f`, whether it runs code.
 fn body_runs(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
     f: &IrFunction,
     classes: &FxHashMap<FunctionId, bool>,
+    library_call: &dyn Fn(&InstKind) -> bool,
     base_runs: &mut FxHashMap<String, bool>,
-) -> Vec<u32> {
+) -> Vec<(u32, bool)> {
     // The annotations are sorted by function and span: the last of `f`'s starting at or before
     // an instruction is the one that may hold it.
     let all = &input.ir.annotations;
@@ -19867,12 +19997,12 @@ fn body_runs(
             Some(InstKind::LoadGlobal { name, .. }) => !decls.imports.contains_key(name),
             _ => true,
         })
-        .map(|(_, at)| at)
-        .collect::<Vec<u32>>();
+        .map(|(_, at)| (at, false))
+        .collect::<Vec<_>>();
     insts()
         .filter(|i| !annotated(i.span))
         .filter(|i| inst_runs_code(input, decls, &defs, &i.kind, classes, base_runs))
-        .map(|i| i.span.start)
+        .map(|i| (i.span.start, library_call(&i.kind)))
         .chain(tests)
         .collect()
 }

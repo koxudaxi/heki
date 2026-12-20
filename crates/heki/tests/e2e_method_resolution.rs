@@ -1313,9 +1313,9 @@ fn a_name_code_stores_on_the_class_object_hides_the_getters_of_its_bases() {
 }
 
 /// Stores on the class object of a subclass of `Service` that a read may run before, or not
-/// at all: in a `try` body, beside a deletion, past a call of the module body, and through
-/// `type(self)` or `self.__class__` in a method.
-const GETTERS_STORED_SOME_PATHS: &str = r#"from pkg.service import Local, Service
+/// at all: in a `try` body, beside a deletion, past a call of the module body, before one
+/// through a loop's variable, and through `type(self)` or `self.__class__` in a method.
+const GETTERS_STORED_SOME_PATHS: &str = r#"from pkg.service import Local, Remote, Service
 
 LOCAL = Local()
 
@@ -1346,6 +1346,28 @@ print("loading")
 Early.client = LOCAL
 
 
+class Looped(Service):
+    pass
+
+
+Looped.typed = Remote()
+
+
+class Spared(Service):
+    pass
+
+
+Spared.typed = Remote()
+
+
+class Beside(Service):
+    pass
+
+
+for service in (Looped, Beside):
+    service.typed = Local()
+
+
 class Retyped(Service):
     def go_offline(self):
         type(self).client = Local()
@@ -1368,14 +1390,22 @@ async def a_store_past_a_call_of_the_module_body():
     Early().client.send()  # EFF101 [heuristic]
 
 
+async def a_store_and_a_later_one_in_a_loop():
+    Looped().typed.send()  # EFF101 [heuristic]
+
+
+async def a_store_the_loop_leaves():
+    Spared().typed.send()  # EFF101
+
+
 async def a_store_through_the_class_of_self():
     Retyped().client.send()  # EFF101 [heuristic]
     Reclassed().client.send()  # EFF101 [heuristic]
 "#;
 
 /// A store on the class object that a read may run before (past a call the module body makes
-/// between the `class` statement and the store), or that may not run (in a `try` body, or
-/// beside a deletion of the name), leaves a getter's value one candidate, as one through
+/// between the `class` statement and the store), that may not run (in a `try` body, or beside a
+/// deletion of the name), or that another may follow through a loop's variable, leaves a getter's value one candidate, as one through
 /// `type(self)` or `self.__class__` in a method does, which binds the name on the class of the
 /// instance the method runs on.
 #[test]
@@ -1532,6 +1562,23 @@ class SharedSession(Sessions):
 
 
 SharedSession.session = requests.Session()
+
+
+class Declaring:
+    typed: Remote
+
+
+class Silenced(Declaring):
+    @property
+    def typed(self) -> Remote:
+        return Remote()
+
+
+Silenced.typed = lambda self: None
+
+
+async def a_function_stored_over_a_getter_of_a_declared_attribute():
+    Silenced().typed.send()
 
 
 async def what_the_annotated_class_makes():
@@ -2119,6 +2166,169 @@ fn a_method_the_module_binds_again_past_the_class_runs_what_it_binds() {
         ],
         &["MUT204"],
     );
+}
+
+/// A class whose body binds `commit` to `flush`, functions the module stores under that name
+/// past the class, and a call of it.
+const LAST_STORE_HEAD: &str = r#"import re
+import sys
+from typing import TypeVar
+
+
+class Ledger:
+    def flush(self):
+        pass
+
+    commit = flush
+
+
+def noop(self):
+    pass
+
+
+def other(self):
+    pass
+
+
+def nothing():
+    pass
+
+
+def flushing(cls):
+    cls().flush()
+
+
+"#;
+
+/// A method the module body binds again past the class holds what its last store bound, also
+/// through `staticmethod`, as a `classmethod` or a lambda whose call runs no code, and past a call
+/// of a library function handed constants alone (`print("dry run")`). It stays the body's where
+/// the last store puts it back, or the value may run it, where a store on some paths, in a
+/// function, through `setattr` or through a variable that may hold the class may come after it,
+/// and where code before it may run the body's: a module's own `print`, a library call handed a
+/// function, or the default of a lambda's parameter.
+#[test]
+fn a_method_the_module_binds_several_times_past_the_class_runs_the_last() {
+    let rows = [
+        (
+            "twice",
+            "Ledger.commit = noop\nLedger.commit = other",
+            false,
+        ),
+        ("static", "Ledger.commit = staticmethod(nothing)", false),
+        (
+            "static_first",
+            "Ledger.commit = staticmethod(nothing)\nLedger.commit = noop",
+            false,
+        ),
+        ("by_class", "Ledger.commit = classmethod(noop)", false),
+        ("plain", "Ledger.commit = lambda self: None", false),
+        (
+            "static_plain",
+            "Ledger.commit = staticmethod(lambda: None)",
+            false,
+        ),
+        (
+            "printed",
+            "print(\"dry run\", \"on all tables\", sep=\"\")\nLedger.commit = noop",
+            false,
+        ),
+        (
+            "compiled",
+            "PATTERN = re.compile(\"[a-z]+\")\nEntry = TypeVar(\"Entry\")\nLedger.commit = noop",
+            false,
+        ),
+        (
+            "back",
+            "Ledger.commit = noop\nLedger.commit = Ledger.flush",
+            true,
+        ),
+        (
+            "static_back",
+            "Ledger.commit = staticmethod(Ledger.flush)",
+            true,
+        ),
+        (
+            "by_class_flushing",
+            "Ledger.commit = classmethod(flushing)",
+            true,
+        ),
+        (
+            "lambda_default",
+            "Ledger.commit = lambda self, held=run(Ledger()): None",
+            true,
+        ),
+        (
+            "through_loop",
+            "Ledger.commit = noop\nfor cls in (Ledger,):\n    cls.commit = cls.flush",
+            true,
+        ),
+        (
+            "through_names",
+            "Ledger.commit = noop\nfor name in (\"commit\", \"close\"):\n    setattr(Ledger, name, Ledger.flush)",
+            true,
+        ),
+        (
+            "loop_in_function",
+            "Ledger.commit = noop\n\n\ndef restore():\n    for cls in (Ledger,):\n        cls.commit = cls.flush\n\n\nrestore()",
+            true,
+        ),
+        (
+            "through_type",
+            "Ledger.commit = lambda self: None\nledger = Ledger()\ntype(ledger).commit = Ledger.flush",
+            true,
+        ),
+        (
+            "lambda_flushing",
+            "Ledger.commit = lambda self: self.flush()",
+            true,
+        ),
+        (
+            "some_paths",
+            "Ledger.commit = noop\nif sys.argv:\n    Ledger.commit = Ledger.flush",
+            true,
+        ),
+        (
+            "in_function",
+            "def configure():\n    Ledger.commit = Ledger.flush\n\n\nLedger.commit = noop",
+            true,
+        ),
+        (
+            "through_setattr",
+            "Ledger.commit = noop\nsetattr(Ledger, \"commit\", Ledger.flush)",
+            true,
+        ),
+        (
+            "own_print",
+            "def print(text):\n    run(Ledger())\n\n\nprint(\"dry run\")\nLedger.commit = noop",
+            true,
+        ),
+        (
+            "own_static",
+            "def staticmethod(function):\n    return Ledger.flush\n\n\nLedger.commit = staticmethod(nothing)",
+            true,
+        ),
+        (
+            "handed",
+            "sorted([Ledger()], key=run)\nLedger.commit = noop",
+            true,
+        ),
+    ];
+    let files = rows.map(|(name, stores, reported)| {
+        let mark = if reported { "  # MUT204" } else { "" };
+        let run = format!("def run(ledger: Ledger):\n    ledger.commit(){mark}");
+        let text = format!("{LAST_STORE_HEAD}{run}\n\n\n{stores}\nrun(Ledger())\n");
+        (format!("pkg/{name}.py"), text)
+    });
+    let files = files
+        .each_ref()
+        .map(|(path, text)| (path.as_str(), text.as_str()));
+    let targets = rows.map(|(name, ..)| format!("\"pkg.{name}.Ledger.flush\""));
+    let targets = targets.join(", ");
+    let config = format!(
+        "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"ledgers\"\ntargets = [{targets}]\nallowed-callers = [\"pkg.*.flushing\"]\n"
+    );
+    check_marks_in("last_stores", &config, &files, &["MUT204"]);
 }
 
 const QUIET: &str = r#"class Quiet:
