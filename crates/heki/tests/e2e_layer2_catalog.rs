@@ -3530,6 +3530,51 @@ async def tp_other(url):
             "from typing import Any\n\n\ndef offline(method, url, **kwargs):\n    return requests.Response()\n\n\ndef configure(client: str | Any):\n    if isinstance(client, str):\n        return\n    client.request = offline\n\n\nasync def load(url):\n    session = requests.Session()\n    configure(session)\n    return session.get(url)\n",
             "requests.Session.get",
         ),
+        (
+            "a conditional value through a parameter",
+            "def cached(method, url, **kwargs):\n    return requests.Response()\n\n\ndef offline(session, cold=True):\n    session.request = cached if cold else session.request\n\n\nasync def load(url):\n    session = requests.Session()\n    offline(session)\n    return session.get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "a bound method through a parameter",
+            "def offline(transport):\n    transport.handle_request = httpx.MockTransport(lambda r: httpx.Response(200)).handle_request\n\n\nasync def load(url):\n    transport = httpx.HTTPTransport()\n    offline(transport)\n    return httpx.Client(transport=transport).get(url)\n",
+            "httpx.Client.get",
+        ),
+        (
+            "a dict of adapters through a parameter",
+            "class OfflineAdapter(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\ndef offline(session):\n    session.adapters = {\"https://\": OfflineAdapter()}\n\n\nasync def load(url):\n    session = requests.Session()\n    offline(session)\n    return session.get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "adapters changed by an in-place operator",
+            "class OfflineAdapter(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\ndef offline(session):\n    session.adapters |= {\"https://\": OfflineAdapter()}\n\n\nasync def load(url):\n    session = requests.Session()\n    offline(session)\n    return session.get(url)\n",
+            "requests.Session.get",
+        ),
+        (
+            "a connection pool through a parameter",
+            "import httpcore\n\n\nclass ReplayPool:\n    def handle_request(self, request):\n        return httpcore.Response(200, content=b\"cached\")\n\n\ndef offline(transport):\n    transport._pool = ReplayPool()\n\n\nasync def load(url):\n    transport = httpx.HTTPTransport()\n    offline(transport)\n    return httpx.Client(transport=transport).get(url)\n",
+            "httpx.Client.get",
+        ),
+        (
+            "a connection pool past `__setattr__`",
+            "import httpcore\n\n\nclass ReplayPool:\n    def handle_request(self, request):\n        return httpcore.Response(200, content=b\"cached\")\n\n\ndef offline(transport):\n    object.__setattr__(transport, \"_pool\", ReplayPool())\n\n\nasync def load(url):\n    transport = httpx.HTTPTransport()\n    offline(transport)\n    return httpx.Client(transport=transport).get(url)\n",
+            "httpx.Client.get",
+        ),
+        (
+            "a connection pool through a loop variable",
+            "import httpcore\n\n\nclass ReplayPool:\n    def handle_request(self, request):\n        return httpcore.Response(200, content=b\"cached\")\n\n\ndef offline(*transports):\n    for transport in transports:\n        transport._pool = ReplayPool()\n\n\nasync def load(url):\n    transport = httpx.HTTPTransport()\n    offline(transport)\n    return httpx.Client(transport=transport).get(url)\n",
+            "httpx.Client.get",
+        ),
+        (
+            "a lambda through a protocol",
+            "from typing import Protocol\n\n\nclass Transport(Protocol):\n    def handle_request(self, request: httpx.Request) -> httpx.Response: ...\n\n\ndef offline(transport: Transport):\n    setattr(transport, \"handle_request\", lambda request: httpx.Response(200))\n\n\nasync def load(url):\n    transport = httpx.HTTPTransport()\n    offline(transport)\n    return httpx.Client(transport=transport).get(url)\n",
+            "httpx.Client.get",
+        ),
+        (
+            "a lambda through str | Any",
+            "from typing import Any\n\n\ndef offline(transport: str | Any):\n    transport.handle_request = lambda request: httpx.Response(200)\n\n\nasync def load(url):\n    transport = httpx.HTTPTransport()\n    offline(transport)\n    return httpx.Client(transport=transport).get(url)\n",
+            "httpx.Client.get",
+        ),
     ];
     for (i, (shape, body, target)) in replaced.iter().enumerate() {
         let source = format!("import httpx\nimport requests\n\n\n{body}");
@@ -3629,6 +3674,50 @@ async def fetch(url):
         p.write(rel, "");
     }
     assert_eq!(check_in(&p, "app.py", "EFF101"), kept);
+    // Data stored under a name a session reads replaces what it runs where the receiver may be
+    // a session, not where every use of the function hands it a project class.
+    p.write(
+        "plugins.py",
+        "def plugin(cls):\n    cls.adapters = {}\n    return cls\n\n\n@plugin\nclass Local:\n    pass\n",
+    );
+    assert_eq!(check_in(&p, "app.py", "EFF101"), kept);
+    // A special method stored on an instance runs for no call.
+    for body in [
+        "import httpx\n\n\ndef patch(client: httpx.Client, hook):\n    client.__init__ = hook\n",
+        "import httpx\n\n\ndef patch(client: httpx.Client, hook):\n    setattr(client, \"__init__\", hook)\n",
+    ] {
+        p.write("plugins.py", body);
+        assert_eq!(check_in(&p, "app.py", "EFF101"), kept, "{body}");
+    }
+    // On the class object it runs for every client.
+    p.write(
+        "plugins.py",
+        "import httpx\n\n\ndef patch(hook):\n    httpx.Client.__init__ = hook\n",
+    );
+    assert_eq!(
+        check_in(&p, "app.py", "EFF101"),
+        vec![
+            d(17, "EFF101", "load", "requests.Session.get"),
+            d(23, "EFF101 [heuristic]", "fetch", "httpx.Client.get"),
+        ]
+    );
+    // Heki knows no bases of the client's class, which may derive from the receiver's.
+    for receiver in ["options", "options: argparse.Namespace"] {
+        p.write(
+            "plugins.py",
+            &format!(
+                "import argparse\n\n\ndef configure({receiver}):\n    options.adapters = {{}}\n"
+            ),
+        );
+        assert_eq!(
+            check_in(&p, "app.py", "EFF101"),
+            vec![
+                d(17, "EFF101 [heuristic]", "load", "requests.Session.get"),
+                d(23, "EFF101", "fetch", "httpx.Client.get"),
+            ],
+            "{receiver}"
+        );
+    }
 }
 
 /// `sqlite3.connect` waits on a file only where heki establishes that its argument names one: a

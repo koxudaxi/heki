@@ -1185,6 +1185,67 @@ fn the_per_unit_rules_of_a_module_share_its_kept_inferences() {
     );
 }
 
+/// One `async def` that constructs `objects` clients and reads an attribute of each, whose stores
+/// a subclass's `__init__` makes too, and reads it of one more under as many names.
+fn constructed_objects_read(objects: usize) -> String {
+    let mut out: Vec<String> = [
+        "import time",
+        "",
+        "",
+        "class Remote:",
+        "    def send(self):",
+        "        time.sleep(1)",
+        "",
+        "",
+        "class Client:",
+        "    @property",
+        "    def backend(self) -> Remote:",
+        "        return Remote()",
+        "",
+        "",
+        "Client.backend = Remote()",
+        "",
+        "",
+        "class Quiet(Client):",
+        "    def __init__(self):",
+        "        self.backend = 1",
+        "",
+        "",
+        "async def run():",
+        "    shared = Client()",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for k in 0..objects {
+        out.extend([
+            format!("    c{k} = Client()"),
+            format!("    c{k}.backend.send()"),
+            format!("    s{k} = shared"),
+            format!("    s{k}.backend.send()"),
+        ]);
+    }
+    out.join("\n") + "\n"
+}
+
+/// Whether a function hands an object it constructs to other code is walked once per object, over
+/// the names it binds to it: linear in the objects and in the names. Each read is exact, since no
+/// code stores the attribute but the subclass's `__init__`.
+#[test]
+fn reads_of_constructed_objects_take_linear_steps() {
+    let shape = |objects: usize| {
+        let p = Project::new(&format!("bounds_constructed_objects_{objects}"));
+        p.write("m.py", &constructed_objects_read(objects));
+        p
+    };
+    let diags = check_linear(200, shape);
+    let found: Vec<&Value> = (diags.iter())
+        .filter(|d| d["rule_code"] == "EFF101")
+        .collect();
+    // One report stands for the calls of one function that all wait.
+    let message = found[0]["message"].as_str().unwrap();
+    assert!(found.len() == 1 && found[0]["certainty"] == "exact" && message.contains("(+399 more"));
+}
+
 /// One class whose `methods` methods each store a client in an attribute of their own, and as
 /// many `async def`s each calling the client's blocking method through one of them. No
 /// `__init__` binds an attribute, so only the methods' stores give the class of the receiver.

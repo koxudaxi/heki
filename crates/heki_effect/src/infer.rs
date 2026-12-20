@@ -41,7 +41,9 @@ use crate::types::{
     Added, Args, Change, Container, Elem, Excluded, Getter, Held, HeldKeywords, Obj, Operands, Ty,
 };
 use heki_ast::Span;
-use heki_ir::walk::{And, Answer, Budget, Def, Facts, FnShape, Join, Sparse, Use, fixpoint};
+use heki_ir::walk::{
+    And, Answer, Budget, Def, Facts, FnShape, Join, Sparse, Use, Visit, fixpoint, reach,
+};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, FunctionId,
     FunctionKind, Inst, InstKind, IrFunction, ModuleIr, PatternShape, PatternTest, PhiNode,
@@ -251,6 +253,35 @@ fn predicate_classes(
     Some(out)
 }
 
+/// The name the class object `callee` is read under, `named` giving what a name holds: a
+/// global of the function's module, what an import in the function binds, or a member of a
+/// module.
+fn class_read<'n>(
+    cx: &TypeCtx<'_>,
+    shape: &FnShape<'_>,
+    callee: VarId,
+    named: impl Fn(VarId) -> Option<&'n str>,
+) -> Option<String> {
+    match &shape.inst(shape.copy_root(callee))?.kind {
+        InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => {
+            Some(format!("{}.{name}", cx.module_name()))
+        }
+        InstKind::Import { .. } => named(callee).map(str::to_owned),
+        InstKind::AttrLoad { obj, attr, .. } => named(*obj)
+            .filter(|m| cx.project.module(m).is_some())
+            .map(|module| format!("{module}.{attr}")),
+        _ => None,
+    }
+}
+
+/// Whether a call of the name `read` makes an instance of exactly the class `made`: the name
+/// holds it whenever it is read ([`ProjectDecls::canonical_value`]), and the class constructs
+/// exactly ([`ProjectDecls::constructs_exactly`]).
+fn names_exactly(cx: &TypeCtx<'_>, read: &str, made: &str) -> bool {
+    cx.project.canonical_value(read).as_deref() == Some(made)
+        && cx.project.constructs_exactly(made, cx.asker())
+}
+
 /// The variables of `f` holding an instance of exactly their class: the result of calling a
 /// project class by the name it is defined under (read as a global, imported, or as a member of
 /// its module), which makes one of that class and of no subclass when the class constructs
@@ -275,14 +306,11 @@ fn exact_instances(
         Fact::Known(Ty::Inst(o)) => Some(o.class.as_str()),
         _ => None,
     };
-    let named_class = |read: &str, made: &str| {
-        project.canonical_value(read).as_deref() == Some(made)
-            && project.constructs_exactly(made, cx.asker())
-    };
-    let module_named = |v: VarId| match fact(v) {
-        Fact::Known(Ty::Ref(m)) if project.module(m).is_some() => Some(m.as_str()),
+    let named = |v: VarId| match fact(v) {
+        Fact::Known(Ty::Ref(name)) => Some(name.as_str()),
         _ => None,
     };
+    let module_named = |v: VarId| named(v).filter(|m| project.module(m).is_some());
     let mut made: FxHashMap<VarId, &str> = FxHashMap::default();
     // The instances of a class outside the project its name constructs: no project class's.
     let mut foreign: FxHashSet<VarId> = FxHashSet::default();
@@ -304,21 +332,13 @@ fn exact_instances(
                 }
                 // The name the callee is read under: a global of the function's module, what
                 // an import in the function binds, or a member of a module.
-                let read = match shape.inst(shape.copy_root(*c)).map(|i| &i.kind) {
-                    Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => {
-                        format!("{}.{name}", cx.module_name())
-                    }
-                    Some(InstKind::Import { .. }) => fqn.clone(),
-                    Some(InstKind::AttrLoad { obj, attr, .. }) => match module_named(*obj) {
-                        Some(module) => format!("{module}.{attr}"),
-                        None => continue,
-                    },
-                    _ => continue,
+                let Some(read) = class_read(cx, shape, *c, named) else {
+                    continue;
                 };
                 let Some(class) = instance_class(*dst) else {
                     continue;
                 };
-                if project.canonical(fqn) != class || !named_class(&read, class) {
+                if project.canonical(fqn) != class || !names_exactly(cx, &read, class) {
                     continue;
                 }
                 (*dst, class)
@@ -341,7 +361,7 @@ fn exact_instances(
                 else {
                     continue;
                 };
-                if !named_class(&format!("{module}.{method}"), class) {
+                if !names_exactly(cx, &format!("{module}.{method}"), class) {
                     continue;
                 }
                 (*dst, class)
@@ -2554,6 +2574,8 @@ struct Engine<'e, 'a> {
     /// A pass handed a child scope one of the function's cells before every binding of it was
     /// computed.
     cells_deferred: Cell<bool>,
+    /// The answers of [`Self::only_receives`], which the code alone decides.
+    only_receives: RefCell<FxHashMap<VarId, bool>>,
     /// `isinstance` narrowing (only for functions that call a function named `isinstance`).
     narrowing: Option<Narrowing<'e>>,
     /// What `isinstance` checks guarding the current block give its variables.
@@ -2783,6 +2805,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             changed: false,
             added_changed: false,
             cells_deferred: Cell::new(false),
+            only_receives: RefCell::default(),
             narrowing: None,
             cur: Narrowed::default(),
             implied_memo: RefCell::default(),
@@ -4295,7 +4318,10 @@ impl<'e, 'a> Engine<'e, 'a> {
                 Some(Ty::OneOf(fqns)) => {
                     join_all(fqns.iter().map(|f| self.named_attribute(f, false, attr)))
                 }
-                Some(recv) => return self.cx.attribute_step(recv, attr),
+                Some(recv) => {
+                    let exact = || self.makes_exactly(*obj, recv);
+                    return self.cx.attribute_step_on(recv, attr, exact);
+                }
                 None => None,
             },
             InstKind::SubscriptLoad {
@@ -5202,6 +5228,73 @@ impl<'e, 'a> Engine<'e, 'a> {
         )
     }
 
+    /// Whether `obj`, an instance of type `recv`, is what the function makes by calling that
+    /// class by its name, as [`exact_instances`] decides it once every value is typed, an
+    /// instance of exactly the class, and the function hands it to no other code: code taking it
+    /// may run the `__init__` of a subclass on it (`Fake.__init__(shared)`).
+    fn makes_exactly(&self, obj: VarId, recv: &Ty) -> bool {
+        let named = |v: VarId| match self.need(v) {
+            Ok(Some(Ty::Ref(name))) => Some(name.as_str()),
+            _ => None,
+        };
+        let read = match self.shape.inst(self.shape.copy_root(obj)).map(|i| &i.kind) {
+            Some(InstKind::Call {
+                callee_var: Some(c),
+                is_awaited: false,
+                ..
+            }) => class_read(self.cx, self.shape, *c, named),
+            Some(InstKind::MethodCall {
+                recv,
+                method,
+                is_awaited: false,
+                ..
+            }) => named(*recv).map(|module| format!("{module}.{method}")),
+            _ => None,
+        };
+        (read.zip(recv.obj())).is_some_and(|(read, o)| names_exactly(self.cx, &read, &o.class))
+            && self.only_receives(self.shape.copy_root(obj))
+    }
+
+    /// Whether every use of `made` and of its copies reads or stores an attribute of it or calls
+    /// a method on it, without passing it along.
+    fn only_receives(&self, made: VarId) -> bool {
+        if let Some(known) = self.only_receives.borrow().get(&made) {
+            return *known;
+        }
+        let inst = |b: BlockId, i: u32| &self.f.blocks[b.0 as usize].insts[i as usize].kind;
+        let next = |v: VarId, out: &mut Vec<VarId>| {
+            for u in self.shape.readers(v) {
+                if let Use::Inst(b, i) = *u
+                    && let InstKind::Copy { dst, .. } = inst(b, i)
+                {
+                    out.push(*dst);
+                }
+            }
+        };
+        let passed_along = |v: VarId| {
+            let receives = |u: &Use| match *u {
+                Use::Inst(b, i) => match inst(b, i) {
+                    InstKind::Copy { .. } => true,
+                    InstKind::AttrLoad { attr, .. } => attr != "__dict__",
+                    InstKind::AttrStore { attr, value, .. } => *value != v && attr != "__class__",
+                    InstKind::MethodCall { args, kwargs, .. } => {
+                        !args.contains(&v) && kwargs.iter().all(|(_, a)| *a != v)
+                    }
+                    _ => false,
+                },
+                _ => false,
+            };
+            match self.shape.readers(v).iter().all(receives) {
+                true => Visit::Expand,
+                false => Visit::Stop(()),
+            }
+        };
+        let budget = Budget::of_function("heki_effect::infer::Engine::only_receives", self.f);
+        let receives = reach(&budget, [made], next, passed_along) == Answer::Known(None);
+        self.only_receives.borrow_mut().insert(made, receives);
+        receives
+    }
+
     /// What `getattr(obj, "name"[, default])` gives on an instance of type `recv`: what reading
     /// `obj.name` gives ([`TypeCtx::attribute_step`]). With a default, either of them, or the
     /// default alone where no class the instance may be has the attribute and no hook may supply it
@@ -5483,17 +5576,27 @@ impl TypeCtx<'_> {
     /// What it gives is open where the classes of another `class` statement may give another
     /// member ([`Self::alike_on_paths`]).
     fn attribute_step(&self, recv: &Ty, attr: &str) -> Step {
+        self.attribute_step_on(recv, attr, || false)
+    }
+
+    /// [`Self::attribute_step`] on a receiver that is an instance of exactly its class where
+    /// `exact` says so, asked for a property's name alone: only what code stores over one is
+    /// told apart by it ([`ProjectDecls::member_type_on`]).
+    fn attribute_step_on(&self, recv: &Ty, attr: &str, exact: impl Fn() -> bool) -> Step {
         // What is read from an open value is open ([`Engine::unlocked_from`]).
         let recv = recv.through_open();
         let step = match recv {
             Ty::Union(os) => {
                 let bound: Vec<Option<Ty>> = os
                     .iter()
-                    .filter_map(|o| self.member_on_one(&Ty::Inst(o.clone()), attr).ok())
+                    .filter_map(|o| {
+                        self.member_on_one(&Ty::Inst(o.clone()), attr, &|| false)
+                            .ok()
+                    })
                     .collect();
                 (!bound.is_empty()).then(|| join_all(bound)).ok_or(Pending)
             }
-            _ => self.member_on_one(recv, attr),
+            _ => self.member_on_one(recv, attr, &exact),
         };
         match self.alike_on_paths(recv, attr, false) {
             true => step,
@@ -5525,7 +5628,7 @@ impl TypeCtx<'_> {
     }
 
     /// A union holds only instances, so each lookup has a single receiver.
-    fn member_on_one(&self, recv: &Ty, attr: &str) -> Step {
+    fn member_on_one(&self, recv: &Ty, attr: &str, exact: &dyn Fn() -> bool) -> Step {
         let cx = self;
         match self.field_held(recv, attr) {
             Some(FieldHeld::Built(held)) => return item_ty(held.clone()),
@@ -5553,7 +5656,10 @@ impl TypeCtx<'_> {
         let t = match cx.store_read_member(class, attr, skip_self) {
             Some(Read::Pending) => return Err(Pending),
             Some(Read::Of(t)) => Some(t),
-            None => cx.project.member_type(class, attr, skip_self, cx.asker()),
+            None => {
+                let exact = cx.project.names_property(attr) && exact();
+                (cx.project).member_type_on(class, attr, (skip_self, exact), cx.asker())
+            }
         };
         if let Some(t) = t {
             return Ok(cx

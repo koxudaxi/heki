@@ -923,7 +923,8 @@ impl ProjectDecls {
         self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_key(name)));
         let stored = |by: Option<&Asker>| by.is_some_and(|by| sees(*by, Asker::Production));
         let on_library = self.elsewhere.untyped_on.get(name);
-        let on_library = on_library.is_some_and(|on| on.values().any(|by| stored(Some(by))));
+        let on_library =
+            on_library.is_some_and(|on| on.values().any(|seen| stored(seen.any.as_ref())));
         self.rebound_elsewhere(&format!("{module}.{name}"), Asker::Production)
             || stored(self.elsewhere.any_module_globals.get(name))
             || ((stored(self.elsewhere.untyped_attrs.get(name)) || on_library)
