@@ -240,7 +240,7 @@ fn predicate_classes(
 ) -> Option<Vec<String>> {
     let mut out = Vec::new();
     if let Some(t) = &p.tested {
-        let t = project.declared_ty_with(t, truth)?;
+        let t = project.declared_ty_with(t, truth, resolver::Asker::Production)?;
         if t.members().is_empty() {
             return None;
         }
@@ -480,7 +480,8 @@ fn declares_closed_classes(cx: &TypeCtx<'_>, t: &Ty) -> bool {
         Ty::Class(class) => closed(class),
         _ => {
             matches!(t, Ty::Inst(_) | Ty::Union(_))
-                && (t.members().iter()).all(|o| o.open.is_none() && closed(&o.class))
+                && !t.is_open()
+                && (t.members().iter()).all(|o| closed(&o.class))
         }
     }
 }
@@ -655,7 +656,8 @@ impl Inferred {
 
     pub(crate) fn ty(&self, var: VarId) -> Option<&Ty> {
         match &self.facts[var.0 as usize] {
-            Fact::Known(t) => Some(t),
+            // A mark that opens nothing counts in what a store binds only ([`Self::stored`]).
+            Fact::Known(t) => Some(t.unmarked()),
             Fact::Unset | Fact::Unknown => None,
         }
     }
@@ -1875,15 +1877,10 @@ impl<'a> TypeCtx<'a> {
         self.declared_here(&t)
     }
 
-    /// The type `t` an annotation of this module names ([`ProjectDecls::declared_ty`]): one
-    /// candidate where the annotation read its class off a submodule the package may hold
-    /// another object for ([`ProjectDecls::read_off_submodule`]).
+    /// The type `t` an annotation of this module names ([`ProjectDecls::declared_ty`]), for a
+    /// value of this module's code.
     fn declared_here(&self, t: &Ty) -> Option<Ty> {
-        let (project, asker) = (self.project, self.asker());
-        let opened =
-            (t.members().iter()).any(|o| project.read_off_submodule(self.module, &o.class, asker));
-        let declared = project.declared_ty(t)?;
-        Some(declared.opened_as(opened.then_some(Opening::Candidate)))
+        self.project.declared_ty_with(t, true, self.asker())
     }
 
     /// Whether the annotation `text` of a parameter of `f` gives it a class: not `Any`, `object`,
@@ -2049,7 +2046,10 @@ impl<'a> TypeCtx<'a> {
     fn why_partial(&self, o: &Obj, method: &str) -> Option<Opening> {
         let on = (o.class.as_str(), LookupOn::Instance);
         let found = (self.project).rebound_on(on, (false, None), method, self.asker());
-        found.max(o.open).or(Some(Opening::Other))
+        found
+            .max(o.open)
+            .filter(|why| *why >= Opening::Candidate)
+            .or(Some(Opening::Other))
     }
 
     /// What calling special method `name` on an instance returns. The syntax calling it (`x[k]`,
@@ -4214,7 +4214,31 @@ impl<'e, 'a> Engine<'e, 'a> {
             Some(t) if from_unlocked => Some(t.unlocked()),
             t => t,
         };
-        t.map(|t| t.opened_as(from_open))
+        t.map(|t| self.made_off(&inst.kind, t.opened_as(from_open)))
+    }
+
+    /// `t`, what `kind` gives, marked with how a call reads the class it makes an instance of
+    /// (`pkg.model.Backend()`, [`Opening::Attributes`]): pass 1, which types what stores bind,
+    /// does not see that another module may store another object there.
+    fn made_off(&self, kind: &InstKind, t: Ty) -> Ty {
+        let module = self.cx.module;
+        let Some(o) = t.obj().filter(|_| !module.completed) else {
+            return t;
+        };
+        let text = match kind {
+            InstKind::Call {
+                callee_var: Some(callee),
+                ..
+            } => resolver::dotted_text(self.shape, *callee),
+            InstKind::MethodCall { recv, method, .. } => {
+                resolver::dotted_text(self.shape, *recv).map(|on| format!("{on}.{method}"))
+            }
+            _ => None,
+        };
+        let why = (text
+            .filter(|text| module.resolve_dotted(text, true).as_ref() == Some(&o.class)))
+        .and_then(|text| module.read_attributes(&text, &LocalNames::default()));
+        t.opened_as(why)
     }
 
     fn step(&self, inst: &Inst) -> Step {
@@ -4846,7 +4870,8 @@ impl<'e, 'a> Engine<'e, 'a> {
             // `cls(...)` may construct a subclass, whose constructor binds other fields.
             Some(Ty::Class(fqn)) => {
                 let result = self.call_named(fqn, CalledThrough::ClassObject, call)?;
-                return Ok(result.map(|t| t.without_fields()));
+                let why = callee.and_then(Ty::marked);
+                return Ok(result.map(|t| t.without_fields().opened_as(why)));
             }
             Some(callee) => self.called(callee, call),
             None => None,

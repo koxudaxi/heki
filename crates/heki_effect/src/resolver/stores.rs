@@ -7300,10 +7300,12 @@ impl<'c, 'f> Classifier<'c, 'f> {
         };
         let classes = match self.types.ty(model).cloned().or_else(annotated) {
             _ if self.known_class_objects(model) => self.class_objects(model),
-            Some(Ty::Class(c)) => vec![project.canonical(&c)],
-            Some(t) => (t.members().iter())
-                .map(|o| project.canonical(&o.class))
-                .collect(),
+            Some(t) => match t.through_open() {
+                Ty::Class(c) => vec![project.canonical(c)],
+                t => (t.members().iter())
+                    .map(|o| project.canonical(&o.class))
+                    .collect(),
+            },
             None => Vec::new(),
         };
         let model = |c: String| {
@@ -10274,7 +10276,7 @@ impl ProjectDecls {
             || (mro.iter().enumerate().find_map(declared)).is_none_or(|(above, before, ty)| {
                 let of = ty.members();
                 (ty.is_open() || of.is_empty() || of.iter().any(function))
-                    || (above && self.passes_candidate_base(before))
+                    || (above && self.passes_candidate_base(before, Asker::Tests))
             })
     }
 

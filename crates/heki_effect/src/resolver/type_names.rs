@@ -296,7 +296,7 @@ fn type_expression(shape: &FnShape<'_>, decls: &ModuleDecls, var: VarId) -> Opti
 /// The dotted name `var` spells (`Annotated`, `typing.Annotated`): a name of a module-level
 /// object and attributes of it, at most [`MAX_TYPE_EXPRESSION_PARTS`] parts. `None` for any
 /// other value (`Box[int]` of `Box[int][Model, ...]`), which names no `Annotated`.
-fn dotted_text(shape: &FnShape<'_>, var: VarId) -> Option<String> {
+pub(crate) fn dotted_text(shape: &FnShape<'_>, var: VarId) -> Option<String> {
     let budget = Budget::unmetered("heki_effect::resolver::type_names::dotted_text");
     let mut attrs = Vec::new();
     // Each value is a name, which ends the walk, or an attribute of the one value it goes on to.

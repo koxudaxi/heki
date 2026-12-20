@@ -159,7 +159,7 @@ pub use handed::{CalledItem, CalledMember, HandingCall};
 pub(crate) use handed::{own_params, sole_param};
 pub use returns::{CallItems, NoItems, PassedArgument, PassedItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
-pub(crate) use type_names::type_expression_text;
+pub(crate) use type_names::{dotted_text, type_expression_text};
 
 /// The derived indexes of a [`ProjectDecls`] version (`ProjectDecls::index_changes`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1586,9 +1586,10 @@ pub struct ClassDecl {
     /// The bases among [`Self::bases`] and [`Self::other_bases`] a statement read through an
     /// import name that another statement of the module may have bound to another object before
     /// it ran (`if flag: backend = import_module(...)`, then `class Client(backend.Backend)`,
-    /// [`BodyBindings::import_candidate`]): each is one candidate.
+    /// [`BodyBindings::import_candidate`]), each one candidate, and those it read as attributes
+    /// ([`Opening::Attributes`], [`ProjectDecls::opened_read`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub candidate_bases: Vec<String>,
+    pub candidate_bases: Vec<(String, Opening)>,
     /// The declared instance attribute types, `attr -> type`: annotations in the class body or
     /// on `self` in a method, which type every store of the attribute. A bare container
     /// annotation (`list`, `dict`) types only the class: the stores give the items
@@ -2761,7 +2762,7 @@ impl FunctionDecl {
                 ty_globals,
                 ..
             }) => Some((t.clone(), ty_globals)),
-            _ => self.return_type.clone().map(|t| (t, &[][..])),
+            _ => (self.return_type.as_ref()).map(|t| (t.unmarked().clone(), &[][..])),
         }
     }
 
@@ -3272,6 +3273,10 @@ pub struct ModuleDecls {
     /// ([`ProjectDecls::restores_hold`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub calls_setstate: bool,
+    /// These are the declarations of pass 2, which sees what every module stores
+    /// ([`DeclPasses`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub completed: bool,
     /// Where the module's code makes instances without their `__init__` and stores their
     /// attributes ([`ConstructionFacts`], `stores::record_construction_facts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3953,6 +3958,7 @@ impl ModuleDecls {
     /// the module's text has only the functions' own calls and no annotated stores.
     pub fn structural(&self) -> Self {
         let mut out = self.clone();
+        out.completed = false;
         out.construction = None;
         for class in out.classes.values_mut() {
             class.attr_types.clear();
@@ -4253,7 +4259,7 @@ impl ModuleDecls {
                 .resolve_type_head(t, locals)
                 .object()
                 .filter(|c| !special_form(c))
-                .map(|class| Ty::inst(class).opened_as(self.name_opening(t, locals)));
+                .map(|class| Ty::inst(class).opened_as(self.read_opening(t, locals)));
         };
         match self.typing_name(head, locals).as_deref() {
             Some(
@@ -4272,7 +4278,7 @@ impl ModuleDecls {
             // (`ProjectDecls::declared_ty`).
             let instance = self.resolve_annotation_ty_in(first_arg(inner), locals)?;
             let t = Ty::Class(instance.obj()?.class.clone());
-            return Some(t.opened_as(instance.opening()));
+            return Some(t.opened_as(instance.marked()));
         }
         let class = match self.resolve_type_head(head, locals) {
             NameBinding::Object(class) => class,
@@ -4306,7 +4312,32 @@ impl ModuleDecls {
                 },
             ),
         };
-        Some(Ty::container(&class, args).opened_as(self.name_opening(head, locals)))
+        Some(Ty::container(&class, args).opened_as(self.read_opening(head, locals)))
+    }
+
+    /// Why the class the dotted `text` of an annotation or a class statement names is open:
+    /// [`Self::name_opening`], else [`Self::read_attributes`].
+    fn read_opening(&self, text: &str, locals: &LocalNames) -> Option<Opening> {
+        (self.name_opening(text, locals)).or_else(|| self.read_attributes(text, locals))
+    }
+
+    /// How many of the last names of the dotted `text` the code reads as attributes
+    /// ([`Opening::Attributes`]), `None` for none. A module alias reads those its object has past
+    /// the import it reads it through ([`Self::alias_imports`]).
+    pub(crate) fn read_attributes(&self, text: &str, locals: &LocalNames) -> Option<Opening> {
+        let first = text.split('.').next().unwrap_or(text);
+        let names = |dotted: &str| dotted.split('.').count();
+        let past = |object: &String| {
+            (self.alias_imports.get(first)?.iter())
+                .filter_map(|import| self.imports.get(import))
+                .map(|import| names(object).saturating_sub(names(import)))
+                .max()
+        };
+        let aliased = (self.aliases.get(first))
+            .filter(|_| !locals.shadows(text) && !self.imports.contains_key(first))
+            .and_then(past);
+        let read = names(text) - 1 + aliased.unwrap_or(0);
+        (read > 0).then(|| Opening::Attributes(u8::try_from(read).unwrap_or(u8::MAX)))
     }
 
     /// Why the class or module the dotted `text` names is one candidate: it reads an import name
@@ -7407,11 +7438,17 @@ impl ProjectDecls {
     }
 
     /// Whether the module alias `alias` of `m` may have read its object through an import name
-    /// that may hold another object ([`ModuleDecls::alias_imports`], [`Self::import_rebound`]),
-    /// for a read in the code `asker` names.
+    /// that may hold another object ([`ModuleDecls::alias_imports`], [`Self::import_rebound`])
+    /// or off a submodule that may be another ([`Self::opened_read`]), for a read in the code
+    /// `asker` names.
     fn alias_through_rebound_import(&self, m: &ModuleDecls, alias: &str, asker: Asker) -> bool {
-        (m.alias_imports.get(alias).into_iter().flatten())
-            .any(|import| self.import_rebound(m, import, asker))
+        let off = m.aliases.get(alias).and_then(|object| {
+            let read = m.read_attributes(alias, &LocalNames::default())?;
+            self.opened_read(object, read, asker)
+        });
+        off >= Some(Opening::Candidate)
+            || (m.alias_imports.get(alias).into_iter().flatten())
+                .any(|import| self.import_rebound(m, import, asker))
     }
 
     /// Whether a store through a parameter binds the import name `name` of `m`
@@ -7794,7 +7831,7 @@ impl ProjectDecls {
             // lookup finds past the class. The classes after it are still asked for the other
             // reasons.
             if !found {
-                passed = passed.max(self.passes_rebound_base((m, decl), name, below, asker));
+                passed = passed.max(self.passes_rebound_base(decl, name, below, asker));
             }
         }
         passed
@@ -7810,12 +7847,11 @@ impl ProjectDecls {
     /// It is another module's or a star import's binding of the import name
     /// ([`Opening::Import`]), or the base is one candidate ([`Opening::Candidate`]): the module
     /// itself ([`ClassDecl::candidate_bases`]) or a store through a parameter
-    /// ([`Self::param_stored`]) may have bound the name to another object, or the statement of
-    /// `m` read it off a submodule its package may hold another object for
-    /// ([`Self::read_off_submodule`]).
+    /// ([`Self::param_stored`]) may have bound the name to another object, or the statement read
+    /// it off a submodule its package may hold another object for ([`Self::opened_read`]).
     fn passes_rebound_base(
         &self,
-        (m, decl): (&ModuleDecls, &ClassDecl),
+        decl: &ClassDecl,
         name: &str,
         below: Option<&str>,
         asker: Asker,
@@ -7837,10 +7873,8 @@ impl ProjectDecls {
             }
             let past_param_store = self.stored_through_params()
                 && (self.follow(base, Chase::Objects(asker))).is_some_and(|found| found.opened);
-            (decl.candidate_bases.contains(base)
-                || past_param_store
-                || self.read_off_submodule(m, base, asker))
-            .then_some(Opening::Candidate)
+            (past_param_store || self.candidate_base(decl, Some(base), asker))
+                .then_some(Opening::Candidate)
         };
         let passes = |bases: &[String]| {
             let mut passed = None;
@@ -7861,17 +7895,34 @@ impl ProjectDecls {
             .max()
     }
 
-    /// Whether the module `m` reads the class `class` off a submodule (`model.Backend` after
-    /// `from pkg import model`, `pkg.model.Backend`) its package may hold another object for
-    /// ([`Self::submodule_rebound`], [`Self::submodule_param_stored`]), for a read in the code
-    /// `asker` names. `from pkg.model import Backend` reads the submodule itself.
-    pub(crate) fn read_off_submodule(&self, m: &ModuleDecls, class: &str, asker: Asker) -> bool {
-        self.split_module(class).is_some_and(|(of, _)| {
-            of.module_name != m.module_name
-                && (self.submodule_rebound(of, asker)
-                    || self.submodule_param_stored(&of.module_name, asker))
-                && !m.imports.values().any(|target| target == class)
-        })
+    /// Whether a statement of the class `decl` read `base` (`None`: any of its bases) as one
+    /// candidate ([`ClassDecl::candidate_bases`]), for the code `asker` names.
+    fn candidate_base(&self, decl: &ClassDecl, base: Option<&String>, asker: Asker) -> bool {
+        (decl.candidate_bases.iter())
+            .filter(|(read, _)| base.is_none_or(|base| base == read))
+            .any(|(read, why)| self.opened_read(read, *why, asker) >= Some(Opening::Candidate))
+    }
+
+    /// Why a value whose declaration names the class `class`, or a class with that base, is open
+    /// where the module alone says `why`, for the code `asker` names. A class read as an
+    /// attribute ([`Opening::Attributes`]) of a submodule (`pkg.model.Backend`, `model.Backend`
+    /// after `from pkg import model`) is one candidate where the package may hold another object
+    /// for the submodule ([`Self::submodule_rebound`], [`Self::submodule_param_stored`]).
+    /// `from pkg.model import Backend` reads the submodule itself, for `Backend.Inner` too. Pass 1
+    /// does not see what other modules store: a type it gives pass 2 keeps how its class was read.
+    fn opened_read(&self, class: &str, why: Opening, asker: Asker) -> Option<Opening> {
+        let Opening::Attributes(read) = why else {
+            return Some(why);
+        };
+        let (of, name) = self.split_module(class)?;
+        if name.split('.').count() > usize::from(read) {
+            return None;
+        }
+        if !of.completed {
+            return of.classes.contains_key(name).then_some(why);
+        }
+        (self.submodule_rebound(of, asker) || self.submodule_param_stored(&of.module_name, asker))
+            .then_some(Opening::Candidate)
     }
 
     /// Whether `super().name` in the project class `owner` (canonical) may reach a base its
@@ -7881,7 +7932,7 @@ impl ProjectDecls {
     pub(crate) fn super_rebound(&self, owner: &str, name: &str, asker: Asker) -> Option<Opening> {
         let (m, qualname) = self.split_module(owner)?;
         let decl = m.classes.get(qualname).filter(|_| !m.unread)?;
-        self.passes_rebound_base((m, decl), name, None, asker)
+        self.passes_rebound_base(decl, name, None, asker)
     }
 
     /// Whether a store in a method of the project class `class` (canonical, `decl`) giving the
@@ -10592,17 +10643,17 @@ impl ProjectDecls {
     pub fn store_raises(&self, class: &str, attr: &str, asker: Asker) -> bool {
         let class = self.canonical(class);
         self.is_project_class(&class)
-            && !self.passes_candidate_base(&self.mro(&class))
+            && !self.passes_candidate_base(&self.mro(&class), asker)
             && self.instance_refuses(&class, attr, asker)
             && (self.subclasses_of(&class, asker).iter())
                 .all(|c| self.instance_refuses(c, attr, asker))
     }
 
     /// Whether a class of `mro` has a base that is one candidate
-    /// ([`ClassDecl::candidate_bases`]): what comes after it may be no base of it.
-    fn passes_candidate_base(&self, mro: &[String]) -> bool {
+    /// ([`Self::candidate_base`]): what comes after it may be no base of it.
+    fn passes_candidate_base(&self, mro: &[String], asker: Asker) -> bool {
         let mut decls = mro.iter().filter_map(|c| self.class(c));
-        decls.any(|d| !d.candidate_bases.is_empty())
+        decls.any(|d| self.candidate_base(d, None, asker))
     }
 
     /// Whether storing or deleting `attr` on an instance of exactly the canonical project class
@@ -13593,12 +13644,19 @@ impl ProjectDecls {
     /// see (a compiled submodule of a project package) stays as it is. A class object (`type[C]`)
     /// is [`Self::class_object`].
     pub(crate) fn declared_ty(&self, ty: &Ty) -> Option<Ty> {
-        self.declared_ty_with(ty, true)
+        self.declared_ty_with(ty, true, Asker::Production)
     }
 
-    /// [`Self::declared_ty`]; with `names`, a project name an import names is the type it names
-    /// ([`ModuleDecls::type_names`]), whose own names are taken as they are.
-    pub(crate) fn declared_ty_with(&self, ty: &Ty, names: bool) -> Option<Ty> {
+    /// [`Self::declared_ty`] for a value of the code `asker` names; with `names`, a project name
+    /// an import names is the type it names ([`ModuleDecls::type_names`]), whose own names are
+    /// taken as they are.
+    pub(crate) fn declared_ty_with(&self, ty: &Ty, names: bool, asker: Asker) -> Option<Ty> {
+        if let Ty::Open(open) = ty
+            && let Ty::Class(class) = &open.0
+        {
+            let declared = self.declared_ty_with(&open.0, names, asker)?;
+            return Some(declared.opened_as(self.opened_read(class, open.1, asker)));
+        }
         if let Ty::Class(class) = ty {
             return self.class_object(&self.class_named(class, names)?);
         }
@@ -13626,13 +13684,14 @@ impl ProjectDecls {
                 {
                     Args::None
                 }
-                args => args.map_elems(|t| self.declared_ty_with(t, names)),
+                args => args.map_elems(|t| self.declared_ty_with(t, names, asker)),
             };
+            let read = (o.open).and_then(|why| self.opened_read(&o.class, why, asker));
             Some(crate::types::Obj {
                 class,
                 args,
                 unlocked: o.unlocked,
-                open: o.open.max(opened.then_some(Opening::Candidate)),
+                open: read.max(opened.then_some(Opening::Candidate)),
                 excluded: Default::default(),
             })
         };
@@ -13640,7 +13699,7 @@ impl ProjectDecls {
         if let [o] = members
             && let Some(t) = named(o)
         {
-            return self.declared_ty_with(t, false);
+            return self.declared_ty_with(t, false, asker);
         }
         if !members.iter().any(|o| named(o).is_some()) {
             return ty.map_members(canonical);
@@ -13651,7 +13710,7 @@ impl ProjectDecls {
         for o in members {
             match named(o) {
                 Some(t) => {
-                    let t = self.declared_ty_with(t, false)?;
+                    let t = self.declared_ty_with(t, false, asker)?;
                     if t.members().is_empty() {
                         return None;
                     }
@@ -13712,7 +13771,7 @@ impl ProjectDecls {
     /// class [`Self::class_object`] leaves unknown: the contracts still judge an access through
     /// it by the protocol (`allowed-protocols`).
     pub(crate) fn protocol_class(&self, ty: &Ty) -> Option<String> {
-        let Ty::Class(class) = ty else {
+        let Ty::Class(class) = ty.through_open() else {
             return None;
         };
         let class = self.class_named(class, true)?;
@@ -13727,8 +13786,8 @@ impl ProjectDecls {
     /// class named exactly or the class object of a subclass (`kind: type[Base] = Base`, `=
     /// Sub`, `= type(sub)`).
     pub(crate) fn narrower(&self, t: &Ty, declared: &Ty, kb: &EffectiveEcosystemKb) -> bool {
-        if let Ty::Class(d) = declared {
-            return match t {
+        if let Ty::Class(d) = declared.through_open() {
+            return match t.through_open() {
                 Ty::Ref(c) => c == d || self.is_subclass(c, d),
                 Ty::Class(c) => c != d && self.is_subclass(c, d),
                 _ => false,
@@ -13794,7 +13853,7 @@ impl ProjectDecls {
             (a, Args::None) => a.clone(),
             (_, b) => b.clone(),
         };
-        Ty::container(&d.class, args)
+        Ty::container(&d.class, args).opened_as(d.open)
     }
 
     /// The project functions `name` names on an instance of the canonical project class
@@ -16418,9 +16477,9 @@ pub(crate) fn project_decls_for(
     (passes, own)
 }
 
-/// A base a class statement in a function or a class body reads, and whether it is one candidate
+/// A base a class statement in a function or a class body reads, and why it may be one candidate
 /// ([`ClassDecl::candidate_bases`]).
-type ReadBase = (String, bool);
+type ReadBase = (String, Option<Opening>);
 
 /// The bases of the class statements outside the module body (in a function or a class body),
 /// by the statement's span and in their order (`None`: a base left out). Each is what the value
@@ -16453,8 +16512,10 @@ fn scoped_bases(
         for base in ir.class_base_values(&shape) {
             let value = match module_read(&shape, &imports, base.value) {
                 Some(ModuleRead::Name(text)) => module_base(&text),
-                Some(ModuleRead::Imported(fqn)) => Some((fqn, false)),
-                None => Some((UNKNOWN_BASE.to_owned(), false)),
+                Some(ModuleRead::Imported(fqn, read)) => {
+                    Some((fqn, (read > 0).then_some(Opening::Attributes(read))))
+                }
+                None => Some((UNKNOWN_BASE.to_owned(), None)),
             };
             match statements.last_mut() {
                 Some((class, _, values)) if *class == base.class => values.push(value),
@@ -16469,7 +16530,7 @@ fn scoped_bases(
                 std::collections::hash_map::Entry::Occupied(mut slot) => {
                     for (kept, value) in slot.get_mut().iter_mut().zip(values) {
                         if *kept != value {
-                            *kept = Some((UNKNOWN_BASE.to_owned(), false));
+                            *kept = Some((UNKNOWN_BASE.to_owned(), None));
                         }
                     }
                 }
@@ -16484,8 +16545,8 @@ fn scoped_bases(
 enum ModuleRead {
     /// A name of the module, or an attribute of one (`Rule`, `core.Rule`).
     Name(String),
-    /// The object an import in the function binds, or an attribute of it.
-    Imported(String),
+    /// The object an import in the function binds, or an attribute of it, this many deep.
+    Imported(String, u8),
 }
 
 /// What `value` of the function `shape` holds when a module-level name or an import gives it,
@@ -16534,7 +16595,10 @@ fn module_read(
         InstKind::LoadName { name, .. } if shape.f.is_class_body => {
             Some(ModuleRead::Name(dotted(name)))
         }
-        InstKind::Import { .. } => Some(ModuleRead::Imported(dotted(imports.get(&root.span)?))),
+        InstKind::Import { .. } => Some(ModuleRead::Imported(
+            dotted(imports.get(&root.span)?),
+            count_u8(attrs.iter()),
+        )),
         _ => None,
     }
 }
@@ -16746,8 +16810,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     // The bases a class statement in a function or a class body reads through an import name
     // the module binds again: the statement runs once the name may hold another object.
     let scoped = scoped_bases(input, &|text| {
-        let candidate = decls.name_opening(text, &LocalNames::default()).is_some();
-        Some((module_base(&decls, text)?, candidate))
+        let why = decls.read_opening(text, &LocalNames::default());
+        Some((module_base(&decls, text)?, why))
     });
     let mut type_params: FxHashMap<&str, &[String]> = FxHashMap::default();
     // The qualnames a class statement run before this one made a class of.
@@ -16779,7 +16843,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         };
         let mut bases: Vec<String> = Vec::new();
         let mut tuple_call: Option<(usize, Vec<String>)> = None;
-        let mut candidate_bases: Vec<String> = Vec::new();
+        let mut candidate_bases: Vec<(String, Opening)> = Vec::new();
         let in_module_body = statement_in_module_body(semantic, class);
         if in_module_body {
             // The module body names its bases through the module's names; an expression
@@ -16796,12 +16860,16 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                         Some(target) => Some(format!("{target}.{rest}")),
                         None => module_base(&decls, head),
                     };
-                    if decls.imports.contains_key(first)
+                    let again = decls.imports.contains_key(first)
                         && !decls.alias_paths.contains_key(first)
-                        && bindings.import_candidate(first, Some(class.span.start))
-                    {
-                        candidate_bases.extend(base.clone());
-                    }
+                        && bindings.import_candidate(first, Some(class.span.start));
+                    let why = match again {
+                        true => Some(Opening::Candidate),
+                        // The bindings before the statement decide, not every one of the name.
+                        false => (decls.read_opening(head, &LocalNames::default()))
+                            .filter(|why| *why != Opening::Candidate),
+                    };
+                    candidate_bases.extend(base.clone().zip(why));
                     base
                 })
                 .collect();
@@ -16835,8 +16903,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                 bases.push(UNKNOWN_BASE.to_owned());
             }
             bases.extend(values.iter().flatten().map(|(base, _)| base.clone()));
-            let candidates = values.iter().flatten().filter(|(_, candidate)| *candidate);
-            candidate_bases.extend(candidates.map(|(base, _)| base.clone()));
+            let read = values.iter().flatten().cloned();
+            candidate_bases.extend(read.filter_map(|(base, why)| Some((base, why?))));
         }
         let mut unknown_base = false;
         for (i, base) in bases.iter_mut().enumerate() {
@@ -19397,7 +19465,7 @@ fn file_constants(
         .collect();
     let name_of = |v: VarId| match module_read(&shape, &imports, v)? {
         ModuleRead::Name(text) => decls.resolve_dotted(&text, true),
-        ModuleRead::Imported(fqn) => Some(fqn),
+        ModuleRead::Imported(fqn, _) => Some(fqn),
     };
     fn loaded(inst: &Inst) -> Option<&str> {
         match &inst.kind {
@@ -21594,6 +21662,7 @@ fn complete_decls(
     project: &ProjectDecls,
     kb: &EffectiveEcosystemKb,
 ) -> ModuleDecls {
+    decls.completed = true;
     // The types the store types' first round infers, which the field values read again.
     let kept = crate::infer::KeptTypes::default();
     let cx = TypeCtx::new(input, project, kb);
@@ -21784,7 +21853,7 @@ fn library_members(
 /// ([`Ty::Partial`]), or a getter object (`_KEY = attrgetter("name")`, [`Ty::Getter`]). A name
 /// bound to a named object itself is an alias ([`module_aliases`]).
 fn kept_in_declarations(t: &Ty) -> bool {
-    match t {
+    match t.unmarked() {
         Ty::Inst(_) | Ty::Union(_) | Ty::Class(_) | Ty::Getter(_) => true,
         Ty::Partial(callable, ..) => !Ty::named(callable).is_empty(),
         Ty::Coroutine(result) => kept_in_declarations(result),
@@ -23384,6 +23453,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     field_values: None,
     store_fallbacks: None,
     calls_setstate: false,
+    completed: false,
     construction: None,
     exports: None,
     reexports: BTreeSet::new(),
