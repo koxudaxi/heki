@@ -1718,7 +1718,7 @@ fn lazy_listing(
     let ir = input.ir;
     let (served, binds_served, warns, globals, closed, plain) = match own? {
         Ok((hook, name, decided)) => {
-            let unbound = |key: &&String| !decls.binds(key);
+            let unbound = |key: &&String| !decls.binds_at_end(key);
             let served: Box<[String]> = decided.names.iter().filter(unbound).cloned().collect();
             let warns =
                 (std::iter::once(*hook).chain(loaded_functions(functions, hook))).any(calls_warn);

@@ -6526,7 +6526,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     out.own.store(target, establishing, value);
                 }
                 Holder::Module(m) if m == module => {
-                    if !self.decls.binds(attr) && !self.in_module_hook() {
+                    if !self.decls.binds_at_end(attr) && !self.in_module_hook() {
                         match is_special_name(attr) {
                             true => out.foreign.binds_unnamed = true,
                             false => {

@@ -429,12 +429,12 @@ pub(crate) fn exported(project: &ProjectDecls, m: &ModuleDecls) -> PublicModule 
 /// The names the module `m` binds itself, also through its own module object, its imports left
 /// out.
 fn own_globals(m: &ModuleDecls) -> impl Iterator<Item = &String> {
-    let top = |q: &&String| !q.contains('.');
+    let top = |q: &&String| !q.contains('.') && !m.deleted_names.contains(*q);
     let stored = (m.stores_elsewhere.as_deref()).map(|s| &s.unnamed_stores.own_globals);
     (m.classes.keys().filter(top))
         .chain(m.functions.keys().filter(top))
-        .chain(m.aliases.keys())
-        .chain(m.unknown_globals.iter().filter(|n| m.binds(n)))
+        .chain(m.aliases.keys().filter(|n| !m.deleted_names.contains(*n)))
+        .chain(m.unknown_globals.iter().filter(|n| m.binds_at_end(n)))
         .chain(stored.into_iter().flatten())
 }
 
@@ -520,7 +520,7 @@ pub(super) fn import_finds(
     let known = star_names(project, m, &mut bound) && namespace_known(project, m);
     bound.extend(own_globals(m).chain(hook_names(m)).cloned());
     let finds = |name: &String| {
-        if m.binds(name) || bound.contains(name) {
+        if m.binds_at_end(name) || bound.contains(name) {
             return ImportFinds::Attribute;
         }
         // A module that binds `__path__` is a package to the import system.
