@@ -20,7 +20,7 @@
 //! when an earlier clause of the same `try` names `C` or a base of it.
 
 use super::readonly_mutation::IN_PLACE;
-use super::{CallInst, CallParts, ClassMethods, facts_run_at, mutable_builtin, site_call};
+use super::{CallInst, CallParts, ClassMethods, changed_by_operator, facts_run_at, site_call};
 use crate::eff_rules::recursion_handlers::EarlierClauses;
 use crate::{CheckContext, FnSites, ModuleUnit, SitesBySpan};
 use heki_ast::Span;
@@ -1259,8 +1259,7 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                 in_place: true,
                 ..
             } => {
-                let mutable = matches!(self.types.get(lhs), Some(Val::Inst(t, _)) if mutable_builtin(self.u.cx.decls, t));
-                return if mutable {
+                return if changed_by_operator(self.u.cx.decls, self.types.get(lhs)) {
                     vec![own(*lhs, false)]
                 } else {
                     Vec::new()

@@ -1120,6 +1120,16 @@ fn reports_of_the_items_of_a_table_stay_when_it_is_handed_on() {
             "Field()",
             "def use():\n    return has_default(copy.deepcopy(T[\"k\"]))",
         ),
+        (
+            "MUT112",
+            "[1]",
+            "def use(k, xs):\n    t = T[\"k\"] if k else []\n    t += xs\n    return t",
+        ),
+        (
+            "MUT115",
+            "{1}",
+            "def use(xs):\n    c = dict(T)\n    c[\"k\"] |= xs\n    return c",
+        ),
         ("MUT119", "[1]", "def use():\n    T[\"k\"].copy().append(1)"),
         ("MUT119", "list", "def use():\n    T[\"k\"]().append(1)"),
         (
@@ -1396,5 +1406,215 @@ fn a_table_inside_a_table_gives_no_exact_report_once_changed() {
     let found = certainties_of_tables("inner_tables", &modules);
     for (row, found) in rows.iter().zip(found) {
         assert_eq!(found, [row.5], "{}", row.0);
+    }
+}
+
+/// A table changed through a name that holds it or another object, or by a function through a
+/// second name of it: what is read out of it is one candidate, in the module body and in a
+/// function that makes the table itself. The report stays, whatever the change adds.
+#[test]
+fn a_table_changed_through_a_join_gives_no_exact_report() {
+    let fast = "def fast():\n    return None\n\n\n";
+    let table = "{\"run\": slow, \"other\": slow}";
+    let module = |change: &str| {
+        format!(
+            "{SLOW}{fast}HANDLERS = {table}\nOTHER = {{\"run\": slow}}\n{change}\n\n\nasync def main():\n    HANDLERS[\"run\"]()\n"
+        )
+    };
+    let local = |change: &str| {
+        format!("{SLOW}{fast}async def main():\n    t = {table}\n    {change}\n    t[\"run\"]()\n")
+    };
+    let wire = "\n\n\ndef wire():\n    h[\"run\"] = fast";
+    let changed = [
+        ("or", module("h = HANDLERS or {}\nh[\"run\"] = fast")),
+        (
+            "conditional",
+            module("h = HANDLERS if OTHER else {}\nh[\"run\"] = fast"),
+        ),
+        (
+            "branches",
+            module("if OTHER:\n    h = HANDLERS\nelse:\n    h = {}\nh[\"run\"] = fast"),
+        ),
+        (
+            "nested",
+            module(
+                "if OTHER:\n    if HANDLERS:\n        h = HANDLERS\n    else:\n        h = {}\nelse:\n    h = OTHER\nh.update(run=fast)",
+            ),
+        ),
+        (
+            "loop",
+            module("h = {}\nfor _ in range(2):\n    h[\"run\"] = fast\n    h = HANDLERS"),
+        ),
+        (
+            "operator",
+            module("h = HANDLERS or {}\nh |= {\"x\": slow}\nh[\"run\"] = fast"),
+        ),
+        ("second_name", module(&format!("h = HANDLERS{wire}"))),
+        (
+            "joined_name",
+            module(&format!("h = HANDLERS or {{}}{wire}")),
+        ),
+        // The report stays where the change adds an item of another kind.
+        ("version", module("h = HANDLERS or {}\nh[\"version\"] = 1")),
+        (
+            "second_name_version",
+            module("h = HANDLERS\n\n\ndef wire():\n    h[\"version\"] = 1"),
+        ),
+        ("local_or", local("h = t or {}\n    h[\"run\"] = fast")),
+        (
+            "local_version",
+            local("h = t or {}\n    h[\"version\"] = 1"),
+        ),
+        ("local_update", local("(t or {}).update(run=fast)")),
+    ];
+    let kept = [
+        ("read", module("h = HANDLERS or {}\nprint(h[\"run\"])")),
+        ("other", module("h = OTHER or {}\nh[\"run\"] = fast")),
+        (
+            "copy",
+            module("h = dict(HANDLERS) if OTHER else {}\nh[\"run\"] = fast"),
+        ),
+        (
+            "rebound",
+            module("h = HANDLERS or {}\nh = {}\nh[\"run\"] = fast"),
+        ),
+        (
+            "second_name_copied",
+            module(&format!("h = dict(HANDLERS){wire}")),
+        ),
+        ("local_read", local("h = t or {}\n    print(h[\"run\"])")),
+        (
+            "local_other",
+            local("h = {\"run\": slow} or {}\n    h[\"run\"] = fast"),
+        ),
+    ];
+    let modules: Vec<_> = (changed.iter().chain(&kept))
+        .map(|(name, source)| (*name, source.clone(), ""))
+        .collect();
+    let found = certainties_of_tables("joined_tables", &modules);
+    for (i, ((name, ..), found)) in modules.iter().zip(found).enumerate() {
+        let certainty = if i < changed.len() {
+            "heuristic"
+        } else {
+            "exact"
+        };
+        assert_eq!(found, [certainty], "{name}");
+    }
+}
+
+/// A table an attribute holds that any module hands out, the class's own module too: returned by
+/// a method, a property or a function, kept in another object, or passed on from a holder the
+/// code gets through a parameter, an attribute, a call or a loop. What is read out of it is one
+/// candidate. A copy, an item, a use that only reads it and the table of another class leave it
+/// exact.
+#[test]
+fn a_table_an_attribute_holds_gives_no_exact_report_once_its_module_hands_it_out() {
+    let property = "    @property\n    def table(self):\n        return self.handlers\n";
+    let method = "    def table(self):\n        return self.handlers\n";
+    let pass = |holder: &str| format!("def wire{holder}:\n    put(h.handlers)");
+    let other = "class Other:\n    def __init__(self):\n        self.handlers = {\"run\": slow}\n\n    def table(self):\n        return self.handlers\n";
+    let heuristic = [
+        ("method", method, "", String::new()),
+        (
+            "changed_too",
+            "    def table(self):\n        h = self.handlers\n        h[\"other\"] = slow\n        return h\n",
+            "",
+            String::new(),
+        ),
+        (
+            "added_to_and_returned",
+            "    def table(self):\n        self.handlers |= {\"more\": slow}\n        return self.handlers\n",
+            "",
+            String::new(),
+        ),
+        (
+            "shared_by_a_choice",
+            "    def share(self, other: \"Hub\"):\n        self.handlers = self.handlers or other.handlers\n",
+            "",
+            String::new(),
+        ),
+        ("property", property, "", String::new()),
+        ("local", "    def table(self):\n        h = self.handlers\n        return h or {}\n", "", String::new()),
+        ("closure", "    def table(self):\n        return lambda: self.handlers\n", "", String::new()),
+        ("updater", "    def table(self):\n        return self.handlers.update\n", "", String::new()),
+        ("passed_on", "    def wire(self, put):\n        put(self.handlers)\n", "", String::new()),
+        ("second_attribute", "    def wire(self):\n        self.table = self.handlers\n", "", String::new()),
+        ("function", "", "def table():\n    return hub.handlers\n", String::new()),
+        ("list", "", "ALL = [hub.handlers]\n", String::new()),
+        ("name", "", "TABLE = hub.handlers\n", String::new()),
+        ("view", "", "class View:\n    def __init__(self, table):\n        self.table = table\n\n\nview = View(hub.handlers)\n", String::new()),
+        ("parameter", "", "", pass("(h: reg.Hub)")),
+        ("optional", "", "", "def wire(h: reg.Hub | None):\n    if h is not None:\n        put(h.handlers)".to_owned()),
+        ("untyped", "", "", pass("(h)")),
+        ("attribute", "", "", "class App:\n    def __init__(self, hub: reg.Hub):\n        self.hub = hub\n\n    def wire(self):\n        put(self.hub.handlers)".to_owned()),
+        ("call", "", "", "def get() -> reg.Hub:\n    return reg.hub\n\n\nput(get().handlers)".to_owned()),
+        ("loop", "", "", "for h in [reg.hub]:\n    put(h.handlers)".to_owned()),
+        ("narrowed", "", "", "def wire(h):\n    if isinstance(h, reg.Hub):\n        put(h.handlers)".to_owned()),
+        ("subclass", "", "", "class Sub(reg.Hub):\n    def table(self):\n        return self.handlers".to_owned()),
+    ];
+    let exact = [
+        ("none", "", "", String::new()),
+        (
+            "copy",
+            "    def table(self):\n        return dict(self.handlers)\n",
+            "",
+            String::new(),
+        ),
+        (
+            "unpacked",
+            "    def table(self):\n        return {**self.handlers}\n",
+            "",
+            String::new(),
+        ),
+        (
+            "item",
+            "    def one(self, k):\n        return self.handlers[k]\n",
+            "",
+            String::new(),
+        ),
+        // The table goes back where it came from.
+        (
+            "added_to",
+            "    def add(self):\n        self.handlers |= {\"more\": slow}\n",
+            "",
+            String::new(),
+        ),
+        (
+            "kept",
+            "    def keep(self):\n        t = self.handlers\n        t[\"more\"] = slow\n        self.handlers = t or {}\n",
+            "",
+            String::new(),
+        ),
+        (
+            "class_name",
+            "    def kind(self):\n        return self.handlers.__class__.__name__\n",
+            "",
+            String::new(),
+        ),
+        (
+            "size",
+            "    def size(self):\n        return len(self.handlers)\n",
+            "",
+            String::new(),
+        ),
+        ("other_class", "", other, String::new()),
+        (
+            "typed_copy",
+            "",
+            "",
+            "def wire(h: reg.Hub):\n    t = dict(h.handlers)\n    t[\"run\"] = print".to_owned(),
+        ),
+    ];
+    let rows = (heuristic.iter().map(|row| (row, "heuristic")))
+        .chain(exact.iter().map(|row| (row, "exact")));
+    for ((name, member, after, app), certainty) in rows {
+        let source = format!(
+            "{SLOW}class Hub:\n    def __init__(self):\n        self.handlers = {{\"run\": slow, \"other\": slow}}\n\n{member}\n\nhub = Hub()\n\n\n{after}\n\nasync def main():\n    hub.handlers[\"run\"]()\n"
+        );
+        let found = certainties_of_tables(
+            &format!("handed_out_{name}"),
+            &[(*name, source, app.as_str())],
+        );
+        assert_eq!(found, [[certainty]], "{name}");
     }
 }
