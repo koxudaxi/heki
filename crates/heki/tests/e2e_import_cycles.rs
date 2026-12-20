@@ -690,6 +690,21 @@ fn a_hook_another_module_changes_keeps_the_import_of_the_submodule() {
     assert_eq!(reports(&p, &[]), [SETTINGS_CYCLE]);
     p.write("tools/patch.py", "");
     assert_eq!(reports(&p, &[]), Vec::<String>::new());
+    // Through a second name of the table, not through another table.
+    p.write(
+        "tools/patch.py",
+        "import tools\n\ntools._registry.clear()\n",
+    );
+    for (registry, cycle) in [
+        ("_SERVED", &[SETTINGS_CYCLE][..]),
+        ("{\"settings\": 1}", &[]),
+    ] {
+        p.write(
+            "tools/__init__.py",
+            &format!("{hook}\n\n_registry = {registry}\n"),
+        );
+        assert_eq!(reports(&p, &[]), cycle, "{registry}");
+    }
 }
 
 /// A hook decides only the attribute of the package a `from` import reads: `import

@@ -21871,6 +21871,22 @@ fn lsp_diagnostics_equal_a_full_check_when_the_hook_gains_and_loses_the_name() {
         )
         .absent(&[("pkg/settings.py", "IMP101")]),
         Step::new(
+            "another module empties the table through its second name",
+            vec![
+                save("pkg/__init__.py", &format!("{table}\n\n_registry = _SERVED\n")),
+                Action::Create(
+                    "pkg/patch.py",
+                    "import pkg\n\npkg._registry.clear()\n".to_owned(),
+                ),
+            ],
+        )
+        .present(&[("pkg/settings.py", "IMP101")]),
+        Step::new(
+            "that module is gone",
+            vec![Action::Delete("pkg/patch.py")],
+        )
+        .absent(&[("pkg/settings.py", "IMP101")]),
+        Step::new(
             "the hook calls a function before it returns the name",
             vec![save(
                 "pkg/__init__.py",
@@ -21878,6 +21894,41 @@ fn lsp_diagnostics_equal_a_full_check_when_the_hook_gains_and_loses_the_name() {
             )],
         )
         .present(&[("pkg/settings.py", "IMP101")]),
+    ];
+    run_steps(s, &steps);
+}
+
+/// A module that appears and that the package loads before its `__getattr__` is defined may run the
+/// importer before the hook, whose `from` import then takes the submodule `import-boundaries`
+/// forbids: the report comes and goes in the importer, which no edit touches.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_when_a_module_loads_before_the_hook() {
+    let s = Session::start_with(
+        "lsp_oracle_module_before_hook",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"IMP201\"]\n\n[[tool.heki.import-boundaries]]\nname = \"no-settings\"\nimporters = [\"pkg.client\"]\nforbid-imports = [\"pkg.settings\"]\n",
+        vec![
+            (
+                "pkg/__init__.py",
+                format!("import profile as _profile\n\n\n{HOOK_SERVES}"),
+            ),
+            ("pkg/client.py", "from pkg import settings\n".to_owned()),
+            ("pkg/settings.py", String::new()),
+        ],
+        false,
+    );
+    let steps = [
+        Step::new("the package loads a library first", Vec::new())
+            .absent(&[("pkg/client.py", "IMP201")]),
+        Step::new(
+            "a module of the project takes the library's name",
+            vec![Action::Create(
+                "profile.py",
+                "import pkg.client\n".to_owned(),
+            )],
+        )
+        .present(&[("pkg/client.py", "IMP201")]),
+        Step::new("the module is gone", vec![Action::Delete("profile.py")])
+            .absent(&[("pkg/client.py", "IMP201")]),
     ];
     run_steps(s, &steps);
 }

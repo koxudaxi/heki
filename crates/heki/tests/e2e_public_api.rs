@@ -2109,6 +2109,12 @@ fn a_name_out_of_all_is_exact_only_where_its_import_fails() {
             &[("pkg/_impl.py", "")],
             false,
         ),
+        (
+            "another_alias_in_an_update",
+            "import sys\n\nfrom pkg import _impl\n\nsys.modules.update({\"pkg.closed\": _impl})\n",
+            &[("pkg/_impl.py", "")],
+            false,
+        ),
         // A finder serves modules, which the name never was.
         (
             "a_finder",
@@ -2119,6 +2125,12 @@ fn a_name_out_of_all_is_exact_only_where_its_import_fails() {
         (
             "alias_in_sys_modules",
             "import sys\n\nfrom pkg import _impl\n\nsys.modules[\"pkg.close\"] = _impl\n",
+            &[("pkg/_impl.py", "")],
+            true,
+        ),
+        (
+            "alias_in_an_update",
+            "import sys\n\nfrom pkg import _impl\n\nsys.modules.update({\"pkg.close\": _impl})\n",
             &[("pkg/_impl.py", "")],
             true,
         ),
@@ -2319,7 +2331,7 @@ sys.meta_path.insert(0, _Moved())
     let sys = |code: &str| format!("{SYS}{code}\n");
     // Each row: the package after `pkg/util.py` is gone, the files written beside it, and
     // whether the module is still found, which Python confirms.
-    let gone: [(&str, String, Files<'_>); 14] = [
+    let gone: [(&str, String, Files<'_>); 15] = [
         ("gone", String::new(), &[]),
         // Nothing the package loads runs the alias.
         ("not_loaded", String::new(), &[("pkg/_compat.py", ALIAS)]),
@@ -2332,6 +2344,11 @@ sys.meta_path.insert(0, _Moved())
         (
             "another_name",
             sys("sys.modules[\"pkg.utils\"] = _impl"),
+            &[],
+        ),
+        (
+            "update_of_other_names",
+            sys("sys.modules.update({\"pkg.utils\": _impl}, util=_impl)"),
             &[],
         ),
         (
@@ -2378,7 +2395,7 @@ sys.meta_path.insert(0, _Moved())
             &[],
         ),
     ];
-    let found: [(&str, String, Files<'_>); 13] = [
+    let found: [(&str, String, Files<'_>); 16] = [
         ("alias", ALIAS.to_owned(), &[]),
         (
             "alias_of_an_import",
@@ -2399,6 +2416,23 @@ sys.meta_path.insert(0, _Moved())
             &[],
         ),
         ("update", sys("sys.modules.update({\"pkg.util\": _impl})"), &[]),
+        (
+            "update_by_keywords",
+            sys("sys.modules.update(**{\"pkg.util\": _impl})"),
+            &[],
+        ),
+        (
+            "update_from_a_table_that_grew",
+            sys(
+                "moved = {\"pkg.utils\": _impl}\nmoved[\"pkg.util\"] = _impl\nsys.modules.update(moved)",
+            ),
+            &[],
+        ),
+        (
+            "update_from_an_unpacked_table",
+            sys("moved = {\"pkg.util\": _impl}\nsys.modules.update({\"pkg.utils\": _impl, **moved})"),
+            &[],
+        ),
         (
             "helper",
             sys(
@@ -2832,7 +2866,21 @@ fn a_hook_table_code_changes_through_another_name_leaves_its_names_open() {
         ("another_table", hook, "{}", false),
         ("its_second_name_kept", keeps, "_LAZY", true),
         ("another_table_kept", keeps, "{}", false),
+        ("the_dict_of_its_proxy", hook, "{\"fetch\": 1}", true),
+        ("another_table_than_its_proxy", hook, "{}", false),
     ] {
+        let proxy = |of: &str| format!("_LAZY = MappingProxyType({of})\n");
+        let tables = match row {
+            "the_dict_of_its_proxy" => format!(
+                "from types import MappingProxyType\n\n_registry = {registry}\n{}",
+                proxy("_registry")
+            ),
+            "another_table_than_its_proxy" => format!(
+                "from types import MappingProxyType\n\n_registry = {registry}\n{}",
+                proxy("{\"fetch\": 1}")
+            ),
+            _ => format!("_LAZY = {{\"fetch\": 1}}\n_registry = {registry}\n"),
+        };
         let p = package(&format!("public_api_held_elsewhere_{row}"));
         p.write("pkg/_impl.py", "fetch = 1\nclose = 2\n")
             .write("pkg/_more.py", "")
@@ -2847,10 +2895,7 @@ fn a_hook_table_code_changes_through_another_name_leaves_its_names_open() {
         )
         .write(
             "pkg/__init__.py",
-            &format!(
-                "_LAZY = {{\"fetch\": 1}}\n_registry = {registry}\n\nfrom pkg import \
-                     _more\n{hook}"
-            ),
+            &format!("{tables}\nfrom pkg import _more\n{hook}"),
         );
         let exact = (tiers(&p).iter()).any(|(_, certainty, _)| certainty == "exact");
         assert_eq!(exact, !served, "{row}");

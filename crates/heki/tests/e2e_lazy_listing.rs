@@ -589,6 +589,11 @@ fn a_list_a_comprehension_builds_is_read_through_sorted_and_list() {
             "names = (n for n in [*globals(), *_LAZY])\n    len(list(names))\n    return \
              sorted(names)",
         ),
+        (
+            "generator_read_in_a_loop",
+            "names = (n for n in [*globals(), *_LAZY])\n    while True:\n        out = sorted(names)\n        \
+             if not out:\n            return out",
+        ),
     ];
     // Before Python 3.12 a comprehension is a function of its own.
     for version in ["3.11", "3.12", "3.14"] {

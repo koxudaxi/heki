@@ -6634,7 +6634,7 @@ impl<'a> Extractor<'a> {
         };
         if constructs.is_none() && callees.is_empty() {
             let (recv, name) = self.bound_method(var)?;
-            return self.declared_site(recv, &name, span, Declared::HandedOn);
+            return self.declared_site(recv, &[&name], span, Declared::HandedOn);
         }
         let attr = match self.defs.get(&var).map(|d| &d.kind) {
             Some(InstKind::AttrLoad { attr, .. }) => Some(attr.as_str()),
@@ -9979,9 +9979,7 @@ impl<'a> Extractor<'a> {
                     let gives = gives.then_some(ReturnStep::ITSELF);
                     let callees = self.cx.special_method_targets(val, s.methods);
                     if callees.is_empty() {
-                        // The first of them the protocol declares is the one Python runs.
-                        (s.methods.iter())
-                            .any(|m| self.declared_call(s.value, m, span, Declared::Special));
+                        self.declared_call(s.value, s.methods, span, Declared::Special);
                     }
                     for callee in callees {
                         calls.push(ImplicitCall {
@@ -10170,7 +10168,7 @@ impl<'a> Extractor<'a> {
     ) {
         let callee = self.cx.resolve_attr_load(self.val(obj), attr);
         if matches!(callee, None | Some(Callee::TooMany(_))) {
-            self.declared_call(obj, attr, span, Declared::Getter);
+            self.declared_call(obj, &[attr], span, Declared::Getter);
         }
         let Some(callee) = callee else {
             return;
@@ -13211,11 +13209,12 @@ impl<'a> Extractor<'a> {
         )
     }
 
-    /// The methods the project protocols `recv` is typed with declare under `name`, one per
-    /// protocol of a union. A class beside them is passed over, as it is where implementations
+    /// The methods the project protocols `recv` is typed with declare, one per protocol of a
+    /// union: the first of `names` it declares, which Python runs (`bool(x)` runs `__bool__`, or
+    /// `__len__` of a protocol without one). A class beside them is passed over, as it is where implementations
     /// run (`c: Closer | IO[str]`): one with a method heki models makes a call site. Off a class
     /// object (`type(c)`) a property is the property itself, and an operator the metaclass's.
-    fn declarations(&self, recv: VarId, name: &str, how: Declared) -> Vec<FuncKey> {
+    fn declarations(&self, recv: VarId, names: &[&str], how: Declared) -> Vec<FuncKey> {
         let project = self.cx.project;
         let protocols: Vec<String> = match self.val(recv).map(Val::closed) {
             Some(Val::Inst(class, _)) => vec![class.clone()],
@@ -13224,25 +13223,27 @@ impl<'a> Extractor<'a> {
             _ => self.protocol_type_of(recv).into_iter().collect(),
         };
         (protocols.iter())
-            .filter(|p| project.protocol_declares(p, name))
-            .filter_map(|p| project.mro_method(p, name))
+            .filter_map(|p| {
+                let name = names.iter().find(|n| project.protocol_declares(p, n))?;
+                project.mro_method(p, name)
+            })
             .collect()
     }
 
-    /// The site, with no callees, of a use at `span` of the member `name` of `recv` that heki
-    /// knows only by the declarations of protocols ([`Self::declarations`]), when a contract
+    /// The site, with no callees, of a use at `span` of a member of `recv` (the first of `names`
+    /// its protocol declares) that heki knows only by the declarations of protocols ([`Self::declarations`]), when a contract
     /// judges calls and they declare what `how` uses.
     fn declared_site(
         &self,
         recv: VarId,
-        name: &str,
+        names: &[&str],
         span: Span,
         how: Declared,
     ) -> Option<CallSite> {
         if !self.contracts.is_some_and(|c| c.declared_calls()) {
             return None;
         }
-        let declared = self.declarations(recv, name, how);
+        let declared = self.declarations(recv, names, how);
         let fits = |k: &FuncKey| {
             let decl = self.cx.project.function_decl(k);
             decl.is_some_and(|d| d.reads_as_property()) == (how == Declared::Getter)
@@ -13266,8 +13267,8 @@ impl<'a> Extractor<'a> {
 
     /// Keep a call heki knows only by a declaration ([`Self::declared_site`]). Returns whether it
     /// is one.
-    fn declared_call(&mut self, recv: VarId, name: &str, span: Span, how: Declared) -> bool {
-        let site = self.declared_site(recv, name, span, how);
+    fn declared_call(&mut self, recv: VarId, names: &[&str], span: Span, how: Declared) -> bool {
+        let site = self.declared_site(recv, names, span, how);
         let is_one = site.is_some();
         self.declared_calls.extend(site);
         is_one
@@ -13284,7 +13285,7 @@ impl<'a> Extractor<'a> {
             None => call.recv_var.map(|recv| (recv, name.to_owned())),
         };
         if let Some((recv, name)) = method {
-            self.declared_call(recv, &name, call.span, Declared::Called);
+            self.declared_call(recv, &[&name], call.span, Declared::Called);
         }
     }
 
@@ -13688,8 +13689,8 @@ impl<'a> Extractor<'a> {
                 && let Some((recv, name)) = self.bound_method(target)
                 && member.is_none()
                 && (runner != Runner::Helper
-                    || (self.declarations(recv, &name, Declared::Called).iter()).all(body_runs))
-                && self.declared_call(recv, &name, call.span, Declared::Called)
+                    || (self.declarations(recv, &[&name], Declared::Called).iter()).all(body_runs))
+                && self.declared_call(recv, &[&name], call.span, Declared::Called)
             {
                 self.handed.extend(call.dst.map(|dst| (dst, callable)));
                 self.handed
@@ -17914,7 +17915,7 @@ impl BlindCall {
         // what the lookup finds first.
         let objects = || match exact {
             true => vec![class.to_owned()],
-            false => project.value_classes(class),
+            false => project.object_classes(class),
         };
         let complete = complete && !project.callable_stored_on(method, objects, asker);
         let (targets, binds) = callee.into_project()?;

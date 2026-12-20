@@ -4646,7 +4646,11 @@ fn module_constants(
         )
         .collect();
     let dict_keys = fixed_dict_keys(&ix, functions, module_fn, trusting, keyed);
-    let rows = |value: VarId, grows: bool| grows.then(|| rows_object(&ix, value));
+    let rows = |value: VarId, grows: bool| {
+        let object = rows_object(&ix, value);
+        // A mapping proxy has no method that changes it, and shows the changes of its dict.
+        (grows || object != ix.shape.copy_root(value)).then_some(object)
+    };
     let held: FxHashSet<VarId> = (tables.iter())
         .filter_map(|(_, value, grows)| rows(*value, *grows))
         .chain(copied.iter().copied())

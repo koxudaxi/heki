@@ -1585,7 +1585,7 @@ impl<'i> ImportGraph<'i> {
             && (self.module_ids.get(package)).is_some_and(|&id| {
                 *self.hook_first[id as usize].get_or_init(|| {
                     (self.imported[id as usize]).is_some_and(|facts| {
-                        facts.hook_comes_first(|site| self.may_load_project(site, package))
+                        facts.hook_comes_first(|site| Self::may_load_project(site, package, decls))
                     })
                 })
             })
@@ -1595,14 +1595,14 @@ impl<'i> ImportGraph<'i> {
     /// of `package` is bound before: it names one, or a module below one (`import
     /// pkg.sub.missing` runs `pkg.sub` before it finds the leaf missing), or a module that heki
     /// cannot name.
-    fn may_load_project(&self, site: &ImportSite, package: &str) -> bool {
+    fn may_load_project(site: &ImportSite, package: &str, decls: &ProjectDecls) -> bool {
         let Answer::Known(named) = &site.modules else {
             return true;
         };
         let project = |module: &str| {
             (module.match_indices('.').map(|(i, _)| &module[..i]))
                 .chain([module])
-                .any(|m| m != package && self.module_ids.contains_key(m))
+                .any(|m| m != package && decls.module(m).is_some())
         };
         named.iter().any(|n| match (n, &site.form) {
             (Named::Under(_), _) => true,

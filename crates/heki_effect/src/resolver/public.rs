@@ -4,7 +4,7 @@
 //! re-exports ([`exported`]), and the project functions and classes those names reach
 //! ([`public_paths`]).
 
-use super::{Asker, ModuleDecls, ProjectDecls, Search, Symbol, aliases_of};
+use super::{Asker, LazyListing, ModuleDecls, ProjectDecls, Search, Symbol, aliases_of};
 use crate::ModuleInput;
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{BinOpKind, BuiltinKind, Change, InstKind, IrFunction, LastBindings, VarId};
@@ -455,19 +455,23 @@ fn names_known(project: &ProjectDecls, m: &ModuleDecls) -> bool {
 /// Whether heki knows every name the statements of the module `m` bind and its `__getattr__`
 /// serves, its star imports aside.
 fn namespace_known(project: &ProjectDecls, m: &ModuleDecls) -> bool {
-    // Another module may add a name to the table the hook reads (`pkg._LAZY["fetch"] = path`).
-    // What it does with a value the hook returns decides no name.
-    let fixed = |global: &String| {
+    let hook_closed = !m.binds("__getattr__")
+        || (m.lazy_listing.as_ref()).is_some_and(|l| l.closed && hook_fixed(project, m, l));
+    !m.unread && !m.binds_unnamed && hook_closed
+}
+
+/// Whether no other module changes which names the `__getattr__` of `m` serves, listed by
+/// `listing`. One may change the table the hook reads (`pkg._LAZY["fetch"] = path`), also through
+/// another name of it. What it does with a value the hook returns decides no name.
+pub(super) fn hook_fixed(project: &ProjectDecls, m: &ModuleDecls, listing: &LazyListing) -> bool {
+    listing.globals.iter().all(|global| {
         let name = global.rsplit('.').next().unwrap_or(global);
         // A module whose hook keeps what it serves has its tables only for the hook.
         match (m.table_or_keys(name)).or_else(|| m.hook_cache_tables.get(name)) {
             Some(_) => !project.table_changed_elsewhere(m, global, Asker::Production),
             None => !project.rebound_elsewhere(global, Asker::Production),
         }
-    };
-    let hook_closed = !m.binds("__getattr__")
-        || (m.lazy_listing.as_ref()).is_some_and(|l| l.closed && l.globals.iter().all(fixed));
-    !m.unread && !m.binds_unnamed && hook_closed
+    })
 }
 
 /// What `from module import name` finds in a project module at run time, whatever the module
