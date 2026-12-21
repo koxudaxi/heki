@@ -2038,10 +2038,7 @@ mod tests {
         ("update_baseline", "records the result"),
         ("accept_moves", "records the result"),
         ("record_contract", "records the result"),
-        (
-            "no_baseline",
-            "leaves the baseline out, which the key holds",
-        ),
+        ("no_baseline", "key holds baseline"),
         ("no_cache", "turns the cache off"),
         ("cache_dir", "names the cache folder"),
         ("watch", "keeps no cache"),
@@ -2049,10 +2046,9 @@ mod tests {
         ("report_suppressed", "a run that writes it keeps no cache"),
         ("output_format_json_schema", "prints a schema, no analysis"),
         ("walk_steps", "a run that writes it keeps no cache"),
-        (
-            "include_size_dependent",
-            "removed: giving it stops the run before the cache",
-        ),
+        ("include_size_dependent", "removed: stops before the cache"),
+        ("since", "filters output; inline override is in config"),
+        ("show_parse_errors", "controls text syntax rendering"),
     ];
 
     /// Every argument of `heki check` is part of the key or listed in [`OUTPUT_ONLY`] with a
