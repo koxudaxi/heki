@@ -321,6 +321,17 @@ struct FlushedDebouncing {
     flushed: Vec<PathBuf>,
 }
 
+fn push_replay_batch(
+    map: &mut FxHashMap<PathBuf, Vec<Arc<BTreeSet<PathBuf>>>>,
+    caller: PathBuf,
+    batch: &Arc<BTreeSet<PathBuf>>,
+) {
+    let list = map.entry(caller).or_default();
+    if !list.iter().any(|existing| Arc::ptr_eq(existing, batch)) {
+        list.push(Arc::clone(batch));
+    }
+}
+
 /// The folder whose diagnostics `path` shows: the innermost of `folders` whose project has it.
 fn owner(folders: &[Folder], path: &Path) -> Option<usize> {
     (0..folders.len())
@@ -653,11 +664,7 @@ impl State {
                 let consumers = Arc::new(results.keys().cloned().collect::<BTreeSet<_>>());
                 let folder = &mut self.folders[i];
                 for caller in skipped_debouncing {
-                    folder
-                        .deferred_rechecks
-                        .entry(caller)
-                        .or_default()
-                        .push(Arc::clone(&consumers));
+                    push_replay_batch(&mut folder.deferred_rechecks, caller, &consumers);
                 }
             }
             let folder = &mut self.folders[i];
@@ -711,23 +718,22 @@ impl State {
                     .map(|p| (true, p))
                     .chain(target.rechecked.into_iter().map(|p| (false, p)))
                 {
-                    let is_debouncing = self.debouncing.contains(&p);
-                    let needs_summary =
-                        is_debouncing && (is_pending || self.folders[i].pending.contains(&p));
-                    for batch in &batches {
-                        if !batch.contains(&p) {
-                            continue;
-                        }
-                        if needs_summary {
-                            self.folders[i]
-                                .deferred_rechecks
-                                .entry(p.clone())
-                                .or_default()
-                                .push(Arc::clone(batch));
-                        } else if !is_debouncing {
-                            rechecked.insert(p.clone());
-                        }
+                    if !batches.iter().any(|batch| batch.contains(&p)) {
+                        continue;
                     }
+                    if self.debouncing.contains(&p) {
+                        if is_pending || self.folders[i].pending.contains(&p) {
+                            for batch in &batches {
+                                push_replay_batch(
+                                    &mut self.folders[i].deferred_rechecks,
+                                    p.clone(),
+                                    batch,
+                                );
+                            }
+                        }
+                        continue;
+                    }
+                    rechecked.insert(p);
                 }
                 if !rechecked.is_empty() {
                     out.push(FolderTargets {
@@ -2056,21 +2062,30 @@ mod tests {
         assert!(empty.is_empty());
         assert!(!st.folders[0].deferred_rechecks.contains_key(&consumer));
 
-        st.folders[0]
-            .deferred_rechecks
-            .insert(caller.clone(), vec![Arc::clone(&batch)]);
+        // Forwarding carries every batch for the skipped caller without duplicating the same `Arc`.
+        let batch_c = Arc::new(BTreeSet::from([sibling.clone()]));
+        st.folders[0].deferred_rechecks.insert(
+            caller.clone(),
+            vec![Arc::clone(&batch), Arc::clone(&batch_c)],
+        );
+        push_replay_batch(
+            &mut st.folders[0].deferred_rechecks,
+            consumer.clone(),
+            &batch,
+        );
         let empty = st.take_deferred_rechecks(
             &caller,
             vec![FolderTargets {
                 folder: 0,
                 pending: BTreeSet::from([consumer.clone()]),
-                rechecked: BTreeSet::from([sibling.clone()]),
+                rechecked: BTreeSet::new(),
             }],
         );
         assert!(empty.is_empty());
         let forwarded = &st.folders[0].deferred_rechecks[&consumer];
-        assert_eq!(forwarded.len(), 1);
+        assert_eq!(forwarded.len(), 2);
         assert!(Arc::ptr_eq(&forwarded[0], &batch));
+        assert!(Arc::ptr_eq(&forwarded[1], &batch_c));
 
         st.debouncing.remove(&consumer);
         st.debouncing.insert(caller.clone());
