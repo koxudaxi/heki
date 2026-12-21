@@ -259,18 +259,18 @@ impl ProjectIndex {
         let budget = Budget::unmetered(owner);
         let holds = |(func, facts): (&FuncKey, Facts)| facts == self.own_facts(func) && own(func);
         let mut out = FxHashSet::default();
+        let mut step = |(func, facts): (&'i FuncKey, Facts),
+                        next: &mut Vec<(&'i FuncKey, Facts)>| {
+            for site in calls.of(func) {
+                if follow_unstarted_workers || !site.worker_unstarted {
+                    next.extend(self.handed_on(site, facts));
+                }
+            }
+        };
         for file in self.files.values() {
             for func in file.functions.keys() {
                 let start = (func, self.own_facts(func));
-                let reaches = closure.ask(&budget, start, holds, |(func, facts), next| {
-                    for site in calls.of(func) {
-                        if !follow_unstarted_workers && site.worker_unstarted {
-                            continue;
-                        }
-                        next.extend(self.handed_on(site, facts));
-                    }
-                });
-                if reaches == Answer::Known(Rc::new(true)) {
+                if closure.ask(&budget, start, holds, &mut step) == Answer::Known(Rc::new(true)) {
                     out.insert(func.clone());
                 }
             }
@@ -653,17 +653,16 @@ impl ProjectIndex {
         let mut starts = FxHashSet::default();
         let mut changed_owners = Vec::new();
         let mut record = |path: &std::path::PathBuf, qualname: &String| {
-            let Some(file) = self.files.get(path) else {
-                return;
-            };
-            let key = FuncKey {
-                module: file.module_name.clone(),
-                qualname: qualname.clone(),
-            };
-            if let Some((stored, _)) = file.local_functions.get_key_value(&key) {
-                starts.insert(stored);
-            } else {
-                changed_owners.push(key);
+            if let Some(file) = self.files.get(path) {
+                let key = FuncKey {
+                    module: file.module_name.clone(),
+                    qualname: qualname.clone(),
+                };
+                if let Some((stored, _)) = file.local_functions.get_key_value(&key) {
+                    starts.insert(stored);
+                } else {
+                    changed_owners.push(key);
+                }
             }
         };
         for (key, next) in &after {
@@ -688,34 +687,30 @@ impl ProjectIndex {
         let holds = |(func, facts): (&FuncKey, Facts)| {
             facts == self.own_facts(func) && starts.contains(func)
         };
-        for func in &reached {
-            if func.qualname != "<module>" {
-                continue;
-            }
-            let Some(path) = self.func_files.get(func) else {
-                continue;
-            };
-            let Some(file) = self.files.get(path) else {
-                continue;
-            };
-            let class_spans = ClassSpanIndex::new(file.class_owners());
-            for site in &file.call_sites {
-                if site.worker_unstarted || site.caller != *func {
-                    continue;
-                }
-                let owner = class_spans.owner_at(&site.caller, site.span);
-                if owner != &site.caller
-                    && self.handed_on(site, Facts::Body).any(|state| {
-                        closure.ask(&budget, state, holds, |(f, facts), next| {
-                            for s in calls.of(f) {
-                                if !s.worker_unstarted {
-                                    next.extend(self.handed_on(s, facts));
-                                }
-                            }
-                        }) == Answer::Known(Rc::new(true))
-                    })
+        for func in reached.iter().filter(|f| f.qualname == "<module>") {
+            if let Some(file) = self.func_files.get(func).and_then(|p| self.files.get(p)) {
+                let class_spans = ClassSpanIndex::new(file.class_owners());
+                for site in file
+                    .call_sites
+                    .iter()
+                    .filter(|s| !s.worker_unstarted && s.caller == *func)
                 {
-                    changed_owners.push(owner.clone());
+                    let owner = class_spans.owner_at(&site.caller, site.span);
+                    if owner != &site.caller
+                        && self.handed_on(site, Facts::Body).any(|state| {
+                            closure.ask(&budget, state, holds, |(f, facts), next| {
+                                next.extend(
+                                    calls
+                                        .of(f)
+                                        .iter()
+                                        .filter(|s| !s.worker_unstarted)
+                                        .flat_map(|s| self.handed_on(s, facts)),
+                                );
+                            }) == Answer::Known(Rc::new(true))
+                        })
+                    {
+                        changed_owners.push(owner.clone());
+                    }
                 }
             }
         }

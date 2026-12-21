@@ -901,8 +901,44 @@ impl FunctionSelector {
         }
     }
 
+    fn judge_nodes_as(
+        &self,
+        project: &ProjectDecls,
+        key: &FuncKey,
+        module: &str,
+        refs: Option<&ResolvedRefs>,
+        skip_literals: bool,
+    ) -> Vec<bool> {
+        let pattern_key = (module != key.module).then(|| FuncKey {
+            module: module.to_owned(),
+            qualname: key.qualname.clone(),
+        });
+        let mut judged: Vec<bool> = vec![false; self.nodes.len()];
+        for (i, node) in self.nodes.iter().enumerate() {
+            if skip_literals && self.literal_nodes.contains(&i) {
+                continue;
+            }
+            let named = match &node.selects {
+                FunctionSelects::Pattern(m) => {
+                    let k = pattern_key.as_ref().unwrap_or(key);
+                    if self.nested {
+                        m.encloses(k)
+                    } else {
+                        m.matches(k)
+                    }
+                }
+                FunctionSelects::Table(keys) => {
+                    let node_refs = refs.and_then(|r| r.nodes[i].as_ref());
+                    self.within(key, |k| keys.hold_as(project, k, module, node_refs))
+                }
+            };
+            judged[i] = named && !node.exclude.iter().any(|(_, e)| judged[*e]);
+        }
+        judged
+    }
+
     /// Whether `key` (whose declarations are under `key.module`) is selected when its module is
-    /// named `module`, without allocating an exclusion vector.
+    /// named `module`, without allocating an exclusion vector when all excludes are literals.
     pub(crate) fn is_selected_as(
         &self,
         project: &ProjectDecls,
@@ -924,31 +960,7 @@ impl FunctionSelector {
         if self.other_excludes.is_empty() {
             return true;
         }
-        let pattern_key = (module != key.module).then(|| FuncKey {
-            module: module.to_owned(),
-            qualname: key.qualname.clone(),
-        });
-        let mut judged: Vec<bool> = vec![false; self.nodes.len()];
-        for (i, node) in self.nodes.iter().enumerate() {
-            if self.literal_nodes.contains(&i) {
-                continue;
-            }
-            let named = match &node.selects {
-                FunctionSelects::Pattern(m) => {
-                    let k = pattern_key.as_ref().unwrap_or(key);
-                    if self.nested {
-                        m.encloses(k)
-                    } else {
-                        m.matches(k)
-                    }
-                }
-                FunctionSelects::Table(keys) => {
-                    let node_refs = refs.and_then(|r| r.nodes[i].as_ref());
-                    self.within(key, |k| keys.hold_as(project, k, module, node_refs))
-                }
-            };
-            judged[i] = named && !node.exclude.iter().any(|(_, e)| judged[*e]);
-        }
+        let judged = self.judge_nodes_as(project, key, module, refs, true);
         !self.other_excludes.iter().any(|&e| judged[e])
     }
 
@@ -966,32 +978,7 @@ impl FunctionSelector {
         if !self.within(key, |k| self.keys.hold_as(project, k, module, root_refs)) {
             return (false, Vec::new());
         }
-        let pattern_key = if module == key.module {
-            None
-        } else {
-            Some(FuncKey {
-                module: module.to_owned(),
-                qualname: key.qualname.clone(),
-            })
-        };
-        let mut judged: Vec<bool> = Vec::with_capacity(self.nodes.len());
-        for (i, node) in self.nodes.iter().enumerate() {
-            let named = match &node.selects {
-                FunctionSelects::Pattern(m) => {
-                    let k = pattern_key.as_ref().unwrap_or(key);
-                    if self.nested {
-                        m.encloses(k)
-                    } else {
-                        m.matches(k)
-                    }
-                }
-                FunctionSelects::Table(keys) => {
-                    let node_refs = refs.and_then(|r| r.nodes[i].as_ref());
-                    self.within(key, |k| keys.hold_as(project, k, module, node_refs))
-                }
-            };
-            judged.push(named && !node.exclude.iter().any(|(_, e)| judged[*e]));
-        }
+        let judged = self.judge_nodes_as(project, key, module, refs, false);
         let excluded: Vec<bool> = self.exclude.iter().map(|(_, e)| judged[*e]).collect();
         (!self.excluded(&judged), excluded)
     }
@@ -1056,5 +1043,94 @@ impl FunctionSelector {
             None => (!selects)
                 .then(|| Unselected::nothing("selects nothing after `exclude`".to_owned())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use heki_env::{EffectBoundaryRule, HekiConfig, InvalidationRule, ScopeEntry};
+
+    #[test]
+    fn mixed_exclusions_and_non_nested_selector_branches_are_exercised() {
+        let mut sub = FunctionTable::default();
+        sub.modules = vec!["pkg.sub".to_owned()];
+        sub.decorated_with = vec!["pkg.d".to_owned()];
+        sub.exclude = vec![FunctionEntry::Pattern("pkg.sub.keep".to_owned())];
+        let mut table = FunctionTable::default();
+        table.modules = vec!["pkg.*".to_owned()];
+        table.exclude = vec![
+            FunctionEntry::Pattern("pkg.lit".to_owned()),
+            FunctionEntry::Pattern("pkg.glob_*".to_owned()),
+            FunctionEntry::Table(Box::new(sub)),
+        ];
+        let selector = FunctionSelector::new(&table, "scopes").unwrap();
+        let decls = ProjectDecls::default();
+        assert!(selector.uses_declarations());
+        let refs = selector.resolve_refs(&decls);
+        let key = |m: &str, q: &str| FuncKey {
+            module: m.to_owned(),
+            qualname: q.to_owned(),
+        };
+        assert!(!selector.is_selected_as(&decls, &key("old", "lit"), "pkg", Some(&refs)));
+        assert!(selector.is_selected_as(&decls, &key("old.lit", "f"), "pkg.lit", Some(&refs)));
+        assert!(!selector.is_selected_as(
+            &decls,
+            &key("old.glob_a", "f"),
+            "pkg.glob_a",
+            Some(&refs)
+        ));
+        assert!(selector.is_selected_as(&decls, &key("old.ok", "f"), "pkg.ok", Some(&refs)));
+        let (sel, ex) =
+            selector.selection_state_as(&decls, &key("old.lit", "f"), "pkg.lit", Some(&refs));
+        assert!(sel);
+        assert_eq!(ex.len(), 3);
+        let nested = FunctionSelector::new(&table, "scopes")
+            .unwrap()
+            .covering_nested();
+        assert!(!nested.is_selected_as(&decls, &key("old.glob_b", "f"), "pkg.glob_b", Some(&refs)));
+        assert!(nested.is_selected_as(&decls, &key("old.sub", "f"), "pkg.sub", Some(&refs)));
+        assert!(!nested.is_selected_as(&decls, &key("old.lit", "f"), "pkg.lit", Some(&refs)));
+
+        let mut scope_table = FunctionTable::default();
+        scope_table.modules = vec!["pkg.*".to_owned()];
+        scope_table.exclude = vec![FunctionEntry::Pattern("pkg.exc".to_owned())];
+        let mut cfg = HekiConfig::default();
+        cfg.effect_boundaries.push(EffectBoundaryRule {
+            scopes: vec![ScopeEntry::Code(FunctionEntry::Table(Box::new(
+                scope_table,
+            )))],
+            ..EffectBoundaryRule::default()
+        });
+        assert!(crate::contracts::boundary_reaches(
+            &cfg,
+            &decls,
+            &[key("pkg.a", "f")]
+        ));
+        assert!(!crate::contracts::boundary_reaches(
+            &cfg,
+            &decls,
+            &[key("pkg.exc", "f")]
+        ));
+
+        let mut inv_table = FunctionTable::default();
+        inv_table.modules = vec!["pkg".to_owned()];
+        cfg.invalidation.push(InvalidationRule {
+            name: "inv".to_owned(),
+            invalidators: vec![FunctionEntry::Table(Box::new(inv_table))],
+            ..InvalidationRule::default()
+        });
+        let configured = crate::contracts::configured_names(&cfg);
+        let same_rows = [("pkg", "pkg", &["f"][..])];
+        assert!(
+            crate::contracts::first_name_change(
+                &configured,
+                &same_rows,
+                (&decls, None),
+                false,
+                DottedPattern::names_as_imported,
+            )
+            .is_none()
+        );
     }
 }
