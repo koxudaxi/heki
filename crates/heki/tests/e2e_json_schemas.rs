@@ -311,7 +311,7 @@ fn the_suppressed_report_meets_its_schema() {
         kinds,
         BTreeSet::from(["heki-ignore", "heki-ignore-bare", "noqa-code", "noqa-bare"])
     );
-    for name in ["Entry", "Directive"] {
+    for name in ["Entry", "Directive", "BaselineKey"] {
         assert_all_used(&schema, std::slice::from_ref(&doc), name, &[]);
     }
     assert_eq!(

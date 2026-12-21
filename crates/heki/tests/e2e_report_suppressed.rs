@@ -76,6 +76,13 @@ fn a_heki_ignore_that_hid_a_report_is_listed_and_the_run_passes() {
         json!({
             "schema_version": 1,
             "suppressed": [{
+                "key": {
+                    "path": "a.py",
+                    "qualname": "f",
+                    "rule_code": "EFF101",
+                    "target": "time.sleep",
+                },
+                "sites": 1,
                 "code": "EFF101",
                 "file": "a.py",
                 "function": "f",
@@ -211,4 +218,213 @@ fn a_baseline_changes_nothing_in_it() {
     assert_eq!(code, 1);
     assert_eq!(with, without);
     assert_eq!(listed(&with).len(), 4);
+}
+
+#[test]
+fn multi_site_suppressed_report_records_its_site_count() {
+    let p = Project::new("rs_multi_site");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.read-owners]]\nname = \"readers\"\n\
+         targets = [\"Model.value\"]\nallowed-readers = [\"app.Store.*\"]\n",
+    )
+    .write(
+        "app.py",
+        "class Model:\n    def __init__(self) -> None:\n        self.value = 0\n\n\n\
+         def _peek(m: Model) -> int:\n    return m.value + m.value\n\n\n\
+         def run(m: Model) -> int:\n    return _peek(m)  # heki: ignore[MUT203]\n",
+    );
+    let (code, doc) = report(&p, &["--select", "MUT203"]);
+    assert_eq!(code, 0);
+    let entries = doc["suppressed"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{doc}");
+    assert_eq!(entries[0]["sites"], 2, "{doc}");
+    assert_eq!(
+        entries[0]["key"],
+        json!({
+            "path": "app.py",
+            "qualname": "run",
+            "rule_code": "MUT203",
+            "target": "app.Model.value",
+        })
+    );
+}
+
+#[test]
+fn group_rule_suppressed_report_uses_empty_key_path_and_display_file() {
+    let p = Project::new("rs_group_rule");
+    // `IMP101` reports at the import in `b.py` that closes the cycle back to `a`.
+    p.write("a.py", "from b import g\n\n\ndef f():\n    return g\n")
+        .write(
+            "b.py",
+            "from a import f  # heki: ignore[IMP101]\n\n\ndef g():\n    return f\n",
+        );
+    let (code, doc) = report(&p, &["--select", "IMP101"]);
+    assert_eq!(code, 0);
+    let entries = doc["suppressed"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{doc}");
+    assert_eq!(
+        entries[0]["key"],
+        json!({
+            "path": "",
+            "qualname": "",
+            "rule_code": "IMP101",
+            "target": "a, b",
+        })
+    );
+    assert_eq!(entries[0]["sites"], 1);
+    assert_eq!(entries[0]["file"], "b.py");
+    assert_eq!(entries[0]["function"], Value::Null);
+    assert_eq!(entries[0]["code"], "IMP101");
+    assert_eq!(entries[0]["target"], "a, b");
+}
+
+#[test]
+fn zero_site_duplicate_reached_entry_is_omitted() {
+    let p = Project::new("rs_zero_site");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"store-items\"\n\
+         targets = [\"pkg.store.Store._items\"]\nallowed-writers = [\"pkg.store.Store.*\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"store-private\"\n\
+         targets = [{ classes = \"pkg.store.Store\", attributes = \"_[!_]*\" }]\n\
+         allowed-writers = [\"pkg.store.Store.*\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/store.py",
+        "class Store:\n    def __init__(self) -> None:\n        self._items: list[str] = []\n        self._count = 0\n",
+    )
+    .write(
+        "pkg/app.py",
+        "from pkg.store import Store\n\n\n\
+         def _reset(store: Store) -> None:\n    store._items = []\n    store._count = 0\n\n\n\
+         def clear(store: Store) -> None:\n    _reset(store)  # heki: ignore[MUT201]\n",
+    );
+    let (code, doc) = report(&p, &[]);
+    assert_eq!(code, 0);
+    let entries = doc["suppressed"].as_array().unwrap();
+    let targets: Vec<(&str, u64)> = entries
+        .iter()
+        .map(|e| {
+            (
+                e["key"]["target"].as_str().unwrap(),
+                e["sites"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        [("pkg.store.Store._count", 1), ("pkg.store.Store._items", 1)],
+        "{doc}"
+    );
+}
+
+#[test]
+fn touched_keeps_suppressed_member_when_overlapping_sibling_is_filtered_out() {
+    let p = Project::new("rs_touched_overlap");
+    // `pkg.store.Store._*` sorts before `pkg.store.Store._items`, so `count_reached_once` assigns
+    // `_items`'s sites to the wider `store-private` report and zeroes `_items` on `store-items`.
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"store-private\"\n\
+         targets = [\"pkg.store.Store._*\"]\n\
+         allowed-writers = [\"pkg.store.Store.*\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"store-items\"\n\
+         targets = [\"pkg.store.Store._items\"]\nallowed-writers = [\"pkg.store.Store.*\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/store.py",
+        "class Store:\n    def __init__(self) -> None:\n        self._items: list[str] = []\n        self._count = 0\n",
+    )
+    .write(
+        "pkg/items_helper.py",
+        "from pkg.store import Store\n\n\n\
+         def _write_items_leaf(store: Store) -> None:\n    store._items = []\n    store._items.append(\"x\")\n\n\n\
+         def _write_items(store: Store) -> None:\n    _write_items_leaf(store)\n",
+    )
+    .write(
+        "pkg/app.py",
+        "from pkg.items_helper import _write_items\nfrom pkg.store import Store\n\n\n\
+         def _reset(store: Store) -> None:\n    store._count = 0\n    _write_items(store)\n\n\n\
+         def clear(store: Store) -> None:\n    _reset(store)  # heki: ignore[MUT201]\n\n\n\
+         def clear_count(store: Store) -> None:\n    store._count = 1  # heki: ignore[MUT201]\n",
+    );
+    // Without `--touched`, both members are listed once each with their true site counts.
+    let (code, all) = report(&p, &[]);
+    assert_eq!(code, 0);
+    let all_targets: Vec<(&str, u64)> = all["suppressed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["key"]["target"].as_str().unwrap(),
+                e["sites"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        all_targets,
+        [
+            ("pkg.store.Store._count", 1),
+            ("pkg.store.Store._items", 2),
+            ("pkg.store.Store._count", 1),
+        ],
+        "{all}"
+    );
+    // With `--touched pkg/items_helper.py`, the wider `store-private` report whose chain ends in
+    // `pkg/app.py` is filtered out, leaving only the narrower `store-items` report whose chain
+    // crosses `pkg/items_helper.py`. Its sites must still be emitted, not dropped.
+    let (code, touched) = report(&p, &["--touched", "pkg/items_helper.py"]);
+    assert_eq!(code, 0);
+    let touched_targets: Vec<(&str, u64)> = touched["suppressed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["key"]["target"].as_str().unwrap(),
+                e["sites"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        touched_targets,
+        [("pkg.store.Store._items", 2)],
+        "{touched}"
+    );
+}
+
+#[test]
+fn group_rule_entries_stay_ordered_by_display_file_beside_file_entries() {
+    let p = Project::new("rs_group_file_order");
+    p.write(
+        "a.py",
+        "import time\nfrom c import g\n\n\nasync def f():\n    time.sleep(1)  # heki: ignore[EFF101]\n    return g\n",
+    )
+    .write(
+        "c.py",
+        "from a import f  # heki: ignore[IMP101]\n\n\ndef g():\n    return f\n",
+    )
+    .write(
+        "z.py",
+        "import time\n\n\nasync def h():\n    time.sleep(1)  # heki: ignore[EFF101]\n",
+    );
+    let (code, doc) = report(&p, &["--select", "EFF101,IMP101"]);
+    assert_eq!(code, 0);
+    let files: Vec<(&str, &str)> = doc["suppressed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["file"].as_str().unwrap(), e["code"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        files,
+        [("a.py", "EFF101"), ("c.py", "IMP101"), ("z.py", "EFF101")],
+        "{doc}"
+    );
 }
