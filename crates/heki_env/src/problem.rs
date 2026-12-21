@@ -761,7 +761,7 @@ fn locate_in(
     let nested_filter = match value_path {
         Some(ValuePath::DirectOnly) => NestedFilter::DirectOnly,
         Some(ValuePath::Selector { field, .. }) => NestedFilter::Field(field),
-        None if setting.key.is_none() && table != "walk-mirrors" => NestedFilter::DirectOnly,
+        None if setting.key.is_none() && table != "walk-mirrors" => NestedFilter::ExcludeOnly,
         None if table == crate::inline_suppressions::ALLOW_TABLE
             && setting.key.as_deref() == Some("scopes") =>
         {

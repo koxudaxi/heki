@@ -1714,3 +1714,32 @@ fn the_removed_codes_are_listed_with_the_rule_that_has_their_reports() {
     assert_eq!(code, 2);
     assert!(stderr.contains("cannot be used with"), "{stderr}");
 }
+
+#[test]
+fn invalid_targets_nested_in_exclusions_keep_their_location() {
+    let p = Project::new("invalid_target_exclude");
+    p.write("app.py", "class Store:\n    data = {}\n");
+    let cases = [
+        (
+            "[[write-owners]]\nallowed-writers = [\"app\"]\ntargets = [{ classes = \"app.Store\", attributes = \"*\", exclude = [\"bad\"] }]\n",
+            (3, 66),
+        ),
+        (
+            "[[read-owners]]\nallowed-readers = [\"app\"]\ntargets = [{ classes = \"app.Store\", attributes = \"*\", exclude = [\"app.Store.data[\\\"k\\\"]\"] }]\n",
+            (3, 66),
+        ),
+        (
+            "[[write-owners]]\nallowed-writers = [\"app\"]\ntargets = [{ classes = \"app.Store\", attributes = \"fields\" }]\n\n[[write-owners]]\nallowed-writers = [\"app\"]\ntargets = [\"fields\"]\n",
+            (7, 12),
+        ),
+    ];
+    for (config, (line, col)) in cases {
+        p.write("heki.toml", config);
+        let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
+        assert_eq!(code, 2, "{stderr}");
+        let json: Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(json["error"]["path"], "heki.toml", "{stdout}");
+        assert_eq!(json["error"]["line"], line, "{stdout}");
+        assert_eq!(json["error"]["column"], col, "{stdout}");
+    }
+}

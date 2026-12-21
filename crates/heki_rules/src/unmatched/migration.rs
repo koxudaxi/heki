@@ -284,7 +284,11 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
             forms.push(form);
         }
     }
-    forms.sort_by_key(|f| (f.entry.place.as_ref()).map(|p| (p.file.clone(), p.line)));
+    forms.sort_by_key(|f| {
+        let place = f.entry.place.as_ref().map(|p| (p.file.clone(), p.line));
+        let col = f.source.as_ref().map_or(0, |s| s.column);
+        (place, col)
+    });
     let count = forms.len();
     let entries = if count == 1 { "entry" } else { "entries" };
     let are = if count == 1 { "is" } else { "are" };
@@ -566,7 +570,7 @@ mod tests {
             &cfg,
             "[[write-owners]]
 allowed-writers = [\"app\"]
-targets = [{ classes = \"pkg:Store\", exclude = [\"pkg:A\", \"pkg:A\"] }]
+targets = [{ classes = \"pkg:Store\", exclude = [\"pkg:A\", \"pkg:B\", \"pkg:C\", \"pkg:A\"] }]
 ",
         )
         .unwrap();
@@ -576,12 +580,12 @@ targets = [{ classes = \"pkg:Store\", exclude = [\"pkg:A\", \"pkg:A\"] }]
             column: 12,
             field: Some("exclude".to_owned()),
         });
-        let make_dup = || OldForm {
+        let make_dup = |entry: &str| OldForm {
             kind: OldFormKind::ModulePart,
             entry: RemovedEntry {
                 key: "write-owners.targets".to_owned(),
-                entry: "pkg:A".to_owned(),
-                instead: vec!["pkg.A".to_owned()],
+                entry: entry.to_owned(),
+                instead: vec![entry.replace(':', ".")],
                 differs: None,
                 place: Some(EntryPlace {
                     file: "heki.toml".to_owned(),
@@ -592,8 +596,18 @@ targets = [{ classes = \"pkg:Store\", exclude = [\"pkg:A\", \"pkg:A\"] }]
             },
             source: dup_src.clone(),
         };
-        let dup_prob = removed_forms(vec![make_dup(), make_dup()], &dir, Some(&cfg));
-        assert_eq!(dup_prob.entries.len(), 2);
+        let dup_prob = removed_forms(
+            vec![
+                make_dup("pkg:A"),
+                make_dup("pkg:B"),
+                make_dup("pkg:C"),
+                make_dup("pkg:A"),
+            ],
+            &dir,
+            Some(&cfg),
+        );
+        let order: Vec<&str> = dup_prob.entries.iter().map(|e| e.entry.as_str()).collect();
+        assert_eq!(order, vec!["pkg:A", "pkg:B", "pkg:C", "pkg:A"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
