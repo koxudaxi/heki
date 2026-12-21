@@ -1286,7 +1286,9 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
     let baseline = RunBaseline::load(args, &read.sources.env)?;
     if let Some(diff) = &since_diff
         && diff.is_empty()
+        && !read.sources.env.cfg.declares_contracts()
     {
+        Touched::of_run(args, &paths, &read.sources)?;
         return crate::since::finish_empty(&diff.git_ref, args, &styles);
     }
     let first = analyze(args, &paths, read, &baseline, since_diff.as_ref())?;

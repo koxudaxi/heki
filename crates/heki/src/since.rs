@@ -99,12 +99,20 @@ impl FileChanges {
             if delta == 0 {
                 continue;
             }
+            let new_end = shift_line(old_end, delta).max(old_start);
             for (s, e) in ranges.iter_mut() {
                 if *s > old_end {
                     *s = shift_line(*s, delta);
                     *e = shift_line(*e, delta);
                 } else if *e >= old_start {
-                    *e = shift_line(*e, delta).max(*s);
+                    if *s >= old_start {
+                        *s = old_start;
+                    }
+                    *e = if *e <= old_end {
+                        new_end
+                    } else {
+                        shift_line(*e, delta).max(*s)
+                    };
                 }
             }
             for line in &mut self.deletions {
@@ -283,9 +291,9 @@ impl ResolvedSince {
             return true;
         }
         d.related.iter().any(|r| {
-            self.files.get(&r.path).is_some_and(|info| {
-                info.added_overlaps(r.line, r.span) || info.function_overlaps(r.line, r.span)
-            })
+            self.files
+                .get(&r.path)
+                .is_some_and(|info| info.added_overlaps(r.line, r.span))
         })
     }
 
@@ -300,9 +308,10 @@ impl ResolvedSince {
         errors: &'e [FileError],
         format: OutputFormat,
     ) -> Vec<&'e FileError> {
-        let (shown, others): (Vec<&FileError>, Vec<&FileError>) = errors
-            .iter()
-            .partition(|e| self.files.contains_key(&e.path));
+        let (shown, others): (Vec<&FileError>, Vec<&FileError>) = errors.iter().partition(|e| {
+            self.files.contains_key(&e.path)
+                || e.kind == heki_rules::project::FileErrorKind::ChangedWhileFixing
+        });
         if !others.is_empty() {
             let mut paths: Vec<String> = others
                 .iter()
@@ -371,6 +380,8 @@ pub(crate) fn collect(git_ref: &str, analyzed_paths: &[PathBuf]) -> Result<Since
             "-c",
             "diff.mnemonicPrefix=false",
             "diff",
+            "--no-ext-diff",
+            "--no-textconv",
             "--text",
             "--unified=0",
             "--inter-hunk-context=0",
@@ -748,10 +759,11 @@ class Foo:
     fn remaps_diff_ranges_when_edits_add_or_remove_lines() {
         let source = "a = 1\nb = 2\nc = 3\nd = 4\ne = 5\n";
         let mut changes = FileChanges {
-            added: LineSet::from_ranges(vec![(1, 3), (5, 5)]),
+            added: LineSet::from_ranges(vec![(2, 2), (5, 5)]),
             deletions: vec![4],
         };
-        // Replace lines 1..=3 (`a = 1\nb = 2\nc = 3`) with a single line (`abc = 6`, delta = -2).
+        // Replace lines 1..=3 (`a = 1\nb = 2\nc = 3`) with a single line (`abc = 6`, delta = -2):
+        // an interior range `(2, 2)` maps to `(1, 1)` rather than staying at line 2.
         let edit = TextEdit {
             span: Span { start: 0, end: 17 },
             replacement: "abc = 6".into(),
@@ -763,6 +775,14 @@ class Foo:
         changes.remap(source, &[&edit, &noop]);
         assert_eq!(changes.added, LineSet::Ranges(vec![(1, 1), (3, 3)]));
         assert_eq!(changes.deletions, vec![2]);
+
+        // A range starting before and extending past the edit shrinks its end by delta.
+        let mut spanning = FileChanges {
+            added: LineSet::from_ranges(vec![(1, 5)]),
+            deletions: Vec::new(),
+        };
+        spanning.remap(source, &[&edit]);
+        assert_eq!(spanning.added, LineSet::Ranges(vec![(1, 3)]));
     }
 
     #[test]

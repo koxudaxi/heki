@@ -482,22 +482,46 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
     );
     assert!(stdout.contains("app/nul.py:1:"), "{stdout}");
 
-    // 6. Multiline OPT101 fix shifting line numbers still reports a newly added `# type: ignore`.
+    // 6. Multiline OPT101 fix shifting line numbers still reports a newly added `# type: ignore`
+    // and never rewrites an untouched following function that shifts onto the old edited line.
     let r2 = Repo::new("multiline_fix_remap");
     r2.init_git()
-        .write("app/m.py", "def f(items):\n    return items\n")
+        .write(
+            "app/m.py",
+            "def f(items):\n    out = []\n    for i in items:\n        out = out + [\n            i\n        ]\n    return out\n\ndef untouched(items):\n    xs = []\n    for j in items:\n        xs = xs + [j]\n    return xs\n",
+        )
         .commit_all("initial");
+    // Edit only inside `f`'s multiline list concat and add a suppression below it.
     r2.write(
         "app/m.py",
-        "def f(items):\n    out = []\n    for i in items:\n        out = out + [\n            i\n        ]\n    z = 1  # type: ignore\n    return out\n",
+        "def f(items):\n    out = []\n    for i in items:\n        out = out + [\n            i + 1\n        ]\n    z = 1  # type: ignore\n    return out\n\ndef untouched(items):\n    xs = []\n    for j in items:\n        xs = xs + [j]\n    return xs\n",
     );
     let (code, stdout, stderr) =
         r2.check(&["--since", "HEAD", "--fix", "--output-format", "concise"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(stdout.contains("inline-suppression"), "{stdout}");
-    assert!(
-        std::fs::read_to_string(r2.dir.join("app/m.py"))
-            .unwrap()
-            .contains("out.append(i)")
+    let after = std::fs::read_to_string(r2.dir.join("app/m.py")).unwrap();
+    assert!(after.contains("out.append(i + 1)"), "{after}");
+    assert!(after.contains("xs = xs + [j]"), "{after}");
+
+    // 7. External diff drivers are bypassed (`--no-ext-diff`) and broken contracts fail even on an
+    // empty Python diff.
+    let r3 = Repo::new("ext_diff_and_contracts");
+    r3.init_git()
+        .write("app/a.py", "x = 1\n")
+        .commit_all("initial");
+    r3.git(&["config", "diff.external", "true"]);
+    r3.write("app/a.py", "x = 1  # noqa: F401\n");
+    let (code, stdout, stderr) = r3.check(&["--since", "HEAD", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("inline-suppression"), "{stdout}");
+
+    // Revert Python file so diff is empty, then introduce an invalid `forbid` token in pyproject.
+    r3.write("app/a.py", "x = 1\n").write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"app.*\"]\nforbid = [\"blockng\"]\n",
     );
+    let (code, _, stderr) = r3.check(&["--since", "HEAD"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("blockng"), "{stderr}");
 }

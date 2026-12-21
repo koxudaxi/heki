@@ -4,7 +4,7 @@
 # whenever a file shrinks.
 
 crates/heki/src/cache.rs 2489
-crates/heki/src/check.rs 3122
+crates/heki/src/check.rs 3124
 crates/heki_diagnostics/src/lib.rs 4290
 crates/heki_diagnostics/src/suppression/directives.rs 2042
 crates/heki_effect/src/attempts.rs 2039

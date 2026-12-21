@@ -45,7 +45,11 @@ fn normalize_exclude(raw: &str) -> Option<String> {
         return None;
     }
     let below = format!("{body}/**");
-    if !(crate::glob::AnyGlob::new(body).is_ok() && crate::glob::AnyGlob::new(&below).is_ok()) {
+    let mut set = globset::GlobSetBuilder::new();
+    if crate::glob::add_to_set(&mut set, body).is_err()
+        || crate::glob::add_to_set(&mut set, &below).is_err()
+        || set.build().is_err()
+    {
         return None;
     }
     if raw.ends_with('/')
