@@ -1637,7 +1637,7 @@ modules = [\"app\"]
 
 [[effect-boundaries]]
 forbid = [\"log\"]
-scopes = [{ modules = [\"app\"], exclude = [{ modules = [\"app.x\"] }] }]
+scopes = [{ modules = [\"app\"], exclude = [{ modules = [\"app.x\"] }, { extra = 1 }] }]
 ",
         )
         .unwrap();
