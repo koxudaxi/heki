@@ -15163,6 +15163,7 @@ impl ProjectDecls {
         self.is_project_class(&class)
             && !self.call_rebound(&class, asker)
             && !self.construction_is_open(&class, asker)
+            && !self.decorated_away(&class, false)
     }
 
     /// Whether reading `attr` on every instance of the project class `class` or of a project

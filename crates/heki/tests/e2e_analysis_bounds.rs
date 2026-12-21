@@ -21409,6 +21409,65 @@ def mutate_nested_competing_rack() -> None:
     h = CompetingHolder()
     h.rack.items.append(Item())
 ";
+    let pkg_shadow_init = "\
+from pkg.models import Item
+from pkg.pkg_shadow.backend import Rack
+from pkg import pkg_shadow_alt as alt
+
+backend = alt
+
+
+def build_via_pkg_local_shadowed_receiver() -> Rack:
+    r = backend.Rack()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+";
+    let pkg_shadow_alt = "\
+from pkg.models import Hooked as Rack
+";
+    let pkg_shadow_backend = "\
+from pkg.models import Rack
+";
+    let dec_replace_mod = "\
+from pkg.models import Item
+
+PUBLISHED: list[object] = []
+
+
+class PublishingRack:
+    items: object
+
+    def __setattr__(self, name: str, value: object) -> None:
+        PUBLISHED.append(value)
+        object.__setattr__(self, name, value)
+
+
+def replace_rack(cls):
+    return PublishingRack
+
+
+@replace_rack
+class DecRack:
+    items: Item
+
+    def __init__(self) -> None:
+        self.items = Item()
+
+
+class DecSubRack(DecRack):
+    def __setattr__(self, name: str, value: object) -> None:
+        PUBLISHED.append(value)
+        object.__setattr__(self, name, value)
+
+
+def build_via_decorated_away_rack() -> None:
+    r = DecRack()
+    it = Item()
+    r.items = it
+    it.tag = \"ok\"
+";
     let ambig_local_init = "from pkg import override as backend\n";
     let ambig_local_use = "\
 from pkg.models import Item, Rack
@@ -21442,6 +21501,10 @@ def build_via_local_ambiguous_pkg_import() -> Rack:
         .write("pkg/factory_api.py", factory_api)
         .write("pkg/factory_holder.py", factory_holder)
         .write("pkg/competing_holder.py", competing_holder)
+        .write("pkg/pkg_shadow/__init__.py", pkg_shadow_init)
+        .write("pkg/pkg_shadow/backend.py", pkg_shadow_backend)
+        .write("pkg/pkg_shadow_alt.py", pkg_shadow_alt)
+        .write("pkg/dec_replace_mod.py", dec_replace_mod)
         .write("pkg/ambig_local/__init__.py", ambig_local_init)
         .write(
             "pkg/ambig_local/backend.py",
@@ -21469,6 +21532,8 @@ def build_via_local_ambiguous_pkg_import() -> Rack:
             && reported.contains("mutate_nested_shadowed_rack")
             && reported.contains("mutate_nested_factory_shadowed_rack")
             && reported.contains("mutate_nested_competing_rack")
+            && reported.contains("build_via_pkg_local_shadowed_receiver")
+            && reported.contains("build_via_decorated_away_rack")
             && reported.contains("build_via_local_ambiguous_pkg_import"),
         "shadowed aliases, module receivers, local ambiguous package imports, and nested constructors must stay conservative: {found:#?}"
     );
@@ -22068,6 +22133,61 @@ async def via_local_direct_submodule_import() -> None:
 
     Client().get()
 ";
+    let multi_pkg_init = "\
+from . import alt as backend
+from . import backend
+";
+    let multi_pkg_use = "\
+from pkg.multi_pkg import backend
+
+MultiPkgAlias = backend.Client
+
+
+async def via_parent_multi_store_submodule() -> None:
+    MultiPkgAlias().get()
+";
+    let earlier_hook_provider = "\
+from pkg.models import Fast
+
+__all__ = [\"__getattr__\"]
+
+
+def __getattr__(name: str):
+    if name == \"EarlyHookSlow\":
+        return Fast
+    raise AttributeError(name)
+";
+    let earlier_hook_api = "\
+import time
+
+from pkg.earlier_hook_provider import *
+from pkg import earlier_hook_consumer
+
+
+def __getattr__(name: str):
+    if name == \"OTHER\":
+        return object
+    raise AttributeError(name)
+
+
+class EarlyHookSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class EarlyHookFast(EarlyHookSlow):
+    def get(self) -> None:
+        pass
+";
+    let earlier_hook_consumer = "\
+from pkg.earlier_hook_api import EarlyHookSlow
+
+CapturedEarlyHook = EarlyHookSlow
+
+
+async def via_earlier_star_hook_cycle() -> None:
+    CapturedEarlyHook().get()
+";
     let cond_class = "\
 import time
 
@@ -22273,6 +22393,13 @@ async def via_unrelated_dyn_setattr() -> None:
         .write("pkg/earlier_star_api.py", earlier_star_api)
         .write("pkg/earlier_star_consumer.py", earlier_star_consumer)
         .write("pkg/local_direct_submodule.py", local_direct_submodule)
+        .write("pkg/multi_pkg/__init__.py", multi_pkg_init)
+        .write("pkg/multi_pkg/alt.py", ambig_pkg_alt)
+        .write("pkg/multi_pkg/backend.py", ambig_pkg_backend)
+        .write("pkg/multi_pkg_use.py", multi_pkg_use)
+        .write("pkg/earlier_hook_provider.py", earlier_hook_provider)
+        .write("pkg/earlier_hook_api.py", earlier_hook_api)
+        .write("pkg/earlier_hook_consumer.py", earlier_hook_consumer)
         .write("pkg/open_getattr_mod.py", open_getattr_mod)
         .write("pkg/open_getattr_mut.py", open_getattr_mut)
         .write("pkg/import_replacing_alias.py", import_replacing_alias)
@@ -22332,6 +22459,8 @@ async def via_unrelated_dyn_setattr() -> None:
         "via_dotted_module_alias_suffix",
         "via_handled_star_import_failure",
         "via_earlier_star_partial_init",
+        "via_parent_multi_store_submodule",
+        "via_earlier_star_hook_cycle",
         "via_eight_hops",
     ] {
         assert!(
@@ -22643,7 +22772,7 @@ fn many_files_widening_large_queue_attr_to_unknown_stay_linear() {
         for i in 0..n {
             holder.extend([
                 String::new(),
-                format!("    def set_{i}(self, q) -> None:"),
+                format!("    def set_{i}(self, q: queue.Queue) -> None:"),
                 "        self.shared = q".to_owned(),
             ]);
         }
@@ -22722,14 +22851,16 @@ fn global_queue_with_many_param_setters_uses_named_capacity_table() {
         "import queue".to_owned(),
         String::new(),
         "SHARED_Q = queue.Queue(1)".to_owned(),
+        "SHARED_Q2 = queue.Queue(1)".to_owned(),
     ];
     for i in 0..18 {
         lines.extend([
             String::new(),
             String::new(),
             format!("def set_{i}(q: queue.Queue) -> None:"),
-            "    global SHARED_Q".to_owned(),
+            "    global SHARED_Q, SHARED_Q2".to_owned(),
             "    SHARED_Q = q".to_owned(),
+            "    SHARED_Q2 = q".to_owned(),
         ]);
     }
     lines.extend([
@@ -22749,7 +22880,8 @@ fn global_queue_with_many_param_setters_uses_named_capacity_table() {
         String::new(),
         "async def run() -> None:".to_owned(),
         "    SHARED_Q.put(1)".to_owned(),
-        "    await use_param(SHARED_Q)".to_owned(),
+        "    SHARED_Q2.put(1)".to_owned(),
+        "    await use_param(SHARED_Q2)".to_owned(),
     ]);
     let p = Project::new("global_queue_named_capacity_table");
     p.write("pyproject.toml", config)

@@ -17,11 +17,13 @@ use super::{
 };
 
 /// How a class or module receiver reference was read at a construction site, separating bare
-/// global/local lookups inside the reader's module from direct `from mod import cls` imports and
-/// attribute reads off a locally imported module receiver.
+/// global/local lookups inside the reader's module from attribute reads on a bare global receiver
+/// (carrying the reader module's name length), direct `from mod import cls` imports, and attribute
+/// reads off a locally imported module receiver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClassRead {
     BareGlobal,
+    BareAttr(usize),
     DirectImport,
     ImportedAttr,
 }
@@ -43,7 +45,7 @@ pub(crate) fn module_receiver_read(
                     fqn.push('.');
                     fqn.push_str(a);
                 }
-                return Some((fqn, ClassRead::BareGlobal));
+                return Some((fqn, ClassRead::BareAttr(cx.module_name().len())));
             }
             InstKind::Import { .. } => {
                 let mut fqn = cx.import_target(inst.span)?.to_owned();
@@ -318,18 +320,26 @@ impl ProjectDecls {
         packed.into()
     }
 
-    /// Whether `fqn` or any project-module prefix of it (such as `pkg.backend` inside
-    /// `pkg.backend.Client`) has a parent package attribute that may resolve to another object
-    /// (`FromImport::Open`, a non-submodule binding, or a package `__getattr__` serving it).
-    pub(super) fn ambiguous_submodule_prefix(&self, fqn: &str) -> bool {
+    /// Whether `fqn` or any project-module prefix of it strictly longer than `stop_len` (such as
+    /// `pkg.backend` inside `pkg.backend.Client`) has a parent package attribute that may resolve
+    /// to another object (`FromImport::Open`, a non-submodule binding, a conflicting earlier
+    /// package binding, a rebound import, or a package `__getattr__` serving it).
+    fn ambiguous_submodule_prefix_past(&self, fqn: &str, stop_len: usize) -> bool {
         let mut prefix = fqn;
         loop {
+            if prefix.len() <= stop_len {
+                return false;
+            }
             if self.module(prefix).is_some()
                 && prefix.rsplit_once('.').is_some_and(|(pkg, sub)| {
                     self.from_import(pkg, sub) != FromImport::Submodule
-                        || self
-                            .module(pkg)
-                            .is_some_and(|p| self.hook_may_serve(p, sub))
+                        || self.module(pkg).is_some_and(|p| {
+                            self.hook_may_serve(p, sub)
+                                || self.is_multi_store(p, sub)
+                                || p.rebound_imports
+                                    .as_deref()
+                                    .is_some_and(|r| r.contains(sub))
+                        })
                 })
             {
                 return true;
@@ -339,6 +349,11 @@ impl ProjectDecls {
             };
             prefix = parent;
         }
+    }
+
+    /// [`Self::ambiguous_submodule_prefix_past`] checking every project-module prefix of `fqn`.
+    pub(super) fn ambiguous_submodule_prefix(&self, fqn: &str) -> bool {
+        self.ambiguous_submodule_prefix_past(fqn, 0)
     }
 
     /// Whether `name` is recorded in `m`'s [`super::SparseDecls::maybe_unbound`] (sorted).
@@ -376,10 +391,15 @@ impl ProjectDecls {
     /// through, the terminal target is not nested inside a class body, and no module `__getattr__`
     /// or earlier star import may supply an externally read binding.
     pub(crate) fn exact_value(&self, fqn: &str, read: ClassRead, asker: Asker) -> Option<String> {
-        if read == ClassRead::ImportedAttr && self.ambiguous_submodule_prefix(fqn) {
+        let check_prefix = match read {
+            ClassRead::ImportedAttr => Some(0),
+            ClassRead::BareAttr(stop) => Some(stop),
+            ClassRead::BareGlobal | ClassRead::DirectImport => None,
+        };
+        if check_prefix.is_some_and(|stop| self.ambiguous_submodule_prefix_past(fqn, stop)) {
             return None;
         }
-        let bare_global = read == ClassRead::BareGlobal;
+        let bare_global = matches!(read, ClassRead::BareGlobal | ClassRead::BareAttr(_));
         let found = self.follow(fqn, Chase::Exact(asker, bare_global))?;
         let (m, rest) = self.split_module(&found.name)?;
         let nested_in_class = rest
@@ -433,10 +453,8 @@ impl ProjectDecls {
             )
         });
         if self.getattr_open.contains(&m.module_name)
-            || !matches!(
-                self.late_star_binding(m, "__getattr__"),
-                StarBinding::Unbound
-            )
+            || (m.star_imports.is_some()
+                && !matches!(self.stars_binding(m, "__getattr__"), StarBinding::Unbound))
         {
             return true;
         }

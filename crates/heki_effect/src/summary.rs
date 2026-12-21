@@ -643,7 +643,7 @@ fn extract_module(
     {
         file.opt_in_tables_mut().imports = Some(Box::new(imports));
     }
-    file.named_capacities = named_capacities.into_inner().into_referenced_entries(&file);
+    file.named_capacities = named_capacities.into_inner().finish(&mut file);
     release_spare_capacity(&mut file);
     file
 }
@@ -8637,6 +8637,7 @@ impl<'a> Extractor<'a> {
             return None;
         };
         (self.may_be_new(obj)
+            && !self.cx.project.decorated_away(class, false)
             && self
                 .cx
                 .project

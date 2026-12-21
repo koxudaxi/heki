@@ -85,43 +85,30 @@ pub enum CapacityName {
 /// Per-file table of resolved queue capacities for parameterized attributes and globals.
 pub(crate) type NamedCapacities = BTreeMap<CapacityName, CapacityOf>;
 
-/// Per-file collector for parameterized attribute/global queue capacities: memoizes each
-/// [`CapacityName`] in O(1) before structural interning so repeat reads never re-hash large
-/// parameter sets, and deduplicates distinct names sharing an identical resolved capacity.
+/// Per-file collector for parameterized attribute/global queue capacities: keeps shared
+/// `Arc<CapacityOf>` handles in O(1) during summarization so widened or discarded reads never
+/// hash or clone large parameter sets, then prunes unreferenced entries and deduplicates only
+/// surviving file-summary capacities.
 #[derive(Debug, Default)]
 pub(crate) struct NamedCapacityCollector {
-    entries: NamedCapacities,
-    by_name: FxHashMap<CapacityName, CapacityOf>,
-    by_capacity: FxHashMap<CapacityOf, CapacityOf>,
+    entries: FxHashMap<CapacityName, Arc<CapacityOf>>,
 }
 
 impl NamedCapacityCollector {
-    pub(crate) fn intern(&mut self, resolved: &CapacityOf, name: CapacityName) -> CapacityOf {
+    pub(crate) fn intern(&mut self, resolved: Arc<CapacityOf>, name: CapacityName) -> CapacityOf {
         let budget = Budget::unmetered("heki_effect::capacity::NamedCapacityCollector::intern");
-        if let Some(reference) = self.by_name.get(&name) {
-            budget.take(1);
-            return reference.clone();
+        budget.take(1);
+        self.entries.entry(name.clone()).or_insert(resolved);
+        match name {
+            CapacityName::Attr(c, a) => CapacityOf {
+                attrs: BTreeSet::from([(c, a)]),
+                ..CapacityOf::default()
+            },
+            CapacityName::Global(g) => CapacityOf {
+                globals: BTreeSet::from([g]),
+                ..CapacityOf::default()
+            },
         }
-        budget.take(1 + resolved.params.len());
-        let reference = if let Some(existing) = self.by_capacity.get(resolved) {
-            existing.clone()
-        } else {
-            let reference = match &name {
-                CapacityName::Attr(c, a) => CapacityOf {
-                    attrs: BTreeSet::from([(c.clone(), a.clone())]),
-                    ..CapacityOf::default()
-                },
-                CapacityName::Global(g) => CapacityOf {
-                    globals: BTreeSet::from([g.clone()]),
-                    ..CapacityOf::default()
-                },
-            };
-            self.entries.insert(name.clone(), resolved.clone());
-            self.by_capacity.insert(resolved.clone(), reference.clone());
-            reference
-        };
-        self.by_name.insert(name, reference.clone());
-        reference
     }
 
     /// Expand named references in `cap` back to their parameter union when a phi crossed a
@@ -153,10 +140,11 @@ impl NamedCapacityCollector {
     }
 
     /// Return only the named capacities still referenced by `file`'s surviving waits or queue
-    /// hand-offs, dropping entries whose values were widened to unknown or discarded.
-    pub(crate) fn into_referenced_entries(mut self, file: &crate::FileSummary) -> NamedCapacities {
+    /// hand-offs, dropping entries whose values were widened to unknown or discarded, and
+    /// deduplicating distinct surviving names sharing an identical resolved capacity.
+    pub(crate) fn finish(self, file: &mut crate::FileSummary) -> NamedCapacities {
         if self.entries.is_empty() {
-            return self.entries;
+            return NamedCapacities::new();
         }
         let mut attrs: FxHashSet<(&str, &str)> = FxHashSet::default();
         let mut globals: FxHashSet<&str> = FxHashSet::default();
@@ -169,11 +157,71 @@ impl NamedCapacityCollector {
             attrs.extend(c.attrs.iter().map(|(c, a)| (c.as_str(), a.as_str())));
             globals.extend(c.globals.iter().map(String::as_str));
         }
-        self.entries.retain(|name, _| match name {
-            CapacityName::Attr(c, a) => attrs.contains(&(c.as_str(), a.as_str())),
-            CapacityName::Global(g) => globals.contains(g.as_str()),
-        });
-        self.entries
+        let mut kept: Vec<(CapacityName, Arc<CapacityOf>)> = self
+            .entries
+            .into_iter()
+            .filter(|(name, _)| match name {
+                CapacityName::Attr(c, a) => attrs.contains(&(c.as_str(), a.as_str())),
+                CapacityName::Global(g) => globals.contains(g.as_str()),
+            })
+            .collect();
+        if kept.is_empty() {
+            return NamedCapacities::new();
+        }
+        if kept.len() == 1 {
+            let (name, cap) = kept.pop().unwrap();
+            return NamedCapacities::from([(name, (*cap).clone())]);
+        }
+        kept.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let mut out = NamedCapacities::new();
+        let mut by_capacity: FxHashMap<&CapacityOf, CapacityName> = FxHashMap::default();
+        let mut remap: FxHashMap<CapacityName, CapacityName> = FxHashMap::default();
+        for (name, cap) in &kept {
+            if let Some(canonical) = by_capacity.get(cap.as_ref()) {
+                remap.insert(name.clone(), canonical.clone());
+            } else {
+                by_capacity.insert(cap.as_ref(), name.clone());
+                out.insert(name.clone(), (**cap).clone());
+            }
+        }
+        if !remap.is_empty() {
+            let rewrite = |c: &mut CapacityOf| {
+                let old_attrs = std::mem::take(&mut c.attrs)
+                    .into_iter()
+                    .map(|(cls, attr)| CapacityName::Attr(cls, attr));
+                let old_globals = std::mem::take(&mut c.globals)
+                    .into_iter()
+                    .map(CapacityName::Global);
+                for key in old_attrs.chain(old_globals) {
+                    match remap.get(&key).unwrap_or(&key) {
+                        CapacityName::Attr(cls, attr) => {
+                            c.attrs.insert((cls.clone(), attr.clone()));
+                        }
+                        CapacityName::Global(g) => {
+                            c.globals.insert(g.clone());
+                        }
+                    }
+                }
+            };
+            for s in file.local_functions.values_mut() {
+                if !s.capacity_waits.is_empty() {
+                    for w in &mut Arc::make_mut(s).capacity_waits {
+                        rewrite(&mut w.wait.capacity);
+                    }
+                }
+            }
+            for site in &mut file.call_sites {
+                if let Some(q) = site.queues.as_deref_mut() {
+                    if let Some(w) = &mut q.while_full {
+                        rewrite(&mut w.capacity);
+                    }
+                    for (_, _, c) in &mut q.handed {
+                        rewrite(c);
+                    }
+                }
+            }
+        }
+        out
     }
 }
 
@@ -620,7 +668,7 @@ impl<'c, 'a> ValueCapacity<'c, 'a> {
         if resolved.params.len() > INLINE_PARAM_LIMIT
             && let Some(named) = self.named
         {
-            return named.borrow_mut().intern(&resolved, name());
+            return named.borrow_mut().intern(resolved, name());
         }
         (*resolved).clone()
     }
@@ -1479,9 +1527,10 @@ fn imports_a_queue(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &ModuleDecl
 
 #[cfg(test)]
 mod tests {
-    use super::{CapacityName, CapacityOf, NamedCapacityCollector};
+    use super::{CapacityName, CapacityOf, CapacityWait, NamedCapacityCollector, WhileFull};
     use crate::FuncKey;
     use std::collections::BTreeSet;
+    use std::sync::Arc;
 
     #[test]
     fn named_capacity_collector_deduplicates_equivalent_attr_and_global_capacities() {
@@ -1490,34 +1539,41 @@ mod tests {
             module: "m".to_owned(),
             qualname: "Holder.__init__".to_owned(),
         };
-        let two_params = CapacityOf {
+        let two_params = Arc::new(CapacityOf {
             params: BTreeSet::from([(f.clone(), 1), (f.clone(), 2)]),
             ..CapacityOf::default()
-        };
+        });
         let first_attr = collector.intern(
-            &two_params,
+            Arc::clone(&two_params),
             CapacityName::Attr("m.Holder".to_owned(), "a0".to_owned()),
         );
         let second_attr = collector.intern(
-            &two_params,
+            Arc::clone(&two_params),
             CapacityName::Attr("m.Holder".to_owned(), "a1".to_owned()),
         );
-        let repeat_attr = collector.intern(
-            &two_params,
-            CapacityName::Attr("m.Holder".to_owned(), "a0".to_owned()),
+        assert_eq!(
+            first_attr.attrs,
+            BTreeSet::from([("m.Holder".to_owned(), "a0".to_owned())])
         );
-        assert_eq!(first_attr, second_attr);
-        assert_eq!(first_attr, repeat_attr);
+        assert_eq!(
+            second_attr.attrs,
+            BTreeSet::from([("m.Holder".to_owned(), "a1".to_owned())])
+        );
 
-        let three_params = CapacityOf {
+        let three_params = Arc::new(CapacityOf {
             params: BTreeSet::from([(f.clone(), 1), (f.clone(), 2), (f.clone(), 3)]),
             ..CapacityOf::default()
-        };
-        let first_global = collector.intern(&three_params, CapacityName::Global("m.G0".to_owned()));
-        let second_global =
-            collector.intern(&three_params, CapacityName::Global("m.G1".to_owned()));
-        assert_eq!(first_global, second_global);
+        });
+        let first_global = collector.intern(
+            Arc::clone(&three_params),
+            CapacityName::Global("m.G0".to_owned()),
+        );
+        let second_global = collector.intern(
+            Arc::clone(&three_params),
+            CapacityName::Global("m.G1".to_owned()),
+        );
         assert_eq!(first_global.globals, BTreeSet::from(["m.G0".to_owned()]));
+        assert_eq!(second_global.globals, BTreeSet::from(["m.G1".to_owned()]));
 
         // Collapsing 32 distinct overlapping multi-parameter references (31 attrs + 1 global)
         // backed by 24 shared parameters shrinks the union back to those 24 parameters.
@@ -1530,33 +1586,72 @@ mod tests {
                 params.remove(&(f.clone(), 0));
                 params.remove(&(f.clone(), i - 23));
             }
-            let cap = CapacityOf {
+            let cap = Arc::new(CapacityOf {
                 params,
                 ..CapacityOf::default()
-            };
+            });
             union_cap.join(&collector.intern(
-                &cap,
+                cap,
                 CapacityName::Attr("m.Holder".to_owned(), format!("c{i}")),
             ));
         }
         let mut g_params: BTreeSet<_> = (0u8..24).map(|p| (f.clone(), p)).collect();
         g_params.remove(&(f.clone(), 1));
-        g_params.remove(&(f, 2));
+        g_params.remove(&(f.clone(), 2));
         union_cap.join(&collector.intern(
-            &CapacityOf {
+            Arc::new(CapacityOf {
                 params: g_params,
                 ..CapacityOf::default()
-            },
+            }),
             CapacityName::Global("m.GC".to_owned()),
         ));
         collector.collapse_if_smaller(&mut union_cap, 31);
         assert!(union_cap.attrs.is_empty() && union_cap.globals.is_empty());
         assert_eq!(union_cap.params.len(), 24);
+        assert_eq!(collector.entries.len(), 36);
 
-        assert_eq!(collector.entries.len(), 34);
+        let mut file = crate::FileSummary::default();
+        let mut summary = crate::EffectSummary::default();
+        let mut combined = first_attr;
+        combined.join(&second_attr);
+        combined.join(&first_global);
+        combined.join(&second_global);
+        summary.capacity_waits.push(CapacityWait {
+            wait: WhileFull {
+                effects: BTreeSet::new(),
+                capacity: combined,
+            },
+            guards: crate::EffectGuards::default(),
+            hop: crate::CallHop {
+                caller: f.clone(),
+                callee: "queue.Queue.put".to_owned(),
+                path: std::path::PathBuf::new(),
+                span: heki_ast::Span { start: 0, end: 0 },
+            },
+            cleanup: false,
+        });
+        file.local_functions.insert(f, Arc::new(summary));
+        let kept = collector.finish(&mut file);
+        assert_eq!(kept.len(), 2);
+        assert!(kept.contains_key(&CapacityName::Attr("m.Holder".to_owned(), "a0".to_owned())));
+        assert!(kept.contains_key(&CapacityName::Global("m.G0".to_owned())));
+        let wait_cap = &file.local_functions.values().next().unwrap().capacity_waits[0]
+            .wait
+            .capacity;
+        assert_eq!(
+            wait_cap.attrs,
+            BTreeSet::from([("m.Holder".to_owned(), "a0".to_owned())])
+        );
+        assert_eq!(wait_cap.globals, BTreeSet::from(["m.G0".to_owned()]));
+
+        let mut unreferenced = NamedCapacityCollector::default();
+        unreferenced.intern(
+            two_params,
+            CapacityName::Attr("m.Holder".to_owned(), "unused".to_owned()),
+        );
         assert!(
-            collector
-                .into_referenced_entries(&crate::FileSummary::default())
+            unreferenced
+                .finish(&mut crate::FileSummary::default())
                 .is_empty()
         );
     }
