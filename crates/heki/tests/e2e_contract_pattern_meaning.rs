@@ -1925,3 +1925,49 @@ forbid = [\"reads-environment\"]
     );
     assert!(stderr.contains("cfg.toml:3 `f{,.*}` -> `f.*`"), "{stderr}");
 }
+
+#[test]
+fn removed_form_distinguishes_selector_fields_and_nested_array_of_tables() {
+    let p = Project::new("pattern_meaning_selector_fields");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/x.py", "def run() -> None: ...\n")
+        .write(
+            "pyproject.toml",
+            "\
+[project]
+name = \"t\"
+
+[[tool.heki.write-owners]]
+name = \"write-cfg\"
+allowed-writers = [\"pkg.x.run\"]
+
+[[tool.heki.write-owners.targets]]
+classes.names = [\"Store{,.*}\"]
+attributes = \"*\"
+exclude = [\"Store{,.*}\"]
+
+[[tool.heki.call-owners]]
+name = \"call-cfg\"
+targets = [\"pkg.x.run\"]
+
+[[tool.heki.call-owners.allowed-callers]]
+modules = [\"pkg\"]
+
+[[tool.heki.call-owners.allowed-callers.exclude]]
+modules = [\"pkg.x\"]
+exclude = [
+  \"pkg.x:run\"
+]
+",
+        );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("pyproject.toml:11 `Store{,.*}` -> `Store.*`"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("pyproject.toml:23 `pkg.x:run` -> `pkg.x.run`"),
+        "{stderr}"
+    );
+}

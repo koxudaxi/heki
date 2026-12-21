@@ -1494,9 +1494,7 @@ pub enum RuleConfigError {
         target: String,
         context: &'static str,
     },
-    /// A dotted entry the project reads two ways, as Python reads a dotted name: through the
-    /// module `{package}.{name}`, which is a module of the project, and through the object the
-    /// package `{package}` binds to `{name}` (a class it defines, or a name it binds again).
+    /// A dotted entry read both as the module `{package}.{name}` and as a name `{package}` binds.
     #[error(
         "{context} entry `{entry}` names both the module `{package}.{name}` and the name `{name}` the package `{package}` binds"
     )]
@@ -1505,6 +1503,7 @@ pub enum RuleConfigError {
         context: &'static str,
         package: String,
         name: String,
+        in_pair: bool,
     },
     /// A `module:qualname` pattern with more than one colon or an empty part.
     #[error(
@@ -1637,12 +1636,12 @@ impl Explain for RuleConfigError {
                 problem.help("write a dotted name: `\"pkg.db.Session.commit\"`, `\"pkg.api.LIMIT\"`"),
                 Setting::of_context(context, Some(pattern)),
             ),
-            Self::AmbiguousName { entry, context, package, name } => (
+            Self::AmbiguousName { entry, context, package, name, in_pair } => (
                 problem
                     .help(format!("read one way, `{entry}` goes through the module `{package}.{name}`"))
                     .help(format!("read the other way, it goes through the object `{package}` binds `{name}` to"))
                     .help("name the definition by the module that defines it, or rename the module or the name"),
-                Setting::of_context(context, Some(entry)),
+                unmatched::ambiguous_setting(context, entry, *in_pair),
             ),
             Self::GlobSet { context, .. } => (
                 problem.help("write fewer patterns: a pattern with `*` covers many names"),

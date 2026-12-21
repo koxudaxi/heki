@@ -1,10 +1,130 @@
-//! Error formatting and class-body notes for contract entries written in removed forms.
+//! Removed contract forms, their migration notes, and error formatting.
 
-use super::{ModulePart, NESTED_ALTERNATIVE, NewForm, OldForm, OldFormKind};
+use super::{ModulePart, NESTED_ALTERNATIVE};
 use crate::has_glob_syntax;
 use heki_env::{Docs, EntryPlace, Problem, RemovedEntry, Setting};
 use rustc_hash::FxHashMap;
 use std::path::{Path, PathBuf};
+
+/// Where a removed form was read from in the loaded configuration files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FormSource {
+    pub(super) path: PathBuf,
+    pub(super) line: u32,
+    pub(super) column: u32,
+    pub(super) field: Option<String>,
+}
+
+/// An entry of the contracts, or a scope of `lint.inline-suppressions`, written in a removed
+/// form: a module part (`pkg.mod:name`, `pkg:*`, `pkg.*:name`), an empty alternative of nested
+/// scopes (`f{,.*}`), every function of a module but its body (`pkg.mod:[!<]*`), or a scope
+/// naming lambdas or what a call passes (`pkg.mod:F(param)`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OldForm {
+    pub kind: OldFormKind,
+    pub entry: RemovedEntry,
+    pub(super) source: Option<FormSource>,
+}
+
+/// The removed forms, by how each is written now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OldFormKind {
+    /// `module:name` and `module:<module>`.
+    ModulePart,
+    /// `module:NAME` with a glob in `NAME`.
+    GlobName,
+    /// `module:*` in a list of code.
+    ModuleCode,
+    /// `module:*` in `scopes` and `allow-calls`, which left the module body out.
+    ScopeModule,
+    /// `module:*` in the other keys.
+    ModuleDefinitions,
+    /// A module part with a glob: `pkg.*:name`, which left `pkg` out, `pkg{,.*}:name`.
+    GlobModule,
+    /// A name in the namespaces of the modules a glob names, in a key that names attributes:
+    /// `pkg.*:REGISTRY`.
+    NamespaceName,
+    /// `name{,.*}`.
+    NestedAlternative,
+    /// `module:F(param)` in `scopes`, with `<lambda>` or an argument filter or without.
+    PassedTo,
+    /// `module:receiver.method(param)` in `scopes`: a callable called through a receiver.
+    PassedToMethod,
+    /// `module:<lambda>` and `module:VALUE:<lambda>` in `scopes`.
+    Lambdas,
+    /// `module:[!<]*`.
+    AllButBody,
+    /// A call target with an argument list (`F(key="v")`, `*(stacklevel>2)`) or on any
+    /// receiver (`<any>.split("#")`).
+    Arguments,
+}
+
+impl OldFormKind {
+    /// The form, and how it is written now.
+    pub fn rule(self) -> &'static str {
+        match self {
+            Self::ModulePart => "`module:name` is written `module.name`",
+            Self::GlobName => {
+                "`module:NAME` with a glob in `NAME` is written `{ modules = [\"module\"], names = [\"NAME\"] }` where the key takes tables, which read the module and the name apart as the colon did, and `module.NAME` elsewhere"
+            }
+            Self::ModuleCode => "`module:*` in a list of code is written `module`",
+            Self::ScopeModule => {
+                "`module:*` in `scopes` and `allow-calls`, which left the module body out but not the code nested in it, is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }`, and `module.<module>.<locals>.*` too when the module body has code nested in it"
+            }
+            Self::ModuleDefinitions => {
+                "`module:*` in the other keys is written as what it named there: `module.?*`, the names `module` binds, or a table of its functions or classes"
+            }
+            Self::GlobModule => {
+                "a module part with a glob, as in `pkg.*:name`, which left `pkg` out, is written `{ modules = [\"pkg.?*\"], names = [\"name\"] }` where the key takes tables, and `pkg.*.name` elsewhere"
+            }
+            Self::NamespaceName => {
+                "a name in the namespaces of the modules a glob names, as in `pkg.*:NAME` in a key that names attributes, is written `{ modules = [\"pkg.*\"], names = [\"NAME\"] }`, with the same glob and name"
+            }
+            Self::NestedAlternative => "`name{,.*}` is written `name.*`",
+            Self::PassedToMethod => {
+                "`module:receiver.method(param)` is written with the callable where it is defined: `{ passed-to = \"pkg.Class.method\", parameter = \"param\" }` for a method called on an instance, `{ passed-to = \"pkg.mod.function\", parameter = \"param\" }` for a function called through its module, each selecting what the calls in every module pass, functions and lambdas alike, with no argument filter"
+            }
+            Self::PassedTo => {
+                "`module:F(param)` is written `{ passed-to = \"module.F\", parameter = \"param\" }`, which names `F` where it is defined"
+            }
+            Self::Lambdas => {
+                "`module:<lambda>` and `module:VALUE:<lambda>` are removed: name the lambdas by the call they are passed to, `{ passed-to = \"module.F\", parameter = \"param\" }`"
+            }
+            Self::AllButBody => {
+                "`module:[!<]*` is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }`"
+            }
+            Self::Arguments => {
+                "a call target with an argument list or `<any>` is removed: check the arguments in a project test, with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>`"
+            }
+        }
+    }
+}
+
+/// How a removed form is written now: its kind, the entries to write in its place, and how
+/// they select other code, when no entry of its key selects the same.
+pub(super) struct NewForm {
+    pub(super) kind: OldFormKind,
+    pub(super) instead: Vec<String>,
+    pub(super) differs: Option<String>,
+}
+
+impl NewForm {
+    pub(super) fn same(kind: OldFormKind, instead: Vec<String>) -> Self {
+        Self {
+            kind,
+            instead,
+            differs: None,
+        }
+    }
+
+    pub(super) fn differing(kind: OldFormKind, instead: Vec<String>, differs: String) -> Self {
+        Self {
+            kind,
+            instead,
+            differs: Some(differs),
+        }
+    }
+}
 
 /// `form` for `entry`, an entry that puts code in the `scopes` of an effect boundary, saying
 /// where its table checks the class bodies too. A class body was in no scope when the colon
@@ -49,7 +169,7 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
     let mut wanted: FxHashMap<PathBuf, Vec<(u32, u32)>> = FxHashMap::default();
     for source in forms
         .iter()
-        .filter_map(|f| f.source.as_ref().filter(|s| s.nested))
+        .filter_map(|f| f.source.as_ref().filter(|s| s.field.is_some()))
     {
         wanted
             .entry(source.path.clone())
@@ -69,10 +189,13 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
     let mut located: Vec<(String, String)> = Vec::new();
     for form in &mut forms {
         let removed = &mut form.entry;
-        if let Some(source) = form.source.as_ref().filter(|s| s.nested) {
+        if let Some(source) = form.source.as_ref()
+            && let Some(field) = source.field.as_deref()
+        {
             if let (Some(Some(lookup)), Some(place)) =
                 (lookups.get(&source.path), removed.place.as_mut())
-                && let Some(line) = lookup.line_of_value(source.line, source.column, &removed.entry)
+                && let Some(line) =
+                    lookup.line_of_value(source.line, source.column, field, &removed.entry)
             {
                 place.line = line;
             }
@@ -213,4 +336,18 @@ pub(super) fn class_body_note(module: &str, name: &str) -> String {
     format!(
         "also names the methods when `{name}` is a class: `{{ modules = [\"{module}\"], names = [\"{name}\"], exclude = [\"{module}.{name}.?*\"] }}` keeps the class body only"
     )
+}
+
+/// The configuration setting locating an ambiguous entry: inside an import pair's `imported`
+/// field when `in_pair` is true, or directly under `context` otherwise.
+pub(crate) fn ambiguous_setting(context: &str, entry: &str, in_pair: bool) -> Setting {
+    if in_pair {
+        return Setting {
+            table: context.to_owned(),
+            entry: None,
+            key: Some("imported".to_owned()),
+            value: Some(entry.to_owned()),
+        };
+    }
+    Setting::of_context(context, Some(entry))
 }

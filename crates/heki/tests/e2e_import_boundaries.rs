@@ -424,6 +424,10 @@ forbid-imports = ["pkg.parse", "pkg.lex"]
             "importers = [\"app\"]\nforbid-imports = [\"pkg.lex\"]\nexclude = [{ importer = \"app\", imported = \"pkg.parse\" }]",
             Some("pyproject.toml:9:43: import-boundaries.exclude entry `pkg.parse`"),
         ),
+        (
+            "importers = [\"app\"]\nforbid-imports = [\"pkg.lex\"]\nexclude = [{ importer = \"app\", imported = \"pkg.parse\" }, \"pkg.parse\"]",
+            Some("pyproject.toml:9:43: import-boundaries.exclude entry `pkg.parse`"),
+        ),
     ];
     for (keys, error) in pairs {
         let contract =

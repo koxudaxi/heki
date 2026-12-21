@@ -20,8 +20,11 @@
 //! is.
 
 mod migration;
-pub use migration::removed_forms;
-use migration::{class_body_note, lambda_form, passed_to_table, with_class_bodies};
+pub(crate) use migration::ambiguous_setting;
+use migration::{
+    FormSource, NewForm, class_body_note, lambda_form, passed_to_table, with_class_bodies,
+};
+pub use migration::{OldForm, OldFormKind, removed_forms};
 
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, Overrides,
@@ -334,21 +337,21 @@ enum TableOf<'c> {
 impl<'c> TableOf<'c> {
     /// The names written inside the table, which the list holding it reads as `shape`: its
     /// `exclude` entries, entries of that list, and the classes of an attribute table's
-    /// `classes`, a class pattern or a class table. Each comes with the selector table it is, its shape, and
-    /// whether it is an `exclude` entry.
-    fn inner(self, shape: Shape) -> Vec<(&'c str, Option<TableOf<'c>>, Shape, bool)> {
+    /// `classes`, a class pattern or a class table. Each comes with the selector table it is, its
+    /// shape, its field name, and whether it is an `exclude` entry.
+    fn inner(self, shape: Shape) -> Vec<(&'c str, Option<TableOf<'c>>, Shape, &'static str, bool)> {
         let with = |entries: Vec<(&'c str, Option<TableOf<'c>>)>| {
             entries
                 .into_iter()
-                .map(move |(text, table)| (text, table, shape, true))
+                .map(move |(text, table)| (text, table, shape, "exclude", true))
         };
         let class = Shape::Definition(Definition::Class);
         let classes = |entry: &'c Option<ClassEntry>| {
             entry.iter().map(move |e| match e {
-                ClassEntry::Pattern(pattern) => (pattern.as_str(), None, class, false),
+                ClassEntry::Pattern(pattern) => (pattern.as_str(), None, class, "classes", false),
                 ClassEntry::Table(table) => {
                     let of = TableOf::Class(table, Subclasses::Covered);
-                    (e.text(), Some(of), class, false)
+                    (e.text(), Some(of), class, "classes", false)
                 }
             })
         };
@@ -381,6 +384,10 @@ struct Written<'c> {
     /// Whether it takes code out of what the key selects: an entry of an odd number of nested
     /// `exclude` lists.
     taken_out: bool,
+    /// Index in [`Key::written`]'s output of the enclosing table entry, if nested.
+    parent: Option<usize>,
+    /// Field name holding this entry inside its parent table (`"exclude"`, `"classes"`), or `""`.
+    field: &'static str,
 }
 
 impl<'c> Listed<'c> {
@@ -472,26 +479,47 @@ impl<'c> Key<'c> {
                 table,
                 shape,
                 taken_out: false,
+                parent: None,
+                field: "",
             });
             while let Some(&holder) = out.get(next) {
+                let parent = Some(next);
                 next += 1;
                 let inner = holder.table.map(|t| t.inner(holder.shape));
-                out.extend(
-                    inner
-                        .into_iter()
-                        .flatten()
-                        .map(|(text, table, shape, excluded)| Written {
-                            position,
-                            text,
-                            table,
-                            shape,
-                            taken_out: holder.taken_out != excluded,
-                        }),
-                );
+                out.extend(inner.into_iter().flatten().map(
+                    |(text, table, shape, field, excluded)| Written {
+                        position,
+                        text,
+                        table,
+                        shape,
+                        taken_out: holder.taken_out != excluded,
+                        parent,
+                        field,
+                    },
+                ));
             }
         }
         out
     }
+}
+
+/// The dotted field path from the top-level entry of `entries` to `entries[index]`, or `None`
+/// for a top-level entry.
+fn field_path(entries: &[Written<'_>], index: usize) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut cur = Some(index);
+    while let Some(i) = cur {
+        let w = entries[i];
+        if !w.field.is_empty() {
+            parts.push(w.field);
+        }
+        cur = w.parent;
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    parts.reverse();
+    Some(parts.join("."))
 }
 
 /// Whether the entries of the contracts of `kind` are judged when the rules `selection` runs:
@@ -1333,6 +1361,7 @@ pub(crate) fn ambiguous_entry(
                     context: key.context,
                     package: package.to_owned(),
                     name: name.to_owned(),
+                    in_pair: matches!(table, Some(TableOf::Pair(_))),
                 });
             }
         }
@@ -2595,126 +2624,6 @@ fn looks_like(word: &str, name: &str) -> bool {
     !heki_env::problem::nearest(word, [name]).is_empty()
 }
 
-/// An entry of the contracts, or a scope of `lint.inline-suppressions`, written in a removed
-/// form: a module part (`pkg.mod:name`, `pkg:*`, `pkg.*:name`), an empty alternative of nested
-/// scopes (`f{,.*}`), every function of a module but its body (`pkg.mod:[!<]*`), or a scope
-/// naming lambdas or what a call passes (`pkg.mod:F(param)`).
-/// Where a removed form was read from in the loaded configuration files.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FormSource {
-    path: std::path::PathBuf,
-    line: u32,
-    column: u32,
-    nested: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OldForm {
-    pub kind: OldFormKind,
-    pub entry: RemovedEntry,
-    pub(crate) source: Option<FormSource>,
-}
-
-/// The removed forms, by how each is written now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum OldFormKind {
-    /// `module:name` and `module:<module>`.
-    ModulePart,
-    /// `module:NAME` with a glob in `NAME`.
-    GlobName,
-    /// `module:*` in a list of code.
-    ModuleCode,
-    /// `module:*` in `scopes` and `allow-calls`, which left the module body out.
-    ScopeModule,
-    /// `module:*` in the other keys.
-    ModuleDefinitions,
-    /// A module part with a glob: `pkg.*:name`, which left `pkg` out, `pkg{,.*}:name`.
-    GlobModule,
-    /// A name in the namespaces of the modules a glob names, in a key that names attributes:
-    /// `pkg.*:REGISTRY`.
-    NamespaceName,
-    /// `name{,.*}`.
-    NestedAlternative,
-    /// `module:F(param)` in `scopes`, with `<lambda>` or an argument filter or without.
-    PassedTo,
-    /// `module:receiver.method(param)` in `scopes`: a callable called through a receiver.
-    PassedToMethod,
-    /// `module:<lambda>` and `module:VALUE:<lambda>` in `scopes`.
-    Lambdas,
-    /// `module:[!<]*`.
-    AllButBody,
-    /// A call target with an argument list (`F(key="v")`, `*(stacklevel>2)`) or on any
-    /// receiver (`<any>.split("#")`).
-    Arguments,
-}
-
-impl OldFormKind {
-    /// The form, and how it is written now.
-    pub fn rule(self) -> &'static str {
-        match self {
-            Self::ModulePart => "`module:name` is written `module.name`",
-            Self::GlobName => {
-                "`module:NAME` with a glob in `NAME` is written `{ modules = [\"module\"], names = [\"NAME\"] }` where the key takes tables, which read the module and the name apart as the colon did, and `module.NAME` elsewhere"
-            }
-            Self::ModuleCode => "`module:*` in a list of code is written `module`",
-            Self::ScopeModule => {
-                "`module:*` in `scopes` and `allow-calls`, which left the module body out but not the code nested in it, is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }`, and `module.<module>.<locals>.*` too when the module body has code nested in it"
-            }
-            Self::ModuleDefinitions => {
-                "`module:*` in the other keys is written as what it named there: `module.?*`, the names `module` binds, or a table of its functions or classes"
-            }
-            Self::GlobModule => {
-                "a module part with a glob, as in `pkg.*:name`, which left `pkg` out, is written `{ modules = [\"pkg.?*\"], names = [\"name\"] }` where the key takes tables, and `pkg.*.name` elsewhere"
-            }
-            Self::NamespaceName => {
-                "a name in the namespaces of the modules a glob names, as in `pkg.*:NAME` in a key that names attributes, is written `{ modules = [\"pkg.*\"], names = [\"NAME\"] }`, with the same glob and name"
-            }
-            Self::NestedAlternative => "`name{,.*}` is written `name.*`",
-            Self::PassedToMethod => {
-                "`module:receiver.method(param)` is written with the callable where it is defined: `{ passed-to = \"pkg.Class.method\", parameter = \"param\" }` for a method called on an instance, `{ passed-to = \"pkg.mod.function\", parameter = \"param\" }` for a function called through its module, each selecting what the calls in every module pass, functions and lambdas alike, with no argument filter"
-            }
-            Self::PassedTo => {
-                "`module:F(param)` is written `{ passed-to = \"module.F\", parameter = \"param\" }`, which names `F` where it is defined"
-            }
-            Self::Lambdas => {
-                "`module:<lambda>` and `module:VALUE:<lambda>` are removed: name the lambdas by the call they are passed to, `{ passed-to = \"module.F\", parameter = \"param\" }`"
-            }
-            Self::AllButBody => {
-                "`module:[!<]*` is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }`"
-            }
-            Self::Arguments => {
-                "a call target with an argument list or `<any>` is removed: check the arguments in a project test, with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>`"
-            }
-        }
-    }
-}
-
-/// How a removed form is written now: its kind, the entries to write in its place, and how
-/// they select other code, when no entry of its key selects the same.
-struct NewForm {
-    kind: OldFormKind,
-    instead: Vec<String>,
-    differs: Option<String>,
-}
-
-impl NewForm {
-    fn same(kind: OldFormKind, instead: Vec<String>) -> Self {
-        Self {
-            kind,
-            instead,
-            differs: None,
-        }
-    }
-
-    fn differing(kind: OldFormKind, instead: Vec<String>, differs: String) -> Self {
-        Self {
-            kind,
-            instead,
-            differs: Some(differs),
-        }
-    }
-}
-
 /// How a key reads the name an entry in a removed form wrote, which decides how it is written
 /// now. A colon form read its module part and its name apart: a function or class table does
 /// too, a dotted name reads them as one.
@@ -2883,8 +2792,9 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     for tables in [config, &defaults] {
         for key in judged_keys(tables, None) {
             let (kind, name) = (key.kind(), key.key());
-            for written in key.written() {
-                let Some(form) = removed_form(&written, key.context) else {
+            let entries = key.written();
+            for (idx, written) in entries.iter().enumerate() {
+                let Some(form) = removed_form(written, key.context) else {
                     continue;
                 };
                 let (sources, position) = (&tables.sources, written.position);
@@ -2892,11 +2802,11 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
                 let place = (sources.place(kind, key.index, name, position))
                     .or_else(|| Some(&entry_at?.1.place))
                     .cloned();
-                let source = entry_at.map(|(text, at)| FormSource {
+                let source = entry_at.map(|(_, at)| FormSource {
                     path: at.path.clone(),
                     line: at.place.line,
                     column: at.column,
-                    nested: text != written.text,
+                    field: field_path(&entries, idx),
                 });
                 push(key.context, written.text, form, place, source);
             }

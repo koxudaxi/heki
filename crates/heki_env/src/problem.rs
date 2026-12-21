@@ -637,10 +637,13 @@ fn nested_value_span(item: &toml_edit::Value, value: &str) -> Option<Range<usize
     table_value_span(item.as_inline_table()?, value)
 }
 
-/// Values inside specific table entries of a parsed configuration file, indexed in one pass so
-/// callers never reparse the file per entry.
+type FieldLines = std::collections::HashMap<(String, String), u32>;
+type TableIndex = std::collections::HashMap<(u32, u32), FieldLines>;
+
+/// Values inside specific table entries of a parsed configuration file, indexed in one pass by
+/// `(field_path, value)` so callers never reparse the file per entry or confuse different fields.
 pub struct TableLookup {
-    tables: std::collections::HashMap<(u32, u32), std::collections::HashMap<String, u32>>,
+    tables: TableIndex,
 }
 
 impl TableLookup {
@@ -651,14 +654,18 @@ impl TableLookup {
         let doc = toml_edit::Document::parse(&text).ok()?;
         let starts = LineStarts::of(&text);
         let wanted: std::collections::HashSet<(u32, u32)> = wanted.iter().copied().collect();
-        let mut tables = std::collections::HashMap::new();
+        let mut tables = TableIndex::new();
         index_tables(doc.as_table(), &starts, &text, &wanted, &mut tables);
         Some(Self { tables })
     }
 
-    /// The first 1-based line of `value` inside the table entry starting at `(line, column)`.
-    pub fn line_of_value(&self, line: u32, column: u32, value: &str) -> Option<u32> {
-        self.tables.get(&(line, column))?.get(value).copied()
+    /// The first 1-based line of `value` at dotted `field` inside the table entry starting at
+    /// `(line, column)`.
+    pub fn line_of_value(&self, line: u32, column: u32, field: &str, value: &str) -> Option<u32> {
+        self.tables
+            .get(&(line, column))?
+            .get(&(field.to_owned(), value.to_owned()))
+            .copied()
     }
 }
 
@@ -667,7 +674,7 @@ fn index_tables(
     starts: &LineStarts,
     text: &str,
     wanted: &std::collections::HashSet<(u32, u32)>,
-    out: &mut std::collections::HashMap<(u32, u32), std::collections::HashMap<String, u32>>,
+    out: &mut TableIndex,
 ) {
     for (_, item) in table.iter() {
         if let Some(v) = item.as_value() {
@@ -688,7 +695,7 @@ fn index_value_tables(
     starts: &LineStarts,
     text: &str,
     wanted: &std::collections::HashSet<(u32, u32)>,
-    out: &mut std::collections::HashMap<(u32, u32), std::collections::HashMap<String, u32>>,
+    out: &mut TableIndex,
 ) {
     if let Some(array) = value.as_array() {
         for v in array {
@@ -706,49 +713,60 @@ fn record_table(
     starts: &LineStarts,
     text: &str,
     wanted: &std::collections::HashSet<(u32, u32)>,
-    out: &mut std::collections::HashMap<(u32, u32), std::collections::HashMap<String, u32>>,
+    out: &mut TableIndex,
 ) {
     if let Some(at) = span.map(|s| starts.line_column(text, s.start))
         && wanted.contains(&at)
     {
-        let mut values = std::collections::HashMap::new();
-        collect_table_strings(table, starts, text, &mut values);
+        let mut values = FieldLines::new();
+        collect_table_strings(table, "", starts, text, &mut values);
         out.insert(at, values);
     }
 }
 
 fn collect_table_strings(
     table: &dyn toml_edit::TableLike,
+    prefix: &str,
     starts: &LineStarts,
     text: &str,
-    out: &mut std::collections::HashMap<String, u32>,
+    out: &mut FieldLines,
 ) {
-    for (_, item) in table.iter() {
+    for (key, item) in table.iter() {
+        let field = if prefix.is_empty() {
+            key.to_owned()
+        } else {
+            format!("{prefix}.{key}")
+        };
         if let Some(v) = item.as_value() {
-            collect_value_strings(v, starts, text, out);
+            collect_value_strings(v, &field, starts, text, out);
+        } else if let Some(tables) = item.as_array_of_tables() {
+            for t in tables {
+                collect_table_strings(t, &field, starts, text, out);
+            }
         } else if let Some(t) = item.as_table() {
-            collect_table_strings(t, starts, text, out);
+            collect_table_strings(t, &field, starts, text, out);
         }
     }
 }
 
 fn collect_value_strings(
     value: &toml_edit::Value,
+    field: &str,
     starts: &LineStarts,
     text: &str,
-    out: &mut std::collections::HashMap<String, u32>,
+    out: &mut FieldLines,
 ) {
     if let Some(s) = value.as_str() {
         if let Some(span) = value.span() {
             let line = starts.line_column(text, span.start).0;
-            out.entry(s.to_owned()).or_insert(line);
+            out.entry((field.to_owned(), s.to_owned())).or_insert(line);
         }
     } else if let Some(array) = value.as_array() {
         for v in array {
-            collect_value_strings(v, starts, text, out);
+            collect_value_strings(v, field, starts, text, out);
         }
     } else if let Some(table) = value.as_inline_table() {
-        collect_table_strings(table, starts, text, out);
+        collect_table_strings(table, field, starts, text, out);
     }
 }
 
@@ -950,6 +968,26 @@ classes.modules = [\"shop\"]
 classes.exclude = [\"shop:run\"]
 key = \"shop:run\"
 
+[[tool.heki.write-owners]]
+name = \"field-order\"
+
+[[tool.heki.write-owners.targets]]
+classes.names = [\"Store{,.*}\"]
+attributes = \"*\"
+exclude = [\"Store{,.*}\"]
+
+[[tool.heki.call-owners]]
+name = \"nested-aot\"
+
+[[tool.heki.call-owners.allowed-callers]]
+modules = [\"pkg\"]
+
+[[tool.heki.call-owners.allowed-callers.exclude]]
+modules = [\"pkg.x\"]
+exclude = [
+  \"pkg.x:run\"
+]
+
 [tool.heki.groups]
 g = { reason = \"old\", entries = [
   { modules = [\"pkg\"], exclude = [
@@ -959,14 +997,34 @@ g = { reason = \"old\", entries = [
 ",
         )
         .unwrap();
-        let wanted = [(4, 24), (12, 1), (21, 1), (28, 3)];
+        let wanted = [(4, 24), (12, 1), (21, 1), (29, 1), (37, 1), (48, 3)];
         let lookup = TableLookup::open(&file, &wanted).unwrap();
-        assert_eq!(lookup.line_of_value(4, 24, "pkg.m:run"), Some(5));
-        assert_eq!(lookup.line_of_value(12, 1, "pkg.m:write"), Some(15));
-        assert_eq!(lookup.line_of_value(21, 1, "shop:run"), Some(23));
-        assert_eq!(lookup.line_of_value(28, 3, "pkg.m:grouped"), Some(29));
-        assert_eq!(lookup.line_of_value(4, 24, "pkg.m:missing"), None);
-        assert_eq!(lookup.line_of_value(4, 3, "pkg.m:run"), None);
+        assert_eq!(lookup.line_of_value(4, 24, "exclude", "pkg.m:run"), Some(5));
+        assert_eq!(
+            lookup.line_of_value(12, 1, "exclude", "pkg.m:write"),
+            Some(15)
+        );
+        assert_eq!(
+            lookup.line_of_value(21, 1, "classes.exclude", "shop:run"),
+            Some(23)
+        );
+        assert_eq!(
+            lookup.line_of_value(29, 1, "exclude", "Store{,.*}"),
+            Some(32)
+        );
+        assert_eq!(
+            lookup.line_of_value(37, 1, "exclude.exclude", "pkg.x:run"),
+            Some(43)
+        );
+        assert_eq!(
+            lookup.line_of_value(48, 3, "exclude", "pkg.m:grouped"),
+            Some(49)
+        );
+        assert_eq!(
+            lookup.line_of_value(4, 24, "exclude", "pkg.m:missing"),
+            None
+        );
+        assert_eq!(lookup.line_of_value(4, 3, "exclude", "pkg.m:run"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
