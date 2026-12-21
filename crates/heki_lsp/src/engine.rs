@@ -972,7 +972,7 @@ impl Workspace {
             decls: Some(decls.completed()),
             project_patches_builtins: Some(false),
             texts: Some(texts),
-            open_premises: false,
+            open_premises: true,
             layout: ProjectLayout {
                 root: &env.root,
                 modules: &env.layout,
@@ -1581,7 +1581,7 @@ impl Workspace {
             decls: Some(self.decls.completed()),
             project_patches_builtins: Some(!self.patching_builtins.is_empty()),
             texts: Some(texts),
-            open_premises: false,
+            open_premises: true,
             layout: ProjectLayout {
                 root: &self.env.root,
                 modules: &self.env.layout,

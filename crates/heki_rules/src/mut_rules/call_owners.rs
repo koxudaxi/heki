@@ -139,9 +139,16 @@ impl CallTargets {
             Some(class) => vec![class.clone()],
             None => {
                 let matcher = &self.functions.matchers[i];
+                let dispatched = site
+                    .dispatch
+                    .as_ref()
+                    .and_then(|d| d.receiver.as_ref())
+                    .map(|l| l.class());
                 let calls = |bc: &BoundCallee| {
                     matcher.matches(&bc.callee)
-                        || receiver_classes(bc).any(|c| matcher.looks_up(c, &bc.callee))
+                        || receiver_classes(bc)
+                            .chain(dispatched)
+                            .any(|c| matcher.looks_up(c, &bc.callee))
                 };
                 (site.project_callees().iter())
                     .filter(|bc| calls(bc))
@@ -460,10 +467,16 @@ impl FunctionMatchers {
 
     /// The matchers a call of the candidate `bc` satisfies, ascending: those naming the
     /// function ([`Self::matching`]), and the `Class.method` matchers whose name the class of
-    /// the object it runs on finds on it ([`FunctionMatcher::looks_up`]).
-    fn calling(&self, bc: &BoundCallee) -> Vec<usize> {
+    /// the receiver (instance or dispatched class for inherited class/static methods) finds on
+    /// it ([`FunctionMatcher::looks_up`]).
+    fn calling(&self, site: &CallSite, bc: &BoundCallee) -> Vec<usize> {
         let mut found = self.matching(&bc.callee);
-        for class in receiver_classes(bc) {
+        let dispatched = site
+            .dispatch
+            .as_ref()
+            .and_then(|d| d.receiver.as_ref())
+            .map(|l| l.class());
+        for class in receiver_classes(bc).chain(dispatched) {
             let family = self.methods.get(class).into_iter().flatten();
             found.extend(family.filter(|&&i| self.matchers[i].looks_up(class, &bc.callee)));
         }
@@ -478,7 +491,7 @@ impl FunctionMatchers {
     fn judging(&self, decls: &ProjectDecls, site: &CallSite) -> Vec<Vec<usize>> {
         if site.declared().is_empty() {
             let callees = site.project_callees().iter();
-            return callees.map(|bc| self.calling(bc)).collect();
+            return callees.map(|bc| self.calling(site, bc)).collect();
         }
         let naming = |declared: &FuncKey| {
             let mut found = self.matching(declared);

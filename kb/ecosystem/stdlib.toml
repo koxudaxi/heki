@@ -3249,6 +3249,16 @@ cases = [
 exit_suppresses = false
 opaque_to_layer3 = true
 
+[[entries]]
+symbol = "urllib.request.OpenerDirector.open"
+effects = ["blocking_net", "unpooled_client_alloc"]
+# A `data:` URL is decoded in memory; otherwise `urllib` sends `Connection: close` per request.
+cases = [
+    { arg = 0, param = "fullurl", prefix = ["data:"], effects = [] },
+]
+exit_suppresses = false
+opaque_to_layer3 = true
+
 # --- DB (sqlite3) ---
 # The `execute*` methods return the cursor. `fetch*` step the statement already executed: they
 # read the database file (blocking) but send no new query, so a fetch loop is not `EFF103`.
@@ -3681,6 +3691,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "shutil.which"
 environment = "call"
+environment_variables = true
 opaque_to_layer3 = true
 
 [[entries]]
@@ -3723,6 +3734,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "os.path.expanduser"
 environment = "call"
+environment_variables = true
 cases = [
     { arg = 0, param = "path", instance_of = ["builtins.str", "pathlib.Path", "pathlib.PurePath", "pathlib.PosixPath", "pathlib.WindowsPath", "pathlib.PurePosixPath", "pathlib.PureWindowsPath"], return_type = "builtins.str" },
     { arg = 0, param = "path", instance_of = ["builtins.bytes"], return_type = "builtins.bytes" },
@@ -3732,6 +3744,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "os.path.expandvars"
 environment = "call"
+environment_variables = true
 opaque_to_layer3 = true
 
 [[entries]]
@@ -3744,6 +3757,7 @@ opaque_to_layer3 = true
 symbol = "pathlib.Path.home"
 return_type = "pathlib.Path"
 environment = "call"
+environment_variables = true
 opaque_to_layer3 = true
 
 [[entries]]
@@ -3758,6 +3772,7 @@ symbol = "pathlib.Path.expanduser"
 raises = [{ class = "builtins.RuntimeError", on = "input" }]
 return_type = "Self"
 environment = "call"
+environment_variables = true
 opaque_to_layer3 = true
 
 [[entries]]

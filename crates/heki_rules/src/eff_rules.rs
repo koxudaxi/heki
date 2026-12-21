@@ -29,7 +29,7 @@ use heki_effect::with_paths;
 use heki_effect::{
     Access, AccessKind, Asker, BLOCKING_EFFECTS, BlindCall, BoundCallee, BoundaryReport, CallHop,
     CallSite, CallTarget, ClassOwner, ComputedRead, Construction, Delivery, EffectSummary,
-    EntryKey, ExternalAccess, Facts, FuncKey, HopGap, MustGap, NewCond, PerItem, ReadKind, Runner,
+    EntryKey, ExternalAccess, Facts, FuncKey, HopGap, MustGap, NewCond, ReadKind, Runner,
     SiteEffect, SiteMust, TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved,
     UnresolvedAccessSite, UnresolvedWriteSite, WriteKind, anchors_call_site, boundary_reports_in,
     initializes_own_self,
@@ -70,7 +70,9 @@ fn has_decorator(s: &EffectSummary, name: &str) -> bool {
     heki_ast::decorated_with(&s.decorators, &[name], heki_ast::Branches::Every)
 }
 
-/// Default context relaxations: CLI commands (`click` / `typer`), ASGI lifespans, and tests.
+/// Default context relaxations: synchronous CLI commands (`click` / `typer`, for `EFF106`), ASGI
+/// lifespans, and tests. Async `@*.command` handlers (`discord.py`, `slack-bolt`) share an event
+/// loop and are never relaxed by name.
 /// `relax_tests`: the test files of the project when `relax-async-in-tests` is on.
 fn relaxed(
     s: &EffectSummary,
@@ -79,7 +81,7 @@ fn relaxed(
     relax_tests: Option<&heki_env::TestFiles>,
 ) -> bool {
     let name = key.qualname.rsplit('.').next().unwrap_or(&key.qualname);
-    if has_decorator(s, "command") {
+    if !s.is_async && has_decorator(s, "command") {
         return true;
     }
     if has_decorator(s, "asynccontextmanager") && name.contains("lifespan") {
@@ -684,6 +686,11 @@ pub(crate) fn eff102_103(
                     q.chain.clone(),
                 ),
             };
+            let help = if code == "EFF102" {
+                client_help(&q.repeats, &chain)
+            } else {
+                query_help(&q.repeats, f, shape, q.at)
+            };
             let d = cx
                 .emit(
                     out,
@@ -693,7 +700,7 @@ pub(crate) fn eff102_103(
                     &key.qualname,
                     target,
                     message,
-                    Some((q.claim.help)(&q.repeats)),
+                    Some(help),
                     &chain,
                 )
                 .expect("the rule runs on the unit: it found no call otherwise");
@@ -719,7 +726,6 @@ struct LoopClaim {
     heuristic_verb: &'static str,
     /// What every iteration does, in an exact report ("sends a database statement").
     exact_verb: &'static str,
-    help: fn(&Repeats<'_>) -> String,
 }
 
 /// `EFF102`'s claim: a client made on every iteration. A constructor that raised may have made
@@ -730,7 +736,6 @@ const CLIENT_PER_ITERATION: LoopClaim = LoopClaim {
     conditional: &premises::CONDITIONAL_ALLOCATION,
     heuristic_verb: "allocates an unpooled client",
     exact_verb: "allocates an unpooled client",
-    help: client_help,
 };
 
 /// `EFF103`'s claim: a statement sent on every iteration. A library call counts once it is
@@ -741,7 +746,6 @@ const QUERY_PER_ITERATION: LoopClaim = LoopClaim {
     conditional: &premises::CONDITIONAL_STATEMENT,
     heuristic_verb: "runs a database query",
     exact_verb: "sends a database statement",
-    help: query_help,
 };
 
 /// A call in a loop that may have the effect of its claim on every iteration (`EFF102`,
@@ -1119,53 +1123,13 @@ fn passed_origins(
     Ok(())
 }
 
-/// The advice of an `EFF102` report, which its message leaves out.
-fn client_help(repeats: &Repeats<'_>) -> String {
-    format!(
-        "create one client or session before the {} and reuse it (a reused client keeps state \
-         such as cookies from call to call)",
-        repeats.ahead_of()
-    )
-}
-
-/// The advice of an `EFF103` report, which its message leaves out.
-fn query_help(repeats: &Repeats<'_>) -> String {
-    format!(
-        "before the {}, fetch only the keys it asks for, in batches below the driver's \
-         bound-variable limit, and look the rows up in input order, keeping duplicates and \
-         missing keys (never load the whole table for a few keys)",
-        repeats.ahead_of()
-    )
-}
-
-/// What repeats an effect `EFF102` / `EFF103` report: a data-sized loop around the call, or the
-/// builtin calling the callee once per item (`sorted(xs, key=f)`).
-struct Repeats<'s>(Option<&'s PerItem>);
-
-impl Repeats<'_> {
-    fn every(&self) -> String {
-        match self.0 {
-            Some(p) => format!(
-                "for every item `{}` calls it with",
-                p.api.strip_prefix("builtins.").unwrap_or(&p.api)
-            ),
-            None => "on every loop iteration".to_owned(),
-        }
-    }
-
-    /// What the help moves the work in front of.
-    fn ahead_of(&self) -> &'static str {
-        match self.0 {
-            Some(_) => "call",
-            None => "loop",
-        }
-    }
-}
+use loop_help::{Repeats, client_help, query_help};
 
 mod escaping_input;
 mod fanout_exclusive;
 mod held_across_io;
 mod lock_retaken;
+mod loop_help;
 mod loop_resets;
 mod never_iterated;
 mod path_held;
@@ -1369,6 +1333,26 @@ impl CatalogToken {
             Self::Nondeterminism => "nondeterminism",
         }
     }
+}
+
+/// Display label for the table holding an unknown `forbid` token.
+pub(crate) fn forbid_table(boundary: &str) -> String {
+    if boundary.is_empty() {
+        "effect-boundaries-defaults".to_owned()
+    } else {
+        format!("effect-boundaries `{boundary}`")
+    }
+}
+
+/// Validate every `forbid` token across all `effect-boundaries` contracts and defaults tables.
+pub(crate) fn validate_forbid_tokens(config: &HekiConfig) -> Result<(), RuleConfigError> {
+    for b in &config.effect_boundaries {
+        forbidden_effects(b)?;
+    }
+    for b in &config.defaults_tables().effect_boundaries {
+        forbidden_effects(b)?;
+    }
+    Ok(())
 }
 
 /// The execution effects the `forbid` tokens of `boundary` forbid, each with the place in

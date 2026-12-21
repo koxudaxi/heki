@@ -2386,11 +2386,10 @@ pub enum ValueTest {
         cases: Vec<(heki_kb::ArgCase, heki_kb::sqlite::UriFlag, bool)>,
         otherwise: bool,
     },
-    /// The value is the call's receiver, or the object the receiver was returned from by calls
-    /// of catalog methods: an instance of one of these catalog classes (the states of the
-    /// library class the call names, `heki_kb::EffectiveEcosystemKb::states_of`) gives the
-    /// outcome beside it. Of any other class the outcome is not known.
+    /// Receiver state outcomes (`EffectiveEcosystemKb::states_of`).
     States(Vec<(String, bool)>),
+    /// SQL statement passed to a DB-API executor: DDL fails so `DbQuery` is dropped.
+    NotDdl,
 }
 
 /// A test of an input, and the outcome (`holds`) an effect needs to run.

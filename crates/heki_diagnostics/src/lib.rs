@@ -2,6 +2,7 @@
 //! and line-number-independent Ratchet baselines.
 
 mod fix;
+mod heuristic_reason;
 mod moves;
 pub mod stored;
 mod style;
@@ -447,6 +448,9 @@ pub struct Diagnostic {
     /// by no output format.
     #[serde(skip)]
     pub open_records: Vec<OpenRecord>,
+    /// One-line summary of `open_records` kept in the check cache for full text output.
+    #[serde(skip)]
+    pub heuristic_reason: Option<String>,
     /// The contracts the report is of, by their place in the configuration's array of its
     /// rule's contract kind (`write-owners` for `MUT201` and `MUT205`, `read-owners` for
     /// `MUT203` and `MUT206`, `call-owners` for `MUT204` and `MUT207`, `effect-boundaries` for
@@ -607,6 +611,12 @@ impl Diagnostic {
             &self.rule_code,
             self.target.as_str(),
         )
+    }
+
+    pub fn fill_heuristic_reason(&mut self) {
+        if self.certainty == Certainty::Heuristic && self.heuristic_reason.is_none() {
+            self.heuristic_reason = heuristic_reason::summary(&self.open_records);
+        }
     }
 
     /// Renders what the report shows of its places from `sources`: its line and column, those of
@@ -862,6 +872,7 @@ fn render_full(
         if let Some(text) = source_line(&d.path, d.line) {
             write_excerpt(&mut out, styles, severity, &text, d.line, d.column);
         }
+        heuristic_reason::write_line(&mut out, d, styles);
         for r in &d.related {
             let _ = writeln!(
                 out,
@@ -1008,56 +1019,9 @@ fn caret_padding(line: &str, column: u32) -> String {
         .chars()
         .map(|c| match c {
             '\t' => "\t".to_owned(),
-            c => " ".repeat(display_width(c)),
+            c => " ".repeat(style::display_width(c)),
         })
         .collect()
-}
-
-/// Terminal columns a character takes: none for combining marks and zero-width characters,
-/// two for East Asian wide and fullwidth characters and emoji, else one.
-fn display_width(c: char) -> usize {
-    const ZERO: &[(u32, u32)] = &[
-        (0x0300, 0x036F),
-        (0x0483, 0x0489),
-        (0x0591, 0x05BD),
-        (0x0610, 0x061A),
-        (0x064B, 0x065F),
-        (0x1AB0, 0x1AFF),
-        (0x1DC0, 0x1DFF),
-        (0x200B, 0x200F),
-        (0x20D0, 0x20FF),
-        (0xFE00, 0xFE0F),
-        (0xFE20, 0xFE2F),
-    ];
-    const WIDE: &[(u32, u32)] = &[
-        (0x1100, 0x115F),
-        (0x2E80, 0x303E),
-        (0x3041, 0x33FF),
-        (0x3400, 0x4DBF),
-        (0x4E00, 0x9FFF),
-        (0xA000, 0xA4CF),
-        (0xAC00, 0xD7A3),
-        (0xF900, 0xFAFF),
-        (0xFE30, 0xFE4F),
-        (0xFF00, 0xFF60),
-        (0xFFE0, 0xFFE6),
-        (0x1F300, 0x1F64F),
-        (0x1F900, 0x1F9FF),
-        (0x20000, 0x2FFFD),
-        (0x30000, 0x3FFFD),
-    ];
-    let within = |ranges: &[(u32, u32)]| {
-        ranges
-            .iter()
-            .any(|&(lo, hi)| (lo..=hi).contains(&(c as u32)))
-    };
-    if within(ZERO) {
-        0
-    } else if within(WIDE) {
-        2
-    } else {
-        1
-    }
 }
 
 fn render_concise(diags: &[Diagnostic], styles: &Stylesheet) -> String {
@@ -3475,6 +3439,7 @@ mod tests {
             unresolved_sites: Vec::new(),
             fold_key: None,
             open_records: Vec::new(),
+            heuristic_reason: None,
             contracts: Vec::new(),
             contract_entries: Vec::new(),
             allowed_examples: Vec::new(),
@@ -3903,7 +3868,7 @@ mod tests {
             "",
             "a column inside a character"
         );
-        assert_eq!(display_width('\u{301}'), 0);
+        assert_eq!(style::display_width('\u{301}'), 0);
     }
 
     #[test]

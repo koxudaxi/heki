@@ -51,6 +51,7 @@ struct Whole {
     // analysis.
     #[serde(skip)]
     open_records: Vec<OpenRecord>,
+    heuristic_reason: Option<String>,
     contracts: Vec<u32>,
     #[serde(skip)]
     contract_entries: Vec<ContractEntry>,

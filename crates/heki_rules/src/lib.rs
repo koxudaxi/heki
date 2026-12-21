@@ -1390,9 +1390,7 @@ pub enum RuleConfigError {
         /// an attribute's container.
         items: bool,
     },
-    #[error(
-        "unknown `forbid` token `{token}` in effect-boundaries `{boundary}` (expected {expected})"
-    )]
+    #[error("unknown `forbid` token `{token}` in {} (expected {expected})", eff_rules::forbid_table(.boundary))]
     UnknownForbid {
         boundary: String,
         token: String,
@@ -1576,7 +1574,7 @@ impl Explain for RuleConfigError {
                     Some(eff_rules::OldForbid::Renamed(now)) => problem.help(format!("`{token}` is now `{now}`: rename the token, it forbids the same changes")),
                     None => problem.did_you_mean(near(token, values)),
                 },
-                boundary(name, "forbid", Some(token)),
+                if name.is_empty() { in_table("effect-boundaries-defaults", "", Some("forbid"), Some(token)) } else { boundary(name, "forbid", Some(token)) },
             ),
             Self::AllowWritesWithoutForbid(name) => (
                 problem.help("add `forbid-writes`, the attributes whose writes the boundary forbids, of which `allow-writes` lists the ones it allows"),
@@ -2360,6 +2358,7 @@ pub fn check_project(
         }
     };
     let cx = check_context(units, config, kb, index, selection, extras, (decls, shared));
+    eff_rules::validate_forbid_tokens(config)?;
     shared.ambiguity.answer(&cx)?;
     eff_rules::lambda_parameter_classes(&cx)?;
     // A file checked again marks anew: the marks of its check before are forgotten.
@@ -2470,8 +2469,7 @@ pub fn check_project(
     // checks run there, one after another.
     let per_unit = allowance_uses::per_unit(units, cx.decls.recording(), check_unit);
     out.extend(per_unit.into_iter().flatten());
-    // The rules name places: their lines, columns, and source text are rendered from the texts
-    // of this check, as it shows them.
+    // Render line/column and source excerpts from this check's texts.
     let sources = cx.sources();
     for d in &mut out {
         d.render(&sources);
@@ -2484,6 +2482,7 @@ pub fn check_project(
         out.retain(|d| !slowdown_in_test_code(&cx, d, tests));
     }
     gates::add_contract_facts(config, selection, &mut out);
+    out.iter_mut().for_each(Diagnostic::fill_heuristic_reason);
     Ok(out)
 }
 
@@ -2973,6 +2972,7 @@ impl<'a> CheckContext<'a> {
             unresolved_sites: Vec::new(),
             fold_key: None,
             open_records: Vec::new(),
+            heuristic_reason: None,
             contracts: Vec::new(),
             contract_entries: Vec::new(),
             allowed_examples: Vec::new(),

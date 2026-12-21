@@ -2686,21 +2686,12 @@ impl FunctionDecl {
         self.is_property || self.property_type.is_some()
     }
 
-    /// What calling it gives when its declaration says it returns `returned`: for an
-    /// `async def` that no decorator replaces, the coroutine that awaiting gives `returned`.
-    /// The value calling it gives by the declarations: what every return gives when it is
-    /// narrower than the annotation ([`ReturnFact::ty`]), else what the return annotation names
-    /// (`Self` left unbound), unless every return gives an object an import binds
-    /// ([`Self::returned_import`]) and that object is a project module or the annotation names
-    /// none of its own (`-> ModuleType`, none). For a call in the code `asker` names.
+    /// Value returned by calling this function.
     pub(crate) fn declared_return(&self, project: &ProjectDecls, asker: Asker) -> Option<Ty> {
         self.declared_return_of(project, self.inferred_return(project, asker).cloned())
     }
 
-    /// [`Self::declared_return`] of a call passing what `arg` says, the parameters before
-    /// `first` bound otherwise (the receiver): what every return gives joined with what the call
-    /// passes the parameters it hands on ([`Self::forwarded_return`]), or the argument itself
-    /// for a function returning it ([`Self::handed_back_for`]).
+    /// [`Self::declared_return`] of a call passing `arg` (`first` parameters bound otherwise).
     pub(crate) fn declared_return_for(
         &self,
         project: &ProjectDecls,
@@ -2714,11 +2705,7 @@ impl FunctionDecl {
         self.handed_back_for(project, kb, first, declared, arg)
     }
 
-    /// What a call gives when every return gives the argument the call binds to one parameter
-    /// ([`Self::returns_param`]): an instance of the argument's class where it is narrower than
-    /// `declared`, what the declarations say the call gives (`def stamped(error: E) -> E` with
-    /// `E` bound to a base class, or no annotation), else `declared`. A receiver handed back
-    /// (`return self`) is no argument `arg` tells of.
+    /// What a call gives when every return hands back parameter `k` (`returns_param`).
     pub(crate) fn handed_back_for(
         &self,
         project: &ProjectDecls,
@@ -2740,8 +2727,7 @@ impl FunctionDecl {
         }
     }
 
-    /// What `arg` says a call passes parameter `k`, the parameters before `first` bound
-    /// otherwise (the receiver).
+    /// What `arg` says a call passes parameter `k` (`first` parameters bound otherwise).
     fn passed_to(
         &self,
         k: u8,
@@ -23950,6 +23936,9 @@ impl<'a> TypeCtx<'a> {
                     .or_else(|| {
                         let asker = self.asker();
                         decl.declared_return_for(self.project, self.kb, asker, first, arg)
+                            .or_else(|| {
+                                decl.returns.as_deref()?.global_attr_ty(self.project, asker)
+                            })
                     })
                     .map(|t| decl.call_type(t));
             }
@@ -25866,6 +25855,9 @@ impl<'a> TypeCtx<'a> {
                     .or_else(|| {
                         let asker = self.asker();
                         decl.declared_return_for(self.project, self.kb, asker, first, arg)
+                            .or_else(|| {
+                                decl.returns.as_deref()?.global_attr_ty(self.project, asker)
+                            })
                     })
                     .map(|t| decl.call_type(t))
             }
