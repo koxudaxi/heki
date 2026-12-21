@@ -1494,9 +1494,7 @@ pub enum RuleConfigError {
         target: String,
         context: &'static str,
     },
-    /// A dotted entry the project reads two ways, as Python reads a dotted name: through the
-    /// module `{package}.{name}`, which is a module of the project, and through the object the
-    /// package `{package}` binds to `{name}` (a class it defines, or a name it binds again).
+    /// A dotted entry read both as the module `{package}.{name}` and as a name `{package}` binds.
     #[error(
         "{context} entry `{entry}` names both the module `{package}.{name}` and the name `{name}` the package `{package}` binds"
     )]
@@ -1505,6 +1503,7 @@ pub enum RuleConfigError {
         context: &'static str,
         package: String,
         name: String,
+        nesting: unmatched::AmbiguousAt,
     },
     /// A `module:qualname` pattern with more than one colon or an empty part.
     #[error(
@@ -1553,25 +1552,23 @@ impl Explain for RuleConfigError {
                 .map(str::to_owned)
                 .collect()
         };
-        let boundary = |name: &str, key: &str, value: Option<&str>| {
-            in_table("effect-boundaries", name, Some(key), value)
-        };
+        let boundary = |n, k, v| in_table("effect-boundaries", n, Some(k), v);
         let (problem, setting) = match self {
             Self::InvalidTarget { section, target } => (
-                problem.help("write a target as a class and its attribute: `\"pkg.model.DataModel.fields\"`, `\"DataModel.*\"`"),
-                in_table(section, "", None, Some(target)),
+                problem.exclude_only().help("write a target as a class and its attribute: `\"pkg.model.DataModel.fields\"`, `\"DataModel.*\"`"),
+                Setting::of_target(section, target),
             ),
             Self::InvalidLock { section, contract, lock } => (
                 problem.help("name the lock as the attribute holding it, `\"pkg.cache.Cache._lock\"`, or as a module's name, `\"pkg.state._LOCK\"`"),
                 in_table(section, contract, Some("guarded-by"), Some(lock)),
             ),
             Self::ItemTarget { section, target, items } => (
-                problem.help(if *items {
+                problem.exclude_only().help(if *items {
                     "a read target is `Class.attr`: name an attribute of the class, or make the entry a `write-owners` target"
                 } else {
                     "a read target is `Class.attr`: drop the `[\"key\"]`, or make the entry a `write-owners` target"
                 }),
-                in_table(section, "", None, Some(target)),
+                Setting::of_target(section, target),
             ),
             Self::UnknownForbid { boundary: name, token, values, .. } => (
                 match eff_rules::old_forbid(token) {
@@ -1637,12 +1634,9 @@ impl Explain for RuleConfigError {
                 problem.help("write a dotted name: `\"pkg.db.Session.commit\"`, `\"pkg.api.LIMIT\"`"),
                 Setting::of_context(context, Some(pattern)),
             ),
-            Self::AmbiguousName { entry, context, package, name } => (
-                problem
-                    .help(format!("read one way, `{entry}` goes through the module `{package}.{name}`"))
-                    .help(format!("read the other way, it goes through the object `{package}` binds `{name}` to"))
-                    .help("name the definition by the module that defines it, or rename the module or the name"),
-                Setting::of_context(context, Some(entry)),
+            Self::AmbiguousName { entry, context, package, name, nesting } => (
+                unmatched::apply_ambiguous_nesting(problem.help(format!("read one way, `{entry}` goes through the module `{package}.{name}`")).help(format!("read the other way, it goes through the object `{package}` binds `{name}` to")).help("name the definition by the module that defines it, or rename the module or the name"), nesting),
+                unmatched::ambiguous_setting(context, entry, nesting),
             ),
             Self::GlobSet { context, .. } => (
                 problem.help("write fewer patterns: a pattern with `*` covers many names"),
@@ -1671,8 +1665,9 @@ impl Explain for RuleConfigError {
                 in_table("walk-mirrors", contract, Some(key), None),
             ),
         };
-        let docs = Docs::of_table(&setting.table);
-        problem.docs(docs).setting(setting)
+        problem
+            .docs(Docs::of_table(&setting.table))
+            .setting(setting)
     }
 }
 

@@ -534,6 +534,14 @@ fn contract_errors_point_at_the_value() {
             "configuration/#write-owners",
         ),
         (
+            "[[tool.heki.write-owners]]\nname = \"s\"\ntargets = [\"M.f\"]\nallowed-writers = [\n  { modules = [\"Store.[*\"] }\n]\n".to_owned(),
+            vec![
+                "error: pyproject.toml:8:16: invalid glob `Store.[*` in write-owners.allowed-writers: error parsing glob 'Store.[*': unclosed character class; missing ']'",
+                "  = help: a pattern is a dotted name with `*`, `?`, or `[...]`: `\"pkg.parser.*\"`, `\"*.render\"`",
+            ],
+            "configuration/#write-owners",
+        ),
+        (
             "[[tool.heki.write-owners]]\nname = \"s\"\ntargets = [\"M.f\"]\nallowed-writers = [\"a:b:c\"]\n".to_owned(),
             vec![
                 "error: pyproject.toml:7:20: invalid pattern `a:b:c` in write-owners.allowed-writers (expected `module:qualname`, one colon with a name on each side)",
@@ -1705,4 +1713,66 @@ fn the_removed_codes_are_listed_with_the_rule_that_has_their_reports() {
     let (code, _, stderr) = p.heki(&["rule", "--removed", "--all"]);
     assert_eq!(code, 2);
     assert!(stderr.contains("cannot be used with"), "{stderr}");
+}
+
+#[test]
+fn invalid_targets_nested_in_exclusions_keep_their_location() {
+    let p = Project::new("invalid_target_exclude");
+    p.write("app.py", "class Store:\n    data = {}\n");
+    let cases = [
+        (
+            "[[write-owners]]\nallowed-writers = [\"app\"]\ntargets = [{ classes = \"app.Store\", attributes = \"*\", exclude = [\"bad\"] }]\n",
+            (3, 66),
+        ),
+        (
+            "[[read-owners]]\nallowed-readers = [\"app\"]\ntargets = [{ classes = \"app.Store\", attributes = \"*\", exclude = [\"app.Store.data[\\\"k\\\"]\"] }]\n",
+            (3, 66),
+        ),
+        (
+            "[[write-owners]]\nallowed-writers = [\"app\"]\ntargets = [{ classes = \"app.Store\", attributes = \"fields\" }]\n\n[[write-owners]]\nallowed-writers = [\"app\"]\ntargets = [\"fields\"]\n",
+            (7, 12),
+        ),
+        (
+            "[[write-owners]]\nallowed-writers = [{ modules = [\"app\"], exclude = [\"bad\"] }]\ntargets = [\"bad\"]\n",
+            (3, 12),
+        ),
+        (
+            "[[write-owners]]\nallowed-writers = [{ modules = [\"app\"], exclude = [\"bad\"] }]\ntargets = [{ classes = \"app.Store\", attributes = \"*\", exclude = [\"bad\"] }]\n",
+            (3, 66),
+        ),
+    ];
+    for (config, (line, col)) in cases {
+        p.write("heki.toml", config);
+        let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
+        assert_eq!(code, 2, "{stderr}");
+        let json: Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(json["error"]["path"], "heki.toml", "{stdout}");
+        assert_eq!(json["error"]["line"], line, "{stdout}");
+        assert_eq!(json["error"]["column"], col, "{stdout}");
+    }
+}
+
+#[test]
+fn inspect_contracts_preserves_non_target_key_locations() {
+    let p = Project::new("inspect_contracts_target_key");
+    p.write("app.py", "class Store:\n    data = {}\n");
+    let cases = [
+        (
+            "[[effect-boundaries]]\nscopes = [\"app\"]\nforbid-writes = [\"bad\"]\n",
+            (3, 18),
+        ),
+        (
+            "[[write-owners]]\ntargets = [\"app.Store.data\"]\nguarded-by = \"bad\"\n",
+            (3, 14),
+        ),
+    ];
+    for (config, (line, col)) in cases {
+        p.write("heki.toml", config);
+        let (code, stdout, stderr) = p.heki(&["inspect", "--contracts", "--output-format", "json"]);
+        assert_eq!(code, 2, "{stderr}");
+        let json: Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(json["error"]["path"], "heki.toml", "{stdout}");
+        assert_eq!(json["error"]["line"], line, "{stdout}");
+        assert_eq!(json["error"]["column"], col, "{stdout}");
+    }
 }

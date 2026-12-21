@@ -19,6 +19,14 @@
 //! table is judged as the passed-to table it names, as one in the `scopes` of an effect boundary
 //! is.
 
+mod migration;
+pub use migration::{AmbiguousAt, OldForm, OldFormKind, removed_forms};
+use migration::{
+    FormSource, NewForm, class_body_note, exception_entry_form, field_path, lambda_form,
+    passed_to_table, with_class_bodies,
+};
+pub(crate) use migration::{ambiguous_setting, apply_ambiguous_nesting};
+
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, Overrides,
     Subclasses, class_set, items_target, named_part, namespace_form, parse_targets,
@@ -35,9 +43,9 @@ use heki_effect::{
     resolver::FromImport,
 };
 use heki_env::{
-    AttributeEntry, AttributeTable, CallOwnerTarget, ClassEntry, ClassTable, Docs, EntryPlace,
+    AttributeEntry, AttributeTable, CallOwnerTarget, ClassEntry, ClassTable, EntryPlace,
     FunctionEntry, FunctionTable, HekiConfig, ImportExclusion, NamesTable, PairTable, PassedTo,
-    Problem, RemovedEntry, ScopeEntry, Setting, UnmatchedEntries, WalkEntry,
+    RemovedEntry, ScopeEntry, Setting, UnmatchedEntries, WalkEntry,
 };
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -330,21 +338,21 @@ enum TableOf<'c> {
 impl<'c> TableOf<'c> {
     /// The names written inside the table, which the list holding it reads as `shape`: its
     /// `exclude` entries, entries of that list, and the classes of an attribute table's
-    /// `classes`, a class pattern or a class table. Each comes with the selector table it is, its shape, and
-    /// whether it is an `exclude` entry.
-    fn inner(self, shape: Shape) -> Vec<(&'c str, Option<TableOf<'c>>, Shape, bool)> {
+    /// `classes`, a class pattern or a class table. Each comes with the selector table it is, its
+    /// shape, its field name, and whether it is an `exclude` entry.
+    fn inner(self, shape: Shape) -> Vec<(&'c str, Option<TableOf<'c>>, Shape, &'static str, bool)> {
         let with = |entries: Vec<(&'c str, Option<TableOf<'c>>)>| {
             entries
                 .into_iter()
-                .map(move |(text, table)| (text, table, shape, true))
+                .map(move |(text, table)| (text, table, shape, "exclude", true))
         };
         let class = Shape::Definition(Definition::Class);
         let classes = |entry: &'c Option<ClassEntry>| {
             entry.iter().map(move |e| match e {
-                ClassEntry::Pattern(pattern) => (pattern.as_str(), None, class, false),
+                ClassEntry::Pattern(pattern) => (pattern.as_str(), None, class, "classes", false),
                 ClassEntry::Table(table) => {
                     let of = TableOf::Class(table, Subclasses::Covered);
-                    (e.text(), Some(of), class, false)
+                    (e.text(), Some(of), class, "classes", false)
                 }
             })
         };
@@ -377,6 +385,10 @@ struct Written<'c> {
     /// Whether it takes code out of what the key selects: an entry of an odd number of nested
     /// `exclude` lists.
     taken_out: bool,
+    /// Index in [`Key::written`]'s output of the enclosing table entry, if nested.
+    parent: Option<usize>,
+    /// Field name holding this entry inside its parent table (`"exclude"`, `"classes"`), or `""`.
+    field: &'static str,
 }
 
 impl<'c> Listed<'c> {
@@ -468,22 +480,24 @@ impl<'c> Key<'c> {
                 table,
                 shape,
                 taken_out: false,
+                parent: None,
+                field: "",
             });
             while let Some(&holder) = out.get(next) {
+                let parent = Some(next);
                 next += 1;
                 let inner = holder.table.map(|t| t.inner(holder.shape));
-                out.extend(
-                    inner
-                        .into_iter()
-                        .flatten()
-                        .map(|(text, table, shape, excluded)| Written {
-                            position,
-                            text,
-                            table,
-                            shape,
-                            taken_out: holder.taken_out != excluded,
-                        }),
-                );
+                out.extend(inner.into_iter().flatten().map(
+                    |(text, table, shape, field, excluded)| Written {
+                        position,
+                        text,
+                        table,
+                        shape,
+                        taken_out: holder.taken_out != excluded,
+                        parent,
+                        field,
+                    },
+                ));
             }
         }
         out
@@ -1311,25 +1325,15 @@ pub(crate) fn ambiguous_entry(
     selection: Option<&RuleSelection>,
 ) -> Result<(), RuleConfigError> {
     for key in judged_keys(config, selection) {
-        for mut w in key.written() {
-            if matches!(w.shape, Shape::Module | Shape::Package) {
+        let entries = key.written();
+        for (i, mut w) in entries.iter().copied().enumerate() {
+            let Some(entry) = migration::ambiguous_text(&mut w) else {
                 continue;
-            }
-            let entry = match w.table {
-                Some(TableOf::Pair(pair)) => {
-                    w.text = pair.imported.trim();
-                    w.text
-                }
-                Some(_) => continue,
-                None => w.text,
             };
             if let Some((package, name)) = two_readings(decls, entry) {
-                return Err(RuleConfigError::AmbiguousName {
-                    entry: w.text.to_owned(),
-                    context: key.context,
-                    package: package.to_owned(),
-                    name: name.to_owned(),
-                });
+                return Err(migration::ambiguous_error(
+                    config, &key, &entries, i, w.text, package, name,
+                ));
             }
         }
     }
@@ -1825,15 +1829,9 @@ fn unmatched_attributes<'a>(
         };
         vec![(None, missing)]
     };
-    let section = context.split_once('.').map_or(context, |(kind, _)| kind);
-    let targets = parse_targets(
-        cx,
-        &names.classes,
-        std::slice::from_ref(entry),
-        section,
-        context,
-    );
-    let targets = targets?;
+    let section = context.strip_suffix(".targets").unwrap_or(context);
+    let one = std::slice::from_ref(entry);
+    let targets = parse_targets(cx, &names.classes, one, section, context)?;
     if let Some(ClassEntry::Table(classes)) = &table.classes
         && let Some(unselected) =
             TableSelector::new(classes, context)?.unmatched(cx, &names.classes, Subclasses::Covered)
@@ -2386,9 +2384,10 @@ fn glob_holder_named(
 fn judge_attribute<'a>(
     cx: &CheckContext<'a>,
     names: &mut ProjectNames<'a>,
-    (section, context): (&'static str, &'static str),
+    (_, context): (&'static str, &'static str),
     entry: &str,
 ) -> Result<Option<Missing>, RuleConfigError> {
+    let section = context.strip_suffix(".targets").unwrap_or(context);
     let names_class = |base: &str| {
         DottedPattern::new(base, context)
             .is_ok_and(|p| names.candidate_classes(base).any(|c| p.matches_class(c)))
@@ -2591,116 +2590,6 @@ fn looks_like(word: &str, name: &str) -> bool {
     !heki_env::problem::nearest(word, [name]).is_empty()
 }
 
-/// An entry of the contracts, or a scope of `lint.inline-suppressions`, written in a removed
-/// form: a module part (`pkg.mod:name`, `pkg:*`, `pkg.*:name`), an empty alternative of nested
-/// scopes (`f{,.*}`), every function of a module but its body (`pkg.mod:[!<]*`), or a scope
-/// naming lambdas or what a call passes (`pkg.mod:F(param)`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OldForm {
-    pub kind: OldFormKind,
-    pub entry: RemovedEntry,
-}
-
-/// The removed forms, by how each is written now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum OldFormKind {
-    /// `module:name` and `module:<module>`.
-    ModulePart,
-    /// `module:NAME` with a glob in `NAME`.
-    GlobName,
-    /// `module:*` in a list of code.
-    ModuleCode,
-    /// `module:*` in `scopes` and `allow-calls`, which left the module body out.
-    ScopeModule,
-    /// `module:*` in the other keys.
-    ModuleDefinitions,
-    /// A module part with a glob: `pkg.*:name`, which left `pkg` out, `pkg{,.*}:name`.
-    GlobModule,
-    /// A name in the namespaces of the modules a glob names, in a key that names attributes:
-    /// `pkg.*:REGISTRY`.
-    NamespaceName,
-    /// `name{,.*}`.
-    NestedAlternative,
-    /// `module:F(param)` in `scopes`, with `<lambda>` or an argument filter or without.
-    PassedTo,
-    /// `module:receiver.method(param)` in `scopes`: a callable called through a receiver.
-    PassedToMethod,
-    /// `module:<lambda>` and `module:VALUE:<lambda>` in `scopes`.
-    Lambdas,
-    /// `module:[!<]*`.
-    AllButBody,
-    /// A call target with an argument list (`F(key="v")`, `*(stacklevel>2)`) or on any
-    /// receiver (`<any>.split("#")`).
-    Arguments,
-}
-
-impl OldFormKind {
-    /// The form, and how it is written now.
-    pub fn rule(self) -> &'static str {
-        match self {
-            Self::ModulePart => "`module:name` is written `module.name`",
-            Self::GlobName => {
-                "`module:NAME` with a glob in `NAME` is written `{ modules = [\"module\"], names = [\"NAME\"] }` where the key takes tables, which read the module and the name apart as the colon did, and `module.NAME` elsewhere"
-            }
-            Self::ModuleCode => "`module:*` in a list of code is written `module`",
-            Self::ScopeModule => {
-                "`module:*` in `scopes` and `allow-calls`, which left the module body out but not the code nested in it, is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }`, and `module.<module>.<locals>.*` too when the module body has code nested in it"
-            }
-            Self::ModuleDefinitions => {
-                "`module:*` in the other keys is written as what it named there: `module.?*`, the names `module` binds, or a table of its functions or classes"
-            }
-            Self::GlobModule => {
-                "a module part with a glob, as in `pkg.*:name`, which left `pkg` out, is written `{ modules = [\"pkg.?*\"], names = [\"name\"] }` where the key takes tables, and `pkg.*.name` elsewhere"
-            }
-            Self::NamespaceName => {
-                "a name in the namespaces of the modules a glob names, as in `pkg.*:NAME` in a key that names attributes, is written `{ modules = [\"pkg.*\"], names = [\"NAME\"] }`, with the same glob and name"
-            }
-            Self::NestedAlternative => "`name{,.*}` is written `name.*`",
-            Self::PassedToMethod => {
-                "`module:receiver.method(param)` is written with the callable where it is defined: `{ passed-to = \"pkg.Class.method\", parameter = \"param\" }` for a method called on an instance, `{ passed-to = \"pkg.mod.function\", parameter = \"param\" }` for a function called through its module, each selecting what the calls in every module pass, functions and lambdas alike, with no argument filter"
-            }
-            Self::PassedTo => {
-                "`module:F(param)` is written `{ passed-to = \"module.F\", parameter = \"param\" }`, which names `F` where it is defined"
-            }
-            Self::Lambdas => {
-                "`module:<lambda>` and `module:VALUE:<lambda>` are removed: name the lambdas by the call they are passed to, `{ passed-to = \"module.F\", parameter = \"param\" }`"
-            }
-            Self::AllButBody => {
-                "`module:[!<]*` is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }`"
-            }
-            Self::Arguments => {
-                "a call target with an argument list or `<any>` is removed: check the arguments in a project test, with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>`"
-            }
-        }
-    }
-}
-
-/// How a removed form is written now: its kind, the entries to write in its place, and how
-/// they select other code, when no entry of its key selects the same.
-struct NewForm {
-    kind: OldFormKind,
-    instead: Vec<String>,
-    differs: Option<String>,
-}
-
-impl NewForm {
-    fn same(kind: OldFormKind, instead: Vec<String>) -> Self {
-        Self {
-            kind,
-            instead,
-            differs: None,
-        }
-    }
-
-    fn differing(kind: OldFormKind, instead: Vec<String>, differs: String) -> Self {
-        Self {
-            kind,
-            instead,
-            differs: Some(differs),
-        }
-    }
-}
-
 /// How a key reads the name an entry in a removed form wrote, which decides how it is written
 /// now. A colon form read its module part and its name apart: a function or class table does
 /// too, a dotted name reads them as one.
@@ -2842,18 +2731,32 @@ const EXCEPTION_ENTRIES: &str = "lint.exceptions.entries";
 /// selector table count too ([`Key::written`]).
 pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     let mut out: Vec<OldForm> = Vec::new();
-    let mut push = |key: &str, entry: &str, form: NewForm, place: Option<EntryPlace>| {
-        let removed = RemovedEntry {
-            key: key.to_owned(),
-            entry: entry.to_owned(),
-            instead: form.instead,
-            differs: form.differs,
-            place,
-        };
-        if !out.iter().any(|o| o.entry == removed) {
+    let mut seen = FxHashSet::default();
+    let mut push = |key: &str,
+                    entry: &str,
+                    form: NewForm,
+                    place: Option<EntryPlace>,
+                    source: Option<FormSource>| {
+        let seen_key = (
+            key.to_owned(),
+            entry.to_owned(),
+            form.instead.clone(),
+            form.differs.clone(),
+            place.clone(),
+            source.clone(),
+        );
+        if seen.insert(seen_key) {
+            let removed = RemovedEntry {
+                key: key.to_owned(),
+                entry: entry.to_owned(),
+                instead: form.instead,
+                differs: form.differs,
+                place,
+            };
             out.push(OldForm {
                 kind: form.kind,
                 entry: removed,
+                source,
             });
         }
     };
@@ -2864,22 +2767,35 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     for tables in [config, &defaults] {
         for key in judged_keys(tables, None) {
             let (kind, name) = (key.kind(), key.key());
-            for written in key.written() {
-                let Some(form) = removed_form(&written, key.context) else {
+            let entries = key.written();
+            for (idx, written) in entries.iter().enumerate() {
+                let Some(form) = removed_form(written, key.context) else {
                     continue;
                 };
                 let (sources, position) = (&tables.sources, written.position);
+                let entry_at = sources.entry_at(kind, key.index, name, position);
                 let place = (sources.place(kind, key.index, name, position))
-                    .or_else(|| Some(&sources.entry_at(kind, key.index, name, position)?.1.place))
+                    .or_else(|| Some(&entry_at?.1.place))
                     .cloned();
-                push(key.context, written.text, form, place);
+                let source = entry_at.map(|(_, at)| FormSource {
+                    path: at.path.clone(),
+                    line: at.place.line,
+                    column: at.column,
+                    field: field_path(&entries, idx),
+                });
+                push(key.context, written.text, form, place, source);
             }
         }
     }
     let tables = config.lint.inline_suppression_table();
     let mut scopes: Vec<&str> = Vec::new();
-    for entry in (tables.iter().flat_map(|t| &t.allow)).flat_map(|a| a.scopes.iter().flatten()) {
-        function_patterns(entry, &mut scopes);
+    for allow in tables.iter().flat_map(|t| &t.allow) {
+        let mut table_scopes: Vec<&str> = Vec::new();
+        for entry in allow.scopes.iter().flatten() {
+            function_patterns(entry, &mut table_scopes);
+        }
+        let mut seen_scope = FxHashSet::default();
+        scopes.extend(table_scopes.into_iter().filter(|s| seen_scope.insert(*s)));
     }
     // The scopes are read as a list of code, which takes function tables. The configuration
     // keeps no place of them or of the entries of `lint.exceptions`: the error finds them in the
@@ -2902,18 +2818,11 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
             out.push(OldForm {
                 kind: form.kind,
                 entry,
+                source: None,
             });
         }
     }
     out
-}
-
-/// The dotted name of an entry of `lint.exceptions.entries` written `module:object`, which
-/// named the function `module.object` whatever its object (`pkg.cli:main.<locals>.run`).
-fn exception_entry_form(entry: &str) -> Option<NewForm> {
-    let (module, object) = entry.split_once(':')?;
-    let dotted = format!("{}.{}", module.trim(), object.trim());
-    Some(NewForm::same(OldFormKind::ModulePart, vec![dotted]))
 }
 
 /// How `written`, a name written in an entry of the key `context`, is written now, when it is
@@ -3002,34 +2911,6 @@ fn pattern_form(entry: &str, shape: Shape, context: &'static str) -> Option<NewF
     }
 }
 
-/// `form` for `entry`, an entry that puts code in the `scopes` of an effect boundary, saying
-/// where its table of a module's code but the body checks the class bodies too. A class body
-/// was in no scope when the colon forms were read, and the code of a class statement is the
-/// class's now, not the module body's, so a table leaving out `<module>` keeps the class
-/// bodies. The help names the table that leaves one out again. In an `exclude` the table
-/// leaves the class bodies out, as before.
-fn with_class_bodies(form: NewForm, entry: &str) -> NewForm {
-    if !matches!(
-        form.kind,
-        OldFormKind::ScopeModule | OldFormKind::AllButBody
-    ) {
-        return form;
-    }
-    let part = ModulePart::of(entry.split_once(':').map_or(entry, |(module, _)| module));
-    let (module, of) = match part {
-        ModulePart::Named(module) if part.plain() => (module, ""),
-        _ => ("M", ", where `M` is the module of `C`"),
-    };
-    let differs = format!(
-        "also checks the class bodies, which the colon form left out: `{{ modules = [\"{module}\"], names = [\"C\"], exclude = [\"{module}.C.?*\"] }}` in the table's `exclude` leaves out the body of a class `C` and keeps its methods{of}"
-    );
-    let differs = match form.differs {
-        Some(nested) => format!("{differs}, and {nested}"),
-        None => differs,
-    };
-    NewForm::differing(form.kind, form.instead, differs)
-}
-
 /// Whether the module part `module` and the name `name` of a colon form name every name of a
 /// package and of the modules below it (`pkg.*:*`, `pkg{,.*}:*`), which `pkg.*` names.
 fn names_a_package(module: &str, name: &str) -> bool {
@@ -3040,145 +2921,8 @@ fn names_a_package(module: &str, name: &str) -> bool {
     name == "*" && !package.is_empty() && !has_glob_syntax(package)
 }
 
-/// The error for the removed entries of `forms` (at least one), with a configuration rooted at `root`
-/// read from `config_file`: the count, and a help line for each kind of form with its count and
-/// the first entries with how each is written now. `entries` lists every one.
-pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path>) -> Problem {
-    let mut forms = forms;
-    // An entry the configuration keeps no place of (a scope of an inline-suppression table) is
-    // found in the configuration file by its value: the n-th of one value at the n-th table
-    // writing it.
-    let mut located: Vec<(String, String)> = Vec::new();
-    for removed in forms.iter_mut().map(|f| &mut f.entry) {
-        let (table, key) = removed.key.rsplit_once('.').unwrap_or_default();
-        let setting = Setting {
-            table: table.to_owned(),
-            entry: None,
-            key: Some(key.to_owned()),
-            value: Some(removed.entry.clone()),
-        };
-        let written = (removed.key.clone(), removed.entry.clone());
-        let nth = located.iter().filter(|w| **w == written).count();
-        let found = (config_file.filter(|_| removed.place.is_none())).and_then(|main| {
-            located.push(written);
-            heki_env::problem::find_settings(main, &setting)
-                .into_iter()
-                .nth(nth)
-        });
-        if let Some((path, (line, _))) = found {
-            removed.place = Some(EntryPlace {
-                file: heki_env::shown_path(&path, root),
-                line,
-                group: None,
-                reason: None,
-            });
-        }
-    }
-    forms.sort_by_key(|f| (f.entry.place.as_ref()).map(|p| (p.file.clone(), p.line)));
-    let count = forms.len();
-    let entries = if count == 1 { "entry" } else { "entries" };
-    let are = if count == 1 { "is" } else { "are" };
-    let mut problem = Problem::new(format!(
-        "{count} configuration {entries} {are} written in a form heki no longer reads"
-    ))
-    .docs(Docs::MigratingContracts);
-    if let Some(place) = forms.iter().find_map(|f| f.entry.place.as_ref()) {
-        problem = problem.at(&root.join(&place.file), place.line, 1);
-    }
-    let mut kinds: Vec<OldFormKind> = forms.iter().map(|f| f.kind).collect();
-    kinds.sort_unstable();
-    kinds.dedup();
-    for kind in kinds {
-        let of_kind: Vec<&RemovedEntry> = (forms.iter())
-            .filter(|f| f.kind == kind)
-            .map(|f| &f.entry)
-            .collect();
-        let shown: Vec<String> = of_kind.iter().take(3).map(|r| removed_entry(r)).collect();
-        let more = of_kind.len().saturating_sub(shown.len());
-        let more = if more > 0 {
-            format!(", and {more} more")
-        } else {
-            String::new()
-        };
-        let (count, rule) = (of_kind.len(), kind.rule());
-        problem = problem.help(format!("{rule} ({count}): {}{more}", shown.join(", ")));
-    }
-    problem.entries = forms.into_iter().map(|f| f.entry).collect();
-    problem.help("`--output-format json` lists every entry with how it is written now")
-}
-
-/// `file:line `entry` -> `instead``, as a help line names a removed entry, without the arrow
-/// for an entry with no new form, and with how `instead` differs when it does.
-fn removed_entry(removed: &RemovedEntry) -> String {
-    let instead: Vec<String> = removed.instead.iter().map(|i| format!("`{i}`")).collect();
-    let place =
-        (removed.place.as_ref()).map_or_else(String::new, |p| format!("{}:{} ", p.file, p.line));
-    let arrow = if instead.is_empty() { "" } else { " -> " };
-    let differs =
-        (removed.differs.as_ref()).map_or_else(String::new, |d| format!(" (not the same: {d})"));
-    format!(
-        "{place}`{}`{arrow}{}{differs}",
-        removed.entry,
-        instead.join(" and ")
-    )
-}
-
 /// The key whose entries name code or are passed-to tables.
 const SCOPES: &str = "effect-boundaries.scopes";
-
-/// `{ passed-to = "callable", parameter = "parameter" }`.
-fn passed_to_table(callable: &str, parameter: &str) -> String {
-    format!("{{ passed-to = \"{callable}\", parameter = \"{parameter}\" }}")
-}
-
-/// How a removed scope naming lambdas or what a call passes is written now: `module:F(param)`,
-/// with `<lambda>` after it or an argument filter in it (`module:F(param, KEY="GLOB")`), as a
-/// passed-to table naming `F` through `module`, which selects more (the calls of every module,
-/// functions and lambdas alike, every argument), with no table for `module:F()` or
-/// `module:(param)`, which name no `F` or no `param`, and `module:<lambda>` or
-/// `module:VALUE:<lambda>` with no new form. `None` for another entry.
-fn lambda_form(entry: &str) -> Option<NewForm> {
-    if let Some(rest) = entry.strip_suffix(":<lambda>") {
-        return (!rest.is_empty()).then(|| NewForm::same(OldFormKind::Lambdas, Vec::new()));
-    }
-    let call = (entry.strip_suffix(")<lambda>")).or_else(|| entry.strip_suffix(')'))?;
-    let (module, call) = call.split_once(':')?;
-    let (callable, arguments) = call.split_once('(')?;
-    let parameter = arguments
-        .split_once(',')
-        .map_or(arguments, |(p, _)| p)
-        .trim();
-    // A call through a receiver (`registry.register`) is a method of the receiver's class when the
-    // receiver is an instance, and a function of another module when it is a module. Only the
-    // project's facts tell which, so the help names both forms and the entry gets no table.
-    if callable.contains('.') && !module.is_empty() {
-        return Some(NewForm::same(OldFormKind::PassedToMethod, Vec::new()));
-    }
-    let named = !callable.is_empty() && !parameter.is_empty();
-    let callable = format!("{module}.{callable}");
-    let differs = format!(
-        "selects what the calls of `{callable}` in every module pass as `{parameter}`, functions and lambdas alike, with no argument filter"
-    );
-    (!module.is_empty()).then(|| NewForm {
-        kind: OldFormKind::PassedTo,
-        instead: named
-            .then(|| passed_to_table(&callable, parameter))
-            .into_iter()
-            .collect(),
-        differs: named.then_some(differs),
-    })
-}
-
-/// How a class `name` in `module`, written in a list of code, differs from the
-/// colon form: the colon form named its body only, and the dotted name names its methods too.
-/// The table in the note keeps the body only. Only the project says whether `name` is a class.
-/// A module part with a glob names the classes of several modules: its note says how to leave
-/// each one out.
-fn class_body_note(module: &str, name: &str) -> String {
-    format!(
-        "also names the methods when `{name}` is a class: `{{ modules = [\"{module}\"], names = [\"{name}\"], exclude = [\"{module}.{name}.?*\"] }}` keeps the class body only"
-    )
-}
 
 /// How `entry`, an [`OldForm`] in a key read as `reading`, is written now, or `None` for an
 /// entry in the current form. A form naming lambdas or arguments (`m:f(param)`,

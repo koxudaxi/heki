@@ -517,6 +517,13 @@ error: heki.toml:6:11: effect-boundaries.scopes entry `shop.core` names both the
   = docs: https://heki.koxudaxi.dev/configuration/#effect-boundaries
 "
     );
+    let both = format!(
+        "{}\n[[effect-boundaries]]\nscopes = [\"shop.core\"]\nforbid = [\"log\"]\n",
+        boundary("{ modules = [\"shop.core\"] }")
+    );
+    let (code, stderr, _) = check_config(&p, &both, "concise");
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.starts_with("error: heki.toml:10:11: "), "{stderr}");
 }
 
 #[test]
@@ -529,9 +536,56 @@ fn an_exclude_entry_read_two_ways_is_a_configuration_error() {
     let (code, stderr, _) = check_config(&p, &boundary(scopes), "concise");
     assert_eq!(code, 2, "{stderr}");
     assert!(
-        stderr.contains("effect-boundaries.scopes entry `shop.core` names both the module `shop.core` and the name `core` the package `shop` binds"),
+        stderr.starts_with("error: heki.toml:6:46: ")
+            && stderr.contains("effect-boundaries.scopes entry `shop.core` names both the module `shop.core` and the name `core` the package `shop` binds"),
         "{stderr}"
     );
+    let sibling = "{ modules = [\"shop.core\"], exclude = [\"shop.core\"] }";
+    let (code, stderr, _) = check_config(&p, &boundary(sibling), "concise");
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.starts_with("error: heki.toml:6:49: "), "{stderr}");
+    p.write(
+        "heki.toml",
+        "include = [\"contracts.toml\"]\n[lint]\nselect = [\"EFF201\"]\n[effect-boundaries-defaults]\nscopes = [{ modules = [\"shop.*\"], exclude = [\"shop.core\"] }]\n",
+    )
+    .write(
+        "contracts.toml",
+        "[groups]\nskip = [\"shop.core\"]\n[[effect-boundaries]]\nname = \"no-env\"\nforbid = [\"reads-environment\"]\nscopes = [{ modules = [\"shop.*\"], exclude = [\"@skip\"] }, \"shop.core\"]\n",
+    );
+    let (code, _, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.starts_with("error: contracts.toml:2:9: "),
+        "{stderr}"
+    );
+    // First boundary inheriting default `exclude` must point at the default, not a later `@skip`.
+    p.write(
+        "heki.toml",
+        "include = [\"contracts.toml\"]\n[lint]\nselect = [\"EFF201\"]\n[effect-boundaries-defaults]\nscopes = [{ modules = [\"shop.*\"], exclude = [\"shop.core\"] }]\n",
+    )
+    .write(
+        "contracts.toml",
+        "[groups]\nskip = [\"shop.core\"]\n[[effect-boundaries]]\nname = \"first\"\nforbid = [\"reads-environment\"]\n[[effect-boundaries]]\nname = \"second\"\nforbid = [\"reads-environment\"]\nscopes = [{ modules = [\"shop.*\"], exclude = [\"@skip\"] }]\n",
+    );
+    let (code, _, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.starts_with("error: heki.toml:5:46: "), "{stderr}");
+    // Selectors supplied entirely by a group resolve to that group's defining entry.
+    p.write(
+        "heki.toml",
+        "[lint]\nselect = [\"EFF201\"]\n[groups]\nselectors = [{ modules = [\"shop.*\"], exclude = [\"shop.core\"] }]\n[[effect-boundaries]]\nname = \"grouped\"\nforbid = [\"reads-environment\"]\nscopes = [\"@selectors\"]\n",
+    );
+    let (code, _, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.starts_with("error: heki.toml:4:49: "), "{stderr}");
+    // Duplicate values inside nested groups report in expansion order (`leaf` before `skip`).
+    p.write(
+        "heki.toml",
+        "[lint]\nselect = [\"EFF201\"]\n[groups]\nleaf = [\"shop.core\"]\nskip = [\"@leaf\", \"shop.core\"]\n[[effect-boundaries]]\nname = \"dup\"\nforbid = [\"reads-environment\"]\nscopes = [{ modules = [\"shop.*\"], exclude = [\"@skip\"] }]\n",
+    );
+    let (code, _, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.starts_with("error: heki.toml:4:9: "), "{stderr}");
 }
 
 #[test]
@@ -926,7 +980,7 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             &["{ modules = [\"pkg.?*\"], names = [\"run\"] }"],
             &["pkg/deep/more.py:5 run", "pkg/jobs.py:5 run"],
             None,
-            false,
+            true,
         ),
         // scopes pkg.*:*
         (
@@ -1836,4 +1890,232 @@ fn a_class_in_scopes_and_exclude_names_its_class_body() {
         run(&p, &boundary("\"shop.core.legacy.<module>\"")).1,
         [legacy(14, "<module>")]
     );
+}
+
+#[test]
+fn removed_form_inside_selector_exclude_points_at_its_line() {
+    let p = Project::new("pattern_meaning_selector_exclude_line");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/m.py",
+        "class Store:\n    def save(self) -> None: ...\n\ndef run(s: Store) -> None:\n    s.save()\n",
+    );
+    let config = "\
+[project]
+name = \"t\"
+
+[[tool.heki.call-owners]]
+targets = [\"pkg.m.Store.save\"]
+allowed-callers = [
+  { modules = [\"pkg\"], exclude = [
+    \"pkg.m:run\"
+  ] }
+]
+";
+    p.write("pyproject.toml", config);
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("error: pyproject.toml:8:1: 1 configuration entry is written in a form heki no longer reads"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("pyproject.toml:8 `pkg.m:run` -> `pkg.m.run`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn glob_module_name_in_scopes_notes_class_bodies() {
+    let p = Project::new("pattern_meaning_glob_module_scope_class_body");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/m.py", "import os\n\nclass Store:\n    X = os.getenv(\"X\")\n\n    def save(self) -> None:\n        os.getenv(\"Y\")\n");
+    let (code, _, stdout) = check_config(&p, &boundary("\"*:Store\""), "json");
+    assert_eq!(code, 2, "{stdout}");
+    let error: Value = serde_json::from_str(&stdout).unwrap();
+    let entry = &error["error"]["entries"][0];
+    assert_eq!(
+        entry["instead"],
+        serde_json::json!(["{ modules = [\"*\"], names = [\"Store\"] }"])
+    );
+    assert_eq!(
+        entry["differs"],
+        "also checks the class body when `Store` is a class, which the colon form left out: `{ modules = [\"M\"], names = [\"Store\"], exclude = [\"M.Store.?*\"] }` in the table's `exclude` leaves out its body and keeps its methods, where `M` is the module of `Store`"
+    );
+    // Rewriting with the noted exclusion leaves out the class body and keeps its methods.
+    let rewritten = boundary(
+        "{ modules = [\"*\"], names = [\"Store\"], exclude = [{ modules = [\"pkg.m\"], names = [\"Store\"], exclude = [\"pkg.m.Store.?*\"] }] }",
+    );
+    let (_, found) = run(&p, &rewritten);
+    assert_eq!(found, [env("pkg/m.py", 7, "Store.save")]);
+}
+
+#[test]
+fn removed_form_uses_loaded_config_path_and_preserves_scalar_beside_selector() {
+    let parent = Project::new("pattern_meaning_external_rel_cfg");
+    parent
+        .write("sub/pyproject.toml", "[project]\nname = \"sub\"\n")
+        .write("sub/pkg/__init__.py", "")
+        .write("sub/pkg/m.py", "def run() -> None: ...\n")
+        .write(
+            "cfg.toml",
+            "\
+[[effect-boundaries]]
+scopes = [
+  \"f{,.*}\", { modules = [\"pkg\"], names = [
+    \"f{,.*}\"
+  ] }
+]
+forbid = [\"reads-environment\"]
+",
+        )
+        .write("sub/cfg.toml", "\n\n\n\n\n\n\n\n\n\n");
+    let (code, stdout, stderr) = parent.heki(&["check", "sub", "--config", "cfg.toml"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "error: cfg.toml:3:1: 1 configuration entry is written in a form heki no longer reads"
+        ),
+        "{stderr}"
+    );
+    assert!(stderr.contains("cfg.toml:3 `f{,.*}` -> `f.*`"), "{stderr}");
+}
+
+#[test]
+fn removed_form_distinguishes_selector_fields_and_nested_array_of_tables() {
+    let p = Project::new("pattern_meaning_selector_fields");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/x.py", "def run() -> None: ...\n")
+        .write(
+            "pyproject.toml",
+            "\
+[project]
+name = \"t\"
+
+[[tool.heki.write-owners]]
+name = \"write-cfg\"
+allowed-writers = [\"pkg.x.run\"]
+
+[[tool.heki.write-owners.targets]]
+classes.names = [\"Store{,.*}\"]
+attributes = \"*\"
+exclude = [\"Store{,.*}\"]
+
+[[tool.heki.call-owners]]
+name = \"call-cfg\"
+targets = [\"pkg.x.run\"]
+
+[[tool.heki.call-owners.allowed-callers]]
+modules = [\"pkg\"]
+
+[[tool.heki.call-owners.allowed-callers.exclude]]
+modules = [\"pkg.x\"]
+exclude = [
+  \"pkg.x:run\"
+]
+",
+        );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("pyproject.toml:11 `Store{,.*}` -> `Store.*`"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("pyproject.toml:23 `pkg.x:run` -> `pkg.x.run`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn removed_form_keeps_literal_field_when_group_expands_sibling_exclude() {
+    let p = Project::new("pattern_meaning_group_sibling_field");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/x.py", "class Store:\n    pass\n")
+        .write(
+            "heki.toml",
+            "\
+[groups]
+legacy = [\"pkg.x:Store\"]
+
+[[write-owners]]
+name = \"w\"
+allowed-writers = [\"app\"]
+
+[[write-owners.targets]]
+classes = \"pkg.x:Store\"
+attributes = \"*\"
+exclude = [\"@legacy\"]
+",
+        );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "error: heki.toml:2:1: 2 configuration entries are written in a form heki no longer reads"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("heki.toml:2 `pkg.x:Store` -> `pkg.x.Store`")
+            && stderr.contains("heki.toml:9 `pkg.x:Store` -> `pkg.x.Store`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn removed_form_keeps_distinct_rewrites_and_inline_suppression_table_counts() {
+    let p = Project::new("pattern_meaning_distinct_rewrites");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/x.py", "class Store:\n    pass\n")
+        .write(
+            "heki.toml",
+            "\
+[groups]
+legacy = [\"pkg.x:*\"]
+
+[[write-owners]]
+name = \"w\"
+allowed-writers = [\"app\"]
+
+[[write-owners.targets]]
+classes = \"pkg.x:*\"
+attributes = \"*\"
+exclude = [\"@legacy\"]
+
+[[write-owners]]
+name = \"other\"
+allowed-writers = [\"app\"]
+targets = [\"@legacy\"]
+
+[lint.inline-suppressions]
+deny = [\"all\"]
+allow = [{ tools = [\"all\"], scopes = [\"pkg.x:*\", \"pkg.x:*\"] }, { tools = [\"ruff\"], scopes = [\"pkg.x:*\"] }]
+",
+        );
+    let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    let error: Value = serde_json::from_str(&stdout).unwrap();
+    let entries = error["error"]["entries"].as_array().unwrap();
+    let class_entry = entries
+        .iter()
+        .find(|e| {
+            e["key"] == "write-owners.targets"
+                && e["instead"] == serde_json::json!(["{ modules = [\"pkg.x\"] }"])
+        })
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert_eq!(class_entry["place"]["line"], 9);
+    let group_entries: Vec<&Value> = entries
+        .iter()
+        .filter(|e| {
+            e["key"] == "write-owners.targets" && e["instead"] == serde_json::json!(["pkg.x.?*"])
+        })
+        .collect();
+    assert_eq!(group_entries.len(), 1, "{stdout}");
+    assert_eq!(group_entries[0]["place"]["line"], 2, "{stdout}");
+    assert_eq!(group_entries[0]["place"]["group"], "legacy", "{stdout}");
+    let inline_count = entries
+        .iter()
+        .filter(|e| e["key"] == "lint.inline-suppressions.allow.scopes")
+        .count();
+    assert_eq!(inline_count, 2, "{stdout}");
 }
