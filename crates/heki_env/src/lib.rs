@@ -20,8 +20,8 @@ mod stdlib;
 
 pub use config_schema::config_schema;
 pub use declared::{
-    Build, Declared, EntryPoint, PackagesFind, normalize_distribution, requirement_name,
-    setup_cfg_builds,
+    Build, Declared, EntryPoint, PackagesFind, builds_extension_modules, normalize_distribution,
+    requirement_name, setup_cfg_builds,
 };
 pub use defaults::with_defaults;
 pub use fold::{

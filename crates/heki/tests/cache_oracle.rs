@@ -618,6 +618,48 @@ fn a_change_reaching_more_files_than_the_limit_analyzes_the_whole_project() {
     );
 }
 
+/// A directory without its `__init__.py` is a namespace package while a data file is left in it
+/// (`IMP107`): no Python file changes when that file comes or goes.
+#[test]
+fn a_cached_run_sees_the_last_data_file_of_a_gone_package_come_and_go() {
+    let p = project("cache_oracle_data_directory");
+    p.write(
+        "pyproject.toml",
+        &CONFIG.replace("name = \"t\"", "name = \"pkg\""),
+    )
+    .write("pkg/data/__init__.py", "")
+    .write("pkg/data/words.csv", "");
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    let csv = "pkg/data/words.csv";
+    run_steps(
+        &p,
+        &[
+            step(
+                "the package keeps its data file",
+                vec![Edit::Remove("pkg/data/__init__.py")],
+                Way::Cold,
+            ),
+            // The settings are those of the first run again.
+            step(
+                "the data file goes",
+                vec![Edit::Remove(csv)],
+                Way::Warm(&[]),
+            ),
+            step("the data file is back", vec![write(csv, "")], Way::Hit),
+            step(
+                "the data file goes again",
+                vec![Edit::Remove(csv)],
+                Way::Hit,
+            ),
+        ],
+    );
+    let gone = "the public module `pkg.data`, which the summary snapshot records, is gone";
+    let check = |p: &Project| p.heki(&["check"]).1;
+    assert!(check(&p).contains(gone));
+    p.write(csv, "");
+    assert!(!check(&p).contains("IMP107"));
+}
+
 /// A refresh that reaches more files than the kept analysis foresaw stops at the limit, and the
 /// run analyzes the whole project: the module patching `builtins` is read by no other module,
 /// and its removal has every file trust builtin names again.

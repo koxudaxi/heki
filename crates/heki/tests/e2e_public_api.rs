@@ -2362,7 +2362,8 @@ fn a_name_without_an_all_is_exact_only_where_its_import_fails() {
             &[implementation, ("pkg/_more/close.py", "")],
             true,
             "`pkg` no longer binds `close`, which the summary snapshot records, and code of the \
-             project changes what imports find: `from pkg import close` may still work",
+             project, or its build, may change what imports find: `from pkg import close` may \
+             still work",
         ),
     ];
     for (row, before, after, more, works, message) in rows {
@@ -2410,11 +2411,12 @@ fn a_gone_module_is_exact_only_where_its_import_fails() {
         "import sys\n\nfrom pkg import _impl\n\nsys.modules[\"pkg.util\"] = _impl\n";
     const GONE: &str = "the public module `pkg.util`, which the summary snapshot records, is gone";
     const MAY_WORK: &str = "the public module `pkg.util`, which the summary snapshot records, has \
-                            no file any more, and code of the project changes what imports find: \
-                            `import pkg.util` may still work";
-    const EMPTY: &str = "the public module `pkg.util`, which the summary snapshot records, is gone, \
-                         and its directory is left without an `__init__.py`: `import pkg.util` \
-                         gives a namespace package with none of its names";
+                            no file any more, and code of the project, or its build, may change \
+                            what imports find: `import pkg.util` may still work";
+    const EMPTY: &str = "the public module `pkg.util`, which the summary snapshot records, is gone \
+                         from the files heki checks, and `import pkg.util` may still work: it \
+                         gives a namespace package with none of its names, or a module heki does \
+                         not read, such as an extension module";
     const SYS: &str = "import sys\n\nfrom pkg import _impl\n\n";
     const FINDER: &str = "\
 import importlib.machinery
@@ -2633,6 +2635,291 @@ sys.meta_path.insert(0, _Moved())
     std::fs::remove_file(p.dir.join("pkg/util.py")).unwrap();
     p.write("pkg/util/__init__.py", slugify);
     assert_eq!(tiers(&p), vec![]);
+}
+
+#[test]
+fn a_directory_left_without_its_init_is_gone_only_when_it_holds_no_file_of_the_project() {
+    const LOAD: &str = "def load():\n    return 1\n";
+    const HEURISTIC: Option<&str> = Some("heuristic");
+    const EXACT: Option<&str> = Some("exact");
+    // Each row: the `pkg/data/__init__.py` that goes, the files left, and the report of the module.
+    let rows: [(&str, &str, Files<'_>, Option<&str>); 10] = [
+        ("data", "", &[("pkg/data/a.csv", "")], None),
+        ("data_and_names", LOAD, &[("pkg/data/a.csv", "")], HEURISTIC),
+        ("data_below", "", &[("pkg/data/more/a.csv", "")], None),
+        ("a_module", "", &[("pkg/data/text.py", LOAD)], None),
+        (
+            "a_module_and_names",
+            LOAD,
+            &[("pkg/data/text.py", LOAD)],
+            HEURISTIC,
+        ),
+        ("a_hidden_file", "", &[("pkg/data/.gitkeep", "")], None),
+        // heki does not analyze it, and the package still has it.
+        ("an_excluded_file", "", &[("pkg/data/a.svg", "")], None),
+        // A clean checkout has no directory for these.
+        (
+            "bytecode",
+            LOAD,
+            &[("pkg/data/__pycache__/text.pyc", "")],
+            EXACT,
+        ),
+        (
+            "ignored",
+            LOAD,
+            &[("pkg/.ignore", "*.log\n"), ("pkg/data/a.log", "")],
+            EXACT,
+        ),
+        ("nothing", LOAD, &[], EXACT),
+    ];
+    for (row, init, left, certainty) in rows {
+        let p = package(&format!("public_api_directory_{row}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"pkg\"\n\n[tool.heki]\nextend-exclude = [\"*.svg\"]\n",
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/data/__init__.py", init);
+        for (path, text) in left {
+            p.write(path, text);
+        }
+        write_snapshot(&p);
+        std::fs::remove_file(p.dir.join("pkg/data/__init__.py")).unwrap();
+        let found: Vec<_> = (tiers(&p).into_iter())
+            .map(|(target, certainty, _)| (target, certainty))
+            .collect();
+        let report = certainty.map(|c| ("pkg.data".to_owned(), c.to_owned()));
+        assert_eq!(found, Vec::from_iter(report), "{row}");
+        if certainty != EXACT {
+            assert!(imports(&p, "import pkg.data"), "{row}");
+        }
+    }
+}
+
+#[test]
+fn a_module_an_extension_module_replaces_is_not_certainly_gone() {
+    const RUN: &str = "def run():\n    return 1\n";
+    const PROJECT: &str = "[project]\nname = \"pkg\"\n";
+    const HEURISTIC: Option<&str> = Some("heuristic");
+    const EXACT: Option<&str> = Some("exact");
+    let report = |row: &str, code: &str, left: Files<'_>| {
+        let p = package(&format!("public_api_extension_{row}"));
+        p.write("pkg/__init__.py", "").write("pkg/fast.py", code);
+        write_snapshot(&p);
+        std::fs::remove_file(p.dir.join("pkg/fast.py")).unwrap();
+        for (path, text) in left {
+            p.write(path, text);
+        }
+        let mut found = tiers(&p).into_iter();
+        let report = found.next().map(|(target, certainty, _)| {
+            assert_eq!(target, "pkg.fast", "{row}");
+            certainty
+        });
+        assert_eq!(found.next(), None, "{row}");
+        report
+    };
+    // The file beside the package that takes the place of `pkg/fast.py`.
+    for (i, (file, certainty)) in [
+        ("fast.cpython-312-x86_64-linux-gnu.so", HEURISTIC),
+        ("fast.abi3.so", HEURISTIC),
+        ("fast.so", HEURISTIC),
+        ("fast.cp312-win_amd64.pyd", HEURISTIC),
+        ("fast.pyd", HEURISTIC),
+        ("fast.pyc", HEURISTIC),
+        ("fast.pyx", HEURISTIC),
+        ("fast.c", HEURISTIC),
+        ("fast.cpp", HEURISTIC),
+        ("fast/__init__.abi3.so", HEURISTIC),
+        ("fast.pyi", None),
+        ("fast.txt", EXACT),
+        ("fast_helper.so", EXACT),
+        ("fast.so/notes.txt", EXACT),
+        ("more/fast.so", EXACT),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let left = [(&*format!("pkg/{file}"), RUN)];
+        // What a build writes is often ignored, and Python imports it all the same.
+        let left = [left[0], (".ignore", "*.so\n")];
+        let found = report(&format!("file_{i}"), RUN, &left);
+        assert_eq!(found.as_deref(), certainty, "{file}");
+        if certainty == HEURISTIC {
+            assert_eq!(report(&format!("empty_{i}"), "", &left), None, "{file}");
+        }
+    }
+    // The build configuration, and nothing in the package.
+    let pyproject = |more: &str| format!("{PROJECT}{more}");
+    for (row, file, text, certainty) in [
+        (
+            "maturin",
+            "pyproject.toml",
+            pyproject("\n[tool.maturin]\nmodule-name = \"pkg.fast\"\n"),
+            HEURISTIC,
+        ),
+        (
+            "ext_modules_table",
+            "pyproject.toml",
+            pyproject(
+                "\n[tool.setuptools]\next-modules = [{name = \"pkg.fast\", sources = [\"a.c\"]}]\n",
+            ),
+            HEURISTIC,
+        ),
+        (
+            "setup_script",
+            "setup.py",
+            "from setuptools import Extension, setup\n\n\
+             setup(ext_modules=[Extension(\"pkg.fast\", [\"src/a.c\"])])\n"
+                .to_owned(),
+            HEURISTIC,
+        ),
+        (
+            "plain_setup_script",
+            "setup.py",
+            "from setuptools import setup\n\nsetup()\n".to_owned(),
+            EXACT,
+        ),
+        (
+            "plain_build",
+            "pyproject.toml",
+            pyproject("\n[build-system]\nrequires = [\"setuptools\"]\n"),
+            EXACT,
+        ),
+    ] {
+        let found = report(row, RUN, &[(file, &text)]);
+        assert_eq!(found.as_deref(), certainty, "{row}");
+    }
+    // A name the package drops: the extension module of that name, or the build alone.
+    for (row, file, certainty) in [
+        ("module", "pkg/fast.abi3.so", "heuristic"),
+        ("build", "setup.py", "exact"),
+    ] {
+        let p = package(&format!("public_api_extension_name_{row}"));
+        p.write("pkg/__init__.py", "fast = [1]\n");
+        write_snapshot(&p);
+        p.write("pkg/__init__.py", "")
+            .write(file, "# ext_modules\n");
+        let found: Vec<_> = (tiers(&p).into_iter())
+            .map(|(target, certainty, _)| (target, certainty))
+            .collect();
+        assert_eq!(found, [("pkg.fast".to_owned(), certainty.to_owned())]);
+    }
+}
+
+#[test]
+fn a_directory_of_data_files_hides_no_other_loss() {
+    const LOAD: &str = "def load():\n    return 1\n";
+    // The module below the directory is gone, though importing the directory works.
+    let p = package("public_api_directory_module_gone");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/data/__init__.py", "")
+        .write("pkg/data/text.py", LOAD)
+        .write("pkg/data/a.csv", "");
+    write_snapshot(&p);
+    for gone in ["pkg/data/__init__.py", "pkg/data/text.py"] {
+        std::fs::remove_file(p.dir.join(gone)).unwrap();
+    }
+    let message = "the public module `pkg.data.text`, which the summary snapshot records, is gone";
+    let report = ["pkg.data.text", "exact", message].map(str::to_owned);
+    assert_eq!(tiers(&p), [report.into()]);
+    assert!(!imports(&p, "import pkg.data.text"));
+    // A name the package drops, which its directory of data files has too.
+    for (row, left, certainty) in [
+        ("directory", Some("pkg/data/a.csv"), "heuristic"),
+        ("none", None, "exact"),
+    ] {
+        let p = package(&format!("public_api_directory_name_{row}"));
+        p.write("pkg/__init__.py", "data = [1]\n");
+        if let Some(path) = left {
+            p.write(path, "");
+        }
+        write_snapshot(&p);
+        p.write("pkg/__init__.py", "");
+        let found: Vec<_> = (tiers(&p).into_iter())
+            .map(|(target, certainty, _)| (target, certainty))
+            .collect();
+        assert_eq!(found, [("pkg.data".to_owned(), certainty.to_owned())]);
+        assert_eq!(imports(&p, "from pkg import data"), left.is_some(), "{row}");
+    }
+}
+
+#[test]
+fn a_module_whose_file_the_configuration_leaves_out_is_not_gone() {
+    const LOAD: &str = "def load():\n    return 1\n";
+    // With and without a recorded package between, and once the file is gone as well.
+    for (row, init, left) in [
+        ("package", Some("pkg/data/__init__.py"), true),
+        ("namespace", None, true),
+        ("gone", None, false),
+    ] {
+        let p = package(&format!("public_api_excluded_module_{row}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/data/a.py", LOAD)
+            .write("pkg/data/b.py", LOAD)
+            .write("pkg/data/words.csv", "");
+        if let Some(init) = init {
+            p.write(init, "");
+        }
+        write_snapshot(&p);
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"pkg\"\n\n[tool.heki]\nextend-exclude = [\"**/b.py\"]\n",
+        );
+        for gone in init.into_iter().chain(["pkg/data/a.py"]) {
+            std::fs::remove_file(p.dir.join(gone)).unwrap();
+        }
+        if !left {
+            std::fs::remove_file(p.dir.join("pkg/data/b.py")).unwrap();
+        }
+        let found: Vec<_> = (tiers(&p).into_iter())
+            .map(|(target, certainty, _)| (target, certainty))
+            .collect();
+        let b = if left { "heuristic" } else { "exact" };
+        let report = [("pkg.data.a", "exact"), ("pkg.data.b", b)];
+        assert_eq!(found, report.map(|(t, c)| (t.into(), c.into())), "{row}");
+        assert!(!imports(&p, "import pkg.data.a"), "{row}");
+        assert_eq!(imports(&p, "import pkg.data.b"), left, "{row}");
+    }
+}
+
+#[test]
+fn a_module_below_one_the_configuration_leaves_out_may_come_from_it() {
+    let p = package("public_api_below_excluded_module");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/vendor/__init__.py", "")
+        .write("pkg/vendor/lib.py", "def load():\n    return 1\n");
+    write_snapshot(&p);
+    std::fs::remove_dir_all(p.dir.join("pkg/vendor")).unwrap();
+    p.write(
+        "pkg/vendor.py",
+        "import json\nimport sys\n\nsys.modules[\"pkg.vendor.lib\"] = json\n",
+    )
+    .write(
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\n\n[tool.heki]\nextend-exclude = [\"**/vendor.py\"]\n",
+    );
+    assert_eq!(tiers(&p), vec![]);
+    assert!(imports(&p, "import pkg.vendor.lib"));
+}
+
+#[test]
+fn a_directory_is_no_package_where_the_package_searches_elsewhere() {
+    let p = package("public_api_directory_not_searched");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/data/__init__.py", "")
+        .write("pkg/data/words.csv", "");
+    write_snapshot(&p);
+    std::fs::remove_file(p.dir.join("pkg/data/__init__.py")).unwrap();
+    assert_eq!(tiers(&p), vec![]);
+    assert!(imports(&p, "import pkg.data"));
+    p.write(
+        "pkg/__init__.py",
+        "__path__ = [__path__[0] + \"/plugins\"]\n",
+    );
+    let found = tiers(&p);
+    assert_eq!(found.len(), 1);
+    assert_eq!((&*found[0].0, &*found[0].1), ("pkg.data", "heuristic"));
+    assert!(!imports(&p, "import pkg.data"));
 }
 
 #[test]

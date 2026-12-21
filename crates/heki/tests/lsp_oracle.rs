@@ -21694,6 +21694,39 @@ fn steps_gone_module() -> Vec<Step> {
         )
         .present(GONE),
         Step::new(
+            "a data file appears in the directory",
+            vec![Action::Write("lib/util/words.csv", String::new())],
+        )
+        .present(MAYBE)
+        .absent(GONE),
+        Step::new(
+            "the directory holds no data file any more",
+            vec![Action::Delete("lib/util/words.csv")],
+        )
+        .present(GONE),
+        Step::new(
+            "an extension module takes its place",
+            vec![Action::Write("lib/util.abi3.so", String::new())],
+        )
+        .present(MAYBE)
+        .absent(GONE),
+        Step::new(
+            "the extension module goes",
+            vec![Action::Delete("lib/util.abi3.so")],
+        )
+        .present(GONE),
+        Step::new(
+            "the build makes extension modules",
+            vec![Action::Write("setup.py", "ext_modules = []\n".to_owned())],
+        )
+        .present(MAYBE)
+        .absent(GONE),
+        Step::new(
+            "the build makes none",
+            vec![Action::Write("setup.py", "packages = []\n".to_owned())],
+        )
+        .present(GONE),
+        Step::new(
             "the module is back",
             vec![Action::Write(
                 "lib/util.py",

@@ -1215,6 +1215,121 @@ fn lsp_watches_the_baseline_file_whatever_its_name() {
     lsp.stop(true);
 }
 
+/// A server for `p` whose client registers file watchers on request.
+fn watching_server(p: &Project) -> Lsp {
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "rootUri": uri(&p.dir),
+            "capabilities": {"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}},
+        }),
+    );
+    lsp.notify("initialized", json!({}));
+    lsp
+}
+
+/// The next registration of files besides those of the project watches `pkg/data/**`, and
+/// `pkg/data.*` for an extension module.
+fn watches_the_directory(lsp: &mut Lsp) {
+    let registration = lsp.wait("the registration of the directory", |m| {
+        m["method"] == "client/registerCapability"
+            && m["params"]["registrations"][0]["id"] == "heki-loaded-files"
+    });
+    let watchers = &registration["params"]["registrations"][0]["registerOptions"]["watchers"];
+    for (watcher, files) in [(0, "/pkg/data.*"), (1, "/pkg/data/**")] {
+        let glob = watchers[watcher]["globPattern"].as_str().unwrap();
+        assert!(glob.ends_with(files), "{glob}");
+    }
+}
+
+fn changed_on_disk(lsp: &mut Lsp, uri: &str, kind: u8) {
+    lsp.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri, "type": kind}]}),
+    );
+}
+
+#[test]
+fn lsp_watches_the_directory_of_a_gone_public_module() {
+    let p = Project::new("lsp_gone_module_watch");
+    p.write("pyproject.toml", "[project]\nname = \"pkg\"\n")
+        .write("pkg/__init__.py", "")
+        .write("pkg/data/__init__.py", "")
+        .write("pkg/data/words.csv", "");
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    let init = uri(&p.dir.join("pkg/__init__.py"));
+    let data = uri(&p.dir.join("pkg/data/__init__.py"));
+    let words = uri(&p.dir.join("pkg/data/words.csv"));
+    std::fs::remove_file(p.dir.join("pkg/data/__init__.py")).unwrap();
+    let mut lsp = watching_server(&p);
+    watches_the_directory(&mut lsp);
+    lsp.open(&init, "");
+    // An unsaved document is the module, so the directory needs no watch until it is closed.
+    lsp.open(&data, "x = 42\n");
+    changed_on_disk(&mut lsp, &data, 3);
+    lsp.wait("the withdrawal", |m| {
+        m["method"] == "client/unregisterCapability"
+    });
+    lsp.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": data}}),
+    );
+    watches_the_directory(&mut lsp);
+    lsp.settle();
+    assert_eq!(lsp.latest[&init], Vec::<Value>::new());
+    std::fs::remove_file(p.dir.join("pkg/data/words.csv")).unwrap();
+    changed_on_disk(&mut lsp, &words, 3);
+    lsp.diagnostics(&init, |d| d.iter().any(|d| d["code"] == "IMP107"));
+    // The file comes back while the unsaved document is the module and the directory unwatched.
+    lsp.open(&data, "x = 42\n");
+    changed_on_disk(&mut lsp, &data, 3);
+    lsp.wait("the withdrawal", |m| {
+        m["method"] == "client/unregisterCapability"
+    });
+    p.write("pkg/data/words.csv", "");
+    lsp.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": data}}),
+    );
+    watches_the_directory(&mut lsp);
+    lsp.settle();
+    assert_eq!(lsp.latest[&init], Vec::<Value>::new());
+    lsp.stop(true);
+}
+
+#[test]
+fn lsp_watches_the_directory_of_a_name_a_save_drops() {
+    let p = Project::new("lsp_gone_name_watch");
+    p.write("pyproject.toml", "[project]\nname = \"pkg\"\n")
+        .write("pkg/__init__.py", "data = [1]\n");
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    let init = uri(&p.dir.join("pkg/__init__.py"));
+    let mut lsp = watching_server(&p);
+    lsp.open(&init, "data = [1]\n");
+    lsp.settle();
+    assert_eq!(lsp.latest[&init], Vec::<Value>::new());
+    // No watch told the server of this directory: the save looks for it.
+    p.write("pkg/data/words.csv", "")
+        .write("pkg/__init__.py", "");
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": init}, "text": ""}),
+    );
+    watches_the_directory(&mut lsp);
+    let heuristic = |d: &[Value]| {
+        (d.iter()).any(|d| d["code"] == "IMP107" && d["data"]["certainty"] == "heuristic")
+    };
+    lsp.settle();
+    assert!(heuristic(&lsp.latest[&init]), "{:#?}", lsp.latest[&init]);
+    let words = uri(&p.dir.join("pkg/data/words.csv"));
+    std::fs::remove_file(p.dir.join("pkg/data/words.csv")).unwrap();
+    changed_on_disk(&mut lsp, &words, 3);
+    lsp.diagnostics(&init, |d| !d.is_empty() && !heuristic(d));
+    lsp.stop(true);
+}
+
 #[test]
 fn lsp_watches_the_included_files_wherever_they_are() {
     let p = Project::new("lsp_included_watch");

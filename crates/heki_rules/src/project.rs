@@ -18,8 +18,9 @@ use heki_diagnostics::{
 use heki_effect::library_types::store::EnvironmentStore;
 use heki_effect::resolver::RootPackage;
 use heki_effect::{
-    Contracts, ModuleInput, ModuleLayout, OptInFacts, ProjectDeclarations, ProjectDecls,
-    ProjectIndex, TypedWrites, UnreadModule, analyze_declared_project, project_declarations,
+    Contracts, ModuleFound, ModuleInput, ModuleLayout, OptInFacts, ProjectDeclarations,
+    ProjectDecls, ProjectIndex, TypedWrites, UnreadModule, analyze_declared_project,
+    project_declarations,
 };
 use heki_env::environment::{self, Choices, Process, Selection};
 use heki_env::problem::suppression_settings;
@@ -32,6 +33,7 @@ use heki_ir::walk::Answer;
 use heki_kb::{EcosystemPatch, EffectiveEcosystemKb, EffectiveSoundnessKb, KbError};
 use heki_semantic::SemanticModel;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use thiserror::Error;
@@ -541,46 +543,62 @@ fn read_ignore_files(builder: &mut ignore::WalkBuilder, dir: &Path, in_working_t
 
 /// What the ignore files of `scope` and below say of a path relative to it, as a walk of `scope`
 /// judges it (the directories on the way included).
-fn ignore_rules(scope: &Path, in_working_tree: bool) -> ignore::IncrementalIgnore {
+fn ignore_rules(scope: &Path, in_working_tree: bool, hidden: bool) -> ignore::IncrementalIgnore {
     let mut builder = ignore::WalkBuilder::new(scope);
-    read_ignore_files(&mut builder, scope, in_working_tree);
+    read_ignore_files(builder.hidden(hidden), scope, in_working_tree);
     builder.build_matchers().swap_remove(0)
 }
 
+/// What leaves an entry of a scope out: its ignore files (`None` when the walk reads them itself)
+/// and the working trees below a scope outside any ([`NestedTrees`]).
+struct ScopeRules {
+    rules: Option<ignore::IncrementalIgnore>,
+    nested: Option<NestedTrees>,
+}
+
+impl ScopeRules {
+    /// Whether the entry `rel` (relative to the scope) is left out.
+    fn ignores(&mut self, rel: &Path, is_dir: bool) -> bool {
+        (self.rules.as_mut()).is_some_and(|r| r.matched(rel, is_dir).is_ignore())
+            || (self.nested.as_mut()).is_some_and(|n| n.ignores(rel, is_dir))
+    }
+}
+
+/// The rules of each scope that the walks given them read: one walk compiles the ignore files of a
+/// scope, and the next ones ask the same rules.
+type RulesRead = FxHashMap<PathBuf, Arc<Mutex<ScopeRules>>>;
+
 /// The ignore files that apply to a walk of the directory `dir` (canonical) besides those of
 /// `dir` and below: those of `scope` ([`ignore_scope`]) and of the directories on the way from it
-/// to `dir`, with that way, and the working trees below a scope outside any ([`NestedTrees`]). A
-/// directory on the way, or `dir`, that those ignore files leave out (or a hidden one) starts the
-/// scope itself: the walk was given what is below it. The rules are `None` when the scope is
-/// `dir`.
+/// to `dir`, with that way. A directory on the way, or `dir`, that those ignore files leave out (or
+/// a hidden one) starts the scope itself: the walk was given what is below it. `None` when the
+/// scope is `dir`.
 fn ignore_rules_above(
     dir: &Path,
     mut scope: PathBuf,
     in_working_tree: bool,
-) -> (
-    Option<NestedTrees>,
-    Option<(ignore::IncrementalIgnore, PathBuf)>,
-) {
+    hidden: bool,
+    read: &mut RulesRead,
+) -> Option<(Arc<Mutex<ScopeRules>>, PathBuf)> {
     loop {
-        let on_the_way = dir
-            .strip_prefix(&scope)
-            .unwrap_or(Path::new(""))
+        let on_the_way = (dir.strip_prefix(&scope).ok())
+            .filter(|way| !way.as_os_str().is_empty())?
             .to_path_buf();
-        let mut nested = (!in_working_tree).then(|| NestedTrees::new(scope.clone()));
-        if on_the_way.as_os_str().is_empty() {
-            return (nested, None);
-        }
-        let mut rules = ignore_rules(&scope, in_working_tree);
+        let rules = read.entry(scope.clone()).or_insert_with(|| {
+            Arc::new(Mutex::new(ScopeRules {
+                rules: Some(ignore_rules(&scope, in_working_tree, hidden)),
+                nested: (!in_working_tree).then(|| NestedTrees::new(scope.clone(), hidden)),
+            }))
+        });
         let mut walked = PathBuf::new();
         let left_out = on_the_way.components().find_map(|c| {
             walked.push(c);
-            let left_out = rules.matched(&walked, true).is_ignore()
-                || nested.as_mut().is_some_and(|n| n.ignores(&walked, true));
-            left_out.then(|| walked.clone())
+            let mut rules = rules.lock().unwrap_or_else(PoisonError::into_inner);
+            rules.ignores(&walked, true).then(|| walked.clone())
         });
         match left_out {
             Some(left_out) => scope.push(left_out),
-            None => return (nested, Some((rules, on_the_way))),
+            None => return Some((Arc::clone(rules), on_the_way)),
         }
     }
 }
@@ -592,6 +610,7 @@ fn ignore_rules_above(
 /// Working trees inside it are the crate's to tell apart.
 struct NestedTrees {
     scope: PathBuf,
+    hidden: bool,
     /// The outermost working tree that holds each directory seen, relative to `scope` (empty for
     /// the scope itself).
     tree_of: FxHashMap<PathBuf, Option<PathBuf>>,
@@ -600,9 +619,10 @@ struct NestedTrees {
 }
 
 impl NestedTrees {
-    fn new(scope: PathBuf) -> Self {
+    fn new(scope: PathBuf, hidden: bool) -> Self {
         Self {
             scope,
+            hidden,
             tree_of: FxHashMap::default(),
             rules: FxHashMap::default(),
         }
@@ -628,70 +648,62 @@ impl NestedTrees {
         let Some(tree) = self.tree_holding(parent) else {
             return false;
         };
-        let scope = &self.scope;
+        let (scope, hidden) = (&self.scope, self.hidden);
         self.rules
             .entry(tree.clone())
-            .or_insert_with(|| ignore_rules(&scope.join(&tree), true))
+            .or_insert_with(|| ignore_rules(&scope.join(&tree), true, hidden))
             .matched(rel.strip_prefix(&tree).unwrap_or(rel), is_dir)
             .is_ignore()
     }
 }
 
-/// The walk of the directory `dir` that `collect_files` makes (`root`: the project root), by
-/// name when `sorted`: hidden files and directories, the entries of the ignore files of `dir` and
-/// below ([`read_ignore_files`]) and of those above it that apply ([`ignore_rules_above`]), those
-/// of the working trees below a scope that is outside any ([`NestedTrees`]), and the entries
-/// `keep` rejects are left out.
-fn walk(
+/// The walk of the directory `dir` that `collect_files` makes (`root`: the project root), by name
+/// when `sorted`: hidden files and directories (when `hidden`), the entries of the ignore files of
+/// `dir` and below ([`read_ignore_files`]) and of those above it that apply
+/// ([`ignore_rules_above`]), those of the working trees below a scope that is outside any
+/// ([`NestedTrees`]), and the entries `keep` rejects are left out. `read` holds the rules that
+/// other walks of the same look at the disk read.
+fn walk<K: Fn(&ignore::DirEntry) -> bool + Send + Sync + 'static>(
     dir: &Path,
     root: &Path,
     sorted: bool,
-    keep: impl Fn(&ignore::DirEntry) -> bool + Send + Sync + 'static,
-) -> impl Iterator<Item = Result<ignore::DirEntry, ignore::Error>> {
+    hidden: bool,
+    read: &mut RulesRead,
+    keep: K,
+) -> impl Iterator<Item = Result<ignore::DirEntry, ignore::Error>> + use<K> {
     let mut builder = ignore::WalkBuilder::new(dir);
+    builder.hidden(hidden);
     if sorted {
         builder.sort_by_file_name(|a, b| a.cmp(b));
     }
     let canonical_dir = canonical_or_given(dir);
     let (scope, in_working_tree) = ignore_scope(&canonical_dir, root);
-    let (nested, above) = ignore_rules_above(&canonical_dir, scope, in_working_tree);
-    let nested = nested.map(Mutex::new);
-    match above {
-        None if nested.is_none() => {
+    match ignore_rules_above(&canonical_dir, scope, in_working_tree, hidden, read) {
+        None if in_working_tree => {
             read_ignore_files(&mut builder, dir, in_working_tree);
             builder.filter_entry(keep);
         }
         above => {
-            let (rules, on_the_way) = match above {
-                Some((rules, on_the_way)) => {
-                    // Every entry is judged as a walk of the scope judges it, the ignore files
-                    // of the directories on the way included.
-                    builder.standard_filters(false);
-                    (Some(Mutex::new(rules)), on_the_way)
-                }
-                None => {
-                    read_ignore_files(&mut builder, dir, in_working_tree);
-                    (None, PathBuf::new())
-                }
+            let (rules, on_the_way) = if let Some(above) = above {
+                // Every entry is judged as a walk of the scope judges it, the ignore files of the
+                // directories on the way included.
+                builder.standard_filters(false);
+                above
+            } else {
+                read_ignore_files(&mut builder, dir, in_working_tree);
+                let nested = Some(NestedTrees::new(canonical_dir, hidden));
+                let rules = ScopeRules {
+                    rules: None,
+                    nested,
+                };
+                (Arc::new(Mutex::new(rules)), PathBuf::new())
             };
             let dir = dir.to_path_buf();
             builder.filter_entry(move |e| {
                 let rel = on_the_way.join(e.path().strip_prefix(&dir).unwrap_or(e.path()));
                 let is_dir = e.file_type().is_some_and(|t| t.is_dir());
-                keep(e)
-                    && !rules.as_ref().is_some_and(|rules| {
-                        rules
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .matched(&rel, is_dir)
-                            .is_ignore()
-                    })
-                    && !nested.as_ref().is_some_and(|nested| {
-                        nested
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .ignores(&rel, is_dir)
-                    })
+                let rules = || rules.lock().unwrap_or_else(PoisonError::into_inner);
+                keep(e) && !rules().ignores(&rel, is_dir)
             });
         }
     }
@@ -713,10 +725,100 @@ fn walk_project(
     sorted: bool,
 ) -> impl Iterator<Item = Result<ignore::DirEntry, ignore::Error>> {
     let (dir_root, dir_exclude) = (root.to_path_buf(), exclude.clone());
-    walk(dir, root, sorted, move |e| {
-        !e.file_type().is_some_and(|t| t.is_dir())
-            || !is_excluded(&rel_posix(e.path(), &dir_root), &dir_exclude)
-    })
+    walk(
+        dir,
+        root,
+        sorted,
+        true,
+        &mut RulesRead::default(),
+        move |e| {
+            !e.file_type().is_some_and(|t| t.is_dir())
+                || !is_excluded(&rel_posix(e.path(), &dir_root), &dir_exclude)
+        },
+    )
+}
+
+/// The module an import finds in the file `name`, or in the extension module a build makes of it.
+fn module_in(name: &str) -> Option<&str> {
+    let (module, suffixes) = name.split_once('.')?;
+    let source = ["py", "pyc", "pyx", "c", "cc", "cpp", "cxx"].contains(&suffixes);
+    // `fast.so`, `fast.abi3.so`, `fast.cp312-win_amd64.pyd`.
+    let built = [".so", ".pyd"].iter().any(|s| name.ends_with(s));
+    (source || built).then_some(module)
+}
+
+/// Of the modules and names `IMP107` compares with `snapshot` that no analyzed file (`files`:
+/// module names and paths) has, those an import still finds: [`ModuleFound::File`] when a file
+/// heki does not analyze gives the module ([`module_in`]), and [`ModuleFound::Namespace`] when
+/// its directory holds a file that comes with the project: one no ignore file leaves out, hidden
+/// or not, and no bytecode. `exclude` does not count: it leaves files out of the analysis, not
+/// out of the project. What was a module is [`ModuleFound::Open`] when a `pyproject.toml` or a
+/// `setup.py` above it builds extension modules ([`heki_env::builds_extension_modules`]): it may
+/// be one of them. `gone` tells the files to take as deleted.
+pub fn data_directories<'a>(
+    root: &Path,
+    selection: &RuleSelection,
+    snapshot: Option<&SummarySnapshot>,
+    files: impl Iterator<Item = (&'a str, &'a Path)>,
+    gone: &dyn Fn(&Path) -> bool,
+) -> BTreeMap<String, ModuleFound> {
+    let mut read = RulesRead::default();
+    let mut holds_file = |dir: &Path| {
+        let source = |e: &ignore::DirEntry| e.file_name() != "__pycache__";
+        walk(dir, root, false, false, &mut read, source)
+            .flatten()
+            .any(|e| !e.file_type().is_some_and(|t| t.is_dir()) && !gone(e.path()))
+    };
+    // Each directory is listed once for all the modules asked in it.
+    let mut listed: FxHashMap<PathBuf, FxHashSet<String>> = FxHashMap::default();
+    let mut has_file = |module: &Path| {
+        let dir = module.parent().unwrap_or(module);
+        let modules = listed.entry(dir.to_path_buf()).or_insert_with(|| {
+            let files = (std::fs::read_dir(dir).into_iter().flatten().flatten())
+                .filter(|e| !e.file_type().is_ok_and(|t| t.is_dir()));
+            let module = |e: std::fs::DirEntry| {
+                let name = e.file_name();
+                let module = module_in(name.to_str()?).filter(|_| !gone(&e.path()))?;
+                Some(module.to_owned())
+            };
+            files.filter_map(module).collect()
+        });
+        (module.file_name().and_then(|name| name.to_str()))
+            .is_some_and(|name| modules.contains(name))
+    };
+    let mut builds: FxHashMap<PathBuf, bool> = FxHashMap::default();
+    let mut may_be_built = |module: &Path| {
+        let above = (module.ancestors().skip(1)).take_while(|dir| *dir != root);
+        above.chain([root]).any(|dir| {
+            *(builds.entry(dir.to_path_buf())).or_insert_with(|| {
+                let text = |file| std::fs::read_to_string(dir.join(file)).unwrap_or_default();
+                (["pyproject.toml", "setup.py"].iter())
+                    .any(|file| heki_env::builds_extension_modules(&text(file)))
+            })
+        })
+    };
+    let was_module = |name: &str| snapshot.is_some_and(|s| s.api.modules.contains_key(name));
+    let mut found = |name: &str, dir: &Path| {
+        let init = dir.join("__init__.py");
+        let is_dir = dir.is_dir();
+        if has_file(dir) || (is_dir && init.is_file() && !gone(&init)) {
+            Some(ModuleFound::File)
+        } else if is_dir && holds_file(dir) {
+            Some(ModuleFound::Namespace)
+        } else if is_dir && has_file(&dir.join("__init__")) {
+            // `fast/__init__.abi3.so`, where an ignore file leaves out what the build writes.
+            Some(ModuleFound::File)
+        } else {
+            (was_module(name) && may_be_built(dir)).then_some(ModuleFound::Open)
+        }
+    };
+    let asked = crate::snapshot::directories_asked(selection, snapshot, files);
+    (asked.into_iter())
+        .filter_map(|(name, dir)| {
+            let found = found(&name, &dir)?;
+            Some((name, found))
+        })
+        .collect()
 }
 
 /// A file the walk keeps when no ignore file or `exclude` leaves it out.
@@ -1052,9 +1154,17 @@ pub fn discovers(dir: &Path, root: &Path, exclude: &ExcludeSet, file: &Path) -> 
         return true;
     }
     let target = on_disk.clone();
-    walk(dir, root, false, move |e| target.starts_with(e.path()))
-        .flatten()
-        .any(|e| e.path() == on_disk && e.depth() > 0)
+    let on_the_way = move |e: &ignore::DirEntry| target.starts_with(e.path());
+    walk(
+        dir,
+        root,
+        false,
+        true,
+        &mut RulesRead::default(),
+        on_the_way,
+    )
+    .flatten()
+    .any(|e| e.path() == on_disk && e.depth() > 0)
 }
 
 /// Parse `source` as the module at `path` (`Err`: its first syntax error).
@@ -1542,6 +1652,8 @@ pub struct Project<T = ParsedModule, C = Catalogs> {
     pub errors: Vec<FileError>,
     /// The files of `errors` that heki could not read or parse: modules it knows nothing about.
     pub unread: Vec<UnreadModule>,
+    /// [`data_directories`], once [`Self::note_data_directories`] looked for them.
+    pub data_directories: BTreeMap<String, ModuleFound>,
     // A later parse error must interleave with read errors in discovery order. Display paths
     // lose a leading "./", so sorting those paths would change the CLI's error order.
     error_order: FxHashMap<PathBuf, usize>,
@@ -1615,8 +1727,23 @@ impl ProjectSources {
             files,
             errors,
             unread,
+            data_directories: BTreeMap::new(),
             error_order,
         })
+    }
+
+    /// Look for the directories [`data_directories`] tells, for the rules `selection` runs
+    /// comparing with `snapshot`.
+    pub fn note_data_directories(
+        &mut self,
+        selection: &RuleSelection,
+        snapshot: Option<&SummarySnapshot>,
+    ) {
+        let files = (self.files.iter()).map(|f| (f.module_name.as_str(), f.path.as_path()));
+        let unread = (self.unread.iter()).map(|m| (m.module_name.as_str(), m.path.as_path()));
+        let files = files.chain(unread);
+        self.data_directories =
+            data_directories(&self.env.root, selection, snapshot, files, &|_| false);
     }
 
     /// The project's configuration with its catalogs, as [`Self::parse`] gives the project it
@@ -1674,6 +1801,7 @@ impl<T, C> Project<T, C> {
             paths: self.paths,
             errors: self.errors,
             unread: self.unread,
+            data_directories: self.data_directories,
             error_order: self.error_order,
         }
     }
@@ -1693,6 +1821,7 @@ impl<T, C> Project<T, C> {
             files: map(self.files),
             errors: self.errors,
             unread: self.unread,
+            data_directories: self.data_directories,
             error_order: self.error_order,
         }
     }
@@ -1923,12 +2052,14 @@ impl Project {
     /// project while its files and catalog do ([`Self::index_declared`]).
     pub fn declarations(&self) -> ProjectDeclarations {
         project_declarations(&self.inputs(), &self.unread, &self.env.kb)
+            .with_data_directories(self.data_directories.clone())
     }
 
     /// [`Self::declarations`], with what their pass 1 holds besides the completed ones
     /// ([`ProjectDeclarations::take_pass1`]).
     pub fn declarations_keeping_pass1(&self) -> ProjectDeclarations {
         heki_effect::project_declarations_keeping_pass1(&self.inputs(), &self.unread, &self.env.kb)
+            .with_data_directories(self.data_directories.clone())
     }
 
     /// The index of the project's files with `facts`.

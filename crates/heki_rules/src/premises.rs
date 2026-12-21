@@ -1230,14 +1230,14 @@ pub const RECORDED_AND_GONE: Premise = Premise {
 pub const STILL_FOUND: OpenCause = OpenCause {
     id: "still-found",
     premise: &RECORDED_AND_GONE,
-    states: "code outside the project may still get it: `from module import name` finds a name the module binds, star-imports, or serves from its `__getattr__`, or a submodule, though the module no longer exports it, or the module's directory still holds a module and is a namespace package",
+    states: "code outside the project may still get it: `from module import name` finds a name the module binds, star-imports, or serves from its `__getattr__`, or a submodule, though the module no longer exports it, the module's directory still holds files and is a namespace package, or a file heki does not read gives the module, such as an extension module or its source",
     closer: Closer::None,
 };
 
 pub const MAY_BE_FOUND: OpenCause = OpenCause {
     id: "may-be-found",
     premise: &RECORDED_AND_GONE,
-    states: "heki cannot tell whether an import still finds it: the module may bind or serve names heki does not read, or code that importing the package runs puts a module under the name into `sys.modules`, or under one heki cannot read, adds a finder, or changes the `__path__` the import searches",
+    states: "heki cannot tell whether an import still finds it: the module may bind or serve names heki does not read, or code that importing the package runs puts a module under the name into `sys.modules`, or under one heki cannot read, adds a finder, or changes the `__path__` the import searches, or the build of the project makes extension modules, of which it may be one",
     closer: Closer::Code,
 };
 

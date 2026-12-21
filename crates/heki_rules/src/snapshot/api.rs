@@ -21,9 +21,10 @@ use heki_effect::{
     Asker, FuncKey, ImportFinds, ModuleFound, ProjectDecls, ProjectIndex, func_qualname,
 };
 use heki_ir::{InstKind, IrFunction};
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The public interface of the project, as `heki snapshot` writes it.
@@ -280,18 +281,10 @@ pub(crate) fn imp107(cx: &CheckContext<'_>, api: &ApiSnapshot, out: &mut Vec<Dia
         let distributed = cx.code_kind(&unit.input.path, &unit.input.module_name);
         let now = unit_api(cx.index, cx.decls, unit, distributed == CodeKind::Package);
         // The names under which importing a module below the module of `unit` may find one the
-        // project has no file of, asked by the first report they decide. A key heki cannot read
-        // and a finder may serve any module, so they count for what was a module (`was_module`).
+        // project has no file of, asked by the first report they decide.
         let names = OnceCell::new();
         let placed = |gone: &str, was_module: bool| {
-            let may_be = |name: &Named| match name {
-                Named::Under(head) => gone.starts_with(head) && (was_module || !head.is_empty()),
-                // A module below one that no file of the project has is found on the `__path__`
-                // of the module in its place.
-                Named::Module(name) => (gone.strip_prefix(name)).is_some_and(|rest| {
-                    rest.is_empty() || (rest.starts_with('.') && cx.decls.module(name).is_none())
-                }),
-            };
+            let may_be = |name: &Named| cx.decls.may_be_placed(gone, was_module, name);
             if !imp_rules::placed_anywhere(cx).iter().any(may_be) {
                 return false;
             }
@@ -384,12 +377,44 @@ pub fn placed_report_files(
     reporting.filter_map(file).collect()
 }
 
-/// The public modules of `api` below the package of `unit` that the project no longer has,
-/// reported at the top of the package's `__init__.py`: each one whose closest module of the
-/// project above it is the package, when no gone module between them is recorded (a module
-/// below a gone module is the gone module's report). A run over part of the project reports a
-/// module only when its paths cover the module's file. Exact when no import finds a module of
-/// the name ([`ProjectDecls::module_found`]), which code changing what imports find may make
+/// The modules `snapshot` records that no file of the project (`files`: module names and paths)
+/// has, and the names it records for a package of the project, which a directory in it may have
+/// too: each with the directory an import finds it as, below the closest package above it. None
+/// when `IMP107` does not compare with a snapshot.
+pub fn directories_asked<'a>(
+    selection: &RuleSelection,
+    snapshot: Option<&SummarySnapshot>,
+    files: impl Iterator<Item = (&'a str, &'a Path)>,
+) -> Vec<(String, PathBuf)> {
+    let Some(snapshot) = snapshot.filter(|_| compares_interface(selection, snapshot)) else {
+        return Vec::new();
+    };
+    let files: FxHashMap<&str, &Path> = files.collect();
+    let directory = |name: &str| {
+        let mut above = (name.rmatch_indices('.')).map(|(dot, _)| name.split_at(dot));
+        let (file, below) = above.find_map(|(above, below)| Some((files.get(above)?, below)))?;
+        let package = file.file_stem().is_some_and(|stem| stem == "__init__");
+        let dir = file.parent().filter(|_| package)?;
+        Some(dir.join(below[1..].replace('.', "/")))
+    };
+    let recorded = &snapshot.api.modules;
+    let names = (recorded.iter())
+        .filter(|(module, _)| files.contains_key(module.as_str()))
+        .flat_map(|(module, names)| names.iter().map(move |name| format!("{module}.{name}")));
+    let asked: BTreeSet<String> = names.chain(recorded.keys().cloned()).collect();
+    (asked.into_iter())
+        .filter(|name| !files.contains_key(name.as_str()))
+        .filter_map(|name| directory(&name).map(|directory| (name, directory)))
+        .collect()
+}
+
+/// The public modules of `api` below the package of `unit` that the project no longer has, reported
+/// at the top of the package's `__init__.py`: each one whose closest module of the project above it
+/// is the package, when no gone module between them is recorded (a module below a gone module is
+/// the gone module's report, unless the directory of that one is left: importing it still works). A
+/// module without a public name is gone with its directory. A run over part of the project reports
+/// a module only when its paths cover the module's file. Exact when no import finds a module of the
+/// name ([`ProjectDecls::module_found`]), which code changing what imports find may make
 /// (`placed`).
 fn modules_gone(
     cx: &CheckContext<'_>,
@@ -405,13 +430,14 @@ fn modules_gone(
     let dir = (unit.input.rel_path.rsplit_once('/')).map_or("", |(dir, _)| dir);
     let prefix = format!("{package}.");
     let below = (api.modules.range(prefix.clone()..)).take_while(|(m, _)| m.starts_with(&prefix));
-    for (module, _) in below {
+    for (module, names) in below {
         if cx.decls.module(module).is_some() || module_above(cx.decls, module) != Some(package) {
             continue;
         }
         let rest = &module[prefix.len()..];
         let mut between = (rest.match_indices('.')).map(|(i, _)| &module[..prefix.len() + i]);
-        if between.any(|m| api.modules.contains_key(m)) {
+        let gone = |m: &str| cx.decls.module_found(m) != ModuleFound::Namespace;
+        if between.any(|m| api.modules.contains_key(m) && gone(m)) {
             continue;
         }
         let file = format!("{dir}/{}", rest.replace('.', "/"));
@@ -421,6 +447,8 @@ fn modules_gone(
         }
         let recorded = format!("the public module `{module}`, which the summary snapshot records,");
         let open = match cx.decls.module_found(module) {
+            // The import still works, and the module had no name to lose.
+            ModuleFound::File | ModuleFound::Namespace if names.is_empty() => continue,
             ModuleFound::File | ModuleFound::Namespace => Some(&premises::STILL_FOUND),
             ModuleFound::Open => Some(&premises::MAY_BE_FOUND),
             ModuleFound::Nothing => placed(module, true).then_some(&premises::MAY_BE_FOUND),
@@ -428,12 +456,13 @@ fn modules_gone(
         let message = match open {
             None => format!("{recorded} is gone"),
             Some(cause) if *cause == premises::STILL_FOUND => format!(
-                "{recorded} is gone, and its directory is left without an `__init__.py`: \
-                 `import {module}` gives a namespace package with none of its names"
+                "{recorded} is gone from the files heki checks, and `import {module}` may \
+                 still work: it gives a namespace package with none of its names, or a module \
+                 heki does not read, such as an extension module"
             ),
             Some(_) => format!(
-                "{recorded} has no file any more, and code of the project changes what imports \
-                 find: `import {module}` may still work"
+                "{recorded} has no file any more, and code of the project, or its build, may \
+                 change what imports find: `import {module}` may still work"
             ),
         };
         let gone = Lost {
@@ -523,8 +552,9 @@ fn names_gone(
             ),
             ImportFinds::Open | ImportFinds::Nothing => (
                 format!(
-                    "`{module}` no longer binds `{name}`, {records}, and code of the project \
-                     changes what imports find: `from {module} import {name}` may still work"
+                    "`{module}` no longer binds `{name}`, {records}, and code of the project, \
+                     or its build, may change what imports find: `from {module} import {name}` \
+                     may still work"
                 ),
                 HELP.to_owned(),
             ),

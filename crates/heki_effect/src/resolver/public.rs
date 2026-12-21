@@ -535,13 +535,15 @@ pub enum ImportFinds {
 /// ([`ProjectDecls::module_found`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModuleFound {
-    /// The project's module of that name.
+    /// The project's module of that name, analyzed or not: left out of the analysis, or an
+    /// extension module, built or still to build from its source.
     File,
-    /// A directory of the project without `__init__.py` that holds a module: a namespace
-    /// package, with no name of its own.
+    /// A directory of the project without `__init__.py` that holds a module or another file: a
+    /// namespace package, with no name of its own.
     Namespace,
     /// No module of the project, and code changes the `__path__` the import searches, which may
-    /// lead it to a directory heki does not see.
+    /// lead it to a directory heki does not see, or the build of the project makes extension
+    /// modules, of which it may be one.
     Open,
     /// No module.
     Nothing,
@@ -595,7 +597,7 @@ pub(super) fn module_found(project: &ProjectDecls, name: &str) -> ModuleFound {
     }
     let package = name.rsplit_once('.').map_or("", |(package, _)| package);
     match project.search_under(package) {
-        Search::Project => ModuleFound::Nothing,
+        Search::Project => *(project.data_directories.get(name)).unwrap_or(&ModuleFound::Nothing),
         Search::ProjectFirst | Search::Anywhere => ModuleFound::Open,
     }
 }

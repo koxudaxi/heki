@@ -198,6 +198,34 @@ pub fn setup_cfg_builds(text: &str) -> bool {
         .any(|line| line == "[options]" || line.starts_with("[options."))
 }
 
+/// What a `pyproject.toml` or a `setup.py` writes to build extension modules: the settings that
+/// name them, and the tools that make them.
+const EXTENSION_BUILDS: &[&str] = &[
+    "cffi_modules",
+    "cmake",
+    "cython",
+    "ext-modules",
+    "ext_modules",
+    "extension(",
+    "maturin",
+    "mesonpy",
+    "mypyc",
+    "nanobind",
+    "pybind11",
+    "rust_extensions",
+    "scikit-build",
+    "scikit_build",
+    "setuptools-rust",
+    "sipbuild",
+];
+
+/// Whether the text of a `pyproject.toml` or a `setup.py` may build extension modules: it has one
+/// of [`EXTENSION_BUILDS`] anywhere, also in a comment or in capitals.
+pub fn builds_extension_modules(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    EXTENSION_BUILDS.iter().any(|word| text.contains(word))
+}
+
 /// The wheel's build tables of a `[tool.hatch]` table: `[tool.hatch.build]`, whose settings
 /// every target takes, then `[tool.hatch.build.targets.wheel]`, whose settings take the place of
 /// the global ones.

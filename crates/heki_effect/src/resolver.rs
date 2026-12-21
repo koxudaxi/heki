@@ -106,6 +106,7 @@ pub(crate) mod tables {
         pub(crate) FieldValues = "index ProjectDecls::field_values";
         pub(crate) HeldValues = "index ProjectDecls::held_values";
         pub(crate) ChangedPaths = "index ProjectDecls::changed_paths";
+        pub(crate) DataDirectories = "index ProjectDecls::data_directories";
         pub(crate) CopyRegistered = "index ProjectDecls::copy_registered";
         pub(crate) Families = "index ProjectDecls::families";
         pub(crate) Lines = "index ProjectDecls::lines";
@@ -5542,7 +5543,7 @@ const TYPED_DICT_KEYLESS_BASES: &[&str] = &[
 pub enum KeyKind {
     /// A module name looked up, whether or not such a module exists (one that appears or
     /// disappears answers differently, also when it is the first or the last one below the name,
-    /// [`ProjectDecls::module_found`]).
+    /// or when its directory starts or stops holding other files, [`ProjectDecls::module_found`]).
     Module,
     /// A class whose direct project subclasses were listed (class hierarchy analysis).
     Subclasses,
@@ -6050,6 +6051,9 @@ pub struct ProjectDecls {
     /// changes joined), and the packages heki could not read, as `PathChange::Replaced`; sorted,
     /// so the packages under a name are one range.
     changed_paths: Metered<BTreeMap<String, PathChange>, tables::ChangedPaths>,
+    /// The names a caller asks about whose directories hold files of the project but no
+    /// `__init__.py` ([`Self::set_data_directories`]).
+    data_directories: Metered<FxHashMap<String, ModuleFound>, tables::DataDirectories>,
     /// The canonical fqns of the classes a project module registers with `copyreg`
     /// (`ModuleDecls::copy_registrations`), with `*` when one names a class heki cannot.
     copy_registered: Metered<FxHashSet<String>, tables::CopyRegistered>,
@@ -6674,7 +6678,8 @@ impl ProjectDecls {
             held_values,
         } = derived;
         // Every field: a new one is either derived from the modules, and kept in
-        // `DerivedDecls`, or an answer kept per lookup, which new declarations start without.
+        // `DerivedDecls`, or an answer kept per lookup, which new declarations start without, or
+        // what the caller saw on the disk ([`Self::set_data_directories`]).
         Self {
             modules: modules.into_iter().collect(),
             pytest_modules,
@@ -6702,6 +6707,7 @@ impl ProjectDecls {
             held_values,
             setstate_called,
             changed_paths,
+            data_directories: Default::default(),
             copy_registered,
             families,
             recorder: Default::default(),
@@ -8541,6 +8547,40 @@ impl ProjectDecls {
     /// What importing the module `name` finds, a name below a package of the project.
     pub fn module_found(&self, name: &str) -> ModuleFound {
         public::module_found(self, name)
+    }
+
+    /// Take `found` as what the disk has of module names no analyzed file has: the module's own
+    /// file, or a directory that holds files of the project. [`Self::module_found`] reads it.
+    /// Returns what changed.
+    pub fn set_data_directories(&mut self, found: BTreeMap<String, ModuleFound>) -> DeclKeys {
+        let mut changed = DeclKeys::default();
+        let held = &self.data_directories;
+        for name in (found.keys().chain(held.keys())).filter(|n| found.get(*n) != held.get(*n)) {
+            changed.insert(KeyKind::Module, name);
+        }
+        self.data_directories = found.into_iter().collect();
+        changed
+    }
+
+    /// Whether the module some code puts under `name`
+    /// ([`crate::imports::ModuleImports::modules_placed`]) may be what importing `gone`, which no
+    /// file of the project has, finds. A key heki cannot read and a finder may serve any module,
+    /// so they count for what was a module (`was_module`).
+    pub fn may_be_placed(
+        &self,
+        gone: &str,
+        was_module: bool,
+        name: &crate::imports::Named,
+    ) -> bool {
+        use crate::imports::Named;
+        match name {
+            Named::Under(head) => gone.starts_with(head) && (was_module || !head.is_empty()),
+            // A module below one that no file of the project has is found on the `__path__` of
+            // the module in its place.
+            Named::Module(name) => gone.strip_prefix(name).is_some_and(|rest| {
+                rest.is_empty() || (rest.starts_with('.') && self.module(name).is_none())
+            }),
+        }
     }
 
     /// The public members of the project class `class` ([`public::members`]).
@@ -16135,6 +16175,11 @@ impl DeclPasses {
     /// The declarations summaries and rules resolve names through.
     pub fn completed(&self) -> &ProjectDecls {
         &self.completed
+    }
+
+    /// [`ProjectDecls::set_data_directories`] of [`Self::completed`].
+    pub fn set_data_directories(&mut self, found: BTreeMap<String, ModuleFound>) -> DeclKeys {
+        self.completed.set_data_directories(found)
     }
 
     /// [`Self::completed`], dropping pass 1.
