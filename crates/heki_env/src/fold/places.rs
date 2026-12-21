@@ -696,6 +696,12 @@ exclude = [\"@a\", \"@outer\", \"@tbl\"]
                     .len(),
                 2
             );
+            assert_eq!(
+                via_canon
+                    .resolve(&link2, 2, 5, "entries", "pkg.x:Store")
+                    .len(),
+                1
+            );
         }
         let order_cfg = dir.join("order.toml");
         std::fs::write(

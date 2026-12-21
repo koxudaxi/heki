@@ -982,6 +982,9 @@ fn follow_field_item(item: &toml_edit::Item, value: &str, path: &[&str]) -> Opti
             .iter()
             .find_map(|t| follow_field_item(t.get(key)?, value, rest));
     }
+    if let Some(table) = item.as_table() {
+        return follow_field_item(table.get(key)?, value, rest);
+    }
     follow_field_value(item.as_value()?, value, key, rest)
 }
 
@@ -1403,6 +1406,47 @@ classes = \"shop.core\"
             .selector_origin(&aot_fallback, 999, 1, "exclude.classes")
             .locate(Some(&aot_fallback));
         assert_eq!(aot_loc.location.and_then(|l| l.position), Some((4, 11)));
+        let dotted_fallback = dir.join("dotted_fallback.toml");
+        std::fs::write(
+            &dotted_fallback,
+            "[[write-owners]]
+[[write-owners.targets]]
+classes.modules = [\"shop\"]
+classes.exclude = [\"shop.core\"]
+
+[[write-owners]]
+[[write-owners.targets]]
+[write-owners.targets.classes]
+exclude = [\"shop.core\"]
+",
+        )
+        .unwrap();
+        let dotted_loc = Problem::new("ambig")
+            .setting(Setting::of_context(
+                "write-owners.targets",
+                Some("shop.core"),
+            ))
+            .selector_origin(&dotted_fallback, 999, 1, "classes.exclude")
+            .locate(Some(&dotted_fallback));
+        assert_eq!(dotted_loc.location.and_then(|l| l.position), Some((4, 20)));
+        let header_fallback = dir.join("header_fallback.toml");
+        std::fs::write(
+            &header_fallback,
+            "[[write-owners]]
+[[write-owners.targets]]
+[write-owners.targets.classes]
+exclude = [\"shop.core\"]
+",
+        )
+        .unwrap();
+        let header_loc = Problem::new("ambig")
+            .setting(Setting::of_context(
+                "write-owners.targets",
+                Some("shop.core"),
+            ))
+            .selector_origin(&header_fallback, 999, 1, "classes.exclude")
+            .locate(Some(&header_fallback));
+        assert_eq!(header_loc.location.and_then(|l| l.position), Some((4, 12)));
         let empty_name = Setting {
             table: "effect-boundaries".to_owned(),
             entry: Some("app.h".to_owned()),
