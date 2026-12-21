@@ -1552,25 +1552,23 @@ impl Explain for RuleConfigError {
                 .map(str::to_owned)
                 .collect()
         };
-        let boundary = |name: &str, key: &str, value: Option<&str>| {
-            in_table("effect-boundaries", name, Some(key), value)
-        };
+        let boundary = |n, k, v| in_table("effect-boundaries", n, Some(k), v);
         let (problem, setting) = match self {
             Self::InvalidTarget { section, target } => (
-                problem.help("write a target as a class and its attribute: `\"pkg.model.DataModel.fields\"`, `\"DataModel.*\"`"),
-                in_table(section, "", None, Some(target)),
+                problem.exclude_only().help("write a target as a class and its attribute: `\"pkg.model.DataModel.fields\"`, `\"DataModel.*\"`"),
+                Setting::of_target(section, target),
             ),
             Self::InvalidLock { section, contract, lock } => (
                 problem.help("name the lock as the attribute holding it, `\"pkg.cache.Cache._lock\"`, or as a module's name, `\"pkg.state._LOCK\"`"),
                 in_table(section, contract, Some("guarded-by"), Some(lock)),
             ),
             Self::ItemTarget { section, target, items } => (
-                problem.help(if *items {
+                problem.exclude_only().help(if *items {
                     "a read target is `Class.attr`: name an attribute of the class, or make the entry a `write-owners` target"
                 } else {
                     "a read target is `Class.attr`: drop the `[\"key\"]`, or make the entry a `write-owners` target"
                 }),
-                in_table(section, "", None, Some(target)),
+                Setting::of_target(section, target),
             ),
             Self::UnknownForbid { boundary: name, token, values, .. } => (
                 match eff_rules::old_forbid(token) {
@@ -1667,8 +1665,9 @@ impl Explain for RuleConfigError {
                 in_table("walk-mirrors", contract, Some(key), None),
             ),
         };
-        let docs = Docs::of_table(&setting.table);
-        problem.docs(docs).setting(setting)
+        problem
+            .docs(Docs::of_table(&setting.table))
+            .setting(setting)
     }
 }
 

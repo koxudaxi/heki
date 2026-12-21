@@ -608,6 +608,48 @@ targets = [{ classes = \"pkg:Store\", exclude = [\"pkg:A\", \"pkg:B\", \"pkg:C\"
         );
         let order: Vec<&str> = dup_prob.entries.iter().map(|e| e.entry.as_str()).collect();
         assert_eq!(order, vec!["pkg:A", "pkg:B", "pkg:C", "pkg:A"]);
+        let inline_cfg = dir.join("inline.toml");
+        std::fs::write(
+            &inline_cfg,
+            "[[lint.inline-suppressions.allow]]
+tools = [\"type-checkers\"]
+scopes = [
+  { modules = [\"app\"], exclude = [\"app:a\"] },
+  \"app:b\",
+  \"app:c\",
+  \"app:d\",
+  \"app:a\",
+]
+",
+        )
+        .unwrap();
+        let make_inline = |entry: &str| OldForm {
+            kind: OldFormKind::ModulePart,
+            entry: RemovedEntry {
+                key: "lint.inline-suppressions.allow.scopes".to_owned(),
+                entry: entry.to_owned(),
+                instead: vec![entry.replace(':', ".")],
+                differs: None,
+                place: None,
+            },
+            source: None,
+        };
+        let inline_prob = removed_forms(
+            vec![
+                make_inline("app:a"),
+                make_inline("app:b"),
+                make_inline("app:c"),
+                make_inline("app:d"),
+            ],
+            &dir,
+            Some(&inline_cfg),
+        );
+        let inline_order: Vec<&str> = inline_prob
+            .entries
+            .iter()
+            .map(|e| e.entry.as_str())
+            .collect();
+        assert_eq!(inline_order, vec!["app:a", "app:b", "app:c", "app:d"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

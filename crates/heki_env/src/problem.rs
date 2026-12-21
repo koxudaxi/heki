@@ -277,6 +277,18 @@ impl Setting {
             value: value.map(str::to_owned),
         }
     }
+
+    /// A target setting from either a `table.key` context or a contract section whose target key
+    /// is `targets`.
+    pub fn of_target(section: &str, value: &str) -> Self {
+        let (table, key) = section.split_once('.').unwrap_or((section, "targets"));
+        Self {
+            table: table.to_owned(),
+            entry: None,
+            key: Some(key.to_owned()),
+            value: Some(value.to_owned()),
+        }
+    }
 }
 
 /// What a command could not do, and how to fix it.
@@ -312,6 +324,7 @@ pub struct Problem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ValuePath {
     DirectOnly,
+    ExcludeOnly,
     Selector {
         field: String,
         path: PathBuf,
@@ -385,6 +398,12 @@ impl Problem {
     /// Restrict [`Problem::locate`] to direct string values when `only` is true.
     pub fn direct_only(mut self, only: bool) -> Self {
         self.value_path = only.then_some(ValuePath::DirectOnly);
+        self
+    }
+
+    /// Restrict [`Problem::locate`] to direct string values and nested `exclude` entries.
+    pub fn exclude_only(mut self) -> Self {
+        self.value_path = Some(ValuePath::ExcludeOnly);
         self
     }
 
@@ -760,6 +779,7 @@ fn locate_in(
     }
     let nested_filter = match value_path {
         Some(ValuePath::DirectOnly) => NestedFilter::DirectOnly,
+        Some(ValuePath::ExcludeOnly) => NestedFilter::ExcludeOnly,
         Some(ValuePath::Selector { field, .. }) => NestedFilter::Field(field),
         None if setting.key.is_none() && table != "walk-mirrors" => NestedFilter::ExcludeOnly,
         None if table == crate::inline_suppressions::ALLOW_TABLE
@@ -957,10 +977,13 @@ fn value_span(
     }
     if let Some(item) = item.as_value() {
         let direct = direct_value_span(item, value);
-        return if matches!(filter, NestedFilter::DirectOnly) {
-            direct
-        } else {
-            direct.or_else(|| nested_value_span(item, value, filter))
+        return match filter {
+            NestedFilter::DirectOnly => direct,
+            NestedFilter::ExcludeOnly => direct
+                .into_iter()
+                .chain(nested_value_span(item, value, filter))
+                .min_by_key(|span| span.start),
+            _ => direct.or_else(|| nested_value_span(item, value, filter)),
         };
     }
     if matches!(filter, NestedFilter::DirectOnly) {
@@ -1466,6 +1489,28 @@ allowed-writers = [\"app\"]
 ",
         )
         .unwrap();
+        let inv_prob = Problem::new("invalid")
+            .setting(Setting::of_target("write-owners", "fields"))
+            .exclude_only()
+            .locate(Some(&invalid_target_cfg));
+        assert_eq!(inv_prob.location.and_then(|l| l.position), Some((6, 12)));
+        let inv_other_key = dir.join("invalid_target_other_key.toml");
+        std::fs::write(
+            &inv_other_key,
+            "[[write-owners]]
+allowed-writers = [{ modules = [\"app\"], exclude = [\"bad\"] }]
+targets = [\"bad\"]
+",
+        )
+        .unwrap();
+        let inv_other_prob = Problem::new("invalid")
+            .setting(Setting::of_target("write-owners", "bad"))
+            .exclude_only()
+            .locate(Some(&inv_other_key));
+        assert_eq!(
+            inv_other_prob.location.and_then(|l| l.position),
+            Some((3, 12))
+        );
         let inv_setting = Setting {
             table: "write-owners".to_owned(),
             entry: None,

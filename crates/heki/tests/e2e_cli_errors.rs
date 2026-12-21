@@ -1732,6 +1732,14 @@ fn invalid_targets_nested_in_exclusions_keep_their_location() {
             "[[write-owners]]\nallowed-writers = [\"app\"]\ntargets = [{ classes = \"app.Store\", attributes = \"fields\" }]\n\n[[write-owners]]\nallowed-writers = [\"app\"]\ntargets = [\"fields\"]\n",
             (7, 12),
         ),
+        (
+            "[[write-owners]]\nallowed-writers = [{ modules = [\"app\"], exclude = [\"bad\"] }]\ntargets = [\"bad\"]\n",
+            (3, 12),
+        ),
+        (
+            "[[write-owners]]\nallowed-writers = [{ modules = [\"app\"], exclude = [\"bad\"] }]\ntargets = [{ classes = \"app.Store\", attributes = \"*\", exclude = [\"bad\"] }]\n",
+            (3, 66),
+        ),
     ];
     for (config, (line, col)) in cases {
         p.write("heki.toml", config);
