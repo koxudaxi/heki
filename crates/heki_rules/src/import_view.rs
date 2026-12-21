@@ -226,7 +226,7 @@ fn site_report(
             (Answer::Open, _) => None,
             (_, Spelling::Absolute) => Some("absolute"),
             (_, Spelling::Relative) => Some("relative"),
-            (_, Spelling::Mixed(_)) => Some("mixed"),
+            (_, Spelling::Mixed(_) | Spelling::Ambiguous(_)) => Some("mixed"),
         },
         timing: match site.timing {
             Answer::Known(t) => Some(t.as_str()),

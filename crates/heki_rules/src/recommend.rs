@@ -817,7 +817,10 @@ fn analyze_reading_unused(
         for u in unmatched {
             let fails = match unmatched_mode {
                 Some(heki_env::UnmatchedEntries::Error) => true,
-                None => u.fails_by_default(),
+                None => {
+                    u.fails_by_default()
+                        && matches!(u.kind.as_str(), "import-boundaries" | "effect-boundaries")
+                }
                 _ => false,
             };
             if !fails {

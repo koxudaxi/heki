@@ -3293,6 +3293,7 @@ fn ambiguous_dynamic_spelling_unresolved_hook_chained_read_and_reach_spelling_st
 [[tool.heki.import-boundaries]]
 name = "rel-only"
 importers = ["relpkg.*"]
+allow-imports = ["<stdlib>"]
 relative-imports = ["relpkg.sub"]
 
 [[tool.heki.import-boundaries]]
@@ -3315,6 +3316,7 @@ module-reads = "report"
 [[tool.heki.import-boundaries]]
 name = "reach-rel"
 importers = ["rpkg.use"]
+forbid-imports = ["json"]
 relative-imports = ["rpkg"]
 reach = "import-time"
 "#,

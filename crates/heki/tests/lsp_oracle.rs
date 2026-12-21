@@ -19684,7 +19684,7 @@ fn steps_module_reads() -> Vec<Step> {
                     "pkg/mr_pkg/hook.py",
                     "def lookup(name):\n    return 3\n".to_owned(),
                 ),
-                Action::Edit(
+                Action::Save(
                     "pkg/mr_pkg/__init__.py",
                     "from .hook import lookup as __getattr__\n".to_owned(),
                 ),
@@ -19694,7 +19694,7 @@ fn steps_module_reads() -> Vec<Step> {
         Step::new(
             "the aliased __getattr__ hook is removed again",
             vec![
-                Action::Edit("pkg/mr_pkg/__init__.py", String::new()),
+                Action::Save("pkg/mr_pkg/__init__.py", String::new()),
                 Action::Delete("pkg/mr_pkg/hook.py"),
             ],
         )

@@ -72,32 +72,51 @@ impl<'c> ImportPolicy<'c> {
         if importers.is_empty() || targets.is_empty() {
             return false;
         }
-        let mut checks = 0usize;
+        let mut remaining = MAX_POLICY_PAIR_CHECKS;
         for c in 0..self.contracts.contracts.len() {
-            let mut checked_any = false;
-            let mut all_covered = true;
-            'outer: for &imp in importers {
-                let imp_judged_by_c = self.contracts.judging(imp).contains(&c);
-                for &tgt in targets {
-                    checks += 1;
-                    if checks > MAX_POLICY_PAIR_CHECKS {
-                        return true;
-                    }
-                    if !effective_candidate.forbids(imp, tgt) {
-                        continue;
-                    }
-                    checked_any = true;
-                    if !imp_judged_by_c || !self.contract_forbids(c, imp, tgt) {
-                        all_covered = false;
-                        break 'outer;
-                    }
-                }
-            }
-            if all_covered && checked_any {
-                return true;
+            match self.contract_covers_pairs(
+                c,
+                importers,
+                targets,
+                effective_candidate,
+                &mut remaining,
+            ) {
+                Some(true) => return true,
+                Some(false) => {}
+                None => return true,
             }
         }
         false
+    }
+
+    /// Check whether contract `c` covers every `(imp, tgt)` pair forbidden by `effective_candidate`,
+    /// returning `None` if `remaining` pair-check budget is exhausted.
+    fn contract_covers_pairs(
+        &self,
+        c: usize,
+        importers: &[&str],
+        targets: &[&str],
+        effective_candidate: &Self,
+        remaining: &mut usize,
+    ) -> Option<bool> {
+        let mut checked = 0usize;
+        for &imp in importers {
+            let imp_judged = self.contracts.judging(imp).contains(&c);
+            for &tgt in targets {
+                if *remaining == 0 {
+                    return None;
+                }
+                *remaining -= 1;
+                if !effective_candidate.forbids(imp, tgt) {
+                    continue;
+                }
+                checked += 1;
+                if !imp_judged || !self.contract_forbids(c, imp, tgt) {
+                    return Some(false);
+                }
+            }
+        }
+        Some(checked > 0)
     }
 }
 
