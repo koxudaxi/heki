@@ -65,11 +65,12 @@ struct Doc {
     version: i32,
 }
 
-/// The diagnostics last published for a file, and the version of the document they were
-/// computed on (`None`: the file on the disk). Their fixes and suppressions are edits of that
-/// text only.
+/// The diagnostics last published for a file, and the version and buffer identity of the
+/// document they were computed on (`None`: the file on the disk). Their fixes and suppressions
+/// are edits of that exact buffer only.
 struct Published {
     version: Option<i32>,
+    text: Option<Arc<String>>,
     diags: Vec<Diagnostic>,
 }
 
@@ -293,15 +294,12 @@ struct State {
     generation: FxHashMap<PathBuf, u64>,
     /// Documents with a `didChange` edit still waiting for its debounce delay.
     debouncing: BTreeSet<PathBuf>,
-    /// Monotonic counter incremented when a folder loads, a file is removed or marked
-    /// unreadable, or an analysis changes dependents, rechecked files, summaries, or
-    /// declarations.
+    /// Monotonic counter bumped when a load, removal, unreadable replacement, or analysis
+    /// changes indexed facts or queued dependents.
     index_rev: u64,
-    /// Flushed or directly handled documents mapped to `index_rev` when the triggering
-    /// operation finished, so their retained debounce timer is a no-op unless `index_rev` moves.
+    /// Flushed documents mapped to `index_rev` after the triggering operation finished.
     flushed_rev: FxHashMap<PathBuf, u64>,
-    /// Latest debounce generation already analyzed by a flush or timer for each document, so
-    /// consecutive snapshots capturing the same edit skip duplicate work.
+    /// Latest debounce generation already analyzed for each document.
     flushed_gen: FxHashMap<PathBuf, u64>,
 }
 
@@ -656,19 +654,17 @@ impl State {
         self.reanalyze(path, &text).into_iter().collect()
     }
 
-    /// Cancel any pending debounced analysis of `path`.
+    /// Cancel any pending debounced analysis of `path`. `flushed_gen` stays until the close's
+    /// own analysis turn so earlier queued snapshots still deduplicate the same generation.
     fn clear_debounce(&mut self, path: &Path) {
         self.debouncing.remove(path);
         self.flushed_rev.remove(path);
-        self.flushed_gen.remove(path);
         if let Some(g) = self.generation.get_mut(path) {
             *g += 1;
         }
     }
 
-    /// Capture the open documents and every document waiting for its debounce delay together
-    /// with its generation so a save, watched-file change, or close analyzes the project state
-    /// as it was when that notification arrived.
+    /// Capture open documents and debouncing `(path, generation)` entries at arrival.
     fn snapshot_flush(&self) -> FlushSnapshot {
         let debouncing = self
             .debouncing
@@ -681,8 +677,8 @@ impl State {
         }
     }
 
-    /// Temporarily swap `self.docs` with `docs` for the duration of an analysis and its failure
-    /// recovery, restoring the live documents even if the analysis panics.
+    /// Temporarily swap `self.docs` with `docs` through analysis and failure recovery,
+    /// restoring the live documents even if the analysis panics.
     fn with_docs<R>(
         &mut self,
         mut docs: FxHashMap<PathBuf, Doc>,
@@ -696,11 +692,10 @@ impl State {
         f(guard.state)
     }
 
-    /// Analyze every document from `debouncing` whose captured generation has not been analyzed
-    /// yet (other than those `skip` names) so their summaries enter the index before a save,
-    /// watched-file change, or close runs. Captured documents whose generation is still current
-    /// keep their debounce timer so an intervening `didOpen` or index change still rechecks them,
-    /// while recording `index_rev` afterward via [`Self::record_flushed`] avoids duplicate work.
+    /// Analyze debouncing documents whose captured generation has not been analyzed yet (other
+    /// than `skip`) before a save, watched-file change, or close runs. Still-current entries keep
+    /// their debounce timer so later index changes recheck them; [`Self::record_flushed`] skips
+    /// duplicate work when `index_rev` has not moved.
     fn flush_debouncing(
         &mut self,
         debouncing: &[(PathBuf, u64)],
@@ -727,8 +722,8 @@ impl State {
         out
     }
 
-    /// Record the current `index_rev` for documents already analyzed or handled by a save,
-    /// watched-file change, or close so their retained debounce timer skips duplicate work.
+    /// Record `index_rev` for flushed documents so their retained debounce timer skips duplicate
+    /// work when nothing changed.
     fn record_flushed(&mut self, flushed: Vec<PathBuf>) {
         for path in flushed {
             self.flushed_rev.insert(path, self.index_rev);
@@ -820,7 +815,7 @@ impl State {
             match self.source_of(&path) {
                 Source::Text(text) => pubs.extend(self.reanalyze_except(&path, &text, &loaded)),
                 gone_or_unreadable => {
-                    self.index_rev += 1;
+                    let gone = matches!(gone_or_unreadable, Source::Gone);
                     let read = run_reader(&self.docs, &self.deleted);
                     let texts = RunTexts::new(&read);
                     // A file that is not text in its encoding keeps its report, as in
@@ -829,17 +824,19 @@ impl State {
                         .and_then(|o| self.folders[o].workspace.as_ref())
                         .map(|ws| file_report(ws, &path, &gone_or_unreadable))
                         .unwrap_or_default();
+                    let mut changed = false;
                     for i in folders {
                         let folder = &mut self.folders[i];
                         let ws = folder.workspace.as_mut().expect("it accepts the file");
-                        let affected = if matches!(gone_or_unreadable, Source::Gone) {
-                            ws.remove(&path, &texts)
-                        } else {
-                            ws.unreadable(&path, &texts)
-                        };
+                        let (affected, ws_changed) =
+                            replace_gone_or_unreadable(ws, &path, gone, &texts);
+                        changed |= ws_changed;
                         folder.pending.extend(affected);
                         folder.pending.remove(&path);
                         folder.rechecked.remove(&path);
+                    }
+                    if changed {
+                        self.index_rev += 1;
                     }
                     pubs.extend(if report.is_empty() {
                         clear(&mut self.diags, &self.docs, &path)
@@ -969,7 +966,6 @@ impl State {
             .map(|ws| file_report(ws, path, &disk))
             .unwrap_or_default();
         let was_open = closed_doc.is_some();
-        let mut queued = false;
         let mut index_changed = false;
         {
             let read = run_reader(&self.docs, &self.deleted);
@@ -982,8 +978,6 @@ impl State {
                 }) else {
                     continue;
                 };
-                // The run ends before the re-analyses it queued.
-                queued = true;
                 match &disk {
                     Source::Text(on_disk) => {
                         let outcome = ws.edit(path, on_disk, &texts);
@@ -998,17 +992,16 @@ impl State {
                         folder.pending.extend(outcome.affected);
                         folder.rechecked.extend(outcome.rechecked);
                     }
-                    Source::Unreadable(_) => {
-                        index_changed = true;
-                        let affected = ws.unreadable(path, &texts);
+                    Source::Unreadable(_) | Source::Gone => {
+                        let gone = matches!(&disk, Source::Gone);
+                        let (affected, changed) =
+                            replace_gone_or_unreadable(ws, path, gone, &texts);
+                        index_changed |= changed;
                         folder.pending.extend(affected);
-                    }
-                    Source::Gone => {
-                        index_changed = true;
-                        let affected = ws.remove(path, &texts);
-                        folder.pending.extend(affected);
-                        folder.pending.remove(path);
-                        folder.rechecked.remove(path);
+                        if gone {
+                            folder.pending.remove(path);
+                            folder.rechecked.remove(path);
+                        }
                     }
                 }
             }
@@ -1017,7 +1010,7 @@ impl State {
             self.folders.iter().any(|f| f.accepts(path))
                 && !matches!(&disk, Source::Text(on_disk) if *doc.text == *on_disk)
         });
-        if queued || was_dirty {
+        if index_changed || was_dirty {
             if index_changed {
                 self.index_rev += 1;
             }
@@ -1027,6 +1020,7 @@ impl State {
             pubs.extend(self.flush_pending());
             self.record_flushed(flushed.flushed);
         }
+        self.flushed_gen.remove(path);
         self.diags.remove(path);
         if report.is_empty() {
             pubs.push(Publish {
@@ -1047,6 +1041,33 @@ impl State {
         }
         (pubs, Vec::new())
     }
+}
+
+/// Remove `path` (`gone`) or mark it unreadable in `ws`, returning the affected files and
+/// whether the workspace index changed.
+fn replace_gone_or_unreadable(
+    ws: &mut Workspace,
+    path: &Path,
+    gone: bool,
+    texts: &RunTexts<'_>,
+) -> (Vec<PathBuf>, bool) {
+    let was_indexed = ws.indexed().any(|p| p == path);
+    let affected = if gone {
+        ws.remove(path, texts)
+    } else {
+        ws.unreadable(path, texts)
+    };
+    let changed = if gone {
+        was_indexed
+    } else {
+        let stats = ws.stats();
+        !was_indexed
+            || !affected.is_empty()
+            || stats.last_summary_changed
+            || stats.last_decls_changed
+            || stats.last_structure_changed
+    };
+    (affected, changed)
 }
 
 /// The text of a related file: the open document or deletion `texts` holds, else the disk,
@@ -1180,10 +1201,19 @@ fn publish(
             .map(|d| convert::diagnostic(d, &own, texts))
             .collect()
     };
-    // Analyses run on the documents as they are under the state lock, so the version now is the
-    // version analyzed.
-    let version = docs.get(path).map(|d| d.version);
-    published.insert(path.to_path_buf(), Published { version, diags });
+    // Analyses run on the documents as they are under the state lock, so the version and buffer
+    // identity now are those analyzed.
+    let doc = docs.get(path);
+    let version = doc.map(|d| d.version);
+    let text = doc.map(|d| Arc::clone(&d.text));
+    published.insert(
+        path.to_path_buf(),
+        Published {
+            version,
+            text,
+            diags,
+        },
+    );
     Some(Publish {
         path: path.to_path_buf(),
         uri,
@@ -1467,7 +1497,11 @@ impl LanguageServer for Backend {
 
     async fn initialized(&self, _: InitializedParams) {
         let work = Work::start(&self.activity);
-        if lock(&self.state).watch_files {
+        let (watch_files, docs) = {
+            let st = lock(&self.state);
+            (st.watch_files, st.docs.clone())
+        };
+        if watch_files {
             // Files created, changed, or deleted outside the editor (`git checkout`, code
             // generators) reach the index through these events. A client that refuses the
             // registration sends none; its documents are still analyzed.
@@ -1479,10 +1513,12 @@ impl LanguageServer for Backend {
             });
         }
         let started = Instant::now();
-        let ((pubs, errors, indexed), gate) = Self::blocking(&work, &self.state, |st| {
-            let (pubs, errors, indexed) = st.load_all();
-            let (pubs, errors) = st.show_failures((pubs, errors));
-            (pubs, errors, indexed)
+        let ((pubs, errors, indexed), gate) = Self::blocking(&work, &self.state, move |st| {
+            st.with_docs(docs, |st| {
+                let (pubs, errors, indexed) = st.load_all();
+                let (pubs, errors) = st.show_failures((pubs, errors));
+                (pubs, errors, indexed)
+            })
         })
         .await;
         if let Some(n) = indexed {
@@ -1654,9 +1690,15 @@ impl LanguageServer for Backend {
             let (Some(doc), Some(published)) = (st.docs.get(&path), st.diags.get(&path)) else {
                 return Ok(None);
             };
-            // Edits computed on another version of the document (an edit is waiting for its
-            // debounced analysis) would land on the wrong text.
-            if published.version != Some(doc.version) {
+            // Edits computed on another version or instance of the document (an edit is waiting
+            // for its debounced analysis, or the document was reopened) would land on the wrong
+            // text.
+            if published.version != Some(doc.version)
+                || !published
+                    .text
+                    .as_ref()
+                    .is_some_and(|t| Arc::ptr_eq(t, &doc.text))
+            {
                 return Ok(None);
             }
             let lines = LineIndex::from_source(&doc.text);
