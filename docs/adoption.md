@@ -1058,7 +1058,8 @@ exact ones that are not opt-in do ([Getting Started](getting-started.md#run-it) 
   exception. `MUT109` is now `MUT208` and the old code is no alias, so an entry with rule `MUT109`
   no longer matches: its report counts as a regression. Change `rule_code = "MUT109"` to
   `"MUT208"` in those entries, or record the baseline anew.
-- `heki check --fix` applies the proven fixes of `OPT101` and `OPT102` by default, as in 0.1.
+- `heki check --fix` applied the proven fixes of `OPT101` and `OPT102` by default, as in 0.1,
+  until 0.35 ([From heki 0.35 and earlier](#from-heki-035-and-earlier)).
 
 ### From heki 0.2 and 0.3
 
@@ -1130,6 +1131,21 @@ Two contract defaults changed, so a configuration can report more than before:
 - An entry naming only a package whose `__init__.py` holds no code (`importers = ["pkg.plugins"]`
   over an empty `pkg/plugins/__init__.py`) names nothing: it never named the modules below the
   package. `pkg.plugins.*` names the package and those modules.
+
+### From heki 0.35 and earlier
+
+The rules that report slower code are opt-in, so a run without a selection shows fewer reports
+and applies none of their fixes:
+
+- `OPT101`, `OPT102`, `OPT113`, and `DATA101` ran by default up to 0.35. To keep them, name them:
+  `extend-select = ["OPT101", "OPT102", "OPT113", "DATA101"]` under `[tool.heki.lint]`, or
+  `--extend-select OPT101,OPT102,OPT113,DATA101`. A prefix (`OPT`, `DATA`) or `ALL` does not
+  select them ([Rule selection](configuration.md#rule-selection-toolhekilint)).
+- `heki check --fix` applies the rewrites of `OPT101` and `OPT102` only when the selection names
+  them.
+- A baseline's entries of these rules match no report while the rules do not run:
+  `heki check` notes that each can shrink, and `heki baseline upgrade` removes them. To keep the
+  entries, select the rules before you run the upgrade.
 
 ## Effect snapshots (`MUT103`)
 

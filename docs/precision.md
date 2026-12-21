@@ -45,13 +45,13 @@ def fetch(url, refresh):
 
 ```console
 $ heki check .
-Checked 1 file(s) (3 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
+Checked 1 file(s) (3 function(s)) with 8 rule(s) for changes to objects other code holds and blocking calls and other side effects: no reports.
 Not shown: 1 heuristic report(s), which may be wrong about the code (`--heuristic` lists them).
 ...
 $ heki check --heuristic .
 app.py:11:12: EFF101 (async-blocking-call) [warning, heuristic] `handler` reaches the blocking call `requests.get` on the event loop
 ...
-Checked 1 file(s) (3 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no errors, 1 warning(s) (1 heuristic).
+Checked 1 file(s) (3 function(s)) with 8 rule(s) for changes to objects other code holds and blocking calls and other side effects: no errors, 1 warning(s) (1 heuristic).
 
 heki check does not fail on 1 report(s) shown now: warnings. `fail-on = "warning"` in the lint settings makes them fail it.
 ...
@@ -68,7 +68,7 @@ async def handler(url, callback):
 
 ```console
 $ heki check --heuristic .
-Checked 1 file(s) (2 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
+Checked 1 file(s) (2 function(s)) with 8 rule(s) for changes to objects other code holds and blocking calls and other side effects: no reports.
 ...
 $ heki recommend .
 ...
@@ -326,19 +326,17 @@ Each checked report gets one class:
 | F (false) | The report is wrong about the code. |
 
 "Right about the code" is C, P, and B together; "real harm" is C and P. Real harm is published
-for each rule. It decides only whether an exact rule runs by default: it does when its share of
-real harm is worth the line it prints, and is opt-in otherwise. For the `OPT` rules the share is
-that of their exact reports in their certification runs ([Harm of the exact
-reports](#harm-of-the-exact-reports)):
+for each rule. It decides only whether an exact rule that reports a bug, or I/O repeated in a
+loop, runs by default: it does when its share of real harm is worth the line it prints, and is
+opt-in otherwise.
 
-- The six size-dependent rules are opt-in: their rewrites are proven, but of their exact reports
-  only 2 of the 203 the census classified, and 1 of the 233 of the holdout run, were of real
-  harm.
-- `OPT101` and `OPT102` run by default although none of their exact reports was: their rewrite
-  is faster for every input and the default `heki check --fix` applies it
-  ([Fixes and Safety](fixes.md)), so a report is a fix, not only a line to read.
-- `OPT113` runs by default on its own share: 2 of its 8 census reports, and none of its 6
-  holdout reports.
+- `DATA101` and the `OPT` rules are opt-in whatever their share. They report code that is slower
+  in memory and gives the same result, and a run without configuration reports bugs and I/O
+  repeated in a loop. With one of them selected, `heki check --fix` applies its proven rewrites
+  ([Fixes and Safety](fixes.md)). For the `OPT` rules the share is that of their exact reports in
+  their certification runs ([Harm of the exact reports](#harm-of-the-exact-reports)): of the
+  exact reports of the six size-dependent rules, only 2 of the 203 the census classified, and 1
+  of the 233 of the holdout run, were of real harm.
 - A rule with fewer than 10 exact reports in its certification runs by default on the real bugs
   it found instead: [Rare failures](#rare-failures).
 
