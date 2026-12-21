@@ -23,6 +23,9 @@ CHANGELOG a binary embeds (`heki version --changelog`) has the section `main` ge
   `docs/adoption.md` each ``heki==VERSION`` of a command (`uvx heki==0.6.0 check`) becomes the
   version (`build_docs.py --check` fails when one differs from the workspace version, or when
   another page pins ``heki==``);
+- `docs/adoption.md` and `docs/coding-agents.md`: the ref of each use of the GitHub Action
+  (``uses: koxudaxi/heki@v0.6.0``) becomes the release tag (`build_docs.py --check` fails when
+  one is another ref, or when another page uses the action);
 - with ``--changelog DATE``, `CHANGELOG.md`: the first ``## [VERSION] - Unreleased`` heading
   becomes ``## [VERSION] - DATE``, and the ``[VERSION]`` link, a compare that ends at ``HEAD``,
   ends at the release tag instead (a missing one compares the previous release with the tag, or
@@ -78,6 +81,11 @@ PACKAGE_PIN_DOCS = ("README.md", "docs/index.md", "docs/adoption.md", "docs/codi
 """The pages whose commands pin the release on PyPI (`uvx heki==0.6.0 check`)."""
 PACKAGE_PIN = re.compile(r"(?<![\w.-])heki==(?P<value>[0-9][0-9A-Za-z.+-]*[0-9A-Za-z])")
 """A ``heki==`` requirement; the version ends with a letter or digit, not a sentence's period."""
+
+ACTION_REF_DOCS = ("docs/adoption.md", "docs/coding-agents.md")
+"""The pages whose workflow examples use the GitHub Action (`action.yml`)."""
+ACTION_REF = re.compile(r"(?<![\w./-])koxudaxi/heki@(?P<value>[\w.+-]*\w)")
+"""The ref of a use of the action (``koxudaxi/heki@v0.6.0``), up to a sentence's period."""
 
 WORKSPACE_VERSION = "Cargo.toml `workspace.package.version`"
 
@@ -314,6 +322,11 @@ def package_pins(root: Path = ROOT) -> dict[str, list[str]]:
     return pinned_versions(PACKAGE_PIN, PACKAGE_PIN_DOCS, root)
 
 
+def action_refs(root: Path = ROOT) -> dict[str, list[str]]:
+    """The refs the workflow examples of the pages use the action at (``v...``), by page."""
+    return pinned_versions(ACTION_REF, ACTION_REF_DOCS, root)
+
+
 def release_files(root: Path, version: str, changelog_date: str | None) -> dict[Path, str]:
     """The new text of every file the release changes, checked before anything is written."""
     texts = {
@@ -351,6 +364,9 @@ def release_files(root: Path, version: str, changelog_date: str | None) -> dict[
     for name in PACKAGE_PIN_DOCS:
         page = written.get(name) or (root / name).read_text(encoding="utf-8")
         written[name] = replace_every_value(page, PACKAGE_PIN, version, f"{name} `heki==` pin")
+    for name in ACTION_REF_DOCS:
+        page = written.get(name) or (root / name).read_text(encoding="utf-8")
+        written[name] = replace_every_value(page, ACTION_REF, f"v{version}", f"{name} action ref")
     if changelog_date is not None:
         repository = cargo["workspace"]["package"]["repository"].rstrip("/")
         changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")

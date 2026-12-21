@@ -375,7 +375,7 @@ The old violations go to the baseline file, which `CODEOWNERS` protects, not to 
 An agent copies the suppression comments it sees into new code, and silences a linter or a type
 checker with a `# noqa` or a `# type: ignore` as readily as heki.
 For pull requests without a baseline yet, `heki check --since origin/main` (or the 1-line GitHub
-Action `uses: koxudaxi/heki@v0`) automatically denies newly added inline suppression comments
+Action `uses: koxudaxi/heki@v0.35.0`) automatically denies newly added inline suppression comments
 (`# heki: ignore`, `# noqa`, `# type: ignore`, and other tools') on diff lines while leaving
 untouched legacy lines alone.
 For whole-repository enforcement,

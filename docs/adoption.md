@@ -781,7 +781,8 @@ the run now.
     # On pull requests, runs `heki check --since <base-sha>` automatically,
     # preserving cross-file analysis and blocking newly added inline suppressions
     # (`# heki: ignore`, `# noqa`, `# type: ignore`, ...) with no baseline needed.
-    - uses: koxudaxi/heki@v0
+    # The tag is the heki release the action runs (`with: version:` sets another).
+    - uses: koxudaxi/heki@v0.35.0
     ```
 
 === "GitHub Actions annotations"
@@ -826,7 +827,7 @@ SARIF, the upload step runs after a failed heki step too (`if: always()`), so th
 failing run are uploaded as well.
 
 On a pull request, a project with old findings can drop in a diff-only PR gate with zero baseline
-using `heki check --since <ref>` (or the `koxudaxi/heki@v0` GitHub Action above, which passes
+using `heki check --since <ref>` (or the `koxudaxi/heki@v0.35.0` GitHub Action above, which passes
 `--since` automatically on pull requests):
 
 ```console
