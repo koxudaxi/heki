@@ -1943,6 +1943,7 @@ fn absolute_config_outside_root_prints_single_leading_slash() {
     );
     let abs = cfg_dir.dir.join("c.toml");
     let abs_str = abs.to_str().unwrap();
+    let shown = common::report_path(&abs);
     let (code, stdout, stderr) = p.heki(&[
         "check",
         ".",
@@ -1952,7 +1953,7 @@ fn absolute_config_outside_root_prints_single_leading_slash() {
         "concise",
     ]);
     assert_eq!(code, 0, "{stdout}{stderr}");
-    let expected = format!("from {abs_str}:4; contract at {abs_str}:1");
+    let expected = format!("from {shown}:4; contract at {shown}:1");
     assert!(stderr.contains(&expected), "{stderr}");
-    assert!(!stderr.contains(&format!("/{abs_str}")), "{stderr}");
+    assert!(!stderr.contains(&format!("/{shown}")), "{stderr}");
 }

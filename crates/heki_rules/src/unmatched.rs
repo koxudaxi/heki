@@ -2599,10 +2599,20 @@ fn looks_like(word: &str, name: &str) -> bool {
 /// form: a module part (`pkg.mod:name`, `pkg:*`, `pkg.*:name`), an empty alternative of nested
 /// scopes (`f{,.*}`), every function of a module but its body (`pkg.mod:[!<]*`), or a scope
 /// naming lambdas or what a call passes (`pkg.mod:F(param)`).
+/// Where a removed form was read from in the loaded configuration files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FormSource {
+    path: std::path::PathBuf,
+    line: u32,
+    column: u32,
+    nested: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OldForm {
     pub kind: OldFormKind,
     pub entry: RemovedEntry,
+    pub(crate) source: Option<FormSource>,
 }
 
 /// The removed forms, by how each is written now.
@@ -2846,7 +2856,11 @@ const EXCEPTION_ENTRIES: &str = "lint.exceptions.entries";
 /// selector table count too ([`Key::written`]).
 pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     let mut out: Vec<OldForm> = Vec::new();
-    let mut push = |key: &str, entry: &str, form: NewForm, place: Option<EntryPlace>| {
+    let mut push = |key: &str,
+                    entry: &str,
+                    form: NewForm,
+                    place: Option<EntryPlace>,
+                    source: Option<FormSource>| {
         let removed = RemovedEntry {
             key: key.to_owned(),
             entry: entry.to_owned(),
@@ -2858,6 +2872,7 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
             out.push(OldForm {
                 kind: form.kind,
                 entry: removed,
+                source,
             });
         }
     };
@@ -2873,10 +2888,17 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
                     continue;
                 };
                 let (sources, position) = (&tables.sources, written.position);
+                let entry_at = sources.entry_at(kind, key.index, name, position);
                 let place = (sources.place(kind, key.index, name, position))
-                    .or_else(|| Some(&sources.entry_at(kind, key.index, name, position)?.1.place))
+                    .or_else(|| Some(&entry_at?.1.place))
                     .cloned();
-                push(key.context, written.text, form, place);
+                let source = entry_at.map(|(text, at)| FormSource {
+                    path: at.path.clone(),
+                    line: at.place.line,
+                    column: at.column,
+                    nested: text != written.text,
+                });
+                push(key.context, written.text, form, place, source);
             }
         }
     }
@@ -2906,6 +2928,7 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
             out.push(OldForm {
                 kind: form.kind,
                 entry,
+                source: None,
             });
         }
     }

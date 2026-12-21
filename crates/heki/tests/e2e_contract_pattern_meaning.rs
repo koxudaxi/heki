@@ -1894,3 +1894,34 @@ fn glob_module_name_in_scopes_notes_class_bodies() {
     let (_, found) = run(&p, &rewritten);
     assert_eq!(found, [env("pkg/m.py", 7, "Store.save")]);
 }
+
+#[test]
+fn removed_form_uses_loaded_config_path_and_preserves_scalar_beside_selector() {
+    let parent = Project::new("pattern_meaning_external_rel_cfg");
+    parent
+        .write("sub/pyproject.toml", "[project]\nname = \"sub\"\n")
+        .write("sub/pkg/__init__.py", "")
+        .write("sub/pkg/m.py", "def run() -> None: ...\n")
+        .write(
+            "cfg.toml",
+            "\
+[[effect-boundaries]]
+scopes = [
+  \"f{,.*}\", { modules = [\"pkg\"], names = [
+    \"f{,.*}\"
+  ] }
+]
+forbid = [\"reads-environment\"]
+",
+        )
+        .write("sub/cfg.toml", "\n\n\n\n\n\n\n\n\n\n");
+    let (code, stdout, stderr) = parent.heki(&["check", "sub", "--config", "cfg.toml"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "error: cfg.toml:3:1: 1 configuration entry is written in a form heki no longer reads"
+        ),
+        "{stderr}"
+    );
+    assert!(stderr.contains("cfg.toml:3 `f{,.*}` -> `f.*`"), "{stderr}");
+}

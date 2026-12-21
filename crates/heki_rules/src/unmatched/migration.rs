@@ -3,7 +3,8 @@
 use super::{ModulePart, NESTED_ALTERNATIVE, NewForm, OldForm, OldFormKind};
 use crate::has_glob_syntax;
 use heki_env::{Docs, EntryPlace, Problem, RemovedEntry, Setting};
-use std::path::Path;
+use rustc_hash::FxHashMap;
+use std::path::{Path, PathBuf};
 
 /// `form` for `entry`, an entry that puts code in the `scopes` of an effect boundary, saying
 /// where its table checks the class bodies too. A class body was in no scope when the colon
@@ -43,18 +44,41 @@ pub(super) fn with_class_bodies(form: NewForm, entry: &str) -> NewForm {
 /// the first entries with how each is written now. `entries` lists every one.
 pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path>) -> Problem {
     let mut forms = forms;
+    // Index nested selector tables once per source file, using the loaded path rather than the
+    // displayed one so relative `--config` files outside `root` resolve correctly.
+    let mut wanted: FxHashMap<PathBuf, Vec<(u32, u32)>> = FxHashMap::default();
+    for source in forms
+        .iter()
+        .filter_map(|f| f.source.as_ref().filter(|s| s.nested))
+    {
+        wanted
+            .entry(source.path.clone())
+            .or_default()
+            .push((source.line, source.column));
+    }
+    let lookups: FxHashMap<PathBuf, Option<heki_env::problem::TableLookup>> = wanted
+        .into_iter()
+        .map(|(path, positions)| {
+            let lookup = heki_env::problem::TableLookup::open(&path, &positions);
+            (path, lookup)
+        })
+        .collect();
     // An entry the configuration keeps no place of (a scope of an inline-suppression table) is
     // found in the configuration file by its value: the n-th of one value at the n-th table
     // writing it.
     let mut located: Vec<(String, String)> = Vec::new();
-    for removed in forms.iter_mut().map(|f| &mut f.entry) {
-        if let Some(place) = removed.place.as_mut() {
-            let path = root.join(&place.file);
-            if let Some(line) =
-                heki_env::problem::find_value_in_table(&path, place.line, &removed.entry)
+    for form in &mut forms {
+        let removed = &mut form.entry;
+        if let Some(source) = form.source.as_ref().filter(|s| s.nested) {
+            if let (Some(Some(lookup)), Some(place)) =
+                (lookups.get(&source.path), removed.place.as_mut())
+                && let Some(line) = lookup.line_of_value(source.line, source.column, &removed.entry)
             {
                 place.line = line;
             }
+            continue;
+        }
+        if removed.place.is_some() {
             continue;
         }
         let (table, key) = removed.key.rsplit_once('.').unwrap_or_default();
@@ -89,8 +113,15 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
         "{count} configuration {entries} {are} written in a form heki no longer reads"
     ))
     .docs(Docs::MigratingContracts);
-    if let Some(place) = forms.iter().find_map(|f| f.entry.place.as_ref()) {
-        problem = problem.at(&root.join(&place.file), place.line, 1);
+    if let Some((form, place)) = forms
+        .iter()
+        .find_map(|f| f.entry.place.as_ref().map(|p| (f, p)))
+    {
+        let path = form
+            .source
+            .as_ref()
+            .map_or_else(|| root.join(&place.file), |s| s.path.clone());
+        problem = problem.at(&path, place.line, 1);
     }
     let mut kinds: Vec<OldFormKind> = forms.iter().map(|f| f.kind).collect();
     kinds.sort_unstable();

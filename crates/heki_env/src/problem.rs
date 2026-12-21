@@ -604,86 +604,152 @@ pub(crate) fn tables_at(item: &toml_edit::Item) -> Vec<(&dyn toml_edit::TableLik
         .collect()
 }
 
-/// The span of `value` in `item`: the item itself, an entry of its array, or a value inside an
-/// inline table or array of tables.
+/// The span of `value` in `item`, preferring a direct string element of an array over a value
+/// inside an inline table element of the same array.
 fn value_span(item: &toml_edit::Item, value: &str) -> Option<Range<usize>> {
     if let Some(item) = item.as_value() {
-        return value_span_in(item, value);
+        return direct_value_span(item, value).or_else(|| nested_value_span(item, value));
     }
-    let tables = item.as_array_of_tables()?;
-    tables
-        .iter()
-        .find_map(|t| t.iter().find_map(|(_, item)| value_span(item, value)))
+    if let Some(tables) = item.as_array_of_tables() {
+        return tables.iter().find_map(|t| table_value_span(t, value));
+    }
+    table_value_span(item.as_table()?, value)
 }
 
-fn value_span_in(item: &toml_edit::Value, value: &str) -> Option<Range<usize>> {
+fn table_value_span(table: &dyn toml_edit::TableLike, value: &str) -> Option<Range<usize>> {
+    table.iter().find_map(|(_, item)| value_span(item, value))
+}
+
+fn direct_value_span(item: &toml_edit::Value, value: &str) -> Option<Range<usize>> {
     if item.as_str() == Some(value) {
         return item.span();
     }
-    if let Some(array) = item.as_array() {
-        return array.iter().find_map(|v| value_span_in(v, value));
-    }
-    item.as_inline_table()?
+    item.as_array()?
         .iter()
-        .find_map(|(_, v)| value_span_in(v, value))
+        .find(|v| v.as_str() == Some(value))
+        .and_then(toml_edit::Value::span)
 }
 
-/// The line (1-based) of the string `value` inside the table entry starting on `line` of `path`.
-pub fn find_value_in_table(path: &Path, line: u32, value: &str) -> Option<u32> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let doc = toml_edit::Document::parse(&text).ok()?;
-    let starts = LineStarts::of(&text);
-    let span = find_in_table(doc.as_table(), &starts, &text, line, value)?;
-    Some(starts.line_column(&text, span.start).0)
+fn nested_value_span(item: &toml_edit::Value, value: &str) -> Option<Range<usize>> {
+    if let Some(array) = item.as_array() {
+        return array.iter().find_map(|v| nested_value_span(v, value));
+    }
+    table_value_span(item.as_inline_table()?, value)
 }
 
-fn find_in_table(
+/// Values inside specific table entries of a parsed configuration file, indexed in one pass so
+/// callers never reparse the file per entry.
+pub struct TableLookup {
+    tables: std::collections::HashMap<(u32, u32), std::collections::HashMap<String, u32>>,
+}
+
+impl TableLookup {
+    /// Index string values (and their first 1-based line) inside each table entry starting at
+    /// one of `wanted` (`(line, column)`, 1-based) in `path`.
+    pub fn open(path: &Path, wanted: &[(u32, u32)]) -> Option<Self> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let doc = toml_edit::Document::parse(&text).ok()?;
+        let starts = LineStarts::of(&text);
+        let wanted: std::collections::HashSet<(u32, u32)> = wanted.iter().copied().collect();
+        let mut tables = std::collections::HashMap::new();
+        index_tables(doc.as_table(), &starts, &text, &wanted, &mut tables);
+        Some(Self { tables })
+    }
+
+    /// The first 1-based line of `value` inside the table entry starting at `(line, column)`.
+    pub fn line_of_value(&self, line: u32, column: u32, value: &str) -> Option<u32> {
+        self.tables.get(&(line, column))?.get(value).copied()
+    }
+}
+
+fn index_tables(
     table: &dyn toml_edit::TableLike,
     starts: &LineStarts,
     text: &str,
-    line: u32,
-    value: &str,
-) -> Option<Range<usize>> {
-    table.iter().find_map(|(_, item)| {
+    wanted: &std::collections::HashSet<(u32, u32)>,
+    out: &mut std::collections::HashMap<(u32, u32), std::collections::HashMap<String, u32>>,
+) {
+    for (_, item) in table.iter() {
         if let Some(v) = item.as_value() {
-            return find_in_value(v, starts, text, line, value);
+            index_value_tables(v, starts, text, wanted, out);
+        } else if let Some(tables) = item.as_array_of_tables() {
+            for t in tables {
+                record_table(t, t.span(), starts, text, wanted, out);
+                index_tables(t, starts, text, wanted, out);
+            }
+        } else if let Some(t) = item.as_table() {
+            index_tables(t, starts, text, wanted, out);
         }
-        if let Some(tables) = item.as_array_of_tables() {
-            return tables.iter().find_map(|t| {
-                let at_line = t
-                    .span()
-                    .is_some_and(|s| starts.line_column(text, s.start).0 == line);
-                if at_line {
-                    t.iter().find_map(|(_, item)| value_span(item, value))
-                } else {
-                    find_in_table(t, starts, text, line, value)
-                }
-            });
-        }
-        find_in_table(item.as_table()?, starts, text, line, value)
-    })
+    }
 }
 
-fn find_in_value(
-    item: &toml_edit::Value,
+fn index_value_tables(
+    value: &toml_edit::Value,
     starts: &LineStarts,
     text: &str,
-    line: u32,
-    value: &str,
-) -> Option<Range<usize>> {
-    if let Some(array) = item.as_array() {
-        return array
-            .iter()
-            .find_map(|v| find_in_value(v, starts, text, line, value));
+    wanted: &std::collections::HashSet<(u32, u32)>,
+    out: &mut std::collections::HashMap<(u32, u32), std::collections::HashMap<String, u32>>,
+) {
+    if let Some(array) = value.as_array() {
+        for v in array {
+            index_value_tables(v, starts, text, wanted, out);
+        }
+    } else if let Some(table) = value.as_inline_table() {
+        record_table(table, table.span(), starts, text, wanted, out);
+        index_tables(table, starts, text, wanted, out);
     }
-    let table = item.as_inline_table()?;
-    let at_line = table
-        .span()
-        .is_some_and(|s| starts.line_column(text, s.start).0 == line);
-    if at_line {
-        return value_span_in(item, value);
+}
+
+fn record_table(
+    table: &dyn toml_edit::TableLike,
+    span: Option<Range<usize>>,
+    starts: &LineStarts,
+    text: &str,
+    wanted: &std::collections::HashSet<(u32, u32)>,
+    out: &mut std::collections::HashMap<(u32, u32), std::collections::HashMap<String, u32>>,
+) {
+    if let Some(at) = span.map(|s| starts.line_column(text, s.start))
+        && wanted.contains(&at)
+    {
+        let mut values = std::collections::HashMap::new();
+        collect_table_strings(table, starts, text, &mut values);
+        out.insert(at, values);
     }
-    find_in_table(table, starts, text, line, value)
+}
+
+fn collect_table_strings(
+    table: &dyn toml_edit::TableLike,
+    starts: &LineStarts,
+    text: &str,
+    out: &mut std::collections::HashMap<String, u32>,
+) {
+    for (_, item) in table.iter() {
+        if let Some(v) = item.as_value() {
+            collect_value_strings(v, starts, text, out);
+        } else if let Some(t) = item.as_table() {
+            collect_table_strings(t, starts, text, out);
+        }
+    }
+}
+
+fn collect_value_strings(
+    value: &toml_edit::Value,
+    starts: &LineStarts,
+    text: &str,
+    out: &mut std::collections::HashMap<String, u32>,
+) {
+    if let Some(s) = value.as_str() {
+        if let Some(span) = value.span() {
+            let line = starts.line_column(text, span.start).0;
+            out.entry(s.to_owned()).or_insert(line);
+        }
+    } else if let Some(array) = value.as_array() {
+        for v in array {
+            collect_value_strings(v, starts, text, out);
+        }
+    } else if let Some(table) = value.as_inline_table() {
+        collect_table_strings(table, starts, text, out);
+    }
 }
 
 /// Whether the setting `table` is an array of tables (`[[tool.heki.write-owners]]`): a contract
@@ -812,6 +878,17 @@ targets = [\"pkg.m.Store.data\"]
 
 [[tool.heki.write-owners.allowed-writers]]
 modules = [\"pkg.[also-bad\"]
+
+[[tool.heki.write-owners]]
+name = \"dotted\"
+
+[[tool.heki.write-owners.targets]]
+classes.modules = [\"shop\"]
+classes.exclude = [\"shop:run\"]
+key = \"shop:run\"
+
+[[tool.heki.effect-boundaries]]
+scopes = [{ modules = [\"shop.core\"] }, \"shop.core\"]
 ";
         let in_selector = |context: &str, value: &str| {
             let setting = Setting::of_context(context, Some(value));
@@ -830,12 +907,19 @@ modules = [\"pkg.[also-bad\"]
             in_selector("write-owners.allowed-writers", "pkg.[also-bad"),
             Some((13, 12))
         );
+        assert_eq!(
+            in_selector("write-owners.targets", "shop:run"),
+            Some((20, 20))
+        );
+        assert_eq!(
+            in_selector("effect-boundaries.scopes", "shop.core"),
+            Some((24, 40))
+        );
     }
 
     #[test]
-    fn find_value_in_table_finds_nested_entries() {
-        let dir =
-            std::env::temp_dir().join(format!("heki_find_value_in_table_{}", std::process::id()));
+    fn table_lookup_finds_nested_entries_by_exact_start() {
+        let dir = std::env::temp_dir().join(format!("heki_table_lookup_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join("pyproject.toml");
         std::fs::write(
@@ -858,6 +942,14 @@ exclude = [
   \"pkg.m:write\"
 ]
 
+[[tool.heki.write-owners]]
+name = \"dotted\"
+
+[[tool.heki.write-owners.targets]]
+classes.modules = [\"shop\"]
+classes.exclude = [\"shop:run\"]
+key = \"shop:run\"
+
 [tool.heki.groups]
 g = { reason = \"old\", entries = [
   { modules = [\"pkg\"], exclude = [
@@ -867,10 +959,14 @@ g = { reason = \"old\", entries = [
 ",
         )
         .unwrap();
-        assert_eq!(find_value_in_table(&file, 4, "pkg.m:run"), Some(5));
-        assert_eq!(find_value_in_table(&file, 12, "pkg.m:write"), Some(15));
-        assert_eq!(find_value_in_table(&file, 20, "pkg.m:grouped"), Some(21));
-        assert_eq!(find_value_in_table(&file, 4, "pkg.m:missing"), None);
+        let wanted = [(4, 24), (12, 1), (21, 1), (28, 3)];
+        let lookup = TableLookup::open(&file, &wanted).unwrap();
+        assert_eq!(lookup.line_of_value(4, 24, "pkg.m:run"), Some(5));
+        assert_eq!(lookup.line_of_value(12, 1, "pkg.m:write"), Some(15));
+        assert_eq!(lookup.line_of_value(21, 1, "shop:run"), Some(23));
+        assert_eq!(lookup.line_of_value(28, 3, "pkg.m:grouped"), Some(29));
+        assert_eq!(lookup.line_of_value(4, 24, "pkg.m:missing"), None);
+        assert_eq!(lookup.line_of_value(4, 3, "pkg.m:run"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
