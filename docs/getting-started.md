@@ -101,17 +101,19 @@ when that takes more than a second), and writes:
   `# heki: ignore[...]`, bare `# noqa`, and `# noqa` lists naming heki rules, with a commented
   example for replacing it with `{ deny = "all" }` to also audit other-tool-only lists such as
   `# noqa: E501` and `# type: ignore`).
-- With `--contracts high` (experimental), up to three coarse `effect-boundaries` contracts
-  `heki recommend` marks ready, enabled with their `message`. These are the coarse boundary
-  contracts the code keeps with high confidence. Fine-grained ownership candidates
-  (`write-owners`, `read-owners`, `call-owners`) are left out of `heki.toml` by default; the
-  summary points to `heki recommend` to inspect them, and `--contracts all` opts into enabling
-  every ready contract across all four kinds. When an enabled contract names a module by the name
-  the source roots `heki recommend` proposes give it, `src` is enabled with them. Otherwise `src`
-  stays commented out with the other keys. The baseline holds what `heki check` reports with the
-  configuration written, including any pre-existing `# heki: ignore[...]` comments.
+- With `--contracts high` (experimental), up to three coarse `effect-boundaries` and
+  `import-boundaries` contracts `heki recommend` marks ready, enabled with their `message`. These
+  are the coarse boundary contracts the code keeps with high confidence. Fine-grained ownership
+  candidates (`write-owners`, `read-owners`, `call-owners`) are left out of `heki.toml` by
+  default; the summary points to `heki recommend` to inspect them, and `--contracts all` opts into
+  enabling every ready contract across all five kinds. When an enabled contract names a module by
+  the name the source roots `heki recommend` proposes give it, `src` is enabled with them.
+  Otherwise `src` stays commented out with the other keys. The baseline holds what `heki check`
+  reports with the configuration written, including any pre-existing `# heki: ignore[...]`
+  comments.
 - The other coarse keys `heki recommend` proposes (experimental), commented out, with up to three
-  `effect-boundaries` candidates: those commented keys change nothing until you remove their `#`.
+  `effect-boundaries` and `import-boundaries` candidates: those commented keys change nothing
+  until you remove their `#`.
   (The `[lint]` `inline-suppressions = "report"` audit above is active immediately.)
   `--no-recommend` leaves the recommended keys out, and skips `heki recommend`, the slower
   analysis.
@@ -130,7 +132,7 @@ when that takes more than a second), and writes:
   section there.
 
 Without `--contracts`, the last question asks whether to enable those high-confidence coarse
-`effect-boundaries` contracts, and Enter keeps them commented out:
+`effect-boundaries` and `import-boundaries` contracts, and Enter keeps them commented out:
 
 ```text
 Enable the 1 contract(s) the code keeps with high confidence (1 effect-boundaries), so that heki check fails on a change that breaks one? [y/N]

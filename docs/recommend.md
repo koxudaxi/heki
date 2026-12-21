@@ -59,7 +59,7 @@ every exact group, and `--focus types --diff` prints them as a patch
   `IMP107` or `MUT103` is selected, e.g. `heki recommend --select IMP107 --snapshot base.json`)
   also shows how to run `IMP107` and `MUT103`.
 - **Rules the code already follows (contract candidates)**: the `write-owners`, `read-owners`,
-  `call-owners`, and `effect-boundaries` contracts the code already keeps, as blocks: the
+  `call-owners`, `effect-boundaries`, and `import-boundaries` contracts the code already keeps, as blocks: the
   candidates whose entries differ only in their targets or scopes are one entry. Each block has its confidence, evidence, and the trial run of
   its rules that verified it, and the class patterns tried for it ([below](#blocks-and-class-patterns)).
   The first 3 blocks of each kind are shown and declared, and the others counted. Then the
@@ -318,6 +318,19 @@ Candidates are drawn from what the code does, never from names:
   some module of the program's code does read the environment, so that the wall keeps something
   apart, and the output counts the functions that do: a wall over them would need a baseline, and
   none is proposed.
+- `effect-boundaries` concentrated by token (`blocking-db`, `blocking-net`, `blocking-fs`): within
+  a top-level package that uses one of these effects, when at least 90% of the functions reaching
+  it live in a small minority of subpackages or modules with 0–3 outlier functions elsewhere (and at
+  least three guarded functions are not already covered by a `blocking` wall), heki proposes a
+  package-wide wall excluding those owner modules (and any 1–3 outliers). With zero outliers the
+  wall is high confidence (`ready`); with 1–3 excluded outliers it is medium confidence and
+  surfaces those outliers in its caveats.
+- `import-boundaries`: built from the static subpackage dependency graph of each top-level package
+  with two or more subpackages, condensed by strongly connected components (SCC). Clean acyclic
+  lower layers (no static imports back into upper layers that depend on them) are proposed as
+  high-confidence (`ready`) `[[import-boundaries]]` contracts. Inside a cycle, a subpackage with
+  clear forward dominance and only 1–3 reverse-edge outliers is proposed at medium confidence with
+  those reverse edges excluded and surfaced in its caveats.
 
 Each table the block writes sets `message`, the help of every report of the contract: what it
 keeps and how to make the change without crossing it, or to ask a maintainer to change it (an
@@ -369,8 +382,8 @@ takes none from the other. The configuration's own `write-owners` contracts take
 
 | Confidence | When |
 | ---------- | ---- |
-| high | the trial reports nothing for the contract, and no inline suppression drops a report of it, every Python file below the project root was read, parsed, and analyzed (when the paths given leave part of the root out, the count of the files there got to its end and found none), no function of a boundary's scopes, a module body it holds included, reaches code heki does not see (a call it does not resolve, a library name without a catalog entry, a function it does not model), and no name of the block's targets that a project class they do not cover has too is public or, for `call-owners`, stands beside a public method |
-| medium | the trial reports no violation, but `MUT205`, `MUT206`, or `MUT207` reports accesses on objects of unknown class (they are listed), an inline suppression drops a report of it (each may be a crossing of the contract), files were left out (or the count of them stopped before the end) or could not be parsed, a scope function reaches code heki does not see (it is listed), or a project class the targets do not cover has a name they name that is public (no leading `_`), or the block is a `call-owners` one naming a public method (they are listed): such a name is often one of a protocol or of an API other code uses, so the table wants a review |
+| high | the trial reports nothing for the contract, no legacy outlier sites are excluded, no inline suppression drops a report of it, every Python file below the project root was read, parsed, and analyzed (when the paths given leave part of the root out, the count of the files there got to its end and found none), and no name of an ownership block's targets that a project class they do not cover has too is public or, for `call-owners`, stands beside a public method. For `effect-boundaries`, calls into unanalyzed or uncatalogued third-party code are potential false negatives rather than false positives, so they are disclosed in caveats without downgrading confidence |
+| medium | the trial reports no violation, but `MUT205`, `MUT206`, or `MUT207` reports accesses on objects of unknown class (they are listed), the boundary excludes 1–3 legacy outlier sites (they are listed), an inline suppression drops a report of it (each may be a crossing of the contract), files were left out (or the count of them stopped before the end) or could not be parsed, or a project class the targets do not cover has a name they name that is public (no leading `_`), or the block is a `call-owners` one naming a public method (they are listed): such a name is often one of a protocol or of an API other code uses, so the table wants a review |
 
 With `unresolved = "unique"`, an access on an object of unknown class of a name a class the
 targets do not cover has too is reported only where a caller binds the object to an instance of
@@ -536,7 +549,8 @@ heki recommend (experimental) on .: 4 file(s), 13 function(s)
 1. Fix the bug heki is sure of at app/api.py:5 in get_user (EFF101), the only one here, through 4 place(s). heki check app shows it (Reports now)
 2. Mark 2 group(s) of parameters the code never changes as read-only (`Sequence`, `Mapping`), so that a type checker keeps them so: heki recommend app --focus types --diff | git apply (Read-only parameters)
 3. See what 2 more rule(s) find here: 2 report(s) not shown now (MUT106 1, OPT110 1). heki check app --extend-select MUT106,OPT110 shows them (Rules to turn on)
-4. Tell heki what 1 library name(s) do, such as stripe.Charge.create: heki knows nothing of them and takes their 1 call(s) to do nothing. An [[tool.heki.ecosystem]] entry for a name whose effects you know fixes that (Code heki cannot see into)
+4. Keep a rule the code follows today: 4 function(s) of app reach no blocking network call heki sees. The contract "app without blocking network calls" (medium confidence, in the keys at the end) makes heki check fail on an edit that makes one reach a blocking network call (Rules the code already follows)
+5. Tell heki what 1 library name(s) do, such as stripe.Charge.create: heki knows nothing of them and takes their 1 call(s) to do nothing. An [[tool.heki.ecosystem]] entry for a name whose effects you know fixes that (Code heki cannot see into)
 
 Reports now  1 shown (1 exact, 0 heuristic), 0 heuristic withheld
 
@@ -558,7 +572,10 @@ Rules to turn on
   No reports here: 39 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT111; heki recommend --all names the 31 heuristic one(s)
 
 Rules the code already follows (contract candidates)
-  None here.
+  effect-boundaries  app  medium
+    4 function(s) in 2 module(s) reach no blocking network call heki sees; 1 reach code heki does not see (app.billing.charge)
+    trial: EFF201 0
+  For every block, accesses inside code heki cannot follow (unresolved calls, libraries without a catalog) are not seen.
 
 Why some reports are heuristic
   1 heuristic report(s) of exact claims: OPT110 1
@@ -582,10 +599,18 @@ Notes
   - heki check fails on 1 report(s) shown now (exit code 1): a Ratchet baseline records them, so that it fails only on new ones (`heki check --baseline heki-baseline.toml --update-baseline`, then `baseline = "heki-baseline.toml"` in the configuration).
   - "if it waits" and "if it sends a query" come from a trial run that gives each library name tried a catalog entry with `effects = ["blocking_net", "db_query"]`: what `heki check` would print if the call waited on the network or sent a database query. heki cannot see what these calls do, so no entry for them is in the block; add one in `[[tool.heki.ecosystem]]` if you know.
   - 1 module(s) reach no blocking call but no `async def` runs their code, so no effect-boundaries contract forbidding blocking calls is proposed for them
+  - the contract candidates are invariants the code keeps today, not architectural intent: adopt only the boundaries you intend to keep. Each table sets a `message` that says what it keeps and how to fix a crossing, which you may reword, and its reports fail `heki check`. Consider a CODEOWNERS-protected heki.toml, and put the legacy violations of a stricter wall in a Ratchet baseline, not in an allowed list.
 
 pyproject.toml: keys to add or change
   [tool.heki.lint]
   extend-select = ["MUT106"]  # adds MUT106
+
+  [[tool.heki.effect-boundaries]]
+  name = "app without blocking network calls"
+  scopes = ["app.*"]
+  exclude = ["app.api", "app.users"]
+  forbid = ["blocking-net"]
+  message = "no function here reaches a blocking network call: move network calls into the excluded network modules, or ask a maintainer to change this contract"
 ```
 
 <!-- End of the generated report. -->

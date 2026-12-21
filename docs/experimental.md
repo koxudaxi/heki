@@ -25,7 +25,6 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 | `rule.IMP102` | rule | [`IMP102`](rules/circular-import-failure.md) | 0.3.0 | - |
 | `rule.IMP104` | rule | [`IMP104`](rules/development-code-import.md) | 0.3.0 | - |
 | `rule.IMP107` | rule | [`IMP107`](rules/public-api-removed.md) | 0.36.0 | - |
-| `rule.IMP201` | rule | [`IMP201`](rules/import-boundary-violation.md) | 0.2.7 | - |
 | `rule.IMP202` | rule | [`IMP202`](rules/unresolved-guarded-import.md) | 0.2.7 | - |
 | `rule.IMP302` | rule | [`IMP302`](rules/optional-dependency-at-import-time.md) | 0.3.0 | - |
 | `rule.MUT111` | rule | [`MUT111`](rules/cached-property-stale-read.md) | 0.1.1 | - |
@@ -153,21 +152,13 @@ It is new: every report rests on established premises only, but its reports are 
 
 Public-interface diffing depends on packaging layouts, build scripts, compiled extensions, and dynamic exports outside heki's core call-graph and contract scope, so it is opt-in and its exact boundaries can still change.
 
-## `rule.IMP201`
-
-- **Kind:** rule
-- **Target:** [`IMP201`](rules/import-boundary-violation.md)
-- **Since:** 0.2.7
-
-It is new: its reports are heuristic until a review of its reports on real code bases certifies its claim.
-
 ## `rule.IMP202`
 
 - **Kind:** rule
 - **Target:** [`IMP202`](rules/unresolved-guarded-import.md)
 - **Since:** 0.2.7
 
-It is the strict mode of `IMP201`, which is experimental.
+Its heuristic reports of unresolved imports are still being calibrated as heki's dynamic-import resolution evolves.
 
 ## `rule.IMP302`
 

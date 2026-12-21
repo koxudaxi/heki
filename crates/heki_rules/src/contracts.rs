@@ -30,7 +30,7 @@ use heki_effect::{
 use heki_env::{
     AttributeEntry, CallOwnerTarget, ClassEntry, FunctionEntry, HekiConfig, PassedTo, ScopeEntry,
 };
-use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite};
+use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite, ExecEffectKind};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -1026,6 +1026,7 @@ pub fn recommend_facts(selection: &RuleSelection) -> OptInFacts {
         class_owners: true,
         slot_classes: true,
         environment: true,
+        imports: true,
         ..opt_in_facts(selection)
     }
 }
@@ -1039,6 +1040,10 @@ pub(crate) struct Declared {
     call_targets: Vec<FunctionMatcher>,
     /// The scopes of the effect boundaries forbidding every blocking effect.
     blocking_scopes: Vec<Arc<BoundaryScopes>>,
+    /// The scopes of the effect boundaries forbidding specific blocking tokens.
+    blocking_db_scopes: Vec<Arc<BoundaryScopes>>,
+    blocking_net_scopes: Vec<Arc<BoundaryScopes>>,
+    blocking_fs_scopes: Vec<Arc<BoundaryScopes>>,
     /// The scopes of the effect boundaries forbidding `reads-environment`.
     environment_scopes: Vec<Arc<BoundaryScopes>>,
 }
@@ -1049,17 +1054,32 @@ pub(crate) struct Declared {
 pub(crate) enum Wall {
     /// Every blocking effect (`blocking`).
     Blocking,
+    /// Blocking database calls (`blocking-db`).
+    BlockingDb,
+    /// Blocking network calls (`blocking-net`).
+    BlockingNet,
+    /// Blocking filesystem calls (`blocking-fs`).
+    BlockingFs,
     /// Reading the environment (`reads-environment`).
     Environment,
 }
 
 impl Wall {
-    pub(crate) const ALL: [Self; 2] = [Self::Blocking, Self::Environment];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Blocking,
+        Self::BlockingDb,
+        Self::BlockingNet,
+        Self::BlockingFs,
+        Self::Environment,
+    ];
 
     /// The `forbid` token of the family.
     pub(crate) fn forbid(self) -> &'static str {
         match self {
             Self::Blocking => "blocking",
+            Self::BlockingDb => "blocking-db",
+            Self::BlockingNet => "blocking-net",
+            Self::BlockingFs => "blocking-fs",
             Self::Environment => CatalogToken::ReadsEnvironment.name(),
         }
     }
@@ -1114,18 +1134,36 @@ impl Declared {
                 call_targets.push(target.matcher(cx, &all_classes, context)?);
             }
         }
-        let (mut blocking_scopes, mut environment_scopes) = (Vec::new(), Vec::new());
+        let (
+            mut blocking_scopes,
+            mut blocking_db_scopes,
+            mut blocking_net_scopes,
+            mut blocking_fs_scopes,
+            mut environment_scopes,
+        ) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for boundary in &config.effect_boundaries {
             let forbidden = forbidden_effects(boundary)?;
             let blocking = BLOCKING_EFFECTS.iter().all(|e| forbidden.contains_key(e));
+            let blocking_db = forbidden.contains_key(&ExecEffectKind::BlockingDb);
+            let blocking_net = forbidden.contains_key(&ExecEffectKind::BlockingNet);
+            let blocking_fs = forbidden.contains_key(&ExecEffectKind::BlockingFs);
             let environment = (boundary.forbid.iter()).any(|t| t == Wall::Environment.forbid());
-            if blocking || environment {
+            if blocking || blocking_db || blocking_net || blocking_fs || environment {
                 let overrides = Overrides::Project(cx);
                 // A candidate's wall is drawn around modules, and is compared with the entries
                 // naming places only: the passed-to tables are left out.
                 let scopes = Arc::new(BoundaryScopes::of(boundary, overrides)?);
                 if blocking {
                     blocking_scopes.push(Arc::clone(&scopes));
+                }
+                if blocking_db {
+                    blocking_db_scopes.push(Arc::clone(&scopes));
+                }
+                if blocking_net {
+                    blocking_net_scopes.push(Arc::clone(&scopes));
+                }
+                if blocking_fs {
+                    blocking_fs_scopes.push(Arc::clone(&scopes));
                 }
                 if environment {
                     environment_scopes.push(scopes);
@@ -1137,6 +1175,9 @@ impl Declared {
             read_targets: TargetsByClass::new(read_targets),
             call_targets,
             blocking_scopes,
+            blocking_db_scopes,
+            blocking_net_scopes,
+            blocking_fs_scopes,
             environment_scopes,
         })
     }
@@ -1161,6 +1202,9 @@ impl Declared {
     pub(crate) fn bounds(&self, wall: Wall, function: &FuncKey) -> bool {
         let scopes = match wall {
             Wall::Blocking => &self.blocking_scopes,
+            Wall::BlockingDb => &self.blocking_db_scopes,
+            Wall::BlockingNet => &self.blocking_net_scopes,
+            Wall::BlockingFs => &self.blocking_fs_scopes,
             Wall::Environment => &self.environment_scopes,
         };
         scopes.iter().any(|s| s.hold(function))
@@ -1598,6 +1642,30 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
         ];
         add(&mut out, "invalidation", &r.name, &lists);
     }
+    for r in &config.import_boundaries {
+        let importers = r.importers.as_deref().map(texts).unwrap_or_default();
+        let mut excluded = Vec::new();
+        for entry in &r.exclude {
+            match entry {
+                heki_env::ImportExclusion::Importers(p) => {
+                    excluded.push((p.as_str(), p.as_str(), None))
+                }
+                heki_env::ImportExclusion::Pair(pair) => {
+                    excluded.push((pair.text(), pair.importer.as_str(), None));
+                    excluded.push((pair.text(), pair.imported.as_str(), None));
+                }
+            }
+        }
+        let lists = [
+            ("importers", importers),
+            ("exclude", excluded),
+            ("allow-imports", texts(&r.allow_imports)),
+            ("forbid-imports", texts(&r.forbid_imports)),
+            ("entry-packages", texts(&r.entry_packages)),
+            ("relative-imports", texts(&r.relative_imports)),
+        ];
+        add(&mut out, "import-boundaries", &r.name, &lists);
+    }
     for r in &config.walk_mirrors {
         let walks: Vec<Named<'_>> = (r.home.iter().chain(&r.mirrors))
             .map(|e| (e.function(), e.function(), None))
@@ -1897,91 +1965,4 @@ impl<'c> ContractRoles<'c> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn index(texts: &[&str]) -> NamespaceIndex {
-        NamespaceIndex::of(texts.iter().map(|t| DottedPattern::new(t, "test").unwrap()))
-    }
-
-    /// The index answers as each pattern's `matches_def` does, whatever the pattern's shape.
-    #[test]
-    fn names_what_a_pattern_names() {
-        let cases: &[(&[&str], &str, &str)] = &[
-            (&["pkg.cfg:DEBUG"], "pkg.cfg", "DEBUG"),
-            (&["pkg.cfg:DEBUG", "pkg.cfg:DEBUG"], "pkg.cfg", "DEBUG"),
-            (&["pkg.cfg:DEBUG"], "pkg.cfg", "OTHER"),
-            (&["pkg.cfg:DEBUG"], "pkg.other", "DEBUG"),
-            (&["pkg.cfg:DEB*"], "pkg.cfg", "DEBUG"),
-            (&["pkg.cfg:DEB*", "pkg.cfg:DEB*"], "pkg.cfg", "OTHER"),
-            (&["pkg.*:DEBUG"], "pkg.cfg", "DEBUG"),
-            (&["pkg.*:DEBUG"], "other.cfg", "DEBUG"),
-            (&["pkg.cfg.*:*"], "pkg.cfg", "ANY"),
-            (&["DEBUG"], "pkg.cfg", "DEBUG"),
-            (&["DEBUG", "DEBUG"], "pkg.cfg", "DEBUG"),
-            (&["pkg.cfg:_Cls__x"], "pkg.cfg", "Cls.__x"),
-            (&["pkg.cfg:Cls.__x"], "pkg.cfg", "_Cls__x"),
-        ];
-        for (texts, module, name) in cases {
-            let fqn = format!("{module}.{name}");
-            let expected = (texts.iter()).any(|t| {
-                DottedPattern::new(t, "test")
-                    .unwrap()
-                    .matches_def(&fqn, name)
-            });
-            assert_eq!(
-                index(texts).names(module, name),
-                expected,
-                "{texts:?} {fqn}"
-            );
-        }
-        assert!(index(&[]).is_empty());
-        assert!(!index(&["pkg.cfg:DEBUG"]).is_empty());
-    }
-
-    #[test]
-    fn boundary_reaches_indexes_literal_scopes_and_exclusions() {
-        let mut cfg = HekiConfig::default();
-        let mut scopes: Vec<ScopeEntry> = (0..1_000)
-            .map(|i| ScopeEntry::from(format!("mod_{i}").as_str()))
-            .collect();
-        scopes.push(ScopeEntry::from("pkg.mod"));
-        scopes.push(ScopeEntry::from("TargetCls"));
-        scopes.push(ScopeEntry::from("other.sub.Holder"));
-        scopes.push(ScopeEntry::from("glob.*"));
-        let exclude = vec![FunctionEntry::Pattern("mod_42".to_owned())];
-        cfg.effect_boundaries.push(heki_env::EffectBoundaryRule {
-            scopes,
-            exclude,
-            ..heki_env::EffectBoundaryRule::default()
-        });
-        let decls = ProjectDecls::default();
-        let key = |module: &str, qualname: &str| FuncKey {
-            module: module.to_owned(),
-            qualname: qualname.to_owned(),
-        };
-        assert!(boundary_reaches(&cfg, &decls, &[key("pkg.mod", "f")]));
-        assert!(!boundary_reaches(&cfg, &decls, &[key("pkg.mod.sub", "f")]));
-        assert!(boundary_reaches(
-            &cfg,
-            &decls,
-            &[key("any.file", "TargetCls.run")]
-        ));
-        assert!(boundary_reaches(
-            &cfg,
-            &decls,
-            &[key("any.file", "Outer.TargetCls.run")]
-        ));
-        assert!(boundary_reaches(
-            &cfg,
-            &decls,
-            &[key("other.sub", "Holder.run")]
-        ));
-        assert!(boundary_reaches(&cfg, &decls, &[key("glob.item", "f")]));
-        assert!(!boundary_reaches(&cfg, &decls, &[key("mod_42", "f")]));
-        let many: Vec<FuncKey> = (0..1_000)
-            .map(|i| key(&format!("miss_{i}"), "work"))
-            .collect();
-        assert!(!boundary_reaches(&cfg, &decls, &many));
-    }
-}
+mod tests;

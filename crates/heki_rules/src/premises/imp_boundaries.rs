@@ -1,0 +1,21 @@
+//! Premises of `IMP201` (`import-boundary-violation`).
+
+use super::Premise;
+
+pub const JUDGED_IMPORTER: Premise = Premise {
+    name: "Judged importer",
+    states: "the module holding the import is one the contract's `importers` names (every module without the key) and no module pattern of `exclude` does",
+    decided_in: &["heki_rules::imp_rules::ImportContracts::judging"],
+};
+
+pub const MODULE_LOADED: Premise = Premise {
+    name: "Module loaded",
+    states: "the import statically resolves to that module against the project's modules (or a read with `module-reads` resolves to that module), and with `reach`, a chain of counted imports leads to it",
+    decided_in: &["heki_effect::imports::ImportGraph::target"],
+};
+
+pub const BREAKS_THE_CONTRACT: Premise = Premise {
+    name: "Breaks the contract",
+    states: "the module breaks `forbid-imports`, `allow-imports`, `entry-packages`, or `relative-imports` with no `exclude` import pair accepting it, and every resolved target of a by-name import breaks the contract",
+    decided_in: &["heki_rules::imp_rules::ImportContracts::judge"],
+};

@@ -294,6 +294,7 @@ const CERTIFIED: &[(&str, &str, [u32; 2], [u32; 2])] = &[
     ("EFF105", "0.12.0", [1289, 0], [1514, 0]),
     ("EFF102", "0.12.0", [54, 0], [30, 0]),
     ("IMP107", "0.34.0", [61, 0], [14, 0]),
+    ("IMP201", "0.35.0", [9, 0], [0, 0]),
 ];
 
 /// The harm of the exact reports of a certification's census and holdout run, for the rules whose
@@ -313,6 +314,7 @@ const CERTIFIED_HARM: &[(&str, [u32; 4], [u32; 4])] = &[
     ("EFF116", [1, 4, 5, 0], [0, 0, 0, 0]),
     ("EFF105", [43, 419, 809, 18], [48, 493, 973, 0]),
     ("EFF102", [1, 14, 39, 0], [5, 16, 9, 0]),
+    ("IMP201", [0, 6, 3, 0], [0, 0, 0, 0]),
 ];
 
 /// The select-only heuristic rules whose claim has premise rows ([`crate::premises::of_rule`])

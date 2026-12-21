@@ -11,7 +11,7 @@ own:
 | [`read-owners`](ownership.md#read-owners) | who may read an attribute | `MUT203` |
 | [`call-owners`](ownership.md#call-owners) | who may call a function or construct a class | `MUT204` |
 | [`effect-boundaries`](effects.md#effect-boundaries) | the I/O, writes, reads, and calls a scope must not reach | `EFF201` |
-| [`import-boundaries`](imports.md#import-boundaries) | which modules a module may import (experimental) | `IMP201` |
+| [`import-boundaries`](imports.md#import-boundaries) | which modules a module may import | `IMP201` |
 | [`readonly-returns`](ownership.md#readonly-returns) | results every caller shares | `MUT202` |
 | [`invalidation`](ownership.md#invalidation) | writes that must be announced | `MUT208` |
 | [`walk-mirrors`](walk-mirrors.md#walk-mirrors) | functions that must read the places of a document another function reads, with the same filters on the way | `MUT209` |

@@ -375,17 +375,19 @@ when that takes more than a second), and writes:
   `# heki: ignore[...]`, bare `# noqa`, and `# noqa` lists naming heki rules, with a commented
   example for replacing it with `{ deny = "all" }` to also audit other-tool-only lists such as
   `# noqa: E501` and `# type: ignore`).
-- With `--contracts high` (experimental), up to three coarse `effect-boundaries` contracts
-  `heki recommend` marks ready, enabled with their `message`. These are the coarse boundary
-  contracts the code keeps with high confidence. Fine-grained ownership candidates
-  (`write-owners`, `read-owners`, `call-owners`) are left out of `heki.toml` by default; the
-  summary points to `heki recommend` to inspect them, and `--contracts all` opts into enabling
-  every ready contract across all four kinds. When an enabled contract names a module by the name
-  the source roots `heki recommend` proposes give it, `src` is enabled with them. Otherwise `src`
-  stays commented out with the other keys. The baseline holds what `heki check` reports with the
-  configuration written, including any pre-existing `# heki: ignore[...]` comments.
+- With `--contracts high` (experimental), up to three coarse `effect-boundaries` and
+  `import-boundaries` contracts `heki recommend` marks ready, enabled with their `message`. These
+  are the coarse boundary contracts the code keeps with high confidence. Fine-grained ownership
+  candidates (`write-owners`, `read-owners`, `call-owners`) are left out of `heki.toml` by
+  default; the summary points to `heki recommend` to inspect them, and `--contracts all` opts into
+  enabling every ready contract across all five kinds. When an enabled contract names a module by
+  the name the source roots `heki recommend` proposes give it, `src` is enabled with them.
+  Otherwise `src` stays commented out with the other keys. The baseline holds what `heki check`
+  reports with the configuration written, including any pre-existing `# heki: ignore[...]`
+  comments.
 - The other coarse keys `heki recommend` proposes (experimental), commented out, with up to three
-  `effect-boundaries` candidates: those commented keys change nothing until you remove their `#`.
+  `effect-boundaries` and `import-boundaries` candidates: those commented keys change nothing
+  until you remove their `#`.
   (The `[lint]` `inline-suppressions = "report"` audit above is active immediately.)
   `--no-recommend` leaves the recommended keys out, and skips `heki recommend`, the slower
   analysis.
@@ -404,7 +406,7 @@ when that takes more than a second), and writes:
   section there.
 
 Without `--contracts`, the last question asks whether to enable those high-confidence coarse
-`effect-boundaries` contracts, and Enter keeps them commented out:
+`effect-boundaries` and `import-boundaries` contracts, and Enter keeps them commented out:
 
 ```text
 Enable the 1 contract(s) the code keeps with high confidence (1 effect-boundaries), so that heki check fails on a change that breaks one? [y/N]
@@ -687,10 +689,10 @@ project root, set heki up for it
 1. `uvx heki check` runs the default rules, with no configuration.
 2. `uvx heki init --contracts high` writes `heki.toml` with `inline-suppressions = "report"` (so
    new `# heki: ignore[...]` comments fail the run while existing ones enter the baseline) and up
-   to three high-confidence coarse `effect-boundaries` walls, plus a
+   to three high-confidence coarse `effect-boundaries` and `import-boundaries` walls, plus a
    [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) of today's findings, so that heki fails only on new ones.
    Run `heki recommend` to inspect fine-grained ownership candidates (or pass `--contracts all` to
-   enable every ready contract across all four kinds).
+   enable every ready contract across all five kinds).
 
 Look over `heki.toml` before you commit it. Each wall is a decision once you keep it, and a change
 that breaks one fails the run. The [starter recipes](https://heki.koxudaxi.dev/adoption/#starter-recipes) below are the common setups
@@ -804,7 +806,7 @@ from being changed in place:
 
 ```toml
 # heki.toml
-[[import-boundaries]]   # experimental
+[[import-boundaries]]
 name = "domain-is-a-leaf"
 importers = ["app.domain.*"]
 forbid-imports = ["app.web.*", "app.infra.*"]
@@ -824,7 +826,7 @@ assigns to `get_settings().debug` or appends to `get_settings().hosts` as `MUT20
 ### Walls for a team or a coding agent
 
 The walls the code already keeps come from `heki init --contracts high` (up to three coarse
-`effect-boundaries` contracts; `--contracts all` opts into all four kinds). Declare the rest of the
+`effect-boundaries` and `import-boundaries` contracts; `--contracts all` opts into all five kinds). Declare the rest of the
 architecture as contracts, whose reports fail the run, and give the file an owner, so that a wall
 moves only in a reviewed change. Replace the `inline-suppressions = "report"` line that `heki init`
 wrote under `[lint]` with `[lint.inline-suppressions]` (keeping both is a duplicate TOML key):
@@ -848,7 +850,7 @@ name = "pure-domain"
 scopes = ["app.domain.*"]
 forbid = ["blocking"]
 
-[[import-boundaries]]   # experimental
+[[import-boundaries]]
 name = "domain-without-web"
 importers = ["app.domain.*"]
 forbid-imports = ["app.web.*"]
@@ -4006,7 +4008,7 @@ Source: https://heki.koxudaxi.dev/imports/
 
 # Imports and Module Boundaries
 
-heki finds import cycles, import-order crashes, and test or development code loaded by a package, enforces `import-boundaries` contracts, and shows what a module loads with `heki inspect --imports` (all experimental).
+heki finds import cycles, import-order crashes, and test or development code loaded by a package, enforces `import-boundaries` contracts (`IMP201`, exact), and shows what a module loads with `heki inspect --imports` (other import rules and `inspect` are experimental).
 
 The import rules know when each import runs: while its module loads, when a function runs, or only under `TYPE_CHECKING`. The rules and the contract can change between releases, and none of them runs without configuration. [Rules](https://heki.koxudaxi.dev/rules/) has one page per rule, and [Imports](https://heki.koxudaxi.dev/configuration/#imports-toolhekiimports) has the settings that say which imports count.
 
@@ -4147,18 +4149,18 @@ A `import-boundaries` contract that lists every allowed site itself can keep its
 
 ```console
 $ heki check
-app/domain/orders.py:2:31: IMP201 (import-boundary-violation) [error, heuristic] `total` imports `app.web.views.render` when it runs, a forbidden import of `domain-leaf`
+app/domain/orders.py:2:31: IMP201 (import-boundary-violation) [error] `total` imports `app.web.views.render` when it runs, a forbidden import of `domain-leaf`
   |
 2 |     from app.web.views import render
   |                               ^
   = help: the domain must not know the web layer
 
-Found 1 error(s) in 5 file(s) (1 heuristic).
+Found 1 error(s) in 5 file(s).
 ```
 
 The run exits with code 1. A table can also list `allow-imports` (with `<stdlib>` for the standard library) so that everything else is forbidden. With `unresolved = "report"` (`heki check` warns when `IMP202` does not run), an import whose module heki cannot name is reported as `IMP202`. A by-name import of an item of a module's table of module names (`importlib.import_module(_LOADERS[kind])`), or of a parameter annotated with a `Literal` of them, names those modules.
 
-With `module-reads = "report"`, a contract also counts a module that the importer reaches by value without importing it: a submodule read through its package (`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, `sys.modules["pkg._impl"]`, or a call returning the module. Each is reported under `IMP201` as a read (`` `f` reads `pkg._impl` by value ``), with the module as its target, so an import and a read of it in one function share one baseline entry. A read keeps the timing an import in its place has: under `if TYPE_CHECKING:` it counts only with `type-checking = "report"`, and `reach = "import-time"` counts only the reads of the module body. Tier: heuristic, experimental, contract ([Modules reached by value](https://heki.koxudaxi.dev/contracts/imports/#modules-reached-by-value)).
+With `module-reads = "report"`, a contract also counts a module that the importer reaches by value without importing it: a submodule read through its package (`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, `sys.modules["pkg._impl"]`, or a call returning the module. Each is reported under `IMP201` as a read (`` `f` reads `pkg._impl` by value ``), with the module as its target, so an import and a read of it in one function share one baseline entry. A read keeps the timing an import in its place has: under `if TYPE_CHECKING:` it counts only with `type-checking = "report"`, and `reach = "import-time"` counts only the reads of the module body. Tier: exact, contract ([Modules reached by value](https://heki.koxudaxi.dev/contracts/imports/#modules-reached-by-value)).
 
 An `allow-imports` or `exclude` entry can say why it is there: list it in a [group with a `reason`](https://heki.koxudaxi.dev/contracts/governance/#reasons-for-allowances). With [`unused-allowances = "warning"` or `"error"`](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances) (opt-in, default `"ignore"`), `heki check` over the whole project reports each of these entries that allowed no import the contract would report without them and, for an import pair of `exclude`, stopped no step of a `reach` walk. A named `allow-imports` entry that stops a `reach` walk counts as used only when following past it would break the contract; see [Unused allowances](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances).
 
@@ -4198,7 +4200,7 @@ An import is not an effect: a function that only imports stays `pure`. The [fiel
 | [`IMP104`](https://heki.koxudaxi.dev/rules/development-code-import/) | a module of the distributed package that imports test code, or a module outside the source roots of a `src` layout | heuristic, experimental, opt-in |
 | [`IMP107`](https://heki.koxudaxi.dev/rules/public-api-removed/) | a public module, an exported name, a public member, or a call of a public function that the summary snapshot records and the package no longer gives or takes | exact, experimental, opt-in (once a snapshot is written) |
 | [`IMP302`](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) | an import of a top-level package or a script's module that loads a module provided only by an extra | heuristic, experimental, opt-in |
-| [`IMP201`](https://heki.koxudaxi.dev/rules/import-boundary-violation/) | an import that an `import-boundaries` contract forbids or does not allow | heuristic, experimental, contract |
+| [`IMP201`](https://heki.koxudaxi.dev/rules/import-boundary-violation/) | an import that an `import-boundaries` contract forbids or does not allow | exact, contract |
 | [`IMP202`](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/) | strict mode of `import-boundaries`: an import whose module heki cannot name | heuristic, experimental, contract |
 
 [Experimental Features](https://heki.koxudaxi.dev/experimental/) says why each one is marked. Which imports count for `IMP101` is the `cycle-edges` setting of `[tool.heki.imports]`: `"body"` by default, and `"lazy"`, `"function"`, and `"type-checking"` on request. What an import loads is decided as Python decides it: `from pkg import name` reads the package `pkg` while it may still be loading, unless `name` is a submodule. A name the package binds only through star imports of modules that import the submodule of that name is the submodule, whether or not their `__all__` lists it, since importing the submodule binds it on the package. A name the package's module `__getattr__` returns is that value, and no submodule, when the hook only tests the name and returns a value for it ([`IMP101`](https://heki.koxudaxi.dev/rules/import-cycle/) has the details). This is how heki reads the binding, and it does not follow the order of the statements. When the package binds the name itself, or a star-imported module sets it and lists it in `__all__`, heki reads the name as that binding. Python's final binding can differ in two cases. A star import that runs after the submodule was imported can replace the submodule with a value. A `pkg/__init__.py` that sets the name only after the submodule was already loaded through an import that ran earlier leaves the submodule bound at the time of the import, which heki does not see. The rule stays heuristic, experimental, and opt-in.
@@ -4230,7 +4232,7 @@ own:
 | [`read-owners`](https://heki.koxudaxi.dev/contracts/ownership/#read-owners) | who may read an attribute | `MUT203` |
 | [`call-owners`](https://heki.koxudaxi.dev/contracts/ownership/#call-owners) | who may call a function or construct a class | `MUT204` |
 | [`effect-boundaries`](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries) | the I/O, writes, reads, and calls a scope must not reach | `EFF201` |
-| [`import-boundaries`](https://heki.koxudaxi.dev/contracts/imports/#import-boundaries) | which modules a module may import (experimental) | `IMP201` |
+| [`import-boundaries`](https://heki.koxudaxi.dev/contracts/imports/#import-boundaries) | which modules a module may import | `IMP201` |
 | [`readonly-returns`](https://heki.koxudaxi.dev/contracts/ownership/#readonly-returns) | results every caller shares | `MUT202` |
 | [`invalidation`](https://heki.koxudaxi.dev/contracts/ownership/#invalidation) | writes that must be announced | `MUT208` |
 | [`walk-mirrors`](https://heki.koxudaxi.dev/contracts/walk-mirrors/#walk-mirrors) | functions that must read the places of a document another function reads, with the same filters on the way | `MUT209` |
@@ -8950,7 +8952,7 @@ every exact group, and `--focus types --diff` prints them as a patch
   `IMP107` or `MUT103` is selected, e.g. `heki recommend --select IMP107 --snapshot base.json`)
   also shows how to run `IMP107` and `MUT103`.
 - **Rules the code already follows (contract candidates)**: the `write-owners`, `read-owners`,
-  `call-owners`, and `effect-boundaries` contracts the code already keeps, as blocks: the
+  `call-owners`, `effect-boundaries`, and `import-boundaries` contracts the code already keeps, as blocks: the
   candidates whose entries differ only in their targets or scopes are one entry. Each block has its confidence, evidence, and the trial run of
   its rules that verified it, and the class patterns tried for it ([below](https://heki.koxudaxi.dev/recommend/#blocks-and-class-patterns)).
   The first 3 blocks of each kind are shown and declared, and the others counted. Then the
@@ -9209,6 +9211,19 @@ Candidates are drawn from what the code does, never from names:
   some module of the program's code does read the environment, so that the wall keeps something
   apart, and the output counts the functions that do: a wall over them would need a baseline, and
   none is proposed.
+- `effect-boundaries` concentrated by token (`blocking-db`, `blocking-net`, `blocking-fs`): within
+  a top-level package that uses one of these effects, when at least 90% of the functions reaching
+  it live in a small minority of subpackages or modules with 0–3 outlier functions elsewhere (and at
+  least three guarded functions are not already covered by a `blocking` wall), heki proposes a
+  package-wide wall excluding those owner modules (and any 1–3 outliers). With zero outliers the
+  wall is high confidence (`ready`); with 1–3 excluded outliers it is medium confidence and
+  surfaces those outliers in its caveats.
+- `import-boundaries`: built from the static subpackage dependency graph of each top-level package
+  with two or more subpackages, condensed by strongly connected components (SCC). Clean acyclic
+  lower layers (no static imports back into upper layers that depend on them) are proposed as
+  high-confidence (`ready`) `[[import-boundaries]]` contracts. Inside a cycle, a subpackage with
+  clear forward dominance and only 1–3 reverse-edge outliers is proposed at medium confidence with
+  those reverse edges excluded and surfaced in its caveats.
 
 Each table the block writes sets `message`, the help of every report of the contract: what it
 keeps and how to make the change without crossing it, or to ask a maintainer to change it (an
@@ -9260,8 +9275,8 @@ takes none from the other. The configuration's own `write-owners` contracts take
 
 | Confidence | When |
 | ---------- | ---- |
-| high | the trial reports nothing for the contract, and no inline suppression drops a report of it, every Python file below the project root was read, parsed, and analyzed (when the paths given leave part of the root out, the count of the files there got to its end and found none), no function of a boundary's scopes, a module body it holds included, reaches code heki does not see (a call it does not resolve, a library name without a catalog entry, a function it does not model), and no name of the block's targets that a project class they do not cover has too is public or, for `call-owners`, stands beside a public method |
-| medium | the trial reports no violation, but `MUT205`, `MUT206`, or `MUT207` reports accesses on objects of unknown class (they are listed), an inline suppression drops a report of it (each may be a crossing of the contract), files were left out (or the count of them stopped before the end) or could not be parsed, a scope function reaches code heki does not see (it is listed), or a project class the targets do not cover has a name they name that is public (no leading `_`), or the block is a `call-owners` one naming a public method (they are listed): such a name is often one of a protocol or of an API other code uses, so the table wants a review |
+| high | the trial reports nothing for the contract, no legacy outlier sites are excluded, no inline suppression drops a report of it, every Python file below the project root was read, parsed, and analyzed (when the paths given leave part of the root out, the count of the files there got to its end and found none), and no name of an ownership block's targets that a project class they do not cover has too is public or, for `call-owners`, stands beside a public method. For `effect-boundaries`, calls into unanalyzed or uncatalogued third-party code are potential false negatives rather than false positives, so they are disclosed in caveats without downgrading confidence |
+| medium | the trial reports no violation, but `MUT205`, `MUT206`, or `MUT207` reports accesses on objects of unknown class (they are listed), the boundary excludes 1–3 legacy outlier sites (they are listed), an inline suppression drops a report of it (each may be a crossing of the contract), files were left out (or the count of them stopped before the end) or could not be parsed, or a project class the targets do not cover has a name they name that is public (no leading `_`), or the block is a `call-owners` one naming a public method (they are listed): such a name is often one of a protocol or of an API other code uses, so the table wants a review |
 
 With `unresolved = "unique"`, an access on an object of unknown class of a name a class the
 targets do not cover has too is reported only where a caller binds the object to an instance of
@@ -9425,7 +9440,8 @@ heki recommend (experimental) on .: 4 file(s), 13 function(s)
 1. Fix the bug heki is sure of at app/api.py:5 in get_user (EFF101), the only one here, through 4 place(s). heki check app shows it (Reports now)
 2. Mark 2 group(s) of parameters the code never changes as read-only (`Sequence`, `Mapping`), so that a type checker keeps them so: heki recommend app --focus types --diff | git apply (Read-only parameters)
 3. See what 2 more rule(s) find here: 2 report(s) not shown now (MUT106 1, OPT110 1). heki check app --extend-select MUT106,OPT110 shows them (Rules to turn on)
-4. Tell heki what 1 library name(s) do, such as stripe.Charge.create: heki knows nothing of them and takes their 1 call(s) to do nothing. An [[tool.heki.ecosystem]] entry for a name whose effects you know fixes that (Code heki cannot see into)
+4. Keep a rule the code follows today: 4 function(s) of app reach no blocking network call heki sees. The contract "app without blocking network calls" (medium confidence, in the keys at the end) makes heki check fail on an edit that makes one reach a blocking network call (Rules the code already follows)
+5. Tell heki what 1 library name(s) do, such as stripe.Charge.create: heki knows nothing of them and takes their 1 call(s) to do nothing. An [[tool.heki.ecosystem]] entry for a name whose effects you know fixes that (Code heki cannot see into)
 
 Reports now  1 shown (1 exact, 0 heuristic), 0 heuristic withheld
 
@@ -9447,7 +9463,10 @@ Rules to turn on
   No reports here: 39 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT111; heki recommend --all names the 31 heuristic one(s)
 
 Rules the code already follows (contract candidates)
-  None here.
+  effect-boundaries  app  medium
+    4 function(s) in 2 module(s) reach no blocking network call heki sees; 1 reach code heki does not see (app.billing.charge)
+    trial: EFF201 0
+  For every block, accesses inside code heki cannot follow (unresolved calls, libraries without a catalog) are not seen.
 
 Why some reports are heuristic
   1 heuristic report(s) of exact claims: OPT110 1
@@ -9471,10 +9490,18 @@ Notes
   - heki check fails on 1 report(s) shown now (exit code 1): a Ratchet baseline records them, so that it fails only on new ones (`heki check --baseline heki-baseline.toml --update-baseline`, then `baseline = "heki-baseline.toml"` in the configuration).
   - "if it waits" and "if it sends a query" come from a trial run that gives each library name tried a catalog entry with `effects = ["blocking_net", "db_query"]`: what `heki check` would print if the call waited on the network or sent a database query. heki cannot see what these calls do, so no entry for them is in the block; add one in `[[tool.heki.ecosystem]]` if you know.
   - 1 module(s) reach no blocking call but no `async def` runs their code, so no effect-boundaries contract forbidding blocking calls is proposed for them
+  - the contract candidates are invariants the code keeps today, not architectural intent: adopt only the boundaries you intend to keep. Each table sets a `message` that says what it keeps and how to fix a crossing, which you may reword, and its reports fail `heki check`. Consider a CODEOWNERS-protected heki.toml, and put the legacy violations of a stricter wall in a Ratchet baseline, not in an allowed list.
 
 pyproject.toml: keys to add or change
   [tool.heki.lint]
   extend-select = ["MUT106"]  # adds MUT106
+
+  [[tool.heki.effect-boundaries]]
+  name = "app without blocking network calls"
+  scopes = ["app.*"]
+  exclude = ["app.api", "app.users"]
+  forbid = ["blocking-net"]
+  message = "no function here reaches a blocking network call: move network calls into the excluded network modules, or ask a maintainer to change this contract"
 ```
 
 ## Suggestions
@@ -10703,7 +10730,7 @@ Imports a contract does not allow, modules importing each other, and code or dep
 | IMP105 | [lazy-name-listed-twice](https://heki.koxudaxi.dev/rules/lazy-name-listed-twice/) | A module with a `__getattr__` (PEP 562) whose `__dir__`, or another module function, returns its namespace and the table of lazy names joined as a list, while the hook or a submodule import binds a lazy name in the module: once read, the name is listed twice. | ≈ 🔌 |
 | IMP106 | [lazy-name-missing-from-dir](https://heki.koxudaxi.dev/rules/lazy-name-missing-from-dir/) | A literal `__all__` listing a name that only the module's `__getattr__` (PEP 562) serves, in a module with no `__dir__`: `dir()` of the module leaves the name out. | ≈ 🔌 |
 | IMP107 | [public-api-removed](https://heki.koxudaxi.dev/rules/public-api-removed/) | A public module, a name a module exports, a public member of an exported class, or a call of a public function that the summary snapshot records and the project no longer gives or takes: code outside the project that uses it fails. | 🔌 🧪 |
-| IMP201 | [import-boundary-violation](https://heki.koxudaxi.dev/rules/import-boundary-violation/) | An import that an `import-boundaries` contract does not allow: a forbidden module, or one outside the allowed imports. | ≈ 📜 🧪 |
+| IMP201 | [import-boundary-violation](https://heki.koxudaxi.dev/rules/import-boundary-violation/) | An import that an `import-boundaries` contract does not allow: a forbidden module, or one outside the allowed imports. | 📜 |
 | IMP202 | [unresolved-guarded-import](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/) | Strict mode of an `import-boundaries` contract (`unresolved = "report"`): an import whose module heki cannot name, which may be one the contract does not allow. | ≈ 📜 🧪 |
 | IMP302 | [optional-dependency-at-import-time](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) | Importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only in extras, so the import fails without them. | ≈ 🔌 🧪 |
 
@@ -11859,7 +11886,6 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 | `rule.IMP102` | rule | [`IMP102`](https://heki.koxudaxi.dev/rules/circular-import-failure/) | 0.3.0 | - |
 | `rule.IMP104` | rule | [`IMP104`](https://heki.koxudaxi.dev/rules/development-code-import/) | 0.3.0 | - |
 | `rule.IMP107` | rule | [`IMP107`](https://heki.koxudaxi.dev/rules/public-api-removed/) | 0.36.0 | - |
-| `rule.IMP201` | rule | [`IMP201`](https://heki.koxudaxi.dev/rules/import-boundary-violation/) | 0.2.7 | - |
 | `rule.IMP202` | rule | [`IMP202`](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/) | 0.2.7 | - |
 | `rule.IMP302` | rule | [`IMP302`](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) | 0.3.0 | - |
 | `rule.MUT111` | rule | [`MUT111`](https://heki.koxudaxi.dev/rules/cached-property-stale-read/) | 0.1.1 | - |
@@ -11987,21 +12013,13 @@ It is new: every report rests on established premises only, but its reports are 
 
 Public-interface diffing depends on packaging layouts, build scripts, compiled extensions, and dynamic exports outside heki's core call-graph and contract scope, so it is opt-in and its exact boundaries can still change.
 
-## `rule.IMP201`
-
-- **Kind:** rule
-- **Target:** [`IMP201`](https://heki.koxudaxi.dev/rules/import-boundary-violation/)
-- **Since:** 0.2.7
-
-It is new: its reports are heuristic until a review of its reports on real code bases certifies its claim.
-
 ## `rule.IMP202`
 
 - **Kind:** rule
 - **Target:** [`IMP202`](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/)
 - **Since:** 0.2.7
 
-It is the strict mode of `IMP201`, which is experimental.
+Its heuristic reports of unresolved imports are still being calibrated as heki's dynamic-import resolution evolves.
 
 ## `rule.IMP302`
 
@@ -12637,6 +12655,7 @@ releases.
 | `EFF105` | 0.12.0 | 1289 / 0 | 1514 / 0 | - |
 | `EFF102` | 0.12.0 | 54 / 0 | 30 / 0 | - |
 | `IMP107` | 0.34.0 (experimental) | 61 / 0 | 14 / 0 | - |
+| `IMP201` | 0.35.0 | 9 / 0 | 0 / 0 | - |
 
 The exact tier of the size-dependent rewrites has since asked that the data decide the loop's trip
 count, which keeps a subset of the reports their census and holdout run checked.
@@ -12671,6 +12690,7 @@ another have none.
 | `EFF116` | 1 / 4 / 5 / 0 | 0 / 0 / 0 / 0 |
 | `EFF105` | 43 / 419 / 809 / 18 | 48 / 493 / 973 / 0 |
 | `EFF102` | 1 / 14 / 39 / 0 | 5 / 16 / 9 / 0 |
+| `IMP201` | 0 / 6 / 3 / 0 | 0 / 0 / 0 / 0 |
 
 A run of the 0.3.0 build on the frozen holdout corpus (2026-11-24), with the eight rewrite rules
 and `OPT113` selected by code, has 134 exact reports. Each is a report the certification's holdout
@@ -12766,7 +12786,7 @@ wrote. They say nothing about whether a contract states the right rule.
 | `EFF118` | heuristic | round 5, 2026-12-04 | 11 | 3 / 5 / 2 / 1 | 91% | 62-98% | 73% |
 | `EFF201` | heuristic | round 6, 2026-12-17 | 43 | 1 / 4 / 37 / 1 | 98% | 88-100% | 12% |
 | `IMP101` | heuristic, experimental | round 5, 2026-12-04 | 50 | 14 / 4 / 31 / 1 | 98% | 90-100% | 36% |
-| `IMP201` | heuristic, experimental | round 6, 2026-12-17 | 9 | 0 / 6 / 3 / 0 | 100% | 70-100% | 67% |
+| `IMP201` | exact | round 6, 2026-12-17 | 9 | 0 / 6 / 3 / 0 | 100% | 70-100% | 67% |
 | `IMP202` | heuristic, experimental | round 6, 2026-12-17 | 13 | 0 / 0 / 2 / 11 | 15% | 4-42% | 0% |
 | `MUT101` | exact | round 5, 2026-12-04 | 50 | 7 / 3 / 35 / 5 | 90% | 79-96% | 20% |
 | `MUT106` | heuristic | round 5, 2026-12-04 | 15 | 4 / 0 / 9 / 2 | 87% | 62-96% | 27% |

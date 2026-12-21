@@ -15,11 +15,13 @@ mod any_slots;
 pub mod blind_spots;
 pub mod block;
 pub mod contracts;
+mod layers;
 pub mod premises;
 pub mod rules;
 mod scopes;
 mod takeaways;
 pub mod types;
+mod walls;
 
 use crate::project::{
     Facts, Indexed, ParsedFile, Project, ProjectError, paths_leave_out, regressed,

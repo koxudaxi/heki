@@ -7,10 +7,10 @@ project root, set heki up for it
 1. `uvx heki check` runs the default rules, with no configuration.
 2. `uvx heki init --contracts high` writes `heki.toml` with `inline-suppressions = "report"` (so
    new `# heki: ignore[...]` comments fail the run while existing ones enter the baseline) and up
-   to three high-confidence coarse `effect-boundaries` walls, plus a
+   to three high-confidence coarse `effect-boundaries` and `import-boundaries` walls, plus a
    [Ratchet baseline](#ratchet-baselines) of today's findings, so that heki fails only on new ones.
    Run `heki recommend` to inspect fine-grained ownership candidates (or pass `--contracts all` to
-   enable every ready contract across all four kinds).
+   enable every ready contract across all five kinds).
 
 Look over `heki.toml` before you commit it. Each wall is a decision once you keep it, and a change
 that breaks one fails the run. The [starter recipes](#starter-recipes) below are the common setups
@@ -124,7 +124,7 @@ from being changed in place:
 
 ```toml
 # heki.toml
-[[import-boundaries]]   # experimental
+[[import-boundaries]]
 name = "domain-is-a-leaf"
 importers = ["app.domain.*"]
 forbid-imports = ["app.web.*", "app.infra.*"]
@@ -144,7 +144,7 @@ assigns to `get_settings().debug` or appends to `get_settings().hosts` as `MUT20
 ### Walls for a team or a coding agent
 
 The walls the code already keeps come from `heki init --contracts high` (up to three coarse
-`effect-boundaries` contracts; `--contracts all` opts into all four kinds). Declare the rest of the
+`effect-boundaries` and `import-boundaries` contracts; `--contracts all` opts into all five kinds). Declare the rest of the
 architecture as contracts, whose reports fail the run, and give the file an owner, so that a wall
 moves only in a reviewed change. Replace the `inline-suppressions = "report"` line that `heki init`
 wrote under `[lint]` with `[lint.inline-suppressions]` (keeping both is a duplicate TOML key):
@@ -168,7 +168,7 @@ name = "pure-domain"
 scopes = ["app.domain.*"]
 forbid = ["blocking"]
 
-[[import-boundaries]]   # experimental
+[[import-boundaries]]
 name = "domain-without-web"
 importers = ["app.domain.*"]
 forbid-imports = ["app.web.*"]

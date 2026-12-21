@@ -21,9 +21,9 @@
 //! judges each block as one table ([`Section::judge_verified`]).
 
 use super::block::{ProposedContract, set_keys};
-use super::scopes::{
-    self, body_reaches_no_blocking_call, body_reads_no_environment, is_module_body,
-};
+use super::layers;
+use super::scopes;
+use super::walls::{CONCENTRATED_WALLS, Walls, kept_out, without};
 use super::{LeftOut, MAX_EXAMPLES, MAX_LISTED, RunLabel};
 use crate::census::{Accesses, AttributeUse, Census, Chain, ModuleUse};
 use crate::contracts::{Declared, Wall};
@@ -39,7 +39,7 @@ use heki_effect::{FuncKey, ProjectDecls, ProjectIndex, delegates_to_callers};
 use heki_env::modes::{self, UNRESOLVED_OWNERS};
 use heki_env::{
     AttributeEntry, CallOwnerRule, CallOwnerTarget, EffectBoundaryRule, FunctionEntry, HekiConfig,
-    ReadOwnerRule, ScopeEntry, WriteOwnerRule, with_defaults,
+    ImportBoundaryRule, ReadOwnerRule, WriteOwnerRule, with_defaults,
 };
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -91,14 +91,16 @@ pub enum ContractKind {
     ReadOwners,
     CallOwners,
     EffectBoundaries,
+    ImportBoundaries,
 }
 
 impl ContractKind {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::WriteOwners,
         Self::ReadOwners,
         Self::CallOwners,
         Self::EffectBoundaries,
+        Self::ImportBoundaries,
     ];
 
     /// The kind's key in the configuration.
@@ -108,6 +110,7 @@ impl ContractKind {
             Self::ReadOwners => "read-owners",
             Self::CallOwners => "call-owners",
             Self::EffectBoundaries => "effect-boundaries",
+            Self::ImportBoundaries => "import-boundaries",
         }
     }
 
@@ -118,6 +121,7 @@ impl ContractKind {
             Self::ReadOwners => "MUT203",
             Self::CallOwners => "MUT204",
             Self::EffectBoundaries => "EFF201",
+            Self::ImportBoundaries => "IMP201",
         }
     }
 
@@ -128,18 +132,19 @@ impl ContractKind {
             Self::WriteOwners => Some("MUT205"),
             Self::ReadOwners => Some("MUT206"),
             Self::CallOwners => Some("MUT207"),
-            Self::EffectBoundaries => None,
+            Self::EffectBoundaries | Self::ImportBoundaries => None,
         }
     }
 
     /// What one access of the kind's contracts does, as a verb (`writes`, `write`, `writing`),
     /// whose second form is also the noun.
     fn verbs(self) -> [&'static str; 3] {
-        const VERBS: [[&str; 3]; 4] = [
+        const VERBS: [[&str; 3]; 5] = [
             ["writes", "write", "writing"],
             ["reads", "read", "reading"],
             ["calls", "call", "calling"],
             ["reaches", "reach", "reaching"],
+            ["imports", "import", "importing"],
         ];
         VERBS[self as usize]
     }
@@ -157,6 +162,7 @@ impl ContractKind {
             Self::ReadOwners => cfg.read_owners.len(),
             Self::CallOwners => cfg.call_owners.len(),
             Self::EffectBoundaries => cfg.effect_boundaries.len(),
+            Self::ImportBoundaries => cfg.import_boundaries.len(),
         }
     }
 
@@ -169,6 +175,9 @@ impl ContractKind {
             Self::EffectBoundaries => (cfg.effect_boundaries.iter())
                 .map(|c| c.name.as_str())
                 .collect(),
+            Self::ImportBoundaries => (cfg.import_boundaries.iter())
+                .map(|c| c.name.as_str())
+                .collect(),
         }
     }
 }
@@ -176,16 +185,17 @@ impl ContractKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Confidence {
-    /// The trial found nothing the contract cannot see: no access it cannot tie to a class (an
-    /// effect boundary: no scope function reaching code heki does not see), no report of it an
-    /// inline suppression dropped, and every Python file below the project root was analyzed.
-    /// Such a contract is ready to enable as the block writes it, but a `write-owners` one
-    /// allowing no writer after construction, whose targets want a review first.
+    /// The trial found nothing that would cause false positives or hide existing crossings: no
+    /// access an ownership contract cannot tie to a class, no excluded outlier sites, no report
+    /// dropped by an inline suppression, and every Python file below the project root was
+    /// analyzed. Such a contract is ready to enable as the block writes it, except a
+    /// `write-owners` one allowing no writer after construction, whose targets want a review
+    /// first.
     High,
-    /// The trial reports no violation, but heki may not see all the contract is about: accesses
-    /// on objects of unknown class, reports an inline suppression dropped, Python files below the
-    /// project root left out, or scope functions reaching code heki does not see. The caveats
-    /// say which. An ownership entry then sets `unresolved = "ignore"`.
+    /// The trial reports no violation, but heki may not see all the contract is about or the
+    /// boundary excludes legacy outlier sites: accesses on objects of unknown class, excluded
+    /// outliers, reports dropped by inline suppressions, or Python files below the project root
+    /// left out. The caveats say which. An ownership entry then sets `unresolved = "ignore"`.
     Medium,
 }
 
@@ -398,11 +408,12 @@ pub struct NotTried {
 
 /// An entry of one kind.
 #[derive(Debug, Clone, PartialEq)]
-enum Entry {
+pub(super) enum Entry {
     Write(WriteOwnerRule),
     Read(ReadOwnerRule),
     Call(CallOwnerRule),
     Boundary(EffectBoundaryRule),
+    Import(ImportBoundaryRule),
 }
 
 impl Entry {
@@ -412,6 +423,7 @@ impl Entry {
             Self::Read(_) => ContractKind::ReadOwners,
             Self::Call(_) => ContractKind::CallOwners,
             Self::Boundary(_) => ContractKind::EffectBoundaries,
+            Self::Import(_) => ContractKind::ImportBoundaries,
         }
     }
 
@@ -420,7 +432,7 @@ impl Entry {
             Self::Write(e) => e.allowed_writers.is_empty(),
             Self::Read(e) => e.allowed_readers.is_empty(),
             Self::Call(e) => e.allowed_callers.is_empty(),
-            Self::Boundary(_) => false,
+            Self::Boundary(_) | Self::Import(_) => false,
         };
         if filter.defaults_ambiguous(self.kind(), empty) {
             return true;
@@ -436,6 +448,7 @@ impl Entry {
             Self::Read(e) => e.name = name,
             Self::Call(e) => e.name = name,
             Self::Boundary(e) => e.name = name,
+            Self::Import(e) => e.name = name,
         }
     }
 
@@ -467,6 +480,18 @@ impl Entry {
                 .map(Wall::message)
                 .unwrap_or_default()
                 .to_owned(),
+            Self::Import(e) => {
+                let forbidden: Vec<&str> = e
+                    .forbid_imports
+                    .iter()
+                    .map(|p| p.strip_suffix(".*").unwrap_or(p.as_str()))
+                    .collect();
+                format!(
+                    "these lower-layer modules must not import upper layers ({}): invert the \
+                     dependency or move shared code downward",
+                    listed_names(&forbidden)
+                )
+            }
         };
         format!("{what}, or ask a maintainer to change this contract")
     }
@@ -489,6 +514,7 @@ impl Entry {
             Self::Read(e) => e.message = message,
             Self::Call(e) => e.message = message,
             Self::Boundary(e) => e.message = message,
+            Self::Import(e) => e.message = message,
         }
     }
 
@@ -501,6 +527,7 @@ impl Entry {
             Self::Read(e) => ProposedContract::of(kind, e, ready, needs_src),
             Self::Call(e) => ProposedContract::of(kind, e, ready, needs_src),
             Self::Boundary(e) => ProposedContract::of(kind, e, ready, needs_src),
+            Self::Import(e) => ProposedContract::of(kind, e, ready, needs_src),
         }
     }
 
@@ -513,7 +540,7 @@ impl Entry {
             Self::Write(e) => e.unresolved = mode,
             Self::Read(e) => e.unresolved = mode,
             Self::Call(e) => e.unresolved = mode,
-            Self::Boundary(_) => {}
+            Self::Boundary(_) | Self::Import(_) => {}
         }
     }
 
@@ -550,6 +577,10 @@ impl Entry {
                 let defaults = cfg.effect_boundaries_defaults.as_ref();
                 e.fail = fail(defaults.and_then(|d| d.fail));
             }
+            Self::Import(e) => {
+                let defaults = cfg.import_boundaries_defaults.as_ref();
+                e.fail = fail(defaults.and_then(|d| d.fail));
+            }
         }
     }
 
@@ -559,7 +590,7 @@ impl Entry {
             Self::Write(e) => report(&e.unresolved),
             Self::Read(e) => report(&e.unresolved),
             Self::Call(e) => report(&e.unresolved),
-            Self::Boundary(_) => false,
+            Self::Boundary(_) | Self::Import(_) => false,
         }
     }
 
@@ -569,6 +600,7 @@ impl Entry {
             Self::Read(e) => cfg.read_owners.push(e.clone()),
             Self::Call(e) => cfg.call_owners.push(e.clone()),
             Self::Boundary(e) => cfg.effect_boundaries.push(e.clone()),
+            Self::Import(e) => cfg.import_boundaries.push(e.clone()),
         }
     }
 
@@ -591,6 +623,10 @@ impl Entry {
                 let e = with_defaults(e, cfg.effect_boundaries_defaults.as_ref());
                 cfg.effect_boundaries.push(e);
             }
+            Self::Import(e) => {
+                let e = with_defaults(e, cfg.import_boundaries_defaults.as_ref());
+                cfg.import_boundaries.push(e);
+            }
         }
     }
 
@@ -600,10 +636,12 @@ impl Entry {
             Self::Read(e) => set_keys(e),
             Self::Call(e) => set_keys(e),
             Self::Boundary(e) => set_keys(e),
+            Self::Import(e) => set_keys(e),
         }
     }
 
-    /// What the entry is about: an ownership entry's `targets`, a boundary's `scopes`.
+    /// What the entry is about: an ownership entry's `targets`, a boundary's `scopes`, or an
+    /// import boundary's `importers`.
     fn subjects(&self) -> Vec<String> {
         let texts =
             |targets: &[AttributeEntry]| targets.iter().map(|t| t.text().to_owned()).collect();
@@ -612,6 +650,7 @@ impl Entry {
             Self::Read(e) => texts(&e.targets),
             Self::Call(e) => e.targets.iter().map(|t| t.text().to_owned()).collect(),
             Self::Boundary(e) => e.scopes.iter().map(|s| s.text().to_owned()).collect(),
+            Self::Import(e) => e.importers.clone().unwrap_or_default(),
         }
     }
 
@@ -631,6 +670,7 @@ impl Entry {
                     .cloned()
                     .collect();
             }
+            Self::Import(e) => e.importers = Some(subjects),
         }
     }
 
@@ -638,7 +678,7 @@ impl Entry {
     /// same ones, the same allowances, merge into one block ([`Block::of`] sets `unresolved`).
     fn merge_key(&self) -> String {
         let mut keys = self.keys();
-        for key in ["name", "targets", "scopes", "unresolved"] {
+        for key in ["name", "targets", "scopes", "importers", "unresolved"] {
             keys.remove(key);
         }
         serde_json::Value::Object(keys).to_string()
@@ -664,7 +704,7 @@ impl Entry {
         let (allowed, own_receiver) = match self {
             Self::Write(e) => (&e.allowed_writers, &e.own_receiver),
             Self::Read(e) => (&e.allowed_readers, &e.own_receiver),
-            Self::Call(_) | Self::Boundary(_) => return None,
+            Self::Call(_) | Self::Boundary(_) | Self::Import(_) => return None,
         };
         Some((allowed, own_receiver.as_deref() == Some("allow")))
     }
@@ -714,15 +754,15 @@ impl Allowance {
 
 /// What a candidate or a block rests on, in full: [`Evidence`] lists the first of each.
 #[derive(Debug, Clone, Default)]
-struct Seen {
-    functions: BTreeSet<String>,
-    modules: BTreeSet<String>,
-    audience: BTreeSet<String>,
-    in_place: bool,
-    unseen: BTreeSet<String>,
+pub(super) struct Seen {
+    pub(super) functions: BTreeSet<String>,
+    pub(super) modules: BTreeSet<String>,
+    pub(super) audience: BTreeSet<String>,
+    pub(super) in_place: bool,
+    pub(super) unseen: BTreeSet<String>,
     /// The functions accessing the targets only through their own receiver outside the functions
     /// the entry allows: they make it set `own-receiver = "allow"`.
-    through_self: BTreeSet<String>,
+    pub(super) through_self: BTreeSet<String>,
 }
 
 impl Seen {
@@ -748,27 +788,30 @@ impl Seen {
 
 /// One candidate, before and after its trial.
 #[derive(Debug, Clone)]
-struct Candidate {
-    entry: Entry,
+pub(super) struct Candidate {
+    pub(super) entry: Entry,
     /// What the text calls it: the target, or the scopes' package or module.
-    shown: String,
+    pub(super) shown: String,
     /// The name the entry gets, unless the configuration has a contract of that name.
-    name: String,
+    pub(super) name: String,
     /// The name with the module part, which the project has once.
-    full_name: String,
+    pub(super) full_name: String,
     /// The module of its targets, or its scopes' package or module.
-    module: String,
-    seen: Seen,
+    pub(super) module: String,
+    pub(super) seen: Seen,
     /// An ownership candidate's class and attribute, and the project classes the class derives
     /// from: a candidate of a base class covers its subclasses.
-    attribute: Option<(String, String, Vec<String>)>,
+    pub(super) attribute: Option<(String, String, Vec<String>)>,
     /// A `call-owners` candidate's class (fully qualified) and the name of its method.
-    method: Option<(String, String)>,
+    pub(super) method: Option<(String, String)>,
     /// The name an ownership or `call-owners` target names when a project class its target does
     /// not cover has it too ([`MemberNames::others_have`], read after the contract trial).
-    shared: Option<String>,
+    pub(super) shared: Option<String>,
+    /// Legacy outlier sites (1–3) excluded from a concentrated effect boundary or near-clean
+    /// import layer boundary; non-empty keeps the block at medium confidence (`ready = false`).
+    pub(super) outliers: Vec<String>,
     /// The order within the kind: the least first.
-    rank: (bool, Reverse<usize>, Reverse<usize>),
+    pub(super) rank: (bool, Reverse<usize>, Reverse<usize>),
 }
 
 impl Candidate {
@@ -885,14 +928,14 @@ impl Generated {
 }
 
 /// The functions the modules `members` define, without the scopes Python makes inside them.
-fn defined_functions<'i>(members: &[&ModuleUse<'i>]) -> Vec<&'i FuncKey> {
+pub(super) fn defined_functions<'i>(members: &[&ModuleUse<'i>]) -> Vec<&'i FuncKey> {
     let functions = members.iter().flat_map(|m| &m.functions).copied();
     functions.filter(|f| !is_synthetic(f)).collect()
 }
 
 /// Whether `function` is a scope Python makes inside a function (a comprehension, a generator
 /// expression, a lambda): the evidence counts the functions the code defines.
-fn is_synthetic(function: &FuncKey) -> bool {
+pub(super) fn is_synthetic(function: &FuncKey) -> bool {
     let name = function.qualname.rsplit('.').next().unwrap_or_default();
     name.starts_with('<')
 }
@@ -1045,18 +1088,30 @@ pub(super) fn generate(
             test_modules: &test_modules,
             declared,
         };
-        let (candidates, off) = walls.blocking(&on_event_loop);
+        let (candidates, off, blocking_covered) = walls.blocking(&on_event_loop);
         by_kind.insert(
             (ContractKind::EffectBoundaries, Some(Wall::Blocking)),
             candidates,
         );
         off_loop = off;
+        for (wall, effect) in CONCENTRATED_WALLS {
+            let candidates = walls.concentrated(wall, effect, &blocking_covered);
+            if !candidates.is_empty() {
+                by_kind.insert((ContractKind::EffectBoundaries, Some(wall)), candidates);
+            }
+        }
         let (candidates, readers) = walls.environment();
         by_kind.insert(
             (ContractKind::EffectBoundaries, Some(Wall::Environment)),
             candidates,
         );
         environment_readers = readers;
+    }
+    if proposes(ContractKind::ImportBoundaries) {
+        let candidates = layers::propose(index, &decls, cfg, apart, &test_modules);
+        if !candidates.is_empty() {
+            by_kind.insert((ContractKind::ImportBoundaries, None), candidates);
+        }
     }
     let mut out = Generated {
         ignored,
@@ -1395,6 +1450,7 @@ fn write_owner(
         attribute: Some((attribute.class.to_owned(), attr.to_owned(), Vec::new())),
         method: None,
         shared: None,
+        outliers: Vec::new(),
         rank: (!in_place, Reverse(audience.len()), Reverse(0)),
         shown: target,
     })
@@ -1452,6 +1508,7 @@ fn read_owner(
         attribute: Some((attribute.class.to_owned(), attr.to_owned(), Vec::new())),
         method: None,
         shared: None,
+        outliers: Vec::new(),
         rank: (false, Reverse(audience.len()), Reverse(0)),
         shown: target,
     })
@@ -1581,228 +1638,13 @@ impl<'a> Calls<'a> {
                     attribute: None,
                     method: Some((class.to_owned(), name.to_owned())),
                     shared: None,
+                    outliers: Vec::new(),
                     rank,
                     shown: target,
                 });
             }
         }
         out
-    }
-}
-
-/// What the `effect-boundaries` candidates are drawn from: the modules of the program's code
-/// (`modules`, without the modules holding test code, `test_modules`), the calls between them,
-/// and the boundaries the configuration declares.
-struct Walls<'a> {
-    index: &'a ProjectIndex,
-    modules: &'a [&'a ModuleUse<'a>],
-    test_modules: &'a FxHashSet<&'a str>,
-    declared: &'a Declared,
-}
-
-impl Wall {
-    /// The family a boundary's `forbid` is of.
-    fn of(boundary: &EffectBoundaryRule) -> Option<Self> {
-        (Self::ALL.into_iter()).find(|w| boundary.forbid.iter().any(|t| t == w.forbid()))
-    }
-
-    /// What a boundary of the family keeps out, as its name says it.
-    fn without(self) -> &'static str {
-        match self {
-            Self::Blocking => "blocking calls",
-            Self::Environment => "environment reads",
-        }
-    }
-
-    /// What a boundary of the family keeps, and how a change crossing it keeps it instead, as
-    /// the start of its `message`.
-    fn message(self) -> &'static str {
-        match self {
-            Self::Blocking => {
-                "no function here reaches a blocking call: await an async client or move the call \
-                 out of these modules"
-            }
-            Self::Environment => {
-                "no function here reads the environment it runs in: pass the value in as an \
-                 argument"
-            }
-        }
-    }
-}
-
-impl<'a> Walls<'a> {
-    /// The candidates forbidding every blocking effect ([`Self::scopes`]), none for a scope no
-    /// function of which runs on an event loop (`on_event_loop`): a wall against blocking calls
-    /// guards an event loop. With them, how many modules those scopes held.
-    fn blocking(&self, on_event_loop: &FxHashSet<FuncKey>) -> (Vec<Candidate>, usize) {
-        let mut scopes = self.scopes(Wall::Blocking, |m| m.blocking.is_empty());
-        let mut off_loop = 0;
-        scopes.retain(|_, members| {
-            let on_loop =
-                (members.iter().flat_map(|m| &m.functions)).any(|f| on_event_loop.contains(*f));
-            if !on_loop {
-                off_loop += members.len();
-            }
-            on_loop
-        });
-        (self.candidates(Wall::Blocking, scopes), off_loop)
-    }
-
-    /// The candidates forbidding `reads-environment` ([`Self::scopes`]), around modules none of
-    /// whose functions reaches a read of the environment, with the bodies of those whose body
-    /// reaches none ([`body_patterns`]). None when no module of the program's code reaches one:
-    /// such a wall would keep nothing apart. With them, the functions reaching one, module bodies
-    /// included, and the modules defining them.
-    fn environment(&self) -> (Vec<Candidate>, (usize, usize)) {
-        let readers: Vec<&ModuleUse<'_>> = (self.modules.iter().copied())
-            .filter(|m| !m.environment.is_empty())
-            .collect();
-        let functions = (readers.iter().flat_map(|m| &m.environment))
-            .filter(|f| is_module_body(f) || !is_synthetic(f))
-            .count();
-        if readers.is_empty() {
-            return (Vec::new(), (0, 0));
-        }
-        let scopes = self.scopes(Wall::Environment, |m| {
-            m.environment.iter().all(|f| is_module_body(f))
-        });
-        (
-            self.candidates(Wall::Environment, scopes),
-            (functions, readers.len()),
-        )
-    }
-
-    /// The scopes of `wall`'s candidates: each module whose functions are `clear` of its
-    /// effects, a package whose every module is as one scope, with at least
-    /// [`MIN_SCOPE_FUNCTIONS`] functions. No scope holds a module a declared boundary forbidding
-    /// those effects covers, one each function of which reaches code heki does not see, or one
-    /// whose name a pattern cannot spell.
-    fn scopes(
-        &self,
-        wall: Wall,
-        clear: impl Fn(&ModuleUse<'_>) -> bool,
-    ) -> BTreeMap<&'a str, Vec<&'a ModuleUse<'a>>> {
-        // A module each function of which reaches code heki does not see gives no ground for the
-        // claim: the wall would rest on nothing heki saw.
-        let qualifies = |m: &ModuleUse<'_>| {
-            clear(m)
-                && (m.functions.is_empty()
-                    || (m.functions.iter()).any(|f| m.unseen.binary_search(f).is_err()))
-                && !m.functions.iter().any(|f| self.declared.bounds(wall, f))
-                && names_module_literally(m.module)
-        };
-        // Per dotted prefix of a module name (the name itself included): the modules at or below
-        // it, and how many of them qualify.
-        let mut below: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
-        for m in self.modules {
-            let ok = usize::from(qualifies(m));
-            for (end, _) in m.module.match_indices('.').chain([(m.module.len(), "")]) {
-                let counts = below.entry(&m.module[..end]).or_default();
-                counts.0 += 1;
-                counts.1 += ok;
-            }
-        }
-        // Each qualifying module goes into the outermost package (two modules or more) whose every
-        // module qualifies, or stands alone.
-        let mut scopes: BTreeMap<&str, Vec<&ModuleUse<'_>>> = BTreeMap::new();
-        for &m in self.modules.iter().filter(|m| qualifies(m)) {
-            let package = (m.module.match_indices('.').map(|(end, _)| end))
-                .chain([m.module.len()])
-                .map(|end| &m.module[..end])
-                .find(|p| matches!(below.get(p), Some(&(all, ok)) if all >= 2 && all == ok));
-            scopes
-                .entry(package.unwrap_or(m.module))
-                .or_default()
-                .push(m);
-        }
-        scopes.retain(|_, members| defined_functions(members).len() >= MIN_SCOPE_FUNCTIONS);
-        scopes
-    }
-
-    /// The candidates of `wall` around `scopes`, ranked by their functions times the functions
-    /// calling into them from outside.
-    fn candidates(
-        &self,
-        wall: Wall,
-        scopes: BTreeMap<&'a str, Vec<&'a ModuleUse<'a>>>,
-    ) -> Vec<Candidate> {
-        // The packages holding test code: a wildcard below one would cover the tests too.
-        let holding_tests: FxHashSet<&str> = (self.test_modules.iter())
-            .flat_map(|t| t.match_indices('.').map(|(end, _)| &t[..end]))
-            .collect();
-        // Who calls into each scope from outside it.
-        let scope_of: FxHashMap<&FuncKey, usize> = (scopes.values().enumerate())
-            .flat_map(|(s, members)| {
-                members
-                    .iter()
-                    .flat_map(|m| &m.functions)
-                    .map(move |f| (*f, s))
-            })
-            .collect();
-        let mut callers: Vec<FxHashSet<&FuncKey>> =
-            scopes.values().map(|_| FxHashSet::default()).collect();
-        for file in self.index.files.values() {
-            for site in &file.call_sites {
-                let from = scope_of.get(&site.caller);
-                for callee in site.project_callees() {
-                    if let Some(&s) = scope_of.get(&callee.callee)
-                        && from != Some(&s)
-                    {
-                        callers[s].insert(&site.caller);
-                    }
-                }
-            }
-        }
-        let name = |scope: &str| format!("{scope} without {}", wall.without());
-        scopes
-            .into_iter()
-            .zip(callers)
-            .map(|((scope, members), callers)| {
-                let holding = holding_tests.contains(scope);
-                let bodies: fn(&&ModuleUse<'_>) -> bool = match wall {
-                    Wall::Environment => body_reads_no_environment,
-                    Wall::Blocking => body_reaches_no_blocking_call,
-                };
-                let patterns = scopes::scope_patterns(scope, &members, holding, bodies);
-                let functions = defined_functions(&members);
-                Candidate {
-                    entry: Entry::Boundary(EffectBoundaryRule {
-                        scopes: patterns.into_iter().map(ScopeEntry::Code).collect(),
-                        forbid: vec![wall.forbid().to_owned()],
-                        ..EffectBoundaryRule::default()
-                    }),
-                    name: name(scope),
-                    full_name: name(scope),
-                    module: scope.to_owned(),
-                    seen: Seen {
-                        functions: functions.iter().map(|f| f.fqn()).collect(),
-                        modules: members.iter().map(|m| m.module.to_owned()).collect(),
-                        audience: callers.iter().map(|c| c.module.clone()).collect(),
-                        in_place: false,
-                        // A body is inside a wall against reading the environment when it
-                        // reads none, and inside no wall against blocking calls.
-                        unseen: (members.iter())
-                            .flat_map(|m| {
-                                let body =
-                                    wall == Wall::Environment && body_reads_no_environment(m);
-                                (m.unseen.iter()).filter(move |f| body || !is_module_body(f))
-                            })
-                            .map(|f| f.fqn())
-                            .collect(),
-                        through_self: BTreeSet::new(),
-                    },
-                    attribute: None,
-                    method: None,
-                    shared: None,
-                    rank: (
-                        false,
-                        Reverse(functions.len() * callers.len()),
-                        Reverse(functions.len()),
-                    ),
-                    shown: scope.to_owned(),
-                }
-            })
-            .collect()
     }
 }
 
@@ -1865,6 +1707,9 @@ struct Block {
     rank: (bool, Reverse<usize>, Reverse<usize>),
     /// Why an ownership entry sets `unresolved = "ignore"`, which the comment after the key says.
     unresolved_note: Option<String>,
+    /// Legacy outlier sites (1–3) excluded from a concentrated effect boundary or near-clean
+    /// import layer boundary.
+    outliers: Vec<String>,
 }
 
 /// A class pattern tried in place of the targets of the class a block lists.
@@ -1974,15 +1819,19 @@ fn tally(
     trial
 }
 
-/// Why a candidate or a block of `kind` may not see all it is about, each a reason it is
-/// medium: `unresolved` accesses on objects of unknown class its trial reported, reports of its
-/// trial an inline suppression dropped (`suppressed`), `unseen` scope functions reaching code
-/// heki does not see, and the Python files below the project root left out, and how many heki
-/// could not read or parse (`unanalyzed`).
+/// Why a candidate or a block of `kind` is medium confidence: `unresolved` accesses on objects
+/// of unknown class its trial reported, reports of its trial an inline suppression dropped
+/// (`suppressed`), excluded legacy `outliers` (1–3 sites crossing a concentrated boundary or
+/// near-clean import layer), and the Python files below the project root left out, and how many
+/// heki could not read or parse (`unanalyzed`).
+///
+/// Unanalyzed/third-party calls (`unseen`) are potential false negatives, never false positives
+/// for an `effect-boundaries` wall, so they are surfaced as an informational caveat rather than
+/// downgrading confidence from `High` to `Medium`.
 fn doubts(
     kind: ContractKind,
     trial: &Trial,
-    unseen: usize,
+    outliers: &[String],
     (left_out, unparsed): (&LeftOut, usize),
 ) -> Vec<Doubt> {
     let strict = kind.strict_rule().unwrap_or_default();
@@ -2013,9 +1862,19 @@ fn doubts(
             note: unseen_ones(&format!("{suppressed} report(s) are suppressed inline")),
         });
     }
-    if unseen > 0 {
+    if !outliers.is_empty() {
+        let label = if kind == ContractKind::ImportBoundaries {
+            "reverse-edge import(s)"
+        } else {
+            "outlier function(s)"
+        };
         doubts.push(Doubt {
-            caveat: format!("{unseen} function(s) of the scopes reach code heki does not see"),
+            caveat: format!(
+                "{} {label} currently cross this boundary and are excluded ({}): move them or \
+                 track them in a Ratchet baseline instead of exclude",
+                outliers.len(),
+                outliers.join(", ")
+            ),
             note: String::new(),
         });
     }
@@ -2354,8 +2213,7 @@ impl Kept<'_> {
     /// them.
     fn weigh(&mut self, unanalyzed: (&LeftOut, usize), strict_ignored: bool) {
         let kind = self.candidate.entry.kind();
-        let unseen = self.candidate.seen.unseen.len();
-        if !doubts(kind, &self.trial, unseen, unanalyzed).is_empty() {
+        if !doubts(kind, &self.trial, &self.candidate.outliers, unanalyzed).is_empty() {
             self.confidence = Confidence::Medium;
         }
         self.candidate
@@ -2386,8 +2244,10 @@ impl Block {
         let mut classes: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut reports: Vec<(&Diagnostic, bool)> = Vec::new();
         let mut counted: FxHashSet<*const Diagnostic> = FxHashSet::default();
+        let mut outliers: BTreeSet<String> = BTreeSet::new();
         for member in members {
             let candidate = &member.candidate;
+            outliers.extend(candidate.outliers.iter().cloned());
             for subject in candidate.entry.subjects() {
                 if !subjects.contains(&subject) {
                     subjects.push(subject);
@@ -2420,7 +2280,8 @@ impl Block {
         let trial = tally(kind, &reports, shown);
         let modules = seen.modules.clone();
         seen.audience.retain(|m| !modules.contains(m));
-        let doubts = doubts(kind, &trial, seen.unseen.len(), unanalyzed);
+        let outliers: Vec<String> = outliers.into_iter().collect();
+        let doubts = doubts(kind, &trial, &outliers, unanalyzed);
         // An ownership entry leaves out the accesses on objects of unknown class when a member
         // of medium confidence does, which a doubt of the block says, or when the configuration
         // ignores the rule reporting them.
@@ -2444,9 +2305,18 @@ impl Block {
             } else {
                 Confidence::Medium
             };
+        // Unanalyzed third-party calls are informational disclosure (potential FNs, never FPs for
+        // an effect boundary), appended after computing confidence so they do not block `ready`.
+        if !seen.unseen.is_empty() {
+            caveats.push(format!(
+                "{} function(s) of the scopes reach code heki does not see",
+                seen.unseen.len()
+            ));
+        }
         caveats.push(UNSEEN_CAVEAT.to_owned());
         let size = match kind {
             ContractKind::EffectBoundaries => seen.functions.len(),
+            ContractKind::ImportBoundaries => seen.modules.len(),
             _ => members.len(),
         };
         // A `call-owners` block by the functions calling its methods, any other by the modules
@@ -2455,8 +2325,14 @@ impl Block {
             ContractKind::CallOwners => seen.functions.len(),
             _ => seen.audience.len(),
         };
+        let has_outliers = !outliers.is_empty();
+        let demote = match kind {
+            ContractKind::WriteOwners => !seen.in_place,
+            ContractKind::EffectBoundaries | ContractKind::ImportBoundaries => has_outliers,
+            ContractKind::ReadOwners | ContractKind::CallOwners => false,
+        };
         Self {
-            rank: (!seen.in_place, Reverse(reach * size), Reverse(size)),
+            rank: (demote, Reverse(reach * size), Reverse(size)),
             entry,
             shown: members.iter().map(|m| m.candidate.shown.clone()).collect(),
             seen,
@@ -2470,6 +2346,7 @@ impl Block {
                 .then(|| members[0].candidate.module.clone()),
             patterns: Vec::new(),
             unresolved_note,
+            outliers,
         }
     }
 
@@ -2522,6 +2399,10 @@ impl Block {
                 let name = format!("{} without {}", self.shown[0], without(e));
                 return (name.clone(), name);
             }
+            Entry::Import(_) if self.shown.len() == 1 => {
+                let name = format!("{} layer boundary", self.shown[0]);
+                return (name.clone(), name);
+            }
             Entry::Write(e) => owned_by(
                 ("attributes", "written"),
                 &e.allowed_writers,
@@ -2541,6 +2422,10 @@ impl Block {
                 Some(package) => format!("scopes of {package} without {}", without(e)),
                 None => format!("scopes without {}", without(e)),
             },
+            Entry::Import(_) => {
+                let package = common_package(&self.shown).unwrap_or_default();
+                format!("lower layers of {package}")
+            }
         };
         (merged.clone(), merged)
     }
@@ -2603,7 +2488,7 @@ impl Block {
     /// boundary's packages and modules.
     fn targets(&self) -> Vec<String> {
         match self.entry.kind() {
-            ContractKind::EffectBoundaries => self.shown.clone(),
+            ContractKind::EffectBoundaries | ContractKind::ImportBoundaries => self.shown.clone(),
             _ => self.entry.subjects(),
         }
     }
@@ -2846,9 +2731,12 @@ impl Section {
             .map(|b| {
                 let mut alone = HekiConfig::default();
                 b.entry.declare_in(&mut alone);
+                let outlier_note = (!b.outliers.is_empty())
+                    .then(|| format!("{} outlier(s): {}", b.outliers.len(), b.outliers.join(", ")));
                 let notes = [
                     ("unresolved", b.unresolved_note.clone()),
                     ("own-receiver", b.own_receiver_note()),
+                    ("exclude", outlier_note),
                 ];
                 (notes.into_iter()).fold(
                     b.entry.proposed(b.ready(), needs_src(&alone)),
@@ -3123,26 +3011,6 @@ fn render_block(out: &mut String, c: &ContractAdvice) {
     let _ = writeln!(out, "    {trial}");
 }
 
-/// What a boundary keeps out, as its name says it.
-fn without(boundary: &EffectBoundaryRule) -> &'static str {
-    Wall::of(boundary).map_or("", Wall::without)
-}
-
-/// What a boundary block keeps out of its scopes, as one access, from its entry as the report
-/// holds it (a blocking call, or a read of the environment): the noun, and the noun with its
-/// article.
-pub(super) fn kept_out(
-    entry: &serde_json::Map<String, serde_json::Value>,
-) -> (&'static str, &'static str) {
-    let environment = (entry.get("forbid").and_then(|v| v.as_array()))
-        .is_some_and(|f| f.iter().any(|t| t == Wall::Environment.forbid()));
-    if environment {
-        ("environment read", "an environment read")
-    } else {
-        ("blocking call", "a blocking call")
-    }
-}
-
 /// What a block rests on, as one line of the text.
 fn evidence_line(c: &ContractAdvice) -> String {
     let e = &c.evidence;
@@ -3232,6 +3100,18 @@ fn evidence_line(c: &ContractAdvice) -> String {
                 );
             }
             line
+        }
+        ContractKind::ImportBoundaries => {
+            let forbidden = c
+                .entry
+                .get("forbid-imports")
+                .and_then(|v| v.as_array())
+                .map_or(0, Vec::len);
+            format!(
+                "{} module(s) do not import {forbidden} upper layer(s); imported by {} \
+                 upper-layer module(s)",
+                e.modules.count, e.audience.count
+            )
         }
     }
 }

@@ -27,7 +27,7 @@ use heki_effect::{
     BLOCKING_EFFECTS, EffectSummary, FuncKey, ProjectDecls, ProjectIndex, TypedFieldWriteSite,
     initializes_own_self,
 };
-use heki_kb::EffectiveEcosystemKb;
+use heki_kb::{EffectiveEcosystemKb, ExecEffectKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -105,6 +105,8 @@ pub struct ModuleUse<'i> {
     pub functions: Vec<&'i FuncKey>,
     /// The functions reaching a blocking effect (`effect-boundaries`' `blocking`), sorted.
     pub blocking: Vec<&'i FuncKey>,
+    /// Per execution effect kind, the functions (including `<module>`) reaching it, sorted.
+    pub exec_effects: BTreeMap<ExecEffectKind, Vec<&'i FuncKey>>,
     /// The functions reaching a read of the environment that a boundary forbidding
     /// `reads-environment` reports, sorted, the module body (`<module>`) among them when it
     /// reaches one as the module is imported.
@@ -193,6 +195,7 @@ impl<'i> Census<'i> {
                 path,
                 functions: Vec::new(),
                 blocking: Vec::new(),
+                exec_effects: BTreeMap::new(),
                 environment: Vec::new(),
                 unseen: Vec::new(),
                 body_blocking: false,
@@ -207,11 +210,30 @@ impl<'i> Census<'i> {
                 if unseen.contains(function) {
                     census.unseen.push(function);
                 }
-                let reaches_blocking = index.summary(function).is_some_and(|s| {
-                    (s.direct_exec_effects.iter())
+                let mut reaches_blocking = false;
+                if let Some(s) = index.summary(function) {
+                    for &effect in s
+                        .direct_exec_effects
+                        .iter()
                         .chain(&s.transitive_exec_effects)
-                        .any(|e| blocking.contains(e))
-                });
+                    {
+                        if blocking.contains(&effect) {
+                            reaches_blocking = true;
+                        }
+                        if matches!(
+                            effect,
+                            ExecEffectKind::BlockingDb
+                                | ExecEffectKind::BlockingNet
+                                | ExecEffectKind::BlockingFs
+                        ) {
+                            census
+                                .exec_effects
+                                .entry(effect)
+                                .or_default()
+                                .push(function);
+                        }
+                    }
+                }
                 if function.qualname == "<module>" {
                     census.body_blocking = reaches_blocking;
                     continue;
@@ -254,6 +276,10 @@ impl<'i> Census<'i> {
                 .map(|mut m| {
                     m.functions.sort_unstable();
                     m.blocking.sort_unstable();
+                    for fns in m.exec_effects.values_mut() {
+                        fns.sort_unstable();
+                        fns.dedup();
+                    }
                     m.environment.sort_unstable();
                     m.unseen.sort_unstable();
                     m

@@ -3260,3 +3260,67 @@ fn class_body_generator_factory_keeps_required_src_on_contracts_high() {
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(concise(&p).0, 0, "{}", p.read("heki.toml"));
 }
+
+#[test]
+fn init_contracts_high_enables_ready_effect_and_import_boundaries_with_third_party_calls() {
+    let p = Project::new("init_real_walls_third_party");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("app/__init__.py", "")
+        .write("app/domain/__init__.py", "")
+        .write(
+            "app/domain/models.py",
+            "import stripe\n\n\ndef price(x: int) -> int:\n    return x * 2\n\n\n\
+             def tax(x: int) -> int:\n    return x // 10\n\n\n\
+             def bill(x: int) -> None:\n    stripe.Charge.create(amount=x)\n",
+        )
+        .write("app/db/__init__.py", "")
+        .write(
+            "app/db/repo.py",
+            "import sqlite3\nfrom app.domain.models import price\n\n\n\
+             def load(c: sqlite3.Connection) -> int:\n    c.execute(\"SELECT 1\")\n    return price(1)\n\n\n\
+             def save(c: sqlite3.Connection) -> None:\n    c.execute(\"INSERT INTO t VALUES (1)\")\n",
+        )
+        .write("app/net/__init__.py", "")
+        .write(
+            "app/net/client.py",
+            "import requests\nfrom app.domain.models import tax\n\n\n\
+             def fetch(url: str) -> int:\n    requests.get(url, timeout=5)\n    return tax(100)\n",
+        )
+        .write("app/web/__init__.py", "")
+        .write(
+            "app/web/views.py",
+            "from app.db.repo import load\nfrom app.domain.models import price\nfrom app.net.client import fetch\n\n\n\
+             def home() -> int:\n    return price(1) + fetch(\"https://example.com\")\n",
+        );
+
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high", "--no-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    let effect_count = config.matches("\n[[effect-boundaries]]\n").count();
+    let import_count = config.matches("\n[[import-boundaries]]\n").count();
+    assert!(
+        effect_count >= 1,
+        "expected ready effect-boundaries:\n{config}"
+    );
+    assert!(
+        import_count >= 1,
+        "expected ready import-boundaries:\n{config}"
+    );
+    assert!(
+        effect_count + import_count <= 3,
+        "coarse preset must cap total walls at 3:\n{config}"
+    );
+    // Clean check right after `heki init --contracts high`.
+    assert_eq!(concise(&p), (0, String::new()), "{config}");
+
+    // Crossing the enabled import layer fails `heki check` with an exact `IMP201`.
+    p.write(
+        "app/domain/models.py",
+        "import stripe\nfrom app.web.views import home\n\n\n\
+         def price(x: int) -> int:\n    return x * 2 + home()\n",
+    );
+    let (code, out, err) = p.heki(&["check", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{out}\n{err}");
+    assert!(out.contains("IMP201 [error]"), "{out}\n{err}");
+    assert!(!out.contains("IMP201 [error, heuristic]"), "{out}\n{err}");
+}

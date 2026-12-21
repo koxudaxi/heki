@@ -900,8 +900,8 @@ impl Config<'_> {
 /// Which contract kinds `heki init` emits from `heki recommend`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ContractScope {
-    /// Only coarse [`ContractKind::EffectBoundaries`] contracts, capped at
-    /// [`MAX_COARSE_BOUNDARIES`].
+    /// Only coarse [`ContractKind::EffectBoundaries`] and [`ContractKind::ImportBoundaries`]
+    /// contracts, capped at [`MAX_COARSE_BOUNDARIES`] total.
     Coarse,
     /// All contract kinds: every ready contract enabled under `--contracts all`, and the first
     /// [`MAX_BLOCKS_SHOWN`] of each kind commented out for the rest.
@@ -911,7 +911,10 @@ enum ContractScope {
 /// Whether `kind` is a coarse architectural boundary included by default in `heki init`.
 /// Fine-grained ownership contracts remain available via `heki recommend` or `--contracts all`.
 fn is_coarse(kind: ContractKind) -> bool {
-    matches!(kind, ContractKind::EffectBoundaries)
+    matches!(
+        kind,
+        ContractKind::EffectBoundaries | ContractKind::ImportBoundaries
+    )
 }
 
 /// The advice whose keys the configuration holds, whether the contracts of it that can be
@@ -937,32 +940,60 @@ impl<'a> Proposed<'a> {
     }
 
     /// The contract tables written, in the block's order, each with whether it is enabled.
-    /// Under [`ContractScope::Coarse`], only [`ContractKind::EffectBoundaries`] entries are kept
-    /// (up to [`MAX_COARSE_BOUNDARIES`] ready entries enabled, or up to [`MAX_COARSE_BOUNDARIES`]
-    /// commented entries). Under [`ContractScope::All`], the first [`MAX_BLOCKS_SHOWN`] of each
-    /// kind are kept, plus every ready contract when enabled.
+    /// Under [`ContractScope::Coarse`], only coarse [`ContractKind::EffectBoundaries`] and
+    /// [`ContractKind::ImportBoundaries`] entries are kept (up to [`MAX_COARSE_BOUNDARIES`] total,
+    /// balanced across both kinds). Under [`ContractScope::All`], the first [`MAX_BLOCKS_SHOWN`]
+    /// of each kind are kept, plus every ready contract when enabled.
     fn contracts(self) -> Vec<(&'a str, bool)> {
+        if self.scope == ContractScope::Coarse {
+            return select_coarse(self.advice, false)
+                .into_iter()
+                .map(|(_, table)| (table.toml.as_str(), self.enabled && table.ready))
+                .collect();
+        }
         let mut of_kind: BTreeMap<ContractKind, usize> = BTreeMap::new();
-        let mut enabled_coarse = 0usize;
-        let cap = match self.scope {
-            ContractScope::Coarse => MAX_COARSE_BOUNDARIES,
-            ContractScope::All => MAX_BLOCKS_SHOWN,
-        };
         contract_tables(self.advice)
-            .filter(|(kind, _)| self.scope == ContractScope::All || is_coarse(*kind))
             .filter_map(|(kind, table)| {
                 let shown = of_kind.entry(kind).or_default();
                 *shown += 1;
-                let enabled = self.enabled
-                    && table.ready
-                    && (self.scope == ContractScope::All || enabled_coarse < MAX_COARSE_BOUNDARIES);
-                if enabled {
-                    enabled_coarse += 1;
-                }
-                (enabled || *shown <= cap).then_some((table.toml.as_str(), enabled))
+                let enabled = self.enabled && table.ready;
+                (enabled || *shown <= MAX_BLOCKS_SHOWN).then_some((table.toml.as_str(), enabled))
             })
             .collect()
     }
+}
+
+/// Select up to [`MAX_COARSE_BOUNDARIES`] coarse contracts (`effect-boundaries` and
+/// `import-boundaries`), interleaving kinds so both appear when both have candidates, and
+/// preferring ready entries first.
+fn select_coarse(advice: &Advice, ready_only: bool) -> Vec<(ContractKind, &ContractTable)> {
+    let mut effects: Vec<&ContractTable> = Vec::new();
+    let mut imports: Vec<&ContractTable> = Vec::new();
+    for (kind, table) in contract_tables(advice) {
+        if ready_only && !table.ready {
+            continue;
+        }
+        match kind {
+            ContractKind::EffectBoundaries => effects.push(table),
+            ContractKind::ImportBoundaries => imports.push(table),
+            ContractKind::WriteOwners | ContractKind::ReadOwners | ContractKind::CallOwners => {}
+        }
+    }
+    effects.sort_by_key(|t| !t.ready);
+    imports.sort_by_key(|t| !t.ready);
+    let mut picked = Vec::new();
+    let (mut ei, mut ii) = (0usize, 0usize);
+    while picked.len() < MAX_COARSE_BOUNDARIES && (ei < effects.len() || ii < imports.len()) {
+        if ei < effects.len() {
+            picked.push((ContractKind::EffectBoundaries, effects[ei]));
+            ei += 1;
+        }
+        if picked.len() < MAX_COARSE_BOUNDARIES && ii < imports.len() {
+            picked.push((ContractKind::ImportBoundaries, imports[ii]));
+            ii += 1;
+        }
+    }
+    picked
 }
 
 /// The contract tables of the block of `advice`, in its order, each with its kind.
@@ -975,14 +1006,10 @@ fn contract_tables(advice: &Advice) -> impl Iterator<Item = (ContractKind, &Cont
 }
 
 /// The contract tables enabled for `scope`: those `heki recommend` marks ready, restricted to
-/// coarse [`ContractKind::EffectBoundaries`] (up to [`MAX_COARSE_BOUNDARIES`]) under
-/// [`ContractScope::Coarse`].
+/// coarse boundaries (up to [`MAX_COARSE_BOUNDARIES`] total) under [`ContractScope::Coarse`].
 fn enableable(advice: &Advice, scope: ContractScope) -> Vec<(ContractKind, &ContractTable)> {
     match scope {
-        ContractScope::Coarse => contract_tables(advice)
-            .filter(|(kind, t)| is_coarse(*kind) && t.ready)
-            .take(MAX_COARSE_BOUNDARIES)
-            .collect(),
+        ContractScope::Coarse => select_coarse(advice, true),
         ContractScope::All => contract_tables(advice).filter(|(_, t)| t.ready).collect(),
     }
 }

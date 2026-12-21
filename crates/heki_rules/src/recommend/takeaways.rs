@@ -107,6 +107,7 @@ fn wall(contracts: &[ContractAdvice]) -> Option<String> {
         ContractKind::ReadOwners,
         ContractKind::CallOwners,
         ContractKind::EffectBoundaries,
+        ContractKind::ImportBoundaries,
     ] {
         let of_kind = contracts.iter().filter(|c| c.kind == kind);
         shown_by_default.extend(of_kind.take(MAX_BLOCKS_SHOWN));
@@ -152,7 +153,7 @@ fn wall(contracts: &[ContractAdvice]) -> Option<String> {
             "such a call".to_owned(),
         ),
         ContractKind::EffectBoundaries => {
-            let (what, one) = super::contracts::kept_out(&block.entry);
+            let (what, one) = super::walls::kept_out(&block.entry);
             let mut scopes = format!(
                 "{} function(s) of {target} reach no {what} heki sees",
                 block.evidence.functions.count
@@ -162,6 +163,14 @@ fn wall(contracts: &[ContractAdvice]) -> Option<String> {
             }
             (scopes, format!("an edit that makes one reach {one}"))
         }
+        ContractKind::ImportBoundaries => (
+            format!(
+                "{} module(s) of {target} keep a clean downward import boundary from {audience} \
+                 upper-layer module(s)",
+                block.evidence.modules.count
+            ),
+            "an upward import crossing that layer".to_owned(),
+        ),
     };
     let name = (block.entry.get("name").and_then(|v| v.as_str())).unwrap_or_default();
     let confidence = match block.confidence {

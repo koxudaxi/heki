@@ -1273,13 +1273,14 @@ fn scopes_of(report: &Value, prefix: &str) -> Vec<String> {
 fn effect_boundaries_cover_modules_and_packages_reaching_no_blocking_call() {
     let p = layers("recommend_contract_boundaries");
     let report = recommend_json(&p, &[]);
-    // Every boundary forbids the same effects: one block, as medium as the least of them.
+    // Every boundary forbids the same effects: one block, high confidence even with unanalyzed
+    // third-party calls (which are disclosed as caveats rather than blocking `ready`).
     assert_eq!(
         kept(&report),
         [(
             s("effect-boundaries"),
             strings(&["app.domain", "app.payments", "app.pricing", "lib"]),
-            s("medium"),
+            s("high"),
             Value::Null
         )],
         "{report:#}"
@@ -1328,7 +1329,7 @@ fn effect_boundaries_cover_modules_and_packages_reaching_no_blocking_call() {
     let (_, out, _) = p.heki(&["recommend"]);
     assert!(
         section(&out).contains(
-            "  effect-boundaries  app.domain, app.payments, app.pricing, ... (4 in all)  medium\n    \
+            "  effect-boundaries  app.domain, app.payments, app.pricing, ... (4 in all)  high\n    \
              12 function(s) in 6 module(s) reach no blocking call heki sees; called from 3 other \
              module(s); 2 reach code heki does not see (app.payments.charge, \
              app.payments.refund)\n    trial: EFF201 0\n"
@@ -1581,8 +1582,8 @@ fn files_the_paths_leave_out_make_every_candidate_medium() {
     assert_eq!(
         candidate(&report, "effect-boundaries", "app.pricing")["caveats"],
         json!([
-            "2 function(s) of the scopes reach code heki does not see",
             "Python files below the project root were not analyzed: their accesses are not seen",
+            "2 function(s) of the scopes reach code heki does not see",
             "accesses inside code heki cannot follow (unresolved calls, libraries without a \
              catalog) are not seen"
         ])
@@ -2462,7 +2463,7 @@ fn the_wall_for_an_agent_is_the_high_block_with_the_most_modules_around_it() {
     assert_eq!(
         wall(&q, &[]),
         "12 function(s) of app.domain and 3 more reach no blocking call heki sees, called from 3 \
-         other module(s). The contract \"scopes without blocking calls\" (medium \
+         other module(s). The contract \"scopes without blocking calls\" (high \
          confidence, in the keys at the end) makes heki check fail on an edit that makes one \
          reach a blocking call (Rules the code already follows)"
     );
@@ -2695,8 +2696,8 @@ fn a_module_a_boundary_keeps_from_the_environment_gets_no_other_one() {
             "{forbid}"
         );
     }
-    // A body the wall holds that calls a library heki has no catalog entry for may read the
-    // environment there: the wall is of medium confidence, and the body is listed.
+    // A body the wall holds that calls a library heki has no catalog entry for is disclosed in
+    // `evidence.unseen` and caveats without downgrading high confidence.
     let pricing = std::fs::read_to_string(p.dir.join("app/core/pricing.py")).unwrap();
     p.write(
         "app/core/pricing.py",
@@ -2705,7 +2706,8 @@ fn a_module_a_boundary_keeps_from_the_environment_gets_no_other_one() {
     let report = recommend_json(&p, &[]);
     let block = candidate(&report, "effect-boundaries", "app.core.pricing");
     assert_eq!(block["entry"]["scopes"], json!(["app.core.pricing"]));
-    assert_eq!(block["confidence"], "medium");
+    assert_eq!(block["confidence"], "high");
+    assert_eq!(block["ready"], json!(true));
     assert_eq!(
         block["evidence"]["unseen"]["items"],
         json!(["app.core.pricing.<module>"])
@@ -3345,4 +3347,277 @@ fn a_setattr_subscript_target_with_an_ambiguous_prefix_is_left_out() {
 /// `existing` with `block` added as a user would: the block's tables after the file's own.
 fn applied(existing: &str, block: &str) -> String {
     format!("{existing}\n{block}")
+}
+
+#[test]
+fn concentrated_effect_boundaries_propose_clean_and_outlier_walls() {
+    let p = Project::new("recommend_concentrated_effect_walls");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("app/__init__.py", "")
+        .write("app/db/__init__.py", "")
+        .write(
+            "app/db/repo.py",
+            (0..10).fold(
+                String::from("import sqlite3\n\n\n"),
+                |mut s, i| {
+                    s.push_str(&format!(
+                        "def q{i}(c: sqlite3.Connection) -> None:\n    c.execute(\"SELECT {i}\")\n\n\n"
+                    ));
+                    s
+                },
+            )
+            .as_str(),
+        )
+        .write("app/net/__init__.py", "")
+        .write(
+            "app/net/client.py",
+            "import requests\n\n\ndef fetch(url: str) -> str:\n    return requests.get(url, timeout=5).text\n\n\n\
+             def head(url: str) -> int:\n    return requests.head(url, timeout=5).status_code\n\n\n\
+             def post(url: str) -> int:\n    return requests.post(url, timeout=5).status_code\n",
+        )
+        .write(
+            "app/fs.py",
+            "from pathlib import Path\n\n\ndef load_a(p: Path) -> str:\n    return p.read_text()\n\n\n\
+             def load_b(p: Path) -> bytes:\n    return p.read_bytes()\n\n\n\
+             def save_a(p: Path, s: str) -> int:\n    return p.write_text(s)\n",
+        )
+        .write("only/sub/a.py", "def a() -> int:\n    return 1\n")
+        .write("only/sub/b.py", "def b() -> int:\n    return 2\n")
+        .write("blind/__init__.py", "")
+        .write(
+            "blind/db.py",
+            "import sqlite3\n\n\ndef q(c: sqlite3.Connection) -> None:\n    c.execute(\"SELECT 1\")\n",
+        )
+        .write(
+            "blind/core.py",
+            "import stripe\n\n\ndef f0() -> None:\n    stripe.a()\n\n\n\
+             def f1() -> None:\n    stripe.b()\n\n\n\
+             def f2() -> None:\n    stripe.c()\n",
+        )
+        .write("app/domain/__init__.py", "")
+        .write(
+            "app/domain/orders.py",
+            "import stripe\n\n\ndef price(x: int) -> int:\n    return x * 2\n\n\n\
+             def tax(x: int) -> int:\n    return x // 10\n\n\n\
+             def charge(x: int) -> None:\n    stripe.Charge.create(amount=x)\n",
+        )
+        .write(
+            "app/domain/test_orders.py",
+            "import requests\nimport sqlite3\n\n\ndef test_smoke(c: sqlite3.Connection) -> None:\n    \
+             c.execute(\"SELECT 1\")\n    requests.get(\"https://example.com\", timeout=1)\n",
+        )
+        .write("app/legacy/__init__.py", "")
+        .write(
+            "app/legacy/export.py",
+            "import sqlite3\n\n\ndef dump(c: sqlite3.Connection) -> None:\n    c.execute(\"SELECT 1\")\n\n\n\
+             def fmt(x: int) -> str:\n    return str(x)\n",
+        );
+
+    let report = recommend_json(&p, &["--all"]);
+    let boundaries = contracts_of(&report, "effect-boundaries");
+    let by_forbid = |token: &str| {
+        boundaries
+            .iter()
+            .copied()
+            .find(|c| c["entry"]["forbid"] == json!([token]))
+            .unwrap_or_else(|| panic!("missing {token} boundary in {boundaries:#?}"))
+    };
+
+    // Clean 100%-concentrated network wall stays high-confidence & ready despite uncatalogued `stripe`.
+    let net = by_forbid("blocking-net");
+    assert_eq!(net["confidence"], json!("high"), "{net:#}");
+    assert_eq!(net["ready"], json!(true), "{net:#}");
+    assert_eq!(net["entry"]["scopes"], json!(["app.*"]));
+    assert_eq!(
+        net["entry"]["exclude"],
+        json!(["app.net.*", "app.domain.test_orders"])
+    );
+
+    // Clean 100%-concentrated filesystem wall (single-file owner `app.fs`) is high & ready.
+    let fs = by_forbid("blocking-fs");
+    assert_eq!(fs["confidence"], json!("high"), "{fs:#}");
+    assert_eq!(fs["ready"], json!(true), "{fs:#}");
+    assert_eq!(
+        fs["entry"]["exclude"],
+        json!(["app.fs", "app.domain.test_orders"])
+    );
+
+    // Concentrated DB wall with 10/11 (90.9%) in `app.db` and 1 outlier in `app.legacy.export.dump`
+    // is surfaced at medium confidence (`ready = false`) with the outlier excluded and noted.
+    let db = by_forbid("blocking-db");
+    assert_eq!(db["confidence"], json!("medium"), "{db:#}");
+    assert_eq!(db["ready"], json!(false), "{db:#}");
+    assert_eq!(
+        db["entry"]["exclude"],
+        json!([
+            "app.db.*",
+            "app.domain.test_orders",
+            "app.legacy.export.dump"
+        ])
+    );
+    assert!(
+        db["caveats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c.as_str().unwrap().contains("app.legacy.export.dump")),
+        "{db:#}"
+    );
+
+    // Applying the proposed block checks cleanly with 0 EFF201 reports; adding a network call in
+    // `app.domain` triggers EFF201.
+    let block = report["config_toml"].as_str().unwrap();
+    p.write(
+        "pyproject.toml",
+        &applied("[project]\nname = \"t\"\n", block),
+    );
+    let after = checked(&p, &[]);
+    assert!(
+        after.iter().all(|d| d["rule_code"] != "EFF201"),
+        "{after:#?}\n{block}"
+    );
+    p.write(
+        "app/domain/orders.py",
+        "import requests\n\n\ndef price(x: int) -> int:\n    requests.get(\"https://example.com\", timeout=1)\n    return x * 2\n",
+    );
+    let violated = checked(&p, &[]);
+    assert!(
+        violated.iter().any(|d| d["rule_code"] == "EFF201"),
+        "{violated:#?}"
+    );
+}
+
+#[test]
+fn import_boundaries_propose_clean_acyclic_layers_and_surface_reverse_outliers() {
+    let p = Project::new("recommend_import_layers");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        // Clean 3-layer DAG under `svc` with two sibling leaf subpackages (`domain`, `utils`)
+        // sharing the exact same upper layers (`service`, `web`).
+        .write("svc/__init__.py", "")
+        .write("svc/domain/__init__.py", "")
+        .write("svc/domain/models.py", "class Item:\n    pass\n")
+        .write(
+            "svc/domain/test_models.py",
+            "from svc.web.views import render\n\n\ndef test_render() -> None:\n    assert render() is not None\n",
+        )
+        .write("svc/utils/__init__.py", "")
+        .write("svc/utils/fmt.py", "def fmt(s: str) -> str:\n    return s.strip()\n")
+        .write("svc/service/__init__.py", "")
+        .write(
+            "svc/service/orders.py",
+            "from svc.domain.models import Item\nfrom svc.utils.fmt import fmt\n\n\n\
+             def build() -> tuple[Item, str]:\n    return Item(), fmt(\"ok\")\n",
+        )
+        .write("svc/web/__init__.py", "")
+        .write(
+            "svc/web/views.py",
+            "import importlib\nfrom typing import TYPE_CHECKING\nfrom svc import domain\n\
+             from svc.domain.models import Item\nfrom svc.service.orders import build\n\n\
+             if TYPE_CHECKING:\n    from svc.utils import fmt\n\n\n\
+             def render(flag: bool = True) -> tuple[Item, str]:\n    _ = domain\n    \
+             importlib.import_module(\"svc.domain\" if flag else \"svc.utils\")\n    return build()\n",
+        )
+        // Near-clean 2-subpackage cycle under `cyc` with 4 forward imports (`web -> core`) and
+        // 1 reverse outlier (`core.legacy -> web.a`).
+        .write("cyc/__init__.py", "")
+        .write("cyc/core/__init__.py", "")
+        .write("cyc/core/models.py", "class Core:\n    pass\n")
+        .write(
+            "cyc/core/legacy.py",
+            "from cyc.web.a import helper\n\n\ndef old() -> int:\n    return helper()\n",
+        )
+        .write("cyc/web/__init__.py", "")
+        .write("cyc/web/a.py", "from cyc.core.models import Core\n\n\ndef helper() -> int:\n    return int(Core() is not None)\n")
+        .write("cyc/web/b.py", "from cyc.core.models import Core\n\n\ndef b() -> Core:\n    return Core()\n")
+        .write("cyc/web/c.py", "from cyc.core.models import Core\n\n\ndef c() -> Core:\n    return Core()\n")
+        .write("cyc/web/d.py", "from cyc.core.models import Core\n\n\ndef d() -> Core:\n    return Core()\n");
+
+    let report = recommend_json(&p, &["--all"]);
+    let imports = contracts_of(&report, "import-boundaries");
+    let svc_domain = imports
+        .iter()
+        .copied()
+        .find(|c| {
+            c["entry"]["importers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("svc.domain.*"))
+        })
+        .unwrap_or_else(|| panic!("missing svc.domain layer in {imports:#?}"));
+    assert_eq!(svc_domain["confidence"], json!("high"), "{svc_domain:#}");
+    assert_eq!(svc_domain["ready"], json!(true), "{svc_domain:#}");
+    assert_eq!(
+        svc_domain["entry"]["forbid-imports"],
+        json!(["svc.service.*", "svc.web.*"])
+    );
+    assert_eq!(
+        svc_domain["entry"]["exclude"],
+        json!(["svc.domain.test_models"])
+    );
+
+    let cyc_core = imports
+        .iter()
+        .copied()
+        .find(|c| c["entry"]["importers"] == json!(["cyc.core.*"]))
+        .unwrap_or_else(|| panic!("missing cyc.core near-clean layer in {imports:#?}"));
+    assert_eq!(cyc_core["confidence"], json!("medium"), "{cyc_core:#}");
+    assert_eq!(cyc_core["ready"], json!(false), "{cyc_core:#}");
+    assert_eq!(cyc_core["entry"]["forbid-imports"], json!(["cyc.web.*"]));
+    assert_eq!(
+        cyc_core["entry"]["exclude"],
+        json!([{"importer": "cyc.core.legacy", "imported": "cyc.web.a"}])
+    );
+    assert!(
+        cyc_core["caveats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c.as_str().unwrap().contains("cyc.core.legacy -> cyc.web.a")),
+        "{cyc_core:#}"
+    );
+
+    // Text output renders the import-boundaries section and takeaway cleanly.
+    let (code, text, err) = p.heki(&["recommend"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        text.contains("import-boundaries") && text.contains("upper layer(s)"),
+        "{text}"
+    );
+
+    // Ignoring `IMP201` suppresses `import-boundaries` proposals and adds the ignored note.
+    let ignored = recommend_json(&p, &["--ignore", "IMP201"]);
+    assert!(contracts_of(&ignored, "import-boundaries").is_empty());
+    assert!(
+        ignored["notes"].as_array().unwrap().iter().any(|n| n
+            == "the configuration ignores IMP201, so no import-boundaries contract is proposed"),
+        "{ignored:#}"
+    );
+
+    // Applying the proposed config passes `heki check` cleanly and re-running `recommend`
+    // proposes no duplicate for the already-declared layers.
+    let block = report["config_toml"].as_str().unwrap();
+    p.write(
+        "pyproject.toml",
+        &applied("[project]\nname = \"t\"\n", block),
+    );
+    let after = checked(&p, &[]);
+    assert!(
+        after.iter().all(|d| d["rule_code"] != "IMP201"),
+        "{after:#?}\n{block}"
+    );
+    let second = recommend_json(&p, &["--all"]);
+    assert!(
+        contracts_of(&second, "import-boundaries").is_empty(),
+        "{second:#}"
+    );
+    p.write(
+        "svc/domain/models.py",
+        "from svc.web.views import render\n\n\nclass Item:\n    pass\n",
+    );
+    let violated = checked(&p, &[]);
+    let imp = violated
+        .iter()
+        .find(|d| d["rule_code"] == "IMP201")
+        .unwrap_or_else(|| panic!("expected IMP201 in {violated:#?}"));
+    assert_eq!(imp["certainty"], json!("exact"), "{imp:#}");
 }

@@ -398,12 +398,12 @@
       "oneOf": [
         {
           "const": "high",
-          "description": "The trial found nothing the contract cannot see: no access it cannot tie to a class (an\neffect boundary: no scope function reaching code heki does not see), no report of it an\ninline suppression dropped, and every Python file below the project root was analyzed.\nSuch a contract is ready to enable as the block writes it, but a `write-owners` one\nallowing no writer after construction, whose targets want a review first.",
+          "description": "The trial found nothing that would cause false positives or hide existing crossings: no\naccess an ownership contract cannot tie to a class, no excluded outlier sites, no report\ndropped by an inline suppression, and every Python file below the project root was\nanalyzed. Such a contract is ready to enable as the block writes it, except a\n`write-owners` one allowing no writer after construction, whose targets want a review\nfirst.",
           "type": "string"
         },
         {
           "const": "medium",
-          "description": "The trial reports no violation, but heki may not see all the contract is about: accesses\non objects of unknown class, reports an inline suppression dropped, Python files below the\nproject root left out, or scope functions reaching code heki does not see. The caveats\nsay which. An ownership entry then sets `unresolved = \"ignore\"`.",
+          "description": "The trial reports no violation, but heki may not see all the contract is about or the\nboundary excludes legacy outlier sites: accesses on objects of unknown class, excluded\noutliers, reports dropped by inline suppressions, or Python files below the project root\nleft out. The caveats say which. An ownership entry then sets `unresolved = \"ignore\"`.",
           "type": "string"
         }
       ]
@@ -587,7 +587,8 @@
         "write-owners",
         "read-owners",
         "call-owners",
-        "effect-boundaries"
+        "effect-boundaries",
+        "import-boundaries"
       ],
       "type": "string"
     },

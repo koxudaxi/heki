@@ -5,8 +5,8 @@ use crate::census::ModuleUse;
 use heki_effect::{FuncKey, ProjectDecls};
 use heki_env::with_defaults;
 use heki_env::{
-    CallOwnerRule, EffectBoundaryRule, FunctionEntry, FunctionTable, HekiConfig, ReadOwnerRule,
-    WriteOwnerRule,
+    CallOwnerRule, EffectBoundaryRule, FunctionEntry, FunctionTable, HekiConfig,
+    ImportBoundaryRule, ReadOwnerRule, WriteOwnerRule,
 };
 use rustc_hash::FxHashMap;
 
@@ -130,6 +130,15 @@ impl<'a> AmbiguityFilter<'a> {
                         };
                         only.effect_boundaries
                             .push(with_defaults(&e, cfg.effect_boundaries_defaults.as_ref()));
+                    }
+                    ContractKind::ImportBoundaries => {
+                        let e = ImportBoundaryRule {
+                            importers: Some(vec!["_".into()]),
+                            forbid_imports: vec!["_".into()],
+                            ..ImportBoundaryRule::default()
+                        };
+                        only.import_boundaries
+                            .push(with_defaults(&e, cfg.import_boundaries_defaults.as_ref()));
                     }
                 }
                 crate::unmatched::ambiguous_entry(&only, decls, None).is_err()

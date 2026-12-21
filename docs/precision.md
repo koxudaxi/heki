@@ -436,6 +436,7 @@ releases.
 | `EFF105` | 0.12.0 | 1289 / 0 | 1514 / 0 | - |
 | `EFF102` | 0.12.0 | 54 / 0 | 30 / 0 | - |
 | `IMP107` | 0.34.0 (experimental) | 61 / 0 | 14 / 0 | - |
+| `IMP201` | 0.35.0 | 9 / 0 | 0 / 0 | - |
 
 <!-- End of the generated certifications. -->
 
@@ -474,6 +475,7 @@ another have none.
 | `EFF116` | 1 / 4 / 5 / 0 | 0 / 0 / 0 / 0 |
 | `EFF105` | 43 / 419 / 809 / 18 | 48 / 493 / 973 / 0 |
 | `EFF102` | 1 / 14 / 39 / 0 | 5 / 16 / 9 / 0 |
+| `IMP201` | 0 / 6 / 3 / 0 | 0 / 0 / 0 / 0 |
 
 <!-- End of the generated harm. -->
 
@@ -573,7 +575,7 @@ wrote. They say nothing about whether a contract states the right rule.
 | `EFF118` | heuristic | round 5, 2026-12-04 | 11 | 3 / 5 / 2 / 1 | 91% | 62-98% | 73% |
 | `EFF201` | heuristic | round 6, 2026-12-17 | 43 | 1 / 4 / 37 / 1 | 98% | 88-100% | 12% |
 | `IMP101` | heuristic, experimental | round 5, 2026-12-04 | 50 | 14 / 4 / 31 / 1 | 98% | 90-100% | 36% |
-| `IMP201` | heuristic, experimental | round 6, 2026-12-17 | 9 | 0 / 6 / 3 / 0 | 100% | 70-100% | 67% |
+| `IMP201` | exact | round 6, 2026-12-17 | 9 | 0 / 6 / 3 / 0 | 100% | 70-100% | 67% |
 | `IMP202` | heuristic, experimental | round 6, 2026-12-17 | 13 | 0 / 0 / 2 / 11 | 15% | 4-42% | 0% |
 | `MUT101` | exact | round 5, 2026-12-04 | 50 | 7 / 3 / 35 / 5 | 90% | 79-96% | 20% |
 | `MUT106` | heuristic | round 5, 2026-12-04 | 15 | 4 / 0 / 9 / 2 | 87% | 62-96% | 27% |

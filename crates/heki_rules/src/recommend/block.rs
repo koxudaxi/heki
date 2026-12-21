@@ -507,4 +507,46 @@ mod tests {
             ("", "")
         );
     }
+
+    #[test]
+    fn import_boundary_exclusions_round_trip() {
+        use heki_env::{ImportBoundaryRule, ImportExclusion};
+        let pair: ImportExclusion = serde_json::from_value(serde_json::json!({
+            "importer": "app.domain.legacy",
+            "imported": "app.web.views",
+        }))
+        .unwrap();
+        for (name, exclude) in [
+            ("none", vec![]),
+            (
+                "importers",
+                vec![ImportExclusion::Importers("app.domain.test_x".into())],
+            ),
+            ("pair", vec![pair.clone()]),
+            (
+                "mixed",
+                vec![ImportExclusion::Importers("app.domain.test_x".into()), pair],
+            ),
+        ] {
+            let rule = ImportBoundaryRule {
+                name: format!("layer-{name}"),
+                importers: Some(vec!["app.domain.*".into()]),
+                exclude,
+                forbid_imports: vec!["app.web.*".into()],
+                ..ImportBoundaryRule::default()
+            };
+            let additions = Additions {
+                contracts: vec![ProposedContract::of(
+                    "import-boundaries",
+                    &rule,
+                    true,
+                    false,
+                )],
+                ..Additions::default()
+            };
+            let block = render(&additions, &HekiConfig::default(), ConfigLayout::TopLevel);
+            let parsed = parse("heki.toml", &block.toml);
+            assert_eq!(parsed.import_boundaries, [rule], "{name}:\n{}", block.toml);
+        }
+    }
 }
