@@ -3508,6 +3508,10 @@ pub struct SparseDecls {
     /// where every store binds `None`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub late_globals: BTreeMap<String, Option<Ty>>,
+    /// Module aliases in [`ModuleDecls::aliases`] bound by more than one store in the module
+    /// (such as replacing an earlier runtime import), sorted.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub multi_store_aliases: Box<[Box<str>]>,
 }
 
 /// A member the code of a module reads off an object it names (`Store.export`), to bind it in a
@@ -9196,7 +9200,12 @@ impl ProjectDecls {
                 Some(_) if held && rebound() => return None,
                 // Another binding of the name on another path: one of them ([`NamedObject::on_paths`]).
                 Some(_) if m.alias_paths.contains_key(first) => break,
-                Some(target) if held && (swapped(target) || (exact && param_stored(target))) => {
+                Some(target)
+                    if held
+                        && (swapped(target)
+                            || (exact
+                                && (param_stored(target) || self.getattr_may_serve(m, first)))) =>
+                {
                     return None;
                 }
                 Some(target) => {
@@ -16763,6 +16772,23 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     let stores = GlobalStores::of(&input.ir.functions);
     (decls.aliases, decls.alias_paths, decls.alias_imports) =
         module_aliases(input, &decls, &bindings, &stores);
+    let multi_aliases: Box<[Box<str>]> = decls
+        .aliases
+        .keys()
+        .filter(|name| {
+            !decls.classes.contains_key(*name)
+                && !decls.functions.contains_key(*name)
+                && !decls.imports.contains_key(*name)
+                && !stores.once(name)
+        })
+        .map(|name| name.as_str().into())
+        .collect();
+    if !multi_aliases.is_empty() {
+        decls
+            .sparse
+            .get_or_insert_with(Box::default)
+            .multi_store_aliases = multi_aliases;
+    }
     // Before the type names: a module global shadows the builtin of its name.
     decls.unknown_globals = unknown_globals(&stores, &decls);
     decls.type_checking_only = type_checking_only(semantic, &stores, &decls);

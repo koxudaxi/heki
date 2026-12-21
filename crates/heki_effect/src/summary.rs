@@ -281,7 +281,7 @@ fn extract_module(
         content_hash: input.content_hash.clone(),
         ..FileSummary::default()
     };
-    let named_capacities = RefCell::new(capacity::NamedCapacities::new());
+    let named_capacities = RefCell::new(capacity::NamedCapacityCollector::default());
     if opt_in.raises {
         let guards = (input.semantic.guards.iter())
             .filter(|g| g.kind == heki_semantic::GuardKind::MainGuard)
@@ -643,7 +643,7 @@ fn extract_module(
     {
         file.opt_in_tables_mut().imports = Some(Box::new(imports));
     }
-    file.named_capacities = named_capacities.into_inner();
+    file.named_capacities = named_capacities.into_inner().into_entries();
     release_spare_capacity(&mut file);
     file
 }
@@ -1880,7 +1880,7 @@ struct Extractor<'a> {
     ints: OnceCell<heki_ir::FnIndex<'a>>,
     /// What the queue capacity walks of the function's values found so far.
     capacity_walks: RefCell<capacity::Walks>,
-    named_capacities: Option<&'a RefCell<capacity::NamedCapacities>>,
+    named_capacities: Option<&'a RefCell<capacity::NamedCapacityCollector>>,
     /// The loops around each block.
     around: OnceCell<Vec<Vec<&'a NaturalLoop>>>,
     /// The positions where the function certainly holds a lock ([`Self::lock_held_at`]).
@@ -2447,7 +2447,10 @@ impl<'a> Extractor<'a> {
         self
     }
 
-    fn with_named_capacities(mut self, named: &'a RefCell<capacity::NamedCapacities>) -> Self {
+    fn with_named_capacities(
+        mut self,
+        named: &'a RefCell<capacity::NamedCapacityCollector>,
+    ) -> Self {
         self.named_capacities = Some(named);
         self
     }

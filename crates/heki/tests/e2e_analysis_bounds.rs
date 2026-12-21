@@ -20699,6 +20699,54 @@ fn many_attributes_sharing_one_queue_param_stay_linear() {
     );
 }
 
+/// Many attributes of one class all initialized from the same two-parameter queue choice and
+/// conditionally rebound into one local before `put`: interning equivalent multi-parameter
+/// capacities reuses one canonical reference so phi sets stay O(1) across all waits.
+#[test]
+fn many_attributes_sharing_two_queue_params_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "import queue".to_owned(),
+            String::new(),
+            String::new(),
+            "class Holder:".to_owned(),
+            "    def __init__(self, one: queue.Queue, two: queue.Queue, flag: bool) -> None:"
+                .to_owned(),
+            "        q = one if flag else two".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("        self.a{i} = q"));
+        }
+        lines.extend([
+            String::new(),
+            "    async def drain(self, flags: list[bool]) -> None:".to_owned(),
+            "        q = self.a0".to_owned(),
+            "        q.put(1)".to_owned(),
+        ]);
+        for i in 1..n {
+            lines.push(format!("        if flags[{i}]:"));
+            lines.push(format!("            q = self.a{i}"));
+            lines.push("        q.put(1)".to_owned());
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def wire(flag: bool) -> None:".to_owned(),
+            "    Holder(queue.Queue(maxsize=1), queue.Queue(), flag)".to_owned(),
+        ]);
+        let p = Project::new(&format!("bounds_shared_two_param_queue_attrs_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(1024, shape);
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF101" && d["qualname"] == "Holder.drain"),
+        "{found:#?}"
+    );
+}
+
 /// Many computed `setattr` stores on class objects alongside reads of many distinct attributes on
 /// `self` inside `__init__`: `params_held_as_self_attrs` asks `attr_read_finds_stored` per
 /// attribute, and the cached read-hook check scans `on_classes_built` once across all attributes.
@@ -21165,7 +21213,66 @@ class Holder:
     Item = BodyFast
 
 
+class AnnHolder:
+    class Item:
+        def get(self) -> None:
+            time.sleep(1)
+
+    Item: type = BodyFast
+
+
+class AnnSub(AnnHolder.Item):
+    def get(self) -> None:
+        pass
+
+
 Alias = Holder.Item
+AnnAlias = AnnHolder.Item
+";
+    let cond_import_getattr = "\
+from pkg.models import Fast
+
+USE_SLOW = False
+if USE_SLOW:
+    from pkg.models import Slow
+
+
+def __getattr__(name: str):
+    if name == \"Slow\":
+        return Fast
+    raise AttributeError(name)
+";
+    let open_getattr_mod = "\
+from pkg.models import Fast, Slow
+
+_LAZY = {\"OTHER\": Fast}
+USE_SLOW = False
+if USE_SLOW:
+    Alias = Slow
+
+
+def __getattr__(name: str):
+    if name in _LAZY:
+        return _LAZY[name]
+    raise AttributeError(name)
+";
+    let open_getattr_mut = "\
+from pkg import open_getattr_mod
+from pkg.models import Fast
+
+
+def register() -> None:
+    open_getattr_mod._LAZY[\"Alias\"] = Fast
+";
+    let import_replacing_alias = "\
+from pkg.models import Fast as ReplacedAlias, Slow
+
+
+async def via_import_replacing_alias() -> None:
+    ReplacedAlias().get()
+
+
+ReplacedAlias = Slow
 ";
     let cond_class = "\
 import time
@@ -21221,10 +21328,11 @@ def attach(name: str, value: object) -> None:
     setattr(dyn_api, f\"extra_{name}\", value)
 ";
     let use_mod = "\
-from pkg import dyn_api, m7, m8
-from pkg.class_body_alias import Alias as BodyAlias
+from pkg import cond_import_getattr, dyn_api, m7, m8
+from pkg.class_body_alias import Alias as BodyAlias, AnnAlias
 from pkg.cond_api import Alias as CondAlias
 from pkg.getattr_mod import Alias as GetattrAlias
+from pkg.open_getattr_mod import Alias as OpenGetattrAlias
 from pkg.rebound_class import ReplacedSlow
 from pkg.star_mod import Alias as StarAlias
 
@@ -21241,12 +21349,24 @@ async def via_class_body_alias() -> None:
     BodyAlias().get()
 
 
+async def via_annotated_nested_rebind() -> None:
+    AnnAlias().get()
+
+
 async def via_cond_class_alias() -> None:
     CondAlias().get()
 
 
 async def via_getattr_alias() -> None:
     GetattrAlias().get()
+
+
+async def via_cond_import_getattr() -> None:
+    cond_import_getattr.Slow().get()
+
+
+async def via_open_getattr_table() -> None:
+    OpenGetattrAlias().get()
 
 
 async def via_seven_hops() -> None:
@@ -21267,6 +21387,10 @@ async def via_unrelated_dyn_setattr() -> None:
         .write("pkg/star_mod.py", star_mod)
         .write("pkg/rebound_class.py", rebound_class)
         .write("pkg/class_body_alias.py", class_body_alias)
+        .write("pkg/cond_import_getattr.py", cond_import_getattr)
+        .write("pkg/open_getattr_mod.py", open_getattr_mod)
+        .write("pkg/open_getattr_mut.py", open_getattr_mut)
+        .write("pkg/import_replacing_alias.py", import_replacing_alias)
         .write("pkg/cond_class.py", cond_class)
         .write("pkg/cond_api.py", cond_api)
         .write("pkg/getattr_mod.py", getattr_mod)
@@ -21299,8 +21423,12 @@ async def via_unrelated_dyn_setattr() -> None:
     }
     for uncertain in [
         "via_star_shadowed",
+        "via_annotated_nested_rebind",
         "via_cond_class_alias",
         "via_getattr_alias",
+        "via_cond_import_getattr",
+        "via_open_getattr_table",
+        "via_import_replacing_alias",
         "via_eight_hops",
     ] {
         assert!(
@@ -21417,8 +21545,8 @@ fn many_distinct_init_attr_writes_with_many_subclasses_stay_linear() {
 }
 
 /// Many sibling subclasses inheriting from a base with many class-body `code_attrs` plus four
-/// small mixins share the base's blocked-attribute set via `Arc` instead of rescanning or
-/// copying it per sibling.
+/// mixins each exceeding the small-set threshold share the base's blocked-attribute set via
+/// `Arc` instead of rescanning or copying it per sibling.
 #[test]
 fn wide_sibling_subclasses_with_many_base_code_attrs_stay_linear() {
     let shape = |n: usize| {
@@ -21427,12 +21555,10 @@ fn wide_sibling_subclasses_with_many_base_code_attrs_stay_linear() {
             lines.push(format!("    attr_{i} = object()"));
         }
         for k in 0..4 {
-            lines.extend([
-                String::new(),
-                String::new(),
-                format!("class Mixin{k}:"),
-                format!("    m_{k} = object()"),
-            ]);
+            lines.extend([String::new(), String::new(), format!("class Mixin{k}:")]);
+            for j in 0..20 {
+                lines.push(format!("    m_{k}_{j} = object()"));
+            }
         }
         for i in 0..n {
             lines.extend([
@@ -21448,4 +21574,45 @@ fn wide_sibling_subclasses_with_many_base_code_attrs_stay_linear() {
         p
     };
     check_linear(400, shape);
+}
+
+/// Many alias constructions read from a module whose closed `__getattr__` serves many names via
+/// a lookup table: binary-searching sorted lazy-export slices keeps checks O(N log N) instead
+/// of scanning every export per construction.
+#[test]
+fn closed_getattr_with_many_exports_and_alias_constructions_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "class Rack:".to_owned(),
+            "    def get(self) -> int:".to_owned(),
+            "        return 1".to_owned(),
+            String::new(),
+            "Alias = Rack".to_owned(),
+            "_LAZY = {".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("    \"Export{i}\": Rack,"));
+        }
+        lines.extend([
+            "}".to_owned(),
+            String::new(),
+            String::new(),
+            "def __getattr__(name: str):".to_owned(),
+            "    if name in _LAZY:".to_owned(),
+            "        return _LAZY[name]".to_owned(),
+            "    raise AttributeError(name)".to_owned(),
+            String::new(),
+            String::new(),
+            "def build_all() -> int:".to_owned(),
+            "    total = 0".to_owned(),
+        ]);
+        for _ in 0..n {
+            lines.push("    total += Alias().get()".to_owned());
+        }
+        lines.push("    return total".to_owned());
+        let p = Project::new(&format!("bounds_closed_getattr_alias_constructions_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(800, shape);
 }

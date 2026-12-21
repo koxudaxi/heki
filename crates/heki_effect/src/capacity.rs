@@ -85,6 +85,41 @@ pub enum CapacityName {
 /// Per-file table of resolved queue capacities for parameterized attributes and globals.
 pub(crate) type NamedCapacities = BTreeMap<CapacityName, CapacityOf>;
 
+/// Per-file collector for parameterized attribute/global queue capacities that deduplicates
+/// equivalent resolved capacities so distinct attributes backed by the same parameter set reuse
+/// one canonical [`CapacityName`] reference.
+#[derive(Debug, Default)]
+pub(crate) struct NamedCapacityCollector {
+    entries: NamedCapacities,
+    by_capacity: FxHashMap<CapacityOf, CapacityName>,
+}
+
+impl NamedCapacityCollector {
+    pub(crate) fn intern(&mut self, resolved: &CapacityOf, name: CapacityName) -> CapacityOf {
+        let canonical = if let Some(existing) = self.by_capacity.get(resolved) {
+            existing.clone()
+        } else {
+            self.entries.insert(name.clone(), resolved.clone());
+            self.by_capacity.insert(resolved.clone(), name.clone());
+            name
+        };
+        match canonical {
+            CapacityName::Attr(c, a) => CapacityOf {
+                attrs: BTreeSet::from([(c, a)]),
+                ..CapacityOf::default()
+            },
+            CapacityName::Global(g) => CapacityOf {
+                globals: BTreeSet::from([g]),
+                ..CapacityOf::default()
+            },
+        }
+    }
+
+    pub(crate) fn into_entries(self) -> NamedCapacities {
+        self.entries
+    }
+}
+
 /// What a value gives a queue, path by path: what the code fixes, and the project facts it
 /// takes the rest from. A summary's values name parameters, or attributes and globals whose
 /// resolved capacities live in [`crate::FileSummary::named_capacities`]; the declarations' name
@@ -233,7 +268,7 @@ pub(crate) struct ValueCapacity<'c, 'a> {
     pub in_decls: bool,
     pub walks: &'c RefCell<Walks>,
     /// Per-file table recording resolved parameterized attribute/global capacities once.
-    pub named: Option<&'c RefCell<NamedCapacities>>,
+    pub named: Option<&'c RefCell<NamedCapacityCollector>>,
 }
 
 /// One value of a walk in progress (Tarjan's algorithm over what values come from): its
@@ -260,7 +295,7 @@ pub(crate) fn walk_summary<'a>(
     self_vars: &FxHashSet<VarId>,
     types: &FxHashMap<VarId, Val>,
     walks: &RefCell<Walks>,
-    named: Option<&RefCell<NamedCapacities>>,
+    named: Option<&RefCell<NamedCapacityCollector>>,
     var: VarId,
 ) -> Walked {
     let owner = cx.owner_fqn(f);
@@ -484,14 +519,9 @@ impl<'c, 'a> ValueCapacity<'c, 'a> {
         } else {
             let class = self.cx.project.canonical(&class);
             let resolved = self.cx.project.attr_capacity(&class, attr);
-            Walked::of(self.named_or_inline(
-                resolved,
-                || CapacityName::Attr(class.clone(), attr.to_owned()),
-                || CapacityOf {
-                    attrs: BTreeSet::from([(class.clone(), attr.to_owned())]),
-                    ..CapacityOf::default()
-                },
-            ))
+            Walked::of(
+                self.named_or_inline(resolved, || CapacityName::Attr(class, attr.to_owned())),
+            )
         }
     }
 
@@ -508,36 +538,22 @@ impl<'c, 'a> ValueCapacity<'c, 'a> {
         } else {
             let fqn = self.cx.project.canonical(&fqn);
             let resolved = self.cx.project.global_capacity(&fqn);
-            Walked::of(self.named_or_inline(
-                resolved,
-                || CapacityName::Global(fqn.clone()),
-                || CapacityOf {
-                    globals: BTreeSet::from([fqn.clone()]),
-                    ..CapacityOf::default()
-                },
-            ))
+            Walked::of(self.named_or_inline(resolved, || CapacityName::Global(fqn)))
         }
     }
 
-    /// Return `resolved` directly when it depends on at most one parameter; otherwise record
-    /// `resolved` once per file and return a size-1 reference. Keeping singleton parameter
-    /// capacities inline prevents distinct attributes backed by the same parameter from
-    /// accumulating quadratic phi sets, and preserves per-call `bounded_queue` guards.
+    /// Return `resolved` directly when it depends on at most one parameter; otherwise intern
+    /// `resolved` once per file and return a size-1 canonical reference so distinct attributes
+    /// backed by the same parameter set reuse one name and keep phi sets O(1).
     fn named_or_inline(
         &self,
         resolved: Arc<CapacityOf>,
         name: impl FnOnce() -> CapacityName,
-        reference: impl FnOnce() -> CapacityOf,
     ) -> CapacityOf {
-        if resolved.params.len() <= 1 {
-            return (*resolved).clone();
-        }
-        if let Some(named) = self.named {
-            named
-                .borrow_mut()
-                .entry(name())
-                .or_insert_with(|| (*resolved).clone());
-            return reference();
+        if resolved.params.len() > 1
+            && let Some(named) = self.named
+        {
+            return named.borrow_mut().intern(&resolved, name());
         }
         (*resolved).clone()
     }
@@ -1410,4 +1426,44 @@ fn imports_a_queue(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &ModuleDecl
                         .is_some_and(|rest| rest.starts_with('.'))
             })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CapacityName, CapacityOf, NamedCapacityCollector};
+    use crate::FuncKey;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn named_capacity_collector_deduplicates_equivalent_attr_and_global_capacities() {
+        let mut collector = NamedCapacityCollector::default();
+        let f = FuncKey {
+            module: "m".to_owned(),
+            qualname: "Holder.__init__".to_owned(),
+        };
+        let two_params = CapacityOf {
+            params: BTreeSet::from([(f.clone(), 1), (f.clone(), 2)]),
+            ..CapacityOf::default()
+        };
+        let first_attr = collector.intern(
+            &two_params,
+            CapacityName::Attr("m.Holder".to_owned(), "a0".to_owned()),
+        );
+        let second_attr = collector.intern(
+            &two_params,
+            CapacityName::Attr("m.Holder".to_owned(), "a1".to_owned()),
+        );
+        assert_eq!(first_attr, second_attr);
+
+        let three_params = CapacityOf {
+            params: BTreeSet::from([(f.clone(), 1), (f.clone(), 2), (f, 3)]),
+            ..CapacityOf::default()
+        };
+        let first_global = collector.intern(&three_params, CapacityName::Global("m.G0".to_owned()));
+        let second_global =
+            collector.intern(&three_params, CapacityName::Global("m.G1".to_owned()));
+        assert_eq!(first_global, second_global);
+        assert_eq!(first_global.globals, BTreeSet::from(["m.G0".to_owned()]));
+        assert_eq!(collector.into_entries().len(), 2);
+    }
 }

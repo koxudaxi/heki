@@ -6110,6 +6110,9 @@ const XN_GATE: &str = "import time\n\nfrom pkg.xn_core import Notes, prepare\n\n
 const XN_HUB: &str = "from pkg.xn_core import Notes, prepare\n";
 const XN_HUB_REBOUND: &str = "from pkg.xn_core import Notes, prepare\nfrom pkg.xn_gate import Gate\n\n\ndef use_gate() -> None:\n    global Notes\n    Notes = Gate\n";
 const XN_VIA: &str = "from pkg import xn_hub\n\n\nasync def via_hub() -> int:\n    return xn_hub.prepare(xn_hub.Notes())\n";
+const XN_LAZY_ALIAS_OTHER: &str = "from pkg.xn_core import Notes\nfrom pkg.xn_gate import Gate\n\nFLAG = False\nif FLAG:\n    Alias = Notes\n\n\ndef __getattr__(name: str):\n    if name == \"OTHER\":\n        return Gate\n    raise AttributeError(name)\n";
+const XN_LAZY_ALIAS_SELF: &str = "from pkg.xn_core import Notes\nfrom pkg.xn_gate import Gate\n\nFLAG = False\nif FLAG:\n    Alias = Notes\n\n\ndef __getattr__(name: str):\n    if name == \"Alias\":\n        return Gate\n    raise AttributeError(name)\n";
+const XN_LAZY_USE: &str = "from pkg.xn_core import prepare\nfrom pkg.xn_lazy_alias import Alias\n\n\nasync def via_lazy_alias() -> int:\n    return prepare(Alias())\n";
 const XN_PATCH: &str = "from pkg.xn_base import Root\n\n\ndef make(cls: type) -> object:\n    return object.__new__(cls)\n\n\nRoot.__new__ = staticmethod(make)\n";
 const XN_HAND: &str = "def make(cls, *args):\n    return object.__new__(cls)\n\n\ndef install(cls):\n    cls.__new__ = staticmethod(make)\n";
 const XN_HANDED_OWN: &str =
@@ -6350,6 +6353,24 @@ fn steps_exact_instances() -> Vec<Step> {
             vec![save("pkg/xn_hub.py", XN_HUB)],
         )
         .absent(&[("pkg/xn_via.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "a conditional alias stands beside a closed `__getattr__` serving an unrelated name",
+            vec![
+                Action::Create("pkg/xn_lazy_alias.py", XN_LAZY_ALIAS_OTHER.to_owned()),
+                Action::Create("pkg/xn_lazy_use.py", XN_LAZY_USE.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/xn_lazy_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the module `__getattr__` is edited to serve the conditionally bound alias",
+            vec![save("pkg/xn_lazy_alias.py", XN_LAZY_ALIAS_SELF)],
+        )
+        .present(&[("pkg/xn_lazy_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the module `__getattr__` serves only the unrelated name again",
+            vec![save("pkg/xn_lazy_alias.py", XN_LAZY_ALIAS_OTHER)],
+        )
+        .absent(&[("pkg/xn_lazy_use.py", "EFF101 [heuristic]")]),
         Step::new(
             "a class decorator from another module returns its class",
             vec![
