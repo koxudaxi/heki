@@ -1394,8 +1394,8 @@ fn advice_lines(
             lines.push(format!(
                 "heki recommend found {fine_grained} fine-grained ownership candidate(s) before \
                  writing {BASELINE_FILE}: run `heki recommend` to inspect them (if \
-                 {BASELINE_FILE} blocks the proposed `src`, remove it temporarily or enable `src` \
-                 first)."
+                 {BASELINE_FILE} blocks the proposed `src`, comment out the `baseline` line in \
+                 {shown_config} temporarily or enable `src` first)."
             ));
         } else {
             lines.push(format!(

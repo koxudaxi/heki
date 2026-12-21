@@ -531,6 +531,13 @@ impl ProjectIndex {
         self.reaching_any(unresolved)
     }
 
+    /// The functions whose calls reach, transitively, any function defined in one of `modules`,
+    /// those functions among them.
+    pub fn reaching_modules(&self, modules: &FxHashSet<&str>) -> Vec<FuncKey> {
+        let starts = (self.func_files.keys()).filter(|func| modules.contains(func.module.as_str()));
+        self.reaching_any(starts).into_iter().cloned().collect()
+    }
+
     /// The functions whose calls reach one of `starts`, transitively, `starts` among them.
     fn reaching_any<'i>(
         &'i self,

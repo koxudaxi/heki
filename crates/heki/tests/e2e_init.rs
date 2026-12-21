@@ -2392,8 +2392,24 @@ fn omitted_ownership_candidates_note_when_baseline_may_block_src() {
         "{baseline}"
     );
     assert!(
-        stderr.contains("before writing heki-baseline.toml"),
+        stderr.contains("comment out the `baseline` line in heki.toml temporarily"),
         "{stderr}"
+    );
+    let config = p.read("heki.toml");
+    p.write(
+        "heki.toml",
+        &config.replace("baseline = \"heki-baseline.toml\"\n", ""),
+    );
+    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(
+        rec["contracts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["kind"] != "effect-boundaries"),
+        "{stdout}"
     );
 }
 
@@ -2440,6 +2456,98 @@ fn table_module_selector_matches_complete_module_names_only() {
         .as_array()
         .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
     assert_eq!(src, Some(vec!["backend"]), "{stdout}");
+}
+
+#[test]
+fn boundary_calling_into_src_keeps_required_src_on_contracts_high() {
+    let p = Project::new("init_boundary_call_dep_src");
+    let source = repo_root().join("tests/sample_service");
+    for (rel, bytes) in files(&source) {
+        if rel.starts_with("app/") {
+            p.write(
+                &format!("backend/{rel}"),
+                &String::from_utf8(bytes).unwrap(),
+            );
+        } else {
+            p.write(&rel, &String::from_utf8(bytes).unwrap());
+        }
+    }
+    p.write(
+        "backend/app/store.py",
+        &format!(
+            "{}\n\ndef item_count() -> int:\n    return 0\n",
+            p.read("backend/app/store.py")
+        ),
+    );
+    p.write(
+        "pricing.py",
+        "from app.store import item_count\n\n\ndef price_0() -> int:\n    return item_count()\n\n\n\
+         def price_1() -> int:\n    return 1\n\n\ndef price_2() -> int:\n    return 2\n\n\n\
+         async def serve() -> int:\n    return item_count()\n",
+    );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(config.contains("\nsrc = [\"backend\"]\n"), "{config}");
+    assert_eq!(concise(&p), (0, String::new()));
+    // Adding a blocking call inside `item_count` is caught by both `EFF201` and `EFF101`.
+    p.write(
+        "backend/app/store.py",
+        &format!(
+            "import time\n{}",
+            p.read("backend/app/store.py").replace(
+                "def item_count() -> int:\n    return 0\n",
+                "def item_count() -> int:\n    time.sleep(1)\n    return 0\n",
+            )
+        ),
+    );
+    let (code, stdout) = concise(&p);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(
+        stdout.contains("EFF201 [error, heuristic] `price_0` reaches sleep"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("EFF201 [error, heuristic] `serve` reaches sleep"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn table_selector_is_compared_as_a_whole_for_source_roots() {
+    let p = Project::new("init_table_selector_whole_compare");
+    p.write("backend/helper.py", "def other() -> int:\n    return 1\n");
+    p.write(
+        "backend/main.py",
+        "from helper import other\n\n\ndef run() -> int:\n    return other()\n",
+    );
+    p.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"either\"\nscopes = [{ modules = [\"backend.helper\", \"helper\"] }]\nforbid = [\"blocking\"]\n\n\
+         [[effect-boundaries]]\nname = \"filtered\"\nscopes = [{ modules = [\"backend.helper\"], names = [\"only_here\"] }]\nforbid = [\"blocking\"]\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let src = rec["config"]["src"]
+        .as_array()
+        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
+    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
+}
+
+#[test]
+fn recommend_counts_enabled_inline_suppression_audit() {
+    let p = Project::new("init_recommend_counts_inline_suppression");
+    p.write("app.py", "x = 1\n");
+    let (code, _, stderr) = p.heki(&["init", "--yes"]);
+    assert_eq!(code, 0, "{stderr}");
+    p.write("app.py", "x = 1  # noqa\n");
+    assert_eq!(concise(&p).0, 1);
+    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(rec["reports_now"]["shown"], 1, "{stdout}");
+    assert_eq!(rec["reports_now"]["failing"], 1, "{stdout}");
 }
 
 #[test]

@@ -544,6 +544,9 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     };
     // The configuration as the trials and the verification run apply it, `src` included.
     let tried = project.env.cfg.clone();
+    let renamed_then: rustc_hash::FxHashSet<&str> =
+        renamed.0.iter().map(|file| file.then.as_str()).collect();
+    let mut reaching_renamed = Vec::new();
     let section = if generated.is_empty() {
         contracts::Section::untried(generated)
     } else {
@@ -551,8 +554,12 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         let trial = contracts::trial_config(&tried, &generated);
         let rules_run = contracts::trial_rules(&generated);
         let mut generated = generated;
-        let read =
-            |index: &ProjectIndex, kb: &EffectiveEcosystemKb| generated.read_members(index, kb);
+        let read = |index: &ProjectIndex, kb: &EffectiveEcosystemKb| {
+            if !renamed_then.is_empty() {
+                reaching_renamed = index.reaching_modules(&renamed_then);
+            }
+            generated.read_members(index, kb)
+        };
         let (analyzed, kept, suppressed) =
             analyze_reading(project, trial, &rules_run, &decls, read)?;
         project = analyzed;
@@ -623,7 +630,12 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
             label: RunLabel::Verification,
         });
     }
-    let needs_src = |cfg: &HekiConfig| renamed.changes_names_of(cfg);
+    let needs_src = |cfg: &HekiConfig| {
+        renamed.changes_names_of(cfg)
+            || (!reaching_renamed.is_empty()
+                && !cfg.effect_boundaries.is_empty()
+                && crate::contracts::boundary_reaches(cfg, &reaching_renamed))
+    };
     let additions = block::Additions {
         src,
         ..additions(&rules, &section, &current, &needs_src)
@@ -854,7 +866,11 @@ fn reports_now(
 ) -> ReportsNow {
     let mut now: Vec<Diagnostic> = diags
         .iter()
-        .filter(|d| current.is_enabled(&d.rule_code))
+        .filter(|d| {
+            current.is_enabled(&d.rule_code)
+                || (d.rule_code == crate::project::INLINE_SUPPRESSION
+                    && current.inline_policy().denies_any())
+        })
         .cloned()
         .collect();
     let withheld_heuristic = current.withhold_heuristic(&mut now).shown();

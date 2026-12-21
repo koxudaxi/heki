@@ -714,7 +714,7 @@ impl SourceRoots {
 /// The files a module layout names otherwise than the layout now, each with its module name now
 /// and then, and the qualnames of what it defines ([`TreeFile::definitions`]).
 #[derive(Debug, Default)]
-pub(super) struct Renamed(Vec<RenamedFile<String>>);
+pub(super) struct Renamed(pub(super) Vec<RenamedFile<String>>);
 
 impl Renamed {
     /// Whether a name the contracts of `cfg` give definitions by would name a definition of one
@@ -735,9 +735,9 @@ impl Renamed {
 /// A file a module layout names otherwise: its module name now and then, and the qualnames of
 /// what it defines.
 #[derive(Debug)]
-struct RenamedFile<S> {
+pub(super) struct RenamedFile<S> {
     now: S,
-    then: S,
+    pub(super) then: S,
     definitions: Vec<S>,
 }
 
