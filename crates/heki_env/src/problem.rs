@@ -604,16 +604,86 @@ pub(crate) fn tables_at(item: &toml_edit::Item) -> Vec<(&dyn toml_edit::TableLik
         .collect()
 }
 
-/// The span of `value` in `item`: the item itself, or an entry of its array.
+/// The span of `value` in `item`: the item itself, an entry of its array, or a value inside an
+/// inline table or array of tables.
 fn value_span(item: &toml_edit::Item, value: &str) -> Option<Range<usize>> {
-    let item = item.as_value()?;
+    if let Some(item) = item.as_value() {
+        return value_span_in(item, value);
+    }
+    let tables = item.as_array_of_tables()?;
+    tables
+        .iter()
+        .find_map(|t| t.iter().find_map(|(_, item)| value_span(item, value)))
+}
+
+fn value_span_in(item: &toml_edit::Value, value: &str) -> Option<Range<usize>> {
     if item.as_str() == Some(value) {
         return item.span();
     }
-    item.as_array()?
+    if let Some(array) = item.as_array() {
+        return array.iter().find_map(|v| value_span_in(v, value));
+    }
+    item.as_inline_table()?
         .iter()
-        .find(|v| v.as_str() == Some(value))
-        .and_then(toml_edit::Value::span)
+        .find_map(|(_, v)| value_span_in(v, value))
+}
+
+/// The line (1-based) of the string `value` inside the table entry starting on `line` of `path`.
+pub fn find_value_in_table(path: &Path, line: u32, value: &str) -> Option<u32> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let doc = toml_edit::Document::parse(&text).ok()?;
+    let starts = LineStarts::of(&text);
+    let span = find_in_table(doc.as_table(), &starts, &text, line, value)?;
+    Some(starts.line_column(&text, span.start).0)
+}
+
+fn find_in_table(
+    table: &dyn toml_edit::TableLike,
+    starts: &LineStarts,
+    text: &str,
+    line: u32,
+    value: &str,
+) -> Option<Range<usize>> {
+    table.iter().find_map(|(_, item)| {
+        if let Some(v) = item.as_value() {
+            return find_in_value(v, starts, text, line, value);
+        }
+        if let Some(tables) = item.as_array_of_tables() {
+            return tables.iter().find_map(|t| {
+                let at_line = t
+                    .span()
+                    .is_some_and(|s| starts.line_column(text, s.start).0 == line);
+                if at_line {
+                    t.iter().find_map(|(_, item)| value_span(item, value))
+                } else {
+                    find_in_table(t, starts, text, line, value)
+                }
+            });
+        }
+        find_in_table(item.as_table()?, starts, text, line, value)
+    })
+}
+
+fn find_in_value(
+    item: &toml_edit::Value,
+    starts: &LineStarts,
+    text: &str,
+    line: u32,
+    value: &str,
+) -> Option<Range<usize>> {
+    if let Some(array) = item.as_array() {
+        return array
+            .iter()
+            .find_map(|v| find_in_value(v, starts, text, line, value));
+    }
+    let table = item.as_inline_table()?;
+    let at_line = table
+        .span()
+        .is_some_and(|s| starts.line_column(text, s.start).0 == line);
+    if at_line {
+        return value_span_in(item, value);
+    }
+    find_in_table(table, starts, text, line, value)
 }
 
 /// Whether the setting `table` is an array of tables (`[[tool.heki.write-owners]]`): a contract
@@ -728,6 +798,80 @@ mod tests {
         assert!(
             locate_settings("x = 1\n", ConfigLayout::PyProject, &Setting::default()).is_empty()
         );
+        let selector = "\
+[[tool.heki.call-owners]]
+targets = [\"pkg.m.Store.save\"]
+allowed-callers = [
+  { modules = [\"pkg.[bad\"], exclude = [
+    \"pkg.m:run\"
+  ] }
+]
+
+[[tool.heki.write-owners]]
+targets = [\"pkg.m.Store.data\"]
+
+[[tool.heki.write-owners.allowed-writers]]
+modules = [\"pkg.[also-bad\"]
+";
+        let in_selector = |context: &str, value: &str| {
+            let setting = Setting::of_context(context, Some(value));
+            (locate_settings(selector, ConfigLayout::PyProject, &setting).first())
+                .map(|span| line_column(selector, span.start))
+        };
+        assert_eq!(
+            in_selector("call-owners.allowed-callers", "pkg.[bad"),
+            Some((4, 16))
+        );
+        assert_eq!(
+            in_selector("call-owners.allowed-callers", "pkg.m:run"),
+            Some((5, 5))
+        );
+        assert_eq!(
+            in_selector("write-owners.allowed-writers", "pkg.[also-bad"),
+            Some((13, 12))
+        );
+    }
+
+    #[test]
+    fn find_value_in_table_finds_nested_entries() {
+        let dir =
+            std::env::temp_dir().join(format!("heki_find_value_in_table_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("pyproject.toml");
+        std::fs::write(
+            &file,
+            "\
+[[tool.heki.call-owners]]
+targets = [\"pkg.m.Store.save\"]
+allowed-callers = [
+  { modules = [\"a\"] }, { modules = [\"pkg\"], exclude = [
+    \"pkg.m:run\"
+  ] }
+]
+
+[[tool.heki.write-owners]]
+targets = [\"pkg.m.Store.data\"]
+
+[[tool.heki.write-owners.allowed-writers]]
+modules = [\"pkg\"]
+exclude = [
+  \"pkg.m:write\"
+]
+
+[tool.heki.groups]
+g = { reason = \"old\", entries = [
+  { modules = [\"pkg\"], exclude = [
+    \"pkg.m:grouped\"
+  ] }
+] }
+",
+        )
+        .unwrap();
+        assert_eq!(find_value_in_table(&file, 4, "pkg.m:run"), Some(5));
+        assert_eq!(find_value_in_table(&file, 12, "pkg.m:write"), Some(15));
+        assert_eq!(find_value_in_table(&file, 20, "pkg.m:grouped"), Some(21));
+        assert_eq!(find_value_in_table(&file, 4, "pkg.m:missing"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

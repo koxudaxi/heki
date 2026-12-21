@@ -534,6 +534,14 @@ fn contract_errors_point_at_the_value() {
             "configuration/#write-owners",
         ),
         (
+            "[[tool.heki.write-owners]]\nname = \"s\"\ntargets = [\"M.f\"]\nallowed-writers = [\n  { modules = [\"Store.[*\"] }\n]\n".to_owned(),
+            vec![
+                "error: pyproject.toml:8:16: invalid glob `Store.[*` in write-owners.allowed-writers: error parsing glob 'Store.[*': unclosed character class; missing ']'",
+                "  = help: a pattern is a dotted name with `*`, `?`, or `[...]`: `\"pkg.parser.*\"`, `\"*.render\"`",
+            ],
+            "configuration/#write-owners",
+        ),
+        (
             "[[tool.heki.write-owners]]\nname = \"s\"\ntargets = [\"M.f\"]\nallowed-writers = [\"a:b:c\"]\n".to_owned(),
             vec![
                 "error: pyproject.toml:7:20: invalid pattern `a:b:c` in write-owners.allowed-writers (expected `module:qualname`, one colon with a name on each side)",

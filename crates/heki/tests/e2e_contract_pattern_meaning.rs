@@ -926,7 +926,7 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             &["{ modules = [\"pkg.?*\"], names = [\"run\"] }"],
             &["pkg/deep/more.py:5 run", "pkg/jobs.py:5 run"],
             None,
-            false,
+            true,
         ),
         // scopes pkg.*:*
         (
@@ -1836,4 +1836,61 @@ fn a_class_in_scopes_and_exclude_names_its_class_body() {
         run(&p, &boundary("\"shop.core.legacy.<module>\"")).1,
         [legacy(14, "<module>")]
     );
+}
+
+#[test]
+fn removed_form_inside_selector_exclude_points_at_its_line() {
+    let p = Project::new("pattern_meaning_selector_exclude_line");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/m.py",
+        "class Store:\n    def save(self) -> None: ...\n\ndef run(s: Store) -> None:\n    s.save()\n",
+    );
+    let config = "\
+[project]
+name = \"t\"
+
+[[tool.heki.call-owners]]
+targets = [\"pkg.m.Store.save\"]
+allowed-callers = [
+  { modules = [\"pkg\"], exclude = [
+    \"pkg.m:run\"
+  ] }
+]
+";
+    p.write("pyproject.toml", config);
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("error: pyproject.toml:8:1: 1 configuration entry is written in a form heki no longer reads"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("pyproject.toml:8 `pkg.m:run` -> `pkg.m.run`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn glob_module_name_in_scopes_notes_class_bodies() {
+    let p = Project::new("pattern_meaning_glob_module_scope_class_body");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/m.py", "import os\n\nclass Store:\n    X = os.getenv(\"X\")\n\n    def save(self) -> None:\n        os.getenv(\"Y\")\n");
+    let (code, _, stdout) = check_config(&p, &boundary("\"*:Store\""), "json");
+    assert_eq!(code, 2, "{stdout}");
+    let error: Value = serde_json::from_str(&stdout).unwrap();
+    let entry = &error["error"]["entries"][0];
+    assert_eq!(
+        entry["instead"],
+        serde_json::json!(["{ modules = [\"*\"], names = [\"Store\"] }"])
+    );
+    assert_eq!(
+        entry["differs"],
+        "also checks the class body when `Store` is a class, which the colon form left out: `{ modules = [\"M\"], names = [\"Store\"], exclude = [\"M.Store.?*\"] }` in the table's `exclude` leaves out its body and keeps its methods, where `M` is the module of `Store`"
+    );
+    // Rewriting with the noted exclusion leaves out the class body and keeps its methods.
+    let rewritten = boundary(
+        "{ modules = [\"*\"], names = [\"Store\"], exclude = [{ modules = [\"pkg.m\"], names = [\"Store\"], exclude = [\"pkg.m.Store.?*\"] }] }",
+    );
+    let (_, found) = run(&p, &rewritten);
+    assert_eq!(found, [env("pkg/m.py", 7, "Store.save")]);
 }

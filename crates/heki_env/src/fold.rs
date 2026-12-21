@@ -1542,9 +1542,27 @@ pub fn shown_path(path: &Path, root: &Path) -> String {
     let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let rel = resolved.strip_prefix(&root).unwrap_or(path);
-    let parts: Vec<String> = rel
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    parts.join("/")
+    let text = rel.to_string_lossy();
+    #[cfg(windows)]
+    {
+        text.replace('\\', "/")
+    }
+    #[cfg(not(windows))]
+    text.into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shown_path_keeps_single_leading_slash_outside_root() {
+        let root = std::env::temp_dir().join("heki_shown_path_root");
+        let inside = root.join("contracts").join("rules.toml");
+        assert_eq!(shown_path(&inside, &root), "contracts/rules.toml");
+        let outside = Path::new("/nonexistent/cfg/heki.toml");
+        assert_eq!(shown_path(outside, &root), "/nonexistent/cfg/heki.toml");
+        let relative = Path::new("../cfg/heki.toml");
+        assert_eq!(shown_path(relative, &root), "../cfg/heki.toml");
+    }
 }
