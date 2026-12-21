@@ -251,7 +251,7 @@ impl RuleMeta {
 /// The certainty of the eight Soundness-lane `OPT` rules (`OPT101`-`OPT103`, `OPT110`, `OPT111`,
 /// `OPT120`, `OPT121`, `OPT130`). Their exact tier is the reports whose rewrite is proven safe,
 /// the others are heuristic whatever this says. They are certified
-/// together. Only `OPT101` and `OPT102`, whose rewrite is faster for every input, run by default.
+/// together. All are opt-in. The rewrites of `OPT101` and `OPT102` are faster for every input.
 const PROVEN_OPT_TIER: Certainty = Certainty::Exact;
 
 /// Core v1.0 rule catalog.
@@ -863,7 +863,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         slug: "loop-carried-concat",
         family: RuleFamily::Data,
         certainty: Certainty::Exact,
-        activation: Activation::Default,
+        activation: Activation::OptIn,
         consequence: Consequence::Slowdown,
         size_dependent_fix: false,
         unsafe_fix: false,
@@ -1059,7 +1059,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         slug: "list-quadratic-concat",
         family: RuleFamily::Opt,
         certainty: PROVEN_OPT_TIER,
-        activation: Activation::Default,
+        activation: Activation::OptIn,
         consequence: Consequence::Slowdown,
         size_dependent_fix: false,
         unsafe_fix: false,
@@ -1073,7 +1073,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         slug: "set-dict-quadratic-merge",
         family: RuleFamily::Opt,
         certainty: PROVEN_OPT_TIER,
-        activation: Activation::Default,
+        activation: Activation::OptIn,
         consequence: Consequence::Slowdown,
         size_dependent_fix: false,
         unsafe_fix: false,
@@ -1143,7 +1143,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         slug: "nested-loop-equijoin",
         family: RuleFamily::Opt,
         certainty: Certainty::Exact,
-        activation: Activation::Default,
+        activation: Activation::OptIn,
         consequence: Consequence::Slowdown,
         size_dependent_fix: false,
         unsafe_fix: false,
