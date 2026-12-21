@@ -9294,9 +9294,7 @@ impl ProjectDecls {
                                             && self.is_after_hook(m, "*")
                                             && self.hook_may_serve(m, first))
                                         || self.ambiguous_expanded(&target, tail)
-                                        || self.split_module(&target).is_some_and(
-                                            |(src, name)| self.is_maybe_unbound(src, name),
-                                        )) =>
+                                        || self.star_target_uncertain(m, first)) =>
                             {
                                 return None;
                             }
@@ -11228,7 +11226,7 @@ impl ProjectDecls {
             from = i + 1;
         }
         if !stores.is_empty()
-            && !self.constructor_stores_plain(class, exact, &mro, &stores, &catalog_stores)
+            && !self.constructor_stores_plain(class, exact, &stores, &catalog_stores)
         {
             return Constructor::HandsToInit;
         }
@@ -12691,7 +12689,7 @@ impl ProjectDecls {
     /// not follow. Any other decorator keeps the class: one outside the project binds on it only
     /// what the stores heki reads bind (R1).
     pub(crate) fn decorator_result(&self, d: &ClassDecorator) -> Decorated {
-        let head = self.object_named(&d.head, Asker::Production);
+        let head = self.canonical(&d.head);
         let function = (self.split_module(&head))
             .filter(|(m, q)| !m.type_checking_functions.contains(*q))
             .and_then(|(m, q)| m.functions.get(q))
@@ -15168,9 +15166,10 @@ impl ProjectDecls {
     pub(crate) fn constructs_exactly(&self, class: &str, asker: Asker) -> bool {
         let class = self.canonical(class);
         self.is_project_class(&class)
+            && !self.kept_mro(&class, Chase::Reexports).switched
             && !self.call_rebound(&class, asker)
             && !self.construction_is_open(&class, asker)
-            && !self.decorated_away(&class, false)
+            && !self.has_unproven_class_decorator(&class, asker)
     }
 
     /// Whether reading `attr` on every instance of the project class `class` or of a project

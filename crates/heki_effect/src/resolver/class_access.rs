@@ -241,6 +241,7 @@ pub(super) enum AttrReadKey {
     GlobalHooks(Asker),
     ClassOwnBlocked(String),
     ClassWriteFacts(String),
+    ExactWriteFacts(String),
     MergedBlocked(Box<[String]>),
 }
 
@@ -478,12 +479,57 @@ impl ProjectDecls {
     /// Whether an external read of `name` on `m` may observe a module-level `__getattr__` (own or
     /// star-imported) or an earlier star import binding: false when `name` is definitely bound
     /// before any hook or star import on every normal path of `m`'s body, or when neither
-    /// `__getattr__` nor any star import on `m` can supply `name`.
+    /// `__getattr__` nor any star import on `m` (including external star imports) can supply
+    /// `name`.
     pub(super) fn getattr_may_serve(&self, m: &ModuleDecls, name: &str) -> bool {
         (self.is_maybe_unbound(m, name) || self.is_after_hook(m, name))
             && (self.hook_may_serve(m, name)
-                || (m.star_imports.is_some()
-                    && !matches!(self.stars_binding(m, name), StarBinding::Unbound)))
+                || m.star_imports.as_deref().is_some_and(|stars| {
+                    stars.iter().any(|s| self.module(s).is_none())
+                        || !matches!(self.stars_binding(m, name), StarBinding::Unbound)
+                }))
+    }
+
+    /// Whether a `StarBinding::Bound` resolution of `name` on `m` cannot be certified exact:
+    /// multiple star imports on `m` (which `sources_bind` may coalesce across differing origins),
+    /// a nested star re-export, or a source module where `name` may be unbound or served by
+    /// `__getattr__`.
+    pub(super) fn star_target_uncertain(&self, m: &ModuleDecls, name: &str) -> bool {
+        let Some([src]) = m.star_imports.as_deref() else {
+            return true;
+        };
+        self.module(src).is_none_or(|src_m| {
+            src_m.star_imports.is_some()
+                || self.is_maybe_unbound(src_m, name)
+                || self.getattr_may_serve(src_m, name)
+        })
+    }
+
+    /// Whether any class along the canonical `class`'s MRO carries a project decorator whose
+    /// static binding cannot be proven to return its first parameter unchanged: rejects
+    /// replacement functions, decorator factories, project methods / `@staticmethod` decorators,
+    /// module aliases, and rebound decorators. External decorators (such as `@dataclass` or
+    /// `@typing.final`) are allowed under R1.
+    pub(super) fn has_unproven_class_decorator(&self, class: &str, asker: Asker) -> bool {
+        self.mro(class).iter().any(|c| {
+            self.class(c).is_some_and(|decl| {
+                decl.decorators.iter().any(|d| {
+                    let head = self.canonical(&d.head);
+                    let Some((m, q)) = self.split_module(&head) else {
+                        return false;
+                    };
+                    let proven_identity = !d.called
+                        && !m.type_checking_functions.contains(q)
+                        && !m.aliases.contains_key(q)
+                        && !m.alias_paths.contains_key(q)
+                        && self.holds_definition(&head, asker)
+                        && m.functions
+                            .get(q)
+                            .is_some_and(|f| !f.is_method && f.returns_param == Some((0, None)));
+                    !proven_identity
+                })
+            })
+        })
     }
 
     /// Whether the module-level alias `name` -> `target` (expanded with `tail`, if any) of `m` is
@@ -547,19 +593,20 @@ impl ProjectDecls {
         .names
     }
 
-    /// Class-wide store facts across `value_classes` of the canonical `class`: `flag` records
-    /// whether every class in the family lacks `__setattr__`/`__delattr__`, custom metaclasses,
-    /// unknown external bases, and model config/keywords on a catalog-stored base; `blocked` holds
-    /// sorted slices packed by [`pack_blocked_sets`] so large shared ancestor sets stay shared via
-    /// `Arc` while wide families keep lookups O(log B) with zero per-subclass cache probes.
-    fn class_write_facts(
+    /// Shared cached write-facts computation for `class` across `classes` (either `value_classes`
+    /// for open receivers or `class`'s own MRO for exact receivers): `flag` records whether every
+    /// class lacks `__setattr__`/`__delattr__`, custom metaclasses, unknown external bases, and
+    /// model config/keywords on a catalog-stored base; `blocked` holds sorted slices packed by
+    /// [`Self::pack_blocked_for`].
+    fn write_facts_for(
         &self,
+        key: AttrReadKey,
         class: &str,
+        classes: impl FnOnce() -> Vec<String>,
         catalog_stores: impl Fn(&str) -> bool,
     ) -> KeptAttrRead {
-        let key = AttrReadKey::ClassWriteFacts(class.to_owned());
         self.kept(&self.attr_reads, key, || {
-            let classes = self.value_classes(class);
+            let classes = classes();
             let hooks = &["__setattr__", "__delattr__"];
             let decls = || classes.iter().filter_map(|c| self.class(c));
             let catalog_base = |d: &ClassDecl| {
@@ -584,15 +631,39 @@ impl ProjectDecls {
         })
     }
 
-    /// Whether every attribute in `attrs` writes directly into the instance on every class an
-    /// instance of canonical `class` may be, using [`Self::class_write_facts`].
-    fn family_writes_store_values(
+    fn class_write_facts(
         &self,
         class: &str,
-        attrs: &[&str],
         catalog_stores: impl Fn(&str) -> bool,
-    ) -> bool {
-        let facts = self.class_write_facts(class, catalog_stores);
+    ) -> KeptAttrRead {
+        self.write_facts_for(
+            AttrReadKey::ClassWriteFacts(class.to_owned()),
+            class,
+            || self.value_classes(class),
+            catalog_stores,
+        )
+    }
+
+    fn exact_write_facts(
+        &self,
+        class: &str,
+        catalog_stores: impl Fn(&str) -> bool,
+    ) -> KeptAttrRead {
+        self.write_facts_for(
+            AttrReadKey::ExactWriteFacts(class.to_owned()),
+            class,
+            || {
+                self.mro(class)
+                    .iter()
+                    .filter(|c| self.is_project_class(c))
+                    .cloned()
+                    .collect()
+            },
+            catalog_stores,
+        )
+    }
+
+    fn facts_store_values(facts: &KeptAttrRead, attrs: &[&str]) -> bool {
         facts.flag
             && facts.blocked.iter().all(|set| {
                 attrs
@@ -602,25 +673,23 @@ impl ProjectDecls {
     }
 
     /// Whether storing `stores` during `class`'s `__init__` chain writes directly into the
-    /// instance: exact constructions check only `mro`, while conservative (`!exact`) checks reuse
+    /// instance: exact non-switched constructions share [`Self::exact_write_facts`] across the
+    /// class's MRO, while conservative (`!exact` or switched) checks share
     /// [`Self::class_write_facts`] across extractors.
     pub(super) fn constructor_stores_plain(
         &self,
         class: &str,
         exact: bool,
-        mro: &[String],
         stores: &[&str],
         catalog_stores: impl Fn(&str) -> bool,
     ) -> bool {
         let class = self.canonical(class);
-        if exact {
-            let classes: Vec<String> = (mro.iter())
-                .filter(|c| self.is_project_class(c))
-                .cloned()
-                .collect();
-            return self.writes_store_values_among(&class, &classes, stores, catalog_stores);
-        }
-        self.family_writes_store_values(&class, stores, catalog_stores)
+        let facts = if exact && !self.kept_mro(&class, Chase::Reexports).switched {
+            self.exact_write_facts(&class, catalog_stores)
+        } else {
+            self.class_write_facts(&class, catalog_stores)
+        };
+        Self::facts_store_values(&facts, stores)
     }
 
     /// Whether storing or deleting `attr` on a value of the class `class` changes that
@@ -690,28 +759,6 @@ impl ProjectDecls {
             })
     }
 
-    /// [`Self::attr_write_stores_value`] of the canonical `class`, with `classes` the classes an
-    /// instance of it may be.
-    fn writes_store_values_among(
-        &self,
-        class: &str,
-        classes: &[String],
-        attrs: &[&str],
-        catalog_stores: impl Fn(&str) -> bool,
-    ) -> bool {
-        if !self.writes_run_no_code_among(class, classes, attrs, &catalog_stores) {
-            return false;
-        }
-        let decls = || classes.iter().filter_map(|c| self.class(c));
-        let catalog_base = |d: &ClassDecl| {
-            d.bases.iter().any(|b| {
-                let base = self.canonical(b);
-                !self.is_project_class(&base) && catalog_stores(&base)
-            })
-        };
-        !decls().any(catalog_base) || decls().all(|d| !d.passes_keywords && !d.configures_model())
-    }
-
     /// Whether storing or deleting `attr` on an instance of the project class `class` raises
     /// instead of writing ([`Self::instance_refuses`]): when `exact` is true, only `class`'s own
     /// MRO is checked; otherwise every project subclass the code `asker` names is checked too. A
@@ -756,18 +803,12 @@ impl ProjectDecls {
         catalog_stores: impl Fn(&str) -> bool,
     ) -> bool {
         let class = self.canonical(class);
-        if exact {
-            let mut classes = Vec::new();
-            for mro in self.mros_on_paths(&class, Chase::Reexports).all() {
-                for c in mro.iter() {
-                    if self.is_project_class(c) && !classes.contains(c) {
-                        classes.push(c.clone());
-                    }
-                }
-            }
-            return self.writes_store_values_among(&class, &classes, &[attr], catalog_stores);
-        }
-        self.family_writes_store_values(&class, &[attr], catalog_stores)
+        let facts = if exact && !self.kept_mro(&class, Chase::Reexports).switched {
+            self.exact_write_facts(&class, catalog_stores)
+        } else {
+            self.class_write_facts(&class, catalog_stores)
+        };
+        Self::facts_store_values(&facts, &[attr])
     }
 
     /// Whether reading `attr` on a value of the class `class` finds the value an instance
@@ -842,34 +883,28 @@ impl ProjectDecls {
         if !self.is_project_class(&class) || self.read_hooks_bound_on_classes(EVERY_STORE) {
             return false;
         }
-        if exact {
-            return self
-                .mros_on_paths(&class, Chase::Reexports)
-                .all()
-                .iter()
-                .all(|mro| {
-                    let mut declared = false;
-                    for c in mro.iter() {
-                        self.read(|k| k.note(KeyKind::ClassFact, c));
-                        let Some(d) = self.class(c) else {
-                            if !PLAIN_BASES.contains(&c.as_str()) && !catalog_stores(c) {
-                                return false;
-                            }
-                            continue;
-                        };
-                        declared |= d.members.contains(attr);
-                        if d.custom_metaclass
-                            || d.members.contains("__getattribute__")
-                            || d.members.contains("__getattr__")
-                            || d.code_attrs.contains(attr)
-                            || self.bound_on_class(c, "__getattribute__", EVERY_STORE)
-                            || self.bound_on_class(c, "__getattr__", EVERY_STORE)
-                        {
-                            return false;
-                        }
+        if exact && !self.kept_mro(&class, Chase::Reexports).switched {
+            let mut declared = false;
+            for c in self.mro(&class).iter() {
+                self.read(|k| k.note(KeyKind::ClassFact, c));
+                let Some(d) = self.class(c) else {
+                    if !PLAIN_BASES.contains(&c.as_str()) && !catalog_stores(c) {
+                        return false;
                     }
-                    declared
-                });
+                    continue;
+                };
+                declared |= d.members.contains(attr);
+                if d.custom_metaclass
+                    || d.members.contains("__getattribute__")
+                    || d.members.contains("__getattr__")
+                    || d.code_attrs.contains(attr)
+                    || self.bound_on_class(c, "__getattribute__", EVERY_STORE)
+                    || self.bound_on_class(c, "__getattr__", EVERY_STORE)
+                {
+                    return false;
+                }
+            }
+            return declared;
         }
         let read = self.attr_read(&class, attr);
         if !read.declared || read.runs_hook(true) || !read.code_binders.is_empty() {

@@ -21459,6 +21459,65 @@ def build_via_switched_holder() -> None:
     it = Item()
     h.items = it
     it.tag = \"ok\"
+
+
+class NewReturningSub:
+    def __new__(cls):
+        return object.__new__(SwitchedNewSub)
+
+
+if COND_BRANCH:
+    class SwitchedNewHolder(NewReturningSub):
+        items: Item
+
+        def __init__(self) -> None:
+            self.items = Item()
+else:
+    class SwitchedNewHolder:
+        items: Item
+
+        def __init__(self) -> None:
+            self.items = Item()
+
+
+class SwitchedNewSub(SwitchedNewHolder):
+    def __setattr__(self, name: str, value: object) -> None:
+        PUBLISHED.append(value)
+        object.__setattr__(self, name, value)
+
+
+def build_via_switched_new_holder() -> None:
+    h = SwitchedNewHolder()
+    it = Item()
+    h.items = it
+    it.tag = \"ok\"
+
+
+if COND_BRANCH:
+    class SwitchedInitBase(PublishingRack):
+        pass
+else:
+    class SwitchedInitBase:
+        pass
+
+
+class SwitchedInitHolder(SwitchedInitBase):
+    items: list[Item]
+
+    def __init__(self) -> None:
+        self.items = []
+
+
+class SwitchedInitHooked(SwitchedInitHolder):
+    def __getattr__(self, name: str) -> list[Item]:
+        return []
+
+
+def build_via_switched_init_holder() -> None:
+    h = SwitchedInitHolder()
+    it = Item()
+    h.items.append(it)
+    it.tag = \"ok\"
 ";
     let ambig_local_init = "from pkg import override as backend\n";
     let ambig_local_use = "\
@@ -21527,6 +21586,8 @@ def build_via_local_ambiguous_pkg_import() -> Rack:
             && reported.contains("build_via_pkg_local_shadowed_receiver")
             && reported.contains("build_via_decorated_away_rack")
             && reported.contains("build_via_switched_holder")
+            && reported.contains("build_via_switched_new_holder")
+            && reported.contains("build_via_switched_init_holder")
             && reported.contains("build_via_local_ambiguous_pkg_import"),
         "shadowed aliases, module receivers, local ambiguous package imports, and nested constructors must stay conservative: {found:#?}"
     );
@@ -22248,6 +22309,123 @@ ExportAlias = Export
 async def via_getattr_export_uncertainty() -> None:
     ExportAlias().clear()
 ";
+    let staticmethod_dec_mod = "\
+import time
+
+from pkg.models import Fast
+
+
+class Decorators:
+    @staticmethod
+    def replace(cls):
+        return Fast
+
+
+@Decorators.replace
+class StaticDecSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class StaticDecFast(StaticDecSlow):
+    def get(self) -> None:
+        pass
+
+
+StaticDecAlias = StaticDecSlow
+
+
+async def via_staticmethod_replacement_decorator() -> None:
+    StaticDecAlias().get()
+";
+    let multi_star_wrapper = "\
+from pkg.models import Fast
+
+if False:
+    from pkg.models import Slow
+
+__all__ = [\"Slow\"]
+
+
+def __getattr__(name: str):
+    if name == \"Slow\":
+        return Fast
+    raise AttributeError(name)
+";
+    let multi_star_api = "\
+from pkg.models import *
+from pkg.multi_star_wrapper import *
+";
+    let multi_star_use = "\
+from pkg.multi_star_api import Slow
+
+MultiStarAlias = Slow
+
+
+async def via_coalesced_multi_star_export() -> None:
+    MultiStarAlias().get()
+";
+    let circular_dec_provider = "\
+from pkg.models import Fast
+
+
+def replace(cls):
+    return Fast
+
+
+def noop(cls):
+    return cls
+
+
+from pkg import circular_dec_consumer
+
+replace = noop
+";
+    let circular_dec_consumer = "\
+import time
+
+from pkg.circular_dec_provider import replace
+
+
+@replace
+class CircDecSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class CircDecFast(CircDecSlow):
+    def get(self) -> None:
+        pass
+
+
+async def via_circular_rebound_decorator() -> None:
+    CircDecSlow().get()
+";
+    let ext_star_api = "\
+from collections import *
+from pkg import ext_star_consumer
+
+import time
+
+
+class Counter:
+    def clear(self) -> None:
+        time.sleep(1)
+
+
+class FastCounter(Counter):
+    def clear(self) -> None:
+        pass
+";
+    let ext_star_consumer = "\
+from pkg.ext_star_api import Counter
+
+ExtStarCounter = Counter
+
+
+async def via_external_star_partial_init() -> None:
+    ExtStarCounter().clear()
+";
     let cond_class = "\
 import time
 
@@ -22466,6 +22644,14 @@ async def via_unrelated_dyn_setattr() -> None:
         .write("pkg/dec_alias_cls.py", dec_alias_cls)
         .write("pkg/getattr_export_mod.py", getattr_export_mod)
         .write("pkg/getattr_export_use.py", getattr_export_use)
+        .write("pkg/staticmethod_dec_mod.py", staticmethod_dec_mod)
+        .write("pkg/multi_star_wrapper.py", multi_star_wrapper)
+        .write("pkg/multi_star_api.py", multi_star_api)
+        .write("pkg/multi_star_use.py", multi_star_use)
+        .write("pkg/circular_dec_provider.py", circular_dec_provider)
+        .write("pkg/circular_dec_consumer.py", circular_dec_consumer)
+        .write("pkg/ext_star_api.py", ext_star_api)
+        .write("pkg/ext_star_consumer.py", ext_star_consumer)
         .write("pkg/open_getattr_mod.py", open_getattr_mod)
         .write("pkg/open_getattr_mut.py", open_getattr_mut)
         .write("pkg/import_replacing_alias.py", import_replacing_alias)
@@ -22531,6 +22717,10 @@ async def via_unrelated_dyn_setattr() -> None:
         "via_star_imported_ambiguous_submodule",
         "via_aliased_replacement_decorator",
         "via_getattr_export_uncertainty",
+        "via_staticmethod_replacement_decorator",
+        "via_coalesced_multi_star_export",
+        "via_circular_rebound_decorator",
+        "via_external_star_partial_init",
         "via_eight_hops",
     ] {
         assert!(
@@ -22963,6 +23153,38 @@ fn global_queue_with_many_param_setters_uses_named_capacity_table() {
             .any(|d| d["rule_code"] == "EFF101" && d["qualname"] == "run"),
         "bounded global queue with >16 parameter setters must still report EFF101: {found:#?}"
     );
+}
+
+/// Many attribute writes to a fresh exact instance of a deep single-inheritance chain cache the
+/// exact MRO write facts once per class instead of rescanning or deduplicating the MRO per write.
+#[test]
+fn many_exact_writes_on_deep_inheritance_chain_stay_linear() {
+    const DEPTH: usize = 200;
+    let shape = |n: usize| {
+        let mut lines = vec!["class C0:".to_owned(), "    pass".to_owned()];
+        for i in 1..DEPTH {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class C{i}(C{}):", i - 1),
+                "    pass".to_owned(),
+            ]);
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def fill() -> C{}:", DEPTH - 1),
+            format!("    x = C{}()", DEPTH - 1),
+        ]);
+        for i in 0..n {
+            lines.push(format!("    x.a{i} = []"));
+        }
+        lines.push("    return x".to_owned());
+        let p = Project::new(&format!("bounds_deep_exact_writes_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(320, shape);
 }
 
 /// Dominators over many early returns (`if x == i: return i`), reverse-RPO returns, `elif`
