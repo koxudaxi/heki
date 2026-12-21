@@ -130,11 +130,12 @@ and every violation of a declared contract, the heuristic ones included.
   text, JSON, SARIF, GitHub annotations and editors show, and an `error` fails the run.
 
 See [Rule selection](configuration.md#rule-selection-toolhekilint). `EFF101`, `EFF102`,
-`EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `MUT101`, `MUT110`, `MUT111`, `MUT114`, `MUT119`, the proven tier of the eight `OPT`
+`EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `IMP107`, `MUT101`, `MUT110`, `MUT111`, `MUT114`, `MUT119`, the proven tier of the eight `OPT`
 rewrite rules, and the exact tier of `OPT113` are exact (certified below); the other rules are
 heuristic. `MUT101`, `MUT111`, and the six size-dependent `OPT` rules (`OPT103`, `OPT110`,
 `OPT111`, `OPT120`, `OPT121`, `OPT130`) are exact and opt-in, for their share of real harm
-(below); `EFF105` is exact and opt-in, as local file I/O is usually fast.
+(below); `EFF105` is exact and opt-in, as local file I/O is usually fast; `IMP107` is exact,
+experimental, and opt-in.
 
 ## What a report states
 
@@ -200,50 +201,28 @@ cost estimate such as "(N+1)", and no advice (that goes into the help).
 
 Exact claims hold in every run consistent with ten assumptions:
 
--  **R1**: the functions and classes on a call chain are not replaced at run time. A special method
-  bound on a class after its body (`__setattr__`, `__delattr__`, `__getattribute__`, `__getattr__`,
-  a copy hook) is bound under its own name: a store under a constant name (a string literal, or a
-  module or class name bound once to one), or under a name the storing function builds with constant
-  text that can still spell it, may bind it, and a store under a name of unknown value (a parameter,
-  a loop variable over `dir()`, `vars()`, or a mapping's keys, a value read from data, a module name
-  bound to a built string) is taken to bind none. So is a store of any other name under a name of
-  unknown value through a receiver heki cannot tie to a class (`setattr(obj, name, hook)` in a loop
-  over a mapping's items): it binds no method and no attribute a call chain reads. This gives up
-  `setattr(cls, name, hook)` binding `__setattr__`, and `setattr(obj, name, fake)` binding a method
-  or an attribute, through such a `name`. Code heki does not read is taken to bind none either: a
-  class decorator outside the project, and a call or a closure the class is handed to, bind on it
-  only what the stores heki reads bind, and a base class or a metaclass outside the project binds no
-  attribute that the project stores into the instances of a subclass. A store of a name the catalog
-  says a library class's methods look up (R3) binds it on that class and its instances, also into
-  the class of the same name in the library's package that no catalog row names, which may be the
-  same class under another import path, and a value stored under such a name through a receiver of no
-  project class (no annotation, `Any`, a protocol) may bind it on any of them, and through an
-  instance of a library class on those that may be objects of that class: any
-  value under a name the library reads (a dict of adapters, a connection pool), and one that may be a
-  callable under the name of a method it calls or of the constructor. A class decorator in the
-  project binds the class's name to what it returns, which is the class only where every return of
-  the decorator returns its parameter, and a project `__new__` along the class's MRO may return an
-  object of another class or one an earlier call made: a method, property or `__call__` run on an
-  instance of such a class, however it is typed, makes no exact claim, nor does a method read on a
-  class such a decorator replaces, on a class deriving from it, or through `super()` in a class
-  deriving from it. A class statement or an annotation that reads a class through an import name its
-  module binds again, or through one a helper stores through its parameter, names one candidate, and
-  so does one that reads it off a submodule another module replaces on its package
-  (`pkg.model.Backend` after `pkg.model = remote`; `from pkg.model import Backend` reads the
-  submodule itself): a lookup that goes past such a base, and one on a value so annotated (a
-  parameter, a local, a result, an attribute, an item), makes no exact claim.
-- **R2**: a value annotated `C` is an instance of `C` or of a project subclass. For code outside
-  test modules the subclass is one in a module that is no test module, as production code runs
-  without the tests, and for test code it is any subclass. A premise that goes through a method
-  call holds only when every implementation in such a subclass has it. The `self` of a method is
-  such a value unless code takes the method for another class or any object (`flush =
-  Defines.flush` in another class body, `Live.export = Store.export`, `Store.export(live)` for a
-  `Live`, also through a local name, `functools.partial`, `types.MethodType` or `__get__`,
-  `staticmethod(Store.export)`, the namespace of a `type()` call), also by a second name a class
-  body gives it, or takes so a method that hands its own `self` on to it: then it may be another
-  object, and a call through it has no exact claim. A method the code only keeps or passes on
-  (`EXPORT = Store.export` in a module, `HANDLERS = [Store.export]`, `map(Store.export, stores)`)
-  is taken to run on instances of its class.
+- **R1 (Static binding model)**: module bindings, imports, class definitions, MROs, methods,
+  module-level lookup tables, and library internals are assumed to be static as declared in source,
+  matching the static assumptions of Python type checkers (mypy, Pyright, and ty). Runtime
+  monkeypatching and dynamic metaprogramming are outside the static model: replacing functions,
+  methods, attributes, or module names via `setattr`, `delattr`, or `__dict__`; mutating
+  `sys.modules`, `__bases__`, `__class__`, or `__code__`; creating overriding subclasses dynamically
+  with `type()`; mutating module-level tables through aliases or escaping references; replacing
+  internal methods or adapters on library clients (`requests.Session.send`, `httpx` transports);
+  or borrowing unbound methods onto unrelated classes. Where code intentionally relies on such
+  runtime patching, suppress the diagnostic with `# heki: ignore[...]`.
+  Within the static model, heki models ordinary source-level shapes: conditional definitions in
+  the same module, declared subclass overrides along the MRO, and `isinstance` narrowing.
+  R1 governs predicting runtime replacement for Advisory resolution; contracts (`MUT201`–`MUT208`,
+  `EFF201`) still report prohibited writes made through `setattr`, `delattr`, or `__dict__` on
+  guarded targets. Rewrites (`heki check --fix`) use the separate local soundness analysis, which
+  does not trust type annotations and states its own assumptions in
+  [Fixes and Safety](fixes.md#what-a-fix-must-prove).
+- **R2**: a value annotated `C` is an instance of `C` or of a project subclass, and `self` of a
+  method on `C` is an instance of `C` or of a project subclass. For code outside test modules the
+  subclass is one in a module that is no test module, as production code runs without the tests,
+  and for test code it is any subclass. A premise that goes through a method call holds only when
+  every implementation in such a subclass has it.
   A value annotated with a nominal container ABC (`Sequence`, `Mapping`, `Set`, and their mutable
   ABCs) is one of its family's builtins or another library class implementing it, taken to run
   what the builtin runs, or a project class implementing it (deriving from it or from a class of
@@ -456,7 +435,7 @@ releases.
 | `EFF116` | 0.10.0 | 10 / 0 | 0 / 0 | - |
 | `EFF105` | 0.12.0 | 1289 / 0 | 1514 / 0 | - |
 | `EFF102` | 0.12.0 | 54 / 0 | 30 / 0 | - |
-| `IMP107` | 0.34.0 | 61 / 0 | 14 / 0 | - |
+| `IMP107` | 0.34.0 (experimental) | 61 / 0 | 14 / 0 | - |
 
 <!-- End of the generated certifications. -->
 

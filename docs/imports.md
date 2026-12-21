@@ -190,7 +190,7 @@ An import is not an effect: a function that only imports stays `pure`. The [fiel
 | [`IMP101`](rules/import-cycle.md) | project modules that import each other while they load, once per group | heuristic, experimental, opt-in |
 | [`IMP102`](rules/circular-import-failure.md) | a `from M import name` that raises `ImportError` when a module of its cycle is imported first | heuristic, experimental, opt-in |
 | [`IMP104`](rules/development-code-import.md) | a module of the distributed package that imports test code, or a module outside the source roots of a `src` layout | heuristic, experimental, opt-in |
-| [`IMP107`](rules/public-api-removed.md) | a public module, an exported name, a public member, or a call of a public function that the summary snapshot records and the package no longer gives or takes | exact, default (once a snapshot is written) |
+| [`IMP107`](rules/public-api-removed.md) | a public module, an exported name, a public member, or a call of a public function that the summary snapshot records and the package no longer gives or takes | exact, experimental, opt-in (once a snapshot is written) |
 | [`IMP302`](rules/optional-dependency-at-import-time.md) | an import of a top-level package or a script's module that loads a module provided only by an extra | heuristic, experimental, opt-in |
 | [`IMP201`](rules/import-boundary-violation.md) | an import that an `import-boundaries` contract forbids or does not allow | heuristic, experimental, contract |
 | [`IMP202`](rules/unresolved-guarded-import.md) | strict mode of `import-boundaries`: an import whose module heki cannot name | heuristic, experimental, contract |

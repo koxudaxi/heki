@@ -998,10 +998,13 @@ fn lsp_reads_no_deleted_build_configuration() {
         ("setup.py", "setup(ext_modules=[ ])\n", "heuristic"),
     ] {
         let p = Project::new(&format!("lsp_deleted_build_{deleted}_{}", file.len()));
-        p.write("pyproject.toml", "[project]\nname = \"pkg\"\n")
-            .write("pkg/__init__.py", "")
-            .write("pkg/fast.py", "def run():\n    return 1\n")
-            .write(file, text);
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"pkg\"\n\n[tool.heki.lint]\nextend-select = [\"IMP107\"]\n",
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/fast.py", "def run():\n    return 1\n")
+        .write(file, text);
         assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
         std::fs::remove_file(p.dir.join("pkg/fast.py")).unwrap();
         let init = uri(&p.dir.join("pkg/__init__.py"));
@@ -1294,10 +1297,13 @@ fn changed_on_disk(lsp: &mut Lsp, uri: &str, kind: u8) {
 #[test]
 fn lsp_watches_the_directory_of_a_gone_public_module() {
     let p = Project::new("lsp_gone_module_watch");
-    p.write("pyproject.toml", "[project]\nname = \"pkg\"\n")
-        .write("pkg/__init__.py", "")
-        .write("pkg/data/__init__.py", "")
-        .write("pkg/data/words.csv", "");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\n\n[tool.heki.lint]\nextend-select = [\"IMP107\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/data/__init__.py", "")
+    .write("pkg/data/words.csv", "");
     assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
     let init = uri(&p.dir.join("pkg/__init__.py"));
     let data = uri(&p.dir.join("pkg/data/__init__.py"));
@@ -1342,8 +1348,11 @@ fn lsp_watches_the_directory_of_a_gone_public_module() {
 #[test]
 fn lsp_watches_the_directory_of_a_name_a_save_drops() {
     let p = Project::new("lsp_gone_name_watch");
-    p.write("pyproject.toml", "[project]\nname = \"pkg\"\n")
-        .write("pkg/__init__.py", "data = [1]\n");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\n\n[tool.heki.lint]\nextend-select = [\"IMP107\"]\n",
+    )
+    .write("pkg/__init__.py", "data = [1]\n");
     assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
     let init = uri(&p.dir.join("pkg/__init__.py"));
     let mut lsp = watching_server(&p);

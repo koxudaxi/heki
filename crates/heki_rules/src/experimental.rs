@@ -169,6 +169,16 @@ pub const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
         tracking: None,
     },
     ExperimentalFeature {
+        id: "rule.IMP107",
+        kind: ExperimentalKind::Rule,
+        target: "IMP107",
+        since: "0.36.0",
+        reason: "Public-interface diffing depends on packaging layouts, build scripts, compiled \
+            extensions, and dynamic exports outside heki's core call-graph and contract scope, so \
+            it is opt-in and its exact boundaries can still change.",
+        tracking: None,
+    },
+    ExperimentalFeature {
         id: "rule.IMP201",
         kind: ExperimentalKind::Rule,
         target: "IMP201",

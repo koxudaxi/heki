@@ -22,7 +22,6 @@ use anyhow::Result;
 use heki_diagnostics::{
     BaselineVersion, Diagnostic, RatchetBaseline, Stylesheet, baseline_contracts, baseline_counts,
 };
-use heki_effect::code_kind::names_import_package;
 use heki_env::{
     ConfigLayout, Docs, HekiConfig, Problem, RequiresPython, RequiresPythonFit, Severity,
 };
@@ -33,7 +32,7 @@ use heki_rules::recommend::block::ContractTable;
 use heki_rules::recommend::contracts::{ContractKind, MAX_BLOCKS_SHOWN};
 use heki_rules::recommend::types::Narrowing;
 use heki_rules::recommend::{Advice, Request, Surroundings, recommend};
-use heki_rules::{RuleSelection, SNAPSHOT_FILE, Selectors};
+use heki_rules::{RuleSelection, Selectors};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -131,8 +130,6 @@ struct Plan {
     to_repair: Vec<String>,
     /// What makes the run exit with 2 though it writes the rest: files that cannot be read.
     problems: Vec<Problem>,
-    /// Whether the analysis found a package the project distributes ([`distributes_a_package`]).
-    distributes: bool,
 }
 
 /// The answers, the analysis, and the files to write, in the order of the questions; every file
@@ -238,9 +235,6 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     let written_errors =
         (analysis.as_ref()).map_or(errors.as_slice(), |a| a.project.errors.as_slice());
     problems.extend(failure::of_files(unread(written_errors)));
-    let distributes = analysis
-        .as_ref()
-        .is_some_and(|a| distributes_a_package(&a.project));
     let advice = (analysis.filter(|_| run_recommend))
         .map(|analysis| advise(&root, analysis))
         .transpose()?;
@@ -303,7 +297,6 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         excluded,
         to_repair,
         problems,
-        distributes,
     })
 }
 
@@ -481,11 +474,6 @@ fn summarize(plan: &Plan, args: &InitArgs, styles: &Stylesheet) {
             enabled: plan.enabled,
         };
         lines.extend(advice_lines(&shown_config, proposed, args));
-    }
-    if plan.distributes {
-        lines.push(format!(
-            "`IMP107` reports a public name, member or parameter the package loses only once `heki snapshot --write` has saved its public interface in `{SNAPSHOT_FILE}`: commit it, and write it again when a change is meant."
-        ));
     }
     let mut owned = vec![plan.file];
     if plan.baseline.is_some() {
@@ -985,16 +973,6 @@ struct Analysis {
     project: Project,
     selection: RuleSelection,
     diags: Vec<Diagnostic>,
-}
-
-/// Whether a module of `project` is in a package the project distributes: its top-level package
-/// is named like the project or by the build backend's settings
-/// ([`heki_effect::code_kind::names_import_package`]).
-fn distributes_a_package(project: &Project) -> bool {
-    (project.files.iter()).any(|f| {
-        let top = f.module_name.split('.').next().unwrap_or_default();
-        !f.test_module && names_import_package(&project.env.cfg, top)
-    })
 }
 
 /// The project at `root` loaded with the configuration `text` in the file `config`.

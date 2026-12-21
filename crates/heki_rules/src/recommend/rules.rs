@@ -150,6 +150,19 @@ pub struct RuleAdvice {
     pub caveats: Vec<String>,
 }
 
+/// Snapshot state visible to `heki recommend` when advising on snapshot-backed rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SnapshotState<'a> {
+    None,
+    RootFile {
+        has_effects: Option<bool>,
+    },
+    Explicit {
+        path: &'a str,
+        has_effects: Option<bool>,
+    },
+}
+
 /// What the section is computed from.
 pub(super) struct Inputs<'a> {
     pub current: &'a RuleSelection,
@@ -157,6 +170,7 @@ pub(super) struct Inputs<'a> {
     pub files: &'a [ParsedFile],
     /// The discovery run's reports, after inline suppressions.
     pub discovery: &'a [Diagnostic],
+    pub snapshot_state: SnapshotState<'a>,
 }
 
 /// The advice on every rule the current selection does not run in full, the block's rules
@@ -231,9 +245,7 @@ fn advice(inputs: &Inputs<'_>, rule: &'static RuleMeta) -> Option<RuleAdvice> {
         caveats: Vec::new(),
     };
     if policy == RulePolicy::Snapshot {
-        advice.reason = "it compares with a saved summary snapshot: run `heki snapshot --write`, \
-            then select it"
-            .to_owned();
+        advice.reason = snapshot_reason(current, rule.code, inputs.snapshot_state);
         return Some(advice);
     }
     // What naming the rule adds: all its reports, or the heuristic ones it withholds now.
@@ -260,6 +272,50 @@ fn advice(inputs: &Inputs<'_>, rule: &'static RuleMeta) -> Option<RuleAdvice> {
         advice.caveats.push("not measured".to_owned());
     }
     Some(advice)
+}
+
+/// Why a snapshot-backed rule (`IMP107` or `MUT103`) is not enabled in the block and how to run it.
+fn snapshot_reason(current: &RuleSelection, code: &str, state: SnapshotState<'_>) -> String {
+    if current.is_ignored(code) {
+        return IGNORED.to_owned();
+    }
+    match state {
+        SnapshotState::None => {
+            "it compares with a saved summary snapshot: run `heki snapshot --write`, then select it"
+                .to_owned()
+        }
+        SnapshotState::Explicit { path, has_effects } => {
+            if code == "IMP107" || has_effects == Some(true) {
+                let snapshot_flag = option_arg("--snapshot", path);
+                format!(
+                    "compare with the supplied snapshot using `--select {code} {snapshot_flag}` \
+                     without overwriting it"
+                )
+            } else {
+                "the supplied snapshot holds no effect summaries: enable `MUT103` on the \
+                 baseline revision and write a snapshot there before comparing"
+                    .to_owned()
+            }
+        }
+        SnapshotState::RootFile { has_effects } => {
+            if code == "IMP107" || has_effects == Some(true) {
+                format!(
+                    "a snapshot file exists at the project root: select `{code}` \
+                     (`extend-select = [\"{code}\"]` or `--select {code}`) to compare without \
+                     overwriting it"
+                )
+            } else if has_effects == Some(false) {
+                "the root snapshot holds no effect summaries: compare or preserve it before \
+                 enabling `MUT103` and writing a fresh snapshot on your baseline revision"
+                    .to_owned()
+            } else {
+                "a snapshot file exists at the project root: select `MUT103` \
+                 (`extend-select = [\"MUT103\"]` or `--select MUT103`) to compare if it records \
+                 effects, or preserve it before refreshing with `MUT103` enabled"
+                    .to_owned()
+            }
+        }
+    }
 }
 
 /// The allowed reports and the regressions among `added`, the rule's reports naming it adds to
@@ -374,11 +430,29 @@ pub(super) fn analysis_command(analyzed: &Analyzed, subcommand: &str) -> String 
             command.push_str(&super::command_word(word));
         }
     }
-    for word in &analyzed.check_options {
+    let mut options = analyzed.check_options.iter();
+    while let Some(word) = options.next() {
         command.push(' ');
-        command.push_str(&super::command_word(word));
+        if matches!(word.as_str(), "--config" | "--baseline" | "--snapshot")
+            && let Some(value) = options.next()
+        {
+            command.push_str(&option_arg(word, value));
+        } else {
+            command.push_str(&super::command_word(word));
+        }
     }
     command
+}
+
+/// A `--flag` and shell-quoted `value`, using `=` when `value` begins with `-` so Clap does not
+/// parse it as another option.
+fn option_arg(flag: &str, value: &str) -> String {
+    let quoted = super::command_word(value);
+    if value.starts_with('-') {
+        format!("{flag}={quoted}")
+    } else {
+        format!("{flag} {quoted}")
+    }
 }
 
 /// The measurement as the text prints it.
@@ -474,7 +548,12 @@ pub(super) fn render(
     quiet_rules(out, rules, text.all, styles);
     if text.all || text.snapshot_saved {
         for r in rules.iter().filter(|r| r.reports.is_none()) {
-            let _ = writeln!(out, "  {}: {}.", styles.rule_code(&r.code), r.reason);
+            let _ = writeln!(
+                out,
+                "  {}: {}.",
+                styles.rule_code(&r.code),
+                styles.code_spans(&r.reason)
+            );
         }
     }
 }

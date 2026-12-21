@@ -1096,16 +1096,17 @@ extend-select = ["MUT103"]   # also record and compare the effects
 
 ```console
 $ heki snapshot --write                        # writes .heki-summary-snapshot.json
-$ heki check                                   # IMP107: what code outside the project can no longer use
+$ heki check --select IMP107                   # IMP107: what code outside the project can no longer use
 $ heki check --select MUT103 --fail-on warning # fails the build on functions that gained effects
 ```
 
-[`IMP107`](rules/public-api-removed.md) is a default rule, which runs once the project has a
-snapshot: it reports a public module that is gone, a name a module no longer exports, a public
-member a class no longer has, and a public function whose parameters no longer take every call
-they took. A name that left `__all__` while the module still binds it is a heuristic report,
-since `from pkg import name` still works: `heki check` counts it, and `heki check --heuristic`
-lists it. The snapshot records the modules of the packages the project distributes (see
+[`IMP107`](rules/public-api-removed.md) is an experimental, opt-in rule, which runs when selected
+and once the project has a snapshot: it reports a public module that is gone, a name a module no
+longer exports, a public member a class no longer has, and a public function whose parameters no
+longer take every call they took. A name that left `__all__` while the module still binds it is a
+heuristic report, since `from pkg import name` still works: selecting `IMP107` shows it alongside
+exact reports, and `heki check --heuristic --extend-select IMP107` includes it with the default
+rules. The snapshot records the modules of the packages the project distributes (see
 [`IMP104`](rules/development-code-import.md) for how heki tells them from tests and scripts),
 each class and function under the public paths that reach it, and the parameters as Python
 writes them, so its diff reads like the code.

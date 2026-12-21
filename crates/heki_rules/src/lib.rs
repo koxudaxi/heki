@@ -1003,7 +1003,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         slug: "public-api-removed",
         family: RuleFamily::Imp,
         certainty: Certainty::Exact,
-        activation: Activation::Default,
+        activation: Activation::OptIn,
         consequence: Consequence::Bug,
         size_dependent_fix: false,
         unsafe_fix: false,
