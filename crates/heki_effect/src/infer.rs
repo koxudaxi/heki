@@ -4312,10 +4312,21 @@ impl<'e, 'a> Engine<'e, 'a> {
             InstKind::EnterWith { mgr, is_async, .. } => {
                 let manager = self.need(*mgr)?;
                 let enter = if *is_async { "__aenter__" } else { "__enter__" };
-                match manager.and_then(|m| self.member_result(m, enter, Passed::default())) {
-                    Some(entered) if *is_async => return awaited(&entered),
-                    Some(entered) => Some(entered),
-                    None => manager.cloned(),
+                let entered =
+                    match manager.and_then(|m| self.member_result(m, enter, Passed::default())) {
+                        Some(entered) if *is_async => return awaited(&entered),
+                        Some(entered) => Some(entered),
+                        None => manager.cloned(),
+                    };
+                // What code replacing the method on the class binds there is not known.
+                let replaced = manager.is_some_and(|m| {
+                    let asker = self.cx.asker();
+                    (m.members().iter())
+                        .any(|o| self.cx.project.enter_replaced(&o.class, enter, asker))
+                });
+                match replaced {
+                    true => entered.map(|t| t.opened()),
+                    false => entered,
                 }
             }
             // An open receiver is read as the value it holds, its result open again

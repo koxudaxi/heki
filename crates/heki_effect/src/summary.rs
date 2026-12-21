@@ -4852,13 +4852,6 @@ impl<'a> Extractor<'a> {
         stores::key_name(self.cx, self.f, key, &def, &self.types)
     }
 
-    /// Whether `key` names a function the object `var` holds has ([`stores::function_holder`]).
-    fn lists(&self, var: VarId, key: VarId) -> bool {
-        let def = |v: VarId| self.defs.get(&v).copied();
-        stores::function_holder(self.cx, self.f, key, &def, &self.types)
-            .is_some_and(|of| self.shape.copy_root(of) == self.shape.copy_root(var))
-    }
-
     /// The names the keys of `other` name, stored by `ns.update(other)` ([`stores::update_keys`]).
     fn update_keys(&self, other: VarId) -> AttrName<'static> {
         let def = |v: VarId| self.defs.get(&v).copied();
@@ -4888,8 +4881,8 @@ impl<'a> Extractor<'a> {
         let computed = ComputedName {
             param: name_param,
             ends: name.ends(),
-            function: matches!(name, AttrName::Unknown)
-                && (name_var.zip(owner.var)).is_some_and(|(n, v)| self.lists(v, n)),
+            function: matches!((name, owner.var), (AttrName::FunctionOf(of), Some(v))
+                if self.shape.copy_root(*of) == self.shape.copy_root(v)),
         };
         let own = removes && self.is_own_instance(owner.is_self, owner.param.as_ref());
         let attrs: Vec<&str> = match name {
@@ -4905,7 +4898,7 @@ impl<'a> Extractor<'a> {
                 let adds = Adds::UnlessKeysOf(sources);
                 return self.computed_name(&owner, (adds, computed), kind, span);
             }
-            AttrName::Built { .. } | AttrName::Unknown => {
+            AttrName::Built { .. } | AttrName::FunctionOf(_) | AttrName::Unknown => {
                 return self.computed_name(&owner, (Adds::Any, computed), kind, span);
             }
         };

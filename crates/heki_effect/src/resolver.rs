@@ -1088,7 +1088,7 @@ pub struct StoresElsewhere {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_attrs: BTreeSet<String>,
     /// Those of them it stores through a receiver that is neither a project class object nor a
-    /// global of a project module ([`Self::through_globals`]): any instance may hold one of its
+    /// global of a project module ([`StoreTie::Global`]): any instance may hold one of its
     /// own ([`ProjectDecls::held_on_instances`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_on_instances: BTreeSet<String>,
@@ -1131,22 +1131,21 @@ pub struct StoresElsewhere {
     /// ([`ProjectDecls::callable_stored_untyped`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub param_callables: BTreeSet<(String, u8, String)>,
-    /// The names but special methods it stores a value under through a receiver of no project
-    /// class (`session.adapters = {...}` with `session` a parameter without an annotation or a
-    /// library class's instance): code reading the name may find it instead of what a class
-    /// binds ([`ProjectDecls::value_stored_on`]). With each, whether such a value may be a
-    /// callable, any value but one certainly no callable (`obj.save = get_hook(options)`),
-    /// [`Self::untyped_callables`] among them: a call of the name may run it
-    /// ([`ProjectDecls::callable_stored_on`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub untyped_values: BTreeMap<String, bool>,
-    /// Those of them a function of its own that is no method stores through its own parameter,
-    /// as [`Self::param_callables`] holds the named objects, each with whether the value may be
-    /// a callable.
+    /// What it stores by name on an object its declarations do not name the project class of, as
+    /// `(what the receiver may be, name, whether the value may be a callable)`: a name code
+    /// reading or calling it may find instead of what the class binds. For any object and for a
+    /// parameter, the names but special methods stored through a receiver of no project class
+    /// (`session.adapters = {...}` with `session` a parameter without an annotation or a library
+    /// class's instance, [`ProjectDecls::value_stored_on`]; `obj.save = get_hook(options)`,
+    /// [`ProjectDecls::callable_stored_on`]) and the special methods stored through one that may
+    /// be a class object; for a library class, each name, `head*tail` for one built at run time
+    /// between constant ends, both empty for one heki cannot read
+    /// ([`ProjectDecls::bound_on_library_class`]); for project classes `__new__` alone
+    /// ([`ProjectDecls::new_stored_along`]), as their other stores are filed by class.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub param_values: BTreeSet<(String, u8, String, bool)>,
+    pub tied_stores: BTreeSet<(StoreTie, String, bool)>,
     /// The parameters a function that is no method stores an attribute of
-    /// ([`FunctionDecl::stores_on_params`]) that a call of its code hands anything but a project
+    /// ([`FunctionDecl::stores_on_params`]) that a call of its code hands anything but a
     /// class by its name, or leaves their default or binds through an unpacking, as
     /// `(function, position)`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -1158,13 +1157,6 @@ pub struct StoresElsewhere {
     /// follow may call such a function, or one of such a module, with anything.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub escaped: BTreeSet<String>,
-    /// Those of them it stores through a global of a project module, by the global's fqn
-    /// (`api.service.fetch = fake`, `setattr(service, "fetch", fake)` after
-    /// `from api import service`): what a global holds is decided after the stores, so the
-    /// classes of the instances it holds are found once every module's types are known
-    /// ([`ProjectDecls::file_stores_through_globals`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub through_globals: BTreeMap<String, BTreeSet<String>>,
     /// Those of them it stores past the `__setattr__` of the instance's class
     /// (`object.__setattr__(obj, "db", v)`, `vars(obj)["db"] = v`), which a frozen dataclass
     /// does not reject ([`ProjectDecls::field_holds_given`]).
@@ -1216,9 +1208,11 @@ pub struct StoresElsewhere {
     /// The project classes, by fqn, whose class object it stores into or deletes from under a
     /// name heki cannot read, here or in its own module (`setattr(Stream, name, v)`,
     /// `setattr(cls, key, v)` in a class method): such a store may bind any attribute the class
-    /// object holds ([`ProjectDecls::bound_on_class`]).
+    /// object holds ([`ProjectDecls::bound_on_class`]). With each class, whether the name may be
+    /// new to it: none of a function the class has (`for name, f in inspect.getmembers(Stream,
+    /// inspect.isfunction): setattr(Stream, name, f)`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub unnamed_on_classes: BTreeSet<String>,
+    pub unnamed_on_classes: BTreeSet<(String, bool)>,
     /// The classes whose pydantic configuration it may change in place under the key `frozen`
     /// (`Settings.model_config["frozen"] = False`, `cls.model_config.pop(key)`) or replace, its
     /// own classes included, by fqn: the project class the receiver is the class object or an
@@ -1242,17 +1236,16 @@ pub struct StoresElsewhere {
     /// stores filed under the classes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hook_sites: Vec<HookSite>,
-    /// What the receiver of each of its stores that may bind `__new__` may be, here or in its
-    /// own module: a store through a receiver that may be a class object under `__new__`, a
-    /// choice of names holding it, or a name built at run time that may be it
-    /// ([`ProjectDecls::new_stored_along`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub new_stores: BTreeSet<NewStore>,
-    /// The project classes, by fqn, its calls hand as class objects to a parameter of a project
+    /// The classes, project and library ones, by fqn, its calls hand as class objects to a parameter of a project
     /// function, with the function's fqn and the parameter's position: a hook the function
     /// stores through that parameter ([`HookSite::through_param`]) binds on those classes.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub handed_classes: BTreeSet<(String, u8, String)>,
+    /// The classes, project and library ones, whose instances its calls hand to a parameter a
+    /// project function stores through, as [`Self::handed_classes`]: what a store through a
+    /// parameter annotated with another class lands on ([`StoreTie::Handed`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub handed_instances: BTreeSet<(String, u8, String)>,
     /// The project modules, by fqn, its calls hand by a name to a parameter of a project
     /// function (`install(api)`, `api.install(api, remote)`), with the function's fqn and the
     /// parameter's position: a name the function stores through that parameter
@@ -1280,13 +1273,15 @@ pub struct StoresElsewhere {
     /// passing an argument a case of the library constructor's row tests to pick the state
     /// (`Offline(transport=...)` of a subclass of `httpx.Client`), or unpacking arguments that
     /// may, or calls a catalog method setting the state on one
-    /// (`heki_kb::EcosystemEntry::sets_receiver_state`: `session.mount(prefix, adapter)`), or
-    /// stores into an instance or the class object of a library class a name the class's
-    /// catalogued methods look up (`session.request = f`), also into one of a class whose
-    /// instance a case of another class's rows keeps the state with (`adapter.send = f`: the
-    /// classes the case is for).
+    /// (`heki_kb::EcosystemEntry::sets_receiver_state`: `session.mount(prefix, adapter)`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub state_set_on: BTreeSet<String>,
+    /// The globals of project modules, by fqn, on whose object it calls a catalog method that
+    /// gives an instance such a state (`shared.session.mount(prefix, adapter)`): what a global
+    /// holds is decided after the stores ([`StoreTie::Global`]). With the library classes whose
+    /// rows set the state, which an object of no class heki knows may be of.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub state_set_through: BTreeSet<(String, String)>,
     /// Its stores under a name heki cannot read through a receiver heki does not know, and what
     /// they may reach ([`ProjectDecls::unnamed_may_reach`]).
     #[serde(default, skip_serializing_if = "stores::UnnamedStores::is_empty")]
@@ -1331,20 +1326,27 @@ pub struct HookSite {
     pub through_param: Option<(String, u8)>,
 }
 
-/// What the receiver of a store binding `__new__` may be ([`StoresElsewhere::new_stores`]).
-/// Python looks `__new__` up along the MRO of the class it calls, so the store reaches that
-/// class and its subclasses only.
+/// What the receiver of a store may be ([`StoresElsewhere::tied_stores`]), as far as its own
+/// function tells: which classes the store lands on is decided where the calls and the globals of
+/// every module are known.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum NewStore {
+pub enum StoreTie {
     /// The class object of one of these project classes, by fqn, or of a subclass: a class's
     /// name, `cls` of a class method, a value annotated `type[C]`.
     Classes(Vec<String>),
-    /// The function's own parameter at this position, by the function's fqn: the classes the
-    /// project hands it.
+    /// The function's own parameter at this position, by the function's fqn, or the class of it
+    /// (`type(client)`): what the project hands it.
     Param(String, u8),
+    /// Such a parameter annotated with a project class, which an object of another class handed
+    /// to it is not of; `true` where the annotation allows any object too (`Holder | Any`).
+    Handed(String, u8, bool),
+    /// What the global of a project module holds, or an attribute read off it, by its fqn
+    /// (`api.service.fetch = fake`, `setattr(service, "fetch", fake)` after
+    /// `from api import service`).
+    Global(String),
     /// A name outside the project (`zeroconf.Zeroconf`), by its dotted name.
     Library(String),
-    /// Any class: a value of no class heki ties the store to.
+    /// Any object: a value of no class heki ties the store to.
     Any,
 }
 
@@ -2516,15 +2518,15 @@ pub struct FunctionDecl {
 }
 
 /// [`FunctionDecl::stores_on_params`] and [`FunctionDecl::thaws_params`] of `f`: the parameters
-/// an attribute store or a `setattr` call of its body has as its object, unchanged, and those
-/// it changes as a configuration. Only those of functions that are no methods are read.
+/// an attribute store or a `setattr` call of its body has as its object, unchanged, or its class
+/// (`type(client)`), and those it changes as a configuration. Only those of functions that are no methods are read.
 fn changed_params(f: &IrFunction) -> (u64, u64) {
     if f.owner_class_qualname.is_some() || f.params.is_empty() {
         return (0, 0);
     }
     let shape = FnShape::new(f);
     let param = |v: VarId| {
-        let root = shape.copy_root(v);
+        let root = shape.copy_root(stores::class_read(&shape, v).unwrap_or(v));
         (f.params.iter().take(64)).position(|p| p.var == root)
     };
     let setattr = |callee: VarId| match shape.inst(shape.copy_root(callee)).map(|i| &i.kind) {
@@ -3452,6 +3454,12 @@ pub struct SparseDecls {
     /// name. Completion finds them, so pass 1 has none ([`ModuleDecls::structural`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub library_members: LibraryMembers,
+    /// What the module's stores bind to the globals its body leaves without a type in
+    /// [`ModuleDecls::global_types`] and whose values heki knows: the type of every store but
+    /// those of `None` (`client = None` in the body, `client = Client()` in a function), `None`
+    /// where every store binds `None`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub late_globals: BTreeMap<String, Option<Ty>>,
 }
 
 /// A member the code of a module reads off an object it names (`Store.export`), to bind it in a
@@ -3975,6 +3983,7 @@ impl ModuleDecls {
         if let Some(sparse) = out.sparse.as_deref_mut() {
             sparse.library_members = Box::default();
             sparse.taken_by_type = Box::default();
+            sparse.late_globals.clear();
             if *sparse == SparseDecls::default() {
                 out.sparse = None;
             }
@@ -7121,7 +7130,7 @@ impl ProjectDecls {
         }
         self.setstate_called = self.modules.values().any(|m| m.calls_setstate);
         self.elsewhere = self.stores_elsewhere();
-        self.file_stores_through_globals();
+        self.file_stores_on_held_objects();
         let named = (self.rebound_elsewhere.iter().chain(&self.rebound_in_tests))
             .flat_map(|fqn| fqn.match_indices('.').map(|(dot, _)| &fqn[..dot]));
         self.rebound_owners = (named.chain(self.rebound_by_store_owners()))
@@ -15501,7 +15510,9 @@ impl ProjectDecls {
     /// value that may be a class object binds one of the names ([`Self::decorated_unfollowed`]),
     /// code may give an instance of such a class, or of the
     /// library class, a state the library's rows do not describe ([`Self::state_set_on`]: a
-    /// transport passed to the inherited constructor, an adapter mounted on it), or a project
+    /// transport passed to the inherited constructor, an adapter mounted on it), a store lands
+    /// on the library class or on an instance of it under such a name or the method's own
+    /// ([`Self::bound_on_library_class`]), or a project
     /// class deriving from the base whose methods the call runs on an instance it makes binds
     /// one of them otherwise than as the catalog allows ([`Self::effect_methods_replaced`]:
     /// a model's `save` behind `QuerySet.create`). The call then runs that binding, which the
@@ -15520,11 +15531,14 @@ impl ProjectDecls {
         {
             return true;
         }
+        let (library, method) = symbol.rsplit_once('.').unwrap_or((symbol, ""));
+        if self.bound_on_library_class(library, method, asker) {
+            return true;
+        }
         let names = kb.replaceable_names(symbol);
         if names.is_empty() {
             return false;
         }
-        let library = symbol.rsplit_once('.').map_or(symbol, |(class, _)| class);
         let before = &mro[..mro.iter().position(|c| c == library).unwrap_or(mro.len())];
         let own = before.iter().filter(|c| self.is_project_class(c));
         let binds = |c: &String| {
@@ -15562,6 +15576,11 @@ impl ProjectDecls {
                 .chain(library.map(str::to_owned))
                 .collect()
         };
+        // A store on the library class itself, or on one whose state it keeps, under a name the
+        // rows of that class look up, or one that may be such a name.
+        let bound = |c: &str, names: &[&str]| {
+            (names.iter()).any(|n| self.bound_on_library_class(c, n, asker))
+        };
         let called = |n: &str| self.callable_stored_on(n, objects, asker);
         let replaced = |n: &str| {
             self.value_stored_on(n, objects, asker) && (!kb.calls_looked_up(n) || called(n))
@@ -15574,6 +15593,8 @@ impl ProjectDecls {
             || kb.delegates_of(symbol).any(|n| replaced(n))
             || kb.keepers_looked_up(library).any(replaced)
             || names.iter().any(|n| called(n))
+            || bound(library, &names)
+            || (kb.state_keepers(library)).any(|k| bound(k, &kb.looked_up(k).collect::<Vec<_>>()))
             || (own.into_iter().any(unfollowed)
                 && names.iter().any(|n| self.bound_on_classes(n, asker)))
     }

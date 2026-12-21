@@ -14,7 +14,7 @@ use super::super::{
 };
 use super::{
     CLASS_FIRST_METHODS, HandedClasses, Handovers, ParamStores, Ty, any_module_key, handed_to,
-    sees, untyped_key,
+    outside_project, sees, untyped_key,
 };
 use heki_ir::walk::{Budget, Closure, Def, FnShape, KeySet, Metered, Use, Visit, reach};
 use heki_ir::{BuiltinKind, ConstLiteral, InstKind, IrFunction, ModuleIr, VarId};
@@ -817,7 +817,8 @@ impl ProjectDecls {
                     Namespace::Named => Namespace::Module,
                     on => *on,
                 };
-                if self.param_open(key, objects.is_empty(), handed.params, handed.handovers) {
+                let none = objects.is_empty() || objects.iter().any(|o| outside_project(self, o));
+                if self.param_open(key, none, handed.params, handed.handovers) {
                     untied.insert(reached);
                 }
                 let given = |found: Namespace| {
