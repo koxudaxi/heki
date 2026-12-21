@@ -2,20 +2,18 @@
 
 use crate::{BaselineKey, Move, RatchetBaseline, RatchetComparison, Tally};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// Upper bound on recursive search nodes per `(rule_code, target)` partition before falling back
 /// to the maximal non-destructive pass.
 const MAX_SEARCH_STEPS: usize = 4_096;
 
-/// Soft ceiling on queued candidate indices across all active DFS frames before clamping each new
-/// frame to [`TIGHT_FRAME_CAP`], keeping total pool memory below 512 KiB even on deep trees of
-/// thousands of distinct group capacities.
-const CAND_POOL_BUDGET: usize = 32_768;
-
-/// Maximum candidates retained per frame once [`CAND_POOL_BUDGET`] is reached.
-const TIGHT_FRAME_CAP: usize = 8;
+/// Maximum distinct-capacity candidates buffered per DFS frame per scan before refilling in
+/// ascending `(exact_spill, group)` order on backtrack. Since DFS depth is bounded by
+/// [`MAX_SEARCH_STEPS`], `cand_pool` holds at most `32_768` entries (256 KiB on 64-bit) without
+/// discarding viable candidates.
+const FRAME_BATCH_CAP: usize = 8;
 
 /// Remaining site capacity of one baseline group pool. Invariant: `exact <= count`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -284,6 +282,7 @@ fn pass_one(
         failed: HashSet::new(),
         cand_pool: Vec::new(),
         seen_caps: HashSet::new(),
+        batch_heap: BinaryHeap::with_capacity(FRAME_BATCH_CAP),
     };
     search
         .run(&mut caps, rem_exact, &mut assignment)
@@ -327,6 +326,9 @@ struct Frame {
     state: (u64, u64),
     cand_start: usize,
     cand_cursor: usize,
+    /// Last `(exact_spill, group)` emitted by the current batch when more eligible distinct
+    /// capacities remain to be scanned on backtrack.
+    refill_after: Option<(u64, usize)>,
     chosen: Option<(usize, Cap)>,
 }
 
@@ -345,6 +347,8 @@ struct Search<'a, 'b> {
     cand_pool: Vec<usize>,
     /// Reusable per-frame deduplication set for identical group capacities.
     seen_caps: HashSet<Cap>,
+    /// Reusable bounded max-heap selecting the next [`FRAME_BATCH_CAP`] candidates in scan order.
+    batch_heap: BinaryHeap<(u64, usize)>,
 }
 
 impl Search<'_, '_> {
@@ -362,19 +366,20 @@ impl Search<'_, '_> {
         (h1.finish(), h2.finish())
     }
 
-    fn push_frame(
+    /// Append the next up to [`FRAME_BATCH_CAP`] eligible distinct-capacity groups after `after`
+    /// in ascending `(exact_spill, group)` order, returning the batch tail when more remain.
+    fn fill_batch(
         &mut self,
-        stack: &mut Vec<Frame>,
         depth: usize,
         rem_exact: u64,
-        state: (u64, u64),
         caps: &[Cap],
-    ) {
-        let idx = self.multi[depth];
-        let need = self.regs[idx].need;
+        after: Option<(u64, usize)>,
+    ) -> Option<(u64, usize)> {
+        let need = self.regs[self.multi[depth]].need;
         let min_child_exact = self.suffix_exact[depth + 1];
-        let cand_start = self.cand_pool.len();
         self.seen_caps.clear();
+        self.batch_heap.clear();
+        let mut has_more = false;
         for (g, &cap) in caps.iter().enumerate() {
             if !cap.fits(need) {
                 continue;
@@ -387,29 +392,52 @@ impl Search<'_, '_> {
             if !self.seen_caps.insert(cap) {
                 continue;
             }
-            self.cand_pool.push(g);
-        }
-
-        let slice = &mut self.cand_pool[cand_start..];
-        if cand_start >= CAND_POOL_BUDGET && slice.len() > TIGHT_FRAME_CAP {
-            slice.select_nth_unstable_by_key(TIGHT_FRAME_CAP, |&g| (caps[g].exact_spill(need), g));
-            slice[..TIGHT_FRAME_CAP].sort_unstable_by_key(|&g| (caps[g].exact_spill(need), g));
-            self.cand_pool.truncate(cand_start + TIGHT_FRAME_CAP);
-        } else {
-            slice.sort_unstable_by_key(|&g| (caps[g].exact_spill(need), g));
-            if self.cand_pool.len() > CAND_POOL_BUDGET
-                && self.cand_pool.len() - cand_start > TIGHT_FRAME_CAP
-            {
-                self.cand_pool.truncate(cand_start + TIGHT_FRAME_CAP);
+            let key = (cap.exact_spill(need), g);
+            if after.is_some_and(|prev| key <= prev) {
+                continue;
+            }
+            if self.batch_heap.len() < FRAME_BATCH_CAP {
+                self.batch_heap.push(key);
+            } else {
+                has_more = true;
+                if let Some(&worst) = self.batch_heap.peek()
+                    && key < worst
+                {
+                    self.batch_heap.pop();
+                    self.batch_heap.push(key);
+                }
             }
         }
 
+        let start = self.cand_pool.len();
+        let mut last = None;
+        while let Some(key) = self.batch_heap.pop() {
+            if last.is_none() {
+                last = Some(key);
+            }
+            self.cand_pool.push(key.1);
+        }
+        self.cand_pool[start..].reverse();
+        if has_more { last } else { None }
+    }
+
+    fn push_frame(
+        &mut self,
+        stack: &mut Vec<Frame>,
+        depth: usize,
+        rem_exact: u64,
+        state: (u64, u64),
+        caps: &[Cap],
+    ) {
+        let cand_start = self.cand_pool.len();
+        let refill_after = self.fill_batch(depth, rem_exact, caps, None);
         stack.push(Frame {
             depth,
             rem_exact,
             state,
             cand_start,
             cand_cursor: cand_start,
+            refill_after,
             chosen: None,
         });
     }
@@ -440,38 +468,50 @@ impl Search<'_, '_> {
             let need = self.regs[idx].need;
             let mut next_child = None;
 
-            while frame.cand_cursor < self.cand_pool.len() {
-                let g = self.cand_pool[frame.cand_cursor];
-                frame.cand_cursor += 1;
+            loop {
+                while frame.cand_cursor < self.cand_pool.len() {
+                    let g = self.cand_pool[frame.cand_cursor];
+                    frame.cand_cursor += 1;
 
-                let prev = caps[g];
-                let next = prev.consume(need);
-                let spent_exact = prev.exact - next.exact;
-                let child_rem_exact = frame.rem_exact - spent_exact;
+                    let prev = caps[g];
+                    let next = prev.consume(need);
+                    let spent_exact = prev.exact - next.exact;
+                    let child_rem_exact = frame.rem_exact - spent_exact;
 
-                caps[g] = next;
-                assignment[idx] = Some(g);
-                let child_depth = depth + 1;
-                if child_depth == self.multi.len() {
-                    // `rem_count >= unit_count` and `rem_exact >= unit_exact` guarantee
-                    // `assign_units` succeeds at a leaf.
-                    return assign_units(caps, self.units, self.regs, assignment);
+                    caps[g] = next;
+                    assignment[idx] = Some(g);
+                    let child_depth = depth + 1;
+                    if child_depth == self.multi.len() {
+                        // `rem_count >= unit_count` and `rem_exact >= unit_exact` guarantee
+                        // `assign_units` succeeds at a leaf.
+                        return assign_units(caps, self.units, self.regs, assignment);
+                    }
+                    if self.steps >= MAX_SEARCH_STEPS {
+                        return false;
+                    }
+
+                    let child_state = self.state_fingerprint(child_depth, caps);
+                    if self.failed.contains(&child_state) {
+                        assignment[idx] = None;
+                        caps[g] = prev;
+                        continue;
+                    }
+
+                    self.steps += 1;
+                    frame.chosen = Some((g, prev));
+                    next_child = Some((child_depth, child_rem_exact, child_state));
+                    break;
                 }
-                if self.steps >= MAX_SEARCH_STEPS {
-                    return false;
-                }
 
-                let child_state = self.state_fingerprint(child_depth, caps);
-                if self.failed.contains(&child_state) {
-                    assignment[idx] = None;
-                    caps[g] = prev;
-                    continue;
+                if next_child.is_some() {
+                    break;
                 }
-
-                self.steps += 1;
-                frame.chosen = Some((g, prev));
-                next_child = Some((child_depth, child_rem_exact, child_state));
-                break;
+                let Some(after) = frame.refill_after else {
+                    break;
+                };
+                self.cand_pool.truncate(frame.cand_start);
+                frame.cand_cursor = frame.cand_start;
+                frame.refill_after = self.fill_batch(depth, frame.rem_exact, caps, Some(after));
             }
 
             if let Some((child_depth, child_rem_exact, child_state)) = next_child {
@@ -1175,5 +1215,97 @@ mod tests {
         let cmp = base.compare(&current);
         let moves = base.moves(&cmp, &current, &|_| true, &|_| true);
         assert_eq!(moves.len(), 3_072);
+    }
+
+    #[test]
+    fn refills_candidates_past_first_batch_on_backtrack() {
+        let mut counts = BTreeMap::new();
+        let mut groups = BaselineGroups::default();
+        let mut idx = 0usize;
+        let mut add_pool = |count: u32, exact: u32| {
+            let group = format!("g{idx:03}");
+            let key = k("old.py", &format!("p{idx:03}"));
+            counts.insert(key.clone(), tally(count, count - exact));
+            groups
+                .reasons
+                .insert(group.clone(), format!("reason for {group}"));
+            groups.of.insert(key, group);
+            idx += 1;
+        };
+
+        for c in 27..=42u32 {
+            for e in 1..=16u32 {
+                add_pool(c, e);
+            }
+        }
+        for c in 19..=26u32 {
+            add_pool(c, 3);
+        }
+        add_pool(17, 2);
+
+        let mut current = BTreeMap::new();
+        for i in 0..256usize {
+            current.insert(k("new.py", &format!("a{i:03}")), tally(27, 26));
+        }
+        current.insert(k("new.py", "b000"), tally(17, 16));
+        for i in 0..8usize {
+            current.insert(k("new.py", &format!("c{i:03}")), tally(16, 13));
+        }
+
+        let base = RatchetBaseline {
+            counts,
+            version: BaselineVersion::V8,
+            written_by: None,
+            groups,
+            contracts: BTreeMap::new(),
+            families: Default::default(),
+        };
+        let cmp = base.compare(&current);
+        let moves = base.moves(&cmp, &current, &|_| true, &|_| true);
+        assert_all_satisfied(&base, &cmp, &moves);
+    }
+
+    #[test]
+    fn bounded_candidate_pool_capacity_stays_within_budget() {
+        let group_count = 4_096usize;
+        let reg_count = 8_193usize;
+        let keys: Vec<BaselineKey> = (0..reg_count)
+            .map(|i| k("new.py", &format!("r{i:04}")))
+            .collect();
+        let regs: Vec<Reg<'_>> = keys
+            .iter()
+            .map(|key| Reg {
+                key,
+                need: Need {
+                    count: 4_096,
+                    exact: 0,
+                },
+                fixed: None,
+            })
+            .collect();
+        let multi: Vec<usize> = (0..reg_count).collect();
+        let mut caps: Vec<Cap> = (0..group_count)
+            .map(|i| Cap {
+                count: 8_192 + i as u64,
+                exact: 0,
+            })
+            .collect();
+        let rem_exact = 0;
+        let mut assignment = vec![None; reg_count];
+        let mut search = Search {
+            regs: &regs,
+            multi: &multi,
+            units: &[],
+            suffix_exact: vec![0; reg_count + 1],
+            steps: 0,
+            scratch: vec![Cap { count: 0, exact: 0 }; group_count],
+            failed: HashSet::new(),
+            cand_pool: Vec::new(),
+            seen_caps: HashSet::new(),
+            batch_heap: BinaryHeap::with_capacity(FRAME_BATCH_CAP),
+        };
+
+        assert!(!search.run(&mut caps, rem_exact, &mut assignment));
+        assert!(search.cand_pool.capacity() <= MAX_SEARCH_STEPS * FRAME_BATCH_CAP);
     }
 }
