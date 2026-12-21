@@ -122,7 +122,12 @@ impl<'a> AmbiguityFilter<'a> {
                             .push(with_defaults(&e, cfg.call_owners_defaults.as_ref()));
                     }
                     ContractKind::EffectBoundaries => {
-                        let e = EffectBoundaryRule::default();
+                        // Generated boundaries always supply non-empty `scopes`, overriding any
+                        // default `scopes` table.
+                        let e = EffectBoundaryRule {
+                            scopes: vec!["_".into()],
+                            ..EffectBoundaryRule::default()
+                        };
                         only.effect_boundaries
                             .push(with_defaults(&e, cfg.effect_boundaries_defaults.as_ref()));
                     }

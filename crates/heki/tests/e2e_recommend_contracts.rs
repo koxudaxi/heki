@@ -3277,6 +3277,15 @@ fn a_candidate_inheriting_an_ambiguous_default_is_left_out() {
         contracts_of(&report, "effect-boundaries").is_empty(),
         "{report:#}"
     );
+    // An ambiguous default `scopes` is always overridden by generated boundaries.
+    p.write(
+        "heki.toml",
+        "[effect-boundaries-defaults]\nscopes = [\"pkg.util\"]\n",
+    );
+    let report = recommend_json(&p, &[]);
+    let boundaries = contracts_of(&report, "effect-boundaries");
+    assert_eq!(boundaries.len(), 1, "{report:#}");
+    assert_eq!(boundaries[0]["entry"]["scopes"], json!(["pkg.pure"]));
     // An ambiguous default `allowed-writers` drops only a candidate that leaves it empty.
     p.write(
         "heki.toml",
