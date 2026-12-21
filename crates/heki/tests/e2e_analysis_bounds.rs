@@ -20589,3 +20589,176 @@ fn classes_over_a_value_are_walked_once_for_every_name() {
     let exact = found.iter().filter(|d| d["certainty"] == "exact");
     assert_eq!(exact.count(), 5 * SCALE * 10);
 }
+
+/// Many subclasses of a worker base each storing a parameter queue into `self.queue`, beside as
+/// many async functions putting on a base-typed worker's queue: the attribute's resolved capacity
+/// is recorded once per file and propagated monotonically across the dependency graph in linear
+/// time.
+#[test]
+fn queue_capacities_across_many_subclasses_resolve_in_linear_time() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "import queue".to_owned(),
+            String::new(),
+            String::new(),
+            "class Worker:".to_owned(),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.queue = queue.Queue()".to_owned(),
+        ];
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Worker{i}(Worker):"),
+                "    def __init__(self, q: queue.Queue) -> None:".to_owned(),
+                "        self.queue = q".to_owned(),
+            ]);
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def wire() -> None:".to_owned(),
+        ]);
+        for i in 0..n {
+            let arg = if i == 0 {
+                "queue.Queue(maxsize=1)"
+            } else {
+                "queue.Queue()"
+            };
+            lines.push(format!("    Worker{i}({arg})"));
+        }
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("async def submit{i}(w: Worker) -> None:"),
+                "    w.queue.put(1)".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_subclass_queue_capacities_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(200, shape);
+    let blocking: Vec<&Value> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .collect();
+    assert_eq!(blocking.len(), 1, "{found:#?}");
+    let message = blocking[0]["message"].as_str().unwrap();
+    assert!(message.contains("(+199 more async call sites"), "{message}");
+}
+
+/// Many subclasses of a base class whose methods construct an exact instance of the base, mutate
+/// its fresh container, and rebind its attribute under a `MUT201` write-owner contract: exact
+/// instances check only the base's own MRO without walking its subclasses, so the analysis scales
+/// linearly and reports nothing on the fresh instances.
+#[test]
+fn fresh_instance_writes_with_many_subclasses_stay_linear() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"rack_items\"\ntargets = [\"Rack.items\"]\n\
+        allowed-writers = [\"Rack.*\"]\n";
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "class Rack:".to_owned(),
+            "    items: list[int]".to_owned(),
+            String::new(),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.items = []".to_owned(),
+        ];
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Device{i}(Rack):"),
+                "    def build(self) -> Rack:".to_owned(),
+                "        r = Rack()".to_owned(),
+                "        r.items.append(1)".to_owned(),
+                "        r.items = [1]".to_owned(),
+                "        return r".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_fresh_instance_subclasses_{n}"));
+        p.write("pyproject.toml", config)
+            .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(400, shape);
+    let writes: Vec<&Value> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .collect();
+    assert!(writes.is_empty(), "{writes:#?}");
+}
+
+/// A subclass defining `__getattr__` or a `@property` on an attribute does not suppress
+/// fresh-object tracking on an exact `Rack()` instance, while non-exact instances (`cls()` or a
+/// `Rack`-typed parameter) still respect the subclasses' hooks.
+#[test]
+fn subclass_hooks_do_not_suppress_fresh_tracking_on_exact_base() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"rack_items\"\ntargets = [\"Rack.items\", \"Item.tag\"]\n\
+        allowed-writers = [\"Rack.*\", \"Item.*\"]\n";
+    let source = "\
+class Item:
+    tag: str
+
+    def __init__(self) -> None:
+        self.tag = \"\"
+
+
+class Rack:
+    items: list[Item]
+
+    def __init__(self) -> None:
+        self.items = []
+
+
+class Hooked(Rack):
+    def __getattr__(self, name: str) -> list[Item]:
+        return []
+
+
+class Computed(Rack):
+    @property
+    def items(self) -> list[Item]:
+        return []
+
+
+def build_exact() -> Rack:
+    r = Rack()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    r.items = [it]
+    return r
+
+
+def build_via_cls(cls: type[Rack]) -> Rack:
+    r = cls()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+
+
+def mutate_param(r: Rack) -> None:
+    r.items.append(Item())
+";
+    let p = Project::new("exact_base_ignores_subclass_hooks");
+    p.write("pyproject.toml", config).write("m.py", source);
+    let found = check(&p);
+    let reported: BTreeSet<&str> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .filter_map(|d| d["qualname"].as_str())
+        .collect();
+    assert!(
+        !reported.contains("build_exact"),
+        "exact Rack() should not be reported: {found:#?}"
+    );
+    assert!(
+        reported.contains("mutate_param") && reported.contains("build_via_cls"),
+        "non-exact receivers must still respect subclass hooks: {found:#?}"
+    );
+}

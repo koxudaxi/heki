@@ -143,6 +143,7 @@ impl FileSummary {
             flows,
             cache_flows,
             external_accesses,
+            named_capacities,
             opt_in_tables,
         } = edited;
         let mut changes = Changes::default();
@@ -173,6 +174,9 @@ impl FileSummary {
             external_accesses,
             map,
         );
+        if self.named_capacities != *named_capacities {
+            changes.add(None, vec!["named_capacities".to_owned()]);
+        }
         changes.decls(&self.decls, decls, restated, map);
         let none = OptInTables::default();
         let tables = |t: &Option<Box<OptInTables>>| t.as_deref().unwrap_or(&none).clone();

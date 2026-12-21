@@ -59,6 +59,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 mod binding;
 mod chained_methods;
+mod class_access;
 mod decorated;
 mod fields;
 pub(crate) mod fixtures;
@@ -889,6 +890,11 @@ pub struct AttrRead {
     /// inherits. Whether a standard-library one binds it is for its stubs to say
     /// ([`library_base_may_bind`]).
     pub unread_bases: Vec<String>,
+    /// A class among the value's classes has `__getattribute__` or `__getattr__` bound after its
+    /// body (`ProjectDecls::bound_after_body`).
+    pub read_hooks_after_body: bool,
+    /// The non-project, non-plain bases of any class among the value's classes.
+    pub external_bases: Vec<String>,
 }
 
 /// What one class gives a key of a pydantic model's configuration.
@@ -6183,7 +6189,7 @@ pub struct ProjectDecls {
     /// The answers of [`Self::copy_of`] so far, by class and depth; cleared with the indexes.
     copies: KeptAnswers<(String, CopyDepth), CopyMade>,
     /// The answers of [`Self::capacity`] so far; cleared with the indexes.
-    capacities: KeptAnswers<CapacityOf, CapacityOf>,
+    capacities: KeptAnswers<CapacityOf, Arc<CapacityOf>>,
     /// The answers of [`Self::star_binding`] so far, by module and name; cleared with the
     /// indexes.
     star_bindings: KeptAnswers<(String, String), StarBinding>,
@@ -9712,24 +9718,26 @@ impl ProjectDecls {
     /// What attribute `attr` of an instance of the project class `class` gives a queue
     /// (`crate::capacity`): what the declarations record of every store an instance may hold,
     /// with the attributes and globals the records name followed, in terms of parameters only.
-    pub fn attr_capacity(&self, class: &str, attr: &str) -> CapacityOf {
+    pub fn attr_capacity(&self, class: &str, attr: &str) -> Arc<CapacityOf> {
+        let class = self.canonical(class);
         self.capacity(CapacityOf {
-            attrs: BTreeSet::from([(class.to_owned(), attr.to_owned())]),
+            attrs: BTreeSet::from([(class, attr.to_owned())]),
             ..CapacityOf::default()
         })
     }
 
     /// What the module global `fqn` gives a queue, as [`Self::attr_capacity`].
-    pub fn global_capacity(&self, fqn: &str) -> CapacityOf {
+    pub fn global_capacity(&self, fqn: &str) -> Arc<CapacityOf> {
+        let fqn = self.canonical(fqn);
         self.capacity(CapacityOf {
-            globals: BTreeSet::from([fqn.to_owned()]),
+            globals: BTreeSet::from([fqn]),
             ..CapacityOf::default()
         })
     }
 
     /// `start` resolved through the declarations ([`crate::capacity::resolve_in_decls`], which
     /// keeps the answer of each attribute and global until the indexes change).
-    fn capacity(&self, start: CapacityOf) -> CapacityOf {
+    fn capacity(&self, start: CapacityOf) -> Arc<CapacityOf> {
         crate::capacity::resolve_in_decls(self, start)
     }
 
@@ -9739,7 +9747,7 @@ impl ProjectDecls {
     pub(crate) fn known_capacity(
         &self,
         name: &CapacityOf,
-    ) -> Option<(CapacityOf, Option<Arc<DeclKeys>>)> {
+    ) -> Option<(Arc<CapacityOf>, Option<Arc<DeclKeys>>)> {
         let recording = self.recorder.on();
         self.capacities
             .shard(name)
@@ -9747,13 +9755,13 @@ impl ProjectDecls {
             .unwrap_or_else(PoisonError::into_inner)
             .get(name)
             .filter(|k| !recording || k.reads.is_some())
-            .map(|k| (k.value.clone(), k.reads.clone()))
+            .map(|k| (Arc::clone(&k.value), k.reads.clone()))
     }
 
     pub(crate) fn keep_capacity(
         &self,
         name: CapacityOf,
-        value: CapacityOf,
+        value: Arc<CapacityOf>,
         reads: Option<Arc<DeclKeys>>,
     ) {
         self.capacities
@@ -10807,21 +10815,6 @@ impl ProjectDecls {
         open.then_some(WriteHook::Open)
     }
 
-    /// Whether storing or deleting `attr` on a value of the project class `class` raises instead
-    /// of writing, on the class and on each project subclass the code `asker` names
-    /// ([`Self::instance_refuses`]). A base of the class that is one candidate
-    /// ([`ClassDecl::candidate_bases`]) proves nothing; a subclass read through one derives from
-    /// the class where a value of it is meant. `object.__setattr__` gets past the class's own
-    /// refusal, so this is the answer for a plain store, `setattr` and `delattr` only.
-    pub fn store_raises(&self, class: &str, attr: &str, asker: Asker) -> bool {
-        let class = self.canonical(class);
-        self.is_project_class(&class)
-            && !self.passes_candidate_base(&self.mro(&class), asker)
-            && self.instance_refuses(&class, attr, asker)
-            && (self.subclasses_of(&class, asker).iter())
-                .all(|c| self.instance_refuses(c, attr, asker))
-    }
-
     /// Whether a class of `mro` has a base that is one candidate
     /// ([`Self::candidate_base`]): what comes after it may be no base of it.
     fn passes_candidate_base(&self, mro: &[String], asker: Asker) -> bool {
@@ -11101,25 +11094,6 @@ impl ProjectDecls {
             })
     }
 
-    /// Whether storing each of `attrs` on a value of the project class `class` binds the
-    /// instance's own attribute to the value itself and runs no code of the project, on every
-    /// class it may be under R2: as [`Self::attr_write_runs_no_code`], and when one of those
-    /// classes derives from a base the catalog says stores on the instance (`catalog_stores`),
-    /// none of them configures it: binds a model configuration ([`ClassDecl::configures_model`])
-    /// or passes class keywords (`ClassDecl::passes_keywords`). With `validate_assignment`,
-    /// `pydantic.BaseModel` stores a validated conversion and runs the project's validators,
-    /// which may keep the value.
-    pub(crate) fn attr_write_stores_value(
-        &self,
-        class: &str,
-        attrs: &[&str],
-        catalog_stores: impl Fn(&str) -> bool,
-    ) -> bool {
-        let class = self.canonical(class);
-        let classes = self.value_classes(&class);
-        self.writes_store_values_among(&class, &classes, attrs, catalog_stores)
-    }
-
     /// [`Self::attr_write_stores_value`] of the canonical `class`, with `classes` the classes an
     /// instance of it may be.
     fn writes_store_values_among(
@@ -11140,24 +11114,6 @@ impl ProjectDecls {
             })
         };
         !decls().any(catalog_base) || decls().all(|d| !d.passes_keywords && !d.configures_model())
-    }
-
-    /// Whether reading `attr` on a value of the class `class` finds the value an instance
-    /// stores there, as [`Self::plain_attr`] decides for project classes, with the classes
-    /// outside the project along the MROs of every class the value may be (R2) plain bases or
-    /// ones whose `__setattr__` the catalog says stores on the instance, which install no
-    /// descriptor and define no `__getattribute__` (`catalog_stores`: `pydantic.BaseModel`).
-    pub fn attr_read_finds_stored(
-        &self,
-        class: &str,
-        attr: &str,
-        catalog_stores: impl Fn(&str) -> bool,
-    ) -> bool {
-        let read = self.attr_read(class, attr);
-        read.declared
-            && !read.runs_hook(true)
-            && read.code_binders.is_empty()
-            && self.binds_none_of(class, &["__getattribute__", "__getattr__"], catalog_stores)
     }
 
     /// Whether a call of the class `class` may give an existing instance, or run a metaclass
@@ -11705,47 +11661,6 @@ impl ProjectDecls {
         self.kept(&self.attr_reads, key, || {
             self.read_attr(&class, attr, asker)
         })
-    }
-
-    /// [`Self::attr_read`] of the canonical `class`.
-    fn read_attr(&self, class: &str, attr: &str, asker: Asker) -> AttrRead {
-        let mut read = AttrRead {
-            bases_known: true,
-            ..AttrRead::default()
-        };
-        for c in self.mro(class).iter() {
-            self.read(|k| k.note(KeyKind::ClassFact, c));
-            match self.class(c) {
-                Some(d) => read.declared |= d.members.contains(attr),
-                None => read.bases_known &= PLAIN_BASES.contains(&c.as_str()),
-            }
-        }
-        for c in self.value_classes_for(class, asker) {
-            self.read(|k| k.note(KeyKind::ClassFact, &c));
-            let Some(d) = self.class(&c) else { continue };
-            read.custom_metaclass |= d.custom_metaclass;
-            for b in d.bases.iter().map(|b| self.canonical(b)) {
-                if b != class
-                    && !self.is_project_class(&b)
-                    && unread_base(&b)
-                    && !read.unread_bases.contains(&b)
-                {
-                    read.unread_bases.push(b);
-                }
-            }
-            read.getattribute |= d.members.contains("__getattribute__");
-            read.getattr |= d.members.contains("__getattr__");
-            if d.members.contains(attr) {
-                read.binders.push(c.clone());
-            }
-            if d.class_stores.contains_key(attr) {
-                read.stored_on.push(c.clone());
-            }
-            if d.code_attrs.contains(attr) {
-                read.code_binders.push(c);
-            }
-        }
-        read
     }
 
     /// Whether reading `attr`, an attribute every object has (`__class__`, `__dict__`), on a
