@@ -1096,11 +1096,14 @@ mod tests {
         scope_table.modules = vec!["pkg.*".to_owned()];
         scope_table.decorated_with = vec!["pkg.d".to_owned()];
         scope_table.exclude = vec![FunctionEntry::Pattern("pkg.exc".to_owned())];
+        let mut bad_table = FunctionTable::default();
+        bad_table.modules = vec!["[bad".to_owned()];
         let mut cfg = HekiConfig::default();
         cfg.effect_boundaries.push(EffectBoundaryRule {
-            scopes: vec![ScopeEntry::Code(FunctionEntry::Table(Box::new(
-                scope_table,
-            )))],
+            scopes: vec![
+                ScopeEntry::Code(FunctionEntry::Table(Box::new(scope_table))),
+                ScopeEntry::Code(FunctionEntry::Table(Box::new(bad_table.clone()))),
+            ],
             ..EffectBoundaryRule::default()
         });
         assert!(!crate::contracts::boundary_reaches(
@@ -1116,8 +1119,6 @@ mod tests {
 
         let mut inv_table = FunctionTable::default();
         inv_table.modules = vec!["pkg".to_owned()];
-        let mut bad_table = FunctionTable::default();
-        bad_table.modules = vec!["[bad".to_owned()];
         cfg.invalidation.push(InvalidationRule {
             name: "inv".to_owned(),
             invalidators: vec![
