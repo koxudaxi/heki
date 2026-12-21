@@ -21096,10 +21096,11 @@ from pkg.extra import *
     assert!(writes.is_empty(), "{writes:#?}");
 }
 
-/// Shadowed aliases, conditional class rebindings, conditional aliases alongside module
-/// `__getattr__`, and alias chains exhausting the hop bound never promote blocking calls to exact
-/// `EFF101`, while unrelated dynamic `setattr` writes on a re-exporting module do not drop an
-/// exact `EFF101` on a statically fixed import.
+/// Shadowed aliases, static class rebindings, class-body alias rebindings, conditional aliases
+/// alongside module `__getattr__`, and cross-module re-export chains exhausting the hop bound
+/// never promote blocking calls to exact `EFF101`, while unconditional aliases beside unrelated
+/// `__getattr__` hooks and statically fixed imports beside unrelated dynamic `setattr` writes
+/// keep their exact precision.
 #[test]
 fn exact_alias_edge_cases_preserve_uncertainty_and_r1_precision() {
     let models = "\
@@ -21130,6 +21131,41 @@ from pkg.models import Slow
 
 Alias = Slow
 from pkg.star_override import *
+";
+    let rebound_class = "\
+import time
+
+
+class ReplacedSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class ReplacedFast:
+    def get(self) -> None:
+        pass
+
+
+ReplacedSlow = ReplacedFast
+";
+    let class_body_alias = "\
+import time
+
+
+class BodyFast:
+    def get(self) -> None:
+        pass
+
+
+class Holder:
+    class Item:
+        def get(self) -> None:
+            time.sleep(1)
+
+    Item = BodyFast
+
+
+Alias = Holder.Item
 ";
     let cond_class = "\
 import time
@@ -21168,30 +21204,6 @@ def __getattr__(name: str):
         return Fast
     raise AttributeError(name)
 ";
-    let long_chain = "\
-import time
-
-
-class ChainSlow:
-    def get(self) -> None:
-        time.sleep(1)
-
-
-class ChainFast(ChainSlow):
-    def get(self) -> None:
-        pass
-
-
-ChainSlow = ChainFast
-A1 = ChainSlow
-A2 = A1
-A3 = A2
-A4 = A3
-A5 = A4
-A6 = A5
-A7 = A6
-A8 = A7
-";
     let dyn_api = "\
 from pkg.models import Slow
 ";
@@ -21203,12 +21215,20 @@ def attach(name: str, value: object) -> None:
     setattr(dyn_api, f\"extra_{name}\", value)
 ";
     let use_mod = "\
-from pkg import cond_api, dyn_api, long_chain, star_mod
+from pkg import class_body_alias, cond_api, dyn_api, m7, m8, rebound_class, star_mod
 from pkg.getattr_mod import Alias as GetattrAlias
 
 
 async def via_star_shadowed() -> None:
     star_mod.Alias().get()
+
+
+async def via_rebound_class() -> None:
+    rebound_class.ReplacedSlow().get()
+
+
+async def via_class_body_alias() -> None:
+    class_body_alias.Alias().get()
 
 
 async def via_cond_class_alias() -> None:
@@ -21219,8 +21239,12 @@ async def via_getattr_alias() -> None:
     GetattrAlias().get()
 
 
-async def via_long_chain() -> None:
-    long_chain.A8().get()
+async def via_seven_hops() -> None:
+    m7.Slow().get()
+
+
+async def via_eight_hops() -> None:
+    m8.Slow().get()
 
 
 async def via_unrelated_dyn_setattr() -> None:
@@ -21231,24 +21255,43 @@ async def via_unrelated_dyn_setattr() -> None:
         .write("pkg/models.py", models)
         .write("pkg/star_override.py", star_override)
         .write("pkg/star_mod.py", star_mod)
+        .write("pkg/rebound_class.py", rebound_class)
+        .write("pkg/class_body_alias.py", class_body_alias)
         .write("pkg/cond_class.py", cond_class)
         .write("pkg/cond_api.py", cond_api)
         .write("pkg/getattr_mod.py", getattr_mod)
-        .write("pkg/long_chain.py", long_chain)
         .write("pkg/dyn_api.py", dyn_api)
         .write("pkg/dyn_writer.py", dyn_writer)
+        .write("pkg/m0.py", models)
         .write("pkg/use.py", use_mod);
+    for hop in 1..=8 {
+        p.write(
+            &format!("pkg/m{hop}.py"),
+            &format!("from pkg.m{} import Slow\n", hop - 1),
+        );
+    }
     let found = check(&p);
     let exact_eff101: BTreeSet<&str> = found
         .iter()
         .filter(|d| d["rule_code"] == "EFF101" && d["certainty"] == "exact")
         .filter_map(|d| d["qualname"].as_str())
         .collect();
+    let any_eff101: BTreeSet<&str> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .filter_map(|d| d["qualname"].as_str())
+        .collect();
+    for clean in ["via_rebound_class", "via_class_body_alias"] {
+        assert!(
+            !any_eff101.contains(clean),
+            "{clean} must resolve to the nonblocking replacement: {found:#?}"
+        );
+    }
     for uncertain in [
         "via_star_shadowed",
         "via_cond_class_alias",
         "via_getattr_alias",
-        "via_long_chain",
+        "via_eight_hops",
     ] {
         assert!(
             !exact_eff101.contains(uncertain),
@@ -21256,8 +21299,81 @@ async def via_unrelated_dyn_setattr() -> None:
         );
     }
     assert!(
+        exact_eff101.contains("via_seven_hops"),
+        "7-hop re-export below MAX_ALIAS_CHASE should remain exact EFF101: {found:#?}"
+    );
+    assert!(
         exact_eff101.contains("via_unrelated_dyn_setattr"),
         "unrelated dynamic setattr must not drop exact EFF101: {found:#?}"
+    );
+
+    // An unconditional `Alias = Rack` beside a module `__getattr__` serving unrelated names still
+    // stays exact and fresh under `MUT201`.
+    let mut_config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"rack_items\"\ntargets = [\"Rack.items\", \"Item.tag\"]\n\
+        allowed-writers = [\"Rack.*\", \"Item.*\"]\n";
+    let mut_models = "\
+class Item:
+    tag: str
+
+    def __init__(self) -> None:
+        self.tag = \"\"
+
+
+class Rack:
+    items: list[Item]
+
+    def __init__(self) -> None:
+        self.items = []
+
+
+SHARED: list[Item] = []
+
+
+class Hooked(Rack):
+    def __getattr__(self, name: str):
+        if name == \"items\":
+            return SHARED
+        raise AttributeError(name)
+
+
+Alias = Rack
+
+
+def __getattr__(name: str):
+    if name == \"OTHER\":
+        return Hooked
+    raise AttributeError(name)
+";
+    let mut_use = "\
+from pkg import models
+from pkg.models import Alias, Item, Rack
+
+
+def build_unconditional() -> Rack:
+    r = Alias()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+
+
+def build_unconditional_attr() -> Rack:
+    r = models.Alias()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+";
+    let mp = Project::new("unconditional_alias_beside_getattr");
+    mp.write("pyproject.toml", mut_config)
+        .write("pkg/__init__.py", "")
+        .write("pkg/models.py", mut_models)
+        .write("pkg/use.py", mut_use);
+    let mut_found = check(&mp);
+    assert!(
+        mut_found.iter().all(|d| d["rule_code"] != "MUT201"),
+        "unconditional alias beside unrelated module __getattr__ should stay exact: {mut_found:#?}"
     );
 }
 
@@ -21287,9 +21403,35 @@ fn many_distinct_init_attr_writes_with_many_subclasses_stay_linear() {
         p
     };
     check_linear(400, shape);
-    // Also exercise the cached (declaration-recording) path on the combined shape.
+    // Exercise the cached (declaration-recording and replay) path on the combined shape.
     let cached = shape(400);
-    let out = run(&cached, &["check", "--output-format", "json", "."], &[0, 1]);
-    let found: Vec<Value> = serde_json::from_slice(&out).unwrap();
+    let (code, out, err) = cached.heki(&["check", "--output-format", "json", "."]);
+    assert_eq!(code, 0, "{err}");
+    let found: Vec<Value> = serde_json::from_slice(out.as_bytes()).unwrap();
     assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Many sibling subclasses inheriting from a base with many class-body `code_attrs` share the
+/// base's blocked-attribute set instead of rescanning or copying it per sibling.
+#[test]
+fn wide_sibling_subclasses_with_many_base_code_attrs_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec!["class Base:".to_owned()];
+        for i in 0..n {
+            lines.push(format!("    attr_{i} = object()"));
+        }
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Sub{i}(Base):"),
+                "    def __init__(self, x: int) -> None:".to_owned(),
+                "        self.x = x".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_wide_siblings_base_code_attrs_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(400, shape);
 }

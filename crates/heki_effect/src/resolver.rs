@@ -9233,7 +9233,11 @@ impl ProjectDecls {
                         {
                             opened |= objects
                                 && (through_rebound()
-                                    || self.alias_through_param_store(m, first, how.asker()));
+                                    || self.alias_through_param_store(m, first, how.asker())
+                                    || !matches!(
+                                        self.late_star_binding(m, first),
+                                        StarBinding::Unbound
+                                    ));
                             aliased_in = Some(m.module_name.clone());
                             target
                         }
@@ -19729,29 +19733,34 @@ fn module_aliases(
     let mut known = FxHashMap::default();
     let mut out = BTreeMap::new();
     let mut through = BTreeMap::new();
-    for inst in insts() {
-        let InstKind::StoreGlobal { name, value } = &inst.kind else {
-            continue;
-        };
-        // An import's own store is no alias; the store replacing every import is.
-        if imports.contains_key(&inst.span) {
-            continue;
-        }
-        let Some(imports_replaced) = replaced.get(name.as_str()).copied().unwrap_or(Some(0)) else {
-            continue;
-        };
-        if !stores.exactly(name, imports_replaced + 1) {
-            continue;
-        }
-        let Some((target, import)) = named.read(*value, &mut known) else {
-            continue;
-        };
-        // `def f` and `class C` bind their own name.
-        if target != format!("{}.{name}", decls.module_name) {
-            if let Some((_, import)) = import.and_then(|span| imports.get(&span)) {
-                through.insert(name.clone(), vec![(*import).to_owned()]);
+    let has_getattr = stores.binds("__getattr__") || decls.imports.contains_key("__getattr__");
+    for bb in &input.ir.function(input.ir.module_fn).blocks {
+        let always_runs = !has_getattr || bindings.last().always_runs(&bindings.shape, bb.id);
+        for inst in &bb.insts {
+            let InstKind::StoreGlobal { name, value } = &inst.kind else {
+                continue;
+            };
+            // An import's own store is no alias; the store replacing every import is.
+            if imports.contains_key(&inst.span) || !always_runs {
+                continue;
             }
-            out.insert(name.clone(), target);
+            let Some(imports_replaced) = replaced.get(name.as_str()).copied().unwrap_or(Some(0))
+            else {
+                continue;
+            };
+            if !stores.exactly(name, imports_replaced + 1) {
+                continue;
+            }
+            let Some((target, import)) = named.read(*value, &mut known) else {
+                continue;
+            };
+            // `def f` and `class C` bind their own name.
+            if target != format!("{}.{name}", decls.module_name) {
+                if let Some((_, import)) = import.and_then(|span| imports.get(&span)) {
+                    through.insert(name.clone(), vec![(*import).to_owned()]);
+                }
+                out.insert(name.clone(), target);
+            }
         }
     }
     let mut paths = BTreeMap::new();
@@ -20314,6 +20323,7 @@ fn late_stars(
         .chain(decls.functions.keys())
         .filter(|q| !q.contains('.'))
         .chain(decls.imports.keys())
+        .chain(decls.aliases.keys())
         .filter_map(|q| {
             let first = bindings
                 .first_binding(q)

@@ -5488,13 +5488,12 @@ impl<'e, 'a> Engine<'e, 'a> {
         t.map(|t| t.opened_as(read.and_then(Ty::opening)))
     }
 
-    /// The member `name` of `recv` (`os.listdir`), following only unambiguous static aliases.
+    /// The member `name` of the module or library class `recv` names (`os.listdir`).
     fn module_member(&self, recv: Option<&Ty>, name: &str) -> Option<String> {
-        let (cx, p) = (self.cx, self.cx.project);
+        let project = &self.cx.project;
         match recv?.through_open() {
-            Ty::Ref(fqn) if !p.is_project_class(fqn) => {
-                let target = p.exact_or_canonical(&format!("{fqn}.{name}"), cx.asker());
-                Some(cx.outside_object(target))
+            Ty::Ref(fqn) if !project.is_project_class(fqn) => {
+                Some((self.cx).outside_object(project.canonical(&format!("{fqn}.{name}"))))
             }
             _ => None,
         }
@@ -5554,7 +5553,9 @@ impl<'e, 'a> Engine<'e, 'a> {
             return Ok(Some(result));
         }
         if let Some(member) = self.module_member(r, method) {
-            return self.call_named(&member, CalledThrough::Name, call);
+            let callee = self.cx.module_callee(&member);
+            let result = self.call_typed(Some(&callee), call)?;
+            return Ok(Self::opened_by(Some(&callee), result));
         }
         if let Some(o) = r.and_then(Ty::obj)
             && let Some(item) = self

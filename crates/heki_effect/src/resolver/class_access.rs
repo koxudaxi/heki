@@ -1,21 +1,24 @@
 //! Attribute reads, writes, constructor store checks, and exact-binding helpers on instances of a
 //! class: exact-class checks stay on the class's MRO without walking subclasses, while open-
-//! receiver checks share cached class-wide facts across functions and attributes on `ProjectDecls`.
+//! receiver checks share cached class-wide facts across functions, siblings, and attributes on
+//! `ProjectDecls`.
 
 use std::sync::Arc;
 
 use super::{
     Asker, AttrRead, Chase, ClassDecl, EVERY_STORE, KeyKind, ModuleDecls, PLAIN_BASES,
-    ProjectDecls, unread_base,
+    ProjectDecls, Ty, TypeCtx, unread_base,
 };
 
 /// Key of [`ProjectDecls::attr_reads`], separating public [`AttrRead`] entries from class-level
-/// read-hook, global read-hook, and class-wide store caches without string sentinels.
+/// read-hook, global read-hook, per-class blocked-write, and family-level store caches without
+/// string sentinels.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum AttrReadKey {
     Attr(String, String, Asker),
     ClassHooks(String, Asker),
     GlobalHooks(Asker),
+    ClassOwnBlocked(String),
     ClassWriteFacts(String),
 }
 
@@ -26,23 +29,32 @@ pub(super) struct KeptAttrRead {
     pub(super) read: AttrRead,
     pub(super) flag: bool,
     pub(super) names: Arc<[String]>,
+    pub(super) blocked: Arc<[Arc<[String]>]>,
+}
+
+impl TypeCtx<'_> {
+    /// The callable type for a module-member call (`m.attr(...)`): follows re-exports, module
+    /// aliases, path choices, and class-body aliases (`object_or_paths`), preserving `Ty::Open`
+    /// when a binding may be shadowed or rebound.
+    pub(crate) fn module_callee(&self, fqn: &str) -> Ty {
+        let named = self.project.object_or_paths(fqn, self.asker());
+        let ty = named
+            .on_paths
+            .unwrap_or_else(|| Ty::Ref(self.outside_object(named.object)));
+        if named.opened { ty.opened() } else { ty }
+    }
 }
 
 impl ProjectDecls {
     /// [`Self::canonical_value`] for a class construction read under `fqn` in the code `asker`
     /// names: also follows unambiguous static module aliases bound once when the module has no
-    /// star import, dynamic globals, or `__getattr__` fallback and nothing statically rebinds the
-    /// alias or what it reads through.
+    /// star import or dynamic globals, nothing statically rebinds the alias or what it reads
+    /// through, and the terminal target is not rebound inside a class body.
     pub(crate) fn exact_value(&self, fqn: &str, asker: Asker) -> Option<String> {
-        self.follow(fqn, Chase::Exact(asker))
-            .map(|found| found.name)
-    }
-
-    /// [`Self::exact_value`] falling back to [`Self::canonical`] when `fqn` is not an unambiguous
-    /// static alias.
-    pub(crate) fn exact_or_canonical(&self, fqn: &str, asker: Asker) -> String {
-        self.exact_value(fqn, asker)
-            .unwrap_or_else(|| self.canonical(fqn))
+        let found = self.follow(fqn, Chase::Exact(asker))?;
+        self.class_aliased(&found.name, asker)
+            .is_none()
+            .then_some(found.name)
     }
 
     /// Whether the module-level alias `name` of `m` is guaranteed to hold its single static
@@ -53,22 +65,54 @@ impl ProjectDecls {
             && m.star_imports.is_none()
             && m.rebound_by_statement.is_none()
             && !m.binds_unnamed
-            && !m.binds("__getattr__")
             && !self.alias_rebound(&m.module_name, name, asker)
             && !self.alias_through_param_store(m, name, asker)
     }
 
+    /// Sorted attribute names blocked from plain instance writes on the single canonical class
+    /// `class` itself (properties and non-plain `code_attrs`), cached once per class so sibling
+    /// subclasses share their ancestor's blocked-attribute set without rescanning or copying it.
+    fn own_blocked_write_attrs(&self, class: &str) -> Arc<[String]> {
+        let key = AttrReadKey::ClassOwnBlocked(class.to_owned());
+        self.kept(&self.attr_reads, key, || {
+            self.read(|k| k.note(KeyKind::ClassFact, class));
+            let mut blocked = Vec::new();
+            if let Some(d) = self.class(class) {
+                let plain_function = |attr: &str| {
+                    self.own_method(class, attr)
+                        .and_then(|k| self.function_decl(&k))
+                        .is_some_and(|f| f.called_as_defined || f.is_property)
+                };
+                blocked.extend(d.properties.iter().cloned());
+                blocked.extend(
+                    d.code_attrs
+                        .iter()
+                        .filter(|attr| !plain_function(attr))
+                        .cloned(),
+                );
+                blocked.sort();
+                blocked.dedup();
+            }
+            KeptAttrRead {
+                names: blocked.into(),
+                ..KeptAttrRead::default()
+            }
+        })
+        .names
+    }
+
     /// Class-wide store facts across `value_classes` of the canonical `class`: `flag` records
     /// whether every class in the family lacks `__setattr__`/`__delattr__`, custom metaclasses,
-    /// unknown external bases, and model config/keywords on a catalog-stored base; `names` holds
-    /// the sorted attributes blocked by a property or non-plain code attribute on any class in
-    /// the family. Cached once per class so `DeclKeys` are shared across all attributes and
-    /// extractors.
+    /// unknown external bases, and model config/keywords on a catalog-stored base; `blocked` holds
+    /// sorted slices of blocked attribute names shared via `Arc` for small blocker counts (avoiding
+    /// per-sibling copies of an ancestor's attributes) and merged once into a single sorted slice
+    /// for wide families (keeping lookups O(log B) with zero per-subclass cache probes).
     fn class_write_facts(
         &self,
         class: &str,
         catalog_stores: impl Fn(&str) -> bool,
     ) -> KeptAttrRead {
+        const MERGE_THRESHOLD: usize = 4;
         let key = AttrReadKey::ClassWriteFacts(class.to_owned());
         self.kept(&self.attr_reads, key, || {
             let classes = self.value_classes(class);
@@ -83,33 +127,47 @@ impl ProjectDecls {
             let stores_plainly = self.binds_none_among(class, &classes, hooks, &catalog_stores)
                 && (!decls().any(catalog_base)
                     || decls().all(|d| !d.passes_keywords && !d.configures_model()));
-            let mut blocked = Vec::new();
-            if stores_plainly {
-                let plain_function = |c: &str, attr: &str| {
-                    self.own_method(c, attr)
-                        .and_then(|k| self.function_decl(&k))
-                        .is_some_and(|f| f.called_as_defined || f.is_property)
-                };
-                for c in &classes {
-                    self.read(|k| k.note(KeyKind::ClassFact, c));
-                    let Some(d) = self.class(c) else { continue };
-                    blocked.extend(d.properties.iter().cloned());
-                    blocked.extend(
-                        d.code_attrs
-                            .iter()
-                            .filter(|attr| !plain_function(c, attr))
-                            .cloned(),
-                    );
+            let blocked: Arc<[Arc<[String]>]> = if stores_plainly {
+                let sets: Vec<Arc<[String]>> = classes
+                    .iter()
+                    .map(|c| self.own_blocked_write_attrs(c))
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if sets.len() > MERGE_THRESHOLD {
+                    let mut merged: Vec<String> =
+                        sets.iter().flat_map(|s| s.iter().cloned()).collect();
+                    merged.sort();
+                    merged.dedup();
+                    Arc::from([Arc::from(merged)])
+                } else {
+                    sets.into()
                 }
-                blocked.sort();
-                blocked.dedup();
-            }
+            } else {
+                Arc::default()
+            };
             KeptAttrRead {
                 flag: stores_plainly,
-                names: blocked.into(),
+                blocked,
                 ..KeptAttrRead::default()
             }
         })
+    }
+
+    /// Whether every attribute in `attrs` writes directly into the instance on every class an
+    /// instance of canonical `class` may be, using [`Self::class_write_facts`].
+    fn family_writes_store_values(
+        &self,
+        class: &str,
+        attrs: &[&str],
+        catalog_stores: impl Fn(&str) -> bool,
+    ) -> bool {
+        let facts = self.class_write_facts(class, catalog_stores);
+        facts.flag
+            && facts.blocked.iter().all(|set| {
+                attrs
+                    .iter()
+                    .all(|attr| set.binary_search_by(|b| b.as_str().cmp(*attr)).is_err())
+            })
     }
 
     /// Whether storing `stores` during `class`'s `__init__` chain writes directly into the
@@ -131,14 +189,7 @@ impl ProjectDecls {
                 .collect();
             return self.writes_store_values_among(&class, &classes, stores, catalog_stores);
         }
-        let facts = self.class_write_facts(&class, catalog_stores);
-        facts.flag
-            && stores.iter().all(|attr| {
-                facts
-                    .names
-                    .binary_search_by(|b| b.as_str().cmp(*attr))
-                    .is_err()
-            })
+        self.family_writes_store_values(&class, stores, catalog_stores)
     }
 
     /// Whether storing or deleting each of `attrs` on a value of the project class `class` runs
@@ -264,12 +315,7 @@ impl ProjectDecls {
                 .collect();
             return self.writes_store_values_among(&class, &classes, &[attr], catalog_stores);
         }
-        let facts = self.class_write_facts(&class, catalog_stores);
-        facts.flag
-            && facts
-                .names
-                .binary_search_by(|b| b.as_str().cmp(attr))
-                .is_err()
+        self.family_writes_store_values(&class, &[attr], catalog_stores)
     }
 
     /// Whether reading `attr` on a value of the class `class` finds the value an instance
