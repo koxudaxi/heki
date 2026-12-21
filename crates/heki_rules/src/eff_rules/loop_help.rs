@@ -163,21 +163,28 @@ impl<'a> QueryHelpState<'a> {
         arg_roots.extend_from_slice(ops.args);
         arg_roots.extend(ops.kwargs.iter().map(|(_, v)| *v));
         let mutated = self.mutated_in_loop(lp).clone();
-        // Check receiver/callee separately so the executor call itself does not look like a
-        // mutation of its arguments.
+        // Check receiver/callee without `mutated` so the executor call itself does not count as a
+        // mutation of its receiver.
         if let Some(head) = ops.head
-            && !self.value_loop_invariant(lp, head, &FxHashSet::default())
+            && !self.value_loop_invariant(lp, head, None)
         {
             return false;
         }
         arg_roots
             .into_iter()
-            .all(|v| self.value_loop_invariant(lp, v, &mutated))
+            .all(|v| self.value_loop_invariant(lp, v, Some(&mutated)))
     }
 
-    fn value_loop_invariant(&mut self, lp: usize, root: VarId, mutated: &FxHashSet<VarId>) -> bool {
+    fn value_loop_invariant(
+        &mut self,
+        lp: usize,
+        root: VarId,
+        mutated: Option<&FxHashSet<VarId>>,
+    ) -> bool {
         let key = (lp, self.shape.copy_root(root));
-        if let Some(&cached) = self.invariant.get(&key) {
+        if mutated.is_some()
+            && let Some(&cached) = self.invariant.get(&key)
+        {
             return cached;
         }
         let f = self.f;
@@ -187,7 +194,7 @@ impl<'a> QueryHelpState<'a> {
             &self.budget,
             [root],
             |v, next| {
-                if memo.contains_key(&(lp, shape.copy_root(v))) {
+                if mutated.is_some() && memo.contains_key(&(lp, shape.copy_root(v))) {
                     return;
                 }
                 if let Def::Inst(bb, idx) = shape.def(v)
@@ -211,10 +218,12 @@ impl<'a> QueryHelpState<'a> {
             },
             |v| {
                 let canonical = shape.copy_root(v);
-                if mutated.contains(&canonical) {
+                if mutated.is_some_and(|m| m.contains(&canonical)) {
                     return Visit::Stop(());
                 }
-                if let Some(&cached) = memo.get(&(lp, canonical)) {
+                if mutated.is_some()
+                    && let Some(&cached) = memo.get(&(lp, canonical))
+                {
                     return if cached {
                         Visit::Expand
                     } else {
@@ -243,7 +252,7 @@ impl<'a> QueryHelpState<'a> {
             },
         );
         let ok = matches!(answer, Answer::Known(None));
-        if mutated.is_empty() || !ok {
+        if mutated.is_some() {
             self.invariant.insert(key, ok);
         }
         ok
@@ -348,12 +357,14 @@ def f(cur, col, xs, cond):
         col = "x"
     for x in xs:
         d = c
+        v = make_val(x)
         params[0] = x
         cur.execute("SELECT 1", c)
         cur.execute("SELECT 1", (d, c))
+        cur.execute("SELECT 1", v)
+        cur.execute("SELECT 1", (v, c))
         cur.execute(f"SELECT {col}" + d, params)
         cur.execute("SELECT 1", params)
-        cur.execute("SELECT 1", (params, c))
         make_cur(x).execute("SELECT 1")
 "#,
         );

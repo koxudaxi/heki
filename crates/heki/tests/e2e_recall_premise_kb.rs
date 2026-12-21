@@ -743,3 +743,39 @@ async def safe_async(
         "safe_async must produce no EFF101: {heur_targets:#?}"
     );
 }
+
+#[test]
+fn non_heuristic_selection_of_data104_and_eff119_runs_without_open_premises() {
+    let p = Project::new("recall_non_heuristic_data104_eff119");
+    p.write(
+        "app.py",
+        r#"import asyncio
+from pydantic import BaseModel, Field
+
+
+class BadModel(BaseModel):
+    token: str = Field(pattern=r"(?=a)a")
+
+
+async def yield_in_group():
+    async with asyncio.TaskGroup():
+        yield 1
+"#,
+    );
+    let (code, stdout, stderr) = p.heki(&[
+        "check",
+        "--output-format",
+        "json",
+        "--select",
+        "DATA104,EFF119",
+        ".",
+    ]);
+    assert!(code == 0 || code == 1, "{stdout}\n{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let codes: std::collections::BTreeSet<&str> = diags
+        .iter()
+        .map(|d| d["rule_code"].as_str().unwrap())
+        .collect();
+    assert!(codes.contains("DATA104"), "{diags:#?}");
+    assert!(codes.contains("EFF119"), "{diags:#?}");
+}
