@@ -723,6 +723,7 @@ impl State {
             let i = target.folder;
             if let Some(batches) = self.folders[i].deferred_rechecks.remove(caller) {
                 let mut rechecked = BTreeSet::new();
+                let mut skipped_check_only = Vec::new();
                 for (is_pending, p) in target
                     .pending
                     .into_iter()
@@ -733,23 +734,36 @@ impl State {
                         continue;
                     }
                     if self.debouncing.contains(&p) {
-                        if is_pending || self.folders[i].pending.contains(&p) {
+                        if is_pending {
                             for (&batch_id, batch) in &batches {
-                                if is_pending || batch.contains(&p) {
-                                    insert_replay_batch(
-                                        &mut self.folders[i].deferred_rechecks,
-                                        p.clone(),
-                                        batch_id,
-                                        batch,
-                                    );
-                                }
+                                insert_replay_batch(
+                                    &mut self.folders[i].deferred_rechecks,
+                                    p.clone(),
+                                    batch_id,
+                                    batch,
+                                );
                             }
+                        } else if self.folders[i].pending.contains(&p) {
+                            skipped_check_only.push(p);
                         }
                         continue;
                     }
                     rechecked.insert(p);
                 }
                 if !rechecked.is_empty() {
+                    if !skipped_check_only.is_empty() {
+                        let batch_id = self.next_replay_batch;
+                        self.next_replay_batch += 1;
+                        let batch = Arc::new(rechecked.clone());
+                        for p in skipped_check_only {
+                            insert_replay_batch(
+                                &mut self.folders[i].deferred_rechecks,
+                                p,
+                                batch_id,
+                                &batch,
+                            );
+                        }
+                    }
                     out.push(FolderTargets {
                         folder: i,
                         pending: BTreeSet::new(),
@@ -2084,18 +2098,23 @@ mod tests {
             FxHashMap::from_iter([(1, Arc::clone(&batch)), (2, Arc::clone(&batch_c))]),
         );
         st.folders[0].pending.insert(consumer.clone());
-        let empty = st.take_deferred_rechecks(
+        let replayed = st.take_deferred_rechecks(
             &caller,
             vec![FolderTargets {
                 folder: 0,
                 pending: BTreeSet::new(),
-                rechecked: BTreeSet::from([consumer.clone()]),
+                rechecked: BTreeSet::from([consumer.clone(), sibling.clone()]),
             }],
         );
-        assert!(empty.is_empty());
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(replayed[0].rechecked, BTreeSet::from([sibling.clone()]));
         let forwarded = &st.folders[0].deferred_rechecks[&consumer];
         assert_eq!(forwarded.len(), 1);
-        assert!(Arc::ptr_eq(&forwarded[&1], &batch));
+        assert_eq!(
+            **forwarded.values().next().unwrap(),
+            BTreeSet::from([sibling.clone()])
+        );
+        st.folders[0].deferred_rechecks.remove(&consumer);
         st.folders[0].pending.remove(&consumer);
 
         st.folders[0].deferred_rechecks.insert(
