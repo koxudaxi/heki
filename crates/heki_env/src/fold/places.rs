@@ -5,8 +5,9 @@ use super::{EntryPlace, GROUPS, LineStarts, read_files, settings_root, shown_pat
 use crate::{ConfigLayout, selector};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-/// Where a value written inside a selector table (directly or via a group) is defined.
+/// Where a value inside a selector table is written, with its resolved path and group metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NestedPlace {
     pub path: PathBuf,
@@ -16,8 +17,7 @@ pub struct NestedPlace {
 type FieldPlaces = HashMap<(String, String), (Vec<NestedPlace>, HashSet<NestedPlace>)>;
 type TableIndex = HashMap<(PathBuf, u32, u32), FieldPlaces>;
 
-/// Values inside requested selector tables of a configuration, indexed once per run without
-/// retaining intermediate group expansions.
+/// Values inside requested selector tables of a configuration, indexed once per run.
 pub struct TablePlaces {
     tables: TableIndex,
 }
@@ -60,6 +60,7 @@ impl TablePlaces {
             groups: &groups,
             wanted_values,
         };
+        let mut group_memo: HashMap<String, Rc<GroupSummary>> = HashMap::new();
         let mut tables = TableIndex::new();
         for (_, file, doc, starts) in &parsed {
             let Some(positions) = wanted.get(&file.path) else {
@@ -73,14 +74,15 @@ impl TablePlaces {
                 &file.text,
                 &wanted_set,
                 &ctx,
+                &mut group_memo,
                 &mut tables,
             );
         }
         Some(Self { tables })
     }
 
-    /// Every defining place of `value` at dotted `field` inside the table starting at
-    /// `(path, line, column)`.
+    /// The places where `value` is written in `field` inside the table starting at `(line, column)`
+    /// in `path` (canonicalized as loaded).
     pub fn resolve(
         &self,
         path: &Path,
@@ -144,18 +146,196 @@ struct ExpandCtx<'a> {
     wanted_values: &'a HashSet<&'a str>,
 }
 
-struct Collector<'a, 'b> {
-    ctx: &'a ExpandCtx<'b>,
-    out: &'a mut FieldPlaces,
-    /// `(group, prefix, reason)` already streamed into `out` for the current table.
-    expanded: HashSet<(String, String, Option<String>)>,
+/// Matching leaf inside a group summary. `place.place.reason` is `None` for leaves that still
+/// inherit an enclosing group's reason.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct GroupLeaf {
+    field: String,
+    text: String,
+    place: NestedPlace,
 }
 
-impl Collector<'_, '_> {
-    fn record(&mut self, field: &str, text: &str, place: NestedPlace) {
-        if !self.ctx.wanted_values.contains(text) {
-            return;
+#[derive(Default)]
+struct GroupSummary {
+    leaves: Vec<GroupLeaf>,
+}
+
+/// Resolve a group independently of any caller's reason or field prefix so shared alias chains
+/// and unwanted subgraphs are evaluated once in linear space. `visiting` guards active recursion
+/// by group name alone to stop prefix-growing cycles.
+fn resolve_group(
+    name: &str,
+    ctx: &ExpandCtx<'_>,
+    memo: &mut HashMap<String, Rc<GroupSummary>>,
+    visiting: &mut HashSet<String>,
+) -> (Rc<GroupSummary>, bool) {
+    if let Some(cached) = memo.get(name) {
+        return (Rc::clone(cached), false);
+    }
+    let Some(def) = ctx.groups.get(name) else {
+        return (Rc::new(GroupSummary::default()), false);
+    };
+    if !visiting.insert(name.to_owned()) {
+        return (Rc::new(GroupSummary::default()), true);
+    }
+    let mut builder = GroupBuilder {
+        ctx,
+        memo,
+        visiting,
+        group: name,
+        def_reason: def.reason.as_deref(),
+        origin: {
+            let (_, file, _, starts) = &ctx.files[def.file_idx];
+            Origin {
+                path: &file.path,
+                shown: &ctx.shown[def.file_idx],
+                starts,
+                text: &file.text,
+            }
+        },
+        leaves: Vec::new(),
+        seen: HashSet::new(),
+        hit_cycle: false,
+    };
+    match &def.entries {
+        GroupEntries::Array(list) => {
+            if def.reason.is_none()
+                && list.len() == 1
+                && let Some(child) = list
+                    .get(0)
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| s.strip_prefix('@'))
+            {
+                let (summary, cycled) = resolve_group(child, ctx, memo, visiting);
+                visiting.remove(name);
+                if !cycled {
+                    memo.insert(name.to_owned(), Rc::clone(&summary));
+                }
+                return (summary, cycled);
+            }
+            for value in list {
+                builder.collect_value(value, "", true);
+            }
         }
+        GroupEntries::Tables(tables) => {
+            for table in tables {
+                builder.collect_table(table, "");
+            }
+        }
+    }
+    let hit_cycle = builder.hit_cycle;
+    let summary = Rc::new(GroupSummary {
+        leaves: builder.leaves,
+    });
+    visiting.remove(name);
+    if !hit_cycle {
+        memo.insert(name.to_owned(), Rc::clone(&summary));
+    }
+    (summary, hit_cycle)
+}
+
+#[derive(Clone, Copy)]
+struct Origin<'a> {
+    path: &'a Path,
+    shown: &'a str,
+    starts: &'a LineStarts,
+    text: &'a str,
+}
+
+struct GroupBuilder<'a, 'b> {
+    ctx: &'a ExpandCtx<'b>,
+    memo: &'a mut HashMap<String, Rc<GroupSummary>>,
+    visiting: &'a mut HashSet<String>,
+    group: &'a str,
+    def_reason: Option<&'a str>,
+    origin: Origin<'a>,
+    leaves: Vec<GroupLeaf>,
+    seen: HashSet<GroupLeaf>,
+    hit_cycle: bool,
+}
+
+impl GroupBuilder<'_, '_> {
+    fn push(&mut self, leaf: GroupLeaf) {
+        if self.seen.insert(leaf.clone()) {
+            self.leaves.push(leaf);
+        }
+    }
+
+    fn collect_table(&mut self, table: &dyn toml_edit::TableLike, prefix: &str) {
+        for (key, item) in table.iter() {
+            let field = join_field(prefix, key);
+            let allows_groups = selector::GROUP_KEYS.contains(&key);
+            if let Some(v) = item.as_value() {
+                self.collect_value(v, &field, allows_groups);
+            } else if let Some(tables) = item.as_array_of_tables() {
+                for t in tables {
+                    self.collect_table(t, &field);
+                }
+            } else if let Some(t) = item.as_table() {
+                self.collect_table(t, &field);
+            }
+        }
+    }
+
+    fn collect_value(&mut self, value: &toml_edit::Value, field: &str, allows_groups: bool) {
+        if let Some(s) = value.as_str() {
+            if allows_groups && let Some(child_name) = s.strip_prefix('@') {
+                let (child, cycled) = resolve_group(child_name, self.ctx, self.memo, self.visiting);
+                self.hit_cycle |= cycled;
+                for leaf in &child.leaves {
+                    let mut place = leaf.place.clone();
+                    if place.place.reason.is_none() {
+                        place.place.reason = self.def_reason.map(str::to_owned);
+                    }
+                    self.push(GroupLeaf {
+                        field: join_field(field, &leaf.field),
+                        text: leaf.text.clone(),
+                        place,
+                    });
+                }
+                return;
+            }
+            if self.ctx.wanted_values.contains(s)
+                && let Some(span) = value.span()
+            {
+                let place = NestedPlace {
+                    path: self.origin.path.to_path_buf(),
+                    place: EntryPlace {
+                        file: self.origin.shown.to_owned(),
+                        line: self
+                            .origin
+                            .starts
+                            .line_column(self.origin.text, span.start)
+                            .0,
+                        group: Some(self.group.to_owned()),
+                        reason: self.def_reason.map(str::to_owned),
+                    },
+                };
+                self.push(GroupLeaf {
+                    field: field.to_owned(),
+                    text: s.to_owned(),
+                    place,
+                });
+            }
+        } else if let Some(array) = value.as_array() {
+            for v in array {
+                self.collect_value(v, field, allows_groups);
+            }
+        } else if let Some(table) = value.as_inline_table() {
+            self.collect_table(table, field);
+        }
+    }
+}
+
+struct TableCollector<'a, 'b> {
+    ctx: &'a ExpandCtx<'b>,
+    memo: &'a mut HashMap<String, Rc<GroupSummary>>,
+    origin: Origin<'a>,
+    out: &'a mut FieldPlaces,
+}
+
+impl TableCollector<'_, '_> {
+    fn record(&mut self, field: &str, text: &str, place: NestedPlace) {
         let entry = self
             .out
             .entry((field.to_owned(), text.to_owned()))
@@ -165,108 +345,62 @@ impl Collector<'_, '_> {
         }
     }
 
-    fn expand_group(&mut self, name: &str, prefix: &str, outer_reason: Option<&str>) {
-        let Some(def) = self.ctx.groups.get(name) else {
-            return;
-        };
-        let reason = def.reason.as_deref().or(outer_reason);
-        let key = (
-            name.to_owned(),
-            prefix.to_owned(),
-            reason.map(str::to_owned),
-        );
-        if !self.expanded.insert(key) {
-            return;
-        }
-        let (_, file, _, starts) = &self.ctx.files[def.file_idx];
-        let shown = &self.ctx.shown[def.file_idx];
-        let origin = Origin {
-            path: &file.path,
-            shown,
-            starts,
-            text: &file.text,
-            group: Some(name),
-            reason,
-        };
-        match &def.entries {
-            GroupEntries::Array(list) => {
-                for value in list {
-                    self.collect_value(value, prefix, true, origin);
-                }
-            }
-            GroupEntries::Tables(tables) => {
-                for table in tables {
-                    self.collect_table(table, prefix, origin);
-                }
-            }
-        }
-    }
-
-    fn collect_table(
-        &mut self,
-        table: &dyn toml_edit::TableLike,
-        prefix: &str,
-        origin: Origin<'_>,
-    ) {
+    fn collect_table(&mut self, table: &dyn toml_edit::TableLike, prefix: &str) {
         for (key, item) in table.iter() {
             let field = join_field(prefix, key);
             let allows_groups = selector::GROUP_KEYS.contains(&key);
             if let Some(v) = item.as_value() {
-                self.collect_value(v, &field, allows_groups, origin);
+                self.collect_value(v, &field, allows_groups);
             } else if let Some(tables) = item.as_array_of_tables() {
                 for t in tables {
-                    self.collect_table(t, &field, origin);
+                    self.collect_table(t, &field);
                 }
             } else if let Some(t) = item.as_table() {
-                self.collect_table(t, &field, origin);
+                self.collect_table(t, &field);
             }
         }
     }
 
-    fn collect_value(
-        &mut self,
-        value: &toml_edit::Value,
-        field: &str,
-        allows_groups: bool,
-        origin: Origin<'_>,
-    ) {
+    fn collect_value(&mut self, value: &toml_edit::Value, field: &str, allows_groups: bool) {
         if let Some(s) = value.as_str() {
             if allows_groups && let Some(group_name) = s.strip_prefix('@') {
-                self.expand_group(group_name, field, origin.reason);
+                let mut visiting = HashSet::new();
+                let (summary, _) = resolve_group(group_name, self.ctx, self.memo, &mut visiting);
+                for leaf in &summary.leaves {
+                    let full_field = join_field(field, &leaf.field);
+                    self.record(&full_field, &leaf.text, leaf.place.clone());
+                }
                 return;
             }
-            if let Some(span) = value.span() {
+            if self.ctx.wanted_values.contains(s)
+                && let Some(span) = value.span()
+            {
                 let place = NestedPlace {
-                    path: origin.path.to_path_buf(),
+                    path: self.origin.path.to_path_buf(),
                     place: EntryPlace {
-                        file: origin.shown.to_owned(),
-                        line: origin.starts.line_column(origin.text, span.start).0,
-                        group: origin.group.map(str::to_owned),
-                        reason: origin.reason.map(str::to_owned),
+                        file: self.origin.shown.to_owned(),
+                        line: self
+                            .origin
+                            .starts
+                            .line_column(self.origin.text, span.start)
+                            .0,
+                        group: None,
+                        reason: None,
                     },
                 };
                 self.record(field, s, place);
             }
         } else if let Some(array) = value.as_array() {
             for v in array {
-                self.collect_value(v, field, allows_groups, origin);
+                self.collect_value(v, field, allows_groups);
             }
         } else if let Some(table) = value.as_inline_table() {
-            self.collect_table(table, field, origin);
+            self.collect_table(table, field);
         }
     }
 }
 
-#[derive(Clone, Copy)]
-struct Origin<'a> {
-    path: &'a Path,
-    shown: &'a str,
-    starts: &'a LineStarts,
-    text: &'a str,
-    group: Option<&'a str>,
-    reason: Option<&'a str>,
-}
-
+#[allow(clippy::too_many_arguments)]
 fn index_tables(
     table: &dyn toml_edit::TableLike,
     path: &Path,
@@ -274,22 +408,24 @@ fn index_tables(
     text: &str,
     wanted: &HashSet<(u32, u32)>,
     ctx: &ExpandCtx<'_>,
+    memo: &mut HashMap<String, Rc<GroupSummary>>,
     out: &mut TableIndex,
 ) {
     for (_, item) in table.iter() {
         if let Some(v) = item.as_value() {
-            index_value_tables(v, path, starts, text, wanted, ctx, out);
+            index_value_tables(v, path, starts, text, wanted, ctx, memo, out);
         } else if let Some(tables) = item.as_array_of_tables() {
             for t in tables {
-                record_table(t, t.span(), path, starts, text, wanted, ctx, out);
-                index_tables(t, path, starts, text, wanted, ctx, out);
+                record_table(t, t.span(), path, starts, text, wanted, ctx, memo, out);
+                index_tables(t, path, starts, text, wanted, ctx, memo, out);
             }
         } else if let Some(t) = item.as_table() {
-            index_tables(t, path, starts, text, wanted, ctx, out);
+            index_tables(t, path, starts, text, wanted, ctx, memo, out);
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn index_value_tables(
     value: &toml_edit::Value,
     path: &Path,
@@ -297,15 +433,26 @@ fn index_value_tables(
     text: &str,
     wanted: &HashSet<(u32, u32)>,
     ctx: &ExpandCtx<'_>,
+    memo: &mut HashMap<String, Rc<GroupSummary>>,
     out: &mut TableIndex,
 ) {
     if let Some(array) = value.as_array() {
         for v in array {
-            index_value_tables(v, path, starts, text, wanted, ctx, out);
+            index_value_tables(v, path, starts, text, wanted, ctx, memo, out);
         }
     } else if let Some(table) = value.as_inline_table() {
-        record_table(table, table.span(), path, starts, text, wanted, ctx, out);
-        index_tables(table, path, starts, text, wanted, ctx, out);
+        record_table(
+            table,
+            table.span(),
+            path,
+            starts,
+            text,
+            wanted,
+            ctx,
+            memo,
+            out,
+        );
+        index_tables(table, path, starts, text, wanted, ctx, memo, out);
     }
 }
 
@@ -318,6 +465,7 @@ fn record_table(
     text: &str,
     wanted: &HashSet<(u32, u32)>,
     ctx: &ExpandCtx<'_>,
+    memo: &mut HashMap<String, Rc<GroupSummary>>,
     out: &mut TableIndex,
 ) {
     let Some(at) = span.map(|s| starts.line_column(text, s.start)) else {
@@ -337,16 +485,15 @@ fn record_table(
         shown,
         starts,
         text,
-        group: None,
-        reason: None,
     };
     let mut values = FieldPlaces::new();
-    let mut collector = Collector {
+    let mut collector = TableCollector {
         ctx,
+        memo,
+        origin,
         out: &mut values,
-        expanded: HashSet::new(),
     };
-    collector.collect_table(table, "", origin);
+    collector.collect_table(table, "");
     out.insert((path.to_path_buf(), at.0, at.1), values);
 }
 
@@ -369,8 +516,7 @@ mod tests {
         let cfg = dir.join("heki.toml");
         std::fs::write(
             &cfg,
-            "\
-[groups]
+            "[groups]
 a = { reason = \"from-a\", entries = [\"pkg.x:Store\"] }
 b = [\"pkg.x:Store\"]
 outer = { reason = \"from-outer\", entries = [\"@b\"] }
@@ -422,6 +568,48 @@ exclude = [\"@a\", \"@outer\", \"@tbl\"]
         assert!(
             places
                 .resolve(&cfg, 15, 1, "classes", "pkg.x:Store")
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stops_prefix_growing_cycles_and_memoizes_shared_alias_chains() {
+        let dir =
+            std::env::temp_dir().join(format!("heki_table_places_bounds_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let cfg = dir.join("heki.toml");
+        let mut text = String::from("[groups]\n");
+        text.push_str("cyc = [{ exclude = [\"@cyc\"] }]\n");
+        text.push_str("leaf = [\"pkg.other:Item\"]\n");
+        for i in 0..200 {
+            if i == 0 {
+                text.push_str("alias0 = [\"@leaf\"]\n");
+            } else {
+                text.push_str(&format!("alias{i} = [\"@alias{}\"]\n", i - 1));
+            }
+        }
+        let mut excl = vec!["\"@cyc\"".to_owned()];
+        for i in 0..200 {
+            text.push_str(&format!(
+                "r{i} = {{ reason = \"r{i}\", entries = [\"@alias199\"] }}\n"
+            ));
+            excl.push(format!("\"@r{i}\""));
+        }
+        let table_line = text.lines().count() + 2;
+        text.push_str(&format!(
+            "\n[[write-owners]]\nname = \"w\"\nallowed-writers = [\"app\"]\ntargets = [{{ classes = \"pkg.x:Store\", attributes = \"*\", exclude = [{}] }}]\n",
+            excl.join(", ")
+        ));
+        std::fs::write(&cfg, &text).unwrap();
+        let mut wanted = HashMap::new();
+        let target_line = u32::try_from(table_line + 3).unwrap();
+        wanted.insert(cfg.clone(), vec![(target_line, 12)]);
+        let wanted_values: HashSet<&str> = ["pkg.x:Store"].into_iter().collect();
+        let places = TablePlaces::open(&cfg, &dir, &wanted, &wanted_values).unwrap();
+        assert!(
+            places
+                .resolve(&cfg, target_line, 12, "exclude", "pkg.other:Item")
                 .is_empty()
         );
         let _ = std::fs::remove_dir_all(&dir);
