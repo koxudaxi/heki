@@ -58,6 +58,7 @@ use tower_lsp::{Client, LanguageServer, LspService, Server};
 /// Delay between the last `didChange` and the re-analysis of the document.
 pub const DEBOUNCE: Duration = Duration::from_millis(250);
 
+#[derive(Clone)]
 struct Doc {
     uri: Url,
     text: String,
@@ -299,6 +300,16 @@ struct State {
     /// Flushed or directly handled documents mapped to `index_rev` when the triggering
     /// operation finished, so their retained debounce timer is a no-op unless `index_rev` moves.
     flushed_rev: FxHashMap<PathBuf, u64>,
+    /// Latest debounce generation already analyzed by a flush or timer for each document, so
+    /// consecutive snapshots capturing the same edit skip duplicate work.
+    flushed_gen: FxHashMap<PathBuf, u64>,
+}
+
+struct FlushSnapshot {
+    /// Open documents as they were when the save, watched-file change, or close arrived.
+    docs: FxHashMap<PathBuf, Doc>,
+    /// Documents waiting for their debounce delay at arrival, with their generation.
+    debouncing: Vec<(PathBuf, u64)>,
 }
 
 #[derive(Default)]
@@ -629,6 +640,7 @@ impl State {
             return Vec::new();
         }
         self.debouncing.remove(path);
+        self.flushed_gen.insert(path.to_path_buf(), generation);
         self.reanalyze(path, &text).into_iter().collect()
     }
 
@@ -636,41 +648,66 @@ impl State {
     fn clear_debounce(&mut self, path: &Path) {
         self.debouncing.remove(path);
         self.flushed_rev.remove(path);
+        self.flushed_gen.remove(path);
         if let Some(g) = self.generation.get_mut(path) {
             *g += 1;
         }
     }
 
-    /// Capture every document currently waiting for its debounce delay so a triggering
-    /// notification only flushes documents that were already debouncing when it arrived.
-    fn snapshot_debouncing(&self) -> Vec<PathBuf> {
-        self.debouncing.iter().cloned().collect()
+    /// Capture the open documents and every document waiting for its debounce delay together
+    /// with its generation so a save, watched-file change, or close analyzes the project state
+    /// as it was when that notification arrived.
+    fn snapshot_flush(&self) -> FlushSnapshot {
+        let debouncing = self
+            .debouncing
+            .iter()
+            .filter_map(|p| Some((p.clone(), *self.generation.get(p)?)))
+            .collect();
+        FlushSnapshot {
+            docs: self.docs.clone(),
+            debouncing,
+        }
     }
 
-    /// Analyze every document from `snapshot` whose debounced edit is still pending (other than
-    /// those `skip` names) so their summaries enter the index before a save, watched-file change,
-    /// or close runs. Captured documents handled now (including skipped ones) keep their debounce
-    /// timer so an intervening `didOpen` or index change still rechecks them, while recording
-    /// `index_rev` afterward via [`Self::record_flushed`] avoids redundant rechecks when nothing
-    /// changed.
+    /// Temporarily swap `self.docs` with `docs` for the duration of a save, watched-file change,
+    /// or close analysis so every helper reads the open buffers as they were on arrival.
+    fn with_docs<R>(
+        &mut self,
+        mut docs: FxHashMap<PathBuf, Doc>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        std::mem::swap(&mut self.docs, &mut docs);
+        let out = f(self);
+        self.docs = docs;
+        out
+    }
+
+    /// Analyze every document from `debouncing` whose captured generation has not been analyzed
+    /// yet (other than those `skip` names) so their summaries enter the index before a save,
+    /// watched-file change, or close runs. Captured documents whose generation is still current
+    /// keep their debounce timer so an intervening `didOpen` or index change still rechecks them,
+    /// while recording `index_rev` afterward via [`Self::record_flushed`] avoids duplicate work.
     fn flush_debouncing(
         &mut self,
-        snapshot: &[PathBuf],
+        debouncing: &[(PathBuf, u64)],
         skip: impl Fn(&Path) -> bool,
         loaded: &[usize],
     ) -> FlushedDebouncing {
         let mut out = FlushedDebouncing::default();
-        for path in snapshot {
-            if !self.debouncing.remove(path) {
+        for (path, expected_gen) in debouncing {
+            if self.flushed_gen.get(path) == Some(expected_gen) {
                 continue;
             }
-            if skip(path) {
+            if self.generation.get(path) == Some(expected_gen) {
+                self.debouncing.remove(path);
                 out.flushed.push(path.clone());
+            }
+            self.flushed_gen.insert(path.clone(), *expected_gen);
+            if skip(path) {
                 continue;
             }
             if let Some(text) = self.docs.get(path).map(|d| d.text.clone()) {
                 out.pubs.extend(self.reanalyze_except(path, &text, loaded));
-                out.flushed.push(path.clone());
             }
         }
         out
@@ -686,26 +723,29 @@ impl State {
 
     /// A document was saved: the folders whose module layout the save switched are loaded
     /// again, the others re-analyze it, then every queued file.
-    fn saved(&mut self, path: &Path, debouncing: &[PathBuf]) -> (Vec<Publish>, Vec<Log>) {
-        let (mut pubs, mut errors) = (Vec::new(), Vec::new());
-        let loaded: Vec<usize> = (0..self.folders.len())
-            .filter(|&i| self.folders[i].layout_changed(&self.deleted))
-            .collect();
-        for &i in &loaded {
-            let (p, e, _) = self.load(i);
-            pubs.extend(p);
-            errors.extend(e);
-        }
-        let Some(text) = self.text_of(path) else {
-            return (pubs, errors);
-        };
-        let flushed = self.flush_debouncing(debouncing, |p| p == path, &loaded);
-        pubs.extend(flushed.pubs);
-        pubs.extend(self.reanalyze_except(path, &text, &loaded));
-        self.note_data_directories();
-        pubs.extend(self.flush_pending());
-        self.record_flushed(flushed.flushed);
-        (pubs, errors)
+    fn saved(&mut self, path: &Path, snap: FlushSnapshot) -> (Vec<Publish>, Vec<Log>) {
+        let FlushSnapshot { docs, debouncing } = snap;
+        self.with_docs(docs, |st| {
+            let (mut pubs, mut errors) = (Vec::new(), Vec::new());
+            let loaded: Vec<usize> = (0..st.folders.len())
+                .filter(|&i| st.folders[i].layout_changed(&st.deleted))
+                .collect();
+            for &i in &loaded {
+                let (p, e, _) = st.load(i);
+                pubs.extend(p);
+                errors.extend(e);
+            }
+            let Some(text) = st.text_of(path) else {
+                return (pubs, errors);
+            };
+            let flushed = st.flush_debouncing(&debouncing, |p| p == path, &loaded);
+            pubs.extend(flushed.pubs);
+            pubs.extend(st.reanalyze_except(path, &text, &loaded));
+            st.note_data_directories();
+            pubs.extend(st.flush_pending());
+            st.record_flushed(flushed.flushed);
+            (pubs, errors)
+        })
     }
 
     /// Files changed on the disk (`workspace/didChangeWatchedFiles`): a folder whose
@@ -717,95 +757,98 @@ impl State {
     fn files_changed(
         &mut self,
         changes: Vec<FileEvent>,
-        debouncing: &[PathBuf],
+        snap: FlushSnapshot,
     ) -> (Vec<Publish>, Vec<Log>) {
-        let changes: Vec<(PathBuf, FileChangeType)> = changes
-            .into_iter()
-            .filter_map(|c| Some((path_of(&c.uri)?, c.typ)))
-            .collect();
-        // Before the configuration or the layout is looked at: a deleted package marker or
-        // module counts as gone for both.
-        for (path, typ) in &changes {
-            if *typ == FileChangeType::DELETED {
-                self.deleted.insert(path.clone());
-            } else {
-                self.deleted.remove(path);
-            }
-        }
-        let loaded: Vec<usize> = (0..self.folders.len())
-            .filter(|&i| {
-                let folder = &self.folders[i];
-                let included = folder.included_config_files();
-                changes.iter().any(|(p, _)| folder.reloads_on(p, &included))
-                    || folder.layout_changed(&self.deleted)
-            })
-            .collect();
-        let (mut pubs, mut errors) = (Vec::new(), Vec::new());
-        for &i in &loaded {
-            let (p, e, _) = self.load(i);
-            pubs.extend(p);
-            errors.extend(e);
-        }
-        let active: Vec<(PathBuf, Vec<usize>)> = changes
-            .into_iter()
-            .filter_map(|(path, typ)| {
-                let folders: Vec<usize> = (0..self.folders.len())
-                    .filter(|i| !loaded.contains(i) && self.folders[*i].accepts(&path))
-                    .collect();
-                // An open document's text is the file's until it is closed (`State::closed`), also
-                // when the file leaves the disk.
-                if folders.is_empty()
-                    || (typ == FileChangeType::DELETED && self.docs.contains_key(&path))
-                {
-                    return None;
+        let FlushSnapshot { docs, debouncing } = snap;
+        self.with_docs(docs, |st| {
+            let changes: Vec<(PathBuf, FileChangeType)> = changes
+                .into_iter()
+                .filter_map(|c| Some((path_of(&c.uri)?, c.typ)))
+                .collect();
+            // Before the configuration or the layout is looked at: a deleted package marker or
+            // module counts as gone for both.
+            for (path, typ) in &changes {
+                if *typ == FileChangeType::DELETED {
+                    st.deleted.insert(path.clone());
+                } else {
+                    st.deleted.remove(path);
                 }
-                Some((path, folders))
-            })
-            .collect();
-        let mut flushed = Vec::new();
-        if !active.is_empty() {
-            let changing: FxHashSet<&Path> = active.iter().map(|(p, _)| p.as_path()).collect();
-            let done = self.flush_debouncing(debouncing, |p| changing.contains(p), &loaded);
-            pubs.extend(done.pubs);
-            flushed = done.flushed;
-        }
-        for (path, folders) in active {
-            match self.source_of(&path) {
-                Source::Text(text) => pubs.extend(self.reanalyze_except(&path, &text, &loaded)),
-                gone_or_unreadable => {
-                    self.index_rev += 1;
-                    let read = run_reader(&self.docs, &self.deleted);
-                    let texts = RunTexts::new(&read);
-                    // A file that is not text in its encoding keeps its report, as in
-                    // `heki check`, from the folder that shows it.
-                    let report = (owner(&self.folders, &path))
-                        .and_then(|o| self.folders[o].workspace.as_ref())
-                        .map(|ws| file_report(ws, &path, &gone_or_unreadable))
-                        .unwrap_or_default();
-                    for i in folders {
-                        let folder = &mut self.folders[i];
-                        let ws = folder.workspace.as_mut().expect("it accepts the file");
-                        let affected = if matches!(gone_or_unreadable, Source::Gone) {
-                            ws.remove(&path, &texts)
-                        } else {
-                            ws.unreadable(&path, &texts)
-                        };
-                        folder.pending.extend(affected);
-                        folder.pending.remove(&path);
-                        folder.rechecked.remove(&path);
+            }
+            let loaded: Vec<usize> = (0..st.folders.len())
+                .filter(|&i| {
+                    let folder = &st.folders[i];
+                    let included = folder.included_config_files();
+                    changes.iter().any(|(p, _)| folder.reloads_on(p, &included))
+                        || folder.layout_changed(&st.deleted)
+                })
+                .collect();
+            let (mut pubs, mut errors) = (Vec::new(), Vec::new());
+            for &i in &loaded {
+                let (p, e, _) = st.load(i);
+                pubs.extend(p);
+                errors.extend(e);
+            }
+            let active: Vec<(PathBuf, Vec<usize>)> = changes
+                .into_iter()
+                .filter_map(|(path, typ)| {
+                    let folders: Vec<usize> = (0..st.folders.len())
+                        .filter(|i| !loaded.contains(i) && st.folders[*i].accepts(&path))
+                        .collect();
+                    // An open document's text is the file's until it is closed (`State::closed`), also
+                    // when the file leaves the disk.
+                    if folders.is_empty()
+                        || (typ == FileChangeType::DELETED && st.docs.contains_key(&path))
+                    {
+                        return None;
                     }
-                    pubs.extend(if report.is_empty() {
-                        clear(&mut self.diags, &self.docs, &path)
-                    } else {
-                        publish(&mut self.diags, &self.docs, &texts, &path, report)
-                    });
+                    Some((path, folders))
+                })
+                .collect();
+            let mut flushed = Vec::new();
+            if !active.is_empty() {
+                let changing: FxHashSet<&Path> = active.iter().map(|(p, _)| p.as_path()).collect();
+                let done = st.flush_debouncing(&debouncing, |p| changing.contains(p), &loaded);
+                pubs.extend(done.pubs);
+                flushed = done.flushed;
+            }
+            for (path, folders) in active {
+                match st.source_of(&path) {
+                    Source::Text(text) => pubs.extend(st.reanalyze_except(&path, &text, &loaded)),
+                    gone_or_unreadable => {
+                        st.index_rev += 1;
+                        let read = run_reader(&st.docs, &st.deleted);
+                        let texts = RunTexts::new(&read);
+                        // A file that is not text in its encoding keeps its report, as in
+                        // `heki check`, from the folder that shows it.
+                        let report = (owner(&st.folders, &path))
+                            .and_then(|o| st.folders[o].workspace.as_ref())
+                            .map(|ws| file_report(ws, &path, &gone_or_unreadable))
+                            .unwrap_or_default();
+                        for i in folders {
+                            let folder = &mut st.folders[i];
+                            let ws = folder.workspace.as_mut().expect("it accepts the file");
+                            let affected = if matches!(gone_or_unreadable, Source::Gone) {
+                                ws.remove(&path, &texts)
+                            } else {
+                                ws.unreadable(&path, &texts)
+                            };
+                            folder.pending.extend(affected);
+                            folder.pending.remove(&path);
+                            folder.rechecked.remove(&path);
+                        }
+                        pubs.extend(if report.is_empty() {
+                            clear(&mut st.diags, &st.docs, &path)
+                        } else {
+                            publish(&mut st.diags, &st.docs, &texts, &path, report)
+                        });
+                    }
                 }
             }
-        }
-        self.note_data_directories();
-        pubs.extend(self.flush_pending());
-        self.record_flushed(flushed);
-        (pubs, errors)
+            st.note_data_directories();
+            pubs.extend(st.flush_pending());
+            st.record_flushed(flushed);
+            (pubs, errors)
+        })
     }
 
     /// Queue the files whose checks the files on the disk that are no modules change
@@ -911,76 +954,90 @@ impl State {
         path: &Path,
         uri: Url,
         was_open: bool,
-        debouncing: &[PathBuf],
+        snap: FlushSnapshot,
     ) -> (Vec<Publish>, Vec<Log>) {
-        let mut pubs = Vec::new();
-        let disk = self.source_of(path);
-        let report = (owner(&self.folders, path))
-            .and_then(|o| self.folders[o].workspace.as_ref())
-            .map(|ws| file_report(ws, path, &disk))
-            .unwrap_or_default();
-        let mut queued = false;
-        {
-            let read = run_reader(&self.docs, &self.deleted);
-            let texts = RunTexts::new(&read);
-            for folder in &mut self.folders {
-                let Some(ws) = (folder.workspace.as_mut()).filter(|ws| {
-                    was_open
-                        && ws.accepts(path)
-                        && !matches!(&disk, Source::Text(on_disk) if ws.took(path, on_disk))
-                }) else {
-                    continue;
-                };
-                // The run ends before the re-analyses it queued.
-                queued = true;
-                match &disk {
-                    Source::Text(on_disk) => {
-                        let outcome = ws.edit(path, on_disk, &texts);
-                        folder.pending.remove(path);
-                        folder.rechecked.remove(path);
-                        folder.pending.extend(outcome.affected);
-                        folder.rechecked.extend(outcome.rechecked);
-                    }
-                    Source::Unreadable(_) => {
-                        let affected = ws.unreadable(path, &texts);
-                        folder.pending.extend(affected);
-                    }
-                    Source::Gone => {
-                        let affected = ws.remove(path, &texts);
-                        folder.pending.extend(affected);
-                        folder.pending.remove(path);
-                        folder.rechecked.remove(path);
+        let FlushSnapshot { docs, debouncing } = snap;
+        self.with_docs(docs, |st| {
+            let mut pubs = Vec::new();
+            let disk = st.source_of(path);
+            let report = (owner(&st.folders, path))
+                .and_then(|o| st.folders[o].workspace.as_ref())
+                .map(|ws| file_report(ws, path, &disk))
+                .unwrap_or_default();
+            let mut queued = false;
+            let mut index_changed = false;
+            {
+                let read = run_reader(&st.docs, &st.deleted);
+                let texts = RunTexts::new(&read);
+                for folder in &mut st.folders {
+                    let Some(ws) = (folder.workspace.as_mut()).filter(|ws| {
+                        was_open
+                            && ws.accepts(path)
+                            && !matches!(&disk, Source::Text(on_disk) if ws.took(path, on_disk))
+                    }) else {
+                        continue;
+                    };
+                    // The run ends before the re-analyses it queued.
+                    queued = true;
+                    match &disk {
+                        Source::Text(on_disk) => {
+                            let outcome = ws.edit(path, on_disk, &texts);
+                            folder.pending.remove(path);
+                            folder.rechecked.remove(path);
+                            let stats = ws.stats();
+                            index_changed |= !outcome.affected.is_empty()
+                                || !outcome.rechecked.is_empty()
+                                || stats.last_summary_changed
+                                || stats.last_decls_changed
+                                || stats.last_structure_changed;
+                            folder.pending.extend(outcome.affected);
+                            folder.rechecked.extend(outcome.rechecked);
+                        }
+                        Source::Unreadable(_) => {
+                            index_changed = true;
+                            let affected = ws.unreadable(path, &texts);
+                            folder.pending.extend(affected);
+                        }
+                        Source::Gone => {
+                            index_changed = true;
+                            let affected = ws.remove(path, &texts);
+                            folder.pending.extend(affected);
+                            folder.pending.remove(path);
+                            folder.rechecked.remove(path);
+                        }
                     }
                 }
             }
-        }
-        if queued {
-            self.index_rev += 1;
-            let flushed = self.flush_debouncing(debouncing, |_| false, &[]);
-            pubs.extend(flushed.pubs);
-            self.note_data_directories();
-            pubs.extend(self.flush_pending());
-            self.record_flushed(flushed.flushed);
-        }
-        self.diags.remove(path);
-        if report.is_empty() {
-            pubs.push(Publish {
-                path: path.to_path_buf(),
-                uri,
-                diagnostics: Vec::new(),
-                version: None,
-            });
-        } else {
-            let read = run_reader(&self.docs, &self.deleted);
-            pubs.extend(publish(
-                &mut self.diags,
-                &self.docs,
-                &RunTexts::new(&read),
-                path,
-                report,
-            ));
-        }
-        (pubs, Vec::new())
+            if queued {
+                if index_changed {
+                    st.index_rev += 1;
+                }
+                let flushed = st.flush_debouncing(&debouncing, |_| false, &[]);
+                pubs.extend(flushed.pubs);
+                st.note_data_directories();
+                pubs.extend(st.flush_pending());
+                st.record_flushed(flushed.flushed);
+            }
+            st.diags.remove(path);
+            if report.is_empty() {
+                pubs.push(Publish {
+                    path: path.to_path_buf(),
+                    uri,
+                    diagnostics: Vec::new(),
+                    version: None,
+                });
+            } else {
+                let read = run_reader(&st.docs, &st.deleted);
+                pubs.extend(publish(
+                    &mut st.diags,
+                    &st.docs,
+                    &RunTexts::new(&read),
+                    path,
+                    report,
+                ));
+            }
+            (pubs, Vec::new())
+        })
     }
 }
 
@@ -1491,26 +1548,26 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return;
         };
-        let debouncing = {
+        let snap = {
             let mut st = lock(&self.state);
             // The editor wrote the file.
             st.deleted.remove(&path);
             if let (Some(text), Some(doc)) = (params.text, st.docs.get_mut(&path)) {
                 doc.text = text;
             }
-            st.snapshot_debouncing()
+            st.snapshot_flush()
         };
         let ((pubs, errors), gate) =
-            Self::publishing(&work, &self.state, move |st| st.saved(&path, &debouncing)).await;
+            Self::publishing(&work, &self.state, move |st| st.saved(&path, snap)).await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
         self.watch_loaded_files();
     }
 
     async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
         let work = Work::start(&self.activity);
-        let debouncing = lock(&self.state).snapshot_debouncing();
+        let snap = lock(&self.state).snapshot_flush();
         let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
-            st.files_changed(params.changes, &debouncing)
+            st.files_changed(params.changes, snap)
         })
         .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
@@ -1534,15 +1591,15 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return;
         };
-        let (was_open, debouncing) = {
+        let (was_open, snap) = {
             let mut st = lock(&self.state);
             st.clear_debounce(&path);
             let was_open = st.docs.remove(&path).is_some();
-            (was_open, st.snapshot_debouncing())
+            (was_open, st.snapshot_flush())
         };
         let uri = params.text_document.uri;
         let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
-            st.closed(&path, uri, was_open, &debouncing)
+            st.closed(&path, uri, was_open, snap)
         })
         .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;

@@ -2426,15 +2426,9 @@ impl Workspace {
         let parsed = match self.parse(path, text) {
             Ok(parsed) => parsed,
             Err(e) => {
-                let unread = unread_module(path, &self.env.root, &self.env.layout);
-                let (affected, update) =
-                    self.replace_file_reporting(path, Some(unread), false, texts);
-                self.stats.last_summary_changed = update.summary_changed;
-                self.stats.last_decls_changed = update.decls_changed;
-                self.stats.last_structure_changed = update.structure_changed;
                 let outcome = EditOutcome {
                     diagnostics: self.file_report(&e),
-                    affected,
+                    affected: self.unreadable(path, texts),
                     ..EditOutcome::default()
                 };
                 return (outcome, None);
@@ -2777,17 +2771,15 @@ impl Workspace {
         self.replace_file(path, None, false, texts)
     }
 
-    /// Keep a file of the project that heki cannot read or parse as a module it knows nothing
-    /// about, as `heki check` does: a name under it resolves to nothing, not to the catalog.
-    /// Returns the files it affects.
+    /// Keep an unreadable or unparseable file as an unknown module (`heki check` parity) and
+    /// return the files it affects.
     pub fn unreadable(&mut self, path: &Path, texts: &RunTexts<'_>) -> Vec<PathBuf> {
         let module = unread_module(path, &self.env.root, &self.env.layout);
         self.replace_file(path, Some(module), false, texts)
     }
 
-    /// Take the facts of `path` out of the index, leaving the module heki could not read in
-    /// their place (`unread`) or nothing, and return the files that affects. `in_round` as
-    /// for [`Self::summarize`].
+    /// Replace `path`'s facts with `unread` (or drop them) and return the files affected
+    /// (`in_round` as for [`Self::summarize`]).
     fn replace_file(
         &mut self,
         path: &Path,
@@ -2795,22 +2787,6 @@ impl Workspace {
         in_round: bool,
         texts: &RunTexts<'_>,
     ) -> Vec<PathBuf> {
-        self.replace_file_reporting(path, unread, in_round, texts).0
-    }
-
-    fn replace_file_reporting(
-        &mut self,
-        path: &Path,
-        unread: Option<UnreadModule>,
-        in_round: bool,
-        texts: &RunTexts<'_>,
-    ) -> (Vec<PathBuf>, Reanalyzed) {
-        let unchanged = Reanalyzed {
-            summary_changed: false,
-            decls_changed: false,
-            structure_changed: false,
-            decls_kept: true,
-        };
         self.shown.remove(path);
         self.chain_reports.remove(path);
         self.example_reports.remove(path);
@@ -2835,7 +2811,7 @@ impl Workspace {
             }
             None => match self.files.remove(path) {
                 Some(meta) => meta.module_name,
-                None => return (Vec::new(), unchanged),
+                None => return Vec::new(),
             },
         };
         let callers_before = self.caller_view(path);
@@ -2853,6 +2829,9 @@ impl Workspace {
             self.unjudge_shared();
             Vec::new()
         } else {
+            self.stats.last_summary_changed = update.summary_changed;
+            self.stats.last_decls_changed = !change.is_empty();
+            self.stats.last_structure_changed = !change.is_empty();
             self.rejudge_shared(&[], texts)
         };
         self.stats.indexed_files = self.index.files.len();
@@ -2863,8 +2842,7 @@ impl Workspace {
             (&chains_before, &ChainFacts::new()),
             (&ecosystem_before, &EcosystemView::new()),
         );
-        // The file's declarations are gone or unread: the summaries reading them are analyzed
-        // again, with the other files affected.
+        // Re-analyze summaries that read the removed or unread declarations.
         affected.extend(self.summaries_reading(&change));
         affected.extend(shared_changed);
         affected.extend(self.note_builtins(path, false));
@@ -2879,13 +2857,7 @@ impl Workspace {
         v.sort();
         self.stale.remove(path);
         self.stale.extend(v.iter().cloned());
-        let reanalyzed = Reanalyzed {
-            summary_changed: update.summary_changed,
-            decls_changed: !change.is_empty(),
-            structure_changed: !change.is_empty(),
-            decls_kept: change.is_empty(),
-        };
-        (v, reanalyzed)
+        v
     }
 
     /// Diagnostics of every indexed file, read from the disk, and the errors of those that can

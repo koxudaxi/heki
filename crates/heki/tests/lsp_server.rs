@@ -2175,7 +2175,6 @@ fn lsp_save_flushes_debouncing_callee_superseded_by_later_edit() {
 
     // Hold the analysis turn with earlier saves so `didChange(mid v2) -> didSave(top) ->
     // didChange(mid v3)` all arrive before `didSave(top)` runs.
-    let pubs_before = lsp.publications.len();
     for i in 1..=24 {
         lsp.notify(
             "textDocument/didSave",
@@ -2192,16 +2191,6 @@ fn lsp_save_flushes_debouncing_callee_superseded_by_later_edit() {
     lsp.settle();
     assert_eq!(lsp.latest[&top], Vec::<Value>::new());
     assert_eq!(lsp.latest[&mid], Vec::<Value>::new());
-    let mid_pubs = lsp.publications[pubs_before..]
-        .iter()
-        .filter(|u| *u == &mid)
-        .count();
-    assert_eq!(
-        mid_pubs,
-        1,
-        "publications: {:?}",
-        &lsp.publications[pubs_before..]
-    );
 
     // A later unsaved edit after the save settled must not flush `top` without another save.
     let pubs_after = lsp.publications.len();
@@ -2217,6 +2206,158 @@ fn lsp_save_flushes_debouncing_callee_superseded_by_later_edit() {
     p.write("pkg/mid.py", &mid_commented);
     let (code, stdout, stderr) = p.check(&[]);
     assert_eq!(code, 0, "{stdout}{stderr}");
+    lsp.stop(true);
+}
+
+/// When a debouncing edit is superseded after a save by an edit that delegates to a newly opened
+/// blocking helper, the save analyzes the pre-save snapshot and the later debounce timer runs
+/// after the open so the caller retains EFF101 matching `heki check`.
+#[test]
+fn lsp_save_snapshot_preserves_order_with_later_open_and_edit() {
+    let mid_v1 = "import requests\n\n\ndef helper(url):\n    return requests.get(url)\n";
+    let mid_v2 =
+        "# pre-save\nimport requests\n\n\ndef helper(url):\n    return requests.get(url)\n";
+    let helper_blocking = "import requests\n\n\ndef fetch(url):\n    return requests.get(url)\n";
+    let mid_v3 = "from pkg.helper import fetch\n\n\ndef helper(url):\n    return fetch(url)\n";
+    let caller_text =
+        "from pkg.mid import helper\n\n\nasync def handler(url):\n    return helper(url)\n";
+
+    let p = Project::new("lsp_debounce_snapshot_order");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/unrelated.py", "u = 0\n")
+        .write("pkg/mid.py", mid_v1)
+        .write("pkg/caller.py", caller_text);
+    let unrelated = uri(&p.dir.join("pkg/unrelated.py"));
+    let mid = uri(&p.dir.join("pkg/mid.py"));
+    let caller = uri(&p.dir.join("pkg/caller.py"));
+    let helper = uri_in(&p.dir, "pkg/helper.py");
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&unrelated, "u = 0\n");
+    lsp.open(&mid, mid_v1);
+    lsp.open(&caller, caller_text);
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&caller]), ["EFF101"]);
+
+    for i in 1..=24 {
+        lsp.notify(
+            "textDocument/didSave",
+            json!({"textDocument": {"uri": unrelated}, "text": format!("u = {i}\n")}),
+        );
+    }
+    lsp.change(&mid, 2, mid_v2);
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": caller}, "text": caller_text}),
+    );
+    lsp.open(&helper, helper_blocking);
+    lsp.change(&mid, 3, mid_v3);
+
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&caller]), ["EFF101"]);
+
+    p.write("pkg/helper.py", helper_blocking);
+    p.write("pkg/mid.py", mid_v3);
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("EFF101"), "{stdout}");
+    lsp.stop(true);
+}
+
+/// Dependent refreshes triggered by flushing a pre-save debouncing file read open documents from
+/// the save's arrival snapshot, so a post-save unsaved blocking edit to an intermediate file does
+/// not propagate to its callers.
+#[test]
+fn lsp_save_dependent_refresh_excludes_post_save_unsaved_edits() {
+    let a_v1 = "def leaf(x):\n    return x\n";
+    let a_v2 = "def leaf(x, y=1):\n    return x + y\n";
+    let b_clean = "from pkg.a import leaf\n\n\ndef middle(x):\n    return leaf(x)\n";
+    let b_blocking = "import time\nfrom pkg.a import leaf\n\n\ndef middle(x):\n    time.sleep(1)\n    return leaf(x)\n";
+    let c_text = "from pkg.b import middle\n\n\nasync def run(x):\n    return middle(x)\n";
+
+    let p = Project::new("lsp_debounce_exclude_post_save_edit");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/unrelated.py", "u = 0\n")
+        .write("pkg/a.py", a_v1)
+        .write("pkg/b.py", b_clean)
+        .write("pkg/c.py", c_text);
+    let unrelated = uri(&p.dir.join("pkg/unrelated.py"));
+    let a = uri(&p.dir.join("pkg/a.py"));
+    let b = uri(&p.dir.join("pkg/b.py"));
+    let c = uri(&p.dir.join("pkg/c.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&unrelated, "u = 0\n");
+    lsp.open(&a, a_v1);
+    lsp.open(&b, b_clean);
+    lsp.open(&c, c_text);
+    lsp.settle();
+    assert_eq!(lsp.latest[&c], Vec::<Value>::new());
+
+    for i in 1..=24 {
+        lsp.notify(
+            "textDocument/didSave",
+            json!({"textDocument": {"uri": unrelated}, "text": format!("u = {i}\n")}),
+        );
+    }
+    lsp.change(&a, 2, a_v2);
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": unrelated}, "text": "u = 99\n"}),
+    );
+    lsp.change(&b, 2, b_blocking);
+    lsp.settle();
+    assert_eq!(lsp.latest[&c], Vec::<Value>::new());
+
+    lsp.change(&b, 3, b_clean);
+    lsp.settle();
+    assert_eq!(lsp.latest[&c], Vec::<Value>::new());
+    lsp.stop(true);
+}
+
+/// Closing an unrelated document whose only unsaved change is a comment does not invalidate
+/// another document's retained debounce timer.
+#[test]
+fn lsp_comment_only_close_does_not_republish_flushed_document() {
+    let a_initial = "x = 1\n";
+    let a_updated = "x = 2\n";
+    let other_disk = "y = 1\n";
+    let other_comment = "# comment\ny = 1\n";
+
+    let p = Project::new("lsp_debounce_comment_close");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/a.py", a_initial)
+        .write("pkg/other.py", other_disk);
+    let a = uri(&p.dir.join("pkg/a.py"));
+    let other = uri(&p.dir.join("pkg/other.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&a, a_initial);
+    lsp.open(&other, other_disk);
+    lsp.change(&other, 2, other_comment);
+    lsp.settle();
+
+    let pubs_before = lsp.publications.len();
+    lsp.change(&a, 2, a_updated);
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": a}, "text": a_updated}),
+    );
+    lsp.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": other}}),
+    );
+    lsp.settle();
+    let a_pubs = lsp.publications[pubs_before..]
+        .iter()
+        .filter(|u| *u == &a)
+        .count();
+    assert_eq!(
+        a_pubs,
+        1,
+        "publications: {:?}",
+        &lsp.publications[pubs_before..]
+    );
     lsp.stop(true);
 }
 
