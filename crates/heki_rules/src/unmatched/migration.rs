@@ -416,7 +416,10 @@ pub(super) fn field_path(entries: &[super::Written<'_>], index: usize) -> Option
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AmbiguousAt {
     Direct,
-    Selector(String),
+    Selector {
+        field: String,
+        origin: Option<Box<(PathBuf, u32, u32)>>,
+    },
     Pair,
 }
 
@@ -434,11 +437,40 @@ pub(super) fn ambiguous_text<'a>(w: &mut super::Written<'a>) -> Option<&'a str> 
     }
 }
 
-pub(super) fn ambiguous_at(entries: &[super::Written<'_>], index: usize) -> AmbiguousAt {
+pub(super) fn ambiguous_error(
+    config: &heki_env::HekiConfig,
+    key: &super::Key<'_>,
+    entries: &[super::Written<'_>],
+    index: usize,
+    entry: &str,
+    package: &str,
+    name: &str,
+) -> crate::RuleConfigError {
+    let origin = config
+        .sources
+        .entry_at(key.kind(), key.index, key.key(), entries[index].position)
+        .map(|(_, d)| d);
+    crate::RuleConfigError::AmbiguousName {
+        entry: entry.to_owned(),
+        context: key.context,
+        package: package.to_owned(),
+        name: name.to_owned(),
+        nesting: ambiguous_at(entries, index, origin),
+    }
+}
+
+pub(super) fn ambiguous_at(
+    entries: &[super::Written<'_>],
+    index: usize,
+    origin: Option<&heki_env::DefinedAt>,
+) -> AmbiguousAt {
     if matches!(entries[index].table, Some(super::TableOf::Pair(_))) {
         AmbiguousAt::Pair
     } else if let Some(field) = field_path(entries, index) {
-        AmbiguousAt::Selector(field)
+        AmbiguousAt::Selector {
+            field,
+            origin: origin.map(|at| Box::new((at.path.clone(), at.place.line, at.column))),
+        }
     } else {
         AmbiguousAt::Direct
     }
@@ -464,7 +496,14 @@ pub(crate) fn apply_ambiguous_nesting(
 ) -> heki_env::Problem {
     match nesting {
         AmbiguousAt::Direct => problem.direct_only(true),
-        AmbiguousAt::Selector(field) => problem.field_path(field),
+        AmbiguousAt::Selector {
+            field,
+            origin: Some(origin),
+        } => problem.selector_origin(&origin.0, origin.1, origin.2, field),
+        AmbiguousAt::Selector {
+            field,
+            origin: None,
+        } => problem.field_path(field),
         AmbiguousAt::Pair => problem,
     }
 }

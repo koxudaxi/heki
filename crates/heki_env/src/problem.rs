@@ -312,7 +312,10 @@ pub struct Problem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ValuePath {
     DirectOnly,
-    Field(String),
+    Field {
+        field: String,
+        origin: Option<(PathBuf, u32, u32)>,
+    },
 }
 
 impl Problem {
@@ -385,7 +388,20 @@ impl Problem {
 
     /// Restrict [`Problem::locate`] to values written under dotted `field` inside nested tables.
     pub fn field_path(mut self, field: &str) -> Self {
-        self.value_path = Some(ValuePath::Field(field.to_owned()));
+        self.value_path = Some(ValuePath::Field {
+            field: field.to_owned(),
+            origin: None,
+        });
+        self
+    }
+
+    /// Resolve [`Problem::locate`] inside the selector table at `(path, line, column)` along
+    /// dotted `field`, expanding groups in TOML order before falling back to any other lookup.
+    pub fn selector_origin(mut self, path: &Path, line: u32, column: u32, field: &str) -> Self {
+        self.value_path = Some(ValuePath::Field {
+            field: field.to_owned(),
+            origin: Some((path.to_path_buf(), line, column)),
+        });
         self
     }
 
@@ -394,6 +410,17 @@ impl Problem {
     /// it from.
     pub fn locate(self, config_file: Option<&Path>) -> Self {
         let wanted = self.setting.as_ref().filter(|_| self.location.is_none());
+        if let Some(ValuePath::Field {
+            ref field,
+            origin: Some((ref path, line, column)),
+        }) = self.value_path
+            && let Some(main) = config_file
+            && let Some(value) = wanted.and_then(|s| s.value.as_deref())
+            && let Some((found_path, found_line, found_col)) =
+                resolve_selector_origin(main, path, line, column, field, value)
+        {
+            return self.at(&found_path, found_line, found_col);
+        }
         let found = wanted
             .zip(config_file)
             .and_then(|(setting, main)| find_setting_with(main, setting, self.value_path.as_ref()));
@@ -402,6 +429,23 @@ impl Problem {
             None => self,
         }
     }
+}
+
+fn resolve_selector_origin(
+    main: &Path,
+    path: &Path,
+    line: u32,
+    column: u32,
+    field: &str,
+    value: &str,
+) -> Option<(PathBuf, u32, u32)> {
+    let mut wanted = std::collections::HashMap::new();
+    wanted.insert(path.to_path_buf(), vec![(line, column)]);
+    let wanted_values: std::collections::HashSet<&str> = [value].into_iter().collect();
+    let root = main.parent().unwrap_or(main);
+    let places = TablePlaces::open(main, root, &wanted, &wanted_values)?;
+    let first = places.resolve(path, line, column, field, value).first()?;
+    Some((first.path.clone(), first.place.line, first.column))
 }
 
 /// Where `main`, a configuration file, or a file its `include` lists writes `setting`, else the
@@ -516,124 +560,7 @@ fn settings_in_files(
     if !explicit.is_empty() || setting.key.is_none() {
         return explicit;
     }
-    if let Some(ValuePath::Field(field)) = value_path
-        && let Some(value) = setting.value.as_deref()
-    {
-        let grouped = grouped_field_places(main, &docs, main_root, setting, entry, field, value);
-        if !grouped.is_empty() {
-            return grouped;
-        }
-    }
     collect(locate_defaults)
-}
-
-fn grouped_field_places(
-    main: &Path,
-    docs: &[(
-        PathBuf,
-        String,
-        ConfigLayout,
-        Option<toml_edit::Document<String>>,
-    )],
-    main_root: Option<&dyn toml_edit::TableLike>,
-    setting: &Setting,
-    entry: EntryMatch<'_>,
-    field: &str,
-    value: &str,
-) -> Vec<(PathBuf, (u32, u32))> {
-    let mut wanted: std::collections::HashMap<PathBuf, Vec<(u32, u32)>> =
-        std::collections::HashMap::new();
-    let mut order = Vec::new();
-    for (path, text, layout, doc) in docs {
-        let Some(root) = doc
-            .as_ref()
-            .and_then(|d| settings_root(d.as_table(), *layout))
-        else {
-            continue;
-        };
-        let positions = selector_table_positions(root, main_root, text, setting, entry);
-        if !positions.is_empty() {
-            order.push((path.clone(), positions.clone()));
-            wanted.insert(path.clone(), positions);
-        }
-    }
-    if wanted.is_empty() {
-        return Vec::new();
-    }
-    let root = main.parent().unwrap_or(main);
-    let wanted_values: std::collections::HashSet<&str> = [value].into_iter().collect();
-    let Some(places) = TablePlaces::open(main, root, &wanted, &wanted_values) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for (path, positions) in order {
-        for (line, column) in positions {
-            for nested in places.resolve(&path, line, column, field, value) {
-                out.push((nested.path.clone(), (nested.place.line, nested.column)));
-            }
-        }
-    }
-    out
-}
-
-fn selector_table_positions(
-    root: &dyn toml_edit::TableLike,
-    main_root: Option<&dyn toml_edit::TableLike>,
-    text: &str,
-    setting: &Setting,
-    entry: EntryMatch<'_>,
-) -> Vec<(u32, u32)> {
-    let mut tables = vec![root];
-    for part in setting.table.split('.').filter(|p| !p.is_empty()) {
-        tables = tables
-            .into_iter()
-            .filter_map(|t| t.get(part))
-            .flat_map(table_items)
-            .collect();
-    }
-    let defaults_key = format!("{}{}", setting.table, crate::defaults::SUFFIX);
-    let file_defaults = root
-        .get(&defaults_key)
-        .and_then(toml_edit::Item::as_table_like);
-    let main_defaults = main_root
-        .and_then(|r| r.get(&defaults_key))
-        .and_then(toml_edit::Item::as_table_like);
-    let mut positions = Vec::new();
-    for t in tables {
-        if !entry_matches(entry, &setting.table, t, file_defaults, main_defaults) {
-            continue;
-        }
-        let Some(key) = setting.key.as_deref() else {
-            continue;
-        };
-        let Some(item) = t.get(key) else {
-            continue;
-        };
-        collect_item_table_positions(item, text, &mut positions);
-    }
-    positions
-}
-
-fn collect_item_table_positions(item: &toml_edit::Item, text: &str, out: &mut Vec<(u32, u32)>) {
-    if let Some(arr) = item.as_array() {
-        for v in arr {
-            if let Some(t) = v.as_inline_table()
-                && let Some(span) = t.span()
-            {
-                out.push(line_column(text, span.start));
-            }
-        }
-    } else if let Some(tables) = item.as_array_of_tables() {
-        for t in tables {
-            if let Some(span) = t.span() {
-                out.push(line_column(text, span.start));
-            }
-        }
-    } else if let Some(t) = item.as_table()
-        && let Some(span) = t.span()
-    {
-        out.push(line_column(text, span.start));
-    }
 }
 
 fn entry_matches(
@@ -837,7 +764,7 @@ fn locate_in(
     }
     let nested_filter = match value_path {
         Some(ValuePath::DirectOnly) => NestedFilter::DirectOnly,
-        Some(ValuePath::Field(path)) => NestedFilter::Field(path),
+        Some(ValuePath::Field { field, .. }) => NestedFilter::Field(field),
         None if table == crate::inline_suppressions::ALLOW_TABLE
             && setting.key.as_deref() == Some("scopes") =>
         {

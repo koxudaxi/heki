@@ -1331,13 +1331,9 @@ pub(crate) fn ambiguous_entry(
                 continue;
             };
             if let Some((package, name)) = two_readings(decls, entry) {
-                return Err(RuleConfigError::AmbiguousName {
-                    entry: w.text.to_owned(),
-                    context: key.context,
-                    package: package.to_owned(),
-                    name: name.to_owned(),
-                    nesting: migration::ambiguous_at(&entries, i),
-                });
+                return Err(migration::ambiguous_error(
+                    config, &key, &entries, i, w.text, package, name,
+                ));
             }
         }
     }

@@ -143,15 +143,20 @@ struct GroupLeaf {
     group: String,
 }
 
-struct GroupNode {
-    reason: Option<String>,
-    direct: Vec<GroupLeaf>,
-    edges: Vec<(String, String)>,
+enum GroupItem {
+    Leaf(GroupLeaf),
+    Ref { group: String, prefix: String },
 }
 
-/// Structural group graph storing only direct wanted leaves and edges, never flattened ancestor
-/// leaf vectors. Single-entry reasonless alias chains are path-compressed and groups that cannot
-/// reach any wanted leaf (including dead cyclic subgraphs) are pruned once via reverse BFS.
+struct GroupNode {
+    reason: Option<String>,
+    items: Vec<GroupItem>,
+}
+
+/// Structural group graph storing only direct wanted leaves and edges in expansion order, never
+/// flattened ancestor leaf vectors. Single-entry reasonless alias chains are path-compressed and
+/// groups that cannot reach any wanted leaf (including dead cyclic subgraphs) are pruned once via
+/// reverse BFS.
 struct GroupGraph {
     nodes: HashMap<String, GroupNode>,
     aliases: HashMap<String, String>,
@@ -182,8 +187,7 @@ impl GroupGraph {
                     starts,
                     text: &file.text,
                 },
-                direct: Vec::new(),
-                edges: Vec::new(),
+                items: Vec::new(),
             };
             match &def.entries {
                 GroupEntries::Array(list) => {
@@ -201,28 +205,30 @@ impl GroupGraph {
                 name.clone(),
                 GroupNode {
                     reason: def.reason.clone(),
-                    direct: builder.direct,
-                    edges: builder.edges,
+                    items: builder.items,
                 },
             );
         }
         let aliases = compress_aliases(&nodes);
         let mut reverse: HashMap<String, Vec<String>> = HashMap::new();
         for (name, node) in &nodes {
-            for (child, _) in &node.edges {
-                let target = aliases.get(child).unwrap_or(child);
-                if nodes.contains_key(target) {
-                    reverse
-                        .entry(target.clone())
-                        .or_default()
-                        .push(name.clone());
+            for item in &node.items {
+                if let GroupItem::Ref { group: child, .. } = item {
+                    let target = aliases.get(child).unwrap_or(child);
+                    if nodes.contains_key(target) {
+                        reverse
+                            .entry(target.clone())
+                            .or_default()
+                            .push(name.clone());
+                    }
                 }
             }
         }
         let mut live = HashSet::new();
         let mut queue = VecDeque::new();
         for (name, node) in &nodes {
-            if !node.direct.is_empty() && live.insert(name.clone()) {
+            let has_leaf = node.items.iter().any(|it| matches!(it, GroupItem::Leaf(_)));
+            if has_leaf && live.insert(name.clone()) {
                 queue.push_back(name.clone());
             }
         }
@@ -252,11 +258,10 @@ fn compress_aliases(nodes: &HashMap<String, GroupNode>) -> HashMap<String, Strin
         .iter()
         .filter_map(|(name, node)| {
             if node.reason.is_none()
-                && node.direct.is_empty()
-                && let [(target, prefix)] = node.edges.as_slice()
+                && let [GroupItem::Ref { group, prefix }] = node.items.as_slice()
                 && prefix.is_empty()
             {
-                return Some((name.as_str(), target.as_str()));
+                return Some((name.as_str(), group.as_str()));
             }
             None
         })
@@ -301,8 +306,7 @@ struct NodeBuilder<'a> {
     wanted_values: &'a HashSet<&'a str>,
     group: &'a str,
     origin: Origin<'a>,
-    direct: Vec<GroupLeaf>,
-    edges: Vec<(String, String)>,
+    items: Vec<GroupItem>,
 }
 
 impl NodeBuilder<'_> {
@@ -325,14 +329,17 @@ impl NodeBuilder<'_> {
     fn collect_value(&mut self, value: &toml_edit::Value, field: &str, allows_groups: bool) {
         if let Some(s) = value.as_str() {
             if allows_groups && let Some(child) = s.strip_prefix('@') {
-                self.edges.push((child.to_owned(), field.to_owned()));
+                self.items.push(GroupItem::Ref {
+                    group: child.to_owned(),
+                    prefix: field.to_owned(),
+                });
                 return;
             }
             if self.wanted_values.contains(s)
                 && let Some(span) = value.span()
             {
                 let (line, column) = self.origin.starts.line_column(self.origin.text, span.start);
-                self.direct.push(GroupLeaf {
+                self.items.push(GroupItem::Leaf(GroupLeaf {
                     field: field.to_owned(),
                     text: s.to_owned(),
                     path: self.origin.path.to_path_buf(),
@@ -340,7 +347,7 @@ impl NodeBuilder<'_> {
                     line,
                     column,
                     group: self.group.to_owned(),
-                });
+                }));
             }
         } else if let Some(array) = value.as_array() {
             for v in array {
@@ -409,22 +416,29 @@ impl<'b> TableCollector<'_, 'b> {
             return;
         }
         if self.visited.insert((key, prefix.to_owned(), reason)) {
-            for leaf in &node.direct {
-                let place = NestedPlace {
-                    path: leaf.path.clone(),
-                    column: leaf.column,
-                    place: EntryPlace {
-                        file: leaf.shown.clone(),
-                        line: leaf.line,
-                        group: Some(leaf.group.clone()),
-                        reason: reason.map(str::to_owned),
-                    },
-                };
-                self.record(&join_field(prefix, &leaf.field), &leaf.text, place);
-            }
-            for (child, sub_prefix) in &node.edges {
-                let next_prefix = join_field(prefix, sub_prefix);
-                self.expand_group(child, &next_prefix, reason, active);
+            for item in &node.items {
+                match item {
+                    GroupItem::Leaf(leaf) => {
+                        let place = NestedPlace {
+                            path: leaf.path.clone(),
+                            column: leaf.column,
+                            place: EntryPlace {
+                                file: leaf.shown.clone(),
+                                line: leaf.line,
+                                group: Some(leaf.group.clone()),
+                                reason: reason.map(str::to_owned),
+                            },
+                        };
+                        self.record(&join_field(prefix, &leaf.field), &leaf.text, place);
+                    }
+                    GroupItem::Ref {
+                        group: child,
+                        prefix: sub_prefix,
+                    } => {
+                        let next_prefix = join_field(prefix, sub_prefix);
+                        self.expand_group(child, &next_prefix, reason, active);
+                    }
+                }
             }
         }
         active.remove(key);
@@ -633,6 +647,27 @@ exclude = [\"@a\", \"@outer\", \"@tbl\"]
                 .resolve(&cfg, 15, 1, "classes", "pkg.x:Store")
                 .is_empty()
         );
+        let order_cfg = dir.join("order.toml");
+        std::fs::write(
+            &order_cfg,
+            "[groups]
+leaf = [\"shop.core\"]
+skip = [\"@leaf\", \"shop.core\"]
+
+[[effect-boundaries]]
+scopes = [{ modules = [\"shop.*\"], exclude = [\"@skip\"] }]
+",
+        )
+        .unwrap();
+        let mut order_wanted = HashMap::new();
+        order_wanted.insert(order_cfg.clone(), vec![(6, 11)]);
+        let order_values: HashSet<&str> = ["shop.core"].into_iter().collect();
+        let order_places =
+            TablePlaces::open(&order_cfg, &dir, &order_wanted, &order_values).unwrap();
+        let ordered = order_places.resolve(&order_cfg, 6, 11, "exclude", "shop.core");
+        assert_eq!(ordered.len(), 2);
+        assert_eq!(ordered[0].place.line, 2);
+        assert_eq!(ordered[1].place.line, 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

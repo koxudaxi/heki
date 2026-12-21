@@ -558,6 +558,34 @@ fn an_exclude_entry_read_two_ways_is_a_configuration_error() {
         stderr.starts_with("error: contracts.toml:2:9: "),
         "{stderr}"
     );
+    // First boundary inheriting default `exclude` must point at the default, not a later `@skip`.
+    p.write(
+        "heki.toml",
+        "include = [\"contracts.toml\"]\n[lint]\nselect = [\"EFF201\"]\n[effect-boundaries-defaults]\nscopes = [{ modules = [\"shop.*\"], exclude = [\"shop.core\"] }]\n",
+    )
+    .write(
+        "contracts.toml",
+        "[groups]\nskip = [\"shop.core\"]\n[[effect-boundaries]]\nname = \"first\"\nforbid = [\"reads-environment\"]\n[[effect-boundaries]]\nname = \"second\"\nforbid = [\"reads-environment\"]\nscopes = [{ modules = [\"shop.*\"], exclude = [\"@skip\"] }]\n",
+    );
+    let (code, _, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.starts_with("error: heki.toml:5:46: "), "{stderr}");
+    // Selectors supplied entirely by a group resolve to that group's defining entry.
+    p.write(
+        "heki.toml",
+        "[lint]\nselect = [\"EFF201\"]\n[groups]\nselectors = [{ modules = [\"shop.*\"], exclude = [\"shop.core\"] }]\n[[effect-boundaries]]\nname = \"grouped\"\nforbid = [\"reads-environment\"]\nscopes = [\"@selectors\"]\n",
+    );
+    let (code, _, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.starts_with("error: heki.toml:4:49: "), "{stderr}");
+    // Duplicate values inside nested groups report in expansion order (`leaf` before `skip`).
+    p.write(
+        "heki.toml",
+        "[lint]\nselect = [\"EFF201\"]\n[groups]\nleaf = [\"shop.core\"]\nskip = [\"@leaf\", \"shop.core\"]\n[[effect-boundaries]]\nname = \"dup\"\nforbid = [\"reads-environment\"]\nscopes = [{ modules = [\"shop.*\"], exclude = [\"@skip\"] }]\n",
+    );
+    let (code, _, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.starts_with("error: heki.toml:4:9: "), "{stderr}");
 }
 
 #[test]
