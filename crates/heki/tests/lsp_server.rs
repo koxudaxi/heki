@@ -4083,3 +4083,125 @@ fn lsp_code_action_preserves_published_related_locations_after_callee_debounces(
     lsp.settle();
     lsp.stop(true);
 }
+
+/// A retained debounce timer that rechecks an intermediate module propagates its invalidation
+/// to a caller whose own retained timer has not fired yet.
+#[test]
+fn lsp_retained_timer_propagates_invalidation_to_caller_timer() {
+    let mid_v1 = "def mid(url):\n    return url\n";
+    let mid_v2 = "from pkg.leaf import work\n\n\ndef mid(url):\n    return work(url)\n";
+    let top_v1 = "def handler(url):\n    return url\n";
+    let top_v2 = "from pkg.mid import mid\n\n\nasync def handler(url):\n    return mid(url)\n";
+    let leaf_blocking = "import requests\n\n\ndef work(url):\n    return requests.get(url)\n";
+
+    let p = Project::new("lsp_retained_timer_transitive");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/mid.py", mid_v1)
+        .write("pkg/top.py", top_v1);
+    let mid = uri(&p.dir.join("pkg/mid.py"));
+    let top = uri(&p.dir.join("pkg/top.py"));
+    let leaf = uri_in(&p.dir, "pkg/leaf.py");
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&mid, mid_v1);
+    lsp.open(&top, top_v1);
+    lsp.settle();
+
+    lsp.change(&mid, 2, mid_v2);
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    lsp.change(&top, 2, top_v2);
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": top}, "text": top_v2}),
+    );
+    lsp.open(&leaf, leaf_blocking);
+
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
+    lsp.stop(true);
+}
+
+/// Pending edits received before `initialized` are staged into `analyzed_docs` before the
+/// initial workspace load validates configuration and indexes files.
+#[test]
+fn lsp_initialized_stages_pre_init_debouncing_edits() {
+    let init_ambiguous = "class m:\n    a = 1\n";
+    let init_clean = "";
+    let mod_text = "class C:\n    def __init__(self) -> None:\n        self.a = 1\n\ndef bad(c: C) -> None:\n    c.a = 2\n";
+    let config_valid = "[[write-owners]]\nname = \"w\"\ntargets = [\"pkg.m.C.a\"]\n";
+
+    let p = Project::new("lsp_pre_init_debouncing");
+    p.write("heki.toml", config_valid)
+        .write("pkg/__init__.py", init_ambiguous)
+        .write("pkg/m.py", mod_text);
+    let init = uri(&p.dir.join("pkg/__init__.py"));
+    let m = uri(&p.dir.join("pkg/m.py"));
+
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({"processId": null, "rootUri": uri(&p.dir), "capabilities": {}}),
+    );
+    lsp.open(&init, init_ambiguous);
+    lsp.open(&m, mod_text);
+    lsp.change(&init, 2, init_clean);
+    lsp.notify("initialized", json!({}));
+
+    let stats = lsp.settle();
+    assert_eq!(stats["ready"], true, "{stats}");
+    assert_eq!(codes(&lsp.latest[&m]), ["MUT201"]);
+    lsp.stop(true);
+}
+
+/// Adding an unrelated workspace folder does not flush pending dependents queued in an existing
+/// project.
+#[test]
+fn lsp_adding_unrelated_workspace_folder_does_not_flush_existing_pending() {
+    let callee_blocking = "import requests\n\n\ndef work(url):\n    return requests.get(url)\n";
+    let callee_clean = "def work(url):\n    return url\n";
+    let caller_text =
+        "from pkg.callee import work\n\n\nasync def handler(url):\n    return work(url)\n";
+
+    let p = Project::new("lsp_unrelated_folder_keeps_pending");
+    p.write("proj_a/heki.toml", "")
+        .write("proj_a/pkg/__init__.py", "")
+        .write("proj_a/pkg/callee.py", callee_blocking)
+        .write("proj_a/pkg/caller.py", caller_text)
+        .write("proj_b/heki.toml", "")
+        .write("proj_b/b.py", "x = 1\n");
+    let root_a = uri(&p.dir.join("proj_a"));
+    let root_b = uri(&p.dir.join("proj_b"));
+    let callee = uri(&p.dir.join("proj_a/pkg/callee.py"));
+    let caller = uri(&p.dir.join("proj_a/pkg/caller.py"));
+
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "workspaceFolders": [{"uri": root_a, "name": "proj_a"}],
+            "capabilities": {"workspace": {"workspaceFolders": true}}
+        }),
+    );
+    lsp.notify("initialized", json!({}));
+    lsp.ready();
+
+    lsp.open(&callee, callee_blocking);
+    lsp.open(&caller, caller_text);
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&caller]), ["EFF101"]);
+
+    // Let `callee` debounce so `caller` sits in `proj_a`'s pending queue without refreshing.
+    lsp.change(&callee, 2, callee_clean);
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&caller]), ["EFF101"]);
+
+    // Adding unrelated `proj_b` must not drain `proj_a`'s pending queue.
+    lsp.notify(
+        "workspace/didChangeWorkspaceFolders",
+        json!({"event": {"added": [{"uri": root_b, "name": "proj_b"}], "removed": []}}),
+    );
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&caller]), ["EFF101"]);
+    lsp.stop(true);
+}

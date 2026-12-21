@@ -318,6 +318,15 @@ struct PendingFlush {
     doc: Doc,
 }
 
+#[derive(Clone, Copy)]
+enum ReanalyzeKind {
+    /// Followed by `flush_pending` in the same turn, so dependents do not stay queued.
+    Immediate,
+    /// Leaves dependents queued until a later flush; `record_recheck` marks them for retained
+    /// debounce timers.
+    Deferred { record_recheck: bool },
+}
+
 /// The folder whose diagnostics `path` shows: the innermost of `folders` whose project has it.
 fn owner(folders: &[Folder], path: &Path) -> Option<usize> {
     (0..folders.len())
@@ -347,14 +356,24 @@ impl State {
             .collect()
     }
 
-    /// Index every folder.
-    fn load_all(&mut self) -> (Vec<Publish>, Vec<Log>, Option<usize>) {
+    /// Index every folder, staging any edits already waiting for their debounce delay.
+    fn load_all(
+        &mut self,
+        debouncing: Vec<PendingFlush>,
+    ) -> (Vec<Publish>, Vec<Log>, Option<usize>) {
+        if !debouncing.is_empty() {
+            self.stage_debouncing(&debouncing);
+        }
         let (mut pubs, mut errors, mut indexed) = (Vec::new(), Vec::new(), None);
         for i in 0..self.folders.len() {
             let (p, e, n) = self.load(i);
             pubs.extend(p);
             errors.extend(e);
             indexed = n.map(|n| n + indexed.unwrap_or(0)).or(indexed);
+        }
+        if !debouncing.is_empty() {
+            let all: Vec<usize> = (0..self.folders.len()).collect();
+            pubs.extend(self.flush_debouncing(&debouncing, |_| false, &all));
         }
         (pubs, errors, indexed)
     }
@@ -542,16 +561,10 @@ impl State {
         (pubs, errors)
     }
 
-    /// Re-analyze one document (or saved file) in every folder whose project has it, and queue
-    /// the files it affects there.
-    fn reanalyze(&mut self, path: &Path, text: &str) -> Option<Publish> {
-        self.reanalyze_with(path, text, &[], false)
-    }
-
-    /// [`Self::reanalyze`] in the folders other than `loaded`, which were just loaded with the
-    /// text and showed it.
+    /// [`Self::reanalyze_with`] in the folders other than `loaded`, which were just loaded with
+    /// the text and showed it, for synchronous flushes.
     fn reanalyze_except(&mut self, path: &Path, text: &str, loaded: &[usize]) -> Option<Publish> {
-        self.reanalyze_with(path, text, loaded, false)
+        self.reanalyze_with(path, text, loaded, ReanalyzeKind::Immediate)
     }
 
     fn reanalyze_with(
@@ -559,7 +572,7 @@ impl State {
         path: &Path,
         text: &str,
         loaded: &[usize],
-        record_recheck: bool,
+        kind: ReanalyzeKind,
     ) -> Option<Publish> {
         let read = run_reader(&self.analyzed_docs, &self.deleted);
         let texts = RunTexts::new(&read);
@@ -581,7 +594,9 @@ impl State {
                 deps.remove(path);
                 !deps.is_empty()
             });
-            if !outcome.affected.is_empty() || !outcome.rechecked.is_empty() {
+            if let ReanalyzeKind::Deferred { record_recheck } = kind
+                && (!outcome.affected.is_empty() || !outcome.rechecked.is_empty())
+            {
                 folder
                     .dirty_sources
                     .entry(path.to_path_buf())
@@ -681,9 +696,18 @@ impl State {
                 text
             })
         };
-        text.and_then(|text| self.reanalyze(path, &text))
-            .into_iter()
-            .collect()
+        text.and_then(|text| {
+            self.reanalyze_with(
+                path,
+                &text,
+                &[],
+                ReanalyzeKind::Deferred {
+                    record_recheck: already_flushed,
+                },
+            )
+        })
+        .into_iter()
+        .collect()
     }
 
     /// Cancel any pending debounced analysis of `path`. `flushed_gen` stays until the close's
@@ -915,23 +939,29 @@ impl State {
         let mut pubs = self.republish(orphaned);
         let mut errors = Vec::new();
         let config = self.config.clone();
+        let mut added_roots = Vec::new();
         let mut loaded = Vec::new();
         for folder in added.into_iter().map(|f| Folder::new(f, config.as_deref())) {
             if self.folders.iter().all(|f| f.root != folder.root) {
-                if loaded.is_empty() {
-                    self.stage_debouncing(&debouncing);
-                }
-                let idx = self.folders.len();
+                added_roots.push(folder.root.clone());
+                loaded.push(self.folders.len());
                 self.folders.push(folder);
-                loaded.push(idx);
-                let (p, e, _) = self.load(idx);
-                pubs.extend(p);
-                errors.extend(e);
             }
         }
-        if !loaded.is_empty() {
-            pubs.extend(self.flush_debouncing(&debouncing, |_| false, &loaded));
-            pubs.extend(self.flush_pending());
+        let relevant: Vec<PendingFlush> = debouncing
+            .into_iter()
+            .filter(|e| added_roots.iter().any(|r| e.path.starts_with(r)))
+            .collect();
+        if !relevant.is_empty() {
+            self.stage_debouncing(&relevant);
+        }
+        for &idx in &loaded {
+            let (p, e, _) = self.load(idx);
+            pubs.extend(p);
+            errors.extend(e);
+        }
+        if !relevant.is_empty() {
+            pubs.extend(self.flush_debouncing(&relevant, |_| false, &loaded));
         }
         (pubs, errors)
     }
@@ -1482,7 +1512,11 @@ impl LanguageServer for Backend {
 
     async fn initialized(&self, _: InitializedParams) {
         let work = Work::start(&self.activity);
-        if lock(&self.state).watch_files {
+        let (watch_files, debouncing) = {
+            let st = lock(&self.state);
+            (st.watch_files, st.snapshot_debouncing())
+        };
+        if watch_files {
             // Files created, changed, or deleted outside the editor (`git checkout`, code
             // generators) reach the index through these events. A client that refuses the
             // registration sends none; its documents are still analyzed.
@@ -1494,8 +1528,8 @@ impl LanguageServer for Backend {
             });
         }
         let started = Instant::now();
-        let ((pubs, errors, indexed), gate) = Self::blocking(&work, &self.state, |st| {
-            let (pubs, errors, indexed) = st.load_all();
+        let ((pubs, errors, indexed), gate) = Self::blocking(&work, &self.state, move |st| {
+            let (pubs, errors, indexed) = st.load_all(debouncing);
             let (pubs, errors) = st.show_failures((pubs, errors));
             (pubs, errors, indexed)
         })
@@ -1541,7 +1575,14 @@ impl LanguageServer for Backend {
         let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
             let text = Arc::clone(&doc.text);
             st.analyzed_docs.insert(path.clone(), doc);
-            let p = st.reanalyze_with(&path, &text, &[], true);
+            let p = st.reanalyze_with(
+                &path,
+                &text,
+                &[],
+                ReanalyzeKind::Deferred {
+                    record_recheck: true,
+                },
+            );
             (p.into_iter().collect(), Vec::new())
         })
         .await;
@@ -1675,14 +1716,15 @@ impl LanguageServer for Backend {
                 return Ok(None);
             }
             let lines = LineIndex::from_source(&doc.text);
-            let hits: Vec<(Diagnostic, tower_lsp::lsp_types::Diagnostic)> =
-                convert::touching(&doc.text, &lines, &published.diags, &params.range)
-                    .into_iter()
-                    .filter_map(|d| {
-                        let idx = published.diags.iter().position(|x| std::ptr::eq(x, d))?;
-                        Some((d.clone(), published.lsp[idx].clone()))
-                    })
-                    .collect();
+            let mut cursor = 0;
+            let mut hits = Vec::new();
+            for d in convert::touching(&doc.text, &lines, &published.diags, &params.range) {
+                while !std::ptr::eq(&published.diags[cursor], d) {
+                    cursor += 1;
+                }
+                hits.push((d.clone(), published.lsp[cursor].clone()));
+                cursor += 1;
+            }
             let version = st.versioned_edits.then_some(doc.version);
             let lint = (owner(&st.folders, &path))
                 .and_then(|o| st.folders[o].workspace.as_ref())
@@ -1696,15 +1738,16 @@ impl LanguageServer for Backend {
         // The edits are checked by parsing the document, which needs the analysis stack.
         let actions = analyze(move || {
             let lines = LineIndex::from_source(&text);
-            let lsp = |d: &Diagnostic| {
-                hits.iter()
-                    .find(|(h, _)| std::ptr::eq(h, d))
-                    .expect("code_actions queries only diagnostics from `refs`")
-                    .1
-                    .clone()
-            };
+            let (hit_diags, hit_lsp): (Vec<_>, Vec<_>) = hits.into_iter().unzip();
+            let lsp_by_ptr: FxHashMap<usize, usize> = hit_diags
+                .iter()
+                .enumerate()
+                .map(|(i, d)| (std::ptr::from_ref(d) as usize, i))
+                .collect();
+            let lsp =
+                |d: &Diagnostic| hit_lsp[lsp_by_ptr[&(std::ptr::from_ref(d) as usize)]].clone();
             let target = convert::EditTarget { uri: &uri, version };
-            let refs: Vec<_> = hits.iter().map(|(d, _)| d).collect();
+            let refs: Vec<_> = hit_diags.iter().collect();
             let kinds = convert::RequestedKinds(only.as_deref());
             convert::code_actions(&target, &text, &lines, &refs, &lsp, &lint, &kinds)
         })
