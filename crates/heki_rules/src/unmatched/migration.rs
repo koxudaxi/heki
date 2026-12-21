@@ -167,19 +167,22 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
     // expanding groups with their innermost reason so every defining place is exact.
     let mut wanted: std::collections::HashMap<PathBuf, Vec<(u32, u32)>> =
         std::collections::HashMap::new();
-    for source in forms
-        .iter()
-        .filter_map(|f| f.source.as_ref().filter(|s| s.field.is_some()))
-    {
-        wanted
-            .entry(source.path.clone())
-            .or_default()
-            .push((source.line, source.column));
+    let mut wanted_values: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for form in &forms {
+        if let Some(source) = form.source.as_ref().filter(|s| s.field.is_some()) {
+            wanted
+                .entry(source.path.clone())
+                .or_default()
+                .push((source.line, source.column));
+            wanted_values.insert(form.entry.entry.as_str());
+        }
     }
     let table_places = if wanted.is_empty() {
         None
     } else {
-        config_file.and_then(|main| heki_env::problem::TablePlaces::open(main, root, &wanted))
+        config_file.and_then(|main| {
+            heki_env::problem::TablePlaces::open(main, root, &wanted, &wanted_values)
+        })
     };
     // An entry the configuration keeps no place of (a scope of an inline-suppression table) is
     // found in the configuration file by its value: the n-th of one value at the n-th table
@@ -206,9 +209,18 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
                 resolved.push(form);
                 continue;
             }
+            let orig_group = form.entry.place.as_ref().and_then(|p| p.group.clone());
+            let orig_reason = form.entry.place.as_ref().and_then(|p| p.reason.clone());
             for nested in found {
                 let mut cloned = form.clone();
-                cloned.entry.place = Some(nested.place.clone());
+                let mut place = nested.place.clone();
+                if place.group.is_none() {
+                    place.group = orig_group.clone();
+                }
+                if place.reason.is_none() {
+                    place.reason = orig_reason.clone();
+                }
+                cloned.entry.place = Some(place);
                 if let Some(s) = cloned.source.as_mut() {
                     s.path = nested.path.clone();
                 }

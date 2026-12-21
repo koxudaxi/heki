@@ -1,8 +1,8 @@
 //! Exact origin lookup for values nested inside selector tables, expanding groups through the
-//! same file, include, and reason rules as [`super::fold`].
+//! same file, include, `selector::GROUP_KEYS`, and reason rules as [`super::fold`].
 
 use super::{EntryPlace, GROUPS, LineStarts, read_files, settings_root, shown_path};
-use crate::ConfigLayout;
+use crate::{ConfigLayout, selector};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -13,22 +13,24 @@ pub struct NestedPlace {
     pub place: EntryPlace,
 }
 
-type FieldPlaces = HashMap<(String, String), Vec<NestedPlace>>;
+type FieldPlaces = HashMap<(String, String), (Vec<NestedPlace>, HashSet<NestedPlace>)>;
 type TableIndex = HashMap<(PathBuf, u32, u32), FieldPlaces>;
 
-/// Values inside requested selector tables of a configuration, indexed once per run.
+/// Values inside requested selector tables of a configuration, indexed once per run without
+/// retaining intermediate group expansions.
 pub struct TablePlaces {
     tables: TableIndex,
 }
 
 impl TablePlaces {
-    /// Index every string value (expanded through groups, keeping each distinct group definition
-    /// and innermost reason) inside each table entry starting at one of `wanted` (`(line, column)`,
-    /// 1-based) in `main` or its included files.
+    /// Index occurrences of `wanted_values` (expanded through groups, keeping each distinct group
+    /// definition and innermost reason) inside each table entry starting at one of `wanted`
+    /// (`(line, column)`, 1-based) in `main` or its included files.
     pub fn open(
         main: &Path,
         root: &Path,
         wanted: &HashMap<PathBuf, Vec<(u32, u32)>>,
+        wanted_values: &HashSet<&str>,
     ) -> Option<Self> {
         let text = std::fs::read_to_string(main).ok()?;
         let layout = ConfigLayout::of(main);
@@ -45,25 +47,8 @@ impl TablePlaces {
                 && let Some(group_table) = env_root.get(GROUPS).and_then(|g| g.as_table_like())
             {
                 for (name, item) in group_table.iter() {
-                    let (list, reason) = match item.as_table_like() {
-                        Some(table) => (
-                            table.get("entries").and_then(|e| e.as_array()),
-                            table
-                                .get("reason")
-                                .and_then(|r| r.as_str())
-                                .map(str::to_owned),
-                        ),
-                        None => (item.as_array(), None),
-                    };
-                    if let Some(list) = list {
-                        groups.insert(
-                            name.to_owned(),
-                            GroupDef {
-                                file_idx: i,
-                                reason,
-                                list: list.clone(),
-                            },
-                        );
+                    if let Some(def) = group_def(i, item) {
+                        groups.insert(name.to_owned(), def);
                     }
                 }
             }
@@ -73,8 +58,8 @@ impl TablePlaces {
             files: &parsed,
             shown: &shown,
             groups: &groups,
+            wanted_values,
         };
-        let mut group_cache: HashMap<String, Vec<ExpandedItem>> = HashMap::new();
         let mut tables = TableIndex::new();
         for (_, file, doc, starts) in &parsed {
             let Some(positions) = wanted.get(&file.path) else {
@@ -88,7 +73,6 @@ impl TablePlaces {
                 &file.text,
                 &wanted_set,
                 &ctx,
-                &mut group_cache,
                 &mut tables,
             );
         }
@@ -108,14 +92,44 @@ impl TablePlaces {
         self.tables
             .get(&(path.to_path_buf(), line, column))
             .and_then(|m| m.get(&(field.to_owned(), value.to_owned())))
-            .map_or(&[], Vec::as_slice)
+            .map_or(&[], |(list, _)| list.as_slice())
     }
+}
+
+enum GroupEntries {
+    Array(toml_edit::Array),
+    Tables(toml_edit::ArrayOfTables),
 }
 
 struct GroupDef {
     file_idx: usize,
     reason: Option<String>,
-    list: toml_edit::Array,
+    entries: GroupEntries,
+}
+
+fn group_def(file_idx: usize, item: &toml_edit::Item) -> Option<GroupDef> {
+    let Some(table) = item.as_table_like() else {
+        return Some(GroupDef {
+            file_idx,
+            reason: None,
+            entries: GroupEntries::Array(item.as_array()?.clone()),
+        });
+    };
+    let reason = table
+        .get("reason")
+        .and_then(|r| r.as_str())
+        .map(str::to_owned);
+    let entries_item = table.get("entries")?;
+    let entries = if let Some(array) = entries_item.as_array() {
+        GroupEntries::Array(array.clone())
+    } else {
+        GroupEntries::Tables(entries_item.as_array_of_tables()?.clone())
+    };
+    Some(GroupDef {
+        file_idx,
+        reason,
+        entries,
+    })
 }
 
 struct ExpandCtx<'a> {
@@ -127,135 +141,132 @@ struct ExpandCtx<'a> {
     )],
     shown: &'a [String],
     groups: &'a HashMap<String, GroupDef>,
+    wanted_values: &'a HashSet<&'a str>,
 }
 
-#[derive(Clone)]
-struct ExpandedItem {
-    /// Relative dotted field path inside a selector table (`""` for a scalar entry).
-    field: String,
-    text: String,
-    place: NestedPlace,
+struct Collector<'a, 'b> {
+    ctx: &'a ExpandCtx<'b>,
+    out: &'a mut FieldPlaces,
+    /// `(group, prefix, reason)` already streamed into `out` for the current table.
+    expanded: HashSet<(String, String, Option<String>)>,
 }
 
-fn expand_group(
-    name: &str,
-    ctx: &ExpandCtx<'_>,
-    cache: &mut HashMap<String, Vec<ExpandedItem>>,
-    visiting: &mut HashSet<String>,
-) -> Vec<ExpandedItem> {
-    if let Some(cached) = cache.get(name) {
-        return cached.clone();
-    }
-    let Some(def) = ctx.groups.get(name) else {
-        return Vec::new();
-    };
-    if !visiting.insert(name.to_owned()) {
-        return Vec::new();
-    }
-    let (_, file, _, starts) = &ctx.files[def.file_idx];
-    let shown = &ctx.shown[def.file_idx];
-    let mut out = Vec::new();
-    for value in &def.list {
-        collect_group_value(
-            value,
-            "",
-            name,
-            def.reason.as_deref(),
-            &file.path,
-            shown,
-            starts,
-            &file.text,
-            ctx,
-            cache,
-            visiting,
-            &mut out,
-        );
-    }
-    visiting.remove(name);
-    cache.insert(name.to_owned(), out.clone());
-    out
-}
-
-#[allow(clippy::too_many_arguments)]
-fn collect_group_value(
-    value: &toml_edit::Value,
-    prefix: &str,
-    group_name: &str,
-    group_reason: Option<&str>,
-    path: &Path,
-    shown: &str,
-    starts: &LineStarts,
-    text: &str,
-    ctx: &ExpandCtx<'_>,
-    cache: &mut HashMap<String, Vec<ExpandedItem>>,
-    visiting: &mut HashSet<String>,
-    out: &mut Vec<ExpandedItem>,
-) {
-    if let Some(s) = value.as_str() {
-        if let Some(inner_name) = s.strip_prefix('@') {
-            for mut item in expand_group(inner_name, ctx, cache, visiting) {
-                item.field = join_field(prefix, &item.field);
-                if item.place.place.reason.is_none() {
-                    item.place.place.reason = group_reason.map(str::to_owned);
-                }
-                out.push(item);
-            }
+impl Collector<'_, '_> {
+    fn record(&mut self, field: &str, text: &str, place: NestedPlace) {
+        if !self.ctx.wanted_values.contains(text) {
             return;
         }
-        if let Some(span) = value.span() {
-            out.push(ExpandedItem {
-                field: prefix.to_owned(),
-                text: s.to_owned(),
-                place: NestedPlace {
-                    path: path.to_path_buf(),
-                    place: EntryPlace {
-                        file: shown.to_owned(),
-                        line: starts.line_column(text, span.start).0,
-                        group: Some(group_name.to_owned()),
-                        reason: group_reason.map(str::to_owned),
-                    },
-                },
-            });
+        let entry = self
+            .out
+            .entry((field.to_owned(), text.to_owned()))
+            .or_default();
+        if entry.1.insert(place.clone()) {
+            entry.0.push(place);
         }
-    } else if let Some(array) = value.as_array() {
-        for v in array {
-            collect_group_value(
-                v,
-                prefix,
-                group_name,
-                group_reason,
-                path,
-                shown,
-                starts,
-                text,
-                ctx,
-                cache,
-                visiting,
-                out,
-            );
+    }
+
+    fn expand_group(&mut self, name: &str, prefix: &str, outer_reason: Option<&str>) {
+        let Some(def) = self.ctx.groups.get(name) else {
+            return;
+        };
+        let reason = def.reason.as_deref().or(outer_reason);
+        let key = (
+            name.to_owned(),
+            prefix.to_owned(),
+            reason.map(str::to_owned),
+        );
+        if !self.expanded.insert(key) {
+            return;
         }
-    } else if let Some(table) = value.as_inline_table() {
-        for (key, v) in table.iter() {
+        let (_, file, _, starts) = &self.ctx.files[def.file_idx];
+        let shown = &self.ctx.shown[def.file_idx];
+        let origin = Origin {
+            path: &file.path,
+            shown,
+            starts,
+            text: &file.text,
+            group: Some(name),
+            reason,
+        };
+        match &def.entries {
+            GroupEntries::Array(list) => {
+                for value in list {
+                    self.collect_value(value, prefix, true, origin);
+                }
+            }
+            GroupEntries::Tables(tables) => {
+                for table in tables {
+                    self.collect_table(table, prefix, origin);
+                }
+            }
+        }
+    }
+
+    fn collect_table(
+        &mut self,
+        table: &dyn toml_edit::TableLike,
+        prefix: &str,
+        origin: Origin<'_>,
+    ) {
+        for (key, item) in table.iter() {
             let field = join_field(prefix, key);
-            collect_group_value(
-                v,
-                &field,
-                group_name,
-                group_reason,
-                path,
-                shown,
-                starts,
-                text,
-                ctx,
-                cache,
-                visiting,
-                out,
-            );
+            let allows_groups = selector::GROUP_KEYS.contains(&key);
+            if let Some(v) = item.as_value() {
+                self.collect_value(v, &field, allows_groups, origin);
+            } else if let Some(tables) = item.as_array_of_tables() {
+                for t in tables {
+                    self.collect_table(t, &field, origin);
+                }
+            } else if let Some(t) = item.as_table() {
+                self.collect_table(t, &field, origin);
+            }
+        }
+    }
+
+    fn collect_value(
+        &mut self,
+        value: &toml_edit::Value,
+        field: &str,
+        allows_groups: bool,
+        origin: Origin<'_>,
+    ) {
+        if let Some(s) = value.as_str() {
+            if allows_groups && let Some(group_name) = s.strip_prefix('@') {
+                self.expand_group(group_name, field, origin.reason);
+                return;
+            }
+            if let Some(span) = value.span() {
+                let place = NestedPlace {
+                    path: origin.path.to_path_buf(),
+                    place: EntryPlace {
+                        file: origin.shown.to_owned(),
+                        line: origin.starts.line_column(origin.text, span.start).0,
+                        group: origin.group.map(str::to_owned),
+                        reason: origin.reason.map(str::to_owned),
+                    },
+                };
+                self.record(field, s, place);
+            }
+        } else if let Some(array) = value.as_array() {
+            for v in array {
+                self.collect_value(v, field, allows_groups, origin);
+            }
+        } else if let Some(table) = value.as_inline_table() {
+            self.collect_table(table, field, origin);
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct Origin<'a> {
+    path: &'a Path,
+    shown: &'a str,
+    starts: &'a LineStarts,
+    text: &'a str,
+    group: Option<&'a str>,
+    reason: Option<&'a str>,
+}
+
 fn index_tables(
     table: &dyn toml_edit::TableLike,
     path: &Path,
@@ -263,24 +274,22 @@ fn index_tables(
     text: &str,
     wanted: &HashSet<(u32, u32)>,
     ctx: &ExpandCtx<'_>,
-    cache: &mut HashMap<String, Vec<ExpandedItem>>,
     out: &mut TableIndex,
 ) {
     for (_, item) in table.iter() {
         if let Some(v) = item.as_value() {
-            index_value_tables(v, path, starts, text, wanted, ctx, cache, out);
+            index_value_tables(v, path, starts, text, wanted, ctx, out);
         } else if let Some(tables) = item.as_array_of_tables() {
             for t in tables {
-                record_table(t, t.span(), path, starts, text, wanted, ctx, cache, out);
-                index_tables(t, path, starts, text, wanted, ctx, cache, out);
+                record_table(t, t.span(), path, starts, text, wanted, ctx, out);
+                index_tables(t, path, starts, text, wanted, ctx, out);
             }
         } else if let Some(t) = item.as_table() {
-            index_tables(t, path, starts, text, wanted, ctx, cache, out);
+            index_tables(t, path, starts, text, wanted, ctx, out);
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn index_value_tables(
     value: &toml_edit::Value,
     path: &Path,
@@ -288,26 +297,15 @@ fn index_value_tables(
     text: &str,
     wanted: &HashSet<(u32, u32)>,
     ctx: &ExpandCtx<'_>,
-    cache: &mut HashMap<String, Vec<ExpandedItem>>,
     out: &mut TableIndex,
 ) {
     if let Some(array) = value.as_array() {
         for v in array {
-            index_value_tables(v, path, starts, text, wanted, ctx, cache, out);
+            index_value_tables(v, path, starts, text, wanted, ctx, out);
         }
     } else if let Some(table) = value.as_inline_table() {
-        record_table(
-            table,
-            table.span(),
-            path,
-            starts,
-            text,
-            wanted,
-            ctx,
-            cache,
-            out,
-        );
-        index_tables(table, path, starts, text, wanted, ctx, cache, out);
+        record_table(table, table.span(), path, starts, text, wanted, ctx, out);
+        index_tables(table, path, starts, text, wanted, ctx, out);
     }
 }
 
@@ -320,7 +318,6 @@ fn record_table(
     text: &str,
     wanted: &HashSet<(u32, u32)>,
     ctx: &ExpandCtx<'_>,
-    cache: &mut HashMap<String, Vec<ExpandedItem>>,
     out: &mut TableIndex,
 ) {
     let Some(at) = span.map(|s| starts.line_column(text, s.start)) else {
@@ -335,103 +332,22 @@ fn record_table(
         .find(|(_, f, _, _)| f.path == path)
         .map(|(i, _, _, _)| ctx.shown[*i].as_str())
         .unwrap_or_default();
-    let mut values = FieldPlaces::new();
-    let mut visiting = HashSet::new();
-    collect_table(
-        table,
-        "",
+    let origin = Origin {
         path,
         shown,
         starts,
         text,
+        group: None,
+        reason: None,
+    };
+    let mut values = FieldPlaces::new();
+    let mut collector = Collector {
         ctx,
-        cache,
-        &mut visiting,
-        &mut values,
-    );
+        out: &mut values,
+        expanded: HashSet::new(),
+    };
+    collector.collect_table(table, "", origin);
     out.insert((path.to_path_buf(), at.0, at.1), values);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn collect_table(
-    table: &dyn toml_edit::TableLike,
-    prefix: &str,
-    path: &Path,
-    shown: &str,
-    starts: &LineStarts,
-    text: &str,
-    ctx: &ExpandCtx<'_>,
-    cache: &mut HashMap<String, Vec<ExpandedItem>>,
-    visiting: &mut HashSet<String>,
-    out: &mut FieldPlaces,
-) {
-    for (key, item) in table.iter() {
-        let field = join_field(prefix, key);
-        if let Some(v) = item.as_value() {
-            collect_value(
-                v, &field, path, shown, starts, text, ctx, cache, visiting, out,
-            );
-        } else if let Some(tables) = item.as_array_of_tables() {
-            for t in tables {
-                collect_table(
-                    t, &field, path, shown, starts, text, ctx, cache, visiting, out,
-                );
-            }
-        } else if let Some(t) = item.as_table() {
-            collect_table(
-                t, &field, path, shown, starts, text, ctx, cache, visiting, out,
-            );
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn collect_value(
-    value: &toml_edit::Value,
-    field: &str,
-    path: &Path,
-    shown: &str,
-    starts: &LineStarts,
-    text: &str,
-    ctx: &ExpandCtx<'_>,
-    cache: &mut HashMap<String, Vec<ExpandedItem>>,
-    visiting: &mut HashSet<String>,
-    out: &mut FieldPlaces,
-) {
-    if let Some(s) = value.as_str() {
-        if let Some(group_name) = s.strip_prefix('@') {
-            for item in expand_group(group_name, ctx, cache, visiting) {
-                let key = (join_field(field, &item.field), item.text);
-                push_unique(out.entry(key).or_default(), item.place);
-            }
-            return;
-        }
-        if let Some(span) = value.span() {
-            let place = NestedPlace {
-                path: path.to_path_buf(),
-                place: EntryPlace {
-                    file: shown.to_owned(),
-                    line: starts.line_column(text, span.start).0,
-                    group: None,
-                    reason: None,
-                },
-            };
-            push_unique(
-                out.entry((field.to_owned(), s.to_owned())).or_default(),
-                place,
-            );
-        }
-    } else if let Some(array) = value.as_array() {
-        for v in array {
-            collect_value(
-                v, field, path, shown, starts, text, ctx, cache, visiting, out,
-            );
-        }
-    } else if let Some(table) = value.as_inline_table() {
-        collect_table(
-            table, field, path, shown, starts, text, ctx, cache, visiting, out,
-        );
-    }
 }
 
 fn join_field(prefix: &str, key: &str) -> String {
@@ -442,18 +358,12 @@ fn join_field(prefix: &str, key: &str) -> String {
     }
 }
 
-fn push_unique(places: &mut Vec<NestedPlace>, place: NestedPlace) {
-    if !places.contains(&place) {
-        places.push(place);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn resolves_nested_groups_reasons_and_grouped_tables() {
+    fn resolves_nested_groups_reasons_tables_and_respects_group_keys() {
         let dir = std::env::temp_dir().join(format!("heki_table_places_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let cfg = dir.join("heki.toml");
@@ -464,23 +374,28 @@ mod tests {
 a = { reason = \"from-a\", entries = [\"pkg.x:Store\"] }
 b = [\"pkg.x:Store\"]
 outer = { reason = \"from-outer\", entries = [\"@b\"] }
-tbl = [{ classes = \"pkg.x:Store\", attributes = \"*\" }]
+unused = [\"pkg.x:Store\"]
+
+[[groups.tbl.entries]]
+classes = \"pkg.x:Store\"
+attributes = \"*\"
 
 [[write-owners]]
 name = \"w\"
 allowed-writers = [\"app\"]
 
 [[write-owners.targets]]
-classes = \"pkg.x:Store\"
+classes = \"@unused\"
 attributes = \"*\"
 exclude = [\"@a\", \"@outer\", \"@tbl\"]
 ",
         )
         .unwrap();
         let mut wanted = HashMap::new();
-        wanted.insert(cfg.clone(), vec![(11, 1)]);
-        let places = TablePlaces::open(&cfg, &dir, &wanted).unwrap();
-        let excl = places.resolve(&cfg, 11, 1, "exclude", "pkg.x:Store");
+        wanted.insert(cfg.clone(), vec![(15, 1)]);
+        let wanted_values: HashSet<&str> = ["pkg.x:Store"].into_iter().collect();
+        let places = TablePlaces::open(&cfg, &dir, &wanted, &wanted_values).unwrap();
+        let excl = places.resolve(&cfg, 15, 1, "exclude", "pkg.x:Store");
         assert_eq!(excl.len(), 2);
         assert_eq!(
             (
@@ -498,11 +413,16 @@ exclude = [\"@a\", \"@outer\", \"@tbl\"]
             ),
             (3, Some("b"), Some("from-outer"))
         );
-        let tbl = places.resolve(&cfg, 11, 1, "exclude.classes", "pkg.x:Store");
+        let tbl = places.resolve(&cfg, 15, 1, "exclude.classes", "pkg.x:Store");
         assert_eq!(tbl.len(), 1);
         assert_eq!(
             (tbl[0].place.line, tbl[0].place.group.as_deref()),
-            (5, Some("tbl"))
+            (8, Some("tbl"))
+        );
+        assert!(
+            places
+                .resolve(&cfg, 15, 1, "classes", "pkg.x:Store")
+                .is_empty()
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
