@@ -3,6 +3,7 @@
 use crate::{BaselineKey, Move, RatchetBaseline, RatchetComparison, Tally};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// Upper bound on recursive search nodes per `(rule_code, target)` partition before falling back
 /// to the maximal non-destructive pass.
@@ -11,25 +12,25 @@ const MAX_SEARCH_STEPS: usize = 4_096;
 /// Remaining site capacity of one baseline group pool. Invariant: `exact <= count`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Cap {
-    count: u32,
-    exact: u32,
+    count: u64,
+    exact: u64,
 }
 
 impl Cap {
     fn fits(self, need: Need) -> bool {
-        need.count <= self.count && need.exact <= self.exact
+        u64::from(need.count) <= self.count && u64::from(need.exact) <= self.exact
     }
 
     fn consume(self, need: Need) -> Self {
-        let count = self.count - need.count;
-        let exact = (self.exact - need.exact).min(count);
+        let count = self.count - u64::from(need.count);
+        let exact = (self.exact - u64::from(need.exact)).min(count);
         Self { count, exact }
     }
 
     /// Extra exact sites consumed to cover heuristic sites of `need`.
-    fn exact_spill(self, need: Need) -> u32 {
+    fn exact_spill(self, need: Need) -> u64 {
         let next = self.consume(need);
-        (self.exact - next.exact) - need.exact
+        (self.exact - next.exact) - u64::from(need.exact)
     }
 
     fn has_heuristic(self) -> bool {
@@ -128,8 +129,8 @@ pub(crate) fn plan(
             .filter_map(|(group, mut entries)| {
                 entries.sort_by_key(|(k, _)| *k);
                 let earliest = entries.first()?.0;
-                let count: u32 = entries.iter().map(|(_, t)| t.count).sum();
-                let exact: u32 = entries.iter().map(|(_, t)| t.exact()).sum();
+                let count: u64 = entries.iter().map(|(_, t)| u64::from(t.count)).sum();
+                let exact: u64 = entries.iter().map(|(_, t)| u64::from(t.exact())).sum();
                 Some(GroupPool {
                     group,
                     earliest,
@@ -206,8 +207,8 @@ fn pass_one(
         }
     }
 
-    let rem_count: u64 = caps.iter().map(|c| u64::from(c.count)).sum();
-    let rem_exact: u64 = caps.iter().map(|c| u64::from(c.exact)).sum();
+    let rem_count: u64 = caps.iter().map(|c| c.count).sum();
+    let rem_exact: u64 = caps.iter().map(|c| c.exact).sum();
     let free_count: u64 = multi
         .iter()
         .chain(&units)
@@ -237,7 +238,27 @@ fn pass_one(
         return assign_units(&mut caps, &units, regs, &mut assignment).then_some(assignment);
     }
 
+    // Fast non-destructive complete-pairing passes: handles 1-to-1 file renames and large group
+    // counts in linear space before invoking backtracking search.
+    if let Some(found) = try_complete_order(&caps, &assignment, &multi, &units, regs, false) {
+        return Some(found);
+    }
+    let mut exact_first = multi.clone();
+    exact_first.sort_by_key(|&i| (regs[i].need.exact == 0, i));
+    if exact_first != multi
+        && let Some(found) =
+            try_complete_order(&caps, &assignment, &exact_first, &units, regs, false)
+    {
+        return Some(found);
+    }
+
     multi.sort_by_key(|&i| (Reverse((regs[i].need.count, regs[i].need.exact)), i));
+    for best_fit in [false, true] {
+        if let Some(found) = try_complete_order(&caps, &assignment, &multi, &units, regs, best_fit)
+        {
+            return Some(found);
+        }
+    }
 
     let mut suffix_exact = vec![0u64; multi.len() + 1];
     suffix_exact[multi.len()] = units.iter().map(|&i| u64::from(regs[i].need.exact)).sum();
@@ -251,11 +272,52 @@ fn pass_one(
         units: &units,
         suffix_exact,
         steps: 0,
+        scratch: vec![Cap { count: 0, exact: 0 }; caps.len()],
         failed: HashSet::new(),
     };
     search
-        .run(0, &mut caps, rem_exact, &mut assignment)
+        .run(&mut caps, rem_exact, &mut assignment)
         .then_some(assignment)
+}
+
+/// Try to place `order` greedily (first-fit or best-fit, minimizing exact spill) and then cover
+/// `units`. Never mutates `base_caps` or `base_assignment`.
+fn try_complete_order(
+    base_caps: &[Cap],
+    base_assignment: &[Option<usize>],
+    order: &[usize],
+    units: &[usize],
+    regs: &[Reg<'_>],
+    best_fit: bool,
+) -> Option<Vec<Option<usize>>> {
+    let mut caps = base_caps.to_vec();
+    let mut assignment = base_assignment.to_vec();
+    for &idx in order {
+        let need = regs[idx].need;
+        let chosen = (caps.iter().enumerate())
+            .filter(|(_, cap)| cap.fits(need))
+            .min_by_key(|&(g, cap)| {
+                let slack = if best_fit {
+                    cap.count - u64::from(need.count)
+                } else {
+                    0
+                };
+                (cap.exact_spill(need), slack, g)
+            })
+            .map(|(g, _)| g)?;
+        caps[chosen] = caps[chosen].consume(need);
+        assignment[idx] = Some(chosen);
+    }
+    assign_units(&mut caps, units, regs, &mut assignment).then_some(assignment)
+}
+
+struct Frame {
+    depth: usize,
+    rem_exact: u64,
+    state: (u64, u64),
+    spill_pass: bool,
+    next_group: usize,
+    chosen: Option<(usize, Cap)>,
 }
 
 struct Search<'a, 'b> {
@@ -264,77 +326,135 @@ struct Search<'a, 'b> {
     units: &'b [usize],
     suffix_exact: Vec<u64>,
     steps: usize,
-    failed: HashSet<(usize, Vec<Cap>)>,
+    /// Single reusable buffer for canonicalizing `caps` before hashing failed states.
+    scratch: Vec<Cap>,
+    /// 128-bit fingerprints of exhausted `(depth, sorted_caps)` states, keeping memoization
+    /// memory O(MAX_SEARCH_STEPS) regardless of group count.
+    failed: HashSet<(u64, u64)>,
 }
 
 impl Search<'_, '_> {
-    fn run(
-        &mut self,
-        depth: usize,
-        caps: &mut [Cap],
-        rem_exact: u64,
-        assignment: &mut [Option<usize>],
-    ) -> bool {
-        if rem_exact < self.suffix_exact[depth] {
+    fn state_fingerprint(&mut self, depth: usize, caps: &[Cap]) -> (u64, u64) {
+        self.scratch.copy_from_slice(caps);
+        self.scratch.sort_unstable();
+        let mut h1 = DefaultHasher::new();
+        0u64.hash(&mut h1);
+        depth.hash(&mut h1);
+        self.scratch.hash(&mut h1);
+        let mut h2 = DefaultHasher::new();
+        0x9e37_79b9_7f4a_7c15u64.hash(&mut h2);
+        depth.hash(&mut h2);
+        self.scratch.hash(&mut h2);
+        (h1.finish(), h2.finish())
+    }
+
+    /// Iterative bounded DFS mutating `caps` and `assignment` in place with O(1) call stack and
+    /// O(MAX_SEARCH_STEPS + groups) heap memory.
+    fn run(&mut self, caps: &mut [Cap], rem_exact: u64, assignment: &mut [Option<usize>]) -> bool {
+        if rem_exact < self.suffix_exact[0] {
             return false;
         }
-        if depth == self.multi.len() {
-            let mut leaf_caps = caps.to_vec();
-            if assign_units(&mut leaf_caps, self.units, self.regs, assignment) {
-                return true;
+        let root_state = self.state_fingerprint(0, caps);
+        self.steps = 1;
+        let mut stack = vec![Frame {
+            depth: 0,
+            rem_exact,
+            state: root_state,
+            spill_pass: false,
+            next_group: 0,
+            chosen: None,
+        }];
+
+        while let Some(frame) = stack.last_mut() {
+            let depth = frame.depth;
+            let idx = self.multi[depth];
+            if let Some((prev_g, prev_cap)) = frame.chosen.take() {
+                assignment[idx] = None;
+                caps[prev_g] = prev_cap;
+                if self.steps >= MAX_SEARCH_STEPS {
+                    return false;
+                }
             }
-            for &u in self.units {
-                assignment[u] = None;
+
+            let need = self.regs[idx].need;
+            let has_heuristic = need.exact < need.count;
+            let mut pushed = None;
+
+            loop {
+                while frame.next_group < caps.len() {
+                    let g = frame.next_group;
+                    frame.next_group += 1;
+
+                    let prev = caps[g];
+                    if !prev.fits(need) {
+                        continue;
+                    }
+                    let spills = prev.exact_spill(need) > 0;
+                    if spills != frame.spill_pass {
+                        continue;
+                    }
+                    // Identical capacities in the same pass are symmetric; skip duplicates in place.
+                    if caps[..g].contains(&prev) {
+                        continue;
+                    }
+
+                    let next = prev.consume(need);
+                    let spent_exact = prev.exact - next.exact;
+                    let child_rem_exact = frame.rem_exact - spent_exact;
+                    if child_rem_exact < self.suffix_exact[depth + 1] {
+                        continue;
+                    }
+
+                    caps[g] = next;
+                    assignment[idx] = Some(g);
+                    let child_depth = depth + 1;
+                    if child_depth == self.multi.len() {
+                        // `rem_count >= unit_count` and `rem_exact >= unit_exact` guarantee
+                        // `assign_units` succeeds at a leaf.
+                        return assign_units(caps, self.units, self.regs, assignment);
+                    }
+                    if self.steps >= MAX_SEARCH_STEPS {
+                        return false;
+                    }
+
+                    let child_state = self.state_fingerprint(child_depth, caps);
+                    if self.failed.contains(&child_state) {
+                        assignment[idx] = None;
+                        caps[g] = prev;
+                        continue;
+                    }
+
+                    self.steps += 1;
+                    frame.chosen = Some((g, prev));
+                    pushed = Some(Frame {
+                        depth: child_depth,
+                        rem_exact: child_rem_exact,
+                        state: child_state,
+                        spill_pass: false,
+                        next_group: 0,
+                        chosen: None,
+                    });
+                    break;
+                }
+
+                if pushed.is_some() {
+                    break;
+                }
+                if !frame.spill_pass && has_heuristic {
+                    frame.spill_pass = true;
+                    frame.next_group = 0;
+                    continue;
+                }
+                break;
             }
-            return false;
+
+            if let Some(child) = pushed {
+                stack.push(child);
+            } else if let Some(done) = stack.pop() {
+                self.failed.insert(done.state);
+            }
         }
-        if self.steps >= MAX_SEARCH_STEPS {
-            return false;
-        }
 
-        let mut sorted_caps = caps.to_vec();
-        sorted_caps.sort_unstable();
-        if self.failed.contains(&(depth, sorted_caps.clone())) {
-            return false;
-        }
-        self.steps += 1;
-
-        let idx = self.multi[depth];
-        let need = self.regs[idx].need;
-        let mut candidates: Vec<(u32, usize)> = (caps.iter().enumerate())
-            .filter(|(_, cap)| cap.fits(need))
-            .map(|(g, cap)| (cap.exact_spill(need), g))
-            .collect();
-        candidates.sort_unstable();
-
-        let mut tried_caps: Vec<Cap> = Vec::new();
-        for (_, g) in candidates {
-            let prev = caps[g];
-            if tried_caps.contains(&prev) {
-                continue;
-            }
-            tried_caps.push(prev);
-
-            let next = prev.consume(need);
-            let spent_exact = u64::from(prev.exact - next.exact);
-            if rem_exact - spent_exact < self.suffix_exact[depth + 1] {
-                continue;
-            }
-
-            caps[g] = next;
-            assignment[idx] = Some(g);
-            if self.run(depth + 1, caps, rem_exact - spent_exact, assignment) {
-                return true;
-            }
-            assignment[idx] = None;
-            caps[g] = prev;
-
-            if self.steps >= MAX_SEARCH_STEPS {
-                return false;
-            }
-        }
-
-        self.failed.insert((depth, sorted_caps));
         false
     }
 }
@@ -821,5 +941,113 @@ mod tests {
                 sites: tally(1, 0),
             }]
         );
+    }
+
+    #[test]
+    fn eighteen_function_file_rename_across_six_groups_retains_complete_pairing() {
+        let mut counts = BTreeMap::new();
+        let mut groups = BaselineGroups::default();
+        let mut current = BTreeMap::new();
+        let sizes = [6u32, 7, 8];
+        for i in 0..18usize {
+            let group = format!("g{}", i / 3);
+            let func = format!("f{i:02}");
+            let count = sizes[i % 3];
+            let old_key = k("old.py", &func);
+            counts.insert(old_key.clone(), tally(count, count));
+            groups
+                .reasons
+                .entry(group.clone())
+                .or_insert_with(|| format!("reason for {group}"));
+            groups.of.insert(old_key, group);
+            current.insert(k("new.py", &func), tally(count, count));
+        }
+        let base = RatchetBaseline {
+            counts,
+            version: BaselineVersion::V8,
+            written_by: None,
+            groups,
+            contracts: BTreeMap::new(),
+            families: Default::default(),
+        };
+        let cmp = base.compare(&current);
+        let moves = base.moves(&cmp, &current, &|_| true, &|_| true);
+        assert_all_satisfied(&base, &cmp, &moves);
+    }
+
+    #[test]
+    fn large_distinct_group_search_completes_within_linear_memory_and_step_budget() {
+        // 1. Solvable: 4,096 distinct 2-site groups moving 1-to-1.
+        let mut counts = BTreeMap::new();
+        let mut groups = BaselineGroups::default();
+        let mut current = BTreeMap::new();
+        for i in 0..4_096usize {
+            let group = format!("g{i:04}");
+            let func = format!("f{i:04}");
+            let old_key = k("old.py", &func);
+            counts.insert(old_key.clone(), tally(2, 2));
+            groups
+                .reasons
+                .insert(group.clone(), format!("reason for {group}"));
+            groups.of.insert(old_key, group);
+            current.insert(k("new.py", &func), tally(2, 2));
+        }
+        let base = RatchetBaseline {
+            counts,
+            version: BaselineVersion::V8,
+            written_by: None,
+            groups,
+            contracts: BTreeMap::new(),
+            families: Default::default(),
+        };
+        let cmp = base.compare(&current);
+        let moves = base.moves(&cmp, &current, &|_| true, &|_| true);
+        assert_eq!(moves.len(), 4_096);
+
+        // 2. Unsolvable DFS stress: 4,096 distinct group capacities (4096..8191), 4,097 demands of
+        // 4,096 sites each. Passes sum check, fails fast passes, descends in DFS to
+        // MAX_SEARCH_STEPS with zero per-depth Vec allocations, and falls back cleanly to pass 2.
+        let mut counts = BTreeMap::new();
+        let mut groups = BaselineGroups::default();
+        let mut current = BTreeMap::new();
+        for i in 0..4_096u32 {
+            let group = format!("g{i:04}");
+            let old_key = k("old.py", &format!("f{i:04}"));
+            counts.insert(old_key.clone(), tally(4_096 + i, 4_096 + i));
+            groups
+                .reasons
+                .insert(group.clone(), format!("reason for {group}"));
+            groups.of.insert(old_key, group);
+        }
+        for i in 0..4_097u32 {
+            current.insert(k("new.py", &format!("r{i:04}")), tally(4_096, 4_096));
+        }
+        let base = RatchetBaseline {
+            counts,
+            version: BaselineVersion::V8,
+            written_by: None,
+            groups,
+            contracts: BTreeMap::new(),
+            families: Default::default(),
+        };
+        let cmp = base.compare(&current);
+        let moves = base.moves(&cmp, &current, &|_| true, &|_| true);
+        assert_eq!(moves.len(), 4_096);
+    }
+
+    #[test]
+    fn aggregate_group_capacity_handles_u32_max_plus_one_without_overflow() {
+        let base = baseline_with(&[
+            ("a.py", "huge", tally(u32::MAX, 0), Some("g1")),
+            ("b.py", "extra", tally(1, 0), Some("g1")),
+        ]);
+        let (cmp, moves) = run_moves(
+            &base,
+            &[
+                ("c.py", "take_huge", tally(u32::MAX, 0)),
+                ("d.py", "take_one", tally(1, 0)),
+            ],
+        );
+        assert_all_satisfied(&base, &cmp, &moves);
     }
 }

@@ -6,7 +6,7 @@ use anyhow::Result;
 use heki_ast::LineIndex;
 use heki_diagnostics::{BaselineKey, BaselineVersion, SuppressionForm, baseline_keys};
 use heki_rules::project::{Hidden, HiddenBy, ProjectFile, ProjectSources};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::path::Path;
@@ -23,7 +23,7 @@ struct Document {
     schema_version: u32,
     /// The reports the inline suppressions hid, one entry for each Ratchet baseline key a
     /// report counts sites under (a contract report reaching several members has one for each),
-    /// sorted by baseline key, sites, report position, and directive position.
+    /// sorted by file, function, code, target, and position.
     suppressed: Vec<Entry>,
 }
 
@@ -98,58 +98,100 @@ fn document(
         .iter()
         .map(|f| (f.path.as_path(), (f, LineIndex::from_source(&f.source))))
         .collect();
-    let mut suppressed: Vec<Entry> = hidden
-        .iter()
-        .filter(|h| Touched::shows(touched, &h.report))
-        .filter_map(|h| {
-            let d = &h.report;
-            let (file, lines) = files.get(d.path.as_path())?;
-            let keys = baseline_keys(d, file.rel.clone(), BaselineVersion::default());
-            let HiddenBy::Comment(s) = &h.by;
-            let (line, column) = lines.line_col(s.span.start);
-            let entries = (keys.into_iter())
-                .filter(|&(_, sites)| sites > 0)
-                .map(|(key, sites)| Entry {
-                    code: key.rule_code.clone(),
+    // `count_reached_once` assigns a shared member's sites to the first overlapping report at a
+    // place and sets `r.sites = 0` on the others before `Touched::shows` filters reports. Record
+    // each `(key, path, span.start)` positive site count across all hidden reports so a shown
+    // report whose sibling was filtered out by `--touched` keeps its sites instead of disappearing.
+    let mut known_sites: FxHashMap<(BaselineKey, &Path, u32), u32> = FxHashMap::default();
+    for h in hidden {
+        let d = &h.report;
+        let Some((file, _)) = files.get(d.path.as_path()) else {
+            continue;
+        };
+        for (key, sites) in baseline_keys(d, file.rel.clone(), BaselineVersion::default()) {
+            if sites > 0 {
+                let slot = known_sites
+                    .entry((key, d.path.as_path(), d.span.start))
+                    .or_default();
+                *slot = (*slot).max(sites);
+            }
+        }
+    }
+
+    let mut shown_keys = Vec::new();
+    let mut covered: FxHashSet<(BaselineKey, &Path, u32)> = FxHashSet::default();
+    for h in hidden.iter().filter(|h| Touched::shows(touched, &h.report)) {
+        let d = &h.report;
+        let Some((file, lines)) = files.get(d.path.as_path()) else {
+            continue;
+        };
+        let keys = baseline_keys(d, file.rel.clone(), BaselineVersion::default());
+        for (key, sites) in &keys {
+            if *sites > 0 {
+                covered.insert((key.clone(), d.path.as_path(), d.span.start));
+            }
+        }
+        shown_keys.push((h, file, lines, keys));
+    }
+
+    let mut suppressed: Vec<Entry> = Vec::new();
+    for (h, file, lines, keys) in shown_keys {
+        let d = &h.report;
+        let HiddenBy::Comment(s) = &h.by;
+        let (line, column) = lines.line_col(s.span.start);
+        for (key, raw_sites) in keys {
+            let sites = if raw_sites > 0 {
+                raw_sites
+            } else {
+                let place = (key.clone(), d.path.as_path(), d.span.start);
+                if !covered.insert(place.clone()) {
+                    continue;
+                }
+                known_sites
+                    .get(&place)
+                    .copied()
+                    .unwrap_or_else(|| d.sites.max(1))
+            };
+            suppressed.push(Entry {
+                code: key.rule_code.clone(),
+                file: file.rel.clone(),
+                function: Some(key.qualname.clone()).filter(|q| !q.is_empty()),
+                target: key.target.clone(),
+                key,
+                sites,
+                line: d.line,
+                column: d.column,
+                directive: Directive {
+                    kind: kind(s.form, !s.codes.is_empty()),
                     file: file.rel.clone(),
-                    function: Some(key.qualname.clone()).filter(|q| !q.is_empty()),
-                    target: key.target.clone(),
-                    key,
-                    sites,
-                    line: d.line,
-                    column: d.column,
-                    directive: Directive {
-                        kind: kind(s.form, !s.codes.is_empty()),
-                        file: file.rel.clone(),
-                        line,
-                        column,
-                    },
-                })
-                .collect::<Vec<Entry>>();
-            Some(entries)
-        })
-        .flatten()
-        .collect();
+                    line,
+                    column,
+                },
+            });
+        }
+    }
     suppressed.sort_by(|a, b| {
         (
-            (&a.key, a.sites),
-            (&a.file, a.line, a.column),
+            (&a.file, &a.function, &a.code, &a.target),
+            (a.line, a.column),
             (
                 &a.directive.file,
                 a.directive.line,
                 a.directive.column,
                 a.directive.kind,
             ),
+            (&a.key, a.sites),
         )
             .cmp(&(
-                (&b.key, b.sites),
-                (&b.file, b.line, b.column),
+                (&b.file, &b.function, &b.code, &b.target),
+                (b.line, b.column),
                 (
                     &b.directive.file,
                     b.directive.line,
                     b.directive.column,
                     b.directive.kind,
                 ),
+                (&b.key, b.sites),
             ))
     });
     Document {

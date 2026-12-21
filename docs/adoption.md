@@ -931,12 +931,24 @@ adds. Check the base out from its protected ref, so that the change cannot alter
 
 ```yaml
 - run: |
-    keys() { jq -r '.suppressed[] | .key as $k | range(.sites) | [$k.path, $k.qualname, $k.rule_code, $k.target] | @tsv' "$1" | sort; }
+    set -euo pipefail
+    keys() {
+      jq -r '
+        .suppressed[]
+        | (.key // {path: .file, qualname: (.function // ""), rule_code: .code, target: .target}) as $k
+        | range(.sites // 1)
+        | [$k.path, $k.qualname, $k.rule_code, $k.target]
+        | @tsv
+      ' "$1" | sort
+    }
     uvx heki check --report-suppressed head.json || test "$?" -eq 1
     git worktree add ../base "origin/$BASE"
     (cd ../base && uvx heki check --report-suppressed "$GITHUB_WORKSPACE/base.json" || test "$?" -eq 1)
-    # Sorted lines keep a repeated key apart, so one removed entry offsets no added one.
-    new=$(diff <(keys base.json) <(keys head.json) | grep '^>' || true)
+    # Write sorted keys to files before diff so a jq failure fails the step, and keep repeated keys
+    # apart so one removed entry offsets no added one.
+    keys base.json > base.keys
+    keys head.json > head.keys
+    new=$(diff base.keys head.keys | grep '^>' || true)
     test -z "$new" || { echo "New inline suppressions:"; echo "$new"; exit 1; }
   shell: bash
   env:

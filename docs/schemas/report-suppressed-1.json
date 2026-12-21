@@ -145,7 +145,7 @@
       "type": "integer"
     },
     "suppressed": {
-      "description": "The reports the inline suppressions hid, one entry for each Ratchet baseline key a\nreport counts sites under (a contract report reaching several members has one for each),\nsorted by baseline key, sites, report position, and directive position.",
+      "description": "The reports the inline suppressions hid, one entry for each Ratchet baseline key a\nreport counts sites under (a contract report reaching several members has one for each),\nsorted by file, function, code, target, and position.",
       "items": {
         "$ref": "#/$defs/Entry"
       },
