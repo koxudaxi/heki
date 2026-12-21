@@ -77,9 +77,12 @@ pub(super) fn init_containers(input: &ModuleInput<'_>, decls: &mut ModuleDecls) 
             }
             found
         };
-        // The object a global name of the module is bound to, other than a builtin.
+        // The module-qualified global name `name` read in `decls.module_name` when it resolves to
+        // a non-builtin object: preserving the unchased binding lets callers prove exactness.
         let global = |name: &str| match decls.lookup(name, false, &LocalNames::default()) {
-            NameBinding::Object(fqn) if !fqn.starts_with("builtins.") => Some(fqn),
+            NameBinding::Object(fqn) if !fqn.starts_with("builtins.") => {
+                Some(format!("{}.{name}", decls.module_name))
+            }
             _ => None,
         };
         let found = plain_init(f, this.var, (&builtin, &global)).map(|mut init| {

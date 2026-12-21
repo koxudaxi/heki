@@ -140,8 +140,9 @@ pub(crate) type MadeContainer<'a> = dyn Fn(&str, bool, &str) -> Option<Made> + '
 pub(crate) enum Made {
     /// A builtin container of this kind.
     Container(ContainerKind),
-    /// An instance of exactly this project class, whose construction keeps nothing of it.
-    Instance(Box<str>),
+    /// An instance of this project class (with whether its binding is proven exact), whose
+    /// construction keeps nothing of it.
+    Instance(Box<str>, bool),
 }
 
 /// What may be kept on some path: the union of the states joined.
@@ -1021,7 +1022,7 @@ impl Recorder {
             };
             let (class, container) = match kind {
                 Made::Container(kind) => (None, Some(kind)),
-                Made::Instance(class) => (Some((class, false)), None),
+                Made::Instance(class, exact) => (Some((class, exact)), None),
             };
             let mut bits = 0u64;
             for r in roots_in(a) {

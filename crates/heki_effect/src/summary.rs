@@ -8312,16 +8312,16 @@ impl<'a> Extractor<'a> {
             else {
                 return None;
             };
-            let named = |a: &str| a == attr;
-            let plain = |built| matches!(built, Constructor::KeepsNothing { plain: true, .. });
-            let new_instance =
-                |c: &str| self.cx.project.is_project_class(c) && plain(self.constructor(c, false));
             let part = (containers.iter())
-                .find_map(|(a, k)| named(a).then_some(Made::Container(*k)))
+                .find_map(|(a, k)| (&**a == attr).then_some(Made::Container(*k)))
                 .or_else(|| {
-                    (instances.iter())
-                        .find(|(a, c)| named(a) && new_instance(c))
-                        .map(|(_, c)| Made::Instance(c.clone()))
+                    let (_, r) = instances.iter().find(|(a, _)| &**a == attr)?;
+                    let (c, ex) = self.cx.project.nested_instance_target(r, self.cx.asker())?;
+                    let plain = matches!(
+                        self.constructor(&c, ex),
+                        Constructor::KeepsNothing { plain: true, .. }
+                    );
+                    plain.then_some(Made::Instance(c, ex))
                 })?;
             (self.cx.project)
                 .attr_read_finds_stored_on(class, exact, attr, |base| self.catalog_stores(base))
