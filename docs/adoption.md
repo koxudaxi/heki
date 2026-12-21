@@ -775,6 +775,15 @@ code base with errors today records them in a [Ratchet baseline](#ratchet-baseli
 that the job fails only on new ones. [`heki recommend`](recommend.md) says how many reports fail
 the run now.
 
+=== "GitHub Action (diff-only PR gate)"
+
+    ```yaml
+    # On pull requests, runs `heki check --since <base-sha>` automatically,
+    # preserving cross-file analysis and blocking newly added inline suppressions
+    # (`# heki: ignore`, `# noqa`, `# type: ignore`, ...) with no baseline needed.
+    - uses: koxudaxi/heki@v0
+    ```
+
 === "GitHub Actions annotations"
 
     ```yaml
@@ -816,8 +825,23 @@ One run is enough with either format: the heki step fails the job on what fails 
 SARIF, the upload step runs after a failed heki step too (`if: always()`), so the alerts of a
 failing run are uploaded as well.
 
-On a pull request, a project with old findings can report only what the change touches, as the
-pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
+On a pull request, a project with old findings can drop in a diff-only PR gate with zero baseline
+using `heki check --since <ref>` (or the `koxudaxi/heki@v0` GitHub Action above, which passes
+`--since` automatically on pull requests):
+
+```console
+$ uvx heki==0.35.0 check --since origin/main
+```
+
+`--since <ref>` still analyzes the whole project for cross-file soundness, then reports only
+findings on added or modified lines, in touched functions, or with a call-chain hop on a changed
+line (plus untracked Python files). It also enables `lint.inline-suppressions = { deny = "all" }`
+on added and modified lines unless the configuration explicitly sets
+`lint.inline-suppressions = "allow"`, so newly introduced `# type: ignore`, `# noqa`, or
+`# heki: ignore` comments in a pull request fail without flagging legacy suppressions.
+
+When you already manage a file list yourself (for example in pre-commit), `--touched` filters by
+explicit paths instead:
 
 ```yaml
 - run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.35.0 check --touched

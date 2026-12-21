@@ -1457,6 +1457,15 @@ code base with errors today records them in a [Ratchet baseline](https://heki.ko
 that the job fails only on new ones. [`heki recommend`](https://heki.koxudaxi.dev/recommend/) says how many reports fail
 the run now.
 
+=== "GitHub Action (diff-only PR gate)"
+
+    ```yaml
+    # On pull requests, runs `heki check --since <base-sha>` automatically,
+    # preserving cross-file analysis and blocking newly added inline suppressions
+    # (`# heki: ignore`, `# noqa`, `# type: ignore`, ...) with no baseline needed.
+    - uses: koxudaxi/heki@v0
+    ```
+
 === "GitHub Actions annotations"
 
     ```yaml
@@ -1498,8 +1507,23 @@ One run is enough with either format: the heki step fails the job on what fails 
 SARIF, the upload step runs after a failed heki step too (`if: always()`), so the alerts of a
 failing run are uploaded as well.
 
-On a pull request, a project with old findings can report only what the change touches, as the
-pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
+On a pull request, a project with old findings can drop in a diff-only PR gate with zero baseline
+using `heki check --since <ref>` (or the `koxudaxi/heki@v0` GitHub Action above, which passes
+`--since` automatically on pull requests):
+
+```console
+$ uvx heki==0.35.0 check --since origin/main
+```
+
+`--since <ref>` still analyzes the whole project for cross-file soundness, then reports only
+findings on added or modified lines, in touched functions, or with a call-chain hop on a changed
+line (plus untracked Python files). It also enables `lint.inline-suppressions = { deny = "all" }`
+on added and modified lines unless the configuration explicitly sets
+`lint.inline-suppressions = "allow"`, so newly introduced `# type: ignore`, `# noqa`, or
+`# heki: ignore` comments in a pull request fail without flagging legacy suppressions.
+
+When you already manage a file list yourself (for example in pre-commit), `--touched` filters by
+explicit paths instead:
 
 ```yaml
 - run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.35.0 check --touched
@@ -2517,6 +2541,11 @@ agent follows a `help` word for word.
 The old violations go to the baseline file, which `CODEOWNERS` protects, not to inline comments.
 An agent copies the suppression comments it sees into new code, and silences a linter or a type
 checker with a `# noqa` or a `# type: ignore` as readily as heki.
+For pull requests without a baseline yet, `heki check --since origin/main` (or the 1-line GitHub
+Action `uses: koxudaxi/heki@v0`) automatically denies newly added inline suppression comments
+(`# heki: ignore`, `# noqa`, `# type: ignore`, and other tools') on diff lines while leaving
+untouched legacy lines alone.
+For whole-repository enforcement,
 [`lint.inline-suppressions`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions) written as a table
 reports every such comment, heki's and other tools', except where an `allow` table in `heki.toml`
 allows it, and `heki check --report-suppressed <PATH>` lists the heki reports they hide
@@ -9855,7 +9884,7 @@ the same file is `services.api.app` and the import is not resolved. Put a `pypro
 | --- | ------- | ------- |
 | `target-version` | the oldest version `project.requires-python` admits, else `py312` | Python version of the code: `py311` … `py315` (or `3.11` … `3.15`). `--target-version` overrides it. See [below](https://heki.koxudaxi.dev/configuration/#the-default-target-version) for the inference and [Scope](https://heki.koxudaxi.dev/scope/#the-target-python-version) for what the version changes. |
 | `required-version` | none | A [PEP 440](https://peps.python.org/pep-0440/) version specifier made of operators and plain releases (`">=0.2.6"`; no pre-, post-, or dev-release suffix) the running heki must satisfy; an older or newer one stops with an error. See [Requiring a heki version](https://heki.koxudaxi.dev/configuration/#requiring-a-heki-version). |
-| `exclude` | the Ruff defaults (`.git`, `.venv`, `build`, `dist`, `node_modules`, …) | Replaces the excluded paths: globs, matched against the project-relative path and each of its components, and covering everything below a matched directory. |
+| `exclude` | the Ruff defaults (`.git`, `.venv`, `build`, `dist`, `node_modules`, …), plus `[tool.ruff]` `exclude` and `extend-exclude` from `pyproject.toml` when present | Replaces the excluded paths: globs, matched against the project-relative path and each of its components, and covering everything below a matched directory. Setting `exclude` stops `[tool.ruff]` exclude inheritance. |
 | `extend-exclude` | `[]` | Adds excluded paths. |
 | `src` | the detected source roots | Source roots, relative to the project root: the module names of the files below each are relative to it (`src = ["lib"]` names `lib/pkg/net.py` `pkg.net`). An entry that names no path under the project root gets a warning that points at it; the run goes on. See [Module names follow the source roots](https://heki.koxudaxi.dev/configuration/#module-names-follow-the-source-roots). |
 | `include` | `[]` | Further TOML files of contract tables, their defaults tables, `lambda-parameters` tables, and groups, relative to this file. See [Several configuration files](https://heki.koxudaxi.dev/contracts/governance/#several-configuration-files). |
@@ -9909,9 +9938,19 @@ the installed release changed, and the changelog on GitHub lists every release.
 - Without paths, `heki check` checks every `.py` and `.pyi` file under the current directory.
 - Discovery skips hidden files and directories, the paths `exclude` and `extend-exclude` match,
   and the entries of `.gitignore` (inside a Git repository), `.ignore`, and `.hekiignore` files.
+  When `exclude` is not explicitly set in `[tool.heki]` or `heki.toml`, heki also inherits
+  `[tool.ruff]` `exclude` and `extend-exclude` from the project's `pyproject.toml`, so test
+  fixtures and generated directories already excluded for Ruff are skipped without duplicating
+  them.
   A pattern of `exclude` matches the path or any of its components (`app.py` also leaves out
   `pkg/app.py`); a leading `./` anchors it to the project root (`./app.py` leaves out the root file only), and a
   leading `/` is an absolute path (`/app.py` leaves out nothing), as in Ruff.
+- Files that cannot be parsed or decoded are reported as `invalid-syntax`. In text output (`full`
+  and `concise`), when more than five files fail to parse or decode, heki collapses them into a
+  single summary line on stderr so real findings stay visible; pass `--show-parse-errors` to list
+  every parse error individually, or exclude intentionally broken fixture directories with
+  `extend-exclude`. Machine formats (`json`, `sarif`, `github`) always include every
+  `invalid-syntax` report.
 - Ignore files apply from the top of the Git working tree that holds the project root down, as
   Git reads them: `.gitignore`, `.git/info/exclude`, and the global excludes file
   (`core.excludesFile`) only inside a working tree, and a nested working tree with its own.
@@ -10840,6 +10879,12 @@ Options:
       --touched <FILE>...
           Show and fail on only the diagnostics in one of these files or with a hop of their call chain (`related`) in one, such as the files a commit or a pull request changed, and let `--fix` and `--diff` rewrite only these files; the analysis still covers PATHS (put PATHS before the option). With a baseline, every Ratchet regression is shown, wherever it is; without one, a note counts the diagnostics that would fail the run and are not shown. A configuration file (`pyproject.toml`, `heki.toml`, a file its `include` lists, the `pyproject.toml` of a workspace member, the baseline) or an ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any level) shows every diagnostic. Another TOML file is passed over, and another path that is not an analyzed file is named in a warning (an error with `--unmatched-paths error`)
 
+      --since <REF>
+          Check only code added or modified since git REF (for example `origin/main` or `HEAD~1`), plus untracked Python files. The analysis still covers PATHS for cross-file soundness, while reported findings are filtered to added/modified lines, touched functions, and call-chain hops introduced by the diff. Inline suppression comments (`# heki: ignore`, `# noqa`, `# type: ignore`, ...) introduced on added/modified lines are denied by default unless the configuration explicitly sets `lint.inline-suppressions = "allow"`
+
+      --show-parse-errors
+          Show every individual `invalid-syntax` diagnostic in text output even when more than five files fail to parse or decode (by default, larger bursts are collapsed into a 1-line summary)
+
       --select <SELECT>
           Comma-separated rule codes, prefixes, or slugs to enable
 
@@ -10981,6 +11026,8 @@ Examples:
       choose the rules for one run
   heki check --touched app/users.py app/api.py
       analyze the project, report only what touches the two files (pre-commit, a pull request)
+  heki check --since origin/main
+      check only code added or modified since `origin/main` and block new inline suppressions on diff lines
   heki check --diff
       show the fixes heki proves safe; `--fix` applies them
   heki check --baseline heki-baseline.toml --update-baseline

@@ -1,0 +1,88 @@
+name: heki
+description: Run heki static analysis on Python pull requests and repositories
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  version:
+    description: "heki version to install (for example `0.35.0`); omit for the latest release"
+    required: false
+    default: ""
+  since:
+    description: "Git ref to diff against (`heki check --since <ref>`). On pull requests, defaults to the pull request base SHA when omitted; set to `none` to check the whole repository."
+    required: false
+    default: ""
+  args:
+    description: "Additional arguments passed to `heki check` (whitespace or newline separated)"
+    required: false
+    default: ""
+  paths:
+    description: "Paths to analyze (whitespace or newline separated; defaults to `.`)"
+    required: false
+    default: "."
+  working-directory:
+    description: "Directory in which to run heki"
+    required: false
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    - name: Set up uv
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+    - name: Run heki check
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        HEKI_ACTION_VERSION: ${{ inputs.version }}
+        HEKI_ACTION_SINCE: ${{ inputs.since }}
+        HEKI_ACTION_ARGS: ${{ inputs.args }}
+        HEKI_ACTION_PATHS: ${{ inputs.paths }}
+        HEKI_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEKI_PR_BASE_REF: ${{ github.base_ref }}
+      run: |
+        set -euo pipefail
+        pkg="heki"
+        if [ -n "$HEKI_ACTION_VERSION" ]; then
+          pkg="heki==$HEKI_ACTION_VERSION"
+        fi
+        cmd=(uvx "$pkg" check)
+        since="$HEKI_ACTION_SINCE"
+        auto_since=false
+        if [ -z "$since" ] && [ -n "$HEKI_PR_BASE_SHA" ]; then
+          since="$HEKI_PR_BASE_SHA"
+          auto_since=true
+        fi
+        if [ -n "$since" ] && [ "$since" != "none" ]; then
+          if ! git rev-parse --verify --quiet "${since}^{tree}" >/dev/null 2>&1; then
+            if git fetch --no-tags --depth=1 origin "$since" 2>/dev/null; then
+              if ! git rev-parse --verify --quiet "${since}^{tree}" >/dev/null 2>&1 && git rev-parse --verify --quiet "FETCH_HEAD^{tree}" >/dev/null 2>&1; then
+                since="FETCH_HEAD"
+              fi
+            elif [ "$auto_since" = "true" ] && [ -n "$HEKI_PR_BASE_REF" ]; then
+              git fetch --no-tags --depth=1 origin "$HEKI_PR_BASE_REF" 2>/dev/null || true
+              if git rev-parse --verify --quiet "FETCH_HEAD^{tree}" >/dev/null 2>&1; then
+                since="FETCH_HEAD"
+              fi
+            fi
+          fi
+          cmd+=(--since "$since")
+        fi
+        if [ -n "$HEKI_ACTION_ARGS" ]; then
+          while IFS= read -r line; do
+            if [ -n "$line" ]; then
+              read -r -a words <<< "$line"
+              cmd+=("${words[@]}")
+            fi
+          done <<< "$HEKI_ACTION_ARGS"
+        fi
+        if [ -n "$HEKI_ACTION_PATHS" ]; then
+          while IFS= read -r line; do
+            if [ -n "$line" ]; then
+              read -r -a words <<< "$line"
+              cmd+=("${words[@]}")
+            fi
+          done <<< "$HEKI_ACTION_PATHS"
+        fi
+        "${cmd[@]}"
