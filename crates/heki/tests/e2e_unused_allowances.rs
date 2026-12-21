@@ -1179,31 +1179,36 @@ fn an_exempt_importer_reading_a_forbidden_module_by_value_is_used_with_module_re
     }
 }
 
-/// A chain of `modules` project modules, each importing the next, the last one `json`, under
-/// a contract judging every module of it.
-fn long_chain(name: &str, modules: usize, contract: &str) -> Project {
-    let p = contract_project(name, contract, &[("c/__init__.py", "")]);
-    for i in 0..modules {
-        let next = if i + 1 < modules {
-            format!("import c.m{}\n", i + 1)
+#[test]
+fn a_walk_past_its_budget_marks_every_allowance_of_its_contract() {
+    // Importers in many distinct packages whose `__init__` modules are all reached by a shared
+    // chain form distinct parent-package groups; their allowance walks share one budget, past
+    // which the remaining importers cannot tell which entries they need.
+    let packages = 300usize;
+    let chain = 500usize;
+    let p = contract_project(
+        "unused_allowances_walk_budget",
+        "importers = [\"p*.m\"]\nforbid-imports = [\"json\"]\nreach = \"all\"\n\
+         allow-imports = [\"pkg.rel\"]\nexclude = [{ importer = \"c.m0\", imported = \"p0\" }]\n",
+        &[("c/__init__.py", "")],
+    );
+    for i in 0..packages {
+        let next = if i + 1 < packages {
+            format!("import p{}\n", i + 1)
         } else {
             "import json\n".to_owned()
         };
+        p.write(&format!("p{i}/__init__.py"), &next);
+        p.write(&format!("p{i}/m.py"), "import c.m0\n");
+    }
+    for i in 0..chain {
+        let next = if i + 1 < chain {
+            format!("import c.m{}\n", i + 1)
+        } else {
+            "import p0\n".to_owned()
+        };
         p.write(&format!("c/m{i}.py"), &next);
     }
-    p
-}
-
-#[test]
-fn a_walk_past_its_budget_marks_every_allowance_of_its_contract() {
-    // Each of the 2,000 modules walks the rest of the chain: the walks share one budget, so
-    // the later ones cannot tell which entries they need.
-    let p = long_chain(
-        "unused_allowances_walk_budget",
-        2_000,
-        "importers = [\"c.*\"]\nforbid-imports = [\"json\"]\nreach = \"all\"\n\
-         allow-imports = [\"pkg.rel\"]\nexclude = [{ importer = \"c.m1\", imported = \"c.m2\" }]\n",
-    );
     let (_, _, stderr) = p.heki(&["check"]);
     assert!(unused(&stderr).is_empty(), "{stderr}");
 }

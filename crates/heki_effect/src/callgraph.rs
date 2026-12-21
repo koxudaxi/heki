@@ -6,6 +6,8 @@
 //! `ProjectIndex::build` runs it over every function; `ProjectIndex::update_file` over the
 //! edited file's SCC closure and then over the affected callers only.
 
+mod write_sites;
+
 use crate::cache_flow::{CacheFlow, CallLeaves};
 use crate::fresh::FreshReturn;
 use crate::guards;
@@ -33,6 +35,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use write_sites::{RecomputeWriteSites, WriteSites};
 
 /// Recomputations allowed per SCC member before the SCC is declared non-converged.
 const MAX_ITERATIONS_PER_SCC_MEMBER: usize = 16;
@@ -753,6 +756,8 @@ fn recompute(
     let drops = drops_through_calls(index, sites, local);
     // The callees of the `self` calls of a getter holding attributes by reference.
     let mut self_calls: Vec<(&CallSite, &EffectSummary)> = Vec::new();
+    let mut write_sites = (index.typed_writes == crate::TypedWrites::Propagated)
+        .then(|| RecomputeWriteSites::take_from(&mut s));
     for (site_path, i) in out.get(func).into_iter().flatten() {
         let site = &index.files[site_path].call_sites[*i];
         // `MUT106`: the call consumes what every function it may run consumes.
@@ -775,7 +780,17 @@ fn recompute(
                 self_calls.push((site, callee));
             }
             let here = apply_edge(
-                index, &mut s, local, func, site, bc, callee, site_path, &resolver, &drops,
+                index,
+                &mut s,
+                write_sites.as_mut(),
+                local,
+                func,
+                site,
+                bc,
+                callee,
+                site_path,
+                &resolver,
+                &drops,
             );
             if !callee.is_abstract() {
                 consumed = Some(consumed.map_or(here, |c| c & here));
@@ -783,6 +798,9 @@ fn recompute(
             return_flow_edge(&mut s, contracts, func, site, bc, callee, site_path);
         }
         s.consumes_params |= consumed.unwrap_or(0) & s.unconditional_forwards;
+    }
+    if let Some(write_sites) = write_sites {
+        write_sites.put_back(&mut s);
     }
     s.drops = (!drops.is_empty()).then(|| Box::new(drops));
     param_calls_through_hand_ons(
@@ -3137,6 +3155,7 @@ struct Edge<'e> {
 fn apply_edge(
     index: &ProjectIndex,
     s: &mut EffectSummary,
+    write_sites: Option<&mut RecomputeWriteSites>,
     local: &EffectSummary,
     caller: &FuncKey,
     site: &CallSite,
@@ -3177,7 +3196,7 @@ fn apply_edge(
     };
     transfer(index, target, local, &edge, &lead, rewrite);
     target.join_removes_kept(facts.removes_kept());
-    if index.typed_writes == crate::TypedWrites::Propagated
+    if let Some(write_sites) = write_sites
         && !site.passes_copies()
         && (!facts.typed_field_write_sites.is_empty() || !facts.mutated_param_paths.is_empty())
     {
@@ -3194,6 +3213,7 @@ fn apply_edge(
         transfer_typed_writes(
             index,
             target,
+            write_sites.for_facts(d.into),
             caller,
             (site, path),
             bc,
@@ -3721,6 +3741,7 @@ fn param_change_arrivals(
 fn transfer_typed_writes(
     index: &ProjectIndex,
     t: &mut EffectSummary,
+    sites: &mut WriteSites,
     caller: &FuncKey,
     (site, path): (&CallSite, &Path),
     bc: &BoundCallee,
@@ -3765,8 +3786,7 @@ fn transfer_typed_writes(
             Some(keys) => {
                 for key in keys {
                     let key = key.clone();
-                    insert_site(
-                        t,
+                    sites.insert(
                         caller,
                         TypedFieldWriteSite {
                             key,
@@ -3775,7 +3795,7 @@ fn transfer_typed_writes(
                     );
                 }
             }
-            None => insert_site(t, caller, written),
+            None => sites.insert(caller, written),
         }
     }
     // A callee's site, as the caller keeps it.
@@ -3805,7 +3825,7 @@ fn transfer_typed_writes(
                 passed: true,
                 ..copy(w)
             };
-            insert_site(t, caller, site);
+            sites.insert(caller, site);
         }
     }
     // Typed writes: every callee's facts reach the caller, on the caller's objects. A private
@@ -3837,8 +3857,7 @@ fn transfer_typed_writes(
             EntryKey::Param(_) => EntryKey::Written,
             from => from,
         };
-        insert_site(
-            t,
+        sites.insert(
             caller,
             TypedFieldWriteSite {
                 key_from,
@@ -4637,86 +4656,6 @@ fn caller_params(mask: u64, bc: &BoundCallee) -> u64 {
         }
     }
     out
-}
-
-/// Function holding the original write of `site` (`None` = the summary owner itself).
-fn site_origin(site: &TypedFieldWriteSite) -> Option<&str> {
-    site.via_chain.last().map(|h| h.callee.as_str())
-}
-
-/// Insert a typed write site, keeping one (shortest) chain per original write and written
-/// object (`obj_params`).
-fn insert_site(s: &mut EffectSummary, owner: &FuncKey, site: TypedFieldWriteSite) {
-    let origin = site_origin(&site);
-    if origin.is_some_and(|o| is_fqn_of(o, owner)) {
-        // The owner's own write coming back around a cycle.
-        return;
-    }
-    // Sites order by `(class, attr, kind, place, via_chain, ...)`: the ones sharing
-    // the first four fields form one range, starting at the empty chain.
-    let first = TypedFieldWriteSite {
-        class_qualname: site.class_qualname.clone(),
-        attr: site.attr.clone(),
-        kind: site.kind,
-        place: site.place.clone(),
-        via_chain: Vec::new(),
-        obj_params: 0,
-        fresh: false,
-        key: None,
-        construction: Construction::No,
-        contexts: 0,
-        through_protocol: false,
-        key_from: EntryKey::Written,
-        passed: false,
-    };
-    let existing = s
-        .typed_field_write_sites
-        .range(first..)
-        .take_while(|t| {
-            t.class_qualname == site.class_qualname
-                && t.attr == site.attr
-                && t.kind == site.kind
-                && t.place == site.place
-        })
-        .find(|t| {
-            t.obj_params == site.obj_params
-                && t.key == site.key
-                && t.key_from == site.key_from
-                && t.passed == site.passed
-                && t.contexts == site.contexts
-                && site_origin(t) == origin
-        })
-        .cloned();
-    let mut site = site;
-    if let Some(existing) = existing {
-        // One chain stands for every chain of the write: it constructs its object only when
-        // each of them does.
-        let construction = if existing.construction == site.construction {
-            site.construction.clone()
-        } else {
-            Construction::No
-        };
-        if existing.via_chain.len() <= site.via_chain.len() {
-            if existing.construction != construction {
-                s.typed_field_write_sites.remove(&existing);
-                s.typed_field_write_sites.insert(TypedFieldWriteSite {
-                    construction,
-                    ..existing
-                });
-            }
-            return;
-        }
-        s.typed_field_write_sites.remove(&existing);
-        site.construction = construction;
-    }
-    s.typed_field_write_sites.insert(site);
-}
-
-/// `name == owner.fqn()`, without building the fqn.
-fn is_fqn_of(name: &str, owner: &FuncKey) -> bool {
-    name.strip_prefix(owner.module.as_str())
-        .and_then(|rest| rest.strip_prefix('.'))
-        == Some(owner.qualname.as_str())
 }
 
 /// A private function name (`_name`, not a dunder) by its qualname's last component.

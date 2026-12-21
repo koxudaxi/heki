@@ -199,7 +199,7 @@ impl TypedFieldWrite {
 /// flag else p1)`), so each level of a chain of helpers calling the one below twice could double
 /// them; past the bound they are one fact on an object that may be any of them, as a write site
 /// on several parameters is.
-const WRITTEN_OBJECTS_KEPT_APART: usize = 8;
+pub(crate) const WRITTEN_OBJECTS_KEPT_APART: usize = 8;
 
 /// Join the objects of each write of `writes` that has more than
 /// [`WRITTEN_OBJECTS_KEPT_APART`]. It depends only on the set, not on the order the facts came
