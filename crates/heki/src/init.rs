@@ -43,6 +43,14 @@ use std::process::ExitCode;
 pub(crate) const CONFIG_FILE: &str = "heki.toml";
 pub(crate) const PYPROJECT: &str = "pyproject.toml";
 const BASELINE_FILE: &str = "heki-baseline.toml";
+/// Maximum number of coarse contract tables `heki init` emits by default (`--contracts
+/// commented` and `--contracts high`).
+const MAX_COARSE_BOUNDARIES: usize = 3;
+/// What goes in the `[lint]` table `heki init` writes to audit inline suppressions.
+const INLINE_SUPPRESSIONS: &str = "\
+inline-suppressions = \"report\"
+# inline-suppressions = { deny = \"all\" }  # uncomment to also audit # noqa and # type: ignore
+";
 /// How many of the reports a new baseline records the summary lists, those that fail a run
 /// first: as many as a reader takes in at once. `heki check --no-baseline` shows them all.
 const LISTED_REPORTS: usize = 10;
@@ -121,6 +129,8 @@ struct Plan {
     advice: Option<Advice>,
     /// Whether the contracts of the advice that can be enabled are ([`enableable`]).
     enabled: bool,
+    /// Which contracts from `heki recommend` are included in the written configuration.
+    scope: ContractScope,
     /// The instruction files that keep the section they have.
     kept: Vec<PathBuf>,
     /// The paths of the files that do not parse or decode, which the configuration excludes
@@ -238,11 +248,19 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     let advice = (analysis.filter(|_| run_recommend))
         .map(|analysis| advise(&root, analysis))
         .transpose()?;
+    let scope = match args.contracts {
+        Some(InitContracts::All) => ContractScope::All,
+        Some(InitContracts::Commented | InitContracts::High) | None => ContractScope::Coarse,
+    };
     let enabled = match &advice {
-        Some(advice) => enable_contracts(advice, args.contracts, &asker)?,
+        Some(advice) => enable_contracts(advice, args.contracts, scope, &asker)?,
         None => false,
     };
-    let proposed = advice.as_ref().map(|advice| Proposed { advice, enabled });
+    let proposed = advice.as_ref().map(|advice| Proposed {
+        advice,
+        enabled,
+        scope,
+    });
     // The contracts were tried with the source roots `heki recommend` proposes, which name the
     // modules below them from them and resolve the imports into them: the baseline holds what
     // `heki check` reports with the configuration written, `src` enabled or not, and the question
@@ -293,6 +311,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         skills,
         advice,
         enabled,
+        scope,
         kept,
         excluded,
         to_repair,
@@ -472,6 +491,7 @@ fn summarize(plan: &Plan, args: &InitArgs, styles: &Stylesheet) {
         let proposed = Proposed {
             advice,
             enabled: plan.enabled,
+            scope: plan.scope,
         };
         lines.extend(advice_lines(&shown_config, proposed, args));
     }
@@ -817,50 +837,93 @@ impl Config<'_> {
                 names.join(", ")
             );
         }
-        if let Some(proposed) = self.proposed {
-            let block = &proposed.advice.block;
-            let (enabled, others): (Vec<_>, Vec<_>) =
-                proposed.contracts().into_iter().partition(|(_, on)| *on);
-            // The keys of the settings table itself go below this file's header of it, and the
-            // enabled tables after every commented key, so that a key uncommented later never
-            // lands in one of them.
-            let settings = if proposed.sets_src() {
-                let _ = write!(out, "\n{SOURCE_ROOTS}{}", block.settings);
-                ""
+        let lint_header = match self.layout.table_prefix() {
+            Some(prefix) => format!("[{prefix}.lint]"),
+            None => "[lint]".to_owned(),
+        };
+        let (enabled, others, proposed_src, proposed_lint) = match self.proposed {
+            Some(proposed) => {
+                let block = &proposed.advice.block;
+                let (enabled, others): (Vec<_>, Vec<_>) =
+                    proposed.contracts().into_iter().partition(|(_, on)| *on);
+                let src = if proposed.sets_src() {
+                    let _ = write!(out, "\n{SOURCE_ROOTS}{}", block.settings);
+                    ""
+                } else {
+                    block.settings.as_str()
+                };
+                // Strip the redundant `[lint]` header so uncommenting `extend-select` merges into
+                // the `[lint]` table written below instead of declaring a duplicate table.
+                let lint_keys: String = block
+                    .tables
+                    .lines()
+                    .filter(|line| *line != lint_header && !line.is_empty())
+                    .map(|line| format!("{line}\n"))
+                    .collect();
+                (enabled, others, src, lint_keys)
+            }
+            None => (Vec::new(), Vec::new(), "", String::new()),
+        };
+        // Root settings (including commented `src`) precede `[lint]` so uncommenting a root key
+        // never lands inside `[lint]`.
+        if !proposed_src.is_empty() {
+            let _ = write!(out, "\n{PROPOSED}{}", commented(proposed_src));
+        }
+        let _ = write!(out, "\n{lint_header}\n{INLINE_SUPPRESSIONS}");
+        if !proposed_lint.is_empty() {
+            let _ = write!(out, "{}", commented(&proposed_lint));
+        }
+        if !others.is_empty() {
+            let header = if proposed_src.is_empty() {
+                PROPOSED
             } else {
-                block.settings.as_str()
+                ""
             };
-            let parts: Vec<String> = [settings, block.tables.as_str()]
+            let parts: Vec<String> = others
                 .into_iter()
-                .chain(others.into_iter().map(|(table, _)| table))
-                .filter(|part| !part.is_empty())
-                .map(commented)
+                .map(|(table, _)| commented(table))
                 .collect();
-            if !parts.is_empty() {
-                let _ = write!(out, "\n{PROPOSED}{}", parts.join("\n"));
-            }
-            if !enabled.is_empty() {
-                let tables: Vec<&str> = enabled.into_iter().map(|(table, _)| table).collect();
-                let _ = write!(out, "\n{ENABLED}{}", tables.join("\n"));
-            }
+            let _ = write!(out, "\n{header}{}", parts.join("\n"));
+        }
+        if !enabled.is_empty() {
+            let tables: Vec<&str> = enabled.into_iter().map(|(table, _)| table).collect();
+            let _ = write!(out, "\n{ENABLED}{}", tables.join("\n"));
         }
         out
     }
 }
 
-/// The advice whose keys the configuration holds, and whether the contracts of it that can be
-/// enabled are ([`enableable`]).
+/// Which contract kinds `heki init` emits from `heki recommend`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ContractScope {
+    /// Only coarse [`ContractKind::EffectBoundaries`] contracts, capped at
+    /// [`MAX_COARSE_BOUNDARIES`].
+    Coarse,
+    /// All contract kinds: every ready contract enabled under `--contracts all`, and the first
+    /// [`MAX_BLOCKS_SHOWN`] of each kind commented out for the rest.
+    All,
+}
+
+/// Whether `kind` is a coarse architectural boundary included by default in `heki init`.
+/// Fine-grained ownership contracts remain available via `heki recommend` or `--contracts all`.
+fn is_coarse(kind: ContractKind) -> bool {
+    matches!(kind, ContractKind::EffectBoundaries)
+}
+
+/// The advice whose keys the configuration holds, whether the contracts of it that can be
+/// enabled are ([`enableable`]), and which contract kinds are included.
 #[derive(Clone, Copy)]
 struct Proposed<'a> {
     advice: &'a Advice,
     enabled: bool,
+    scope: ContractScope,
 }
 
 impl<'a> Proposed<'a> {
     /// Whether the configuration sets the source roots the block proposes (`src`): with the
     /// contracts enabled, when one of them names what it names only under them ([`needed_src`]).
     fn sets_src(self) -> bool {
-        self.enabled && needed_src(self.advice).is_some()
+        self.enabled && needed_src(self.advice, self.scope).is_some()
     }
 
     /// Whether the contracts enabled were tried with source roots the block proposes, which the
@@ -869,17 +932,30 @@ impl<'a> Proposed<'a> {
         self.enabled && proposed_src(self.advice).is_some()
     }
 
-    /// The contract tables written, in the block's order, each with whether it is enabled: the
-    /// first [`MAX_BLOCKS_SHOWN`] of each kind, as `heki recommend` shows them, and when enabled
-    /// every ready one after them too.
+    /// The contract tables written, in the block's order, each with whether it is enabled.
+    /// Under [`ContractScope::Coarse`], only [`ContractKind::EffectBoundaries`] entries are kept
+    /// (up to [`MAX_COARSE_BOUNDARIES`] ready entries enabled, or up to [`MAX_COARSE_BOUNDARIES`]
+    /// commented entries). Under [`ContractScope::All`], the first [`MAX_BLOCKS_SHOWN`] of each
+    /// kind are kept, plus every ready contract when enabled.
     fn contracts(self) -> Vec<(&'a str, bool)> {
         let mut of_kind: BTreeMap<ContractKind, usize> = BTreeMap::new();
+        let mut enabled_coarse = 0usize;
+        let cap = match self.scope {
+            ContractScope::Coarse => MAX_COARSE_BOUNDARIES,
+            ContractScope::All => MAX_BLOCKS_SHOWN,
+        };
         contract_tables(self.advice)
+            .filter(|(kind, _)| self.scope == ContractScope::All || is_coarse(*kind))
             .filter_map(|(kind, table)| {
                 let shown = of_kind.entry(kind).or_default();
                 *shown += 1;
-                let enabled = self.enabled && table.ready;
-                (enabled || *shown <= MAX_BLOCKS_SHOWN).then_some((table.toml.as_str(), enabled))
+                let enabled = self.enabled
+                    && table.ready
+                    && (self.scope == ContractScope::All || enabled_coarse < MAX_COARSE_BOUNDARIES);
+                if enabled {
+                    enabled_coarse += 1;
+                }
+                (enabled || *shown <= cap).then_some((table.toml.as_str(), enabled))
             })
             .collect()
     }
@@ -894,11 +970,25 @@ fn contract_tables(advice: &Advice) -> impl Iterator<Item = (ContractKind, &Cont
         .zip(&advice.block.contracts)
 }
 
-/// The contract tables `--contracts high` writes enabled: those `heki recommend` marks ready.
-/// When its block sets `src`, it names its contracts under the source roots it proposes, which
-/// are written enabled with them when one of them needs them ([`Proposed::sets_src`]).
-fn enableable(advice: &Advice) -> Vec<(ContractKind, &ContractTable)> {
-    contract_tables(advice).filter(|(_, t)| t.ready).collect()
+/// The contract tables enabled for `scope`: those `heki recommend` marks ready, restricted to
+/// coarse [`ContractKind::EffectBoundaries`] (up to [`MAX_COARSE_BOUNDARIES`]) under
+/// [`ContractScope::Coarse`].
+fn enableable(advice: &Advice, scope: ContractScope) -> Vec<(ContractKind, &ContractTable)> {
+    match scope {
+        ContractScope::Coarse => contract_tables(advice)
+            .filter(|(kind, t)| is_coarse(*kind) && t.ready)
+            .take(MAX_COARSE_BOUNDARIES)
+            .collect(),
+        ContractScope::All => contract_tables(advice).filter(|(_, t)| t.ready).collect(),
+    }
+}
+
+/// How many fine-grained ownership candidates (`write-owners`, `read-owners`, `call-owners`)
+/// `heki recommend` found.
+fn fine_grained_candidates(advice: &Advice) -> usize {
+    contract_tables(advice)
+        .filter(|(kind, _)| !is_coarse(*kind))
+        .count()
 }
 
 /// How many of `tables` there are of each kind, in their order: `2 write-owners, 1 read-owners`.
@@ -918,14 +1008,20 @@ fn by_kind(tables: &[(ContractKind, &ContractTable)]) -> String {
 
 /// Whether the contracts of `advice` that can be enabled ([`enableable`]) are: as `choice`
 /// (`--contracts`) says, else the answer to the last question, asked only when there are some.
-fn enable_contracts(advice: &Advice, choice: Option<InitContracts>, asker: &Asker) -> Result<bool> {
-    let ready = enableable(advice);
+fn enable_contracts(
+    advice: &Advice,
+    choice: Option<InitContracts>,
+    scope: ContractScope,
+    asker: &Asker,
+) -> Result<bool> {
+    let ready = enableable(advice, scope);
     if ready.is_empty() {
         return Ok(false);
     }
-    let src = with_src(advice);
+    let src = with_src(advice, scope);
     match choice {
-        Some(choice) => Ok(choice == InitContracts::High),
+        Some(InitContracts::High | InitContracts::All) => Ok(true),
+        Some(InitContracts::Commented) => Ok(false),
         None => asker.ask(
             &format!(
                 "Enable the {} contract(s) the code keeps with high confidence ({}){src}, so that heki check fails on a change that breaks one?",
@@ -941,8 +1037,8 @@ fn enable_contracts(advice: &Advice, choice: Option<InitContracts>, asker: &Aske
 /// What the question and the summary of the contracts that can be enabled add when one of them
 /// needs the `src` of the block, which is enabled with them ([`needed_src`]):
 /// `, with `src = ["backend"]`, the source roots they are named under`.
-fn with_src(advice: &Advice) -> String {
-    needed_src(advice).map_or_else(String::new, |src| {
+fn with_src(advice: &Advice, scope: ContractScope) -> String {
+    needed_src(advice, scope).map_or_else(String::new, |src| {
         format!(", with `{src}`, the source roots they are named under")
     })
 }
@@ -955,8 +1051,10 @@ fn proposed_src(advice: &Advice) -> Option<&str> {
 
 /// [`proposed_src`], when a contract that can be enabled ([`enableable`]) names a definition as
 /// only those source roots name it: a file below one of them.
-fn needed_src(advice: &Advice) -> Option<&str> {
-    let needed = enableable(advice).iter().any(|(_, table)| table.needs_src);
+fn needed_src(advice: &Advice, scope: ContractScope) -> Option<&str> {
+    let needed = enableable(advice, scope)
+        .iter()
+        .any(|(_, table)| table.needs_src);
     proposed_src(advice).filter(|_| needed)
 }
 
@@ -1220,13 +1318,14 @@ fn advise(root: &Path, analysis: Analysis) -> Result<Advice> {
 /// applies.
 fn advice_lines(shown_config: &str, proposed: Proposed<'_>, args: &InitArgs) -> Vec<String> {
     let advice = proposed.advice;
-    let ready = enableable(advice);
+    let ready = enableable(advice, proposed.scope);
+    let fine_grained = fine_grained_candidates(advice);
     let mut lines = Vec::new();
     if advice.block.toml.is_empty() {
         lines.push("heki recommend proposed no keys.".to_owned());
     }
     if proposed.enabled {
-        let src = needed_src(advice).map_or_else(String::new, |src| {
+        let src = needed_src(advice, proposed.scope).map_or_else(String::new, |src| {
             format!(" It sets `{src}` too, the source roots they are named under.")
         });
         lines.push(format!(
@@ -1263,15 +1362,25 @@ fn advice_lines(shown_config: &str, proposed: Proposed<'_>, args: &InitArgs) -> 
              Keeping them is the maintainers' decision: `{command}` writes them enabled.",
             ready.len(),
             by_kind(&ready),
-            with_src(advice)
+            with_src(advice, proposed.scope)
         ));
     }
     if args.contracts == Some(InitContracts::High) && ready.is_empty() {
-        lines.push(
-            "`--contracts high` enables no contract: heki recommend found none the code keeps \
+        let which = if fine_grained > 0 {
+            "no `effect-boundaries` contract"
+        } else {
+            "none"
+        };
+        lines.push(format!(
+            "`--contracts high` enables no contract: heki recommend found {which} the code keeps \
              with high confidence."
-                .to_owned(),
-        );
+        ));
+    }
+    if proposed.scope == ContractScope::Coarse && fine_grained > 0 {
+        lines.push(format!(
+            "heki recommend found {fine_grained} fine-grained ownership candidate(s): run \
+             `heki recommend` to inspect them."
+        ));
     }
     let (exact, _) = advice.report.suggestions.totals();
     if exact > 0 {
