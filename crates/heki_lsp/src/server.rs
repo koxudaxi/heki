@@ -27,6 +27,10 @@
 
 use crate::convert;
 use crate::engine::{CONFIG_FILES, EngineStats, Selectors, Source, Workspace};
+use crate::watch::{
+    LOADED_WATCH_ID, Log, environment_warnings, literal_glob, loaded_files_registration,
+    unjudged_importers, unmatched_entries, watched_files_registration,
+};
 use heki_ast::LineIndex;
 use heki_diagnostics::Diagnostic;
 use heki_effect::ModuleLayout;
@@ -45,9 +49,8 @@ use tower_lsp::jsonrpc::{Request, Result as RpcResult};
 use tower_lsp::lsp_types::{
     CodeActionOptions, CodeActionOrCommand, CodeActionParams, CodeActionProviderCapability,
     CodeActionResponse, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
-    DidChangeWatchedFilesRegistrationOptions, DidChangeWorkspaceFoldersParams,
-    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
-    FileChangeType, FileEvent, FileSystemWatcher, GlobPattern, InitializeParams, InitializeResult,
+    DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
+    DidSaveTextDocumentParams, FileChangeType, FileEvent, InitializeParams, InitializeResult,
     InitializedParams, MessageType, OneOf, Registration, SaveOptions, ServerCapabilities,
     ServerInfo, TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
     TextDocumentSyncSaveOptions, Unregistration, Url, WorkspaceFolder,
@@ -590,22 +593,29 @@ impl State {
             folder.pending.remove(path);
             folder.rechecked.remove(path);
             folder.recheck_flushed.remove(path);
-            folder.dirty_sources.retain(|_, deps| {
-                deps.remove(path);
+            let mut inherited = Vec::new();
+            folder.dirty_sources.retain(|src, deps| {
+                if deps.remove(path) {
+                    inherited.push(src.clone());
+                }
                 !deps.is_empty()
             });
             if let ReanalyzeKind::Deferred { record_recheck } = kind
                 && (!outcome.affected.is_empty() || !outcome.rechecked.is_empty())
             {
-                folder
-                    .dirty_sources
-                    .entry(path.to_path_buf())
-                    .or_default()
-                    .extend(outcome.affected.iter().chain(&outcome.rechecked).cloned());
-                if record_recheck {
+                let next_deps = outcome.affected.iter().chain(&outcome.rechecked);
+                for src in inherited
+                    .into_iter()
+                    .chain(std::iter::once(path.to_path_buf()))
+                {
                     folder
-                        .recheck_flushed
-                        .extend(outcome.affected.iter().chain(&outcome.rechecked).cloned());
+                        .dirty_sources
+                        .entry(src)
+                        .or_default()
+                        .extend(next_deps.clone().cloned());
+                }
+                if record_recheck {
+                    folder.recheck_flushed.extend(next_deps.cloned());
                 }
             }
             folder.pending.extend(outcome.affected);
@@ -630,15 +640,19 @@ impl State {
         }
     }
 
-    /// Re-analyze every queued file and, in turn, what those re-analyses affect, in each
-    /// folder; a queued file that is neither open nor readable has no diagnostics
-    /// (`State::source_of`). A file shows what the folder it belongs to found ([`owner`]).
+    /// Re-analyze every queued file and what those re-analyses affect in all folders.
     fn flush_pending(&mut self) -> Vec<Publish> {
+        let all: Vec<usize> = (0..self.folders.len()).collect();
+        self.flush_pending_in(&all)
+    }
+
+    /// Re-analyze every queued file and what those re-analyses affect in `folders`.
+    fn flush_pending_in(&mut self, folders: &[usize]) -> Vec<Publish> {
         let mut pubs = Vec::new();
         let (docs, deleted) = (&self.analyzed_docs, &self.deleted);
         let read = run_reader(docs, deleted);
         let texts = RunTexts::new(&read);
-        for i in 0..self.folders.len() {
+        for &i in folders {
             let pending = std::mem::take(&mut self.folders[i].pending);
             let rechecked = std::mem::take(&mut self.folders[i].rechecked);
             self.folders[i].dirty_sources.clear();
@@ -671,6 +685,29 @@ impl State {
         pubs
     }
 
+    /// Pop the next already-flushed open document marked for rechecking in any folder.
+    fn take_recheck_flushed(&mut self) -> Option<(PathBuf, Arc<String>)> {
+        for folder in &mut self.folders {
+            let next = folder
+                .recheck_flushed
+                .iter()
+                .find(|p| {
+                    self.flushed_gen.contains_key(*p)
+                        && self.flushed_gen.get(*p) == self.generation.get(*p)
+                        && self.analyzed_docs.contains_key(*p)
+                })
+                .cloned();
+            if let Some(path) = next {
+                for f in &mut self.folders {
+                    f.recheck_flushed.remove(&path);
+                }
+                let text = Arc::clone(&self.analyzed_docs[&path].text);
+                return Some((path, text));
+            }
+        }
+        None
+    }
+
     /// Run a debounced edit timer for `path` at `generation`, skipping duplicate work when an
     /// earlier flush already analyzed it and no later `didOpen` invalidated `path`.
     fn debounce_tick(&mut self, path: &Path, generation: u64) -> Vec<Publish> {
@@ -696,18 +733,36 @@ impl State {
                 text
             })
         };
-        text.and_then(|text| {
-            self.reanalyze_with(
-                path,
-                &text,
-                &[],
-                ReanalyzeKind::Deferred {
-                    record_recheck: already_flushed,
-                },
-            )
-        })
-        .into_iter()
-        .collect()
+        let mut pubs: Vec<Publish> = text
+            .and_then(|text| {
+                self.reanalyze_with(
+                    path,
+                    &text,
+                    &[],
+                    ReanalyzeKind::Deferred {
+                        record_recheck: already_flushed,
+                    },
+                )
+            })
+            .into_iter()
+            .collect();
+        if already_flushed {
+            let limit = self.analyzed_docs.len().saturating_mul(4).max(1);
+            for _ in 0..limit {
+                let Some((next, text)) = self.take_recheck_flushed() else {
+                    break;
+                };
+                pubs.extend(self.reanalyze_with(
+                    &next,
+                    &text,
+                    &[],
+                    ReanalyzeKind::Deferred {
+                        record_recheck: true,
+                    },
+                ));
+            }
+        }
+        pubs
     }
 
     /// Cancel any pending debounced analysis of `path`. `flushed_gen` stays until the close's
@@ -962,6 +1017,13 @@ impl State {
         }
         if !relevant.is_empty() {
             pubs.extend(self.flush_debouncing(&relevant, |_| false, &loaded));
+            let affected: Vec<usize> = (0..self.folders.len())
+                .filter(|i| {
+                    !loaded.contains(i)
+                        && relevant.iter().any(|e| self.folders[*i].accepts(&e.path))
+                })
+                .collect();
+            pubs.extend(self.flush_pending_in(&affected));
         }
         (pubs, errors)
     }
@@ -1141,45 +1203,6 @@ fn file_report(ws: &Workspace, path: &Path, source: &Source) -> Vec<Diagnostic> 
     }
 }
 
-const LOADED_WATCH_ID: &str = "heki-loaded-files";
-
-/// `path` as a glob that matches only that path: the glob metacharacters of a directory or file
-/// name are put in a character class. The LSP glob syntax (3.17, "Glob Pattern") has no escape
-/// character and uses `/` as its separator, so a `\` is a separator on Windows and becomes `/`,
-/// and elsewhere it is a file-name character, kept in a class like the metacharacters.
-fn literal_glob(path: &str) -> String {
-    literal_glob_for(path, cfg!(windows))
-}
-
-fn literal_glob_for(path: &str, backslash_separates: bool) -> String {
-    path.chars()
-        .map(|c| match c {
-            '\\' if backslash_separates => "/".to_owned(),
-            '\\' | '*' | '?' | '[' | '{' | '}' => format!("[{c}]"),
-            c => c.to_string(),
-        })
-        .collect()
-}
-
-/// `workspace/didChangeWatchedFiles` registration for the files `globs` name besides those of
-/// the project ([`State::loaded_watch_change`]).
-fn loaded_files_registration(globs: &[String]) -> Registration {
-    let options = DidChangeWatchedFilesRegistrationOptions {
-        watchers: globs
-            .iter()
-            .map(|glob| FileSystemWatcher {
-                glob_pattern: GlobPattern::String(glob.clone()),
-                kind: None,
-            })
-            .collect(),
-    };
-    Registration {
-        id: LOADED_WATCH_ID.into(),
-        method: "workspace/didChangeWatchedFiles".into(),
-        register_options: serde_json::to_value(options).ok(),
-    }
-}
-
 /// What one run of the server reads of the files it does not analyze (the places its reports
 /// point into, the configuration): the text [`source_of`] finds, the documents as they are now.
 fn run_reader<'s>(
@@ -1237,13 +1260,14 @@ fn publish(
     let doc = docs.get(path);
     let version = doc.map(|d| d.version);
     let text = doc.map(|d| Arc::clone(&d.text));
+    let cached_lsp = doc.map(|_| lsp.clone()).unwrap_or_default();
     published.insert(
         path.to_path_buf(),
         Published {
             version,
             text,
             diags,
-            lsp: lsp.clone(),
+            lsp: cached_lsp,
         },
     );
     Some(Publish {
@@ -1267,28 +1291,6 @@ fn clear(
         diagnostics: Vec::new(),
         version: None,
     })
-}
-
-/// `workspace/didChangeWatchedFiles` registration for Python files and the configuration.
-fn watched_files_registration() -> Registration {
-    let watcher = |glob: String| FileSystemWatcher {
-        glob_pattern: GlobPattern::String(glob),
-        kind: None,
-    };
-    let options = DidChangeWatchedFilesRegistrationOptions {
-        watchers: vec![
-            watcher("**/*.{py,pyi}".into()),
-            watcher(format!("**/{{{}}}", CONFIG_FILES.join(","))),
-            watcher(format!("**/{{{}}}", IGNORE_FILES.join(","))),
-            // Ratchet baselines (any name; the configuration says which).
-            watcher("**/*.toml".into()),
-        ],
-    };
-    Registration {
-        id: "heki-watched-files".into(),
-        method: "workspace/didChangeWatchedFiles".into(),
-        register_options: serde_json::to_value(options).ok(),
-    }
 }
 
 pub struct Backend {
@@ -1860,99 +1862,12 @@ pub fn run_stdio(selectors: Selectors) -> std::io::Result<bool> {
     Ok(shut_down)
 }
 
-/// The warnings of `heki check` on the `import-boundaries` contracts whose walks leave importers
-/// of the project `ws` indexes unjudged ([`heki_rules::UnjudgedImporters`]). A contract that
-/// does not compile is logged by the checks.
-fn unjudged_importers(ws: &Workspace) -> Vec<String> {
-    let found =
-        heki_rules::unjudged_importers(&ws.env, ws.index(), ws.declarations(), ws.selection());
-    (found.into_iter().flatten())
-        .map(|unjudged| unjudged.message())
-        .collect()
-}
-
-/// A line the server logs to the client.
-struct Log {
-    level: MessageType,
-    text: String,
-}
-
-impl From<String> for Log {
-    /// A warning, as the server logs most of what it reports.
-    fn from(text: String) -> Self {
-        Self {
-            level: MessageType::WARNING,
-            text,
-        }
-    }
-}
-
-/// The warnings of `heki check` on the contract entries that match nothing in the project `ws`
-/// indexes and on the groups no contract uses (`lint.unmatched-contract-entries`), in the texts
-/// `heki check` uses. A folder that is not the project's root is a run over part of the project
-/// (`heki check` over a subdirectory), which judges none by default; a run whose checks fail, or
-/// a contract that does not compile, is logged by the checks.
-fn unmatched_entries(ws: &Workspace, folder: &Path) -> Vec<Log> {
-    let whole_project = ws.env.root.as_path() == folder;
-    if ws.check_failure().is_some() || !heki_rules::judges_unmatched(&ws.env.cfg, whole_project) {
-        return Vec::new();
-    }
-    let found =
-        heki_rules::unmatched_entries(&ws.env, ws.index(), ws.declarations(), ws.selection());
-    let groups = (ws.env.cfg.sources.unused_groups.iter()).map(heki_rules::unused_group_message);
-    // The level of `heki check`'s notice for the setting.
-    let level = match ws
-        .env
-        .cfg
-        .lint
-        .unmatched_contract_entries
-        .unwrap_or_default()
-    {
-        heki_env::UnmatchedEntries::Error => MessageType::ERROR,
-        _ => MessageType::WARNING,
-    };
-    groups
-        .chain(found.into_iter().flatten().map(|entry| entry.message()))
-        .map(|text| Log { level, text })
-        .collect()
-}
-
-/// The warnings of the Python environment a project took. The editor sends its interpreter to
-/// every project, so a project that reads no library types gets no warning about it.
-fn environment_warnings(python: &heki_env::environment::Selection) -> Vec<String> {
-    match python {
-        heki_env::environment::Selection::Off { .. } => Vec::new(),
-        selection => selection.warnings(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Doc, State, literal_glob_for};
+    use super::{Doc, State};
     use std::path::PathBuf;
     use std::sync::Arc;
     use tower_lsp::lsp_types::Url;
-
-    #[test]
-    fn literal_glob_keeps_a_backslash_where_it_is_a_name_character() {
-        for (path, want) in [
-            ("/p/a.toml", "/p/a.toml"),
-            ("/p/we\\ird.toml", "/p/we[\\]ird.toml"),
-            ("/p/a*b?[c]{d}", "/p/a[*]b[?][[]c][{]d[}]"),
-        ] {
-            assert_eq!(literal_glob_for(path, false), want);
-        }
-    }
-
-    #[test]
-    fn literal_glob_turns_a_backslash_into_a_separator_where_it_separates() {
-        for (path, want) in [
-            ("C:\\p\\a.toml", "C:/p/a.toml"),
-            ("C:\\p\\a*b.toml", "C:/p/a[*]b.toml"),
-        ] {
-            assert_eq!(literal_glob_for(path, true), want);
-        }
-    }
 
     #[test]
     fn snapshot_debouncing_captures_only_debouncing_docs_and_shares_text() {

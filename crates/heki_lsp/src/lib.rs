@@ -11,6 +11,7 @@
 pub mod convert;
 pub mod engine;
 pub mod server;
+mod watch;
 
 pub use engine::{
     CONFIG_FILES, EditOutcome, EngineError, EngineStats, Selectors, Source, Workspace,

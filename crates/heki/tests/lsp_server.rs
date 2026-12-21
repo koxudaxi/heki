@@ -4085,7 +4085,7 @@ fn lsp_code_action_preserves_published_related_locations_after_callee_debounces(
 }
 
 /// A retained debounce timer that rechecks an intermediate module propagates its invalidation
-/// to a caller whose own retained timer has not fired yet.
+/// to a caller regardless of which retained timer fires first.
 #[test]
 fn lsp_retained_timer_propagates_invalidation_to_caller_timer() {
     let mid_v1 = "def mid(url):\n    return url\n";
@@ -4094,31 +4094,40 @@ fn lsp_retained_timer_propagates_invalidation_to_caller_timer() {
     let top_v2 = "from pkg.mid import mid\n\n\nasync def handler(url):\n    return mid(url)\n";
     let leaf_blocking = "import requests\n\n\ndef work(url):\n    return requests.get(url)\n";
 
-    let p = Project::new("lsp_retained_timer_transitive");
-    p.write("pkg/__init__.py", "")
-        .write("pkg/mid.py", mid_v1)
-        .write("pkg/top.py", top_v1);
-    let mid = uri(&p.dir.join("pkg/mid.py"));
-    let top = uri(&p.dir.join("pkg/top.py"));
-    let leaf = uri_in(&p.dir, "pkg/leaf.py");
-    let mut lsp = ready_server(&p, json!({}));
+    for (name, edit_top_first) in [
+        ("lsp_retained_timer_mid_then_top", false),
+        ("lsp_retained_timer_top_then_mid", true),
+    ] {
+        let p = Project::new(name);
+        p.write("pkg/__init__.py", "")
+            .write("pkg/mid.py", mid_v1)
+            .write("pkg/top.py", top_v1);
+        let mid = uri(&p.dir.join("pkg/mid.py"));
+        let top = uri(&p.dir.join("pkg/top.py"));
+        let leaf = uri_in(&p.dir, "pkg/leaf.py");
+        let mut lsp = ready_server(&p, json!({}));
 
-    lsp.open(&mid, mid_v1);
-    lsp.open(&top, top_v1);
-    lsp.settle();
+        lsp.open(&mid, mid_v1);
+        lsp.open(&top, top_v1);
+        lsp.settle();
 
-    lsp.change(&mid, 2, mid_v2);
-    std::thread::sleep(std::time::Duration::from_millis(60));
-    lsp.change(&top, 2, top_v2);
-    lsp.notify(
-        "textDocument/didSave",
-        json!({"textDocument": {"uri": top}, "text": top_v2}),
-    );
-    lsp.open(&leaf, leaf_blocking);
+        if edit_top_first {
+            lsp.change(&top, 2, top_v2);
+            lsp.change(&mid, 2, mid_v2);
+        } else {
+            lsp.change(&mid, 2, mid_v2);
+            lsp.change(&top, 2, top_v2);
+        }
+        lsp.notify(
+            "textDocument/didSave",
+            json!({"textDocument": {"uri": top}, "text": top_v2}),
+        );
+        lsp.open(&leaf, leaf_blocking);
 
-    lsp.settle();
-    assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
-    lsp.stop(true);
+        lsp.settle();
+        assert_eq!(codes(&lsp.latest[&top]), ["EFF101"], "{name}");
+        lsp.stop(true);
+    }
 }
 
 /// Pending edits received before `initialized` are staged into `analyzed_docs` before the
@@ -4201,6 +4210,99 @@ fn lsp_adding_unrelated_workspace_folder_does_not_flush_existing_pending() {
         "workspace/didChangeWorkspaceFolders",
         json!({"event": {"added": [{"uri": root_b, "name": "proj_b"}], "removed": []}}),
     );
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&caller]), ["EFF101"]);
+    lsp.stop(true);
+}
+
+/// Transitive dependents queued when an intermediate module refreshes still attribute back to
+/// the original reverted leaf so closing the leaf clears the caller's stale diagnostic.
+#[test]
+fn lsp_close_of_reverted_leaf_flushes_transitive_caller_after_mid_open() {
+    let leaf_disk = "def broken(:\n";
+    let leaf_blocking = "from time import sleep\n";
+    let mid_text = "from pkg.leaf import sleep\n\n\ndef work():\n    sleep(1)\n";
+    let top_text = "from pkg.mid import work\n\n\nasync def handler():\n    work()\n";
+
+    let p = Project::new("lsp_close_reverted_leaf_transitive");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/leaf.py", leaf_disk)
+        .write("pkg/mid.py", mid_text)
+        .write("pkg/top.py", top_text);
+    let leaf = uri(&p.dir.join("pkg/leaf.py"));
+    let mid = uri(&p.dir.join("pkg/mid.py"));
+    let top = uri(&p.dir.join("pkg/top.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&leaf, leaf_blocking);
+    lsp.open(&top, top_text);
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": top}, "text": top_text}),
+    );
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
+
+    // Revert `leaf` to its invalid disk text, wait for debounce, open `mid`, then close `leaf`.
+    lsp.change(&leaf, 2, leaf_disk);
+    lsp.settle();
+    lsp.open(&mid, mid_text);
+    lsp.settle();
+    lsp.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": leaf}}),
+    );
+    lsp.settle();
+
+    assert_eq!(lsp.latest[&top], Vec::<Value>::new());
+    lsp.stop(true);
+}
+
+/// Adding a parent workspace folder while two files in an inner workspace are debouncing
+/// finishes refreshing the inner caller even when path order analyzes the caller first.
+#[test]
+fn lsp_adding_overlapping_parent_flushes_inner_debouncing_pair() {
+    let helper_clean = "def work(url):\n    return url\n";
+    let helper_blocking = "import requests\n\n\ndef work(url):\n    return requests.get(url)\n";
+    let caller_v1 =
+        "from pkg.helper import work\n\n\nasync def handler(url):\n    return work(url)\n";
+    let caller_v2 = format!("# edit\n{caller_v1}");
+
+    let p = Project::new("lsp_overlapping_parent_flushes_inner");
+    p.write("heki.toml", "")
+        .write("inner/heki.toml", "")
+        .write("inner/pkg/__init__.py", "")
+        .write("inner/pkg/caller.py", caller_v1)
+        .write("inner/pkg/helper.py", helper_clean);
+    let parent_root = uri(&p.dir);
+    let inner_root = uri(&p.dir.join("inner"));
+    let caller = uri(&p.dir.join("inner/pkg/caller.py"));
+    let helper = uri(&p.dir.join("inner/pkg/helper.py"));
+
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "workspaceFolders": [{"uri": inner_root, "name": "inner"}],
+            "capabilities": {"workspace": {"workspaceFolders": true}}
+        }),
+    );
+    lsp.notify("initialized", json!({}));
+    lsp.ready();
+
+    lsp.open(&caller, caller_v1);
+    lsp.open(&helper, helper_clean);
+    lsp.settle();
+    assert_eq!(lsp.latest[&caller], Vec::<Value>::new());
+
+    lsp.change(&helper, 2, helper_blocking);
+    lsp.change(&caller, 2, &caller_v2);
+    lsp.notify(
+        "workspace/didChangeWorkspaceFolders",
+        json!({"event": {"added": [{"uri": parent_root, "name": "parent"}], "removed": []}}),
+    );
+
     lsp.settle();
     assert_eq!(codes(&lsp.latest[&caller]), ["EFF101"]);
     lsp.stop(true);
