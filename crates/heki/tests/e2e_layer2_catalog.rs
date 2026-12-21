@@ -4724,16 +4724,314 @@ fn replacing_what_a_library_client_runs_leaves_no_exact_call() {
                 "import time\n\n\nclass Service:\n    def __enter__(self):\n        return self\n\n    def __exit__(self, *a):\n        return None\n\n    def fetch(self):\n        time.sleep(1)\n\n\nclass Quiet:\n    def fetch(self):\n        return None\n\n\ndef install(cls):\n    cls.__enter__ = lambda self: Quiet()\n\n\n\n\nasync def load():\n    with Service() as s:\n        return s.fetch()\n",
             )],
         ),
+        (
+            "an adapter stored in the container of an imported session",
+            false,
+            &[
+                (
+                    "app.py",
+                    "import requests\n\nfrom shared import session\n\n\nclass Off(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\nsession.adapters[\"https://\"] = Off()\n\n\nasync def fetch():\n    return session.get(\"https://example.org/\")\n",
+                ),
+                (
+                    "shared.py",
+                    "import requests\n\nsession = requests.Session()\n",
+                ),
+            ],
+        ),
+        (
+            "by an in-place operator on it",
+            false,
+            &[
+                (
+                    "app.py",
+                    "import requests\n\nfrom shared import session\n\n\nclass Off(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\nsession.adapters |= {\"https://\": Off()}\n\n\nasync def fetch():\n    return session.get(\"https://example.org/\")\n",
+                ),
+                (
+                    "shared.py",
+                    "import requests\n\nsession = requests.Session()\n",
+                ),
+            ],
+        ),
+        (
+            "the container handed to a helper",
+            false,
+            &[
+                (
+                    "app.py",
+                    "import requests\n\nfrom shared import session\n\n\nclass Off(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\ndef fill(table):\n    table[\"https://\"] = Off()\n\n\nfill(session.adapters)\n\n\nasync def fetch():\n    return session.get(\"https://example.org/\")\n",
+                ),
+                (
+                    "shared.py",
+                    "import requests\n\nsession = requests.Session()\n",
+                ),
+            ],
+        ),
+        (
+            "in the container of a session an imported object holds",
+            false,
+            &[
+                (
+                    "app.py",
+                    "import requests\n\nfrom shared import api\n\n\nclass Off(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\napi.session.adapters[\"https://\"] = Off()\n",
+                ),
+                (
+                    "shared.py",
+                    "import requests\n\n\nclass Api:\n    def __init__(self):\n        self.session = requests.Session()\n\n    async def fetch(self):\n        return self.session.get(\"https://example.org/\")\n\n\napi = Api()\n",
+                ),
+            ],
+        ),
+        (
+            "in the container of its own session",
+            false,
+            &[(
+                "app.py",
+                "import requests\n\n\nclass Off(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\nasync def fetch():\n    s = requests.Session()\n    s.adapters[\"https://\"] = Off()\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "one deleted from it",
+            false,
+            &[(
+                "app.py",
+                "import requests\n\n\nclass Off(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\nasync def fetch():\n    s = requests.Session()\n    del s.adapters[\"https://\"]\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "the container of its own session handed to a helper",
+            false,
+            &[(
+                "app.py",
+                "import requests\n\n\nclass Off(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\ndef fill(table):\n    table[\"https://\"] = Off()\n\n\nasync def fetch():\n    s = requests.Session()\n    fill(s.adapters)\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "the container only read",
+            true,
+            &[(
+                "app.py",
+                "import requests\n\n\nclass Off(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\nasync def fetch():\n    s = requests.Session()\n    print(len(s.adapters), list(s.adapters.items()))\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "in the container of an instance of a project subclass",
+            false,
+            &[(
+                "app.py",
+                "import requests\n\n\nclass Off(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\nclass Api(requests.Session):\n    \"\"\"A client.\"\"\"\n\n\nasync def fetch():\n    s = Api()\n    s.adapters[\"https://\"] = Off()\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "by a method of the subclass on its own container",
+            false,
+            &[(
+                "app.py",
+                "import requests\n\n\nclass Off(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\nclass Api(requests.Session):\n    \"\"\"A client.\"\"\"\n\n    def offline(self):\n        self.adapters.update({\"https://\": Off()})\n\n\nasync def fetch():\n    s = Api()\n    s.offline()\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        // A value of a library class may be an instance of a project subclass.
+        (
+            "by a method of a subclass, the call on a plain session",
+            false,
+            &[(
+                "app.py",
+                "import requests\n\n\nclass Off(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\nclass Api(requests.Session):\n    \"\"\"A client.\"\"\"\n\n    def offline(self):\n        self.adapters[\"https://\"] = Off()\n\n\nasync def fetch():\n    s = requests.Session()\n    pass\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "in the container of an imported instance of a project subclass",
+            false,
+            &[
+                (
+                    "app.py",
+                    "import requests\n\nfrom shared import s\n\n\nclass Off(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\ns.adapters[\"https://\"] = Off()\n",
+                ),
+                (
+                    "shared.py",
+                    "import requests\n\n\nclass Api(requests.Session):\n    \"\"\"A client.\"\"\"\n\n\ns = Api()\n\n\nasync def fetch():\n    return s.get(\"https://example.org/\")\n",
+                ),
+            ],
+        ),
+        (
+            "the container of a session an attribute holds handed to a helper",
+            false,
+            &[(
+                "app.py",
+                "import requests\n\n\nclass Off(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\ndef fill(table):\n    table[\"https://\"] = Off()\n\n\nclass Holder:\n    def __init__(self):\n        self.session = requests.Session()\n\n    def offline(self):\n        fill(self.session.adapters)\n\n    async def fetch(self):\n        return self.session.get(\"https://example.org/\")\n\n\napi = Holder()\napi.offline()\n",
+            )],
+        ),
+        (
+            "a header set on the session an attribute holds",
+            true,
+            &[(
+                "app.py",
+                "import requests\n\n\nclass Off(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\nclass Holder:\n    def __init__(self):\n        self.session = requests.Session()\n\n    def offline(self):\n        self.session.headers[\"a\"] = \"b\"\n\n    async def fetch(self):\n        return self.session.get(\"https://example.org/\")\n\n\napi = Holder()\napi.offline()\n",
+            )],
+        ),
+        (
+            "in an attribute of that name on a project class",
+            true,
+            &[(
+                "app.py",
+                "import requests\n\n\nclass Off(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\nclass Registry:\n    def __init__(self):\n        self.adapters = {}\n\n\nREG = Registry()\n\n\nasync def fetch():\n    s = requests.Session()\n    REG.adapters[\"a\"] = print\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "a transport stored among the mounts of a client",
+            false,
+            &[(
+                "app.py",
+                "import httpx\n\n\ndef use(client: httpx.Client):\n    client._mounts[httpx._utils.URLPattern(\"all://\")] = httpx.MockTransport(lambda r: httpx.Response(200))\n\n\nasync def fetch():\n    client = httpx.Client()\n    use(client)\n    return client.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "the transport of a client handed on",
+            true,
+            &[(
+                "app.py",
+                "import httpx\n\n\nSEEN = []\n\n\ndef keep(one):\n    SEEN.append(one)\n\n\ndef use(client):\n    keep(client._transport)\n\n\nasync def fetch():\n    return httpx.Client().get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "in the container of an object of no class",
+            false,
+            &[(
+                "app.py",
+                "import requests\n\n\nclass OfflineAdapter(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\ndef offline(session):\n    session.adapters[\"https://\"] = OfflineAdapter()\n\n\nasync def fetch():\n    session = requests.Session()\n    offline(session)\n    return session.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "on an instance of a project subclass under a name heki cannot read",
+            false,
+            &[(
+                "app.py",
+                "import sys\n\nsys.argv[1:] = [\"request\"]\nimport requests\n\n\nclass Api(requests.Session):\n    \"\"\"A client with a base address.\"\"\"\n\n\nasync def fetch():\n    s = Api()\n    setattr(s, sys.argv[1], lambda *a, **kw: requests.Response())\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "through a parameter annotated with the subclass",
+            false,
+            &[(
+                "app.py",
+                "import sys\n\nsys.argv[1:] = [\"request\"]\nimport requests\n\n\nclass Api(requests.Session):\n    \"\"\"A client with a base address.\"\"\"\n\n\ndef patch(target: Api, name, value):\n    setattr(target, name, value)\n\n\nasync def fetch():\n    s = Api()\n    patch(s, sys.argv[1], lambda *a, **kw: requests.Response())\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "on an imported instance of it",
+            false,
+            &[
+                (
+                    "app.py",
+                    "import sys\n\nsys.argv[1:] = [\"request\"]\nimport requests\n\nfrom shared import s\n\nsetattr(s, sys.argv[1], lambda *a, **kw: requests.Response())\n",
+                ),
+                (
+                    "shared.py",
+                    "import requests\n\n\nclass Api(requests.Session):\n    \"\"\"A client with a base address.\"\"\"\n\n\ns = Api()\n\n\nasync def fetch():\n    return s.get(\"https://example.org/\")\n",
+                ),
+            ],
+        ),
+        (
+            "in the namespace of an instance of it",
+            false,
+            &[(
+                "app.py",
+                "import sys\n\nsys.argv[1:] = [\"request\"]\nimport requests\n\n\nclass Api(requests.Session):\n    \"\"\"A client with a base address.\"\"\"\n\n\nasync def fetch():\n    s = Api()\n    vars(s)[sys.argv[1]] = lambda *a, **kw: requests.Response()\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "by an update of the namespace of an instance of it",
+            false,
+            &[(
+                "app.py",
+                "import sys\n\nsys.argv[1:] = [\"request\"]\nimport requests\n\n\nclass Api(requests.Session):\n    \"\"\"A client with a base address.\"\"\"\n\n\nasync def fetch():\n    s = Api()\n    vars(s).update({sys.argv[1]: lambda *a, **kw: requests.Response()})\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "by a union into the namespace of an instance of it",
+            false,
+            &[(
+                "app.py",
+                "import sys\n\nsys.argv[1:] = [\"request\"]\nimport requests\n\n\nclass Api(requests.Session):\n    \"\"\"A client with a base address.\"\"\"\n\n\nasync def fetch():\n    s = Api()\n    ns = vars(s)\n    ns |= {sys.argv[1]: lambda *a, **kw: requests.Response()}\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "under a name whose constant start a method it runs has, on an instance of it",
+            false,
+            &[(
+                "app.py",
+                "import sys\n\nsys.argv[1:] = [\"request\"]\nimport requests\n\n\nclass Api(requests.Session):\n    \"\"\"A client with a base address.\"\"\"\n\n\nasync def fetch():\n    s = Api()\n    setattr(s, f\"re{sys.argv[1][2:]}\", lambda *a, **kw: requests.Response())\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "nowhere, the constant start of the name is that of no method it runs",
+            true,
+            &[(
+                "app.py",
+                "import sys\n\nsys.argv[1:] = [\"request\"]\nimport requests\n\n\nclass Api(requests.Session):\n    \"\"\"A client with a base address.\"\"\"\n\n\nasync def fetch():\n    s = Api()\n    setattr(s, f\"meta_{sys.argv[1]}\", lambda *a, **kw: requests.Response())\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "nowhere, neither does the name stored in the namespace start so",
+            true,
+            &[(
+                "app.py",
+                "import sys\n\nsys.argv[1:] = [\"request\"]\nimport requests\n\n\nclass Api(requests.Session):\n    \"\"\"A client with a base address.\"\"\"\n\n\nasync def fetch():\n    s = Api()\n    vars(s)[f\"meta_{sys.argv[1]}\"] = lambda *a, **kw: requests.Response()\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "in the namespace of an instance of the library class",
+            false,
+            &[(
+                "app.py",
+                "import sys\n\nsys.argv[1:] = [\"request\"]\nimport requests\n\n\nclass Api(requests.Session):\n    \"\"\"A client with a base address.\"\"\"\n\n\nasync def fetch():\n    s = requests.Session()\n    vars(s)[sys.argv[1]] = lambda *a, **kw: requests.Response()\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "nowhere, the namespace of an instance of it is read",
+            true,
+            &[(
+                "app.py",
+                "import sys\n\nsys.argv[1:] = [\"request\"]\nimport requests\n\n\nclass Api(requests.Session):\n    \"\"\"A client with a base address.\"\"\"\n\n\nasync def fetch():\n    s = Api()\n    dict(vars(s)).get(sys.argv[1])\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "by the subclass on its own `self`",
+            true,
+            &[(
+                "app.py",
+                "import sys\n\nsys.argv[1:] = [\"request\"]\nimport requests\n\n\nclass Api(requests.Session):\n    def __init__(self, **options):\n        super().__init__()\n        for name, value in options.items():\n            setattr(self, name, value)\n\n\nasync def fetch():\n    s = Api(timeout=3)\n    pass\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        // A value of a library class may be an instance of a project subclass.
+        (
+            "on an instance of it, the call on a plain session",
+            false,
+            &[(
+                "app.py",
+                "import sys\n\nsys.argv[1:] = [\"request\"]\nimport requests\n\n\nclass Api(requests.Session):\n    \"\"\"A client with a base address.\"\"\"\n\n\nsetattr(Api(), sys.argv[1], lambda *a, **kw: requests.Response())\n\n\nasync def fetch():\n    s = requests.Session()\n    pass\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "under the names another instance of it has",
+            true,
+            &[(
+                "app.py",
+                "import sys\n\nsys.argv[1:] = [\"request\"]\nimport requests\n\n\nclass Api(requests.Session):\n    \"\"\"A client with a base address.\"\"\"\n\n\nasync def fetch():\n    s = Api()\n    t = Api()\n    for name, value in vars(s).items():\n        setattr(t, name, value)\n    return t.get(\"https://example.org/\")\n",
+            )],
+        ),
     ];
+    let mut wrong = Vec::new();
     for (i, (shape, exact, files)) in shapes.iter().enumerate() {
         let found = check_files(&format!("cat_client_replaced_by_{i}"), files, "EFF101");
-        let codes: Vec<&str> = found.iter().map(|d| d.2.as_str()).collect();
+        let codes: Vec<String> = found.into_iter().map(|d| d.2).collect();
         let expected = match exact {
             true => "EFF101",
             false => "EFF101 [heuristic]",
         };
-        assert_eq!(codes, vec![expected], "{shape}");
+        if codes != [expected] {
+            wrong.push((shape, codes));
+        }
     }
+    assert_eq!(wrong, vec![]);
     let call = "import httpx\nimport requests\n\nfrom shared import session\n\n\nasync def fetch():\n    return session.get(\"https://example.org/\")\n\n\nasync def load():\n    return httpx.Client().get(\"https://example.org/\")\n";
     let shared = "import requests\n\nsession = requests.Session()\n";
     let patched = "import httpx\nimport requests\n\nfrom shared import session\n\n\nclass Holder:\n    handle_request = None\n\n\ndef fake(*args, **kwargs):\n    return None\n\n\ndef install(cls):\n    cls.__init__ = fake\n\n\ndef offline(transport: Holder):\n    transport.handle_request = fake\n\n\nsession.request = fake\nrequests.Session.get = fake\ninstall(httpx.Client)\noffline(httpx.HTTPTransport())\n";

@@ -1272,8 +1272,10 @@ pub struct StoresElsewhere {
     /// instance of it or of a subclass. It constructs one
     /// passing an argument a case of the library constructor's row tests to pick the state
     /// (`Offline(transport=...)` of a subclass of `httpx.Client`), or unpacking arguments that
-    /// may, or calls a catalog method setting the state on one
-    /// (`heki_kb::EcosystemEntry::sets_receiver_state`: `session.mount(prefix, adapter)`).
+    /// may, calls a catalog method setting the state on one
+    /// (`heki_kb::EcosystemEntry::sets_receiver_state`: `session.mount(prefix, adapter)`), or
+    /// changes or hands on the container the state is kept in
+    /// (`heki_kb::keeping_delegates_in`: `session.adapters[prefix] = adapter`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub state_set_on: BTreeSet<String>,
     /// The globals of project modules, by fqn, on whose object it calls a catalog method that
@@ -1332,7 +1334,8 @@ pub struct HookSite {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum StoreTie {
     /// The class object of one of these project classes, by fqn, or of a subclass: a class's
-    /// name, `cls` of a class method, a value annotated `type[C]`.
+    /// name, `cls` of a class method, a value annotated `type[C]`. For `*`, an instance of one
+    /// of them other than a method's own `self`.
     Classes(Vec<String>),
     /// The function's own parameter at this position, by the function's fqn, or the class of it
     /// (`type(client)`): what the project hands it.
@@ -15504,7 +15507,8 @@ impl ProjectDecls {
     /// whose class has the MRO `mro` (R3): a project class before the library class binds a
     /// name of [`EffectiveEcosystemKb::replaceable_names`] (Django's `Manager.get_queryset`, `QuerySet._fetch_all`,
     /// the `__init__` of a subclass of `httpx.Client`), in its body or methods or by a store
-    /// elsewhere, also through an instance of it ([`Self::bound_on_instances`]), a project
+    /// elsewhere, also through an instance of it ([`Self::bound_on_instances`]) or under a name
+    /// heki cannot read ([`Self::unnamed_on_instances`]), a project
     /// function decorating it binds its name to another object ([`Self::decorator_result`]), a
     /// decorator heki does not follow hands such a class to project code and a store through a
     /// value that may be a class object binds one of the names ([`Self::decorated_unfollowed`]),
@@ -15535,12 +15539,17 @@ impl ProjectDecls {
         if self.bound_on_library_class(library, method, asker) {
             return true;
         }
+        let before = &mro[..mro.iter().position(|c| c == library).unwrap_or(mro.len())];
+        let own = before.iter().filter(|c| self.is_project_class(c));
         let names = kb.replaceable_names(symbol);
+        // A name heki cannot read, stored on an instance, may be the method's own.
+        let looked_up: Vec<&str> = names.iter().copied().chain([method]).collect();
+        if (own.clone()).any(|c| self.unnamed_on_instances(c, &looked_up, asker)) {
+            return true;
+        }
         if names.is_empty() {
             return false;
         }
-        let before = &mro[..mro.iter().position(|c| c == library).unwrap_or(mro.len())];
-        let own = before.iter().filter(|c| self.is_project_class(c));
         let binds = |c: &String| {
             self.read(|k| k.note(KeyKind::ClassFact, c));
             self.class(c)
