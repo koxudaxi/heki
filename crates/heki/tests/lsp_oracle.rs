@@ -12880,13 +12880,13 @@ fn steps_mut110() -> Vec<Step> {
             vec![Action::Save("pkg/ro/callers.py", callers_mutable)],
         )
         .absent(&[("pkg/ro/callers.py", "MUT110")])
-        .cutoff(),
+        .contained(),
         Step::new(
             "the callers' parameters are read-only again",
             vec![save("pkg/ro/callers.py", RO_CALLERS)],
         )
         .present(&[("pkg/ro/callers.py", "MUT110")])
-        .cutoff(),
+        .contained(),
         Step::new(
             "the helper's parameters are annotated mutable: the type checker reports the arguments",
             vec![Action::Save("pkg/ro/helpers.py", helpers_mutable)],
@@ -16516,13 +16516,13 @@ fn steps_attribute_types() -> Vec<Step> {
             )],
         )
         .absent(&[("pkg/llm_view.py", "EFF101")])
-        .cutoff(),
+        .contained(),
         Step::new(
             "it reads the module's client again",
             vec![save("pkg/llm_view.py", LLM_VIEW)],
         )
         .present(&[("pkg/llm_view.py", "EFF101")])
-        .cutoff(),
+        .contained(),
     ]
 }
 
@@ -16946,13 +16946,13 @@ fn steps_relocations() -> Vec<Step> {
             )],
         )
         .reported("pkg/picked.py", &[(10, "MUT121"), (17, "MUT121")])
-        .cutoff(),
+        .contained(),
         Step::new(
             "the class is as it was",
             vec![save("pkg/picked.py", PICKED)],
         )
         .reported("pkg/picked.py", &[(8, "MUT121"), (15, "MUT121")])
-        .cutoff(),
+        .contained(),
     ]
 }
 

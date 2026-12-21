@@ -1975,8 +1975,7 @@ fn lsp_save_flushes_debouncing_callee_edit_before_analyzing_caller() {
     let mid_clean = "from pkg.low import fetch\n\n\ndef helper(url):\n    return fetch(url)\n";
     let top_v1 =
         "from pkg.mid import helper\n\n\nasync def handler(url):\n    return helper(url)\n";
-    let top_v2 = "from pkg.mid import helper\n\n\nasync def handler(url):\n    # first save\n    return helper(url)\n";
-    let top_v3 = "from pkg.mid import helper\n\n\nasync def handler(url):\n    # saved inside debounce\n    return helper(url)\n";
+    let top_v2 = "from pkg.mid import helper\n\n\nasync def handler(url):\n    # saved\n    return helper(url)\n";
 
     let p = Project::new("lsp_debounce_callee_clear");
     p.write("pkg/__init__.py", "")
@@ -1998,19 +1997,18 @@ fn lsp_save_flushes_debouncing_callee_edit_before_analyzing_caller() {
     lsp.settle();
     assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
 
-    // Edit `mid.py` without saving it, then immediately edit and save `top.py` inside the
-    // debounce window.
+    // Edit `mid.py` in memory only (not written to disk or saved), then save `top.py`
+    // immediately without scheduling a competing debounce timer on `top.py`.
     lsp.change(&mid, 2, mid_clean);
-    p.write("pkg/mid.py", mid_clean);
-    lsp.change(&top, 3, top_v3);
-    p.write("pkg/top.py", top_v3);
     lsp.notify(
         "textDocument/didSave",
-        json!({"textDocument": {"uri": top}, "text": top_v3}),
+        json!({"textDocument": {"uri": top}, "text": top_v2}),
     );
     lsp.settle();
     assert_eq!(lsp.latest[&top], Vec::<Value>::new());
     assert_eq!(lsp.latest[&mid], Vec::<Value>::new());
+
+    p.write("pkg/mid.py", mid_clean);
     let (code, stdout, stderr) = p.check(&[]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     lsp.stop(true);
@@ -2023,36 +2021,35 @@ fn lsp_save_flushes_debouncing_two_hop_callee_before_analyzing_caller() {
     let low_blocking = "import requests\n\n\ndef fetch(url):\n    return requests.get(url)\n";
     let low_clean = "def fetch(url):\n    return url\n";
     let mid_text = "from pkg.low import fetch\n\n\ndef helper(url):\n    return fetch(url)\n";
-    let top_v1 =
+    let top_text =
         "from pkg.mid import helper\n\n\nasync def handler(url):\n    return helper(url)\n";
-    let top_v2 = "from pkg.mid import helper\n\n\nasync def handler(url):\n    # saved inside debounce\n    return helper(url)\n";
 
     let p = Project::new("lsp_debounce_two_hop");
     p.write("pkg/__init__.py", "")
         .write("pkg/low.py", low_blocking)
         .write("pkg/mid.py", mid_text)
-        .write("pkg/top.py", top_v1);
+        .write("pkg/top.py", top_text);
     let low = uri(&p.dir.join("pkg/low.py"));
     let top = uri(&p.dir.join("pkg/top.py"));
     let mut lsp = ready_server(&p, json!({}));
 
     lsp.open(&low, low_blocking);
-    lsp.open(&top, top_v1);
+    lsp.open(&top, top_text);
     lsp.settle();
     assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
 
-    // Edit `low.py` without saving it, leaving `mid.py` untouched, then immediately edit and
-    // save `top.py` inside the debounce window.
+    // Edit `low.py` in memory only, leaving `mid.py` untouched, then save `top.py`
+    // immediately without scheduling a debounce timer on `top.py`.
     lsp.change(&low, 2, low_clean);
-    p.write("pkg/low.py", low_clean);
-    lsp.change(&top, 2, top_v2);
-    p.write("pkg/top.py", top_v2);
     lsp.notify(
         "textDocument/didSave",
-        json!({"textDocument": {"uri": top}, "text": top_v2}),
+        json!({"textDocument": {"uri": top}, "text": top_text}),
     );
     lsp.settle();
     assert_eq!(lsp.latest[&top], Vec::<Value>::new());
+    assert_eq!(lsp.latest[&low], Vec::<Value>::new());
+
+    p.write("pkg/low.py", low_clean);
     let (code, stdout, stderr) = p.check(&[]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     lsp.stop(true);
@@ -2065,38 +2062,75 @@ fn lsp_save_flushes_debouncing_callee_that_starts_blocking() {
     let low_clean = "def fetch(url):\n    return url\n";
     let mid_clean = "from pkg.low import fetch\n\n\ndef helper(url):\n    return fetch(url)\n";
     let mid_blocking = "import requests\n\n\ndef helper(url):\n    return requests.get(url)\n";
-    let top_v1 =
+    let top_text =
         "from pkg.mid import helper\n\n\nasync def handler(url):\n    return helper(url)\n";
-    let top_v2 = "from pkg.mid import helper\n\n\nasync def handler(url):\n    # saved inside debounce\n    return helper(url)\n";
 
     let p = Project::new("lsp_debounce_callee_blocks");
     p.write("pkg/__init__.py", "")
         .write("pkg/low.py", low_clean)
         .write("pkg/mid.py", mid_clean)
-        .write("pkg/top.py", top_v1);
+        .write("pkg/top.py", top_text);
     let mid = uri(&p.dir.join("pkg/mid.py"));
     let top = uri(&p.dir.join("pkg/top.py"));
     let mut lsp = ready_server(&p, json!({}));
 
     lsp.open(&mid, mid_clean);
-    lsp.open(&top, top_v1);
+    lsp.open(&top, top_text);
     lsp.settle();
     assert_eq!(lsp.latest[&top], Vec::<Value>::new());
 
-    // Introduce a blocking call in `mid.py` without saving it, then immediately edit and save
-    // `top.py` inside the debounce window.
+    // Introduce a blocking call in `mid.py` in memory only, then save `top.py` immediately
+    // without scheduling a debounce timer on `top.py`.
     lsp.change(&mid, 2, mid_blocking);
-    p.write("pkg/mid.py", mid_blocking);
-    lsp.change(&top, 2, top_v2);
-    p.write("pkg/top.py", top_v2);
     lsp.notify(
         "textDocument/didSave",
-        json!({"textDocument": {"uri": top}, "text": top_v2}),
+        json!({"textDocument": {"uri": top}, "text": top_text}),
     );
     lsp.settle();
     assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
+
+    p.write("pkg/mid.py", mid_blocking);
     let (code, stdout, stderr) = p.check(&[]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(stdout.contains("EFF101"), "{stdout}");
+    lsp.stop(true);
+}
+
+/// A save only flushes debouncing edits received before it: a later `didOpen` of a new helper
+/// followed by a `didChange` of its caller is not pulled ahead of the `didOpen` by earlier
+/// saves still waiting for their analysis turn.
+#[test]
+fn lsp_save_does_not_flush_edits_received_after_it() {
+    let caller_initial = "async def handler():\n    return 1\n";
+    let caller_updated = "from pkg.helper import wait\n\n\nasync def handler():\n    wait()\n";
+    let helper_blocking = "import time\n\n\ndef wait():\n    time.sleep(1)\n";
+
+    let p = Project::new("lsp_debounce_message_order");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/unrelated.py", "x = 0\n")
+        .write("pkg/caller.py", caller_initial);
+    let unrelated = uri(&p.dir.join("pkg/unrelated.py"));
+    let caller = uri(&p.dir.join("pkg/caller.py"));
+    let helper = uri_in(&p.dir, "pkg/helper.py");
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&unrelated, "x = 0\n");
+    lsp.open(&caller, caller_initial);
+    lsp.settle();
+    assert_eq!(lsp.latest[&caller], Vec::<Value>::new());
+
+    // Queue saves ahead of the new helper and caller edit so earlier saves are still waiting
+    // for the analysis turn when `didOpen(helper)` and `didChange(caller)` arrive.
+    for i in 1..=24 {
+        lsp.notify(
+            "textDocument/didSave",
+            json!({"textDocument": {"uri": unrelated}, "text": format!("x = {i}\n")}),
+        );
+    }
+    lsp.open(&helper, helper_blocking);
+    lsp.change(&caller, 2, caller_updated);
+
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&caller]), ["EFF101"]);
     lsp.stop(true);
 }

@@ -593,17 +593,36 @@ impl State {
         }
     }
 
-    /// Analyze every document still waiting for its debounce delay (other than those `skip`
-    /// names) so their summaries enter the index before a save, watched-file change, or close.
-    fn flush_debouncing(&mut self, skip: impl Fn(&Path) -> bool, loaded: &[usize]) -> Vec<Publish> {
+    /// Capture every document currently waiting for its debounce delay together with its
+    /// generation, so a triggering notification only flushes edits received before it.
+    fn snapshot_debouncing(&self) -> Vec<(PathBuf, u64)> {
+        self.debouncing
+            .iter()
+            .filter_map(|p| Some((p.clone(), *self.generation.get(p)?)))
+            .collect()
+    }
+
+    /// Analyze every document from `snapshot` whose debounced edit is still pending (other than
+    /// those `skip` names) so their summaries enter the index before a save, watched-file change,
+    /// or close runs. Edits received after `snapshot` was taken keep their own debounce timer.
+    fn flush_debouncing(
+        &mut self,
+        snapshot: &[(PathBuf, u64)],
+        skip: impl Fn(&Path) -> bool,
+        loaded: &[usize],
+    ) -> Vec<Publish> {
         let mut pubs = Vec::new();
-        for path in std::mem::take(&mut self.debouncing) {
-            *self.generation.entry(path.clone()).or_default() += 1;
-            if skip(&path) {
+        for (path, expected_gen) in snapshot {
+            if self.generation.get(path) != Some(expected_gen) || !self.debouncing.contains(path) {
                 continue;
             }
-            if let Some(text) = self.docs.get(&path).map(|d| d.text.clone()) {
-                pubs.extend(self.reanalyze_except(&path, &text, loaded));
+            self.debouncing.remove(path);
+            *self.generation.entry(path.clone()).or_default() += 1;
+            if skip(path) {
+                continue;
+            }
+            if let Some(text) = self.docs.get(path).map(|d| d.text.clone()) {
+                pubs.extend(self.reanalyze_except(path, &text, loaded));
             }
         }
         pubs
@@ -611,7 +630,7 @@ impl State {
 
     /// A document was saved: the folders whose module layout the save switched are loaded
     /// again, the others re-analyze it, then every queued file.
-    fn saved(&mut self, path: &Path) -> (Vec<Publish>, Vec<Log>) {
+    fn saved(&mut self, path: &Path, debouncing: &[(PathBuf, u64)]) -> (Vec<Publish>, Vec<Log>) {
         let (mut pubs, mut errors) = (Vec::new(), Vec::new());
         let loaded: Vec<usize> = (0..self.folders.len())
             .filter(|&i| self.folders[i].layout_changed(&self.deleted))
@@ -624,7 +643,7 @@ impl State {
         let Some(text) = self.text_of(path) else {
             return (pubs, errors);
         };
-        pubs.extend(self.flush_debouncing(|p| p == path, &loaded));
+        pubs.extend(self.flush_debouncing(debouncing, |p| p == path, &loaded));
         pubs.extend(self.reanalyze_except(path, &text, &loaded));
         self.note_data_directories();
         pubs.extend(self.flush_pending());
@@ -637,7 +656,11 @@ impl State {
     /// like a saved document (an open document with its own text), one that cannot be read is
     /// a module heki knows nothing about, a deleted one leaves the project; then everything they
     /// affect is re-analyzed.
-    fn files_changed(&mut self, changes: Vec<FileEvent>) -> (Vec<Publish>, Vec<Log>) {
+    fn files_changed(
+        &mut self,
+        changes: Vec<FileEvent>,
+        debouncing: &[(PathBuf, u64)],
+    ) -> (Vec<Publish>, Vec<Log>) {
         let changes: Vec<(PathBuf, FileChangeType)> = changes
             .into_iter()
             .filter_map(|c| Some((path_of(&c.uri)?, c.typ)))
@@ -683,7 +706,7 @@ impl State {
             .collect();
         if !active.is_empty() {
             let changing: FxHashSet<&Path> = active.iter().map(|(p, _)| p.as_path()).collect();
-            pubs.extend(self.flush_debouncing(|p| changing.contains(p), &loaded));
+            pubs.extend(self.flush_debouncing(debouncing, |p| changing.contains(p), &loaded));
         }
         for (path, folders) in active {
             match self.source_of(&path) {
@@ -820,7 +843,13 @@ impl State {
     /// read, or leaves the project when it is not on the disk or a Deleted event reported it,
     /// and so is everything that affects. The document's diagnostics leave with it, except the
     /// report of a disk text that is not text in its encoding, which `heki check` shows too.
-    fn closed(&mut self, path: &Path, uri: Url, was_open: bool) -> (Vec<Publish>, Vec<Log>) {
+    fn closed(
+        &mut self,
+        path: &Path,
+        uri: Url,
+        was_open: bool,
+        debouncing: &[(PathBuf, u64)],
+    ) -> (Vec<Publish>, Vec<Log>) {
         let mut pubs = Vec::new();
         let disk = self.source_of(path);
         let report = (owner(&self.folders, path))
@@ -863,7 +892,7 @@ impl State {
             }
         }
         if queued {
-            pubs.extend(self.flush_debouncing(|_| false, &[]));
+            pubs.extend(self.flush_debouncing(debouncing, |_| false, &[]));
             self.note_data_directories();
             pubs.extend(self.flush_pending());
         }
@@ -1403,24 +1432,26 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return;
         };
-        {
+        let debouncing = {
             let mut st = lock(&self.state);
             // The editor wrote the file.
             st.deleted.remove(&path);
             if let (Some(text), Some(doc)) = (params.text, st.docs.get_mut(&path)) {
                 doc.text = text;
             }
-        }
+            st.snapshot_debouncing()
+        };
         let ((pubs, errors), gate) =
-            Self::publishing(&work, &self.state, move |st| st.saved(&path)).await;
+            Self::publishing(&work, &self.state, move |st| st.saved(&path, &debouncing)).await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
         self.watch_loaded_files();
     }
 
     async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
         let work = Work::start(&self.activity);
+        let debouncing = lock(&self.state).snapshot_debouncing();
         let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
-            st.files_changed(params.changes)
+            st.files_changed(params.changes, &debouncing)
         })
         .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
@@ -1444,14 +1475,15 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return;
         };
-        let was_open = {
+        let (was_open, debouncing) = {
             let mut st = lock(&self.state);
             st.clear_debounce(&path);
-            st.docs.remove(&path).is_some()
+            let was_open = st.docs.remove(&path).is_some();
+            (was_open, st.snapshot_debouncing())
         };
         let uri = params.text_document.uri;
         let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
-            st.closed(&path, uri, was_open)
+            st.closed(&path, uri, was_open, &debouncing)
         })
         .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
