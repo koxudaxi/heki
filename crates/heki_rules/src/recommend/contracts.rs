@@ -21,7 +21,9 @@
 //! judges each block as one table ([`Section::judge_verified`]).
 
 use super::block::{ProposedContract, set_keys};
-use super::scopes;
+use super::scopes::{
+    self, body_reaches_no_blocking_call, body_reads_no_environment, is_module_body,
+};
 use super::{LeftOut, MAX_EXAMPLES, MAX_LISTED, RunLabel};
 use crate::census::{Accesses, AttributeUse, Census, Chain, ModuleUse};
 use crate::contracts::{Declared, Wall};
@@ -413,24 +415,19 @@ impl Entry {
         }
     }
 
-    fn is_ambiguous(&self, cfg: &HekiConfig, decls: &ProjectDecls) -> bool {
-        let mut only = HekiConfig::default();
-        match self {
-            Self::Write(_) => only
-                .write_owners_defaults
-                .clone_from(&cfg.write_owners_defaults),
-            Self::Read(_) => only
-                .read_owners_defaults
-                .clone_from(&cfg.read_owners_defaults),
-            Self::Call(_) => only
-                .call_owners_defaults
-                .clone_from(&cfg.call_owners_defaults),
-            Self::Boundary(_) => only
-                .effect_boundaries_defaults
-                .clone_from(&cfg.effect_boundaries_defaults),
+    fn is_ambiguous(&self, filter: &mut scopes::AmbiguityFilter<'_>) -> bool {
+        let empty = match self {
+            Self::Write(e) => e.allowed_writers.is_empty(),
+            Self::Read(e) => e.allowed_readers.is_empty(),
+            Self::Call(e) => e.allowed_callers.is_empty(),
+            Self::Boundary(_) => false,
+        };
+        if filter.defaults_ambiguous(self.kind(), empty) {
+            return true;
         }
-        self.declare_in(&mut only);
-        crate::unmatched::ambiguous_entry(&only, decls, None).is_err()
+        let mut only = HekiConfig::default();
+        self.push_raw(&mut only);
+        filter.own_ambiguous(&only)
     }
 
     fn set_name(&mut self, name: String) {
@@ -563,6 +560,15 @@ impl Entry {
             Self::Read(e) => report(&e.unresolved),
             Self::Call(e) => report(&e.unresolved),
             Self::Boundary(_) => false,
+        }
+    }
+
+    fn push_raw(&self, cfg: &mut HekiConfig) {
+        match self {
+            Self::Write(e) => cfg.write_owners.push(e.clone()),
+            Self::Read(e) => cfg.read_owners.push(e.clone()),
+            Self::Call(e) => cfg.call_owners.push(e.clone()),
+            Self::Boundary(e) => cfg.effect_boundaries.push(e.clone()),
         }
     }
 
@@ -1060,8 +1066,9 @@ pub(super) fn generate(
         ..Generated::default()
     };
     let mut taken_of: FxHashMap<ContractKind, FxHashSet<String>> = FxHashMap::default();
+    let mut ambiguity = scopes::AmbiguityFilter::new(cfg, &decls);
     for ((kind, wall), mut candidates) in by_kind {
-        candidates.retain(|c| !c.entry.is_ambiguous(cfg, &decls));
+        candidates.retain(|c| !c.entry.is_ambiguous(&mut ambiguity));
         candidates.sort_by(|a, b| (a.rank, &a.shown).cmp(&(b.rank, &b.shown)));
         let cap = match kind {
             ContractKind::WriteOwners => MAX_CANDIDATES.saturating_sub(cfg.write_owners.len()),
@@ -1621,23 +1628,6 @@ impl Wall {
             }
         }
     }
-}
-
-/// Whether `function` is a module body (`<module>`), which a scope names only by that name.
-fn is_module_body(function: &FuncKey) -> bool {
-    function.qualname == "<module>"
-}
-
-/// Whether the body of module `m` reaches no read of the environment as the module is imported:
-/// a wall against reading it holds the body too ([`scopes::scope_patterns`]).
-fn body_reads_no_environment(m: &&ModuleUse<'_>) -> bool {
-    !m.environment.iter().any(|f| is_module_body(f))
-}
-
-/// Whether the body of module `m` reaches no blocking call as the module is imported: a wall
-/// against blocking calls holds the body too ([`scopes::scope_patterns`]).
-fn body_reaches_no_blocking_call(m: &&ModuleUse<'_>) -> bool {
-    !m.body_blocking
 }
 
 impl<'a> Walls<'a> {

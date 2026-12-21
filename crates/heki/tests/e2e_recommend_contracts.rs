@@ -3277,6 +3277,33 @@ fn a_candidate_inheriting_an_ambiguous_default_is_left_out() {
         contracts_of(&report, "effect-boundaries").is_empty(),
         "{report:#}"
     );
+    // An ambiguous default `allowed-writers` drops only a candidate that leaves it empty.
+    p.write(
+        "heki.toml",
+        "[write-owners-defaults]\nallowed-writers = [\"pkg.util\"]\n",
+    )
+    .write(
+        "pkg/models.py",
+        "class Box:\n    def __init__(self):\n        self.fixed = 1\n        self.items = []\n\n\n\
+         def push(b: Box, x):\n    b.items.append(x)\n",
+    )
+    .write(
+        "pkg/r1.py",
+        "from pkg.models import Box\n\n\ndef read(b: Box):\n    return b.fixed, b.items\n",
+    )
+    .write(
+        "pkg/r2.py",
+        "from pkg.models import Box\n\n\ndef read(b: Box):\n    return b.fixed, b.items\n",
+    );
+    let report = recommend_json(&p, &[]);
+    let writes = contracts_of(&report, "write-owners");
+    assert_eq!(writes.len(), 1, "{report:#}");
+    assert_eq!(writes[0]["candidates"], json!(1), "{report:#}");
+    assert_eq!(
+        writes[0]["entry"]["allowed-writers"],
+        json!(["pkg.models"]),
+        "{report:#}"
+    );
 }
 
 #[test]
