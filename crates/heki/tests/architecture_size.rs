@@ -22,7 +22,7 @@ const STRUCT_FIELD_LIMITS: &[(&str, &str, usize)] = &[
     ("crates/heki_effect/src/lib.rs", "CallSite", 52),
     ("crates/heki_effect/src/resolver.rs", "ProjectDecls", 68),
     ("crates/heki_effect/src/resolver.rs", "ModuleDecls", 65),
-    ("crates/heki_effect/src/resolver.rs", "ClassDecl", 66),
+    ("crates/heki_effect/src/resolver.rs", "ClassDecl", 65),
     ("crates/heki_effect/src/resolver.rs", "FunctionDecl", 45),
 ];
 

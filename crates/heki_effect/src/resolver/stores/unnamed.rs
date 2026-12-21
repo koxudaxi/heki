@@ -13,9 +13,91 @@ use super::super::{
     Asker, KeyKind, ModuleDecls, ProjectDecls, TypeCtx, binding, names_in_one, tables,
 };
 use super::{
-    CLASS_FIRST_METHODS, HandedClasses, Handovers, ParamStores, Ty, any_module_key, handed_to,
-    outside_project, sees, untyped_key,
+    AttrName, AttrOp, CLASS_FIRST_METHODS, HandedClasses, Handovers, ParamStores, Ty,
+    any_module_key, handed_to, outside_project, raw_attr_op, sees, untyped_key,
 };
+
+/// The name a store binds: one replacing the namespace or the class (`__dict__`, `__class__`)
+/// stores every attribute, whichever spelling stores it.
+fn replacing_all(name: AttrName<'_>) -> AttrName<'_> {
+    let replaces = |n: &str| n == "__dict__" || n == "__class__";
+    match name {
+        AttrName::Named(n) if replaces(&n) => AttrName::Unknown,
+        AttrName::OneOf(names) if names.iter().any(|n| replaces(n)) => AttrName::Unknown,
+        name => name,
+    }
+}
+
+fn finish_attr_op<'f>(op: AttrOp<'f>) -> Option<AttrOp<'f>> {
+    match op {
+        AttrOp::Store {
+            obj,
+            name,
+            value,
+            guarded,
+        } => Some(AttrOp::Store {
+            obj,
+            name: replacing_all(name),
+            value,
+            guarded,
+        }),
+        op => Some(op),
+    }
+}
+
+pub(crate) fn attr_op<'f, 'v>(
+    kind: &'f InstKind,
+    val: impl Fn(VarId) -> Option<&'v super::super::Val>,
+    named: impl Fn(VarId) -> AttrName<'static>,
+) -> Option<AttrOp<'f>> {
+    finish_attr_op(raw_attr_op(kind, val, named)?)
+}
+
+/// [`attr_op`] for Advisory resolution under R1: skips non-module `__class__` stores and
+/// deletions (including within finite `OneOf` name sets) before [`replacing_all`] widens
+/// `__class__` to [`AttrName::Unknown`]. Project module `__class__` stores
+/// (`sys.modules[__name__].__class__ = _Module`) remain tracked so `IMP107` reads `binds_unnamed`.
+pub(in super::super) fn advisory_attr_op<'f, 'v>(
+    kind: &'f InstKind,
+    val: impl Fn(VarId) -> Option<&'v super::super::Val>,
+    named: impl Fn(VarId) -> AttrName<'static>,
+    is_module: impl Fn(VarId) -> bool,
+) -> Option<AttrOp<'f>> {
+    let drop_class = |obj: VarId, name: AttrName<'f>, allow_module: bool| -> Option<AttrName<'f>> {
+        if allow_module && is_module(obj) {
+            return Some(name);
+        }
+        match name {
+            AttrName::Named(ref n) if n == "__class__" => None,
+            AttrName::OneOf(mut names) => {
+                names.retain(|n| n != "__class__");
+                (!names.is_empty()).then_some(AttrName::OneOf(names))
+            }
+            name => Some(name),
+        }
+    };
+    match raw_attr_op(kind, val, named)? {
+        AttrOp::Store {
+            obj,
+            name,
+            value,
+            guarded,
+        } => {
+            let name = drop_class(obj, name, true)?;
+            Some(AttrOp::Store {
+                obj,
+                name: replacing_all(name),
+                value,
+                guarded,
+            })
+        }
+        AttrOp::Delete { obj, name } => {
+            let name = drop_class(obj, name, false)?;
+            Some(AttrOp::Delete { obj, name })
+        }
+        op => Some(op),
+    }
+}
 use heki_ir::walk::{Budget, Closure, Def, FnShape, KeySet, Metered, Use, Visit, reach};
 use heki_ir::{BuiltinKind, ConstLiteral, InstKind, IrFunction, ModuleIr, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};

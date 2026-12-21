@@ -23,7 +23,7 @@ use super::{
     StarBinding, StateKeys, StoreDependency, StoreFallbacks, StoreTarget, StoreTie,
     StoredElsewhere, StoredName, StoresElsewhere, Table, TiedName, TypeCtx, UnsetPath, aliases_of,
     is_any_callable, is_any_module, is_summarized_function, kept_in_declarations, member_fqn,
-    names_in_one, of_any_class, own_class_swap, self_aliases, tables,
+    names_in_one, of_any_class, self_aliases, tables,
 };
 use crate::infer::{Inferred, Keeping, KeptTypes};
 use crate::library_types::view::LibraryTypes;
@@ -4234,12 +4234,12 @@ pub(crate) enum AttrOp<'f> {
 /// holding an attribute name names ([`key_name`]). A method `__setattr__` or `__delattr__`
 /// takes the object first when called on a class (`object.__setattr__(obj, name, v)`), as its
 /// number of arguments tells.
-pub(crate) fn attr_op<'f, 'v>(
+/// Raw attribute operation before [`replacing_all`] widens namespace/class stores.
+pub(super) fn raw_attr_op<'f, 'v>(
     kind: &'f InstKind,
     val: impl Fn(VarId) -> Option<&'v crate::resolver::Val>,
     named: impl Fn(VarId) -> AttrName<'static>,
 ) -> Option<AttrOp<'f>> {
-    let stored = |v: VarId| replacing_all(named(v));
     const ATTR_BUILTINS: &[&str] = &[
         "builtins.setattr",
         "builtins.object.__setattr__",
@@ -4259,7 +4259,7 @@ pub(crate) fn attr_op<'f, 'v>(
             };
             return Some(AttrOp::Store {
                 obj: *obj,
-                name: stored(*n),
+                name: named(*n),
                 value: *value,
                 guarded,
             });
@@ -4275,7 +4275,7 @@ pub(crate) fn attr_op<'f, 'v>(
     match kind {
         InstKind::AttrStore { obj, attr, value } => Some(AttrOp::Store {
             obj: *obj,
-            name: replacing_all(AttrName::Named(Cow::Borrowed(attr.as_str()))),
+            name: AttrName::Named(Cow::Borrowed(attr.as_str())),
             value: *value,
             guarded: Guard::Runs,
         }),
@@ -4293,13 +4293,13 @@ pub(crate) fn attr_op<'f, 'v>(
         } if kwargs.is_empty() => match (method.as_str(), args.as_slice()) {
             ("__setattr__", [n, value]) => Some(AttrOp::Store {
                 obj: *recv,
-                name: stored(*n),
+                name: named(*n),
                 value: *value,
                 guarded: Guard::Runs,
             }),
             ("__setattr__", [obj, n, value]) => Some(AttrOp::Store {
                 obj: *obj,
-                name: stored(*n),
+                name: named(*n),
                 value: *value,
                 guarded: Guard::Skipped,
             }),
@@ -4316,6 +4316,9 @@ pub(crate) fn attr_op<'f, 'v>(
         _ => namespace_op_load(kind, &val),
     }
 }
+
+pub(super) use unnamed::advisory_attr_op;
+pub(crate) use unnamed::attr_op;
 
 /// Whether a store runs the `__setattr__` of the instance's class ([`AttrOp::Store`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4335,17 +4338,6 @@ enum Unnamed {
     /// through it.
     NamespaceHandedOn,
     Delete,
-}
-
-/// The name a store binds: one replacing the namespace or the class (`__dict__`, `__class__`)
-/// stores every attribute, whichever spelling stores it.
-fn replacing_all(name: AttrName<'_>) -> AttrName<'_> {
-    let replaces = |n: &str| n == "__dict__" || n == "__class__";
-    match name {
-        AttrName::Named(n) if replaces(&n) => AttrName::Unknown,
-        AttrName::OneOf(names) if names.iter().any(|n| replaces(n)) => AttrName::Unknown,
-        name => name,
-    }
 }
 
 fn namespace_op_load<'f, 'v>(
@@ -4804,7 +4796,13 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 self.constructed_state(&mut out, classes, args, kwargs, *star_from);
             }
             bound.extend(all_item_store(self.cx, &self.s.shape, &inst.kind));
-            let op = attr_op(&inst.kind, |v| self.vals.get(&v), |v| self.key_name(v));
+            let is_module = |obj| matches!(self.types.ty(obj), Some(Ty::Ref(m)) if self.cx.project.module(m).is_some());
+            let op = advisory_attr_op(
+                &inst.kind,
+                |v| self.vals.get(&v),
+                |v| self.key_name(v),
+                is_module,
+            );
             if let Some(AttrOp::Store { obj, name, .. }) = &op {
                 if self.waits(*obj, name) {
                     waiting = true;
@@ -4814,15 +4812,6 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 let any = matches!(name, AttrName::FunctionOf(_) | AttrName::Unknown);
                 let tested = any.then(|| self.tested(inst)).flatten();
                 self.tied(out.foreign, *obj, tested.as_ref().unwrap_or(name));
-            }
-            // A store giving the method's `self` a new subclass of its own class binds the names
-            // its namespace binds on that class, which the class's facts keep
-            // (`ClassDecl::own_class_swaps`): it stores no attribute of the instance.
-            if let InstKind::AttrStore { obj, attr, value } = &inst.kind
-                && (self.s.selfs.as_ref()).is_some_and(|(_, selfs)| selfs.contains(obj))
-                && own_class_swap(self.cx.module, &self.s.shape, *obj, attr, *value).is_some()
-            {
-                continue;
             }
             // `super().__setstate__(d)` hands `d` to a base's restore, which stores its items in
             // the instance: a restore of the state when `d` holds it, otherwise names heki
@@ -4939,7 +4928,12 @@ impl<'c, 'f> Classifier<'c, 'f> {
         let budget = Budget::of_function("waiting store additions", self.s.f);
         let additions = Closure::new();
         for inst in insts(self.s.f) {
-            let op = attr_op(&inst.kind, |v| self.vals.get(&v), |v| self.key_name(v));
+            let op = advisory_attr_op(
+                &inst.kind,
+                |v| self.vals.get(&v),
+                |v| self.key_name(v),
+                |_| false,
+            );
             if let Some(AttrOp::Store {
                 obj,
                 name: name @ AttrName::Named(attr),

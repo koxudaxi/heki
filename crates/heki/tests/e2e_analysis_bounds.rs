@@ -169,12 +169,10 @@ const KNOWN_READS: &[(&str, usize, &[&str], &str)] = &[
         400,
         &[
             "index ProjectDecls::modules",
-            "index ProjectDecls::rebound_owners",
             "index ProjectDecls::subclasses",
             "index ProjectDecls::production_subclasses",
-            "index ProjectDecls::elsewhere.hooked_classes",
         ],
-        "the MRO of each class of the chain walks its bases (`depth_first_bases`), each call the lookups of a rebound member read each class of the receiver's MRO, as deep as the chain, asking whether a special method (`__bases__`, `__class__`) is stored on it (`bound_on_class`), and the `super()` call of each class reads its subclasses, as many as the classes below it, for those with more than one base (`super_tails`)",
+        "the MRO of each class of the chain walks its bases (`depth_first_bases`), each call the lookups of a rebound member read each class of the receiver's MRO, as deep as the chain (`bound_on_class`), and the `super()` call of each class reads its subclasses, as many as the classes below it, for those with more than one base (`super_tails`)",
     ),
     (
         "calls_of_a_method_of_a_wide_class_graph_look_up_its_overrides_once",
@@ -303,12 +301,6 @@ const KNOWN_READS: &[(&str, usize, &[&str], &str)] = &[
         SCALE,
         &["index ProjectDecls::subclasses"],
         "per call, `instance_targets_complete` reaches every subclass of the receiver's class and asks each whether it runs a target",
-    ),
-    (
-        "the_family_of_a_class_swap_is_walked_once",
-        SCALE,
-        &["index ProjectDecls::subclasses"],
-        "per lookup of a rebound member, `swap_runs_code` reaches every subclass of the class",
     ),
     (
         "the_names_a_chain_of_attributes_off_an_import_makes_stop_at_the_budget",
@@ -1688,10 +1680,9 @@ fn what_the_instances_of_a_wide_family_hold_is_found_once_per_class() {
     assert_eq!(blocking(check_linear(SCALE, shape)), 1);
 }
 
-/// A base whose `__init__` gives `self` a new subclass of its own class, with many subclasses
-/// whose async methods each call a method of their own through `self`: whether making the new
-/// class may run code binding the method walks at most a bounded number of the subclasses per
-/// lookup (`ProjectDecls::swap_runs_code`), not every subclass for every lookup.
+/// A base whose `__init__` assigns `self.__class__`, with many subclasses whose async methods
+/// each call a method of their own through `self`: runtime `__class__` mutations are outside R1
+/// and add no per-lookup subclass walk.
 #[test]
 fn the_family_of_a_class_swap_is_walked_once() {
     let shape = |k: usize| {
