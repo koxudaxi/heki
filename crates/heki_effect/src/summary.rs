@@ -876,7 +876,7 @@ fn absorb_class_body(
         .extend(body.transitive_exec_effects);
     into.add_ways_of(&body.exec_chains, body.witness_ways.as_deref());
     into.typed_field_write_sites
-        .extend(body.typed_field_write_sites);
+        .extend_own(body.typed_field_write_sites);
     into.typed_field_read_sites
         .extend(body.typed_field_read_sites);
     extend_boxed(&mut into.sentinel_tests, body.sentinel_tests);
@@ -1171,7 +1171,7 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     into.invalidates_cached.extend(other.invalidates_cached);
     into.merge_kept(other.kept.as_deref());
     into.typed_field_write_sites
-        .extend(other.typed_field_write_sites);
+        .extend_own(other.typed_field_write_sites);
     into.typed_field_read_sites
         .extend(other.typed_field_read_sites);
     extend_boxed(&mut into.sentinel_tests, other.sentinel_tests);
@@ -8338,7 +8338,7 @@ impl<'a> Extractor<'a> {
         for p in std::mem::take(&mut self.pending_sites) {
             let mut site = p.site;
             site.construction = construction_of(&answers[p.query], p.rebinds);
-            self.summary.typed_field_write_sites.insert(site);
+            self.summary.typed_field_write_sites.own.insert(site);
         }
         for (mut site, q) in std::mem::take(&mut self.pending_unresolved) {
             site.construction = construction_of(&answers[q], site.kind.rebinds());
@@ -10517,21 +10517,18 @@ impl<'a> Extractor<'a> {
         if self.opt_in.guarded {
             self.typed_write_at.push((span, self.pos));
         }
-        let site = TypedFieldWriteSite {
-            class_qualname: class,
-            attr: attr.to_owned(),
+        let site = TypedFieldWriteSite::direct(
+            class,
+            attr.to_owned(),
             kind,
-            place: Place::new(self.path, span),
-            via_chain: Vec::new(),
-            obj_params: obj.params,
-            fresh: obj.fresh,
+            Place::new(self.path, span),
+            obj.params,
+            obj.fresh,
             key,
-            construction: Construction::No,
-            contexts: 0,
+            Construction::No,
             through_protocol,
             key_from,
-            passed: false,
-        };
+        );
         // A site waiting for its answer joins the summary once the function is visited.
         let changing = (!kind.rebinds()).then_some(attr);
         if let Some(query) = obj.holder.and_then(|h| self.ask(h, changing)) {
@@ -10542,7 +10539,7 @@ impl<'a> Extractor<'a> {
             });
             return;
         }
-        self.summary.typed_field_write_sites.insert(site);
+        self.summary.typed_field_write_sites.own.insert(site);
     }
 
     /// Read of attribute `attr` on the object `owner`, when it has a project class or is the

@@ -244,7 +244,7 @@ impl<'s> Scope<'s> {
         local: &EffectSummary,
         sites: &[&CallSite],
     ) -> Vec<AttrWrite> {
-        let mut own: Vec<&TypedFieldWriteSite> = local.typed_field_write_sites.iter().collect();
+        let mut own: Vec<&TypedFieldWriteSite> = local.typed_field_write_sites.own.iter().collect();
         own.sort_by_key(|s| (s.place.span.start, &s.class_qualname, &s.attr));
         // Freshness as the summary's facts have it, so an initializer's write of `self` is one
         // record, fresh, and not also an indirect one.
@@ -410,4 +410,51 @@ type WriteIn<'w> = (WriteOf<'w>, bool);
 
 fn write_of(w: &TypedFieldWrite) -> WriteOf<'_> {
     (w.class_qualname.as_str(), w.attr.as_str(), w.kind)
+}
+
+/// Summarize entry keys and whether any whole-container write exists for `(class, attr, kind)`.
+pub(super) fn write_entry_keys(
+    sites: &heki_effect::TypedWriteSites,
+    w: &TypedFieldWrite,
+    params: &[String],
+) -> (bool, Vec<String>) {
+    let entry = |key: &Option<String>, key_from: heki_effect::EntryKey| match (key, key_from) {
+        (Some(k), _) => Some(format!("{k:?}")),
+        (None, heki_effect::EntryKey::Param(p)) => Some(
+            params
+                .get(usize::from(p))
+                .cloned()
+                .unwrap_or_else(|| format!("param#{p}")),
+        ),
+        (None, heki_effect::EntryKey::Unknown) => Some("?".to_owned()),
+        (None, heki_effect::EntryKey::Written) => None,
+    };
+    let same = |c: &str, a: &str, k| c == w.class_qualname && a == w.attr && k == w.kind;
+    let own = (sites.own.iter()).filter(|t| same(&t.class_qualname, &t.attr, t.kind));
+    let del = (sites.delegated.iter()).filter(|t| same(&t.class_qualname, &t.attr, t.kind));
+    let keys: BTreeSet<String> = (own.clone().filter_map(|t| entry(&t.key, t.key_from)))
+        .chain(del.clone().filter_map(|t| entry(&t.key, t.key_from)))
+        .collect();
+    let passed: FxHashSet<(Span, Option<&str>)> = del
+        .clone()
+        .filter(|t| t.passed)
+        .flat_map(|t| {
+            t.origins
+                .iter()
+                .map(|o| (o.place.span, Some(o.writer.as_str())))
+        })
+        .collect();
+    fn own_id(t: &TypedFieldWriteSite) -> (Span, Option<&str>) {
+        (t.place.span, t.via_chain.last().map(|h| h.callee.as_str()))
+    }
+    let whole = own
+        .clone()
+        .any(|t| entry(&t.key, t.key_from).is_none() && !passed.contains(&own_id(t)))
+        || del.clone().any(|t| {
+            entry(&t.key, t.key_from).is_none()
+                && t.origins
+                    .iter()
+                    .any(|o| !passed.contains(&(o.place.span, Some(o.writer.as_str()))))
+        });
+    (!keys.is_empty() && !whole, keys.into_iter().collect())
 }

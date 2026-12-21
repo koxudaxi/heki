@@ -4202,7 +4202,7 @@ impl<'a> ModuleCode<'a> {
         let references = references.get(&module).into_iter().flatten().copied();
         let external = cx.external_accesses(&module);
         let lists = index.summary(&module).into_iter();
-        let field_writes = lists.clone().flat_map(|s| &s.typed_field_write_sites);
+        let field_writes = lists.clone().flat_map(|s| &s.typed_field_write_sites.own);
         let field_reads = lists.clone().flat_map(|s| &s.typed_field_read_sites);
         let unresolved_writes = lists.clone().flat_map(|s| &s.unresolved_write_sites);
         let unresolved_accesses = lists.clone().flat_map(|s| &s.unresolved_access_sites);
@@ -4932,56 +4932,49 @@ impl<'a> Reach<'a> {
             "`typed_writes` decides for EFF201"
         );
         let mut helpers = false;
-        let all = (cx.index.summary(func).into_iter()).flat_map(|s| &s.typed_field_write_sites);
+        let all = (cx.index.summary(func).into_iter()).flat_map(|s| &s.typed_field_write_sites.own);
         for w in self.facts(i, |m| &m.field_writes, all, |w| w.place.span) {
             let route = match self.handed(i, &w.construction) {
                 Some(Handed::NoWitness) => continue,
                 Some(Handed::OtherBy(from, state)) => Some((Rc::clone(from), *state)),
                 Some(Handed::Other) | None => None,
             };
-            let extra = match (w.via_chain.as_slice(), w.kind) {
-                // A copy of a callee's item write with the key a call passes stands for routes
-                // the search follows itself, through allowed callees too.
-                _ if w.passed => continue,
-                ([], _) => {
-                    if matches!(w.key_from, EntryKey::Param(_)) {
-                        count_fact();
-                        self.keyed_writes.push(KeyedWrite {
-                            node: i,
-                            site: w.clone(),
-                            receiver: None,
-                        });
-                        continue;
-                    }
-                    Vec::new()
+            let extra = if w.kind.through_helper() {
+                if !self.judges_typed_write(cx, b, i, w) {
+                    continue;
                 }
-                ([_] | [_, _], kind) if kind.through_helper() => {
-                    if !self.judges_typed_write(cx, b, i, w) {
-                        continue;
-                    }
-                    // Whether the helper changes the field reads the writes the search judges
-                    // as entries, in other nodes.
-                    helpers = true;
-                    // A helper of the scopes counts too: it cannot see the type of the field it
-                    // is handed, so the function handing it over reports the write. The helper's
-                    // summary also holds what its callees change, so the write counts only when
-                    // the helper changes the argument outside `allow-calls`.
-                    if changes_through_helper(cx, (sites, own), w, b, entries, None) {
-                        heki_effect::owned_chain(&w.via_chain)
-                    } else {
-                        // Without the allowances, the entries refusing the helper or its callees
-                        // on the way to the change allowed the write.
-                        if let Some(bare) = b.bare.as_deref() {
-                            let refused = RefCell::new(Vec::new());
-                            let past = Some((b, &refused));
-                            if changes_through_helper(cx, (sites, own), w, bare, entries, past) {
-                                refused.borrow().iter().for_each(|k| b.mark_callee(k));
-                            }
+                // Whether the helper changes the field reads the writes the search judges
+                // as entries, in other nodes.
+                helpers = true;
+                // A helper of the scopes counts too: it cannot see the type of the field it
+                // is handed, so the function handing it over reports the write. The helper's
+                // summary also holds what its callees change, so the write counts only when
+                // the helper changes the argument outside `allow-calls`.
+                if changes_through_helper(cx, (sites, own), w, b, entries, None) {
+                    heki_effect::owned_chain(&w.via_chain)
+                } else {
+                    // Without the allowances, the entries refusing the helper or its callees
+                    // on the way to the change allowed the write.
+                    if let Some(bare) = b.bare.as_deref() {
+                        let refused = RefCell::new(Vec::new());
+                        let past = Some((b, &refused));
+                        if changes_through_helper(cx, (sites, own), w, bare, entries, past) {
+                            refused.borrow().iter().for_each(|k| b.mark_callee(k));
                         }
-                        continue;
                     }
+                    continue;
                 }
-                _ => continue,
+            } else {
+                if matches!(w.key_from, EntryKey::Param(_)) {
+                    count_fact();
+                    self.keyed_writes.push(KeyedWrite {
+                        node: i,
+                        site: w.clone(),
+                        receiver: None,
+                    });
+                    continue;
+                }
+                Vec::new()
             };
             self.judge_write(cx, b, i, w, None, &|nodes, edges| {
                 let mut chain = route.as_ref().map_or_else(
@@ -5006,14 +4999,7 @@ impl<'a> Reach<'a> {
         i: usize,
         w: &TypedFieldWriteSite,
     ) -> bool {
-        let own = match (w.via_chain.as_slice(), w.kind) {
-            // A copy of a callee's item write with the key a call passes stands for routes the
-            // search follows itself, through allowed callees too.
-            _ if w.passed => return false,
-            ([], _) => true,
-            ([_] | [_, _], kind) if kind.through_helper() => false,
-            _ => return false,
-        };
+        let own = !w.kind.through_helper();
         // A helper's write of the attribute alone cannot hit a target naming only an entry: the
         // helper's own site judges that one.
         own && matches!(w.key_from, EntryKey::Param(_))
@@ -5052,7 +5038,7 @@ impl<'a> Reach<'a> {
             let typed = self.facts(
                 i,
                 |m| &m.field_writes,
-                &s.typed_field_write_sites,
+                &s.typed_field_write_sites.own,
                 |w| w.place.span,
             );
             let unresolved = self.facts(
@@ -5514,21 +5500,18 @@ impl<'a> Reach<'a> {
                     .index
                     .file_of(&func)
                     .expect("a node's function is summarized");
-                let site = TypedFieldWriteSite {
-                    class_qualname: class.clone(),
-                    attr: name.to_owned(),
-                    kind: w.kind,
-                    place: heki_ast::Place::new(path, w.span),
-                    obj_params: w.obj_params,
-                    fresh: false,
-                    key: None,
-                    construction: w.construction.clone(),
-                    contexts: 0,
-                    via_chain: Vec::new(),
-                    through_protocol: false,
-                    key_from: EntryKey::Written,
-                    passed: false,
-                };
+                let site = TypedFieldWriteSite::direct(
+                    class.clone(),
+                    name.to_owned(),
+                    w.kind,
+                    heki_ast::Place::new(path, w.span),
+                    w.obj_params,
+                    false,
+                    None,
+                    w.construction.clone(),
+                    false,
+                    EntryKey::Written,
+                );
                 self.judge_write(cx, b, i, &site, Some(length), chain);
             }
             Unresolved::Anything if b.report_unresolved => {
@@ -6270,21 +6253,18 @@ impl<'a> Reach<'a> {
                             && !constructs(object, construction)
                         {
                             let path = cx.index.file_of(func).expect("summarized");
-                            let site = TypedFieldWriteSite {
-                                class_qualname: name.to_string(),
-                                attr: charged.to_owned(),
-                                kind: w.kind,
-                                place: heki_ast::Place::new(path, w.span),
-                                obj_params: w.obj_params,
-                                fresh: false,
-                                key: entry.0.clone(),
-                                construction: construction.clone(),
-                                contexts: 0,
-                                via_chain: Vec::new(),
-                                through_protocol: false,
-                                key_from: entry.1,
-                                passed: false,
-                            };
+                            let site = TypedFieldWriteSite::direct(
+                                name.to_string(),
+                                charged.to_owned(),
+                                w.kind,
+                                heki_ast::Place::new(path, w.span),
+                                w.obj_params,
+                                false,
+                                entry.0.clone(),
+                                construction.clone(),
+                                false,
+                                entry.1,
+                            );
                             count_fact();
                             self.keyed_writes.push(KeyedWrite {
                                 node: i,

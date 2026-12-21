@@ -436,6 +436,7 @@ fn gate_4_mutated_param_paths_cross_function_container_mutation() {
 
     let indirect = |s: &EffectSummary| -> Vec<(String, String, Vec<String>)> {
         s.typed_field_write_sites
+            .own
             .iter()
             .filter(|t| t.kind == WriteKind::IndirectHelper)
             .map(|t| {
@@ -513,16 +514,11 @@ def above(model: Model):
 fn private_callees_hand_write_sites_to_callers_public_ones_keep_them() {
     let index = project(&[("hands.py", HANDS_PY)]);
     let sites = |q: &str| -> Vec<(WriteKind, Vec<String>)> {
-        summary(&index, "hands", q)
-            .typed_field_write_sites
-            .iter()
-            .map(|t| {
-                (
-                    t.kind,
-                    t.via_chain.iter().map(|h| h.callee.clone()).collect(),
-                )
-            })
-            .collect()
+        let s = &summary(&index, "hands", q).typed_field_write_sites;
+        let ch = |c: &[std::sync::Arc<CallHop>]| c.iter().map(|h| h.callee.clone()).collect();
+        let own = s.own.iter().map(|t| (t.kind, ch(&t.via_chain)));
+        let del = s.delegated.iter().map(|t| (t.kind, ch(&t.via_chain)));
+        own.chain(del).collect()
     };
     // The private helper's write reaches `top`; the public function reports its own.
     assert_eq!(
@@ -577,11 +573,11 @@ def entry(m: Model):
 fn a_write_handed_around_a_cycle_of_private_helpers_stays_with_its_writer() {
     let index = project(&[("cycle.py", CYCLE_PY)]);
     let chains = |q: &str| -> Vec<Vec<String>> {
-        summary(&index, "cycle", q)
-            .typed_field_write_sites
-            .iter()
-            .map(|t| t.via_chain.iter().map(|h| h.callee.clone()).collect())
-            .collect()
+        let s = &summary(&index, "cycle", q).typed_field_write_sites;
+        let ch = |c: &[std::sync::Arc<CallHop>]| c.iter().map(|h| h.callee.clone()).collect();
+        let own = s.own.iter().map(|t| ch(&t.via_chain));
+        let del = s.delegated.iter().map(|t| ch(&t.via_chain));
+        own.chain(del).collect()
     };
     // `_ping` keeps its own write once; `_pong` and `entry` get it through the cycle.
     assert_eq!(chains("_ping"), vec![Vec::<String>::new()]);
@@ -1211,6 +1207,7 @@ fn typed_field_write_kinds() {
     let writes = summary(&index, "state", "writes");
     let kinds: BTreeSet<WriteKind> = writes
         .typed_field_write_sites
+        .own
         .iter()
         .inspect(|t| {
             assert_eq!(t.class_qualname, "state.Model");

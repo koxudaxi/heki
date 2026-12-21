@@ -15,16 +15,17 @@ use crate::raises::Targets;
 use crate::scc::tarjan_scc;
 use crate::task_scopes::{HoldsScope, TaskScopeFacts};
 use crate::witness;
+pub(crate) mod write_sites;
 use crate::{
     ArgOrigin, AttrKeyPath, BoundCallee, CallCycle, CallDrop, CallHop, CallSite, CallTarget,
-    CallTests, CellChange, ClassLine, Construction, Delivery, EffectSummary, EntryKey, Facts,
-    FuncKey, GuardTest, InputGuard, Keep, KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond,
-    NewFrom, NewKind, Origins, PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ParamCall, ParamChange, Prior,
+    CallTests, CellChange, ClassLine, Construction, Delivery, EffectSummary, Facts, FuncKey,
+    GuardTest, InputGuard, Keep, KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom,
+    NewKind, Origins, PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ParamCall, ParamChange, Prior,
     ProjectIndex, ProtectedReturn, ReturnsHolding, ReturnsNew, Runner, SharedChain, SharedState,
-    SiteRole, Slot, TypedFieldWrite, TypedFieldWriteSite, UnresolvedWriteSite, WayFact, WriteKind,
-    cache_flow, readonly,
+    SiteRole, Slot, TypedFieldWriteSite, UnresolvedWriteSite, WayFact, WriteKind, cache_flow,
+    readonly,
 };
-use heki_ast::{Place, Span};
+use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Join, Metered, Sparse, fixpoint};
 use heki_kb::ExecEffectKind;
 use rayon::prelude::*;
@@ -210,6 +211,8 @@ pub(crate) fn propagate_with_budget(
     };
 
     let imports = index.opt_in.imported_modules;
+    let mut own_templates = write_sites::OwnTemplates::default();
+    own_templates.seed_external(index, &out, &nodes, &pos);
     let sccs = tarjan_scc(nodes.len(), &succ);
     for level in scc_levels(&sccs, &succ) {
         // A component of one function that does not call itself takes one step of the worklist:
@@ -224,12 +227,22 @@ pub(crate) fn propagate_with_budget(
         // level of thousands of functions are never all held beside those in the index.
         for slice in alone.chunks(SOLVED_AT_ONCE) {
             let shared: &ProjectIndex = index;
+            let templates: &write_sites::OwnTemplates = &own_templates;
             let solved: Vec<Solved> = slice
                 .par_iter()
                 .filter_map(|&c| {
                     let i = sccs[c][0];
                     let in_scc = |k: &FuncKey| pos.get(k) == Some(&i);
-                    let new = recompute(shared, &out, &nodes[i], &in_scc, &on_cycle[i], imports);
+                    let new = recompute(
+                        shared,
+                        templates,
+                        &out,
+                        &nodes[i],
+                        &in_scc,
+                        &on_cycle[i],
+                        imports,
+                        None,
+                    );
                     let resolver = Resolver {
                         index: shared,
                         in_scc: &in_scc,
@@ -248,10 +261,21 @@ pub(crate) fn propagate_with_budget(
                     store(index, &nodes[i], new);
                 }
             }
+            for &c in slice {
+                own_templates.update_func(index, &nodes[sccs[c][0]]);
+            }
         }
         for c in cycles {
             let scc = &sccs[c];
             let members: FxHashSet<usize> = scc.iter().copied().collect();
+            let scc_pos: FxHashMap<usize, usize> =
+                scc.iter().enumerate().map(|(k, &i)| (i, k)).collect();
+            let mut widened: Vec<write_sites::WidenedWriteBuckets> = (0..scc.len())
+                .map(|_| write_sites::WidenedWriteBuckets::default())
+                .collect();
+            for &i in scc {
+                own_templates.update_func(index, &nodes[i]);
+            }
             let mut queue: VecDeque<usize> = scc.iter().copied().collect();
             let mut queued: FxHashSet<usize> = members.clone();
             let budget = max_iterations_per_member * scc.len();
@@ -265,7 +289,16 @@ pub(crate) fn propagate_with_budget(
                     break;
                 }
                 let in_scc = |k: &FuncKey| pos.get(k).is_some_and(|j| members.contains(j));
-                let mut new = recompute(index, &out, &nodes[i], &in_scc, &on_cycle[i], false);
+                let mut new = recompute(
+                    index,
+                    &own_templates,
+                    &out,
+                    &nodes[i],
+                    &in_scc,
+                    &on_cycle[i],
+                    false,
+                    Some(&mut widened[scc_pos[&i]]),
+                );
                 // The imports go round the cycle below, on their own passes.
                 new.imported = index.summary(&nodes[i]).and_then(|s| s.imported.clone());
                 let fresh = Resolver {
@@ -280,6 +313,7 @@ pub(crate) fn propagate_with_budget(
                 let summary_changed = index.summary(&nodes[i]) != Some(&new);
                 if summary_changed {
                     store(index, &nodes[i], new);
+                    own_templates.update_func(index, &nodes[i]);
                 }
                 if summary_changed || fresh_changed {
                     for &p in &preds[i] {
@@ -295,6 +329,7 @@ pub(crate) fn propagate_with_budget(
                         // Past the pass limit nothing the cycle reads is established.
                         s.lose_cycle_facts(index.opt_in.raises);
                         store(index, &nodes[i], s);
+                        own_templates.update_func(index, &nodes[i]);
                     }
                 }
             }
@@ -716,13 +751,16 @@ fn drops_through_calls(
 
 /// Final summary of `func` = its local facts joined with every outgoing edge's transfer;
 /// `on_cycle`: whether `func` is on a call cycle ([`on_call_cycles`]).
+#[allow(clippy::too_many_arguments)]
 fn recompute(
     index: &ProjectIndex,
+    own_templates: &write_sites::OwnTemplates,
     out: &OutSites,
     func: &FuncKey,
     in_scc: &dyn Fn(&FuncKey) -> bool,
     on_cycle: &Membership,
     imports: bool,
+    mut widened: Option<&mut write_sites::WidenedWriteBuckets>,
 ) -> EffectSummary {
     let path = &index.func_files[func];
     let file = &index.files[path];
@@ -753,6 +791,8 @@ fn recompute(
     let drops = drops_through_calls(index, sites, local);
     // The callees of the `self` calls of a getter holding attributes by reference.
     let mut self_calls: Vec<(&CallSite, &EffectSummary)> = Vec::new();
+    let mut body_writes = write_sites::WriteSiteCollector::default();
+    let mut result_writes = write_sites::WriteSiteCollector::default();
     for (site_path, i) in out.get(func).into_iter().flatten() {
         let site = &index.files[site_path].call_sites[*i];
         // `MUT106`: the call consumes what every function it may run consumes.
@@ -775,7 +815,18 @@ fn recompute(
                 self_calls.push((site, callee));
             }
             let here = apply_edge(
-                index, &mut s, local, func, site, bc, callee, site_path, &resolver, &drops,
+                index,
+                own_templates,
+                &mut s,
+                (&mut body_writes, &mut result_writes),
+                local,
+                func,
+                site,
+                bc,
+                callee,
+                site_path,
+                &resolver,
+                &drops,
             );
             if !callee.is_abstract() {
                 consumed = Some(consumed.map_or(here, |c| c & here));
@@ -892,6 +943,14 @@ fn recompute(
         };
         guards::kept_per(&mut s, params, &slot);
     }
+    s.typed_field_write_sites.delegated = body_writes.finish(Facts::Body, widened.as_deref_mut());
+    let result_delegated = result_writes.finish(Facts::Result, widened.as_deref_mut());
+    if !result_delegated.is_empty() {
+        s.iterated
+            .get_or_insert_with(Box::default)
+            .typed_field_write_sites
+            .delegated = result_delegated;
+    }
     // Returned objects that run nothing when iterated hand nothing out.
     if s.iterated
         .as_deref()
@@ -910,7 +969,7 @@ fn recompute(
         let sites = out.get(func).map_or(&[][..], Vec::as_slice);
         s.imported = imports_through_calls(index, local.imported.as_deref(), sites, |_| false);
     }
-    s.refresh_typed_field_writes(func);
+    s.refresh_typed_field_writes_in(func, widened);
     s
 }
 
@@ -2719,9 +2778,10 @@ impl Resolver<'_> {
 
     /// Resolve the conditions of the function's own writes and of its returned object.
     fn resolve_own(&self, s: &mut EffectSummary) {
-        let pending: Vec<(TypedFieldWriteSite, Construction)> = (s.typed_field_write_sites.iter())
-            .filter_map(|t| Some((t.clone(), self.resolved(&t.construction)?)))
-            .collect();
+        let pending: Vec<(TypedFieldWriteSite, Construction)> =
+            (s.typed_field_write_sites.own.iter())
+                .filter_map(|t| Some((t.clone(), self.resolved(&t.construction)?)))
+                .collect();
         let unresolved: Vec<(UnresolvedWriteSite, Construction)> = (s.unresolved_write_sites)
             .iter()
             .filter_map(|t| Some((t.clone(), self.resolved(&t.construction)?)))
@@ -2732,9 +2792,9 @@ impl Resolver<'_> {
             s.unresolved_write_sites.insert(t);
         }
         for (mut t, construction) in pending {
-            s.typed_field_write_sites.remove(&t);
+            s.typed_field_write_sites.own.remove(&t);
             t.construction = construction;
-            s.typed_field_write_sites.insert(t);
+            s.typed_field_write_sites.own.insert(t);
         }
         if let ReturnsNew::New {
             kind,
@@ -2997,7 +3057,12 @@ struct Edge<'e> {
 #[allow(clippy::too_many_arguments)]
 fn apply_edge(
     index: &ProjectIndex,
+    own_templates: &write_sites::OwnTemplates,
     s: &mut EffectSummary,
+    (body_writes, result_writes): (
+        &mut write_sites::WriteSiteCollector,
+        &mut write_sites::WriteSiteCollector,
+    ),
     local: &EffectSummary,
     caller: &FuncKey,
     site: &CallSite,
@@ -3024,9 +3089,13 @@ fn apply_edge(
     } else {
         0
     };
-    let target = match d.into {
-        Facts::Body => s,
-        Facts::Result => s.iterated.get_or_insert_with(Box::default),
+    let caller_is_method = local.owner_class_qualname.is_some();
+    let (target, collector) = match d.into {
+        Facts::Body => (s, body_writes),
+        Facts::Result => (
+            &mut **s.iterated.get_or_insert_with(Box::default),
+            result_writes,
+        ),
     };
     let here = constructs_at_call(&d, callee, site).then_some(resolver);
     let edge = Edge {
@@ -3052,14 +3121,18 @@ fn apply_edge(
                 .chain(d.via)
                 .fold(0, |acc, k| acc | c.writer_contexts(k) | overriding(k))
         });
-        transfer_typed_writes(
+        write_sites::transfer_typed_writes(
             index,
+            own_templates,
             target,
+            collector,
             caller,
+            caller_is_method,
             (site, path),
             bc,
             callee,
             facts,
+            d.from,
             &lead,
             rewrite,
             here,
@@ -3578,137 +3651,6 @@ fn param_change_arrivals(
 /// private callee, or for what iterating the callee's result runs) its write sites. `here`
 /// resolves the construction of the writes of facts that run during the call (`None`: they
 /// construct nothing).
-#[allow(clippy::too_many_arguments)]
-fn transfer_typed_writes(
-    index: &ProjectIndex,
-    t: &mut EffectSummary,
-    caller: &FuncKey,
-    (site, path): (&CallSite, &Path),
-    bc: &BoundCallee,
-    callee: &EffectSummary,
-    facts: &EffectSummary,
-    lead: &[Arc<CallHop>],
-    rewrite: bool,
-    here: Option<&Resolver<'_>>,
-    contexts: u64,
-) {
-    for w in indirect_writes(index, site, bc, callee, facts, lead) {
-        // A new object the caller hands over and the helper does not keep is under
-        // construction: its attributes and its items, which the argument itself holds.
-        let construction = match (w.through, here) {
-            (Through::Instance | Through::Items, Some(r))
-                if !may_keep_at_call(facts, w.param, site, bc) =>
-            {
-                r.through_arg(Some(w.origin), true)
-            }
-            _ => Construction::No,
-        };
-        let via_chain = w.via_chain(lead);
-        let written = TypedFieldWriteSite {
-            class_qualname: w.class.to_owned(),
-            attr: w.attr.to_owned(),
-            kind: w.kind,
-            place: Place::new(path, site.span),
-            obj_params: w.obj_params,
-            fresh: w.origin.fresh,
-            key: None,
-            construction,
-            // The caller's own write gains no function of a chain.
-            contexts: if via_chain.is_empty() { 0 } else { contexts },
-            via_chain,
-            through_protocol: false,
-            key_from: EntryKey::Written,
-            passed: false,
-        };
-        // A helper storing the items of constant keys writes those entries, as a store of the
-        // caller's own under each key does.
-        match w.keys {
-            Some(keys) => {
-                for key in keys {
-                    let key = key.clone();
-                    insert_site(
-                        t,
-                        caller,
-                        TypedFieldWriteSite {
-                            key,
-                            ..written.clone()
-                        },
-                    );
-                }
-            }
-            None => insert_site(t, caller, written),
-        }
-    }
-    // A callee's site, as the caller keeps it.
-    let copy = |w: &TypedFieldWriteSite| TypedFieldWriteSite {
-        via_chain: extend_chain(lead, &w.via_chain, rewrite),
-        obj_params: bound_params(w.obj_params, bc),
-        // A write to the callee's own new object stays construction; one to its parameter is
-        // construction when the call hands it a new object.
-        construction: match (&w.construction, here) {
-            (Construction::Yes, Some(_)) => Construction::Yes,
-            (Construction::Param { param, own, cond }, Some(r)) => {
-                r.through_param((site, bc), *param, *own, cond, false)
-            }
-            _ => Construction::No,
-        },
-        contexts: w.contexts | contexts,
-        ..w.clone()
-    };
-    // An item write keyed by a parameter of the callee writes the entry the call passes: the
-    // caller keeps it with that key, whether the callee hands its sites to its callers or not.
-    for w in &facts.typed_field_write_sites {
-        if let EntryKey::Param(p) = w.key_from {
-            let (key, key_from) = bc.passed_key(p);
-            let site = TypedFieldWriteSite {
-                key,
-                key_from,
-                passed: true,
-                ..copy(w)
-            };
-            insert_site(t, caller, site);
-        }
-    }
-    // Typed writes: every callee's facts reach the caller, on the caller's objects. A private
-    // callee hands its write sites to its callers too, a public one reports its own; what
-    // iterating a plain function's result runs (`rewrite`) runs nowhere in the function, so its
-    // sites go to whoever iterates.
-    for w in &facts.typed_field_writes {
-        let (obj_params, fresh) = w.in_caller(caller, t, bc);
-        if fresh == w.fresh && obj_params == w.obj_params {
-            if !t.typed_field_writes.contains(w) {
-                t.typed_field_writes.insert(w.clone());
-            }
-        } else {
-            t.typed_field_writes.insert(TypedFieldWrite {
-                fresh,
-                obj_params,
-                ..w.clone()
-            });
-        }
-    }
-    if !rewrite && !crate::delegates_to_callers(&bc.callee.qualname) {
-        return;
-    }
-    for w in &facts.typed_field_write_sites {
-        // A copy passed a key the callee's parameter holds is passed one again above; the
-        // callee's own write keyed so writes the container, in the caller's terms.
-        let key_from = match w.key_from {
-            EntryKey::Param(_) if w.passed => continue,
-            EntryKey::Param(_) => EntryKey::Written,
-            from => from,
-        };
-        insert_site(
-            t,
-            caller,
-            TypedFieldWriteSite {
-                key_from,
-                ..copy(w)
-            },
-        );
-    }
-}
-
 /// What an arrival of an effect does to the chain `EffectSummary::exec_chains` keeps for it:
 /// that chain runs whatever the caller's parameters are when any chain does, so an argument of
 /// any class sees a path it runs.
@@ -4262,11 +4204,9 @@ fn records_write(bc: &BoundCallee, facts: &EffectSummary, w: &IndirectWrite<'_>)
             .iter()
             .any(|own| own.class_qualname == w.class && own.attr == w.attr);
     }
-    facts.typed_field_write_sites.iter().any(|own| {
-        own.class_qualname == w.class
-            && own.attr == w.attr
-            && bound_params(own.obj_params, bc) & w.obj_params != 0
-    })
+    facts
+        .typed_field_write_sites
+        .records_write_on(bc, w.class, w.attr, w.obj_params)
 }
 
 /// The caller parameters the objects bound to the callee parameters in `mask` may be.
@@ -4498,79 +4438,6 @@ fn caller_params(mask: u64, bc: &BoundCallee) -> u64 {
         }
     }
     out
-}
-
-/// Function holding the original write of `site` (`None` = the summary owner itself).
-fn site_origin(site: &TypedFieldWriteSite) -> Option<&str> {
-    site.via_chain.last().map(|h| h.callee.as_str())
-}
-
-/// Insert a typed write site, keeping one (shortest) chain per original write and written
-/// object (`obj_params`).
-fn insert_site(s: &mut EffectSummary, owner: &FuncKey, site: TypedFieldWriteSite) {
-    let origin = site_origin(&site);
-    if origin.is_some_and(|o| is_fqn_of(o, owner)) {
-        // The owner's own write coming back around a cycle.
-        return;
-    }
-    // Sites order by `(class, attr, kind, place, via_chain, ...)`: the ones sharing
-    // the first four fields form one range, starting at the empty chain.
-    let first = TypedFieldWriteSite {
-        class_qualname: site.class_qualname.clone(),
-        attr: site.attr.clone(),
-        kind: site.kind,
-        place: site.place.clone(),
-        via_chain: Vec::new(),
-        obj_params: 0,
-        fresh: false,
-        key: None,
-        construction: Construction::No,
-        contexts: 0,
-        through_protocol: false,
-        key_from: EntryKey::Written,
-        passed: false,
-    };
-    let existing = s
-        .typed_field_write_sites
-        .range(first..)
-        .take_while(|t| {
-            t.class_qualname == site.class_qualname
-                && t.attr == site.attr
-                && t.kind == site.kind
-                && t.place == site.place
-        })
-        .find(|t| {
-            t.obj_params == site.obj_params
-                && t.key == site.key
-                && t.key_from == site.key_from
-                && t.passed == site.passed
-                && t.contexts == site.contexts
-                && site_origin(t) == origin
-        })
-        .cloned();
-    let mut site = site;
-    if let Some(existing) = existing {
-        // One chain stands for every chain of the write: it constructs its object only when
-        // each of them does.
-        let construction = if existing.construction == site.construction {
-            site.construction.clone()
-        } else {
-            Construction::No
-        };
-        if existing.via_chain.len() <= site.via_chain.len() {
-            if existing.construction != construction {
-                s.typed_field_write_sites.remove(&existing);
-                s.typed_field_write_sites.insert(TypedFieldWriteSite {
-                    construction,
-                    ..existing
-                });
-            }
-            return;
-        }
-        s.typed_field_write_sites.remove(&existing);
-        site.construction = construction;
-    }
-    s.typed_field_write_sites.insert(site);
 }
 
 /// `name == owner.fqn()`, without building the fqn.

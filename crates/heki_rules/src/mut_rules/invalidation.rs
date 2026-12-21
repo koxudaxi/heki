@@ -156,10 +156,10 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
             for (key, path, s) in place_functions(cx, |_| true) {
                 // An exempt writer's writes need no announcement of their own.
                 if exempt[c].exempts_writer(cx, key) {
-                    let own = s
-                        .typed_field_write_sites
-                        .iter()
-                        .filter(|w| w.via_chain.is_empty() && w.construction != Construction::Yes);
+                    let own =
+                        s.typed_field_write_sites.own.iter().filter(|w| {
+                            w.via_chain.is_empty() && w.construction != Construction::Yes
+                        });
                     for w in own.filter_map(|w| reported(&w.class_qualname, &w.attr)) {
                         add(key, path, w);
                     }

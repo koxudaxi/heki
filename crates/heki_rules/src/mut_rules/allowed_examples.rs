@@ -428,6 +428,7 @@ fn digest_of<'a>(
         let writes = LazyCell::new(|| owners.writers.places(key));
         let own_writes = s
             .typed_field_write_sites
+            .own
             .iter()
             .filter(|w| w.via_chain.is_empty());
         for w in own_writes {

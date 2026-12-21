@@ -2180,10 +2180,9 @@ impl IndexFacts {
         // `IMP107` reads them for the modules the snapshot records and the project lacks.
         opt_in.imports |= crate::judges_imports(config, selection)
             || crate::snapshot::compares_interface(selection, snapshot);
-        // A `write-owners` or `read-owners` contract naming a lock reads the locks held at its
-        // accesses and at calls.
-        opt_in.guarded |= crate::mut_rules::guards_writes(config, selection)
-            || crate::mut_rules::guards_reads(config, selection);
+        // A `write-owners` or `read-owners` contract naming a lock reads the locks held at writes/calls.
+        opt_in.guards_writes |= crate::mut_rules::guards_writes(config, selection);
+        opt_in.guarded |= opt_in.guards_writes || crate::mut_rules::guards_reads(config, selection);
         // Contracts, effect boundaries, and recommend judge class-statement code in its class.
         opt_in.class_owners |= matches!(facts, Facts::Recommend)
             || crate::declares_ownership(config)
