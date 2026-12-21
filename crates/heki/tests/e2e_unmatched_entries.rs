@@ -1928,3 +1928,32 @@ fn a_package_target_names_its_submodules() {
         "{stderr}"
     );
 }
+
+#[test]
+fn absolute_config_outside_root_prints_single_leading_slash() {
+    let p = Project::new("unmatched_abs_config_proj");
+    let cfg_dir = Project::new("unmatched_abs_config_cfg");
+    p.write("shop/__init__.py", "").write(
+        "shop/order.py",
+        "class Order:\n    def __init__(self) -> None:\n        self.status = 0\n\ndef cancel(o: Order) -> None:\n    o.status = 1\n",
+    );
+    cfg_dir.write(
+        "c.toml",
+        "[[write-owners]]\nname = \"order-status\"\ntargets = [\"shop.order.Order.status\"]\nallowed-writers = [\"repo\", \"shop.order.cancel\"]\n",
+    );
+    let abs = cfg_dir.dir.join("c.toml");
+    let abs_str = abs.to_str().unwrap();
+    let shown = common::report_path(&abs);
+    let (code, stdout, stderr) = p.heki(&[
+        "check",
+        ".",
+        "--config",
+        abs_str,
+        "--output-format",
+        "concise",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let expected = format!("from {shown}:4; contract at {shown}:1");
+    assert!(stderr.contains(&expected), "{stderr}");
+    assert!(!stderr.contains(&format!("/{shown}")), "{stderr}");
+}

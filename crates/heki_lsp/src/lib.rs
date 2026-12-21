@@ -10,7 +10,9 @@
 
 pub mod convert;
 pub mod engine;
+mod pending;
 pub mod server;
+mod watch;
 
 pub use engine::{
     CONFIG_FILES, EditOutcome, EngineError, EngineStats, Selectors, Source, Workspace,
