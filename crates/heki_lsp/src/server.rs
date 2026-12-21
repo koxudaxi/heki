@@ -190,7 +190,7 @@ struct Folder {
     rechecked: BTreeSet<PathBuf>,
     /// Files refreshed in a deferred batch that skipped a debouncing pending caller, mapped from
     /// that caller so its own timer rechecks only the ones its update invalidates.
-    deferred_rechecks: FxHashMap<PathBuf, BTreeSet<PathBuf>>,
+    deferred_rechecks: FxHashMap<PathBuf, Vec<Arc<BTreeSet<PathBuf>>>>,
     /// The error the checks of the loaded workspace fail on, as last logged
     /// ([`State::show_failures`]): while they fail, the folder shows no diagnostics.
     failed: Option<heki_env::Problem>,
@@ -650,14 +650,14 @@ impl State {
             );
             changed |= !results.is_empty();
             if !skipped_debouncing.is_empty() && !results.is_empty() {
-                let consumers: BTreeSet<PathBuf> = results.keys().cloned().collect();
+                let consumers = Arc::new(results.keys().cloned().collect::<BTreeSet<_>>());
                 let folder = &mut self.folders[i];
                 for caller in skipped_debouncing {
                     folder
                         .deferred_rechecks
                         .entry(caller)
                         .or_default()
-                        .extend(consumers.iter().cloned());
+                        .push(Arc::clone(&consumers));
                 }
             }
             let folder = &mut self.folders[i];
@@ -703,21 +703,31 @@ impl State {
         let mut out = Vec::new();
         for target in targets {
             let i = target.folder;
-            if let Some(consumers) = self.folders[i].deferred_rechecks.remove(caller) {
+            if let Some(batches) = self.folders[i].deferred_rechecks.remove(caller) {
                 let mut rechecked = BTreeSet::new();
-                for p in target.pending.into_iter().chain(target.rechecked) {
-                    if !consumers.contains(&p) {
-                        continue;
+                for (is_pending, p) in target
+                    .pending
+                    .into_iter()
+                    .map(|p| (true, p))
+                    .chain(target.rechecked.into_iter().map(|p| (false, p)))
+                {
+                    let is_debouncing = self.debouncing.contains(&p);
+                    let needs_summary =
+                        is_debouncing && (is_pending || self.folders[i].pending.contains(&p));
+                    for batch in &batches {
+                        if !batch.contains(&p) {
+                            continue;
+                        }
+                        if needs_summary {
+                            self.folders[i]
+                                .deferred_rechecks
+                                .entry(p.clone())
+                                .or_default()
+                                .push(Arc::clone(batch));
+                        } else if !is_debouncing {
+                            rechecked.insert(p.clone());
+                        }
                     }
-                    if self.debouncing.contains(&p) {
-                        self.folders[i]
-                            .deferred_rechecks
-                            .entry(p)
-                            .or_default()
-                            .extend(consumers.iter().cloned());
-                        continue;
-                    }
-                    rechecked.insert(p);
                 }
                 if !rechecked.is_empty() {
                     out.push(FolderTargets {
@@ -2028,11 +2038,12 @@ mod tests {
         assert!(format!("{:?}", restored.diagnostics[0]).contains("h.py"));
         assert!(!pubs.iter().any(|p| p.path == sibling));
 
-        // A consumer that starts debouncing before replay carries the replay obligation onto its
-        // own timer, and a direct save handling the caller clears any pending replay entry.
+        // A debouncing check-only target does not receive forwarded replay obligations; a
+        // debouncing pending target shares the existing `Arc` batch without deep-copying it.
+        let batch = Arc::new(BTreeSet::from([consumer.clone()]));
         st.folders[0]
             .deferred_rechecks
-            .insert(caller.clone(), BTreeSet::from([consumer.clone()]));
+            .insert(caller.clone(), vec![Arc::clone(&batch)]);
         st.debouncing.insert(consumer.clone());
         let empty = st.take_deferred_rechecks(
             &caller,
@@ -2043,18 +2054,35 @@ mod tests {
             }],
         );
         assert!(empty.is_empty());
-        assert!(st.folders[0].deferred_rechecks.contains_key(&consumer));
+        assert!(!st.folders[0].deferred_rechecks.contains_key(&consumer));
+
+        st.folders[0]
+            .deferred_rechecks
+            .insert(caller.clone(), vec![Arc::clone(&batch)]);
+        let empty = st.take_deferred_rechecks(
+            &caller,
+            vec![FolderTargets {
+                folder: 0,
+                pending: BTreeSet::from([consumer.clone()]),
+                rechecked: BTreeSet::from([sibling.clone()]),
+            }],
+        );
+        assert!(empty.is_empty());
+        let forwarded = &st.folders[0].deferred_rechecks[&consumer];
+        assert_eq!(forwarded.len(), 1);
+        assert!(Arc::ptr_eq(&forwarded[0], &batch));
+
         st.debouncing.remove(&consumer);
         st.debouncing.insert(caller.clone());
         st.generation.insert(caller.clone(), 2);
         st.folders[0]
             .deferred_rechecks
-            .insert(caller.clone(), BTreeSet::from([consumer.clone()]));
+            .insert(caller.clone(), vec![Arc::clone(&batch)]);
         let _ = st.flush_debouncing(&[(caller.clone(), 2)], |p| p == caller, &[]);
         assert!(!st.folders[0].deferred_rechecks.contains_key(&caller));
         st.folders[0]
             .deferred_rechecks
-            .insert(caller.clone(), BTreeSet::from([consumer.clone()]));
+            .insert(caller.clone(), vec![batch]);
         let _ = st.load(0);
         assert!(st.folders[0].deferred_rechecks.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
