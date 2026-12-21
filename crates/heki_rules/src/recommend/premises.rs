@@ -479,6 +479,7 @@ mod tests {
                     },
                 )
                 .collect(),
+            heuristic_reason: None,
             contracts: Vec::new(),
             contract_entries: Vec::new(),
             allowed_examples: Vec::new(),

@@ -531,7 +531,7 @@ pub(super) fn mut207(
                 for &contract in &placed {
                     let rule = &rules[contract];
                     let called = rule.targets.called(cx.decls, site).into_iter().flatten();
-                    for callee in called.flat_map(|i| rule.targets.called_at(i, site)) {
+                    for callee in called.flat_map(|i| rule.targets.called_at(cx.decls, i, site)) {
                         let method = callee.rsplit('.').next().unwrap_or(&callee);
                         add_example(examples, contract, method, (key, path));
                     }

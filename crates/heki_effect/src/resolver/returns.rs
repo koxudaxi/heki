@@ -61,6 +61,10 @@ pub struct ReturnFact {
     /// of that attribute bind, which the whole project decides ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_attr: Option<Box<str>>,
+    /// The attribute of a module global every return gives (`return _DB.conn`): `(global_fqn,
+    /// attr)`, resolved through the whole project's stores ([`ProjectDecls::global_held_attr`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_attr: Option<(Box<str>, Box<str>)>,
     /// The parameter whose items every return gives, and how ([`PassedItems`]): what a call
     /// returns of them are those of the argument it binds to that parameter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,6 +86,14 @@ pub struct ReturnFact {
     /// decided on Windows as on the test (`EFF125`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows: Option<bool>,
+}
+
+impl ReturnFact {
+    /// Resolve [`Self::global_attr`] through `project`'s module globals and attribute stores.
+    pub(crate) fn global_attr_ty(&self, project: &ProjectDecls, asker: Asker) -> Option<Ty> {
+        let (global, attr) = self.global_attr.as_ref()?;
+        project.global_held_attr(global, attr, asker)
+    }
 }
 
 fn is_zero(bits: &u64) -> bool {
@@ -620,6 +632,18 @@ impl TypeCtx<'_> {
 }
 
 impl ProjectDecls {
+    /// The class of the value reading `attr` on an instance held by module global `global` gives,
+    /// marked open so unannotated attribute returns stay heuristic.
+    pub(crate) fn global_held_attr(&self, global: &str, attr: &str, asker: Asker) -> Option<Ty> {
+        let (module_name, name) = global.rsplit_once('.')?;
+        let module = self.module(module_name)?;
+        let ty = self
+            .global_type(module, name, asker)
+            .and_then(|t| self.declared_ty(&t))?;
+        let class = ty.obj().map(|o| o.class.as_str())?;
+        self.held_attr(class, attr).map(|t| t.opened())
+    }
+
     /// The class of the value reading `attr` on an instance of the project class `class` gives,
     /// when the class's own methods decide it: its Priority 3 type ([`Self::member_type`]: an
     /// annotation, or the join of the stores where `__init__` or `__post_init__` establishes it)
@@ -859,6 +883,9 @@ pub(super) fn record_return_facts(
     for (qualname, attr) in returned_self_attrs(input, decls) {
         decided.entry(qualname).or_default().self_attr = Some(attr);
     }
+    for (qualname, global_attr) in returned_global_attrs(input, decls) {
+        decided.entry(qualname).or_default().global_attr = Some(global_attr);
+    }
     let typed = typed_candidates(input, decls, kb);
     let platform = platform_tests(input, decls);
     if candidates.is_empty() && typed.is_empty() && platform.is_empty() {
@@ -992,6 +1019,63 @@ fn returned_self_attrs<'f>(
     }
     let mut out: Vec<(&str, Box<str>)> = (each.into_iter())
         .filter_map(|(qualname, attr)| Some((qualname, attr?)))
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// `(module_global_name, attribute_name)` for a function returning `GLOBAL.attr`.
+type GlobalAttr = (Box<str>, Box<str>);
+
+/// The functions of the module whose every definition returns the same attribute of a module
+/// global (`return _DB.conn`, [`ReturnFact::global_attr`]), by qualname.
+fn returned_global_attrs<'f>(
+    input: &'f ModuleInput<'_>,
+    decls: &ModuleDecls,
+) -> Vec<(&'f str, GlobalAttr)> {
+    let mut each: FxHashMap<&str, Option<GlobalAttr>> = FxHashMap::default();
+    for f in input
+        .ir
+        .functions
+        .iter()
+        .filter(|f| is_summarized_function(f))
+    {
+        let declared = decls
+            .functions
+            .get(&f.qualname)
+            .and_then(|d| d.return_type.as_ref());
+        let untyped = declared.is_none_or(|t| t.obj().is_some_and(|o| names_no_class(&o.class)));
+        let found = untyped
+            .then(|| returned_values(decls, f))
+            .flatten()
+            .and_then(|values| {
+                let shape = FnShape::new(f);
+                let mut pairs = values.iter().map(|v| {
+                    let InstKind::AttrLoad { obj, attr, .. } =
+                        &shape.inst(shape.copy_root(*v))?.kind
+                    else {
+                        return None;
+                    };
+                    let (InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) =
+                        &shape.inst(shape.copy_root(*obj))?.kind
+                    else {
+                        return None;
+                    };
+                    Some((Box::from(decls.global_read(name)), Box::from(attr.as_str())))
+                });
+                let first = pairs.next()??;
+                pairs.all(|p| p.as_ref() == Some(&first)).then_some(first)
+            });
+        each.entry(&f.qualname)
+            .and_modify(|a| {
+                if *a != found {
+                    *a = None;
+                }
+            })
+            .or_insert(found);
+    }
+    let mut out: Vec<(&str, GlobalAttr)> = (each.into_iter())
+        .filter_map(|(qualname, pair)| Some((qualname, pair?)))
         .collect();
     out.sort_unstable();
     out

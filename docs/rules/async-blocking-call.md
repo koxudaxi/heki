@@ -150,7 +150,7 @@ It does not report:
   display with one that only the loop reads). The `else` of a loop over an empty iterable runs,
   and so does the `else` of a loop that may finish without leaving: they are reported, and so is
   a loop over a list or another container that code elsewhere may fill or empty.
-- CLI commands (`@click.command`, `@app.command`), ASGI lifespan handlers, and tests
+- ASGI lifespan handlers and tests
   (as pytest finds them: the functions of `test_*.py` and
   `*_test.py` files, `conftest.py` files, files under `test/` or `tests/`, `tests.py` files as
   Django's test runner finds them, and the files the `python_files` setting of the project's

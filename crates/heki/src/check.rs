@@ -487,16 +487,15 @@ fn find(
 ) -> Result<(Findings, Vec<Hidden>)> {
     let env = &indexed.project.env;
     let (diags, withheld, hidden) = if args.report_suppressed.is_some() {
-        let found = indexed.diagnose_recording_hidden()?;
-        (found.diags, found.withheld, found.hidden)
+        let f = indexed.diagnose_recording_hidden(indexed.selection.heuristic_enabled())?;
+        (f.diags, f.withheld, f.hidden)
     } else {
-        let (diags, withheld) = indexed.diagnose()?;
-        (diags, withheld, Vec::new())
+        let (d, w) = indexed.diagnose()?;
+        (d, w, Vec::new())
     };
-    let unmatched_entries = (judges_unmatched)
+    let unmatched_entries = judges_unmatched
         .then(|| {
-            let (index, decls) = (&indexed.index, &indexed.decls);
-            heki_rules::unmatched_entries(env, index, decls, &indexed.selection)
+            heki_rules::unmatched_entries(env, &indexed.index, &indexed.decls, &indexed.selection)
         })
         .transpose()?;
     let unused_allowances = (indexed.allowance_uses.as_ref()).map(|uses| uses.unused(&env.cfg));
@@ -2996,6 +2995,7 @@ mod tests {
             unresolved_sites: Vec::new(),
             fold_key: None,
             open_records: Vec::new(),
+            heuristic_reason: None,
             contracts: Vec::new(),
             contract_entries: Vec::new(),
             allowed_examples: Vec::new(),
