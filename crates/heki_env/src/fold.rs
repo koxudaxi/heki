@@ -5,6 +5,9 @@
 //! `heki inspect`, `heki recommend`, the language server) sees the contracts, in their order, that
 //! the one file would give, and a baseline keys its reports as that file would.
 
+mod places;
+pub use places::TablePlaces;
+
 use crate::defaults::SUFFIX;
 use crate::problem::{LineStarts, line_column, settings_root, tables_at};
 use crate::selector;

@@ -252,6 +252,8 @@ impl Serialize for Location {
     }
 }
 
+pub use crate::fold::TablePlaces;
+
 /// A value of the configuration, found again in the configuration file to show where it is:
 /// the first `value` (an entry of an array, or the whole value) of the key `key` in the table
 /// `table` (`lint`, `write-owners`; empty for the top level), in the entry named `entry` of an
@@ -412,10 +414,9 @@ pub fn find_settings(main: &Path, setting: &Setting) -> Vec<(PathBuf, (u32, u32)
     settings_in_files(main, &unnamed)
 }
 
-/// [`find_settings`] of the tables named as `setting` says, searching every file's explicit
-/// tables before falling back to defaults tables, and preferring direct value matches over nested
-/// selector fields so neither an unused main-file default nor a nested valid field shadows the
-/// offending entry.
+/// [`find_settings`] of the tables named as `setting` says. When `setting.table` names a
+/// sub-table path (such as `import-boundaries.exclude`), explicit sub-tables across every file
+/// are searched before falling back to defaults tables.
 fn settings_in_files(main: &Path, setting: &Setting) -> Vec<(PathBuf, (u32, u32))> {
     let included = crate::included_files(main);
     let files: Vec<(PathBuf, String, ConfigLayout)> =
@@ -426,35 +427,31 @@ fn settings_in_files(main: &Path, setting: &Setting) -> Vec<(PathBuf, (u32, u32)
                 (path, text, layout)
             })
             .collect();
-    let collect = |locate: fn(&str, ConfigLayout, &Setting, SpanMode) -> Vec<Range<usize>>,
-                   mode: SpanMode| {
-        files
-            .iter()
-            .flat_map(|(path, text, layout)| {
-                (locate(text, *layout, setting, mode).into_iter())
-                    .map(|at| (path.clone(), line_column(text, at.start)))
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>()
-    };
-    let explicit_direct = collect(locate_explicit, SpanMode::Direct);
-    if !explicit_direct.is_empty() {
-        return explicit_direct;
-    }
-    if setting.key.is_some() {
-        let defaults_direct = collect(locate_defaults, SpanMode::Direct);
-        if !defaults_direct.is_empty() {
-            return defaults_direct;
+    if setting.table.contains('.') {
+        let collect = |locate: fn(&str, ConfigLayout, &Setting) -> Vec<Range<usize>>| {
+            files
+                .iter()
+                .flat_map(|(path, text, layout)| {
+                    (locate(text, *layout, setting).into_iter())
+                        .map(|at| (path.clone(), line_column(text, at.start)))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let explicit = collect(locate_explicit);
+        if !explicit.is_empty() || setting.key.is_none() {
+            return explicit;
         }
+        return collect(locate_defaults);
     }
-    if setting.value.is_none() {
-        return Vec::new();
-    }
-    let explicit_nested = collect(locate_explicit, SpanMode::Nested);
-    if !explicit_nested.is_empty() || setting.key.is_none() {
-        return explicit_nested;
-    }
-    collect(locate_defaults, SpanMode::Nested)
+    files
+        .iter()
+        .flat_map(|(path, text, layout)| {
+            (locate_settings(text, *layout, setting).into_iter())
+                .map(|at| (path.clone(), line_column(text, at.start)))
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// An entry of the configuration written in a form heki no longer reads, and how it is written
@@ -541,57 +538,27 @@ fn to_u32(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-#[derive(Clone, Copy)]
-enum SpanMode {
-    Direct,
-    Nested,
-}
-
 /// The spans of `setting` in the configuration `text`, one for each table that writes it: in its
 /// own tables, else, for a key an entry of a contract leaves to its defaults, in the contract's
 /// defaults table.
-#[cfg(test)]
 fn locate_settings(text: &str, layout: ConfigLayout, setting: &Setting) -> Vec<Range<usize>> {
-    for mode in [SpanMode::Direct, SpanMode::Nested] {
-        let found = locate_explicit(text, layout, setting, mode);
-        if !found.is_empty() {
-            return found;
-        }
-        if setting.key.is_some() {
-            let found = locate_defaults(text, layout, setting, mode);
-            if !found.is_empty() {
-                return found;
-            }
-        }
+    let found = locate_explicit(text, layout, setting);
+    // Only a key can be defaulted: a setting without one is not found in the defaults.
+    if !found.is_empty() || setting.key.is_none() {
+        return found;
     }
-    Vec::new()
+    locate_defaults(text, layout, setting)
 }
 
-fn locate_explicit(
-    text: &str,
-    layout: ConfigLayout,
-    setting: &Setting,
-    mode: SpanMode,
-) -> Vec<Range<usize>> {
+fn locate_explicit(text: &str, layout: ConfigLayout, setting: &Setting) -> Vec<Range<usize>> {
     let doc = toml_edit::Document::parse(text).ok();
     let Some(root) = (doc.as_ref()).and_then(|doc| settings_root(doc.as_table(), layout)) else {
         return Vec::new();
     };
-    locate_in(
-        root,
-        &setting.table,
-        setting.entry.as_deref(),
-        setting,
-        mode,
-    )
+    locate_in(root, &setting.table, setting.entry.as_deref(), setting)
 }
 
-fn locate_defaults(
-    text: &str,
-    layout: ConfigLayout,
-    setting: &Setting,
-    mode: SpanMode,
-) -> Vec<Range<usize>> {
+fn locate_defaults(text: &str, layout: ConfigLayout, setting: &Setting) -> Vec<Range<usize>> {
     let doc = toml_edit::Document::parse(text).ok();
     let Some(root) = (doc.as_ref()).and_then(|doc| settings_root(doc.as_table(), layout)) else {
         return Vec::new();
@@ -600,7 +567,7 @@ fn locate_defaults(
         Some((kind, rest)) => format!("{kind}{}.{rest}", crate::defaults::SUFFIX),
         None => format!("{}{}", setting.table, crate::defaults::SUFFIX),
     };
-    locate_in(root, &defaults, None, setting, mode)
+    locate_in(root, &defaults, None, setting)
 }
 
 /// The span of the key and value of `setting` in each of the tables of `table` that writes it,
@@ -611,7 +578,6 @@ fn locate_in(
     table: &str,
     entry: Option<&str>,
     setting: &Setting,
-    mode: SpanMode,
 ) -> Vec<Range<usize>> {
     let mut tables = vec![root];
     for part in table.split('.').filter(|p| !p.is_empty()) {
@@ -636,7 +602,7 @@ fn locate_in(
                     let (key, item) = t.get_key_value(k)?;
                     match &setting.value {
                         None => key.span(),
-                        Some(value) => value_span(item, value, mode),
+                        Some(value) => value_span(item, value),
                     }
                 })
         })
@@ -681,17 +647,11 @@ pub(crate) fn tables_at(item: &toml_edit::Item) -> Vec<(&dyn toml_edit::TableLik
         .collect()
 }
 
-/// The span of `value` in `item`: direct strings/array string entries in `SpanMode::Direct`,
-/// or values inside nested inline tables/subtables/arrays of tables in `SpanMode::Nested`.
-fn value_span(item: &toml_edit::Item, value: &str, mode: SpanMode) -> Option<Range<usize>> {
+/// The span of `value` in `item`, preferring a direct string element of an array over a value
+/// inside an inline table element of the same array.
+fn value_span(item: &toml_edit::Item, value: &str) -> Option<Range<usize>> {
     if let Some(item) = item.as_value() {
-        return match mode {
-            SpanMode::Direct => direct_value_span(item, value),
-            SpanMode::Nested => nested_value_span(item, value),
-        };
-    }
-    if !matches!(mode, SpanMode::Nested) {
-        return None;
+        return direct_value_span(item, value).or_else(|| nested_value_span(item, value));
     }
     if let Some(tables) = item.as_array_of_tables() {
         return tables.iter().find_map(|t| table_value_span(t, value));
@@ -700,10 +660,7 @@ fn value_span(item: &toml_edit::Item, value: &str, mode: SpanMode) -> Option<Ran
 }
 
 fn table_value_span(table: &dyn toml_edit::TableLike, value: &str) -> Option<Range<usize>> {
-    table.iter().find_map(|(_, item)| {
-        value_span(item, value, SpanMode::Direct)
-            .or_else(|| value_span(item, value, SpanMode::Nested))
-    })
+    table.iter().find_map(|(_, item)| value_span(item, value))
 }
 
 fn direct_value_span(item: &toml_edit::Value, value: &str) -> Option<Range<usize>> {
@@ -721,232 +678,6 @@ fn nested_value_span(item: &toml_edit::Value, value: &str) -> Option<Range<usize
         return array.iter().find_map(|v| nested_value_span(v, value));
     }
     table_value_span(item.as_inline_table()?, value)
-}
-
-type FieldLines = std::collections::HashMap<(String, String), u32>;
-type FieldGroups = std::collections::HashMap<String, Vec<String>>;
-type TableIndex = std::collections::HashMap<(u32, u32), (FieldLines, FieldGroups)>;
-type GroupEntries = std::collections::HashMap<String, (PathBuf, Vec<(String, u32)>)>;
-
-/// Values inside specific table entries of a parsed configuration file, indexed in one pass by
-/// `(field_path, value)` so callers never reparse the file per entry or confuse different fields.
-pub struct TableLookup {
-    tables: TableIndex,
-}
-
-impl TableLookup {
-    /// Index string values (and their first 1-based line) inside each table entry starting at
-    /// one of `wanted` (`(line, column)`, 1-based) in `path`.
-    pub fn open(path: &Path, wanted: &[(u32, u32)]) -> Option<Self> {
-        let text = std::fs::read_to_string(path).ok()?;
-        let doc = toml_edit::Document::parse(&text).ok()?;
-        let starts = LineStarts::of(&text);
-        let wanted: std::collections::HashSet<(u32, u32)> = wanted.iter().copied().collect();
-        let mut tables = TableIndex::new();
-        index_tables(doc.as_table(), &starts, &text, &wanted, &mut tables);
-        Some(Self { tables })
-    }
-
-    /// The first 1-based line of `value` at dotted `field` inside the table entry starting at
-    /// `(line, column)`.
-    pub fn line_of_value(&self, line: u32, column: u32, field: &str, value: &str) -> Option<u32> {
-        self.tables
-            .get(&(line, column))?
-            .0
-            .get(&(field.to_owned(), value.to_owned()))
-            .copied()
-    }
-
-    /// Group names referenced by `@name` entries at dotted `field` inside the table entry starting
-    /// at `(line, column)`.
-    pub fn groups_at(&self, line: u32, column: u32, field: &str) -> &[String] {
-        self.tables
-            .get(&(line, column))
-            .and_then(|(_, groups)| groups.get(field))
-            .map_or(&[], Vec::as_slice)
-    }
-}
-
-/// Find the defining file, group name, and 1-based line of `value` when reached through one of
-/// `group_names` in `main` or its included files.
-pub fn find_group_value(
-    main: &Path,
-    group_names: &[String],
-    value: &str,
-) -> Option<(PathBuf, String, u32)> {
-    let groups = load_groups(main);
-    let mut stack: Vec<String> = group_names.iter().rev().cloned().collect();
-    let mut visited = std::collections::HashSet::new();
-    while let Some(name) = stack.pop() {
-        if !visited.insert(name.clone()) {
-            continue;
-        }
-        let Some((path, entries)) = groups.get(&name) else {
-            continue;
-        };
-        for (text, line) in entries {
-            if text == value {
-                return Some((path.clone(), name, *line));
-            }
-            if let Some(nested) = text.strip_prefix('@') {
-                stack.push(nested.to_owned());
-            }
-        }
-    }
-    None
-}
-
-fn load_groups(main: &Path) -> GroupEntries {
-    let mut out = GroupEntries::new();
-    let included = crate::included_files(main);
-    for (path, layout) in std::iter::once((main.to_path_buf(), ConfigLayout::of(main)))
-        .chain(included.into_iter().map(|p| (p, ConfigLayout::TopLevel)))
-    {
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(doc) = toml_edit::Document::parse(&text) else {
-            continue;
-        };
-        let Some(root) = settings_root(doc.as_table(), layout) else {
-            continue;
-        };
-        let Some(groups) = root
-            .get(crate::fold::GROUPS)
-            .and_then(|g| g.as_table_like())
-        else {
-            continue;
-        };
-        let starts = LineStarts::of(&text);
-        for (name, item) in groups.iter() {
-            let list = item
-                .as_array()
-                .or_else(|| item.as_table_like()?.get("entries")?.as_array());
-            let Some(list) = list else {
-                continue;
-            };
-            let entries = list
-                .iter()
-                .filter_map(|v| {
-                    let s = v.as_str()?;
-                    let line = starts.line_column(&text, v.span()?.start).0;
-                    Some((s.to_owned(), line))
-                })
-                .collect();
-            out.insert(name.to_owned(), (path.clone(), entries));
-        }
-    }
-    out
-}
-
-fn index_tables(
-    table: &dyn toml_edit::TableLike,
-    starts: &LineStarts,
-    text: &str,
-    wanted: &std::collections::HashSet<(u32, u32)>,
-    out: &mut TableIndex,
-) {
-    for (_, item) in table.iter() {
-        if let Some(v) = item.as_value() {
-            index_value_tables(v, starts, text, wanted, out);
-        } else if let Some(tables) = item.as_array_of_tables() {
-            for t in tables {
-                record_table(t, t.span(), starts, text, wanted, out);
-                index_tables(t, starts, text, wanted, out);
-            }
-        } else if let Some(t) = item.as_table() {
-            index_tables(t, starts, text, wanted, out);
-        }
-    }
-}
-
-fn index_value_tables(
-    value: &toml_edit::Value,
-    starts: &LineStarts,
-    text: &str,
-    wanted: &std::collections::HashSet<(u32, u32)>,
-    out: &mut TableIndex,
-) {
-    if let Some(array) = value.as_array() {
-        for v in array {
-            index_value_tables(v, starts, text, wanted, out);
-        }
-    } else if let Some(table) = value.as_inline_table() {
-        record_table(table, table.span(), starts, text, wanted, out);
-        index_tables(table, starts, text, wanted, out);
-    }
-}
-
-fn record_table(
-    table: &dyn toml_edit::TableLike,
-    span: Option<Range<usize>>,
-    starts: &LineStarts,
-    text: &str,
-    wanted: &std::collections::HashSet<(u32, u32)>,
-    out: &mut TableIndex,
-) {
-    if let Some(at) = span.map(|s| starts.line_column(text, s.start))
-        && wanted.contains(&at)
-    {
-        let mut values = FieldLines::new();
-        let mut groups = FieldGroups::new();
-        collect_table_strings(table, "", starts, text, &mut values, &mut groups);
-        out.insert(at, (values, groups));
-    }
-}
-
-fn collect_table_strings(
-    table: &dyn toml_edit::TableLike,
-    prefix: &str,
-    starts: &LineStarts,
-    text: &str,
-    out: &mut FieldLines,
-    groups: &mut FieldGroups,
-) {
-    for (key, item) in table.iter() {
-        let field = if prefix.is_empty() {
-            key.to_owned()
-        } else {
-            format!("{prefix}.{key}")
-        };
-        if let Some(v) = item.as_value() {
-            collect_value_strings(v, &field, starts, text, out, groups);
-        } else if let Some(tables) = item.as_array_of_tables() {
-            for t in tables {
-                collect_table_strings(t, &field, starts, text, out, groups);
-            }
-        } else if let Some(t) = item.as_table() {
-            collect_table_strings(t, &field, starts, text, out, groups);
-        }
-    }
-}
-
-fn collect_value_strings(
-    value: &toml_edit::Value,
-    field: &str,
-    starts: &LineStarts,
-    text: &str,
-    out: &mut FieldLines,
-    groups: &mut FieldGroups,
-) {
-    if let Some(s) = value.as_str() {
-        if let Some(name) = s.strip_prefix('@') {
-            groups
-                .entry(field.to_owned())
-                .or_default()
-                .push(name.to_owned());
-        }
-        if let Some(span) = value.span() {
-            let line = starts.line_column(text, span.start).0;
-            out.entry((field.to_owned(), s.to_owned())).or_insert(line);
-        }
-    } else if let Some(array) = value.as_array() {
-        for v in array {
-            collect_value_strings(v, field, starts, text, out, groups);
-        }
-    } else if let Some(table) = value.as_inline_table() {
-        collect_table_strings(table, field, starts, text, out, groups);
-    }
 }
 
 /// Whether the setting `table` is an array of tables (`[[tool.heki.write-owners]]`): a contract
@@ -1133,99 +864,6 @@ forbid-imports = [\"pkg.lex\"]
                 .map(|span| line_column(defaulted, span.start)),
             Some((2, 43))
         );
-    }
-
-    #[test]
-    fn table_lookup_finds_nested_entries_by_exact_start() {
-        let dir = std::env::temp_dir().join(format!("heki_table_lookup_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let file = dir.join("pyproject.toml");
-        std::fs::write(
-            &file,
-            "\
-[[tool.heki.call-owners]]
-targets = [\"pkg.m.Store.save\"]
-allowed-callers = [
-  { modules = [\"a\"] }, { modules = [\"pkg\"], exclude = [
-    \"pkg.m:run\"
-  ] }
-]
-
-[[tool.heki.write-owners]]
-targets = [\"pkg.m.Store.data\"]
-
-[[tool.heki.write-owners.allowed-writers]]
-modules = [\"pkg\"]
-exclude = [
-  \"pkg.m:write\"
-]
-
-[[tool.heki.write-owners]]
-name = \"dotted\"
-
-[[tool.heki.write-owners.targets]]
-classes.modules = [\"shop\"]
-classes.exclude = [\"shop:run\"]
-key = \"shop:run\"
-
-[[tool.heki.write-owners]]
-name = \"field-order\"
-
-[[tool.heki.write-owners.targets]]
-classes.names = [\"Store{,.*}\"]
-attributes = \"*\"
-exclude = [\"Store{,.*}\"]
-
-[[tool.heki.call-owners]]
-name = \"nested-aot\"
-
-[[tool.heki.call-owners.allowed-callers]]
-modules = [\"pkg\"]
-
-[[tool.heki.call-owners.allowed-callers.exclude]]
-modules = [\"pkg.x\"]
-exclude = [
-  \"pkg.x:run\"
-]
-
-[tool.heki.groups]
-g = { reason = \"old\", entries = [
-  { modules = [\"pkg\"], exclude = [
-    \"pkg.m:grouped\"
-  ] }
-] }
-",
-        )
-        .unwrap();
-        let wanted = [(4, 24), (12, 1), (21, 1), (29, 1), (37, 1), (48, 3)];
-        let lookup = TableLookup::open(&file, &wanted).unwrap();
-        assert_eq!(lookup.line_of_value(4, 24, "exclude", "pkg.m:run"), Some(5));
-        assert_eq!(
-            lookup.line_of_value(12, 1, "exclude", "pkg.m:write"),
-            Some(15)
-        );
-        assert_eq!(
-            lookup.line_of_value(21, 1, "classes.exclude", "shop:run"),
-            Some(23)
-        );
-        assert_eq!(
-            lookup.line_of_value(29, 1, "exclude", "Store{,.*}"),
-            Some(32)
-        );
-        assert_eq!(
-            lookup.line_of_value(37, 1, "exclude.exclude", "pkg.x:run"),
-            Some(43)
-        );
-        assert_eq!(
-            lookup.line_of_value(48, 3, "exclude", "pkg.m:grouped"),
-            Some(49)
-        );
-        assert_eq!(
-            lookup.line_of_value(4, 24, "exclude", "pkg.m:missing"),
-            None
-        );
-        assert_eq!(lookup.line_of_value(4, 3, "exclude", "pkg.m:run"), None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

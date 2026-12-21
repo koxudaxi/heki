@@ -3,7 +3,7 @@
 use super::{ModulePart, NESTED_ALTERNATIVE};
 use crate::has_glob_syntax;
 use heki_env::{Docs, EntryPlace, Problem, RemovedEntry, Setting};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use std::path::{Path, PathBuf};
 
 /// Where a removed form was read from in the loaded configuration files.
@@ -163,9 +163,10 @@ pub(super) fn with_class_bodies(form: NewForm, entry: &str) -> NewForm {
 /// read from `config_file`: the count, and a help line for each kind of form with its count and
 /// the first entries with how each is written now. `entries` lists every one.
 pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path>) -> Problem {
-    // Index nested selector tables once per source file, using the loaded path rather than the
-    // displayed one so relative `--config` files outside `root` resolve correctly.
-    let mut wanted: FxHashMap<PathBuf, Vec<(u32, u32)>> = FxHashMap::default();
+    // Index nested selector tables once via `heki_env::TablePlaces`, using the loaded paths and
+    // expanding groups with their innermost reason so every defining place is exact.
+    let mut wanted: std::collections::HashMap<PathBuf, Vec<(u32, u32)>> =
+        std::collections::HashMap::new();
     for source in forms
         .iter()
         .filter_map(|f| f.source.as_ref().filter(|s| s.field.is_some()))
@@ -175,58 +176,51 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
             .or_default()
             .push((source.line, source.column));
     }
-    let lookups: FxHashMap<PathBuf, Option<heki_env::problem::TableLookup>> = wanted
-        .into_iter()
-        .map(|(path, positions)| {
-            let lookup = heki_env::problem::TableLookup::open(&path, &positions);
-            (path, lookup)
-        })
-        .collect();
+    let table_places = if wanted.is_empty() {
+        None
+    } else {
+        config_file.and_then(|main| heki_env::problem::TablePlaces::open(main, root, &wanted))
+    };
     // An entry the configuration keeps no place of (a scope of an inline-suppression table) is
     // found in the configuration file by its value: the n-th of one value at the n-th table
     // writing it.
     let mut located: Vec<(String, String)> = Vec::new();
-    let mut resolved: Vec<(OldForm, Option<EntryPlace>, bool)> = Vec::with_capacity(forms.len());
+    let mut resolved: Vec<OldForm> = Vec::with_capacity(forms.len());
     for mut form in forms {
-        let orig_place = form.entry.place.clone();
-        let removed = &mut form.entry;
-        if let Some(source) = form.source.as_mut()
+        if let Some(source) = form.source.as_ref()
             && let Some(field) = source.field.as_deref()
         {
-            let matched = if let (Some(Some(lookup)), Some(place)) =
-                (lookups.get(&source.path), removed.place.as_mut())
-            {
-                if let Some(line) =
-                    lookup.line_of_value(source.line, source.column, field, &removed.entry)
-                {
-                    place.line = line;
-                    true
-                } else if let Some(main) = config_file
-                    && let Some((group_path, group_name, line)) =
-                        heki_env::problem::find_group_value(
-                            main,
-                            lookup.groups_at(source.line, source.column, field),
-                            &removed.entry,
-                        )
-                {
-                    place.file = heki_env::shown_path(&group_path, root);
-                    place.line = line;
-                    place.group = Some(group_name);
-                    source.path = group_path;
-                    true
-                } else {
-                    false
+            let found = table_places
+                .as_ref()
+                .map(|tp| {
+                    tp.resolve(
+                        &source.path,
+                        source.line,
+                        source.column,
+                        field,
+                        &form.entry.entry,
+                    )
+                })
+                .unwrap_or(&[]);
+            if found.is_empty() {
+                resolved.push(form);
+                continue;
+            }
+            for nested in found {
+                let mut cloned = form.clone();
+                cloned.entry.place = Some(nested.place.clone());
+                if let Some(s) = cloned.source.as_mut() {
+                    s.path = nested.path.clone();
                 }
-            } else {
-                false
-            };
-            resolved.push((form, orig_place, matched));
+                resolved.push(cloned);
+            }
             continue;
         }
-        if removed.place.is_some() {
-            resolved.push((form, orig_place, true));
+        if form.entry.place.is_some() {
+            resolved.push(form);
             continue;
         }
+        let removed = &mut form.entry;
         let (table, key) = removed.key.rsplit_once('.').unwrap_or_default();
         let setting = Setting {
             table: table.to_owned(),
@@ -250,35 +244,13 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
                 reason: None,
             });
         }
-        resolved.push((form, orig_place, true));
+        resolved.push(form);
     }
     let mut forms: Vec<OldForm> = Vec::with_capacity(resolved.len());
-    let mut matched_origins = FxHashSet::default();
-    for (form, orig_place, matched) in &resolved {
-        if *matched && form.source.as_ref().is_some_and(|s| s.field.is_some()) {
-            matched_origins.insert((
-                form.entry.key.clone(),
-                form.entry.entry.clone(),
-                form.entry.instead.clone(),
-                form.entry.differs.clone(),
-                orig_place.clone(),
-            ));
-        }
-    }
     let mut seen_entries = FxHashSet::default();
-    for (form, orig_place, matched) in resolved {
+    for form in resolved {
         if form.source.is_none() {
             forms.push(form);
-            continue;
-        }
-        let advice_key = (
-            form.entry.key.clone(),
-            form.entry.entry.clone(),
-            form.entry.instead.clone(),
-            form.entry.differs.clone(),
-            orig_place,
-        );
-        if !matched && matched_origins.contains(&advice_key) {
             continue;
         }
         let entry_key = (
