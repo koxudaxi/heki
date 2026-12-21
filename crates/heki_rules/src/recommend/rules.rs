@@ -674,4 +674,40 @@ mod tests {
         assert_eq!(below, ["MUT111", "MUT112", "EFF112", "EFF114", "EFF117"]);
         assert!(!below_precision_bar("EFF101") && !below_precision_bar("MUT103"));
     }
+
+    /// The line names an experimental exact rule apart from the stable ones. The rows are
+    /// written out here, as no rule the section counts is experimental and exact.
+    #[test]
+    fn the_quiet_line_names_experimental_exact_rules_apart() {
+        let row = |code: &str, certainty: Certainty, experimental: bool| RuleAdvice {
+            code: code.to_owned(),
+            slug: String::new(),
+            certainty: certainty.word(),
+            activation: Activation::OptIn,
+            experimental,
+            consequence: Consequence::Bug,
+            enabled_now: false,
+            reports: Some(0),
+            exact: 0,
+            heuristic: 0,
+            baseline: None,
+            measurement: None,
+            in_block: false,
+            reason: String::new(),
+            caveats: Vec::new(),
+        };
+        let rows = [
+            row("MUT101", Certainty::Exact, false),
+            row("MUT111", Certainty::Exact, true),
+            row("EFF106", Certainty::Heuristic, false),
+        ];
+        let rows: Vec<&RuleAdvice> = rows.iter().collect();
+        let mut out = String::new();
+        quiet_rules(&mut out, &rows, true, &Stylesheet::plain());
+        assert_eq!(
+            out,
+            "  No reports here: 3 rule(s); exact: MUT101; experimental and exact: MUT111; \
+             heuristic: EFF106\n"
+        );
+    }
 }
