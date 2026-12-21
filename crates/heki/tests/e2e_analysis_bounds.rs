@@ -21354,6 +21354,20 @@ def mutate_nested_factory_shadowed_rack() -> None:
     h = FactoryHolder()
     h.rack.items.append(Item())
 ";
+    let ambig_local_init = "from pkg import override as backend\n";
+    let ambig_local_use = "\
+from pkg.models import Item, Rack
+
+
+def build_via_local_ambiguous_pkg_import() -> Rack:
+    from pkg.ambig_local import backend
+
+    r = backend.Rack()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+";
     let p = Project::new("stable_class_alias_exact_rack");
     p.write("pyproject.toml", config)
         .write("pkg/__init__.py", "")
@@ -21371,7 +21385,13 @@ def mutate_nested_factory_shadowed_rack() -> None:
         .write("pkg/clean_nested_holder.py", clean_nested_holder)
         .write("pkg/factory_override.py", factory_override)
         .write("pkg/factory_api.py", factory_api)
-        .write("pkg/factory_holder.py", factory_holder);
+        .write("pkg/factory_holder.py", factory_holder)
+        .write("pkg/ambig_local/__init__.py", ambig_local_init)
+        .write(
+            "pkg/ambig_local/backend.py",
+            "from pkg.models import Rack\n",
+        )
+        .write("pkg/ambig_local_use.py", ambig_local_use);
     let found = check(&p);
     let reported: BTreeSet<&str> = found
         .iter()
@@ -21391,8 +21411,9 @@ def mutate_nested_factory_shadowed_rack() -> None:
             && reported.contains("build_via_shadowed_module_receiver")
             && reported.contains("build_via_shadowed_module_attr")
             && reported.contains("mutate_nested_shadowed_rack")
-            && reported.contains("mutate_nested_factory_shadowed_rack"),
-        "shadowed aliases, module receivers, and nested constructors must stay conservative: {found:#?}"
+            && reported.contains("mutate_nested_factory_shadowed_rack")
+            && reported.contains("build_via_local_ambiguous_pkg_import"),
+        "shadowed aliases, module receivers, local ambiguous package imports, and nested constructors must stay conservative: {found:#?}"
     );
 }
 
@@ -21850,6 +21871,47 @@ HeldSplitAlias = SplitAlias
 async def via_split_import_hook() -> None:
     HeldSplitAlias().get()
 ";
+    let overwritten_import = "\
+from pkg.models import Fast as Client
+
+
+async def via_overwritten_import() -> None:
+    Client().get()
+
+
+from pkg.cond_star_exports import Alias as Client
+";
+    let post_hook_star_api = "\
+from pkg.models import Fast
+
+
+def __getattr__(name: str):
+    if name == \"Alias\":
+        return Fast
+    raise AttributeError(name)
+
+
+from pkg import post_hook_star_consumer
+from pkg.cond_star_exports import *
+";
+    let post_hook_star_consumer = "\
+from pkg.post_hook_star_api import Alias
+
+
+async def via_post_hook_star_import() -> None:
+    Alias().get()
+";
+    let bare_import_after_hook = "\
+def __getattr__(name: str):
+    raise AttributeError(name)
+
+
+from pkg.models import Slow
+
+
+async def bare_import_after_module_hook() -> None:
+    Slow().get()
+";
     let cond_class = "\
 import time
 
@@ -22041,6 +22103,10 @@ async def via_unrelated_dyn_setattr() -> None:
             "pkg/split_import_hook_consumer.py",
             split_import_hook_consumer,
         )
+        .write("pkg/overwritten_import.py", overwritten_import)
+        .write("pkg/post_hook_star_api.py", post_hook_star_api)
+        .write("pkg/post_hook_star_consumer.py", post_hook_star_consumer)
+        .write("pkg/bare_import_after_hook.py", bare_import_after_hook)
         .write("pkg/open_getattr_mod.py", open_getattr_mod)
         .write("pkg/open_getattr_mut.py", open_getattr_mut)
         .write("pkg/import_replacing_alias.py", import_replacing_alias)
@@ -22092,6 +22158,8 @@ async def via_unrelated_dyn_setattr() -> None:
         "via_cond_star_export_alias",
         "via_partial_init_alias",
         "via_split_import_hook",
+        "via_overwritten_import",
+        "via_post_hook_star_import",
         "via_open_getattr_table",
         "via_import_replacing_alias",
         "via_eight_hops",
@@ -22108,6 +22176,10 @@ async def via_unrelated_dyn_setattr() -> None:
     assert!(
         exact_eff101.contains("via_definite_class_beside_open_hook"),
         "unconditional class beside an open module __getattr__ must remain exact EFF101: {found:#?}"
+    );
+    assert!(
+        exact_eff101.contains("bare_import_after_module_hook"),
+        "unconditional bare import declared after a module __getattr__ must remain exact EFF101: {found:#?}"
     );
     assert!(
         exact_eff101.contains("via_seven_hops"),
@@ -22286,6 +22358,44 @@ fn four_shared_large_bases_and_unique_medium_mixins_stay_linear() {
             ]);
         }
         let p = Project::new(&format!("bounds_shared_large_bases_unique_mixins_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(200, shape);
+}
+
+/// Many separate bases each having a leaf subclass that also inherits eight shared large mixins:
+/// keeping large non-subclass mixins shared via `Arc::clone` prevents copying the eight mixins
+/// into every base's cached write facts.
+#[test]
+fn many_bases_with_leaf_subclasses_sharing_large_mixins_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = Vec::new();
+        for m in 0..8 {
+            if m > 0 {
+                lines.extend([String::new(), String::new()]);
+            }
+            lines.push(format!("class Mixin{m}:"));
+            for i in 0..n {
+                lines.push(format!("    m{m}_attr_{i} = object()"));
+            }
+        }
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Base{i}:"),
+                "    def __init__(self, x: int) -> None:".to_owned(),
+                "        self.x = x".to_owned(),
+                String::new(),
+                String::new(),
+                format!(
+                    "class Leaf{i}(Base{i}, Mixin0, Mixin1, Mixin2, Mixin3, Mixin4, Mixin5, Mixin6, Mixin7):"
+                ),
+                format!("    leaf_{i} = object()"),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_bases_leaf_shared_mixins_{n}"));
         p.write("m.py", &(lines.join("\n") + "\n"));
         p
     };

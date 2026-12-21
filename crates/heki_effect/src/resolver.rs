@@ -3509,14 +3509,19 @@ pub struct SparseDecls {
     /// where every store binds `None`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub late_globals: BTreeMap<String, Option<Ty>>,
-    /// Module aliases in [`ModuleDecls::aliases`] bound by more than one store in the module
+    /// Module aliases or runtime imports bound by a conflicting earlier store in the module
     /// (such as replacing an earlier runtime import), sorted.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub multi_store_aliases: Box<[Box<str>]>,
-    /// Top-level classes, runtime imports, and module aliases not guaranteed to be bound on
-    /// every normal path of a module that defines or star-imports `__getattr__`, sorted.
+    /// Top-level classes, runtime imports, module aliases, or `"*"` (star imports) not guaranteed
+    /// to be bound on every normal path of the module body (conditional or deleted), sorted.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub maybe_unbound: Box<[Box<str>]>,
+    /// Unconditional top-level classes, runtime imports, module aliases, or `"*"` (star imports)
+    /// with no unconditional binding preceding the module's first `__getattr__` / star import,
+    /// sorted.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub after_hook: Box<[Box<str>]>,
 }
 
 /// A member the code of a module reads off an object it names (`Store.export`), to bind it in a
@@ -9213,6 +9218,7 @@ impl ProjectDecls {
                         && (swapped(target)
                             || (exact
                                 && (param_stored(target)
+                                    || self.is_multi_store(m, first)
                                     || tail.is_some_and(|t| {
                                         self.ambiguous_submodule_prefix(&member_fqn(target, t))
                                     })
@@ -9280,6 +9286,9 @@ impl ProjectDecls {
                             StarBinding::Bound { target, .. }
                                 if exact
                                     && (self.is_maybe_unbound(m, "*")
+                                        || (check_getattr
+                                            && self.is_after_hook(m, "*")
+                                            && self.hook_may_serve(m, first))
                                         || self.split_module(&target).is_some_and(
                                             |(src, name)| self.is_maybe_unbound(src, name),
                                         )) =>
@@ -16803,7 +16812,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     let stores = GlobalStores::of(&input.ir.functions);
     (decls.aliases, decls.alias_paths, decls.alias_imports) =
         module_aliases(input, &decls, &bindings, &stores);
-    let multi_aliases: Box<[Box<str>]> = decls
+    let mut multi_aliases: Vec<Box<str>> = decls
         .aliases
         .keys()
         .filter(|name| {
@@ -16812,13 +16821,23 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                 && !decls.imports.contains_key(*name)
                 && !stores.once(name)
         })
+        .chain(decls.imports.keys().filter(|name| {
+            bindings.by_name.get(name.as_str()).is_some_and(|binds| {
+                binds
+                    .at
+                    .iter()
+                    .any(|&(_, at)| !bindings.kept.contains(&(name.as_str(), at)))
+            })
+        }))
         .map(|name| name.as_str().into())
         .collect();
+    multi_aliases.sort();
+    multi_aliases.dedup();
     if !multi_aliases.is_empty() {
         decls
             .sparse
             .get_or_insert_with(Box::default)
-            .multi_store_aliases = multi_aliases;
+            .multi_store_aliases = multi_aliases.into();
     }
     // Before the type names: a module global shadows the builtin of its name.
     decls.unknown_globals = unknown_globals(&stores, &decls);
@@ -16838,7 +16857,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     decls.rebound_by_statement = again.map(Box::new);
     let stars = runtime_star_imports(input);
     let body = input.ir.function(input.ir.module_fn);
-    let first_hook = decls
+    let getattr_start = decls
         .binds("__getattr__")
         .then(|| {
             body.blocks
@@ -16853,7 +16872,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                 .chain(bindings.first_binding("__getattr__"))
                 .min()
         })
-        .flatten()
+        .flatten();
+    let first_hook = getattr_start
         .into_iter()
         .chain(stars.first().map(|(span, _)| span.start))
         .min();
@@ -16864,21 +16884,39 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             })
         })
     };
-    let mut maybe: Vec<Box<str>> = decls
+    let mut maybe: Vec<Box<str>> = Vec::new();
+    let mut after: Vec<Box<str>> = Vec::new();
+    for n in decls
         .classes
         .keys()
         .filter(|q| !q.contains('.'))
         .chain(decls.imports.keys())
-        .filter(|n| !always_before(n, first_hook) || decls.deleted_names.contains(*n))
-        .map(|n| n.as_str().into())
-        .collect();
-    if !stars.is_empty()
-        && input.ir.star_imports.iter().any(|&(bb, span)| {
-            !input.semantic.in_type_checking(span.start)
-                && !bindings.last().always_runs(&bindings.shape, bb)
-        })
     {
-        maybe.push("*".into());
+        if !bindings.always_binds(n) || decls.deleted_names.contains(n) {
+            maybe.push(n.as_str().into());
+        } else if first_hook.is_some() && !always_before(n, first_hook) {
+            after.push(n.as_str().into());
+        }
+    }
+    if !stars.is_empty() {
+        let mut cond_star = false;
+        let mut post_hook_star = false;
+        for &(bb, span) in &input.ir.star_imports {
+            if input.semantic.in_type_checking(span.start) {
+                continue;
+            }
+            if !bindings.last().always_runs(&bindings.shape, bb) {
+                cond_star = true;
+            } else if first_hook.is_some_and(|h| span.start > h) {
+                post_hook_star = true;
+            }
+        }
+        if cond_star {
+            maybe.push("*".into());
+        }
+        if post_hook_star {
+            after.push("*".into());
+        }
     }
     if !decls.aliases.is_empty() {
         let alias_stores: FxHashMap<&str, (BlockId, u32)> = body
@@ -16893,19 +16931,28 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             })
             .collect();
         for name in decls.aliases.keys() {
-            let definite = alias_stores.get(name.as_str()).is_some_and(|&(bb, at)| {
-                bindings.last().always_runs(&bindings.shape, bb)
-                    && first_hook.is_none_or(|hook_at| at < hook_at)
-            }) && !decls.deleted_names.contains(name);
-            if !definite {
-                maybe.push(name.as_str().into());
+            match alias_stores.get(name.as_str()) {
+                Some(&(bb, at))
+                    if bindings.last().always_runs(&bindings.shape, bb)
+                        && !decls.deleted_names.contains(name) =>
+                {
+                    if first_hook.is_some_and(|hook_at| at > hook_at) {
+                        after.push(name.as_str().into());
+                    }
+                }
+                _ => maybe.push(name.as_str().into()),
             }
         }
     }
     maybe.sort();
     maybe.dedup();
+    after.sort();
+    after.dedup();
     if !maybe.is_empty() {
         decls.sparse.get_or_insert_with(Box::default).maybe_unbound = maybe.into();
+    }
+    if !after.is_empty() {
+        decls.sparse.get_or_insert_with(Box::default).after_hook = after.into();
     }
     let late = late_stars(&decls, &bindings, &stars);
     decls.late_stars = (!late.is_empty()).then(|| Box::new(late));

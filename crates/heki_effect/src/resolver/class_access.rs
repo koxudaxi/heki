@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use heki_ir::{InstKind, VarId};
+use rustc_hash::FxHashSet;
 
 use super::{
     Asker, AttrRead, Chase, ClassDecl, EVERY_STORE, FnShape, FromImport, KeyKind, ModuleDecls,
@@ -120,9 +121,9 @@ impl ProjectDecls {
     }
 
     /// Pack blocked-attribute slices for `class` and `classes`: keeps `class`'s own blockers and
-    /// every large (`> SMALL_LIMIT`) MRO ancestor shared directly via `Arc::clone` (never copying
-    /// shared bases into sibling families regardless of unique mixins), and caches merged sets
-    /// only when small MRO ancestors or proper subclasses exceed `MERGE_THRESHOLD`.
+    /// every large (`> SMALL_LIMIT`) non-subclass ancestor/mixin shared directly via `Arc::clone`
+    /// (never copying shared bases or mixins into sibling or per-base families), and caches merged
+    /// sets only when small ancestors or proper subclasses exceed `MERGE_THRESHOLD`.
     fn pack_blocked_for(&self, class: &str, classes: &[String]) -> Arc<[Arc<[String]>]> {
         const MERGE_THRESHOLD: usize = 8;
         const SMALL_LIMIT: usize = 16;
@@ -131,25 +132,26 @@ impl ProjectDecls {
         if !own.is_empty() {
             packed.push(own);
         }
-        let mro = self.mro(class);
-        let mut mro_small = Vec::new();
-        let mut sub_classes = Vec::new();
+        let subs: FxHashSet<String> = self
+            .subclasses_of(class, Asker::Tests)
+            .into_iter()
+            .collect();
+        let mut ancestor_small = Vec::new();
+        let mut sub_blocked = Vec::new();
         for c in classes.iter().filter(|c| c.as_str() != class) {
             let s = self.own_blocked_write_attrs(c);
             if s.is_empty() {
                 continue;
             }
-            if mro.iter().any(|m| m == c) {
-                if s.len() <= SMALL_LIMIT {
-                    mro_small.push((c, s));
-                } else {
-                    packed.push(s);
-                }
+            if subs.contains(c.as_str()) {
+                sub_blocked.push((c, s));
+            } else if s.len() <= SMALL_LIMIT {
+                ancestor_small.push((c, s));
             } else {
-                sub_classes.push((c, s));
+                packed.push(s);
             }
         }
-        for group in [mro_small, sub_classes] {
+        for group in [ancestor_small, sub_blocked] {
             if group.len() > MERGE_THRESHOLD {
                 packed.push(
                     self.merged_blocked_attrs(group.into_iter().map(|(c, _)| c.clone()).collect()),
@@ -193,6 +195,24 @@ impl ProjectDecls {
         })
     }
 
+    /// Whether `name` is recorded in `m`'s [`super::SparseDecls::after_hook`] (sorted).
+    pub(super) fn is_after_hook(&self, m: &ModuleDecls, name: &str) -> bool {
+        m.sparse.as_deref().is_some_and(|s| {
+            s.after_hook
+                .binary_search_by(|n| n.as_ref().cmp(name))
+                .is_ok()
+        })
+    }
+
+    /// Whether `name` is recorded in `m`'s [`super::SparseDecls::multi_store_aliases`] (sorted).
+    pub(super) fn is_multi_store(&self, m: &ModuleDecls, name: &str) -> bool {
+        m.sparse.as_deref().is_some_and(|s| {
+            s.multi_store_aliases
+                .binary_search_by(|a| a.as_ref().cmp(name))
+                .is_ok()
+        })
+    }
+
     /// [`Self::canonical_value`] for a class construction read under `fqn` in the code `asker`
     /// names (`bare_global` is true only for a bare global/local lookup inside the reader's own
     /// module, where Python never invokes module `__getattr__`): also follows unambiguous static
@@ -200,6 +220,9 @@ impl ProjectDecls {
     /// statically rebinds the alias or what it reads through, the terminal target is not nested
     /// inside a class body, and no module `__getattr__` may supply an externally read binding.
     pub(crate) fn exact_value(&self, fqn: &str, bare_global: bool, asker: Asker) -> Option<String> {
+        if !bare_global && self.ambiguous_submodule_prefix(fqn) {
+            return None;
+        }
         let found = self.follow(fqn, Chase::Exact(asker, bare_global))?;
         let (m, rest) = self.split_module(&found.name)?;
         let nested_in_class = rest
@@ -274,7 +297,8 @@ impl ProjectDecls {
     /// invokes `__getattr__` for an existing module attribute), or when [`Self::hook_may_serve`]
     /// is false.
     pub(super) fn getattr_may_serve(&self, m: &ModuleDecls, name: &str) -> bool {
-        self.is_maybe_unbound(m, name) && self.hook_may_serve(m, name)
+        (self.is_maybe_unbound(m, name) || self.is_after_hook(m, name))
+            && self.hook_may_serve(m, name)
     }
 
     /// Whether the module-level alias `name` -> `target` of `m` is guaranteed to hold its single
@@ -291,11 +315,7 @@ impl ProjectDecls {
         !m.classes.contains_key(name)
             && !m.functions.contains_key(name)
             && !self.is_maybe_unbound(m, name)
-            && !m.sparse.as_deref().is_some_and(|s| {
-                s.multi_store_aliases
-                    .binary_search_by(|a| a.as_ref().cmp(name))
-                    .is_ok()
-            })
+            && !self.is_multi_store(m, name)
             && m.star_imports.is_none()
             && m.rebound_by_statement.is_none()
             && !m.binds_unnamed
@@ -812,11 +832,18 @@ mod tests {
         assert!(Arc::ptr_eq(&packed_a[2], &packed_b[2]));
         assert!(Arc::ptr_eq(&packed_a[10], &packed_b[10]));
 
-        // Proper subclasses (> 8) of `Large0` merge into one cached sorted slice.
+        // Proper subclasses (> 8) of `Large0` merge into one cached sorted slice, while a leaf
+        // subclass with 8 shared large mixins keeps every shared mixin by `Arc::clone`.
         let mut base_family = vec!["m.Large0".to_owned()];
         base_family.extend((0..9).map(|k| format!("m.Sub{k}")));
         let base_packed = project.pack_blocked_for("m.Large0", &base_family);
         assert_eq!(base_packed.len(), 2);
         assert_eq!(base_packed[1].len(), 9);
+
+        let mut leaf_base = vec!["m.Mix0".to_owned(), "m.SibA".to_owned()];
+        leaf_base.extend((0..8).map(|b| format!("m.Large{b}")));
+        let leaf_packed = project.pack_blocked_for("m.Mix0", &leaf_base);
+        assert_eq!(leaf_packed.len(), 10);
+        assert!(Arc::ptr_eq(&leaf_packed[1], &packed_a[2]));
     }
 }
