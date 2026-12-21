@@ -444,8 +444,11 @@ fn each_other_stop_ends_with_the_step_its_row_shows() {
         };
         let snapshot = found.ends_with(".json");
         if snapshot {
-            p.write("pyproject.toml", "[project]\nname = \"pkg\"\n")
-                .write(&found, "{\"version\": 1, \"functions\": {}}");
+            p.write(
+                "pyproject.toml",
+                "[project]\nname = \"pkg\"\n\n[tool.heki.lint]\nextend-select = [\"IMP107\"]\n",
+            )
+            .write(&found, "{\"version\": 1, \"functions\": {}}");
         } else {
             p.write("pyproject.toml", &configuration(&found));
         }

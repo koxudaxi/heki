@@ -42,6 +42,25 @@ user documentation (`docs/`) and the rule pages (`crates/heki_rules/rule-docs/`)
    - A question an analysis cannot decide answers `Answer::Open`, and each use states what that
      means to it. A rewrite takes it as "no rewrite", an exact report as "no finding".
    - `crates/heki/tests/walks.allow` (checked by `architecture_walks.rs`) only shrinks.
+9. Static binding boundary (Clean R1).
+   - Advisory rules analyze Python under the static binding model defined in `docs/precision.md`
+     (R1), matching the assumptions of Python type checkers (mypy, Pyright, ty).
+   - Runtime monkeypatching and dynamic metaprogramming outside R1 (replacing functions, methods,
+     or module bindings via `setattr`/`delattr`/`__dict__`, mutating `sys.modules`/`__bases__`/
+     `__class__`/`__code__`, dynamic subclass creation with `type()`, mutating module-level tables
+     through aliases or escaping references, replacing library client internals or adapters, or
+     borrowing unbound methods onto unrelated classes) are out of scope for predicting runtime
+     replacement in Advisory resolution. Do not add analyzer code to chase them.
+   - Contracts (`MUT201`–`MUT208`, `EFF201`) still intentionally detect prohibited writes through
+     `setattr`/`delattr`/`__dict__` on guarded targets, and `heki_soundness` keeps its independent
+     local soundness model (`docs/fixes.md`). Neither is relaxed by Clean R1.
+10. Source file and struct size ratchets (`architecture_size.rs`).
+    - New `.rs` source files under `crates/*/src/` stay at or below 2,000 lines; existing files
+      above 2,000 lines are listed in `crates/heki/tests/file_sizes.allow`, which only shrinks.
+    - Core summary and declaration structs (`EffectSummary`, `CallSite`, `ProjectDecls`,
+      `ModuleDecls`, `ClassDecl`, `FunctionDecl`) have field-count ceilings in
+      `architecture_size.rs` that only shrink. Rule-specific facts belong in isolated modules or
+      extension types, not new top-level fields.
 
 ## 3. Checks
 ```bash
@@ -62,8 +81,14 @@ python3.15 scripts/build_llms_txt.py --check
   hand, and it is heuristic until it is exact, its reports built from established premises only
   and certified as `docs/precision.md` describes. Only then can it run by default.
 - A rule's page lists the premises of its claim. A false claim of an exact rule is fixed in the
-  fact of the premise behind it, never by an exclusion in the rule. A new suggestion kind of
-  `heki recommend` passes the same gate, with premises of its own.
+  fact of the premise behind it, never by an exclusion in the rule, **only when the reproduction
+  stays within the static binding model (R1)**. A reproduction that relies on runtime
+  monkeypatching or dynamic binding mutation outside R1 is closed as `outside-r1`, not patched in
+  the resolver or summary extractor. A new suggestion kind of `heki recommend` passes the same
+  gate, with premises of its own.
+- A single bug fix that adds more than 300 lines across `crates/*/src/` requires an architecture
+  review before implementation to verify it belongs inside R1 and does not duplicate an existing
+  abstraction.
 - Every new rule and every filter change comes with true-positive and true-negative end-to-end
   tests through the real binary (`crates/heki/tests/`), plus `tests/semantic/fixtures.py` or
   `tests/difftest/` where they apply.

@@ -102,7 +102,6 @@ Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.
 - [loop-db-query (EFF103)](https://heki.koxudaxi.dev/rules/loop-db-query/): A loop over data whose every iteration sends a database statement; its heuristic reports, a loop that can run a database query on every iteration
 - [loop-unpooled-client (EFF102)](https://heki.koxudaxi.dev/rules/loop-unpooled-client/): A loop over data whose every iteration makes an unpooled HTTP/DB/RPC client or a sessionless request; its heuristic reports, a loop that can make one on every iteration
 - [nested-loop-equijoin (OPT113)](https://heki.koxudaxi.dev/rules/nested-loop-equijoin/): Size-dependent nested-loop equi-join (for a in A: for b in B: if a.k == b.k) -> dict index
-- [public-api-removed (IMP107)](https://heki.koxudaxi.dev/rules/public-api-removed/): A public module, a name a module exports, a public member of an exported class, or a call of a public function that the summary snapshot records and the project no longer gives or takes: code outside the project that uses it fails
 - [readonly-param-mutation (MUT110)](https://heki.koxudaxi.dev/rules/readonly-param-mutation/): Handing a Sequence / Mapping / AbstractSet / ReadOnly parameter, as itself, to a function whose body (or a helper's) changes it in place at a named line
 - [set-dict-quadratic-merge (OPT102)](https://heki.koxudaxi.dev/rules/set-dict-quadratic-merge/): Unconditionally profitable set/dict quadratic merge ({**d, ...} with d first)
 

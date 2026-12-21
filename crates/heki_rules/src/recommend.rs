@@ -413,6 +413,14 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         snapshot_saved,
         type_checker,
     } = surroundings;
+    let explicit_snapshot = snapshot_option(&check_options);
+    let has_effects = snapshot.as_ref().map(|s| s.functions.is_some());
+    let snapshot_state = match (explicit_snapshot, snapshot_saved) {
+        (Some(path), _) => rules::SnapshotState::Explicit { path, has_effects },
+        (None, true) => rules::SnapshotState::RootFile { has_effects },
+        (None, false) => rules::SnapshotState::None,
+    };
+    let snapshot_available = !matches!(snapshot_state, rules::SnapshotState::None);
     let listing = match (all, focus) {
         (true, _) => types::Listing::Every,
         (false, Some(Focus::Types)) => types::Listing::Exact,
@@ -458,6 +466,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         baseline: baseline.as_ref(),
         files: files_analyzed,
         discovery: &diags,
+        snapshot_state,
     });
     let fail_on = discovery.project.env.cfg.lint.fail_on_severity();
     let reports_now = reports_now(
@@ -604,6 +613,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
                 baseline: baseline.as_ref(),
                 files: &project.files,
                 discovery: &kept,
+                snapshot_state,
             },
         );
     }
@@ -664,7 +674,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         all,
         listing,
         focus,
-        snapshot_saved,
+        snapshot_saved: snapshot_available,
     };
     report.content = render_text(&report, text, &Stylesheet::plain());
     let edited = if diff {
@@ -681,14 +691,15 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
 }
 
 /// The selection of the discovery run: every rule by its code ([`selection_of`]). `MUT103`
-/// runs only when the current selection runs it: it compares with a snapshot the user saves.
+/// and `IMP107` run only when the current selection runs them: they compare with a snapshot the
+/// user saves.
 fn discovery_selection(
     lint: &LintConfig,
     current: &RuleSelection,
 ) -> Result<RuleSelection, SelectionError> {
     let every_rule = CORE_RULES
         .iter()
-        .filter(|r| r.code != "MUT103" || current.is_enabled(r.code))
+        .filter(|r| !crate::SNAPSHOT_RULES.contains(&r.code) || current.is_enabled(r.code))
         .map(|r| r.code.to_owned())
         .collect();
     selection_of(lint, every_rule)
@@ -887,6 +898,23 @@ fn reports_now(
         failing,
         easiest_exact,
     }
+}
+
+/// The `--snapshot` path from `check_options`, stepping over other value-taking options so a
+/// filename equal to `--snapshot` (e.g. `--config --snapshot`) is not read as the flag.
+fn snapshot_option(check_options: &[String]) -> Option<&str> {
+    let mut iter = check_options.iter();
+    while let Some(word) = iter.next() {
+        match word.as_str() {
+            "--snapshot" => return iter.next().map(String::as_str),
+            "--select" | "--extend-select" | "--ignore" | "--config" | "--baseline"
+            | "--target-version" => {
+                let _ = iter.next();
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// What makes `heki check` fail on the reports it judges now, and the keys that change it: a

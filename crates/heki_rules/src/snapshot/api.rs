@@ -268,7 +268,7 @@ fn export_help(export: &str) -> String {
     )
 }
 
-/// `IMP107` (default): what the interface the summary snapshot records (`api`) has that the
+/// `IMP107` (opt-in, experimental): what the interface the summary snapshot records (`api`) has that the
 /// project no longer gives, reported in the module that lost it. A report is exact when the
 /// recorded use fails now, and heuristic when heki cannot tell that ([`lost`]).
 pub(crate) fn imp107(cx: &CheckContext<'_>, api: &ApiSnapshot, out: &mut Vec<Diagnostic>) {

@@ -23,7 +23,8 @@ are dotted names, as in contracts. For a configuration that heki 0.33 reads:
 2. If the project commits a summary snapshot (`.heki-summary-snapshot.json`), run
    `heki snapshot --write` over the whole project and commit the file. heki 0.33 wrote version 1,
    and 0.34.0 reads version 2. Until then `heki check` and `heki baseline upgrade` stop with exit
-   code 2 when `IMP107` (on by default) or `MUT103` is enabled, the two rules that read the file.
+   code 2 when `IMP107` (default in 0.34.0, now experimental opt-in) or `MUT103` is enabled, the
+   two rules that read the file.
    With neither enabled the run does not stop, but write the file again all the same: it is read
    once one of them is enabled. A project that uses `MUT103` enables it in the configuration
    before writing, as the file holds the effect summaries only then

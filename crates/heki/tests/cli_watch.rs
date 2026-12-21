@@ -1166,11 +1166,14 @@ fn watch_reports_a_directory_it_cannot_list_until_it_can() {
 #[test]
 fn watch_keeps_a_package_whose_directory_holds_data_files() {
     let p = Project::new("watch_data_directory");
-    p.write("pyproject.toml", "[project]\nname = \"pkg\"\n")
-        .write("pkg/__init__.py", "")
-        .write("pkg/data/__init__.py", "")
-        .write("pkg/data/words.csv", "")
-        .write("pkg/empty/__init__.py", "");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\n\n[tool.heki.lint]\nextend-select = [\"IMP107\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/data/__init__.py", "")
+    .write("pkg/data/words.csv", "")
+    .write("pkg/empty/__init__.py", "");
     assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
     let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "2");
     wait_for(&rx, "[heki watch] 0 diagnostic(s) in 3 file(s)");

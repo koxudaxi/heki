@@ -8,6 +8,12 @@ that need an action from you under "Breaking changes", with the steps. After rai
 version, run `heki baseline upgrade` once
 ([After upgrading heki](docs/adoption.md#after-upgrading-heki)).
 
+## [0.36.0] - Unreleased
+
+### Breaking changes
+
+- `IMP107` (`public-api-removed`) is now an experimental, opt-in rule rather than a default rule. A committed `.heki-summary-snapshot.json` no longer runs `IMP107` during a plain `heki check`, and `--snapshot PATH` requires selecting `IMP107` or `MUT103` (or it exits with code 2). To keep checking public-interface removals, add `extend-select = ["IMP107"]` under `[tool.heki.lint]` (or pass `--select IMP107` / `--extend-select IMP107`); because `IMP107` is opt-in, selecting it shows both exact errors and heuristic warnings (only exact reports fail the run by default).
+
 ## [0.35.0] - 2026-12-21
 
 ### Changed

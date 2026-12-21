@@ -2,9 +2,13 @@
 
 # public-api-removed (IMP107)
 
-Family: Imports (IMP) · Exact · Default · Severity `error` (a bug) · No automatic fix
+Family: Imports (IMP) · Exact · Opt-in · Experimental · Severity `error` (a bug) · No automatic fix
 
 A public module, a name a module exports, a public member of an exported class, or a call of a public function that the summary snapshot records and the project no longer gives or takes: code outside the project that uses it fails.
+
+!!! warning "Experimental"
+
+    Public-interface diffing depends on packaging layouts, build scripts, compiled extensions, and dynamic exports outside heki's core call-graph and contract scope, so it is opt-in and its exact boundaries can still change. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](../experimental.md).
 
 ## What it does
 Compares the public interface of the project with the one the summary snapshot records
@@ -30,9 +34,9 @@ bind, and the names its `__getattr__` serves. Each class and function is recorde
 public paths that reach it, so a definition that moves between private modules changes
 nothing. Additions are never reported.
 
-A report is exact when the recorded use fails now. It is heuristic, and left out of the output
-unless `--heuristic` asks for it, when something recorded left the interface and code that uses
-it may still work:
+A report is exact when the recorded use fails now, and fails the run. Because `IMP107` is opt-in,
+selecting it also shows heuristic warnings (without failing the run by default) when something
+recorded left the interface and code that uses it may still work:
 
 - a name the module no longer exports, while `from module import name` still finds it or may: a
   statement of the module binds it on some path, a star import binds it, the `__getattr__` of the
@@ -56,7 +60,8 @@ it may still work:
   too: a `pyproject.toml` or a `setup.py` above the module names extension modules or a tool that
   builds them (`ext_modules`, Cython, maturin). heki does not read which modules those are.
 
-The rule runs once the project has a summary snapshot: nothing is reported before the first
+The rule is opt-in and experimental (`--select IMP107` or `extend-select = ["IMP107"]`), and runs
+once the project has a summary snapshot: nothing is reported before the first
 `heki snapshot --write`.
 
 It does not report:
@@ -188,7 +193,7 @@ records the effects of the public functions.
 No automatic fix.
 
 ## Options
-- `heki check --snapshot PATH` compares with the snapshot at `PATH` instead, for example one
-  written on the protected base branch.
+- `heki check --select IMP107 --snapshot PATH` compares with the snapshot at `PATH` instead, for
+  example one written on the protected base branch.
 - `per-file-ignores` turns the rule off for packages the project does not treat as its
   interface, such as an `internal` package named without an underscore.
