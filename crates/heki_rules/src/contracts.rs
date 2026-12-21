@@ -1182,35 +1182,79 @@ pub(crate) struct ConfiguredName<'c> {
     pub selector: Option<crate::selector::FunctionSelector>,
 }
 
+struct BoundaryScopeSet<'a> {
+    literals: FxHashSet<&'a str>,
+    rest: Vec<FunctionMatcherOrSelector>,
+}
+
 /// Whether any `effect-boundaries` contract in `cfg` selects a function in `funcs`.
 pub(crate) fn boundary_reaches(cfg: &HekiConfig, decls: &ProjectDecls, funcs: &[FuncKey]) -> bool {
-    let compile = |entry: &FunctionEntry, context: &'static str| match entry {
-        FunctionEntry::Pattern(pat) => FunctionMatcher::place(pat, context)
-            .ok()
-            .map(FunctionMatcherOrSelector::Pattern),
-        FunctionEntry::Table(table) => crate::selector::FunctionSelector::new(table, context)
-            .ok()
-            .map(|s| FunctionMatcherOrSelector::Table(s.covering_nested())),
-    };
-    let applies = |item: &FunctionMatcherOrSelector, func: &FuncKey| match item {
-        FunctionMatcherOrSelector::Pattern(matcher) => matcher.encloses(func),
-        FunctionMatcherOrSelector::Table(selector) => selector.selects(decls, func),
-    };
-    cfg.effect_boundaries.iter().any(|boundary| {
-        let included: Vec<_> = boundary
-            .scopes
-            .iter()
-            .filter_map(|scope| compile(scope.code()?, "scopes"))
-            .collect();
-        let excluded: Vec<_> = boundary
-            .exclude
-            .iter()
-            .filter_map(|entry| compile(entry, "exclude"))
-            .collect();
-        funcs.iter().any(|func| {
-            included.iter().any(|item| applies(item, func))
-                && !excluded.iter().any(|item| applies(item, func))
+    fn compile<'a>(
+        entries: impl IntoIterator<Item = &'a FunctionEntry>,
+        context: &'static str,
+    ) -> BoundaryScopeSet<'a> {
+        let mut literals = FxHashSet::default();
+        let mut rest = Vec::new();
+        for entry in entries {
+            match entry {
+                FunctionEntry::Pattern(pat) => {
+                    if crate::names_module_literally(pat) {
+                        literals.insert(pat.as_str());
+                    } else if let Ok(matcher) = FunctionMatcher::place(pat, context) {
+                        rest.push(FunctionMatcherOrSelector::Pattern(matcher));
+                    }
+                }
+                FunctionEntry::Table(table) => {
+                    if let Ok(selector) = crate::selector::FunctionSelector::new(table, context) {
+                        rest.push(FunctionMatcherOrSelector::Table(selector.covering_nested()));
+                    }
+                }
+            }
+        }
+        BoundaryScopeSet { literals, rest }
+    }
+    let applies = |set: &BoundaryScopeSet<'_>, func: &FuncKey, buf: &mut String| {
+        if !set.literals.is_empty() {
+            if set.literals.contains(func.module.as_str()) {
+                return true;
+            }
+            buf.clear();
+            buf.push_str(&func.module);
+            buf.push('.');
+            let base = buf.len();
+            let hit = qualname_spellings(&func.qualname).any(|q| {
+                crate::with_prefixes(&q).any(|qp| {
+                    if set.literals.contains(qp)
+                        || qp
+                            .match_indices('.')
+                            .any(|(i, _)| set.literals.contains(&qp[i + 1..]))
+                    {
+                        return true;
+                    }
+                    buf.truncate(base);
+                    buf.push_str(qp);
+                    set.literals.contains(buf.as_str())
+                })
+            });
+            if hit {
+                return true;
+            }
+        }
+        set.rest.iter().any(|item| match item {
+            FunctionMatcherOrSelector::Pattern(matcher) => matcher.encloses(func),
+            FunctionMatcherOrSelector::Table(selector) => selector.selects(decls, func),
         })
+    };
+    let mut buf = String::new();
+    cfg.effect_boundaries.iter().any(|boundary| {
+        let included = compile(
+            boundary.scopes.iter().filter_map(ScopeEntry::code),
+            "scopes",
+        );
+        let excluded = compile(boundary.exclude.iter(), "exclude");
+        funcs
+            .iter()
+            .any(|func| applies(&included, func, &mut buf) && !applies(&excluded, func, &mut buf))
     })
 }
 
@@ -1239,12 +1283,21 @@ pub(crate) fn first_name_change<'a, S: AsRef<str>>(
     track_exclusions: bool,
     read: fn(&DottedPattern, &str, &str) -> (bool, bool),
 ) -> Option<NameChange<'a>> {
+    let layout = configured
+        .iter()
+        .any(|c| c.selector.is_some())
+        .then(|| crate::selector::LayoutRename::from_renamed(renamed));
     for c in configured {
         for p in &c.patterns {
             for (now, then, definitions) in renamed {
-                let Some((definition, named_now)) =
-                    c.name_change(p, (now, then), definitions, decls, track_exclusions, read)
-                else {
+                let Some((definition, named_now)) = c.name_change(
+                    p,
+                    (now, then),
+                    definitions,
+                    (decls, layout.as_ref()),
+                    track_exclusions,
+                    read,
+                ) else {
                     continue;
                 };
                 return Some(NameChange {
@@ -1268,7 +1321,7 @@ impl ConfiguredName<'_> {
         pattern: &DottedPattern,
         (now, then): (&str, &str),
         definitions: &'a [S],
-        decls: &ProjectDecls,
+        (decls, layout): (&ProjectDecls, Option<&crate::selector::LayoutRename<'_>>),
         track_exclusions: bool,
         read: fn(&DottedPattern, &str, &str) -> (bool, bool),
     ) -> Option<(&'a str, bool)> {
@@ -1279,14 +1332,26 @@ impl ConfiguredName<'_> {
                     module: now.to_owned(),
                     qualname: q.to_owned(),
                 };
-                let was = selector.selection_state_as(decls, &key, now);
-                let will = selector.selection_state_as(decls, &key, then);
+                let was = selector.selection_state_as(decls, &key, now, None);
+                let will = selector.selection_state_as(decls, &key, then, layout);
                 let changed = if track_exclusions {
                     was != will
                 } else {
                     was.0 != will.0
                 };
-                changed.then_some((q, was.0))
+                if changed {
+                    return Some((q, was.0));
+                }
+                layout
+                    .and_then(|layout| {
+                        selector.references_change_as(
+                            decls,
+                            &format!("{now}.{q}"),
+                            layout,
+                            track_exclusions,
+                        )
+                    })
+                    .map(|named_now| (q, named_now))
             });
         }
         let named = |module: &str, q: &str| read(pattern, &format!("{module}.{q}"), q);
@@ -1313,24 +1378,6 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             let key = *key;
             for &(text, pattern, table) in entries {
                 if let Some(table) = table {
-                    // Check `subclasses_of` and `decorated_with` via their dotted names, and
-                    // evaluate `modules`/`names`/`methods`/`exclude` as a combined predicate.
-                    let patterns: Vec<DottedPattern> = table
-                        .subclasses_of
-                        .iter()
-                        .chain(&table.decorated_with)
-                        .filter_map(|p| DottedPattern::new(p, key).ok())
-                        .collect();
-                    if !patterns.is_empty() {
-                        out.push(ConfiguredName {
-                            kind,
-                            contract,
-                            key,
-                            text,
-                            patterns,
-                            selector: None,
-                        });
-                    }
                     if let (Ok(selector), Ok(placeholder)) = (
                         crate::selector::FunctionSelector::new(table, key),
                         DottedPattern::new("*", key),
@@ -1812,5 +1859,51 @@ mod tests {
         }
         assert!(index(&[]).is_empty());
         assert!(!index(&["pkg.cfg:DEBUG"]).is_empty());
+    }
+
+    #[test]
+    fn boundary_reaches_indexes_literal_scopes_and_exclusions() {
+        let mut cfg = HekiConfig::default();
+        let mut scopes: Vec<ScopeEntry> = (0..1_000)
+            .map(|i| ScopeEntry::from(format!("mod_{i}").as_str()))
+            .collect();
+        scopes.push(ScopeEntry::from("pkg.mod"));
+        scopes.push(ScopeEntry::from("TargetCls"));
+        scopes.push(ScopeEntry::from("other.sub.Holder"));
+        scopes.push(ScopeEntry::from("glob.*"));
+        let exclude = vec![FunctionEntry::Pattern("mod_42".to_owned())];
+        cfg.effect_boundaries.push(heki_env::EffectBoundaryRule {
+            scopes,
+            exclude,
+            ..heki_env::EffectBoundaryRule::default()
+        });
+        let decls = ProjectDecls::default();
+        let key = |module: &str, qualname: &str| FuncKey {
+            module: module.to_owned(),
+            qualname: qualname.to_owned(),
+        };
+        assert!(boundary_reaches(&cfg, &decls, &[key("pkg.mod", "f")]));
+        assert!(!boundary_reaches(&cfg, &decls, &[key("pkg.mod.sub", "f")]));
+        assert!(boundary_reaches(
+            &cfg,
+            &decls,
+            &[key("any.file", "TargetCls.run")]
+        ));
+        assert!(boundary_reaches(
+            &cfg,
+            &decls,
+            &[key("any.file", "Outer.TargetCls.run")]
+        ));
+        assert!(boundary_reaches(
+            &cfg,
+            &decls,
+            &[key("other.sub", "Holder.run")]
+        ));
+        assert!(boundary_reaches(&cfg, &decls, &[key("glob.item", "f")]));
+        assert!(!boundary_reaches(&cfg, &decls, &[key("mod_42", "f")]));
+        let many: Vec<FuncKey> = (0..1_000)
+            .map(|i| key(&format!("miss_{i}"), "work"))
+            .collect();
+        assert!(!boundary_reaches(&cfg, &decls, &many));
     }
 }

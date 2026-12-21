@@ -2857,3 +2857,109 @@ fn forced_pyproject_update_removes_stale_commented_contracts() {
     let after = p.read("pyproject.toml");
     assert!(!after.contains("write-owners"), "{after}");
 }
+
+#[test]
+fn recommend_compares_callee_fingerprints_with_matching_facts() {
+    let p = Project::new("init_recommend_facts_parity");
+    p.write("backend/helper.py", "def value() -> int:\n    return 1\n");
+    p.write(
+        "backend/main.py",
+        "from helper import value\n\n\ndef run() -> int:\n    return value()\n",
+    );
+    p.write(
+        "pricing.py",
+        "import os\n\n\ndef location() -> str:\n    return os.getenv(\"LOCATION\", \"\")\n",
+    );
+    p.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"pricing\"\nscopes = [\"pricing\"]\nforbid = [\"blocking\"]\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let src = rec["config"]["src"]
+        .as_array()
+        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
+    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
+    let text = rec["config_toml"].as_str().unwrap_or("");
+    assert!(!text.contains("src = [\"backend\"]  #"), "{text}");
+}
+
+#[test]
+fn selector_class_and_decorator_lists_are_compared_as_whole_predicates() {
+    // Both old and new spellings cover Base.run.
+    let p = Project::new("init_selector_subclasses_both");
+    p.write(
+        "backend/base.py",
+        "class Base:\n    def run(self) -> int:\n        return 1\n",
+    );
+    p.write(
+        "backend/main.py",
+        "from base import Base\n\n\ndef go(b: Base) -> int:\n    return b.run()\n",
+    );
+    p.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"both\"\nscopes = [{ subclasses-of = [\"backend.base.Base\", \"base.Base\"], methods = \"run\" }]\nforbid = [\"blocking\"]\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let src = rec["config"]["src"]
+        .as_array()
+        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
+    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
+
+    // Only the old spelling is listed, so src = ["backend"] would drop Base.run.
+    let q = Project::new("init_selector_subclasses_old_only");
+    q.write(
+        "backend/base.py",
+        "class Base:\n    def run(self) -> int:\n        return 1\n",
+    );
+    q.write(
+        "backend/main.py",
+        "from base import Base\n\n\ndef go(b: Base) -> int:\n    return b.run()\n",
+    );
+    q.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"old_only\"\nscopes = [{ subclasses-of = [\"backend.base.Base\"], methods = \"run\" }]\nforbid = [\"blocking\"]\n",
+    );
+    let (code, stdout, stderr) = q.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(rec["config"].get("src").is_none(), "{stdout}");
+
+    // Both old and new decorator spellings cover @mark.
+    let d = Project::new("init_selector_decorated_both");
+    d.write("backend/dec.py", "def mark(f):\n    return f\n");
+    d.write(
+        "backend/main.py",
+        "from dec import mark\n\n\n@mark\ndef work() -> int:\n    return 1\n",
+    );
+    d.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"dec_both\"\nscopes = [{ decorated-with = [\"backend.dec.mark\", \"dec.mark\"] }]\nforbid = [\"blocking\"]\n",
+    );
+    let (code, stdout, stderr) = d.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let src = rec["config"]["src"]
+        .as_array()
+        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
+    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
+
+    // Only the old decorator spelling is listed, so src = ["backend"] must stay commented out.
+    let e = Project::new("init_selector_decorated_old_only");
+    e.write("backend/dec.py", "def mark(f):\n    return f\n");
+    e.write(
+        "backend/main.py",
+        "from dec import mark\n\n\n@mark\ndef work() -> int:\n    return 1\n",
+    );
+    e.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"dec_old_only\"\nscopes = [{ decorated-with = [\"backend.dec.mark\"] }]\nforbid = [\"blocking\"]\n",
+    );
+    let (code, stdout, stderr) = e.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(rec["config"].get("src").is_none(), "{stdout}");
+}

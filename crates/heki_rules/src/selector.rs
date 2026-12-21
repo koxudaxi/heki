@@ -365,13 +365,64 @@ impl TableKeys {
     }
 }
 
+/// Bidirectional module-name mapping between the current layout (`now`) and a proposed layout
+/// (`then`) so selector predicates evaluate renamed class and decorator references together.
+pub(crate) struct LayoutRename<'a> {
+    now_to_then: FxHashMap<&'a str, &'a str>,
+    then_to_now: FxHashMap<&'a str, &'a str>,
+}
+
+impl<'a> LayoutRename<'a> {
+    pub(crate) fn from_renamed<S: AsRef<str>>(renamed: &'a [(&'a str, &'a str, &[S])]) -> Self {
+        let mut now_to_then = FxHashMap::default();
+        let mut then_to_now = FxHashMap::default();
+        for &(now, then, _) in renamed {
+            now_to_then.insert(now, then);
+            then_to_now.insert(then, now);
+        }
+        Self {
+            now_to_then,
+            then_to_now,
+        }
+    }
+
+    fn resolve_name(&self, project: &ProjectDecls, name: &str) -> Option<String> {
+        for (dot, _) in name.match_indices('.').rev() {
+            let prefix = &name[..dot];
+            let rest = &name[dot + 1..];
+            if let Some(&now_mod) = self.then_to_now.get(prefix) {
+                return Some(project.canonical(&format!("{now_mod}.{rest}")));
+            }
+            if self.now_to_then.contains_key(prefix) {
+                return None;
+            }
+            if project.module(prefix).is_some() {
+                return Some(project.canonical(name));
+            }
+        }
+        Some(project.canonical(name))
+    }
+}
+
 /// The classes the names of a `subclasses-of` key stand for, by their canonical names. A
 /// protocol base stands for both (`typing.Protocol`, `typing_extensions.Protocol`): either makes
 /// a class a protocol, and a project imports the one the Python versions it supports need.
 fn named_bases(project: &ProjectDecls, written: &[String]) -> Vec<String> {
+    named_bases_as(project, written, None)
+}
+
+fn named_bases_as(
+    project: &ProjectDecls,
+    written: &[String],
+    layout: Option<&LayoutRename<'_>>,
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(written.len() + 1);
     let mut protocol = false;
-    for base in written.iter().map(|base| project.canonical(base)) {
+    let resolved = written.iter().filter_map(|base| match layout {
+        None => Some(project.canonical(base)),
+        Some(layout) => layout.resolve_name(project, base),
+    });
+    for base in resolved {
         match PROTOCOL_BASES.contains(&base.as_str()) {
             true => protocol = true,
             false => out.push(base),
@@ -388,10 +439,49 @@ fn decorators(project: &ProjectDecls, written: &[String]) -> FxHashSet<String> {
     written.iter().map(|d| project.canonical(d)).collect()
 }
 
+fn decorators_as(
+    project: &ProjectDecls,
+    written: &[String],
+    layout: Option<&LayoutRename<'_>>,
+) -> FxHashSet<String> {
+    match layout {
+        None => decorators(project, written),
+        Some(layout) => written
+            .iter()
+            .filter_map(|d| layout.resolve_name(project, d))
+            .collect(),
+    }
+}
+
 /// Whether the class `decl` carries one of `listed` ([`decorators`]), told by the object each
 /// of its decorators is bound to: the test of `decorated-with`.
 fn carries(project: &ProjectDecls, decl: &ClassDecl, listed: &FxHashSet<String>) -> bool {
-    (decl.decorators.iter()).any(|d| listed.contains(&project.canonical(&d.head)))
+    carries_as(project, decl, listed, None)
+}
+
+fn carries_as(
+    project: &ProjectDecls,
+    decl: &ClassDecl,
+    listed: &FxHashSet<String>,
+    layout: Option<&LayoutRename<'_>>,
+) -> bool {
+    decl.decorators
+        .iter()
+        .any(|d| matches_decorator(project, &d.head, listed, layout))
+}
+
+fn matches_decorator(
+    project: &ProjectDecls,
+    head: &str,
+    listed: &FxHashSet<String>,
+    layout: Option<&LayoutRename<'_>>,
+) -> bool {
+    match layout {
+        None => listed.contains(&project.canonical(head)),
+        Some(layout) => layout
+            .resolve_name(project, head)
+            .is_some_and(|canon| listed.contains(&canon)),
+    }
 }
 
 /// Whether `name` is in a project module that defines nothing by that name.
@@ -524,16 +614,26 @@ fn name_parts(texts: &[String], context: &'static str) -> Result<Vec<NamePart>, 
 
 /// Whether the project class `fqn` is or derives from one of the classes `bases` names, a base
 /// outside the project included ([`ProjectDecls::derives_from`], [`named_bases`]).
-fn derives_from(project: &ProjectDecls, fqn: &str, bases: &[String]) -> bool {
-    (named_bases(project, bases).iter()).any(|base| project.derives_from(fqn, base))
+fn derives_from_as(
+    project: &ProjectDecls,
+    fqn: &str,
+    bases: &[String],
+    layout: Option<&LayoutRename<'_>>,
+) -> bool {
+    (named_bases_as(project, bases, layout).iter()).any(|base| project.derives_from(fqn, base))
 }
 
 /// Whether the project function `key` carries one of the decorators `written`, or is a method
 /// of a project class carrying one, told by the object each decorator is bound to. The
 /// declarations keep the decorators of a function but those that return it as defined
 /// (`staticmethod`, `typing.final`), and only when each definition of its name has one.
-fn decorated(project: &ProjectDecls, key: &FuncKey, written: &[String]) -> bool {
-    let listed = decorators(project, written);
+fn decorated_as(
+    project: &ProjectDecls,
+    key: &FuncKey,
+    written: &[String],
+    layout: Option<&LayoutRename<'_>>,
+) -> bool {
+    let listed = decorators_as(project, written, layout);
     let mut own = (project.function_decl(key))
         .and_then(|f| f.decorator_objects.as_deref())
         .into_iter()
@@ -542,9 +642,9 @@ fn decorated(project: &ProjectDecls, key: &FuncKey, written: &[String]) -> bool 
     let by_class = || {
         (owner_class(project, key))
             .and_then(|class| project.class_decl(&class))
-            .is_some_and(|decl| carries(project, decl, &listed))
+            .is_some_and(|decl| carries_as(project, decl, &listed, layout))
     };
-    own.any(|d| listed.contains(&project.canonical(d))) || by_class()
+    own.any(|d| matches_decorator(project, d, &listed, layout)) || by_class()
 }
 
 /// The class holding the method `key` by its fqn, when `key` is a method of a project class.
@@ -660,7 +760,7 @@ impl FunctionKeys {
 
     /// Whether `key` of the table holds for the project function `func`.
     fn holds(&self, key: FunctionKey, project: &ProjectDecls, func: &FuncKey) -> bool {
-        self.holds_as(key, project, func, &func.module)
+        self.holds_as(key, project, func, &func.module, None)
     }
 
     fn holds_as(
@@ -669,6 +769,7 @@ impl FunctionKeys {
         project: &ProjectDecls,
         func: &FuncKey,
         module: &str,
+        layout: Option<&LayoutRename<'_>>,
     ) -> bool {
         match key {
             FunctionKey::Tests => (project.module(&func.module)).is_some_and(|m| m.test_module),
@@ -678,8 +779,8 @@ impl FunctionKeys {
             }
             FunctionKey::Names => self.names.iter().any(|g| g.is_match(&func.qualname)),
             FunctionKey::SubclassesOf => (owner_class(project, func))
-                .is_some_and(|c| derives_from(project, &c, &self.subclasses_of)),
-            FunctionKey::DecoratedWith => decorated(project, func, &self.decorated_with),
+                .is_some_and(|c| derives_from_as(project, &c, &self.subclasses_of, layout)),
+            FunctionKey::DecoratedWith => decorated_as(project, func, &self.decorated_with, layout),
             FunctionKey::Methods => {
                 owner_class(project, func).is_some()
                     && (self.methods.iter())
@@ -692,9 +793,15 @@ impl FunctionKeys {
         self.given().all(|key| self.holds(key, project, func))
     }
 
-    fn hold_as(&self, project: &ProjectDecls, func: &FuncKey, module: &str) -> bool {
+    fn hold_as(
+        &self,
+        project: &ProjectDecls,
+        func: &FuncKey,
+        module: &str,
+        layout: Option<&LayoutRename<'_>>,
+    ) -> bool {
         self.given()
-            .all(|key| self.holds_as(key, project, func, module))
+            .all(|key| self.holds_as(key, project, func, module, layout))
     }
 }
 
@@ -798,15 +905,17 @@ impl FunctionSelector {
     }
 
     /// Returns `(selected, exclude_matches)` for `key` (whose declarations are under
-    /// `key.module`) when its module is named `module`. When `key` is outside the table's positive
-    /// keys, returns `(false, Vec::new())` so irrelevant exclusions do not trigger false changes.
+    /// `key.module`) when its module is named `module` under `layout`. When `key` is outside the
+    /// table's positive keys, returns `(false, Vec::new())` so irrelevant exclusions do not
+    /// trigger false changes.
     pub(crate) fn selection_state_as(
         &self,
         project: &ProjectDecls,
         key: &FuncKey,
         module: &str,
+        layout: Option<&LayoutRename<'_>>,
     ) -> (bool, Vec<bool>) {
-        if !self.within(key, |k| self.keys.hold_as(project, k, module)) {
+        if !self.within(key, |k| self.keys.hold_as(project, k, module, layout)) {
             return (false, Vec::new());
         }
         let pattern_key = if module == key.module {
@@ -829,13 +938,60 @@ impl FunctionSelector {
                     }
                 }
                 FunctionSelects::Table(keys) => {
-                    self.within(key, |k| keys.hold_as(project, k, module))
+                    self.within(key, |k| keys.hold_as(project, k, module, layout))
                 }
             };
             judged.push(named && !node.exclude.iter().any(|(_, e)| judged[*e]));
         }
         let excluded: Vec<bool> = self.exclude.iter().map(|(_, e)| judged[*e]).collect();
         (!self.excluded(&judged), excluded)
+    }
+
+    /// Returns `Some(matched_now)` when a `subclasses-of` or `decorated-with` list matches `fqn`
+    /// differently under `layout` than under the current layout.
+    pub(crate) fn references_change_as(
+        &self,
+        project: &ProjectDecls,
+        fqn: &str,
+        layout: &LayoutRename<'_>,
+        include_excluded: bool,
+    ) -> Option<bool> {
+        let canon = project.canonical(fqn);
+        let diff = |keys: &FunctionKeys| {
+            if !keys.subclasses_of.is_empty() {
+                let was = named_bases_as(project, &keys.subclasses_of, None)
+                    .iter()
+                    .any(|b| b == &canon);
+                let will = named_bases_as(project, &keys.subclasses_of, Some(layout))
+                    .iter()
+                    .any(|b| b == &canon);
+                if was != will {
+                    return Some(was);
+                }
+            }
+            if !keys.decorated_with.is_empty() {
+                let was = decorators_as(project, &keys.decorated_with, None).contains(&canon);
+                let will =
+                    decorators_as(project, &keys.decorated_with, Some(layout)).contains(&canon);
+                if was != will {
+                    return Some(was);
+                }
+            }
+            None
+        };
+        if let Some(was) = diff(&self.keys) {
+            return Some(was);
+        }
+        if include_excluded {
+            for node in &self.nodes {
+                if let FunctionSelects::Table(keys) = &node.selects
+                    && let Some(was) = diff(keys)
+                {
+                    return Some(was);
+                }
+            }
+        }
+        None
     }
 
     /// Whether an `exclude` entry of the table selects the function `judged` is of.

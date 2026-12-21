@@ -537,24 +537,28 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     let renamed = std::mem::take(&mut roots.renamed);
     let blind_spots = discovered.finish(&trial, roots, &project.files);
     let user = project.env.cfg.clone();
+    let renamed_then: rustc_hash::FxHashSet<&str> =
+        renamed.0.iter().map(|file| file.then.as_str()).collect();
     // A source root the block sets renames modules and resolves imports the discovery run did
     // not: the contracts are drawn, tried, and verified with it, so that the block names them as
     // `heki check` will once it is set.
-    let (mut project, generated, decls) = match &src {
+    let (mut project, generated, decls, reaching_renamed) = match &src {
         Some(roots) => {
             phase("Searching contract candidates under the source roots");
             runs.push(Run {
                 label: RunLabel::SourceRootDiscovery,
             });
-            under_source_roots(project.with_src(roots.clone()), &current)?
+            under_source_roots(
+                project.with_src(roots.clone()),
+                &current,
+                &callees_before,
+                &renamed_then,
+            )?
         }
-        None => (project, generated, decls),
+        None => (project, generated, decls, Vec::new()),
     };
     // The configuration as the trials and the verification run apply it, `src` included.
     let tried = project.env.cfg.clone();
-    let renamed_then: rustc_hash::FxHashSet<&str> =
-        renamed.0.iter().map(|file| file.then.as_str()).collect();
-    let mut reaching_renamed = Vec::new();
     let section = if generated.is_empty() {
         contracts::Section::untried(generated)
     } else {
@@ -563,11 +567,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         let rules_run = contracts::trial_rules(&generated);
         let mut generated = generated;
         let read = |index: &ProjectIndex, kb: &EffectiveEcosystemKb| {
-            if !renamed_then.is_empty() {
-                reaching_renamed =
-                    index.callers_with_changed_callees(&callees_before, &renamed_then);
-            }
-            generated.read_members(index, kb)
+            generated.read_members(index, kb);
         };
         let (analyzed, kept, suppressed) =
             analyze_reading(project, trial, &rules_run, &decls, read)?;
@@ -814,23 +814,38 @@ fn candidates(
 }
 
 /// The discovery run of `project` named under the source roots the block sets
-/// ([`Project::with_src`]): the project, its contract candidates, and its declarations, which
-/// the later runs are summarized against.
-type UnderSourceRoots = (Project, contracts::Generated, ProjectDeclarations);
+/// ([`Project::with_src`]): the project, its contract candidates, its declarations (which the
+/// later runs are summarized against), and callers outside renamed modules whose resolved callees
+/// changed under those source roots.
+type UnderSourceRoots = (
+    Project,
+    contracts::Generated,
+    ProjectDeclarations,
+    Vec<heki_effect::FuncKey>,
+);
 
 /// [`UnderSourceRoots`] of `project`, every rule selected as for the discovery run, so that the
-/// census is the one a run with the source roots set has.
+/// census and callee fingerprint comparison use the same `Facts::Recommend` settings.
 fn under_source_roots(
     project: Project,
     current: &RuleSelection,
+    callees_before: &rustc_hash::FxHashMap<(std::path::PathBuf, String), u64>,
+    renamed_then: &FxHashSet<&str>,
 ) -> Result<UnderSourceRoots, RecommendError> {
     let decls = project.declarations();
     let selection = discovery_selection(&project.env.cfg.lint, current)?;
     let discovery = Indexed::build_declared(project, selection, None, Facts::Recommend, &decls)?;
     let generated = candidates(&discovery, current)?;
+    let reaching_renamed = if renamed_then.is_empty() {
+        Vec::new()
+    } else {
+        discovery
+            .index
+            .callers_with_changed_callees(callees_before, renamed_then)
+    };
     let Indexed { project, index, .. } = discovery;
     drop(index);
-    Ok((project, generated, decls))
+    Ok((project, generated, decls, reaching_renamed))
 }
 
 /// What the block adds: the rules section 2 enables, the contracts section 3 keeps, each marked
