@@ -5145,16 +5145,17 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
         let canonical: Vec<usize> = (0..self.groups.len())
             .map(|g| *first_of.entry(self.groups[g].keys().collect()).or_insert(g))
             .collect();
+        let mut next_set_id = self.groups.len();
         // Reports standing for the same sites and groups (the call sites of a function, each
-        // running the accesses of the same groups) count their union once.
+        // running the accesses of the same groups) count and canonicalize their union once.
         type Union<'r> = (&'r BTreeSet<SiteId>, BTreeSet<usize>);
-        let mut unions: FxHashMap<Union<'_>, usize> = FxHashMap::default();
+        let mut unions: FxHashMap<Union<'_>, (usize, usize)> = FxHashMap::default();
         // The reports of one place and `K` standing for the same accesses, by the first of them
         // in key order: they are emitted as the report of the target configured first.
         let mut merged: Vec<(usize, Vec<usize>)> = Vec::new();
         // The keys of one place and `K` come one after another.
         let mut place = None;
-        let mut accesses: FxHashMap<Union<'_>, usize> = FxHashMap::default();
+        let mut accesses: FxHashMap<usize, usize> = FxHashMap::default();
         let reports: Vec<_> = self.reports.iter().collect();
         for (i, ((func, span, key, _), r)) in reports.iter().enumerate() {
             if place != Some((func, *span, key)) {
@@ -5163,19 +5164,26 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
             }
             let groups: BTreeSet<usize> = r.groups.iter().map(|g| canonical[g.0]).collect();
             let union = (&r.sites, groups);
-            let distinct = *unions.entry(union.clone()).or_insert_with(|| {
-                let mut groups = union.1.iter();
-                match (groups.next(), groups.next()) {
-                    (None, _) => r.sites.len(),
-                    (Some(&g), None) if r.sites.is_empty() => self.groups[g].len(),
+            let (set_id, distinct) = *unions.entry(union).or_insert_with_key(|(sites, groups)| {
+                let mut iter = groups.iter();
+                match (iter.next(), iter.next()) {
+                    (Some(&g), None) if sites.is_empty() => (g, self.groups[g].len()),
                     _ => {
-                        let grouped = union.1.iter().flat_map(|&g| self.groups[g].keys());
-                        let all: BTreeSet<&SiteId> = r.sites.iter().chain(grouped).collect();
-                        all.len()
+                        let grouped = groups.iter().flat_map(|&g| self.groups[g].keys());
+                        let all: BTreeSet<&SiteId> = sites.iter().chain(grouped).collect();
+                        let len = all.len();
+                        let id = *first_of
+                            .entry(all.into_iter().collect())
+                            .or_insert_with(|| {
+                                let id = next_set_id;
+                                next_set_id += 1;
+                                id
+                            });
+                        (id, len)
                     }
                 }
             });
-            match accesses.entry(union) {
+            match accesses.entry(set_id) {
                 std::collections::hash_map::Entry::Occupied(e) => merged[*e.get()].1.push(i),
                 std::collections::hash_map::Entry::Vacant(e) => {
                     e.insert(merged.len());

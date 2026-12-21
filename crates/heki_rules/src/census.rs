@@ -388,64 +388,74 @@ fn gather<'i>(
         into.sites += count;
         into.own_receiver &= through_receiver(obj);
     };
-    let mut record_write = |class: &'i str,
-                            attr: &'i str,
-                            kind: WriteKind,
-                            obj: ObjectTarget,
-                            fresh: bool,
-                            via_chain: &[Arc<CallHop>],
-                            place_span: Span,
-                            count: usize| {
-        let gathered = attributes.entry((class, attr)).or_default();
-        let initializes = initializes_own_instance(function, local, class, obj);
-        if binds_receiver && !initializes {
-            let (own, is_fresh) = gathered
-                .receiver_writes
-                .entry(function)
-                .or_insert((true, true));
-            *own &= through_receiver(obj);
-            *is_fresh &= fresh;
-        }
-        let Some((owner, span)) = judging.judge(function, via_chain, place_span, kind) else {
-            return;
-        };
-        if initializes {
-            match gathered.initializers.get_mut(function) {
-                Some(a) => add(a, span, count, obj),
+    let mut seen_origins: FxHashSet<(&'i str, &'i str, &'i FuncKey, &'i heki_effect::OriginSite)> =
+        FxHashSet::default();
+    let mut record_write =
+        |class: &'i str,
+         attr: &'i str,
+         kind: WriteKind,
+         obj: ObjectTarget,
+         fresh: bool,
+         via_chain: &[Arc<CallHop>],
+         place_span: Span,
+         origins: Option<&'i [heki_effect::OriginSite]>| {
+            let gathered = attributes.entry((class, attr)).or_default();
+            let initializes = initializes_own_instance(function, local, class, obj);
+            if binds_receiver && !initializes {
+                let (own, is_fresh) = gathered
+                    .receiver_writes
+                    .entry(function)
+                    .or_insert((true, true));
+                *own &= through_receiver(obj);
+                *is_fresh &= fresh;
+            }
+            let Some((owner, span)) = judging.judge(function, via_chain, place_span, kind) else {
+                return;
+            };
+            let count = match origins {
+                None => 1,
+                Some(os) => os
+                    .iter()
+                    .filter(|o| seen_origins.insert((class, attr, owner, *o)))
+                    .count(),
+            };
+            if initializes {
+                match gathered.initializers.get_mut(function) {
+                    Some(a) => add(a, span, count, obj),
+                    None => {
+                        let first = access(function, span, count, obj);
+                        gathered.initializers.insert(function, first);
+                    }
+                }
+                return;
+            }
+            let rebinds = kind.rebinds();
+            let in_place = !rebinds;
+            let chain = judging.chain(via_chain);
+            match gathered.writers.get_mut(owner) {
+                Some(w) => {
+                    add(&mut w.accesses, span, count, obj);
+                    w.rebinds |= rebinds;
+                    w.in_place |= in_place;
+                    w.fresh &= fresh;
+                    if !w.chains.contains(&chain) {
+                        w.chains.push(chain);
+                    }
+                }
                 None => {
-                    let first = access(function, span, count, obj);
-                    gathered.initializers.insert(function, first);
+                    gathered.writers.insert(
+                        owner,
+                        Writes {
+                            accesses: access(owner, span, count, obj),
+                            rebinds,
+                            in_place,
+                            fresh,
+                            chains: vec![chain],
+                        },
+                    );
                 }
             }
-            return;
-        }
-        let rebinds = kind.rebinds();
-        let in_place = !rebinds;
-        let chain = judging.chain(via_chain);
-        match gathered.writers.get_mut(owner) {
-            Some(w) => {
-                add(&mut w.accesses, span, count, obj);
-                w.rebinds |= rebinds;
-                w.in_place |= in_place;
-                w.fresh &= fresh;
-                if !w.chains.contains(&chain) {
-                    w.chains.push(chain);
-                }
-            }
-            None => {
-                gathered.writers.insert(
-                    owner,
-                    Writes {
-                        accesses: access(owner, span, count, obj),
-                        rebinds,
-                        in_place,
-                        fresh,
-                        chains: vec![chain],
-                    },
-                );
-            }
-        }
-    };
+        };
     // The writes its code makes, and those its private callees hand it.
     let summary = index.summary(function);
     for site in summary.iter().flat_map(|s| &s.typed_field_write_sites.own) {
@@ -464,7 +474,7 @@ fn gather<'i>(
             site.fresh,
             &site.via_chain,
             site.place.span,
-            1,
+            None,
         );
     }
     for site in summary
@@ -484,7 +494,7 @@ fn gather<'i>(
             site.fresh,
             &site.via_chain,
             place_span,
-            site.origins.len().max(1),
+            Some(site.origins.as_slice()),
         );
     }
     for site in local

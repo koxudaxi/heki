@@ -6067,15 +6067,15 @@ impl ProjectIndex {
                 self.func_files.insert(func.clone(), other.clone());
             }
         }
-        // The functions elsewhere waiting on a queue whose capacity the edit changed (what the
-        // file's calls bind to a parameter or what its named capacities hold): their effects
-        // change without an edit of their own.
         let waiting = capacity::recapacitate(self, old_file.as_ref(), &path);
-
-        // Region 0: the file's functions (and those waiting on queues it changed) plus every
-        // function sharing a (cross-file) SCC with them, so cycles cannot keep stale effects of
-        // the old version alive.
-        let seeds: FxHashSet<FuncKey> = own.iter().chain(&waiting).cloned().collect();
+        // Region 0: own functions, queue-capacity/escape-boundary seeds, and every function
+        // sharing a (cross-file) SCC with them, so cycles cannot keep stale effects alive.
+        let mut seeds: FxHashSet<FuncKey> = own.iter().chain(&waiting).cloned().collect();
+        seeds.extend(callgraph::write_sites::escaping_changed_callers(
+            self,
+            old_file.as_ref(),
+            &path,
+        ));
         let mut region = callgraph::scc_closure(self, &seeds);
         for func in &region {
             if !own.contains(func)

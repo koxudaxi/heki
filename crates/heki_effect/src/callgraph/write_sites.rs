@@ -312,6 +312,8 @@ pub struct PropagatedFieldWrite {
     pub contexts: u64,
     pub obj: ObjectTarget,
     pub construction: Construction,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub via_escaping: bool,
     #[serde(default, skip_serializing_if = "is_zero_binding")]
     pub indirect_binding: (u64, u64),
     #[serde(default, skip_serializing_if = "no_locks")]
@@ -426,6 +428,10 @@ pub(crate) struct OwnTemplate {
 #[derive(Default)]
 pub(crate) struct OwnTemplates {
     entries: FxHashMap<(FuncKey, Facts), Arc<[OwnTemplate]>>,
+    /// FQNs of private project functions handed on as values (`!site.is_read` in
+    /// `FileSummary::reference_sites`): strict contracts keep their writes in them instead of
+    /// delegating past them, so buckets keep paths through them apart from delegating siblings.
+    escaping: FxHashSet<String>,
 }
 
 impl OwnTemplates {
@@ -441,6 +447,15 @@ impl OwnTemplates {
         if index.typed_writes != crate::TypedWrites::Propagated {
             return;
         }
+        self.escaping = index
+            .files
+            .values()
+            .flat_map(|file| &file.reference_sites)
+            .filter(|site| !site.is_read)
+            .flat_map(|site| site.project_callees())
+            .filter(|bc| crate::delegates_to_callers(&bc.callee.qualname))
+            .map(|bc| bc.callee.fqn())
+            .collect();
         let mut seen: FxHashSet<&FuncKey> = FxHashSet::default();
         for func in nodes {
             for (path, si) in out.get(func).into_iter().flatten() {
@@ -451,6 +466,25 @@ impl OwnTemplates {
                 }
             }
         }
+    }
+
+    fn via_chain_escapes(
+        &self,
+        chain: &[Arc<CallHop>],
+        prefix_len: usize,
+        kind: WriteKind,
+    ) -> bool {
+        if self.escaping.is_empty() {
+            return false;
+        }
+        let end = if kind.through_helper() {
+            chain.len().saturating_sub(1)
+        } else {
+            chain.len()
+        };
+        chain[..prefix_len.min(end)]
+            .iter()
+            .any(|h| self.escaping.contains(&h.callee))
     }
 
     /// Recompute the cached templates of `func` (both `Body` and `Result` if present) after its
@@ -738,9 +772,9 @@ struct BucketKey {
     through_protocol: bool,
     fresh: bool,
     contexts: u64,
-    /// Immediate callee of this function (`via_chain[0].callee`), keeping paths through an
-    /// escaping private helper apart from sibling paths that still delegate to this caller.
-    first_callee: String,
+    /// Whether the chain below this caller passes through a private function handed on as a value
+    /// (`FileSummary::reference_sites`), keeping escaping paths apart from delegating siblings.
+    via_escaping: bool,
     /// Underlying writer fqn (`via_chain.last().callee`): keeps distinct reporting calls and
     /// delegation boundaries separate while collapsing sibling writes inside one writer.
     writer: String,
@@ -1100,6 +1134,7 @@ fn emit_group(
             contexts: key.contexts,
             obj,
             construction: entry.construction,
+            via_escaping: key.via_escaping,
             indirect_binding: key.indirect_binding,
             held_locks: entry.held_locks,
             via_chain: entry.via_chain,
@@ -1118,6 +1153,7 @@ fn propagated_order(a: &PropagatedFieldWrite, b: &PropagatedFieldWrite) -> Order
                 a.fresh,
                 a.contexts,
                 a.obj,
+                a.via_escaping,
                 a.indirect_binding,
                 &a.held_locks,
                 &a.construction,
@@ -1128,6 +1164,7 @@ fn propagated_order(a: &PropagatedFieldWrite, b: &PropagatedFieldWrite) -> Order
                     b.fresh,
                     b.contexts,
                     b.obj,
+                    b.via_escaping,
                     b.indirect_binding,
                     &b.held_locks,
                     &b.construction,
@@ -1402,7 +1439,7 @@ pub(super) fn transfer_typed_writes(
             caller_obj,
         );
         let via_chain = extend_chain(lead, &tmpl.via_chain, rewrite);
-        let first_callee = via_chain[0].callee.clone();
+        let via_escaping = own_templates.via_chain_escapes(&via_chain, via_chain.len(), tmpl.kind);
         if let EntryKey::Param(p) = tmpl.key_from {
             let (key, key_from) = bc.passed_key(p);
             let bkey = BucketKey {
@@ -1415,7 +1452,7 @@ pub(super) fn transfer_typed_writes(
                 through_protocol: tmpl.through_protocol,
                 fresh: tmpl.fresh,
                 contexts: tmpl.contexts | contexts,
-                first_callee: first_callee.clone(),
+                via_escaping,
                 writer: tmpl.writer.clone(),
                 writer_host: tmpl.writer_host.clone(),
                 indirect_binding: tmpl.indirect_binding,
@@ -1446,7 +1483,7 @@ pub(super) fn transfer_typed_writes(
                 through_protocol: tmpl.through_protocol,
                 fresh: tmpl.fresh,
                 contexts: tmpl.contexts | contexts,
-                first_callee,
+                via_escaping,
                 writer: tmpl.writer.clone(),
                 writer_host: tmpl.writer_host.clone(),
                 indirect_binding: tmpl.indirect_binding,
@@ -1489,7 +1526,8 @@ pub(super) fn transfer_typed_writes(
             caller_obj,
         );
         let via_chain = extend_chain(lead, &w.via_chain, rewrite);
-        let first_callee = via_chain[0].callee.clone();
+        let via_escaping =
+            w.via_escaping || own_templates.via_chain_escapes(&via_chain, lead.len(), w.kind);
         let writer_host = w.kind.through_helper().then(|| last_hop.caller.fqn());
         if let EntryKey::Param(p) = w.key_from {
             let (key, key_from) = bc.passed_key(p);
@@ -1503,7 +1541,7 @@ pub(super) fn transfer_typed_writes(
                 through_protocol: w.through_protocol,
                 fresh: w.fresh,
                 contexts: w.contexts | contexts,
-                first_callee: first_callee.clone(),
+                via_escaping,
                 writer: last_hop.callee.clone(),
                 writer_host: writer_host.clone(),
                 indirect_binding: w.indirect_binding,
@@ -1530,7 +1568,7 @@ pub(super) fn transfer_typed_writes(
                 through_protocol: w.through_protocol,
                 fresh: w.fresh,
                 contexts: w.contexts | contexts,
-                first_callee,
+                via_escaping,
                 writer: last_hop.callee.clone(),
                 writer_host,
                 indirect_binding: w.indirect_binding,
@@ -1629,6 +1667,35 @@ pub(crate) fn insert_own_site(s: &mut EffectSummary, owner: &FuncKey, site: Type
         site.construction = construction;
     }
     s.typed_field_write_sites.own.insert(site);
+}
+
+/// Direct callers of private functions whose non-read reference presence in `path` changed, so
+/// incremental updates split or merge `via_escaping` buckets identically to a full build.
+pub(crate) fn escaping_changed_callers(
+    index: &ProjectIndex,
+    old: Option<&crate::FileSummary>,
+    path: &Path,
+) -> Vec<FuncKey> {
+    if !index.propagates_typed_writes() {
+        return Vec::new();
+    }
+    let refs = |file: &crate::FileSummary| -> FxHashSet<FuncKey> {
+        file.reference_sites
+            .iter()
+            .filter(|s| !s.is_read)
+            .flat_map(|s| s.project_callees())
+            .filter(|bc| crate::delegates_to_callers(&bc.callee.qualname))
+            .map(|bc| bc.callee.clone())
+            .collect()
+    };
+    let before = old.map(refs).unwrap_or_default();
+    let after = index.files.get(path).map(refs).unwrap_or_default();
+    before
+        .symmetric_difference(&after)
+        .filter_map(|callee| index.reverse_call_graph.get(callee))
+        .flatten()
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]

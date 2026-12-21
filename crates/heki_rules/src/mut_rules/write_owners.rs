@@ -481,6 +481,9 @@ struct UnguardedKey<'c> {
     through_protocol: bool,
     fresh: bool,
     contexts: u64,
+    via_escaping: bool,
+    indirect_binding: (u64, u64),
+    writer_host: Option<&'c FuncKey>,
     obj: ObjectTarget,
     origins: &'c [OriginSite],
 }
@@ -585,6 +588,13 @@ impl<'c> JudgeState<'c> {
                         through_protocol: site.through_protocol,
                         fresh: site.fresh,
                         contexts: site.contexts,
+                        via_escaping: site.via_escaping,
+                        indirect_binding: site.indirect_binding,
+                        writer_host: site
+                            .kind
+                            .through_helper()
+                            .then(|| site.via_chain.last().map(|h| &h.caller))
+                            .flatten(),
                         obj: site.obj,
                         origins: site.origins.as_slice(),
                     })

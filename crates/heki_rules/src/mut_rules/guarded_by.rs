@@ -208,7 +208,7 @@ impl<'k> HeldLocks<'k> {
         (key, writer): (&'k FuncKey, Option<&FuncKey>),
         site: &PropagatedFieldWrite,
     ) -> bool {
-        if !self.propagated_locks_hold(cx, lock, key, site) {
+        if !self.propagated_locks_hold(cx, lock, (key, writer), site) {
             return false;
         }
         let class = writer.and_then(guarded::defining_class);
@@ -255,7 +255,7 @@ impl<'k> HeldLocks<'k> {
         &self,
         cx: &CheckContext<'k>,
         lock: &LockSpec,
-        key: &FuncKey,
+        (key, writer): (&FuncKey, Option<&FuncKey>),
         site: &PropagatedFieldWrite,
     ) -> bool {
         for held in site.held_locks.iter() {
@@ -280,9 +280,16 @@ impl<'k> HeldLocks<'k> {
                     let actual =
                         self.conditions
                             .lock_of(cx.decls, None, &LockKey::Global(fqn.clone()));
-                    let class = guarded::defining_class(key);
+                    let writer_class = writer.and_then(guarded::defining_class);
+                    let caller_class = guarded::defining_class(key);
                     if self
-                        .keys(cx, lock, class.as_deref(), site.obj.may_be_own_self())
+                        .keys(cx, lock, writer_class.as_deref(), writer_class.is_some())
+                        .chain(self.keys(
+                            cx,
+                            lock,
+                            caller_class.as_deref(),
+                            site.obj.may_be_own_self(),
+                        ))
                         .any(|w| w == actual)
                     {
                         return true;

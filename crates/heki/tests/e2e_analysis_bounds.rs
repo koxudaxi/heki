@@ -26024,48 +26024,214 @@ def run_lex(b: Bag) -> None:
     );
 
     // Escaping private wrapper calling a shared private leaf never silences a sibling delegating
-    // wrapper calling the same leaf.
+    // wrapper calling the same leaf, directly or through an intermediate private hub, even with an
+    // unrelated `guarded-by` contract enabled or an indirect helper write.
     let esc_cfg = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
-        [[tool.heki.write-owners]]\nname = \"esc\"\ntargets = [\"Model.x\"]\n\
-        allowed-writers = [\"Model.ok\"]\nunresolved = \"report\"\n";
-    let esc_src = r#"class Model:
+        [[tool.heki.write-owners]]\nname = \"esc\"\ntargets = [\"Model.x\", \"Model.items\"]\n\
+        allowed-writers = [\"Model.ok\"]\nunresolved = \"report\"\n\n\
+        [[tool.heki.write-owners]]\nname = \"other_guard\"\ntargets = [\"Model.y\"]\n\
+        guarded-by = \"m.LOCK\"\n";
+    let esc_src = r#"import threading
+
+LOCK = threading.Lock()
+
+
+class Model:
     def __init__(self) -> None:
         self.x = 0
+        self.y = 0
+        self.items: list[int] = []
 
     def ok(self) -> None:
         self.x = 1
+        self.items.clear()
 
 
 def _write(m: Model) -> None:
     m.x = 1
 
 
+def _clear_any(xs) -> None:
+    xs.clear()
+
+
 def _esc(m: Model) -> None:
     _write(m)
+    _clear_any(m.items)
 
 
 def _other(m: Model) -> None:
     _write(m)
+    _clear_any(m.items)
+
+
+def _hub(m: Model, flag: bool) -> None:
+    if flag:
+        _esc(m)
+    _other(m)
 
 
 def export_esc():
     return _esc
 
 
-def top(m: Model, flag: bool) -> None:
+def top_direct(m: Model, flag: bool) -> None:
     if flag:
         _esc(m)
     _other(m)
+
+
+def top_via_hub(m: Model, flag: bool) -> None:
+    _hub(m, flag)
 "#;
     let p_esc = Project::new("bounds_escaping_sibling_direct_leaf");
     p_esc
         .write("pyproject.toml", esc_cfg)
         .write("m.py", esc_src);
     let found_esc = check(&p_esc);
-    let esc_hits: Vec<(&str, u64)> = found_esc
+    let esc_hits: Vec<(&str, &str, u64)> = found_esc
         .iter()
         .filter(|d| d["rule_code"] == "MUT201")
-        .map(|d| (d["qualname"].as_str().unwrap(), d["line"].as_u64().unwrap()))
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["target"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+            )
+        })
         .collect();
-    assert_eq!(esc_hits, vec![("_esc", 14), ("top", 28)], "{found_esc:#?}");
+    assert_eq!(
+        esc_hits,
+        vec![
+            ("_esc", "Model.x", 26),
+            ("_esc", "Model.items", 27),
+            ("top_direct", "Model.items", 48),
+            ("top_direct", "Model.x", 48),
+            ("top_via_hub", "Model.items", 52),
+            ("top_via_hub", "Model.x", 52),
+        ],
+        "{found_esc:#?}"
+    );
+
+    // Module-level caller of a private method guarded by `Model.cond = Condition(LOCK)` resolves
+    // the condition in the writer's class; multi-group origin unions merge in target precedence
+    // order (`B.x` with `(also A.x)`).
+    let cond_union_cfg = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"cond_writer\"\ntargets = [\"CondModel.x\"]\n\
+        guarded-by = \"m.CondModel.cond\"\n\n\
+        [[tool.heki.write-owners]]\nname = \"union_order\"\ntargets = [\"B.x\", \"A.x\"]\n\
+        allowed-writers = [\"ok_union\"]\n";
+    let cond_union_src = r#"import threading
+
+LOCK = threading.Lock()
+
+
+class CondModel:
+    def __init__(self) -> None:
+        self.cond = threading.Condition(LOCK)
+        self.x = 0
+
+    def _set(self) -> None:
+        with LOCK:
+            self.x = 1
+
+
+def touch_cond(m: CondModel) -> None:
+    m._set()
+
+
+class A:
+    def __init__(self) -> None:
+        self.x = 0
+
+
+class B:
+    def __init__(self) -> None:
+        self.x = 0
+
+
+class C(B):
+    pass
+
+
+def ok_union(a: A, b: B) -> None:
+    a.x = 1
+    b.x = 1
+
+
+def _write_union(xs: list[A | B], ys: list[A | C]) -> None:
+    xs[0].x = 1
+    ys[0].x = 1
+
+
+def run_union(xs: list[A | B], ys: list[A | C]) -> None:
+    _write_union(xs, ys)
+"#;
+    let p_cu = Project::new("bounds_writer_cond_and_origin_union_merge");
+    p_cu.write("pyproject.toml", cond_union_cfg)
+        .write("m.py", cond_union_src);
+    let found_cu = check(&p_cu);
+    let cu_msgs: Vec<(&str, &str)> = found_cu
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["message"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(cu_msgs.len(), 1, "{found_cu:#?}");
+    assert_eq!(cu_msgs[0].0, "run_union", "{found_cu:#?}");
+    assert!(
+        cu_msgs[0].1.contains("`B.x`") && cu_msgs[0].1.contains("(also `A.x`)"),
+        "{cu_msgs:#?}"
+    );
+
+    // Fan-out hub calling N private wrappers of one leaf, called N times by `run`, collapses to
+    // one delegated bucket in `_hub` rather than retaining N immediate-callee buckets.
+    let fanout_cfg = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"fan\"\ntargets = [\"Box.x\"]\n\
+        allowed-writers = [\"Box.ok\"]\n";
+    let mut fanout_lines = vec![
+        "class Box:".to_owned(),
+        "    def __init__(self) -> None:".to_owned(),
+        "        self.x = 0".to_owned(),
+        "    def ok(self) -> None:".to_owned(),
+        "        self.x = 1".to_owned(),
+        String::new(),
+        "def _leaf(b: Box) -> None:".to_owned(),
+        "    b.x = 1".to_owned(),
+    ];
+    for i in 0..200 {
+        fanout_lines.push(String::new());
+        fanout_lines.push(format!("def _w{i}(b: Box) -> None:"));
+        fanout_lines.push("    _leaf(b)".to_owned());
+    }
+    fanout_lines.push(String::new());
+    fanout_lines.push("def _hub(b: Box) -> None:".to_owned());
+    for i in 0..200 {
+        fanout_lines.push(format!("    _w{i}(b)"));
+    }
+    fanout_lines.push(String::new());
+    fanout_lines.push("def run(b: Box) -> None:".to_owned());
+    for _ in 0..200 {
+        fanout_lines.push("    _hub(b)".to_owned());
+    }
+    let p_fan = Project::new("bounds_fanout_hub_repeated");
+    p_fan
+        .write("pyproject.toml", fanout_cfg)
+        .write("m.py", &(fanout_lines.join("\n") + "\n"));
+    let fanout_diags = check(&p_fan);
+    let fanout_hits: Vec<(&str, u64)> = fanout_diags
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["sites"].as_u64().unwrap_or(1),
+            )
+        })
+        .collect();
+    assert_eq!(fanout_hits, vec![("run", 1)], "{fanout_diags:#?}");
 }
