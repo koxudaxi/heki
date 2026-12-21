@@ -12301,6 +12301,7 @@ The premises the rules use:
   removes the exact tier only: the list may grow afterwards, so the report stays, as heuristic.
   A cap heki does not read as a number (a name bound more than once or imported, or a call in the `Annotated[...]` metadata of a type alias such as `Tags = Annotated[list[str], Field(max_length=3)]`) may be that small
   too and does the same, also for an immutable field; a module constant counts by its value.
+  A slice that ends at `min(n, 3)` with a cap of 16 or fewer does the same when the code does not show `n` to be 0 or more (a negative end counts from the end of the list).
   An immutable field (`tuple[str, ...]`) of a frozen class, or one no code stores after
   construction, keeps that length for good: no report.
 

@@ -1204,13 +1204,106 @@ fn a_min_with_a_constant_caps_a_range_and_a_slice_that_cannot_be_negative() {
     p.write("capped.py", CAPPED);
     let c = |line: u32| format!("capped.py:{line}");
     let expected: Vec<(String, &str)> = vec![
-        (c(9), "EFF103"),
+        (c(9), "EFF103 [heuristic]"),
         (c(19), "EFF103"),
         (c(24), "EFF103"),
         (c(29), "EFF103 [heuristic]"),
         (c(34), "EFF103"),
         (c(53), "EFF103 [heuristic]"),
         (c(58), "EFF103"),
+    ];
+    let expected: Vec<(&str, &str)> = expected.iter().map(|(a, r)| (a.as_str(), *r)).collect();
+    assert_both_versions(&p, "EFF103", &expected);
+}
+
+const SLICE_END_SIGN_UNKNOWN: &str = r#"import sqlite3
+
+
+def f_a(conn: sqlite3.Connection, rows, n, a):
+    for r in rows[:min(n, 3)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def f_b(conn: sqlite3.Connection, rows, n, a):
+    for r in rows[:min(3, n)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def f_c(conn: sqlite3.Connection, rows, n, a):
+    for r in rows[0:min(n, 3)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def f_d(conn: sqlite3.Connection, rows, n, a):
+    for r in rows[a:min(n, 3)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def f_e(conn: sqlite3.Connection, rows, n, a):
+    cap = min(n, 3)
+    for r in rows[:cap]:
+        conn.execute("SELECT ?", (r,))
+
+
+def f_f(conn: sqlite3.Connection, rows, n, a):
+    cap = min(n, 3)
+    if a:
+        cap = n
+    for r in rows[:cap]:
+        conn.execute("SELECT ?", (r,))
+
+
+def f_g(conn: sqlite3.Connection, rows, n, a):
+    for r in rows[:min(n, 17)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def f_h(conn: sqlite3.Connection, rows, n, a):
+    for r in rows[:n]:
+        conn.execute("SELECT ?", (r,))
+
+
+def f_i(conn: sqlite3.Connection, rows, n, a):
+    for r in rows[min(n, 3):]:
+        conn.execute("SELECT ?", (r,))
+
+
+def f_j(conn: sqlite3.Connection, rows, n, a):
+    for r in rows[-min(n, 3):]:
+        conn.execute("SELECT ?", (r,))
+
+
+def f_k(conn: sqlite3.Connection, rows, n, a):
+    for r in rows[::min(n, 3)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def f_l(conn: sqlite3.Connection, rows, n, a):
+    for r in rows[:max(n, 3)]:
+        conn.execute("SELECT ?", (r,))
+"#;
+
+#[test]
+fn a_slice_that_ends_at_a_min_of_a_value_of_unknown_sign_is_heuristic() {
+    // `rows[:min(n, 3)]` keeps all but the last item for `n = -1`, so a cap of 16 or fewer is a
+    // heuristic report (the loop may run that few times), not an exact one; a cap past 16, a plain
+    // stop, no stop, a negative start, a step and `max` keep the exact report.
+    let p = Project::new("sizes_slice_end_sign");
+    p.write("capped.py", SLICE_END_SIGN_UNKNOWN);
+    let c = |line: u32| format!("capped.py:{line}");
+    let expected: Vec<(String, &str)> = vec![
+        (c(6), "EFF103 [heuristic]"),
+        (c(11), "EFF103 [heuristic]"),
+        (c(16), "EFF103 [heuristic]"),
+        (c(21), "EFF103 [heuristic]"),
+        (c(27), "EFF103 [heuristic]"),
+        (c(35), "EFF103"),
+        (c(40), "EFF103"),
+        (c(45), "EFF103"),
+        (c(50), "EFF103"),
+        (c(55), "EFF103"),
+        (c(60), "EFF103"),
+        (c(65), "EFF103"),
     ];
     let expected: Vec<(&str, &str)> = expected.iter().map(|(a, r)| (a.as_str(), *r)).collect();
     assert_both_versions(&p, "EFF103", &expected);
@@ -1374,16 +1467,16 @@ fn a_slice_stop_min_caps_is_capped_when_every_operand_is_not_negative() {
     let c = |line: u32| format!("capped.py:{line}");
     let expected: Vec<(String, &str)> = vec![
         (c(74), "EFF102"),
-        (c(81), "EFF103"),
-        (c(88), "EFF103"),
-        (c(94), "EFF103"),
-        (c(102), "EFF103"),
-        (c(107), "EFF103"),
-        (c(112), "EFF103"),
+        (c(81), "EFF103 [heuristic]"),
+        (c(88), "EFF103 [heuristic]"),
+        (c(94), "EFF103 [heuristic]"),
+        (c(102), "EFF103 [heuristic]"),
+        (c(107), "EFF103 [heuristic]"),
+        (c(112), "EFF103 [heuristic]"),
         (c(119), "EFF103 [heuristic]"),
         (c(126), "OPT113"),
         (c(136), "OPT112"),
-        (c(142), "EFF103"),
+        (c(142), "EFF103 [heuristic]"),
     ];
     let expected: Vec<(&str, &str)> = expected.iter().map(|(a, r)| (a.as_str(), *r)).collect();
     assert_both_versions(&p, "EFF102,EFF103,OPT112,OPT113", &expected);
@@ -1567,12 +1660,12 @@ fn a_slice_stop_min_caps_is_capped_when_the_sliced_name_is_empty_where_it_may_be
         (c(80), "EFF102"),
         (c(89), "EFF102"),
         (c(99), "EFF103 [heuristic]"),
-        (c(107), "EFF103"),
+        (c(107), "EFF103 [heuristic]"),
         (c(118), "OPT112"),
         (c(129), "OPT113"),
         (c(139), "EFF103 [heuristic]"),
-        (c(148), "EFF103"),
-        (c(158), "EFF103"),
+        (c(148), "EFF103 [heuristic]"),
+        (c(158), "EFF103 [heuristic]"),
     ];
     let expected: Vec<(&str, &str)> = expected.iter().map(|(a, r)| (a.as_str(), *r)).collect();
     assert_both_versions(&p, "EFF102,EFF103,OPT112,OPT113", &expected);

@@ -810,7 +810,13 @@ enum SignShape<'a> {
 #[derive(Clone, Copy)]
 enum CappedStop {
     Range,
-    Slice(VarId),
+    /// A slice of the container `of`. `may_be_negative`: a cap of [`SMALL_MAX`] or fewer counts
+    /// even when an operand may be negative (the slice may then hold more items), for the
+    /// question whether the code may fix the count ([`FnIndex::fixed_trips`]).
+    Slice {
+        of: VarId,
+        may_be_negative: bool,
+    },
 }
 
 /// The walk of [`FnIndex::lives_across`]: the phis it reached, and the answer of each
@@ -1235,7 +1241,7 @@ impl<'a> FnIndex<'a> {
                 index,
                 is_slice: true,
                 ..
-            } => match self.slice_len(*obj, *index) {
+            } => match self.slice_len(*obj, *index, false) {
                 Some(n) => {
                     match self.made_kind(*obj) {
                         Some(kind) => out.add(v, kind, n as usize),
@@ -1336,7 +1342,7 @@ impl<'a> FnIndex<'a> {
     /// The most items a slice of `obj` by the constant bounds `index` holds, whatever the length
     /// of `obj`: `[:k]`, `[a:b]`, `[-k:]`, `[-a:-b]` (a positive step divides them), also with a
     /// stop the code caps and cannot be negative (`[:min(3, k)]`, [`Self::int_cap`]).
-    fn slice_len(&self, obj: VarId, index: VarId) -> Option<u32> {
+    fn slice_len(&self, obj: VarId, index: VarId, may_be_negative: bool) -> Option<u32> {
         // A slice passes the tuple of its three bounds (`None` where one is left out).
         let parts: [VarId; 3] = self.shape.inst(index)?.kind.operands().try_into().ok()?;
         let bound = |v: VarId, int: &dyn Fn(VarId) -> Option<i64>| -> Result<Option<i64>, ()> {
@@ -1352,10 +1358,23 @@ impl<'a> FnIndex<'a> {
         let [lower, upper, step] = parts;
         let (lower, upper, step) = (
             bound(lower, &fixed),
-            bound(upper, &|v| self.int_cap(v, CappedStop::Slice(obj))),
+            bound(upper, &|v| {
+                self.int_cap(
+                    v,
+                    CappedStop::Slice {
+                        of: obj,
+                        may_be_negative,
+                    },
+                )
+            }),
             bound(step, &fixed),
         );
-        let (lower, upper, step) = (lower.ok()?, upper.ok()?, step.ok()?);
+        // A start the code does not fix leaves a stop that may be capped small.
+        let lower = match lower {
+            Err(()) if may_be_negative => None,
+            lower => lower.ok()?,
+        };
+        let (upper, step) = (upper.ok()?, step.ok()?);
         let step = match step {
             None => 1,
             Some(s) if s > 0 => s,
@@ -2289,7 +2308,7 @@ impl<'a> FnIndex<'a> {
                 ..
             } if past_small && !self.grows(&[v], &[], None) => {
                 *capped = true;
-                self.slice_len(*obj, *index)
+                self.slice_len(*obj, *index, true)
             }
             InstKind::AllocBuiltin { dst, kind, elems }
                 if past_small
@@ -2537,7 +2556,7 @@ impl<'a> FnIndex<'a> {
         let at = self.shape.defining(self.shape.copy_root(v)).map(|(b, _)| b);
         let counts_from_end = match stop {
             CappedStop::Range => false,
-            CappedStop::Slice(of) => !args.iter().all(|a| {
+            CappedStop::Slice { of, .. } => !args.iter().all(|a| {
                 self.non_negative(*a, at) || {
                     let budget = Budget::of_function(
                         "heki_ir::facts::FnIndex::empty_where_negative",
@@ -2547,8 +2566,15 @@ impl<'a> FnIndex<'a> {
                 }
             }),
         };
-        (!counts_from_end).then_some(())?;
-        args.iter().filter_map(|a| self.fixed_int(*a)).min()
+        let cap = args.iter().filter_map(|a| self.fixed_int(*a)).min()?;
+        let maybe = matches!(
+            stop,
+            CappedStop::Slice {
+                may_be_negative: true,
+                ..
+            }
+        ) && (0..=i64::from(SMALL_MAX)).contains(&cap);
+        (!counts_from_end || maybe).then_some(cap)
     }
 
     /// Whether the integer `v` is 0 or more wherever the block `at` runs (`None`: no test
