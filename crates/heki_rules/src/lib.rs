@@ -1640,7 +1640,7 @@ impl Explain for RuleConfigError {
                 problem
                     .help(format!("read one way, `{entry}` goes through the module `{package}.{name}`"))
                     .help(format!("read the other way, it goes through the object `{package}` binds `{name}` to"))
-                    .help("name the definition by the module that defines it, or rename the module or the name"),
+                    .help("name the definition by the module that defines it, or rename the module or the name").direct_only(!in_pair),
                 unmatched::ambiguous_setting(context, entry, *in_pair),
             ),
             Self::GlobSet { context, .. } => (

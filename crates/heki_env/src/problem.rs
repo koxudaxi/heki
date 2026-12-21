@@ -303,6 +303,10 @@ pub struct Problem {
     #[serde(skip)]
     #[schemars(skip)]
     pub setting: Option<Setting>,
+    /// Match only direct string values of the key, never fields inside nested selector tables.
+    #[serde(skip)]
+    #[schemars(skip)]
+    direct_only: bool,
 }
 
 impl Problem {
@@ -367,6 +371,12 @@ impl Problem {
         self
     }
 
+    /// Restrict [`Problem::locate`] to direct string values when `only` is true.
+    pub fn direct_only(mut self, only: bool) -> Self {
+        self.direct_only = only;
+        self
+    }
+
     /// The location of its configuration value: where `config_file`, the file the run read its
     /// configuration from, or a file its `include` lists writes it, else the group a list took
     /// it from.
@@ -374,7 +384,7 @@ impl Problem {
         let wanted = self.setting.as_ref().filter(|_| self.location.is_none());
         let found = wanted
             .zip(config_file)
-            .and_then(|(setting, main)| find_setting(main, setting));
+            .and_then(|(setting, main)| find_setting_with(main, setting, self.direct_only));
         match found {
             Some((path, (line, column))) => self.at(&path, line, column),
             None => self,
@@ -385,8 +395,18 @@ impl Problem {
 /// Where `main`, a configuration file, or a file its `include` lists writes `setting`, else the
 /// group a list took it from: the file, and the line and column.
 pub fn find_setting(main: &Path, setting: &Setting) -> Option<(PathBuf, (u32, u32))> {
-    (find_settings(main, setting).into_iter().next())
-        .or_else(|| crate::fold::group_origin(main, setting))
+    find_setting_with(main, setting, false)
+}
+
+fn find_setting_with(
+    main: &Path,
+    setting: &Setting,
+    direct_only: bool,
+) -> Option<(PathBuf, (u32, u32))> {
+    (find_settings_with(main, setting, direct_only)
+        .into_iter()
+        .next())
+    .or_else(|| crate::fold::group_origin(main, setting))
 }
 
 /// Every place `main` and the files its `include` lists write `setting`, in their order: one for
@@ -394,22 +414,35 @@ pub fn find_setting(main: &Path, setting: &Setting) -> Option<(PathBuf, (u32, u3
 /// ([`crate::HekiConfig::derived_names`]), which no table writes, so an entry name that no table
 /// has is looked for in the tables without one.
 pub fn find_settings(main: &Path, setting: &Setting) -> Vec<(PathBuf, (u32, u32))> {
+    find_settings_with(main, setting, false)
+}
+
+fn find_settings_with(
+    main: &Path,
+    setting: &Setting,
+    direct_only: bool,
+) -> Vec<(PathBuf, (u32, u32))> {
     let Some(entry) = setting.entry.as_deref().filter(|e| !e.is_empty()) else {
-        return settings_in_files(main, setting, EntryMatch::of(setting.entry.as_deref()));
+        return settings_in_files(
+            main,
+            setting,
+            EntryMatch::of(setting.entry.as_deref()),
+            direct_only,
+        );
     };
     let table = Setting {
         key: None,
         value: None,
         ..setting.clone()
     };
-    if !settings_in_files(main, &table, EntryMatch::Exact(entry)).is_empty() {
-        return settings_in_files(main, setting, EntryMatch::Exact(entry));
+    if !settings_in_files(main, &table, EntryMatch::Exact(entry), direct_only).is_empty() {
+        return settings_in_files(main, setting, EntryMatch::Exact(entry), direct_only);
     }
     let derived = EntryMatch::Derived(entry);
-    if !settings_in_files(main, &table, derived).is_empty() {
-        return settings_in_files(main, setting, derived);
+    if !settings_in_files(main, &table, derived, direct_only).is_empty() {
+        return settings_in_files(main, setting, derived, direct_only);
     }
-    settings_in_files(main, setting, EntryMatch::Unnamed)
+    settings_in_files(main, setting, EntryMatch::Unnamed, direct_only)
 }
 
 /// [`find_settings`] of the tables named as `setting` says, searching every file's explicit
@@ -419,27 +452,54 @@ fn settings_in_files(
     main: &Path,
     setting: &Setting,
     entry: EntryMatch<'_>,
+    direct_only: bool,
 ) -> Vec<(PathBuf, (u32, u32))> {
     let included = crate::included_files(main);
-    let files: Vec<(PathBuf, String, ConfigLayout)> =
-        std::iter::once((main.to_path_buf(), ConfigLayout::of(main)))
-            .chain(included.into_iter().map(|p| (p, ConfigLayout::TopLevel)))
-            .map(|(path, layout)| {
-                let text = std::fs::read_to_string(&path).unwrap_or_default();
-                (path, text, layout)
-            })
-            .collect();
-    let collect =
-        |locate: fn(&str, ConfigLayout, &Setting, EntryMatch<'_>) -> Vec<Range<usize>>| {
-            files
-                .iter()
-                .flat_map(|(path, text, layout)| {
-                    (locate(text, *layout, setting, entry).into_iter())
-                        .map(|at| (path.clone(), line_column(text, at.start)))
-                        .collect::<Vec<_>>()
-                })
+    let docs: Vec<(
+        PathBuf,
+        String,
+        ConfigLayout,
+        Option<toml_edit::Document<String>>,
+    )> = std::iter::once((main.to_path_buf(), ConfigLayout::of(main)))
+        .chain(included.into_iter().map(|p| (p, ConfigLayout::TopLevel)))
+        .map(|(path, layout)| {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let doc = toml_edit::Document::parse(text.clone()).ok();
+            (path, text, layout, doc)
+        })
+        .collect();
+    let main_root = docs.first().and_then(|(_, _, layout, doc)| {
+        doc.as_ref()
+            .and_then(|d| settings_root(d.as_table(), *layout))
+    });
+    type Locator = fn(
+        &toml_edit::Table,
+        ConfigLayout,
+        Option<&dyn toml_edit::TableLike>,
+        &Setting,
+        EntryMatch<'_>,
+        bool,
+    ) -> Vec<Range<usize>>;
+    let collect = |locate: Locator| {
+        docs.iter()
+            .flat_map(|(path, text, layout, doc)| {
+                let Some(doc) = doc.as_ref() else {
+                    return Vec::new();
+                };
+                (locate(
+                    doc.as_table(),
+                    *layout,
+                    main_root,
+                    setting,
+                    entry,
+                    direct_only,
+                )
+                .into_iter())
+                .map(|at| (path.clone(), line_column(text, at.start)))
                 .collect::<Vec<_>>()
-        };
+            })
+            .collect::<Vec<_>>()
+    };
     let explicit = collect(locate_explicit);
     if !explicit.is_empty() || setting.key.is_none() {
         return explicit;
@@ -554,43 +614,56 @@ impl<'a> EntryMatch<'a> {
 /// defaults table.
 #[cfg(test)]
 fn locate_settings(text: &str, layout: ConfigLayout, setting: &Setting) -> Vec<Range<usize>> {
+    let Ok(doc) = toml_edit::Document::parse(text) else {
+        return Vec::new();
+    };
     let entry = EntryMatch::of(setting.entry.as_deref());
-    let found = locate_explicit(text, layout, setting, entry);
+    let main_root = settings_root(doc.as_table(), layout);
+    let found = locate_explicit(doc.as_table(), layout, main_root, setting, entry, false);
     // Only a key can be defaulted: a setting without one is not found in the defaults.
     if !found.is_empty() || setting.key.is_none() {
         return found;
     }
-    locate_defaults(text, layout, setting, entry)
+    locate_defaults(doc.as_table(), layout, main_root, setting, entry, false)
 }
 
 fn locate_explicit(
-    text: &str,
+    doc: &toml_edit::Table,
     layout: ConfigLayout,
+    main_root: Option<&dyn toml_edit::TableLike>,
     setting: &Setting,
     entry: EntryMatch<'_>,
+    direct_only: bool,
 ) -> Vec<Range<usize>> {
-    let doc = toml_edit::Document::parse(text).ok();
-    let Some(root) = (doc.as_ref()).and_then(|doc| settings_root(doc.as_table(), layout)) else {
+    let Some(root) = settings_root(doc, layout) else {
         return Vec::new();
     };
-    locate_in(root, &setting.table, entry, setting)
+    locate_in(root, main_root, &setting.table, entry, setting, direct_only)
 }
 
 fn locate_defaults(
-    text: &str,
+    doc: &toml_edit::Table,
     layout: ConfigLayout,
+    main_root: Option<&dyn toml_edit::TableLike>,
     setting: &Setting,
     _entry: EntryMatch<'_>,
+    direct_only: bool,
 ) -> Vec<Range<usize>> {
-    let doc = toml_edit::Document::parse(text).ok();
-    let Some(root) = (doc.as_ref()).and_then(|doc| settings_root(doc.as_table(), layout)) else {
+    let Some(root) = settings_root(doc, layout) else {
         return Vec::new();
     };
     let defaults = match setting.table.split_once('.') {
         Some((kind, rest)) => format!("{kind}{}.{rest}", crate::defaults::SUFFIX),
         None => format!("{}{}", setting.table, crate::defaults::SUFFIX),
     };
-    locate_in(root, &defaults, EntryMatch::Any, setting)
+    locate_in(
+        root,
+        main_root,
+        &defaults,
+        EntryMatch::Any,
+        setting,
+        direct_only,
+    )
 }
 
 /// The span of the key and value of `setting` in each of the tables of `table` that writes it,
@@ -598,9 +671,11 @@ fn locate_defaults(
 /// table), or its derived subject name.
 fn locate_in(
     root: &dyn toml_edit::TableLike,
+    main_root: Option<&dyn toml_edit::TableLike>,
     table: &str,
     entry: EntryMatch<'_>,
     setting: &Setting,
+    direct_only: bool,
 ) -> Vec<Range<usize>> {
     let mut tables = vec![root];
     for part in table.split('.').filter(|p| !p.is_empty()) {
@@ -610,7 +685,9 @@ fn locate_in(
             .flat_map(table_items)
             .collect();
     }
-    let nested_filter = if table == crate::inline_suppressions::ALLOW_TABLE
+    let nested_filter = if direct_only {
+        NestedFilter::DirectOnly
+    } else if table == crate::inline_suppressions::ALLOW_TABLE
         && setting.key.as_deref() == Some("scopes")
     {
         NestedFilter::ExcludeOnly
@@ -626,18 +703,28 @@ fn locate_in(
     } else {
         NestedFilter::All
     };
+    let defaults_key = format!("{table}{}", crate::defaults::SUFFIX);
+    let file_defaults = root
+        .get(&defaults_key)
+        .and_then(toml_edit::Item::as_table_like);
+    let main_defaults = main_root
+        .and_then(|r| r.get(&defaults_key))
+        .and_then(toml_edit::Item::as_table_like);
     tables
         .into_iter()
         .filter(|t| {
             let named = t.get("name").or_else(|| t.get("passed-to"));
+            let is_unnamed = named.is_none_or(|n| n.as_str() == Some(""));
             match entry {
                 EntryMatch::Any => true,
                 EntryMatch::Exact(name) => {
                     named.map_or(Some(""), toml_edit::Item::as_str) == Some(name)
                 }
-                EntryMatch::Unnamed => named.is_none(),
+                EntryMatch::Unnamed => is_unnamed,
                 EntryMatch::Derived(name) => {
-                    named.is_none() && table_derived_name(table, *t).as_deref() == Some(name)
+                    is_unnamed
+                        && table_derived_name(table, *t, file_defaults, main_defaults).as_deref()
+                            == Some(name)
                 }
             }
         })
@@ -656,27 +743,85 @@ fn locate_in(
         .collect()
 }
 
-fn table_derived_name(table: &str, item: &dyn toml_edit::TableLike) -> Option<String> {
+fn table_derived_name(
+    table: &str,
+    item: &dyn toml_edit::TableLike,
+    file_defaults: Option<&dyn toml_edit::TableLike>,
+    main_defaults: Option<&dyn toml_edit::TableLike>,
+) -> Option<String> {
     if !HekiConfig::CONTRACT_KEYS.contains(&table) {
         return None;
     }
-    let entries = crate::subject_keys(table)
+    let (first, len) = crate::subject_keys(table)
         .iter()
-        .filter_map(|key| item.get(key))
-        .find_map(|subject| {
-            let values: Vec<String> = if let Some(s) = subject.as_str() {
-                vec![s.to_owned()]
-            } else if let Some(arr) = subject.as_array() {
-                arr.iter()
-                    .filter_map(toml_edit::Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            (!values.is_empty()).then_some(values)
-        })?;
+        .filter_map(|key| {
+            item.get(key)
+                .or_else(|| file_defaults.and_then(|d| d.get(key)))
+                .or_else(|| main_defaults.and_then(|d| d.get(key)))
+        })
+        .find_map(subject_head_and_len)?;
+    let mut entries = Vec::with_capacity(len);
+    entries.push(first);
+    entries.resize_with(len, String::new);
     Some(crate::derived_name(table, &entries))
+}
+
+fn subject_head_and_len(subject: &toml_edit::Item) -> Option<(String, usize)> {
+    if let Some(arr) = subject.as_array() {
+        let first = arr.get(0)?;
+        let text = if let Some(s) = first.as_str() {
+            s.to_owned()
+        } else {
+            let table = edit_table_to_toml(first.as_inline_table()?)?;
+            crate::selector::written(&table)
+        };
+        return Some((text, arr.len()));
+    }
+    let tables = subject.as_array_of_tables()?;
+    let first = edit_table_to_toml(tables.get(0)?)?;
+    Some((crate::selector::written(&first), tables.len()))
+}
+
+fn edit_table_to_toml(table: &dyn toml_edit::TableLike) -> Option<toml::Table> {
+    let mut out = toml::Table::new();
+    for (k, item) in table.iter() {
+        let val = if let Some(v) = item.as_value() {
+            edit_value_to_toml(v)?
+        } else if let Some(t) = item.as_table() {
+            toml::Value::Table(edit_table_to_toml(t)?)
+        } else {
+            let tables = item.as_array_of_tables()?;
+            let items = tables
+                .iter()
+                .map(|t| edit_table_to_toml(t).map(toml::Value::Table))
+                .collect::<Option<Vec<_>>>()?;
+            toml::Value::Array(items)
+        };
+        out.insert(k.to_owned(), val);
+    }
+    Some(out)
+}
+
+fn edit_value_to_toml(value: &toml_edit::Value) -> Option<toml::Value> {
+    if let Some(s) = value.as_str() {
+        Some(toml::Value::String(s.to_owned()))
+    } else if let Some(b) = value.as_bool() {
+        Some(toml::Value::Boolean(b))
+    } else if let Some(i) = value.as_integer() {
+        Some(toml::Value::Integer(i))
+    } else if let Some(f) = value.as_float() {
+        Some(toml::Value::Float(f))
+    } else if let Some(arr) = value.as_array() {
+        let items = arr
+            .iter()
+            .map(edit_value_to_toml)
+            .collect::<Option<Vec<_>>>()?;
+        Some(toml::Value::Array(items))
+    } else if let Some(t) = value.as_inline_table() {
+        Some(toml::Value::Table(edit_table_to_toml(t)?))
+    } else {
+        None
+    }
 }
 
 /// The table that holds the settings in a file of `layout`.
@@ -720,6 +865,7 @@ pub(crate) fn tables_at(item: &toml_edit::Item) -> Vec<(&dyn toml_edit::TableLik
 #[derive(Clone, Copy)]
 enum NestedFilter {
     All,
+    DirectOnly,
     ExcludeOnly,
     SkipImported,
 }
@@ -728,7 +874,15 @@ enum NestedFilter {
 /// inside an inline table element of the same array.
 fn value_span(item: &toml_edit::Item, value: &str, filter: NestedFilter) -> Option<Range<usize>> {
     if let Some(item) = item.as_value() {
-        return direct_value_span(item, value).or_else(|| nested_value_span(item, value, filter));
+        let direct = direct_value_span(item, value);
+        return if matches!(filter, NestedFilter::DirectOnly) {
+            direct
+        } else {
+            direct.or_else(|| nested_value_span(item, value, filter))
+        };
+    }
+    if matches!(filter, NestedFilter::DirectOnly) {
+        return None;
     }
     if let Some(tables) = item.as_array_of_tables() {
         return tables
@@ -746,7 +900,7 @@ fn table_value_span(
     table
         .iter()
         .filter(|(k, _)| match filter {
-            NestedFilter::All => true,
+            NestedFilter::All | NestedFilter::DirectOnly => true,
             NestedFilter::ExcludeOnly => *k == crate::selector::EXCLUDE,
             NestedFilter::SkipImported => *k != "imported",
         })
@@ -1018,6 +1172,58 @@ forbid-writes = [\"pkg.z\"]
             find_setting(&main, &allow_writes),
             Some((main.clone(), (19, 1)))
         );
+        let derived_extra = dir.join("derived.toml");
+        std::fs::write(
+            &derived_extra,
+            "[[effect-boundaries]]
+scopes = [\"app.f\", { modules = [\"app\"] }]
+allow-writes = [\"pkg.a\"]
+
+[[effect-boundaries]]
+scopes = [\"app.f\", \"app.g\", { modules = [\"app\"] }]
+allow-writes = [\"pkg.b\"]
+
+[[effect-boundaries]]
+name = \"\"
+scopes = [\"app.h\"]
+unresolved = \"blah\"
+
+[[effect-boundaries]]
+scopes = [{ modules = [\"pkg.parse\"] }]
+
+[[effect-boundaries]]
+scopes = [\"pkg.parse\"]
+",
+        )
+        .unwrap();
+        let derived_sel = Setting {
+            table: "effect-boundaries".to_owned(),
+            entry: Some("app.f +1".to_owned()),
+            key: Some("allow-writes".to_owned()),
+            value: None,
+        };
+        assert_eq!(
+            find_setting(&derived_extra, &derived_sel),
+            Some((derived_extra.clone(), (3, 1)))
+        );
+        let empty_name = Setting {
+            table: "effect-boundaries".to_owned(),
+            entry: Some("app.h".to_owned()),
+            key: Some("unresolved".to_owned()),
+            value: Some("blah".to_owned()),
+        };
+        assert_eq!(
+            find_setting(&derived_extra, &empty_name),
+            Some((derived_extra.clone(), (12, 14)))
+        );
+        let ambig = Problem::new("ambig")
+            .setting(Setting::of_context(
+                "effect-boundaries.scopes",
+                Some("pkg.parse"),
+            ))
+            .direct_only(true)
+            .locate(Some(&derived_extra));
+        assert_eq!(ambig.location.and_then(|l| l.position), Some((18, 11)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
