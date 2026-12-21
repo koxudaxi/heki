@@ -1971,3 +1971,34 @@ exclude = [
         "{stderr}"
     );
 }
+
+#[test]
+fn removed_form_keeps_literal_field_when_group_expands_sibling_exclude() {
+    let p = Project::new("pattern_meaning_group_sibling_field");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/x.py", "class Store:\n    pass\n")
+        .write(
+            "heki.toml",
+            "\
+[groups]
+legacy = [\"pkg.x:Store\"]
+
+[[write-owners]]
+name = \"w\"
+allowed-writers = [\"app\"]
+
+[[write-owners.targets]]
+classes = \"pkg.x:Store\"
+attributes = \"*\"
+exclude = [\"@legacy\"]
+",
+        );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "error: heki.toml:9:1: 1 configuration entry is written in a form heki no longer reads"
+        ),
+        "{stderr}"
+    );
+}

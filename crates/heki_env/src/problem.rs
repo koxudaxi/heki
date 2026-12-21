@@ -523,7 +523,10 @@ fn locate_settings(text: &str, layout: ConfigLayout, setting: &Setting) -> Vec<R
     if !found.is_empty() || setting.key.is_none() {
         return found;
     }
-    let defaults = format!("{}{}", setting.table, crate::defaults::SUFFIX);
+    let defaults = match setting.table.split_once('.') {
+        Some((kind, rest)) => format!("{kind}{}.{rest}", crate::defaults::SUFFIX),
+        None => format!("{}{}", setting.table, crate::defaults::SUFFIX),
+    };
     locate_in(root, &defaults, None, setting)
 }
 
@@ -932,6 +935,27 @@ scopes = [{ modules = [\"shop.core\"] }, \"shop.core\"]
         assert_eq!(
             in_selector("effect-boundaries.scopes", "shop.core"),
             Some((24, 40))
+        );
+        let defaulted = "\
+[import-boundaries-defaults]
+exclude = [{ importer = \"app\", imported = \"pkg.parse\" }]
+
+[[import-boundaries]]
+name = \"no-parse-module\"
+importers = [\"app\"]
+forbid-imports = [\"pkg.lex\"]
+";
+        let setting = Setting {
+            table: "import-boundaries.exclude".to_owned(),
+            entry: None,
+            key: Some("imported".to_owned()),
+            value: Some("pkg.parse".to_owned()),
+        };
+        assert_eq!(
+            locate_settings(defaulted, ConfigLayout::TopLevel, &setting)
+                .first()
+                .map(|span| line_column(defaulted, span.start)),
+            Some((2, 43))
         );
     }
 

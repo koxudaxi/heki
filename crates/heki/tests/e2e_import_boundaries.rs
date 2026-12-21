@@ -446,6 +446,18 @@ forbid-imports = ["pkg.parse", "pkg.lex"]
             None => assert_ne!(code, 2, "{keys}: {stderr}"),
         }
     }
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n\n[tool.heki.import-boundaries-defaults]\nexclude = [{ importer = \"app\", imported = \"pkg.parse\" }]\n\n[[tool.heki.import-boundaries]]\nname = \"no-parse-module\"\nimporters = [\"app\"]\nforbid-imports = [\"pkg.lex\"]\n",
+    );
+    let (code, _, stderr) = p.check(&[]);
+    assert!(
+        code == 2
+            && stderr.starts_with(
+                "error: pyproject.toml:6:43: import-boundaries.exclude entry `pkg.parse` names both the module `pkg.parse` and the name `parse` the package `pkg` binds\n"
+            ),
+        "{stderr}"
+    );
 }
 
 /// A `from` import of a name the package's `__getattr__` returns imports no submodule: the

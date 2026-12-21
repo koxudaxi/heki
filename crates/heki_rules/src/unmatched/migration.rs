@@ -163,7 +163,6 @@ pub(super) fn with_class_bodies(form: NewForm, entry: &str) -> NewForm {
 /// read from `config_file`: the count, and a help line for each kind of form with its count and
 /// the first entries with how each is written now. `entries` lists every one.
 pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path>) -> Problem {
-    let mut forms = forms;
     // Index nested selector tables once per source file, using the loaded path rather than the
     // displayed one so relative `--config` files outside `root` resolve correctly.
     let mut wanted: FxHashMap<PathBuf, Vec<(u32, u32)>> = FxHashMap::default();
@@ -187,21 +186,28 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
     // found in the configuration file by its value: the n-th of one value at the n-th table
     // writing it.
     let mut located: Vec<(String, String)> = Vec::new();
-    for form in &mut forms {
+    let mut resolved: Vec<(OldForm, Option<EntryPlace>, bool)> = Vec::with_capacity(forms.len());
+    for mut form in forms {
+        let orig_place = form.entry.place.clone();
         let removed = &mut form.entry;
         if let Some(source) = form.source.as_ref()
             && let Some(field) = source.field.as_deref()
         {
-            if let (Some(Some(lookup)), Some(place)) =
+            let matched = if let (Some(Some(lookup)), Some(place)) =
                 (lookups.get(&source.path), removed.place.as_mut())
                 && let Some(line) =
                     lookup.line_of_value(source.line, source.column, field, &removed.entry)
             {
                 place.line = line;
-            }
+                true
+            } else {
+                false
+            };
+            resolved.push((form, orig_place, matched));
             continue;
         }
         if removed.place.is_some() {
+            resolved.push((form, orig_place, true));
             continue;
         }
         let (table, key) = removed.key.rsplit_once('.').unwrap_or_default();
@@ -226,6 +232,30 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
                 group: None,
                 reason: None,
             });
+        }
+        resolved.push((form, orig_place, true));
+    }
+    let mut forms: Vec<OldForm> = Vec::with_capacity(resolved.len());
+    let mut matched_origins: Vec<(String, String, Option<EntryPlace>)> = Vec::new();
+    for (form, orig_place, matched) in &resolved {
+        if *matched && form.source.as_ref().is_some_and(|s| s.field.is_some()) {
+            matched_origins.push((
+                form.entry.key.clone(),
+                form.entry.entry.clone(),
+                orig_place.clone(),
+            ));
+        }
+    }
+    for (form, orig_place, matched) in resolved {
+        if !matched
+            && matched_origins
+                .iter()
+                .any(|(k, e, p)| *k == form.entry.key && *e == form.entry.entry && *p == orig_place)
+        {
+            continue;
+        }
+        if !forms.iter().any(|f| f.entry == form.entry) {
+            forms.push(form);
         }
     }
     forms.sort_by_key(|f| (f.entry.place.as_ref()).map(|p| (p.file.clone(), p.line)));

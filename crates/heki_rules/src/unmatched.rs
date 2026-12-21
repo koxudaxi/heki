@@ -2777,7 +2777,7 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
             differs: form.differs,
             place,
         };
-        if !out.iter().any(|o| o.entry == removed) {
+        if !out.iter().any(|o| o.entry == removed && o.source == source) {
             out.push(OldForm {
                 kind: form.kind,
                 entry: removed,
