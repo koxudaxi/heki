@@ -303,10 +303,16 @@ pub struct Problem {
     #[serde(skip)]
     #[schemars(skip)]
     pub setting: Option<Setting>,
-    /// Match only direct string values of the key, never fields inside nested selector tables.
+    /// Restrict [`Problem::locate`] to direct string values or a specific nested dotted field.
     #[serde(skip)]
     #[schemars(skip)]
-    direct_only: bool,
+    value_path: Option<ValuePath>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ValuePath {
+    DirectOnly,
+    Field(String),
 }
 
 impl Problem {
@@ -373,7 +379,13 @@ impl Problem {
 
     /// Restrict [`Problem::locate`] to direct string values when `only` is true.
     pub fn direct_only(mut self, only: bool) -> Self {
-        self.direct_only = only;
+        self.value_path = only.then_some(ValuePath::DirectOnly);
+        self
+    }
+
+    /// Restrict [`Problem::locate`] to values written under dotted `field` inside nested tables.
+    pub fn field_path(mut self, field: &str) -> Self {
+        self.value_path = Some(ValuePath::Field(field.to_owned()));
         self
     }
 
@@ -384,7 +396,7 @@ impl Problem {
         let wanted = self.setting.as_ref().filter(|_| self.location.is_none());
         let found = wanted
             .zip(config_file)
-            .and_then(|(setting, main)| find_setting_with(main, setting, self.direct_only));
+            .and_then(|(setting, main)| find_setting_with(main, setting, self.value_path.as_ref()));
         match found {
             Some((path, (line, column))) => self.at(&path, line, column),
             None => self,
@@ -395,15 +407,15 @@ impl Problem {
 /// Where `main`, a configuration file, or a file its `include` lists writes `setting`, else the
 /// group a list took it from: the file, and the line and column.
 pub fn find_setting(main: &Path, setting: &Setting) -> Option<(PathBuf, (u32, u32))> {
-    find_setting_with(main, setting, false)
+    find_setting_with(main, setting, None)
 }
 
 fn find_setting_with(
     main: &Path,
     setting: &Setting,
-    direct_only: bool,
+    value_path: Option<&ValuePath>,
 ) -> Option<(PathBuf, (u32, u32))> {
-    (find_settings_with(main, setting, direct_only)
+    (find_settings_with(main, setting, value_path)
         .into_iter()
         .next())
     .or_else(|| crate::fold::group_origin(main, setting))
@@ -414,20 +426,20 @@ fn find_setting_with(
 /// ([`crate::HekiConfig::derived_names`]), which no table writes, so an entry name that no table
 /// has is looked for in the tables without one.
 pub fn find_settings(main: &Path, setting: &Setting) -> Vec<(PathBuf, (u32, u32))> {
-    find_settings_with(main, setting, false)
+    find_settings_with(main, setting, None)
 }
 
 fn find_settings_with(
     main: &Path,
     setting: &Setting,
-    direct_only: bool,
+    value_path: Option<&ValuePath>,
 ) -> Vec<(PathBuf, (u32, u32))> {
     let Some(entry) = setting.entry.as_deref().filter(|e| !e.is_empty()) else {
         return settings_in_files(
             main,
             setting,
             EntryMatch::of(setting.entry.as_deref()),
-            direct_only,
+            value_path,
         );
     };
     let table = Setting {
@@ -435,14 +447,14 @@ fn find_settings_with(
         value: None,
         ..setting.clone()
     };
-    if !settings_in_files(main, &table, EntryMatch::Exact(entry), direct_only).is_empty() {
-        return settings_in_files(main, setting, EntryMatch::Exact(entry), direct_only);
+    if !settings_in_files(main, &table, EntryMatch::Exact(entry), value_path).is_empty() {
+        return settings_in_files(main, setting, EntryMatch::Exact(entry), value_path);
     }
     let derived = EntryMatch::Derived(entry);
-    if !settings_in_files(main, &table, derived, direct_only).is_empty() {
-        return settings_in_files(main, setting, derived, direct_only);
+    if !settings_in_files(main, &table, derived, value_path).is_empty() {
+        return settings_in_files(main, setting, derived, value_path);
     }
-    settings_in_files(main, setting, EntryMatch::Unnamed, direct_only)
+    settings_in_files(main, setting, EntryMatch::Unnamed, value_path)
 }
 
 /// [`find_settings`] of the tables named as `setting` says, searching every file's explicit
@@ -452,7 +464,7 @@ fn settings_in_files(
     main: &Path,
     setting: &Setting,
     entry: EntryMatch<'_>,
-    direct_only: bool,
+    value_path: Option<&ValuePath>,
 ) -> Vec<(PathBuf, (u32, u32))> {
     let included = crate::included_files(main);
     let docs: Vec<(
@@ -478,7 +490,7 @@ fn settings_in_files(
         Option<&dyn toml_edit::TableLike>,
         &Setting,
         EntryMatch<'_>,
-        bool,
+        Option<&ValuePath>,
     ) -> Vec<Range<usize>>;
     let collect = |locate: Locator| {
         docs.iter()
@@ -492,7 +504,7 @@ fn settings_in_files(
                     main_root,
                     setting,
                     entry,
-                    direct_only,
+                    value_path,
                 )
                 .into_iter())
                 .map(|at| (path.clone(), line_column(text, at.start)))
@@ -619,12 +631,12 @@ fn locate_settings(text: &str, layout: ConfigLayout, setting: &Setting) -> Vec<R
     };
     let entry = EntryMatch::of(setting.entry.as_deref());
     let main_root = settings_root(doc.as_table(), layout);
-    let found = locate_explicit(doc.as_table(), layout, main_root, setting, entry, false);
+    let found = locate_explicit(doc.as_table(), layout, main_root, setting, entry, None);
     // Only a key can be defaulted: a setting without one is not found in the defaults.
     if !found.is_empty() || setting.key.is_none() {
         return found;
     }
-    locate_defaults(doc.as_table(), layout, main_root, setting, entry, false)
+    locate_defaults(doc.as_table(), layout, main_root, setting, entry, None)
 }
 
 fn locate_explicit(
@@ -633,12 +645,12 @@ fn locate_explicit(
     main_root: Option<&dyn toml_edit::TableLike>,
     setting: &Setting,
     entry: EntryMatch<'_>,
-    direct_only: bool,
+    value_path: Option<&ValuePath>,
 ) -> Vec<Range<usize>> {
     let Some(root) = settings_root(doc, layout) else {
         return Vec::new();
     };
-    locate_in(root, main_root, &setting.table, entry, setting, direct_only)
+    locate_in(root, main_root, &setting.table, entry, setting, value_path)
 }
 
 fn locate_defaults(
@@ -647,7 +659,7 @@ fn locate_defaults(
     main_root: Option<&dyn toml_edit::TableLike>,
     setting: &Setting,
     _entry: EntryMatch<'_>,
-    direct_only: bool,
+    value_path: Option<&ValuePath>,
 ) -> Vec<Range<usize>> {
     let Some(root) = settings_root(doc, layout) else {
         return Vec::new();
@@ -662,7 +674,7 @@ fn locate_defaults(
         &defaults,
         EntryMatch::Any,
         setting,
-        direct_only,
+        value_path,
     )
 }
 
@@ -675,7 +687,7 @@ fn locate_in(
     table: &str,
     entry: EntryMatch<'_>,
     setting: &Setting,
-    direct_only: bool,
+    value_path: Option<&ValuePath>,
 ) -> Vec<Range<usize>> {
     let mut tables = vec![root];
     for part in table.split('.').filter(|p| !p.is_empty()) {
@@ -685,23 +697,25 @@ fn locate_in(
             .flat_map(table_items)
             .collect();
     }
-    let nested_filter = if direct_only {
-        NestedFilter::DirectOnly
-    } else if table == crate::inline_suppressions::ALLOW_TABLE
-        && setting.key.as_deref() == Some("scopes")
-    {
-        NestedFilter::ExcludeOnly
-    } else if (table == "import-boundaries"
-        || table == format!("import-boundaries{}", crate::defaults::SUFFIX))
-        && setting.key.as_deref() == Some("exclude")
-        && matches!(
-            setting.value.as_deref(),
-            Some("<stdlib>" | "<project>" | "<third-party>" | "<private>")
-        )
-    {
-        NestedFilter::SkipImported
-    } else {
-        NestedFilter::All
+    let nested_filter = match value_path {
+        Some(ValuePath::DirectOnly) => NestedFilter::DirectOnly,
+        Some(ValuePath::Field(path)) => NestedFilter::Field(path),
+        None if table == crate::inline_suppressions::ALLOW_TABLE
+            && setting.key.as_deref() == Some("scopes") =>
+        {
+            NestedFilter::ExcludeOnly
+        }
+        None if (table == "import-boundaries"
+            || table == format!("import-boundaries{}", crate::defaults::SUFFIX))
+            && setting.key.as_deref() == Some("exclude")
+            && matches!(
+                setting.value.as_deref(),
+                Some("<stdlib>" | "<project>" | "<third-party>" | "<private>")
+            ) =>
+        {
+            NestedFilter::SkipImported
+        }
+        None => NestedFilter::All,
     };
     let defaults_key = format!("{table}{}", crate::defaults::SUFFIX);
     let file_defaults = root
@@ -879,16 +893,30 @@ pub(crate) fn tables_at(item: &toml_edit::Item) -> Vec<(&dyn toml_edit::TableLik
 }
 
 #[derive(Clone, Copy)]
-enum NestedFilter {
+enum NestedFilter<'a> {
     All,
     DirectOnly,
     ExcludeOnly,
     SkipImported,
+    Field(&'a str),
 }
 
 /// The span of `value` in `item`, preferring a direct string element of an array over a value
 /// inside an inline table element of the same array.
-fn value_span(item: &toml_edit::Item, value: &str, filter: NestedFilter) -> Option<Range<usize>> {
+fn value_span(
+    item: &toml_edit::Item,
+    value: &str,
+    filter: NestedFilter<'_>,
+) -> Option<Range<usize>> {
+    if let NestedFilter::Field(path) = filter {
+        let mut parts = path.split('.').filter(|p| !p.is_empty());
+        return follow_field_span(
+            item,
+            value,
+            parts.next(),
+            parts.collect::<Vec<_>>().as_slice(),
+        );
+    }
     if let Some(item) = item.as_value() {
         let direct = direct_value_span(item, value);
         return if matches!(filter, NestedFilter::DirectOnly) {
@@ -908,15 +936,63 @@ fn value_span(item: &toml_edit::Item, value: &str, filter: NestedFilter) -> Opti
     table_value_span(item.as_table()?, value, filter)
 }
 
+fn follow_field_span(
+    item: &toml_edit::Item,
+    value: &str,
+    head: Option<&str>,
+    rest: &[&str],
+) -> Option<Range<usize>> {
+    let Some(key) = head else {
+        return value_span(item, value, NestedFilter::DirectOnly);
+    };
+    let next_head = rest.first().copied();
+    let next_rest = rest.get(1..).unwrap_or(&[]);
+    let in_table =
+        |t: &dyn toml_edit::TableLike| follow_field_span(t.get(key)?, value, next_head, next_rest);
+    if let Some(tables) = item.as_array_of_tables() {
+        return tables.iter().find_map(|t| in_table(t));
+    }
+    if let Some(t) = item.as_table() {
+        return in_table(t);
+    }
+    follow_field_value(item.as_value()?, value, key, next_head, next_rest)
+}
+
+fn follow_field_value(
+    item: &toml_edit::Value,
+    value: &str,
+    key: &str,
+    next_head: Option<&str>,
+    next_rest: &[&str],
+) -> Option<Range<usize>> {
+    if let Some(array) = item.as_array() {
+        return array
+            .iter()
+            .find_map(|v| follow_field_value(v, value, key, next_head, next_rest));
+    }
+    let table = item.as_inline_table()?;
+    let target = table.get(key)?;
+    match next_head {
+        None => direct_value_span(target, value),
+        Some(next) => follow_field_value(
+            target,
+            value,
+            next,
+            next_rest.first().copied(),
+            next_rest.get(1..).unwrap_or(&[]),
+        ),
+    }
+}
+
 fn table_value_span(
     table: &dyn toml_edit::TableLike,
     value: &str,
-    filter: NestedFilter,
+    filter: NestedFilter<'_>,
 ) -> Option<Range<usize>> {
     table
         .iter()
         .filter(|(k, _)| match filter {
-            NestedFilter::All | NestedFilter::DirectOnly => true,
+            NestedFilter::All | NestedFilter::DirectOnly | NestedFilter::Field(_) => true,
             NestedFilter::ExcludeOnly => *k == crate::selector::EXCLUDE,
             NestedFilter::SkipImported => *k != "imported",
         })
@@ -936,7 +1012,7 @@ fn direct_value_span(item: &toml_edit::Value, value: &str) -> Option<Range<usize
 fn nested_value_span(
     item: &toml_edit::Value,
     value: &str,
-    filter: NestedFilter,
+    filter: NestedFilter<'_>,
 ) -> Option<Range<usize>> {
     if let Some(array) = item.as_array() {
         return array
@@ -1276,12 +1352,12 @@ missing = \"x\"
         let mirror_sel = Setting {
             table: "walk-mirrors".to_owned(),
             entry: Some("app.walk_b".to_owned()),
-            key: Some("missing".to_owned()),
+            key: Some("home".to_owned()),
             value: None,
         };
         assert_eq!(
             find_setting(&empty_subj, &mirror_sel),
-            Some((empty_subj.clone(), (17, 1)))
+            Some((empty_subj.clone(), (16, 1)))
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

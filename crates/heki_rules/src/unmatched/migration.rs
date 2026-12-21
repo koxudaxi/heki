@@ -413,18 +413,32 @@ pub(super) fn field_path(entries: &[super::Written<'_>], index: usize) -> Option
 }
 
 /// Where an ambiguous contract entry is written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AmbiguousAt {
     Direct,
-    Selector,
+    Selector(String),
     Pair,
 }
 
-pub(super) fn ambiguous_at(w: &super::Written<'_>) -> AmbiguousAt {
-    if matches!(w.table, Some(super::TableOf::Pair(_))) {
+pub(super) fn ambiguous_text<'a>(w: &mut super::Written<'a>) -> Option<&'a str> {
+    if matches!(w.shape, super::Shape::Module | super::Shape::Package) {
+        return None;
+    }
+    match w.table {
+        Some(super::TableOf::Pair(pair)) => {
+            w.text = pair.imported.trim();
+            Some(w.text)
+        }
+        Some(_) => None,
+        None => Some(w.text),
+    }
+}
+
+pub(super) fn ambiguous_at(entries: &[super::Written<'_>], index: usize) -> AmbiguousAt {
+    if matches!(entries[index].table, Some(super::TableOf::Pair(_))) {
         AmbiguousAt::Pair
-    } else if w.parent.is_some() {
-        AmbiguousAt::Selector
+    } else if let Some(field) = field_path(entries, index) {
+        AmbiguousAt::Selector(field)
     } else {
         AmbiguousAt::Direct
     }
@@ -432,8 +446,8 @@ pub(super) fn ambiguous_at(w: &super::Written<'_>) -> AmbiguousAt {
 
 /// The configuration setting locating an ambiguous entry: inside an import pair's `imported`
 /// field when `nesting` is [`AmbiguousAt::Pair`], or under `context` otherwise.
-pub(crate) fn ambiguous_setting(context: &str, entry: &str, nesting: AmbiguousAt) -> Setting {
-    if nesting == AmbiguousAt::Pair {
+pub(crate) fn ambiguous_setting(context: &str, entry: &str, nesting: &AmbiguousAt) -> Setting {
+    if *nesting == AmbiguousAt::Pair {
         return Setting {
             table: context.to_owned(),
             entry: None,
@@ -442,4 +456,15 @@ pub(crate) fn ambiguous_setting(context: &str, entry: &str, nesting: AmbiguousAt
         };
     }
     Setting::of_context(context, Some(entry))
+}
+
+pub(crate) fn apply_ambiguous_nesting(
+    problem: heki_env::Problem,
+    nesting: &AmbiguousAt,
+) -> heki_env::Problem {
+    match nesting {
+        AmbiguousAt::Direct => problem.direct_only(true),
+        AmbiguousAt::Selector(field) => problem.field_path(field),
+        AmbiguousAt::Pair => problem,
+    }
 }

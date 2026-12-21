@@ -540,6 +540,10 @@ fn an_exclude_entry_read_two_ways_is_a_configuration_error() {
             && stderr.contains("effect-boundaries.scopes entry `shop.core` names both the module `shop.core` and the name `core` the package `shop` binds"),
         "{stderr}"
     );
+    let sibling = "{ modules = [\"shop.core\"], exclude = [\"shop.core\"] }";
+    let (code, stderr, _) = check_config(&p, &boundary(sibling), "concise");
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.starts_with("error: heki.toml:6:49: "), "{stderr}");
 }
 
 #[test]

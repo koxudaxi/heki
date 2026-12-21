@@ -20,12 +20,12 @@
 //! is.
 
 mod migration;
-pub(crate) use migration::ambiguous_setting;
 pub use migration::{AmbiguousAt, OldForm, OldFormKind, removed_forms};
 use migration::{
     FormSource, NewForm, class_body_note, exception_entry_form, field_path, lambda_form,
     passed_to_table, with_class_bodies,
 };
+pub(crate) use migration::{ambiguous_setting, apply_ambiguous_nesting};
 
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, Overrides,
@@ -1325,17 +1325,10 @@ pub(crate) fn ambiguous_entry(
     selection: Option<&RuleSelection>,
 ) -> Result<(), RuleConfigError> {
     for key in judged_keys(config, selection) {
-        for mut w in key.written() {
-            if matches!(w.shape, Shape::Module | Shape::Package) {
+        let entries = key.written();
+        for (i, mut w) in entries.iter().copied().enumerate() {
+            let Some(entry) = migration::ambiguous_text(&mut w) else {
                 continue;
-            }
-            let entry = match w.table {
-                Some(TableOf::Pair(pair)) => {
-                    w.text = pair.imported.trim();
-                    w.text
-                }
-                Some(_) => continue,
-                None => w.text,
             };
             if let Some((package, name)) = two_readings(decls, entry) {
                 return Err(RuleConfigError::AmbiguousName {
@@ -1343,7 +1336,7 @@ pub(crate) fn ambiguous_entry(
                     context: key.context,
                     package: package.to_owned(),
                     name: name.to_owned(),
-                    nesting: migration::ambiguous_at(&w),
+                    nesting: migration::ambiguous_at(&entries, i),
                 });
             }
         }

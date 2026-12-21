@@ -1637,11 +1637,8 @@ impl Explain for RuleConfigError {
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::AmbiguousName { entry, context, package, name, nesting } => (
-                problem
-                    .help(format!("read one way, `{entry}` goes through the module `{package}.{name}`"))
-                    .help(format!("read the other way, it goes through the object `{package}` binds `{name}` to"))
-                    .help("name the definition by the module that defines it, or rename the module or the name").direct_only(*nesting == unmatched::AmbiguousAt::Direct),
-                unmatched::ambiguous_setting(context, entry, *nesting),
+                unmatched::apply_ambiguous_nesting(problem.help(format!("read one way, `{entry}` goes through the module `{package}.{name}`")).help(format!("read the other way, it goes through the object `{package}` binds `{name}` to")).help("name the definition by the module that defines it, or rename the module or the name"), nesting),
+                unmatched::ambiguous_setting(context, entry, nesting),
             ),
             Self::GlobSet { context, .. } => (
                 problem.help("write fewer patterns: a pattern with `*` covers many names"),
