@@ -10,9 +10,9 @@
 //! a function returning one gets no fact.
 
 use super::{
-    Asker, Callee, ClassBinding, FunctionDecl, KeyKind, LookupOn, ModuleDecls, ProjectDecls, Ty,
-    TypeCtx, Val, complete_decls, is_generator_function, is_summarized_function, keeps_body_result,
-    reads_body_result,
+    Asker, Callee, ClassBinding, FunctionDecl, KeyKind, LookupOn, MADE, ModuleDecls, ProjectDecls,
+    Ty, TypeCtx, Val, complete_decls, is_generator_function, is_summarized_function,
+    keeps_body_result, reads_body_result,
 };
 use crate::infer::{Called, HandedArgs, Inferred, MAX_HANDED_CALLS};
 use crate::partial::Partial;
@@ -571,6 +571,7 @@ impl TypeCtx<'_> {
         // Built once for every reader of the declarations: asks as production code. Where
         // another `class` statement's class may run another definition, the call's result is
         // one candidate whatever they agree on (`infer::Engine::member_result` opens it).
+        let mut open = None;
         if project.method_alike_on_paths(
             class,
             (method, LookupOn::Instance),
@@ -584,11 +585,18 @@ impl TypeCtx<'_> {
             self.kb,
             Asker::Production,
         ) {
-            // Past a base that may be another class the result is one candidate too
-            // (`infer::Engine::member_call` opens it).
-            let on = (class, LookupOn::Instance);
-            let passed = project.rebound_on(on, (false, None), method, Asker::Production);
-            (passed == Some(Opening::Candidate)).then_some(())?;
+            // Past a base that may be another class, and where only a class a call makes replaces
+            // the method, the result is one candidate too.
+            let (on, own) = ((class, LookupOn::Instance), project.canonical(class));
+            let runs = |c: &str| {
+                let (on, asker) = ((c, LookupOn::Instance), Asker::Production);
+                c.contains(MADE) || project.runs_a_target(on, &own, method, &callee, self.kb, asker)
+            };
+            let made = project.made_below(class, method, Asker::Production)
+                && project.every_instance_class(class, Excluded::NONE, Asker::Production, runs);
+            open = (project.rebound_on(on, (false, None), method, Asker::Production))
+                .or(made.then_some(Opening::Candidate));
+            (open == Some(Opening::Candidate)).then_some(())?;
         }
         let mut each: Vec<Ty> = Vec::with_capacity(decls.len());
         for d in decls {
@@ -607,7 +615,7 @@ impl TypeCtx<'_> {
             each.push(d.call_type(returned.bind_self(Some(self_ty))?));
         }
         let first = each.pop()?;
-        each.iter().all(|t| *t == first).then_some(first)
+        (each.iter().all(|t| *t == first)).then(|| first.opened_as(open))
     }
 }
 

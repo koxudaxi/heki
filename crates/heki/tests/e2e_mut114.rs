@@ -622,6 +622,69 @@ fn mut114_leaves_open_a_project_subclass_overriding_the_change() {
     }
 }
 
+/// A class a call makes, or one of a function whose base is a parameter, replaces the cached
+/// method as a class of a `class` statement does: the method called on `self` may hand out a
+/// list no cache holds.
+#[test]
+fn mut114_leaves_open_a_method_a_made_class_replaces() {
+    const STORE: &str = "import types\nfrom functools import cache\n\n\nclass Store:\n    @cache\n    def rows(self, key):\n        return [key]\n\n    def export(self):\n        self.rows(1).append(2)\n\n\nclass Live:\n    def rows(self, key):\n        return [key]\n\n\n";
+    for (name, exact, code) in [
+        ("mixin", false, "T = type(\"T\", (Live, Store), {})\n"),
+        (
+            "display",
+            false,
+            "T = type(\"T\", (Store,), {\"rows\": lambda self, key: [key]})\n",
+        ),
+        (
+            "factory",
+            false,
+            "def make(base):\n    return type(\"T\", (Live, base), {})\n",
+        ),
+        (
+            "statement",
+            false,
+            "def make(base):\n    class T(Live, base):\n        pass\n\n    return T\n",
+        ),
+        (
+            "new_class",
+            false,
+            "T = types.new_class(\"T\", (Live, Store))\n",
+        ),
+        (
+            "other_name",
+            true,
+            "T = type(\"T\", (Store,), {\"label\": 1})\n",
+        ),
+        ("library", true, "T = type(\"T\", (Exception,), {})\n"),
+    ] {
+        let p = Project::new(&format!("mut114_made_class_{name}"));
+        p.write("m.py", &format!("{STORE}{code}"));
+        let diags = diagnostics(&p, &["--select", "MUT114"]);
+        assert_eq!(claims(&diags), vec![(11, exact)], "{name}: {diags:#?}");
+    }
+}
+
+/// A base a star import may bind is one heki names no class for: the method the made class takes
+/// off `Store` may run on an object whose `_rows` is another. Without a star import a name the
+/// module does not bind is a builtin.
+#[test]
+fn mut114_leaves_open_a_base_a_star_import_may_bind() {
+    const STORE: &str = "from functools import cache\n\n\nclass Store:\n    @cache\n    def _rows(self, key):\n        return [key]\n\n    def export(self):\n        self._rows(1).append(2)\n\n\n";
+    const LIVE: &str = "class Live:\n    def _rows(self, key):\n        return [key]\n";
+    for (name, exact, import, bases) in [
+        ("star", false, "from mixins import *\n", "Live, Store"),
+        ("named", false, "from mixins import Live\n", "Live, Store"),
+        ("builtin", true, "", "Store, ResourceWarning"),
+    ] {
+        let p = Project::new(&format!("mut114_made_class_base_{name}"));
+        p.write("mixins.py", LIVE);
+        let made = format!("T = type(\"T\", ({bases}), {{\"export\": Store.export}})\n");
+        p.write("m.py", &format!("{STORE}{import}{made}"));
+        let diags = diagnostics(&p, &["--select", "MUT114"]);
+        assert_eq!(claims(&diags), vec![(10, exact)], "{name}: {diags:#?}");
+    }
+}
+
 /// A base from a library of a project subclass of `list` may define `sort`, while
 /// `typing.Generic` defines no list method: only the first leaves the claim open.
 #[test]
@@ -7142,12 +7205,14 @@ const NAMED_IN_FAMILY: &[(&str, &str)] = &[
         "pkg/family_type_indirect.py",
         "class Mixin:\n    pass\n\n\nclass Low(Store):\n    pass\n\n\nMade = type(\"Made\", (Mixin, Low), {\"again\": Store.export})\n",
     ),
-    // The namespaces take the items of another dict.
+    // The namespaces take the items of another dict: heki does not read them, so each may replace
+    // `rows` and the receiver stays open.
     (
         "pkg/family_type_items.py",
         "items = {\"again\": Store.export}\nmore = {\"label\": \"more\"}\nmore.update(items)\nnamespaces = (type(\"A\", (Store,), {**items}), type(\"B\", (Store,), dict(items)), type(\"C\", (Store,), items.copy()), type(\"D\", (Store,), items | {\"label\": \"d\"}), type(\"E\", (Store,), more))\n",
     ),
-    // A dict held by an attribute of another class is no namespace of it.
+    // A dict held by an attribute of another class is no namespace of it; as the namespace of
+    // `Made` it is one heki does not read.
     (
         "pkg/family_type_table.py",
         "class Other:\n    pass\n\n\nitems = {\"again\": Store.export}\nMade = type(\"Made\", (Store,), items)\nTable = type(\"Table\", (Other,), {\"items\": items})\n",
@@ -7289,9 +7354,9 @@ fn mut114_a_method_code_hands_a_receiver_of_another_class_has_an_open_receiver()
         ("pkg/family_overridden.py", 10, "exact"),
         ("pkg/family_type.py", 10, "exact"),
         ("pkg/family_type_indirect.py", 10, "exact"),
-        ("pkg/family_type_items.py", 10, "exact"),
+        ("pkg/family_type_items.py", 10, "heuristic"),
         ("pkg/family_type_mixin.py", 10, "exact"),
-        ("pkg/family_type_table.py", 10, "exact"),
+        ("pkg/family_type_table.py", 10, "heuristic"),
         ("pkg/field_store.py", 11, "heuristic"),
         ("pkg/handed_on.py", 10, "heuristic"),
         ("pkg/handed_on_call.py", 10, "heuristic"),

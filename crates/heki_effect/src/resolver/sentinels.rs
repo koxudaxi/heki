@@ -5,8 +5,9 @@
 
 use super::stores::{self, AttrName};
 use super::{
-    ModuleDecls, NamedAttr, PartialAttr, PassedFlag, TakenRead, TypeCtx, Val, const_literal,
-    dataclass_args, is_summarized_function, keyword_bool, literal_value, qualifiers,
+    ClassDecl, MADE, ModuleDecls, NamedAttr, PartialAttr, PassedFlag, TakenRead, TypeCtx,
+    UNKNOWN_BASE, Val, const_literal, dataclass_args, display_keys, is_summarized_function,
+    keyword_bool, literal_value, name_unknown_bases, qualifiers,
 };
 use crate::ModuleInput;
 use crate::infer::ParamCells;
@@ -15,8 +16,8 @@ use crate::types::{Getter, HeldKeywords, Ty};
 use heki_ast::Span;
 use heki_ir::walk::{Budget, Closure, FnShape, KeySet, Use};
 use heki_ir::{
-    BlockId, ConstLiteral, DictEntry, FunctionId, GlobalStores, Inst, InstKind, IrFunction,
-    LastBindings, ModuleConstants, ModuleIr, VarId,
+    BlockId, BuiltinKind, ConstLiteral, DictEntry, FunctionId, GlobalStores, Inst, InstKind,
+    IrFunction, LastBindings, ModuleConstants, ModuleIr, VarId,
 };
 use heki_semantic::{NameResolution, ScopeKind};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -279,6 +280,39 @@ pub(super) fn taken_reads(
     }
     out.sort();
     out.dedup();
+    out.into()
+}
+
+/// The classes the module's code makes by a call ([`MemberReads::class_call`]), each as a `class`
+/// statement would declare it: its bases, and the names its namespace binds, to objects heki does
+/// not name. A namespace heki cannot read may bind any name: an unknown base before the others.
+pub(super) fn made_classes(input: &ModuleInput<'_>, decls: &ModuleDecls) -> Box<[ClassDecl]> {
+    let imports = super::import_statement_targets(input);
+    let (cells, makes_classes) = (OnceCell::new(), OnceCell::new());
+    let mut out = Vec::new();
+    for f in &input.ir.functions {
+        let reads = MemberReads::of(f, input, decls, (&imports, &cells, &makes_classes));
+        for inst in (f.blocks.iter().flat_map(|b| &b.insts)).filter(|i| reads.runs(i)) {
+            let Some((metaclass, bases, namespace)) = reads.class_call(&inst.kind) else {
+                continue;
+            };
+            let names = namespace.map(|v| display_keys(&reads.shape, v, inst, |_| true, true));
+            let mut bases = (reads.bases(bases)).unwrap_or_else(|| vec![UNKNOWN_BASE.to_owned()]);
+            if names == Some(None) {
+                bases.insert(0, UNKNOWN_BASE.to_owned());
+            }
+            let qualname = format!("{MADE}{}", out.len());
+            name_unknown_bases(&mut bases, &decls.module_name, &qualname);
+            let members: BTreeSet<String> = names.flatten().into_iter().flatten().collect();
+            out.push(ClassDecl {
+                bases,
+                metaclass,
+                possible_replacements: members.iter().map(|n| Box::from(&**n)).collect(),
+                members,
+                ..ClassDecl::default()
+            });
+        }
+    }
     out.into()
 }
 
@@ -562,18 +596,56 @@ impl<'a> MemberReads<'a> {
     /// The class `kind` makes of the namespace `v`, where it is a call `type(name, bases, v)`: any
     /// class where the code does not name the bases.
     fn made_class(&self, v: VarId, kind: &InstKind) -> Option<Taker> {
-        let call = (self.call(kind)).filter(|c| c.callee.as_deref() == Some("type"))?;
-        let [_, bases, namespace] = call.args else {
+        let (_, bases, _) = (self.class_call(kind))
+            .filter(|(metaclass, _, namespace)| metaclass.is_none() && *namespace == Some(v))?;
+        let named = self
+            .bases(bases)
+            .filter(|bases| !bases.iter().any(|b| b == UNKNOWN_BASE));
+        Some(named.map_or(Taker::Any, Taker::Made))
+    }
+
+    /// The metaclass the code names, the bases and the namespace of the class `kind` makes: a call
+    /// of `type`, of the metaclass of another class (`type(base)(name, (base,), {})`) or of one by
+    /// name (`abc.ABCMeta(name, bases, {})`), or of `types.new_class`.
+    fn class_call(&self, kind: &InstKind) -> Option<(Option<String>, VarId, Option<VarId>)> {
+        let call = self.call(kind)?;
+        if call.callee.as_deref() == Some("types.new_class") {
+            let given = |at: usize, name: &str| {
+                let named = (call.kwargs.iter()).find(|k| k.0.as_deref().is_none_or(|k| k == name));
+                (call.args.get(at).copied()).or(named.map(|(_, v)| *v))
+            };
+            return Some((None, given(1, "bases")?, given(3, "exec_body")));
+        }
+        let [_, bases, namespace] = *call.args else {
             return None;
         };
-        let of = self.shape.inst(self.shape.copy_root(*bases));
-        let bases = match of.map(|i| &i.kind) {
-            Some(InstKind::AllocBuiltin { elems, .. }) => {
-                elems.iter().map(|b| self.path(*b)).collect()
+        // Without a tuple of bases it makes an instance: `type(self)(red, green, blue)`.
+        let of_type = |v: VarId| {
+            let kind = &self.shape.inst(self.shape.copy_root(v))?.kind;
+            let of = self.call(kind).filter(|c| c.args.len() == 1)?.callee;
+            of.filter(|c| c == "type" && self.bases(bases).is_some())
+        };
+        let callee = (call.callee).or_else(|| of_type(call.callee_var?))?;
+        Some(((callee != "type").then_some(callee), bases, Some(namespace)))
+    }
+
+    /// The bases the tuple display `bases` gives a class: each by the name the code reads it by,
+    /// else an unknown base, as one a star import may bind is. A builtin heki does not list is left
+    /// out.
+    fn bases(&self, bases: VarId) -> Option<Vec<String>> {
+        let shape = &self.shape;
+        let display = shape.copy_root(bases);
+        let base = |(i, v): (usize, &VarId)| {
+            let builtin = module_read(shape, *v).is_some_and(|n| self.decls.reads_builtin(n));
+            let path = self.path(*v).filter(|_| !shape.is_starred(display, i));
+            path.or_else(|| (!builtin).then(|| UNKNOWN_BASE.to_owned()))
+        };
+        match &shape.inst(display)?.kind {
+            InstKind::AllocBuiltin { kind, elems, .. } if *kind == BuiltinKind::Tuple => {
+                Some((0..).zip(elems).filter_map(base).collect())
             }
             _ => None,
-        };
-        (*namespace == v).then(|| bases.map_or(Taker::Any, Taker::Made))
+        }
     }
 
     /// Whether a call in the module makes a class of a namespace it may be given: `type(name,
@@ -686,32 +758,36 @@ impl<'a> MemberReads<'a> {
 
     /// `kind` where it is a call.
     fn call<'k>(&self, kind: &'k InstKind) -> Option<CallOf<'k>> {
-        let (dst, callee, callee_var, args, star_from) = match kind {
+        let (dst, callee, callee_var, args, kwargs, star_from) = match kind {
             InstKind::Call {
                 dst,
-                callee,
                 callee_var,
                 args,
+                kwargs,
                 star_from,
                 ..
             } => {
-                let builtin = BUILTINS.contains(&callee.as_str()) && !self.decls.binds(callee);
+                // Not a parameter or a local of the name (`def fail(path, type=OSError)`).
+                let read = callee_var.and_then(|v| module_read(&self.shape, v));
+                let builtin = read.filter(|n| BUILTINS.contains(n) && !self.decls.binds(n));
                 let path = || self.path((*callee_var)?);
-                let callee = builtin.then(|| callee.clone()).or_else(path);
-                (dst, callee, *callee_var, args, star_from)
+                let callee = builtin.map(str::to_owned).or_else(path);
+                (dst, callee, *callee_var, args, kwargs, star_from)
             }
             InstKind::MethodCall {
                 dst,
                 recv,
                 method,
                 args,
+                kwargs,
                 star_from,
                 ..
             } => {
-                let wraps = matches!(&**method, "partial" | "MethodType");
+                let wraps =
+                    matches!(&**method, "partial" | "MethodType" | "new_class") || args.len() == 3;
                 let module = wraps.then(|| self.path(*recv)).flatten();
                 let callee = module.map(|module| format!("{module}.{method}"));
-                (dst, callee, None, args, star_from)
+                (dst, callee, None, args, kwargs, star_from)
             }
             _ => return None,
         };
@@ -720,6 +796,7 @@ impl<'a> MemberReads<'a> {
             callee,
             callee_var,
             args,
+            kwargs,
             star_from: *star_from,
         })
     }
@@ -740,6 +817,7 @@ struct CallOf<'k> {
     callee: Option<String>,
     callee_var: Option<VarId>,
     args: &'k [VarId],
+    kwargs: &'k [(Option<String>, VarId)],
     star_from: Option<u8>,
 }
 

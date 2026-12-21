@@ -7559,6 +7559,8 @@ fn steps_abc_instance_test() -> Vec<Step> {
     let other_alias =
         BORROW_ALIAS.replace("    dump = Store.export\n\n", "") + "\n    dump = label\n";
     const BORROW_MADE: &str = "from pkg.borrow_live import Live\nfrom pkg.borrow_store import Store\n\nMade = type(\"Made\", (Live,), {\"export\": Store.export})\n";
+    const OVERRIDE_MADE: &str = "from pkg.borrow_live import Live\nfrom pkg.borrow_store import Store\n\nMade = type(\"Made\", (Live, Store), {})\n";
+    const OVERRIDE_ANY: &str = "def make(base):\n    class Made(base):\n        def rows(self, key):\n            return (key,)\n\n    return Made\n";
     const NAMING: &str = "from pkg.borrow_live import Live\nfrom pkg.borrow_sub import Sub\n\n\ndef run(live: Live):\n    print(live, Sub)\n";
     let calling = NAMING.replace("print(live, Sub)", "Sub.export(live)");
     let overriding = (borrowing.replace("Store", "Sub")).replace("borrow_store", "borrow_sub");
@@ -7756,6 +7758,32 @@ fn steps_abc_instance_test() -> Vec<Step> {
         .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
         Step::new(
             "that module goes",
+            vec![Action::Delete("pkg/borrow_made.py")],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "a new module makes a subclass overriding the cached method",
+            vec![Action::Create(
+                "pkg/borrow_made.py",
+                OVERRIDE_MADE.to_owned(),
+            )],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "its base is a parameter",
+            vec![save("pkg/borrow_made.py", OVERRIDE_ANY)],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "it overrides another method",
+            vec![save(
+                "pkg/borrow_made.py",
+                &OVERRIDE_ANY.replace("rows", "columns"),
+            )],
+        )
+        .reported("pkg/borrow_store.py", &[(10, "MUT114")]),
+        Step::new(
+            "the module making the subclass goes",
             vec![Action::Delete("pkg/borrow_made.py")],
         )
         .reported("pkg/borrow_store.py", &[(10, "MUT114")]),

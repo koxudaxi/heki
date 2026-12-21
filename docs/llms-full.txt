@@ -13155,9 +13155,16 @@ resolve is not followed:
 - a call with more than eight possible overrides;
 - a method no project class along a class's MRO defines, when a base of the class is a value
   heki cannot name where its class statement runs (`class Derived(base)` with `base` a
-  parameter, a local, or a call's result), which may define it; such a class is no subclass of
-  any project class either;
+  parameter, a local, or a call's result), which may define it;
 - a function outside the checked files that the catalog does not list.
+
+A class that a call makes (`type("Fake", (Quiet, Client), {})`, `types.new_class`, a metaclass
+called by its name) is a subclass of its bases, as one of a `class` statement is. A class made or
+stated in a function with a base that is a value (`class Fake(Quiet, base)`) may be a subclass of
+any project class: a method it finds before that base leaves the calls of that name on other
+project classes one candidate, with no exact claim. A private name (`_start`) counts there only
+where heki reads that a project class binds it, not for a library base or for a namespace heki
+cannot read (`{**methods}`).
 
 A method name a class along the MRO binds in its body, before any class defining it, to an
 object heki does not name (`flush = build()`, a lambda, an import, a binding on some paths only)

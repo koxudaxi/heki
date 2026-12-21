@@ -20544,3 +20544,48 @@ fn names_gone_from_each(name: &str, init: &str) {
         [before, models("")]
     });
 }
+
+/// Factories stating a class over a parameter and classes a call makes, beside as many calls of
+/// methods of other names: the classes before a base that is a value are walked once and filed by
+/// the names they bind, not walked for each method called.
+#[test]
+fn classes_over_a_value_are_walked_once_for_every_name() {
+    let shape = |k: usize| {
+        let (classes, methods) = (5 * k, 10);
+        let mut lines = vec!["import time".to_owned()];
+        for i in 0..classes {
+            lines.extend([String::new(), String::new(), format!("class C{i}:")]);
+            for j in 0..methods {
+                lines.push(format!("    def m{i}_{j}(self):"));
+                lines.push("        time.sleep(1)".to_owned());
+                lines.push(String::new());
+            }
+        }
+        for i in 0..classes * methods {
+            let (class, method) = (i / methods, i % methods);
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("def make{i}(base):"),
+                "    class T(base):".to_owned(),
+                format!("        def k{i}(self):"),
+                "            pass".to_owned(),
+                String::new(),
+                "    return T".to_owned(),
+                String::new(),
+                String::new(),
+                format!("T{i} = type(\"T{i}\", (C{class},), {{\"q{i}\": print}})"),
+                String::new(),
+                String::new(),
+                format!("async def use{i}(c: C{class}) -> None:"),
+                format!("    c.m{class}_{method}()"),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_value_bases_{k}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(SCALE, shape);
+    let exact = found.iter().filter(|d| d["certainty"] == "exact");
+    assert_eq!(exact.count(), 5 * SCALE * 10);
+}
