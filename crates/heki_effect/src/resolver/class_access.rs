@@ -20,6 +20,7 @@ pub(super) enum AttrReadKey {
     GlobalHooks(Asker),
     ClassOwnBlocked(String),
     ClassWriteFacts(String),
+    MergedBlocked(Box<[String]>),
 }
 
 /// Cached entry in [`ProjectDecls::attr_reads`]. Private to the resolver so public [`AttrRead`]
@@ -32,44 +33,94 @@ pub(super) struct KeptAttrRead {
     pub(super) blocked: Arc<[Arc<[String]>]>,
 }
 
-/// Pack blocked-attribute slices into at most `MAX_UNMERGED + 1` sorted `Arc<[String]>` slices:
-/// keeps up to `MAX_UNMERGED` largest slices above `LARGE_SET_LEN` shared by `Arc::clone` (so
-/// large shared ancestors are never copied into sibling families) and merges the remaining
-/// slices into one sorted slice so lookups stay O(log B).
-fn pack_blocked_sets(mut sets: Vec<Arc<[String]>>) -> Arc<[Arc<[String]>]> {
-    const MAX_UNMERGED: usize = 4;
-    const LARGE_SET_LEN: usize = 16;
-    if sets.len() <= MAX_UNMERGED + 1 {
-        return sets.into();
-    }
-    sets.sort_by_key(|a| std::cmp::Reverse(a.len()));
-    let keep = sets
-        .iter()
-        .take(MAX_UNMERGED)
-        .take_while(|s| s.len() > LARGE_SET_LEN)
-        .count();
-    let rest = sets.split_off(keep);
-    let mut merged: Vec<String> = rest.iter().flat_map(|s| s.iter().cloned()).collect();
-    merged.sort();
-    merged.dedup();
-    sets.push(Arc::from(merged));
-    sets.into()
-}
-
 impl ProjectDecls {
+    /// Merge `names` (canonical class fqns) into one sorted, deduplicated `Arc<[String]>` cached
+    /// on `self.attr_reads` so sibling families sharing the same bases reuse one merged set via
+    /// `Arc::clone` instead of copying ancestor attributes per sibling.
+    fn merged_blocked_attrs(&self, mut names: Vec<String>) -> Arc<[String]> {
+        names.sort();
+        names.dedup();
+        let key = AttrReadKey::MergedBlocked(names.clone().into_boxed_slice());
+        self.kept(&self.attr_reads, key, || {
+            let mut merged = Vec::new();
+            for c in &names {
+                merged.extend(self.own_blocked_write_attrs(c).iter().cloned());
+            }
+            merged.sort();
+            merged.dedup();
+            KeptAttrRead {
+                names: merged.into(),
+                ..KeptAttrRead::default()
+            }
+        })
+        .names
+    }
+
+    /// Pack blocked-attribute slices for `classes`: keeps small families (`<= MERGE_THRESHOLD`
+    /// nonempty slices) unmerged by `Arc::clone`, shares large slices (`> LARGE_SET_LEN`)
+    /// directly up to `MERGE_THRESHOLD`, and caches merged large or small groups on
+    /// `self.attr_reads` via [`Self::merged_blocked_attrs`] so sibling subclasses never recopy
+    /// shared bases.
+    fn pack_blocked_for(&self, classes: &[String]) -> Arc<[Arc<[String]>]> {
+        const MERGE_THRESHOLD: usize = 4;
+        const LARGE_SET_LEN: usize = 16;
+        let nonempty: Vec<(&String, Arc<[String]>)> = classes
+            .iter()
+            .filter_map(|c| {
+                let own = self.own_blocked_write_attrs(c);
+                (!own.is_empty()).then_some((c, own))
+            })
+            .collect();
+        if nonempty.len() <= MERGE_THRESHOLD {
+            return nonempty.into_iter().map(|(_, s)| s).collect();
+        }
+        let (large, small): (Vec<_>, Vec<_>) = nonempty
+            .into_iter()
+            .partition(|(_, s)| s.len() > LARGE_SET_LEN);
+        let mut packed: Vec<Arc<[String]>> = if large.len() > MERGE_THRESHOLD {
+            vec![self.merged_blocked_attrs(large.into_iter().map(|(c, _)| c.clone()).collect())]
+        } else {
+            large.into_iter().map(|(_, s)| s).collect()
+        };
+        if small.len() > 1 {
+            packed.push(
+                self.merged_blocked_attrs(small.into_iter().map(|(c, _)| c.clone()).collect()),
+            );
+        } else {
+            packed.extend(small.into_iter().map(|(_, s)| s));
+        }
+        packed.into()
+    }
+
     /// [`Self::canonical_value`] for a class construction read under `fqn` in the code `asker`
-    /// names: also follows unambiguous static module aliases bound once when the module has no
-    /// star import or dynamic globals, nothing statically rebinds the alias or what it reads
-    /// through, and the terminal target is a top-level class (not a nested class whose enclosing
-    /// class body may rebind it).
-    pub(crate) fn exact_value(&self, fqn: &str, asker: Asker) -> Option<String> {
-        let found = self.follow(fqn, Chase::Exact(asker))?;
-        let nested_in_class = found
-            .name
+    /// names (`bare_global` is true only for a bare global/local lookup inside the reader's own
+    /// module, where Python never invokes module `__getattr__`): also follows unambiguous static
+    /// module aliases bound once when the module has no star import or dynamic globals, nothing
+    /// statically rebinds the alias or what it reads through, the terminal target is not nested
+    /// inside a class body, and no module `__getattr__` may supply an externally read class.
+    pub(crate) fn exact_value(&self, fqn: &str, bare_global: bool, asker: Asker) -> Option<String> {
+        let found = self.follow(fqn, Chase::Exact(asker, bare_global))?;
+        let (m, rest) = self.split_module(&found.name)?;
+        let nested_in_class = rest
             .rsplit_once('.')
-            .and_then(|(owner, _)| self.split_module(owner))
-            .is_some_and(|(m, qualname)| m.classes.contains_key(qualname));
-        (!nested_in_class).then_some(found.name)
+            .is_some_and(|(owner, _)| m.classes.contains_key(owner));
+        let external_read = !bare_global || found.name != fqn;
+        (!nested_in_class && !(external_read && self.getattr_may_serve(m, rest)))
+            .then_some(found.name)
+    }
+
+    /// Whether `read` names `made` unambiguously ([`Self::exact_value`]) and constructs it alone
+    /// ([`Self::holds_class_alone`], [`Self::constructs_exactly`]).
+    pub(crate) fn names_class_exactly(
+        &self,
+        read: &str,
+        bare_global: bool,
+        made: &str,
+        asker: Asker,
+    ) -> bool {
+        self.exact_value(read, bare_global, asker).as_deref() == Some(made)
+            && self.holds_class_alone(made, asker)
+            && self.constructs_exactly(made, asker)
     }
 
     /// Whether `m`'s module-level `__getattr__` may serve `name`: false when `m` binds no
@@ -98,8 +149,15 @@ impl ProjectDecls {
     }
 
     /// Whether the module-level alias `name` of `m` is guaranteed to hold its single static
-    /// target in the code `asker` names.
-    pub(super) fn stable_exact_alias(&self, m: &ModuleDecls, name: &str, asker: Asker) -> bool {
+    /// target in the code `asker` names; `check_getattr` is false for a bare global lookup inside
+    /// `m`, where Python never calls `m.__getattr__`.
+    pub(super) fn stable_exact_alias(
+        &self,
+        m: &ModuleDecls,
+        name: &str,
+        check_getattr: bool,
+        asker: Asker,
+    ) -> bool {
         !m.classes.contains_key(name)
             && !m.functions.contains_key(name)
             && !m.sparse.as_deref().is_some_and(|s| {
@@ -110,7 +168,7 @@ impl ProjectDecls {
             && m.star_imports.is_none()
             && m.rebound_by_statement.is_none()
             && !m.binds_unnamed
-            && !self.getattr_may_serve(m, name)
+            && !(check_getattr && self.getattr_may_serve(m, name))
             && !self.alias_rebound(&m.module_name, name, asker)
             && !self.alias_through_param_store(m, name, asker)
     }
@@ -172,12 +230,7 @@ impl ProjectDecls {
                 && (!decls().any(catalog_base)
                     || decls().all(|d| !d.passes_keywords && !d.configures_model()));
             let blocked: Arc<[Arc<[String]>]> = if stores_plainly {
-                let sets: Vec<Arc<[String]>> = classes
-                    .iter()
-                    .map(|c| self.own_blocked_write_attrs(c))
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                pack_blocked_sets(sets)
+                self.pack_blocked_for(&classes)
             } else {
                 Arc::default()
             };
@@ -545,37 +598,55 @@ impl ProjectDecls {
 
 #[cfg(test)]
 mod tests {
-    use super::pack_blocked_sets;
+    use super::super::{ClassDecl, ModuleDecls, ProjectDecls};
     use std::sync::Arc;
 
     #[test]
-    fn pack_blocked_sets_shares_large_ancestors_and_merges_excess() {
-        let large_base: Arc<[String]> = (0..100).map(|i| format!("a{i}")).collect();
-        let smalls: Vec<Arc<[String]>> = (0..5).map(|i| Arc::from([format!("m{i}")])).collect();
-        let mut mixed = vec![Arc::clone(&large_base)];
-        mixed.extend(smalls);
-        let packed = pack_blocked_sets(mixed);
-        assert_eq!(packed.len(), 2);
-        assert!(Arc::ptr_eq(&packed[0], &large_base));
-        assert_eq!(&*packed[1], ["m0", "m1", "m2", "m3", "m4"]);
+    fn pack_blocked_for_shares_merged_bases_across_siblings() {
+        let mut module = ModuleDecls {
+            module_name: "m".to_owned(),
+            ..ModuleDecls::default()
+        };
+        for b in 0..6 {
+            let mut decl = ClassDecl::default();
+            for i in 0..20 {
+                decl.properties.insert(format!("b{b}_{i}"));
+            }
+            module.classes.insert(format!("Base{b}"), Box::new(decl));
+        }
+        for s in 0..4 {
+            let mut decl = ClassDecl::default();
+            decl.properties.insert(format!("s{s}"));
+            module.classes.insert(format!("Small{s}"), Box::new(decl));
+        }
+        let mut own_sub = ClassDecl::default();
+        own_sub.properties.insert("own".to_owned());
+        module
+            .classes
+            .insert("OwnSub".to_owned(), Box::new(own_sub));
+        let project = ProjectDecls::new([module]);
 
-        let four_large_mixins: Vec<Arc<[String]>> = (0..4)
-            .map(|k| (0..20).map(|i| format!("k{k}_{i}")).collect())
-            .collect();
-        let mut base_and_four = vec![Arc::clone(&large_base)];
-        base_and_four.extend(four_large_mixins);
-        let kept_five = pack_blocked_sets(base_and_four);
-        assert_eq!(kept_five.len(), 5);
-        assert!(Arc::ptr_eq(&kept_five[0], &large_base));
+        // Two sibling families sharing the same 6 large bases reuse one merged `Arc<[String]>`,
+        // while a single small own blocker stays unmerged alongside it.
+        let six_bases: Vec<String> = (0..6).map(|b| format!("m.Base{b}")).collect();
+        let sib_a = project.pack_blocked_for(&six_bases);
+        let mut six_plus_one = six_bases.clone();
+        six_plus_one.push("m.OwnSub".to_owned());
+        let sib_b = project.pack_blocked_for(&six_plus_one);
+        assert_eq!(sib_a.len(), 1);
+        assert_eq!(sib_b.len(), 2);
+        assert!(Arc::ptr_eq(&sib_a[0], &sib_b[0]));
+        assert_eq!(&*sib_b[1], ["own"]);
 
-        let five_large_mixins: Vec<Arc<[String]>> = (0..5)
-            .map(|k| (0..20).map(|i| format!("k{k}_{i}")).collect())
-            .collect();
-        let mut base_and_five = vec![Arc::clone(&large_base)];
-        base_and_five.extend(five_large_mixins);
-        let packed_many = pack_blocked_sets(base_and_five);
-        assert_eq!(packed_many.len(), 5);
-        assert!(Arc::ptr_eq(&packed_many[0], &large_base));
-        assert_eq!(packed_many[4].len(), 40);
+        // One large base + four small mixins keeps the large base shared and caches the merged
+        // small group across siblings.
+        let mut mixed = vec!["m.Base0".to_owned()];
+        mixed.extend((0..4).map(|s| format!("m.Small{s}")));
+        let packed_a = project.pack_blocked_for(&mixed);
+        let packed_b = project.pack_blocked_for(&mixed);
+        assert_eq!(packed_a.len(), 2);
+        assert!(Arc::ptr_eq(&packed_a[0], &packed_b[0]));
+        assert!(Arc::ptr_eq(&packed_a[1], &packed_b[1]));
+        assert_eq!(&*packed_a[1], ["s0", "s1", "s2", "s3"]);
     }
 }

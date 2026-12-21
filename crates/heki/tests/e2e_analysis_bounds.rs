@@ -20700,8 +20700,8 @@ fn many_attributes_sharing_one_queue_param_stay_linear() {
 }
 
 /// Many attributes of one class all initialized from the same two-parameter queue choice and
-/// conditionally rebound into one local before `put`: interning equivalent multi-parameter
-/// capacities reuses one canonical reference so phi sets stay O(1) across all waits.
+/// conditionally rebound into one local before `put`: keeping small parameter combinations inline
+/// bounds phi sets across all waits.
 #[test]
 fn many_attributes_sharing_two_queue_params_stay_linear() {
     let shape = |n: usize| {
@@ -20739,6 +20739,124 @@ fn many_attributes_sharing_two_queue_params_stay_linear() {
         p
     };
     let found = check_linear(1024, shape);
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF101" && d["qualname"] == "Holder.drain"),
+        "{found:#?}"
+    );
+}
+
+/// Many attributes assigned distinct pairs from a fixed pool of 48 queue parameters and
+/// conditionally merged into one local before `put`: keeping small parameter combinations inline
+/// bounds phi unions by the parameter pool instead of multiplying named references.
+#[test]
+fn many_attributes_with_overlapping_queue_param_pairs_stay_linear() {
+    let shape = |n: usize| {
+        const PARAMS: usize = 48;
+        let param_list: String = (0..PARAMS)
+            .map(|i| format!("q{i}: queue.Queue"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut lines = vec![
+            "import queue".to_owned(),
+            String::new(),
+            String::new(),
+            "class Holder:".to_owned(),
+            format!("    def __init__(self, {param_list}, flag: bool) -> None:"),
+            "        if flag:".to_owned(),
+        ];
+        let mut pairs = Vec::with_capacity(n);
+        'outer: for i in 0..PARAMS {
+            for j in (i + 1)..PARAMS {
+                pairs.push((i, j));
+                if pairs.len() == n {
+                    break 'outer;
+                }
+            }
+        }
+        for (idx, (i, _)) in pairs.iter().enumerate() {
+            lines.push(format!("            self.a{idx} = q{i}"));
+        }
+        lines.push("        else:".to_owned());
+        for (idx, (_, j)) in pairs.iter().enumerate() {
+            lines.push(format!("            self.a{idx} = q{j}"));
+        }
+        lines.extend([
+            String::new(),
+            "    async def drain(self, flags: list[bool]) -> None:".to_owned(),
+            "        q = self.a0".to_owned(),
+            "        q.put(1)".to_owned(),
+        ]);
+        for idx in 1..n {
+            lines.push(format!("        if flags[{idx}]:"));
+            lines.push(format!("            q = self.a{idx}"));
+            lines.push("        q.put(1)".to_owned());
+        }
+        let args: String = (0..PARAMS)
+            .map(|i| {
+                if i == 0 {
+                    "queue.Queue(maxsize=1)"
+                } else {
+                    "queue.Queue()"
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def wire(flag: bool) -> None:".to_owned(),
+            format!("    Holder({args}, flag)"),
+        ]);
+        let p = Project::new(&format!("bounds_overlapping_queue_param_pairs_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(1024, shape);
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF101" && d["qualname"] == "Holder.drain"),
+        "{found:#?}"
+    );
+}
+
+/// Many reads of a single attribute backed by many setter parameters memoize the attribute's
+/// canonical reference by name before hashing its resolved parameter set.
+#[test]
+fn many_reads_of_one_many_param_queue_attr_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "import queue".to_owned(),
+            String::new(),
+            String::new(),
+            "class Holder:".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("    def set_{i}(self, q: queue.Queue) -> None:"));
+            lines.push("        self.shared = q".to_owned());
+            lines.push(String::new());
+        }
+        lines.push("    async def drain(self) -> None:".to_owned());
+        for _ in 0..n {
+            lines.push("        self.shared.put(1)".to_owned());
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def wire() -> None:".to_owned(),
+            "    h = Holder()".to_owned(),
+            "    h.set_0(queue.Queue(maxsize=1))".to_owned(),
+        ]);
+        for i in 1..n {
+            lines.push(format!("    h.set_{i}(queue.Queue())"));
+        }
+        let p = Project::new(&format!("bounds_repeated_many_param_queue_attr_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(400, shape);
     assert!(
         found
             .iter()
@@ -21065,6 +21183,16 @@ def build_via_rebound_alias() -> Rack:
     r.items.append(it)
     it.tag = \"ok\"
     return r
+
+
+def build_via_local_shadowed_import() -> Rack:
+    from pkg.shadowed import Alias as LocalShadowed
+
+    r = LocalShadowed()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
 ";
     let p = Project::new("stable_class_alias_exact_rack");
     p.write("pyproject.toml", config)
@@ -21086,8 +21214,9 @@ def build_via_rebound_alias() -> Rack:
     );
     assert!(
         reported.contains("build_via_shadowed_alias")
-            && reported.contains("build_via_rebound_alias"),
-        "shadowed or rebound class aliases must stay conservative: {found:#?}"
+            && reported.contains("build_via_rebound_alias")
+            && reported.contains("build_via_local_shadowed_import"),
+        "shadowed, local-imported shadowed, or rebound class aliases must stay conservative: {found:#?}"
     );
 }
 
@@ -21274,6 +21403,46 @@ async def via_import_replacing_alias() -> None:
 
 ReplacedAlias = Slow
 ";
+    let cond_class_getattr = "\
+import time
+
+FLAG = False
+if FLAG:
+    class CondTarget:
+        def get(self) -> None:
+            time.sleep(1)
+
+    class CondFast(CondTarget):
+        def get(self) -> None:
+            pass
+
+
+class Fallback:
+    def get(self) -> None:
+        pass
+
+
+def __getattr__(name: str):
+    if name == \"CondTarget\":
+        return Fallback
+    raise AttributeError(name)
+";
+    let cond_class_getattr_alias = "\
+from pkg import cond_class_getattr
+
+TargetAlias = cond_class_getattr.CondTarget
+";
+    let bare_global_with_getattr = "\
+from pkg.models import Fast, Slow
+
+
+def __getattr__(name: str):
+    return Fast
+
+
+async def same_module_bare_global_import() -> None:
+    Slow().get()
+";
     let cond_class = "\
 import time
 
@@ -21331,6 +21500,7 @@ def attach(name: str, value: object) -> None:
 from pkg import cond_import_getattr, dyn_api, m7, m8
 from pkg.class_body_alias import Alias as BodyAlias, AnnAlias
 from pkg.cond_api import Alias as CondAlias
+from pkg.cond_class_getattr_alias import TargetAlias
 from pkg.getattr_mod import Alias as GetattrAlias
 from pkg.open_getattr_mod import Alias as OpenGetattrAlias
 from pkg.rebound_class import ReplacedSlow
@@ -21365,6 +21535,10 @@ async def via_cond_import_getattr() -> None:
     cond_import_getattr.Slow().get()
 
 
+async def via_cond_class_getattr_alias() -> None:
+    TargetAlias().get()
+
+
 async def via_open_getattr_table() -> None:
     OpenGetattrAlias().get()
 
@@ -21388,6 +21562,9 @@ async def via_unrelated_dyn_setattr() -> None:
         .write("pkg/rebound_class.py", rebound_class)
         .write("pkg/class_body_alias.py", class_body_alias)
         .write("pkg/cond_import_getattr.py", cond_import_getattr)
+        .write("pkg/cond_class_getattr.py", cond_class_getattr)
+        .write("pkg/cond_class_getattr_alias.py", cond_class_getattr_alias)
+        .write("pkg/bare_global_with_getattr.py", bare_global_with_getattr)
         .write("pkg/open_getattr_mod.py", open_getattr_mod)
         .write("pkg/open_getattr_mut.py", open_getattr_mut)
         .write("pkg/import_replacing_alias.py", import_replacing_alias)
@@ -21427,6 +21604,7 @@ async def via_unrelated_dyn_setattr() -> None:
         "via_cond_class_alias",
         "via_getattr_alias",
         "via_cond_import_getattr",
+        "via_cond_class_getattr_alias",
         "via_open_getattr_table",
         "via_import_replacing_alias",
         "via_eight_hops",
@@ -21436,6 +21614,10 @@ async def via_unrelated_dyn_setattr() -> None:
             "{uncertain} must not produce exact EFF101: {found:#?}"
         );
     }
+    assert!(
+        exact_eff101.contains("same_module_bare_global_import"),
+        "bare global read of an unconditionally imported class must not trigger module __getattr__: {found:#?}"
+    );
     assert!(
         exact_eff101.contains("via_seven_hops"),
         "7-hop re-export below MAX_ALIAS_CHASE should remain exact EFF101: {found:#?}"
@@ -21544,27 +21726,27 @@ fn many_distinct_init_attr_writes_with_many_subclasses_stay_linear() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
-/// Many sibling subclasses inheriting from a base with many class-body `code_attrs` plus four
-/// mixins each exceeding the small-set threshold share the base's blocked-attribute set via
-/// `Arc` instead of rescanning or copying it per sibling.
+/// Many sibling subclasses inheriting from six shared bases each growing with `n` class-body
+/// `code_attrs` share one cached merged blocked-attribute set via `Arc` instead of copying
+/// ancestor attributes into every sibling family.
 #[test]
 fn wide_sibling_subclasses_with_many_base_code_attrs_stay_linear() {
     let shape = |n: usize| {
-        let mut lines = vec!["class Base:".to_owned()];
-        for i in 0..n {
-            lines.push(format!("    attr_{i} = object()"));
-        }
-        for k in 0..4 {
-            lines.extend([String::new(), String::new(), format!("class Mixin{k}:")]);
-            for j in 0..20 {
-                lines.push(format!("    m_{k}_{j} = object()"));
+        let mut lines = Vec::new();
+        for b in 0..6 {
+            if b > 0 {
+                lines.extend([String::new(), String::new()]);
+            }
+            lines.push(format!("class Base{b}:"));
+            for i in 0..n {
+                lines.push(format!("    b{b}_attr_{i} = object()"));
             }
         }
         for i in 0..n {
             lines.extend([
                 String::new(),
                 String::new(),
-                format!("class Sub{i}(Base, Mixin0, Mixin1, Mixin2, Mixin3):"),
+                format!("class Sub{i}(Base0, Base1, Base2, Base3, Base4, Base5):"),
                 "    def __init__(self, x: int) -> None:".to_owned(),
                 "        self.x = x".to_owned(),
             ]);

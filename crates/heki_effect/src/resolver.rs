@@ -6489,8 +6489,9 @@ enum Chase {
     /// Through re-exports, `None` past one its module binds again, or another module stores
     /// into ([`ProjectDecls::canonical_value`]).
     Values,
-    /// [`Self::Values`] plus unambiguous static module aliases ([`ProjectDecls::exact_value`]).
-    Exact(Asker),
+    /// [`Self::Values`] plus unambiguous static module aliases ([`ProjectDecls::exact_value`]);
+    /// the boolean records whether hop 0 is a bare global read inside the reader's own module.
+    Exact(Asker, bool),
     /// Through re-exports, `None` past an import name another module stores into, for a read
     /// in the code the [`Asker`] names ([`ProjectDecls::name_holds`]).
     Held(Asker),
@@ -6514,7 +6515,7 @@ impl Chase {
     /// declarations, asks as production code.
     fn asker(self) -> Asker {
         match self {
-            Chase::Objects(asker) | Chase::Held(asker) | Chase::Exact(asker) => asker,
+            Chase::Objects(asker) | Chase::Held(asker) | Chase::Exact(asker, _) => asker,
             _ => Asker::Production,
         }
     }
@@ -9125,12 +9126,13 @@ impl ProjectDecls {
     /// names the object it bound (`_orig = fetch`, then `fetch = _patched`), so a definition the
     /// module binds again stays that definition past it ([`Followed::definition`]).
     fn follow(&self, fqn: &str, how: Chase) -> Option<Followed> {
-        let exact = matches!(how, Chase::Exact(_));
+        let exact = matches!(how, Chase::Exact(..));
+        let bare_global = matches!(how, Chase::Exact(_, true));
         let aliases = matches!(
             how,
-            Chase::Objects(_) | Chase::Types | Chase::Declared | Chase::Exact(_)
+            Chase::Objects(_) | Chase::Types | Chase::Declared | Chase::Exact(..)
         );
-        let values = matches!(how, Chase::Values | Chase::Exact(_));
+        let values = matches!(how, Chase::Values | Chase::Exact(..));
         let held = values || matches!(how, Chase::Held(_));
         let objects = matches!(how, Chase::Objects(_));
         let mut cur = fqn.to_owned();
@@ -9195,6 +9197,7 @@ impl ProjectDecls {
                 self.import_param_stored(m, first, how.asker())
                     || (tail.is_some() && self.submodule_param_stored(target, how.asker()))
             };
+            let check_getattr = !(bare_global && steps == 0);
             let target = match m.imports.get(first) {
                 Some(_) if values && m.fixed_import(first).is_none() => return None,
                 Some(_) if held && rebound() => return None,
@@ -9204,7 +9207,8 @@ impl ProjectDecls {
                     if held
                         && (swapped(target)
                             || (exact
-                                && (param_stored(target) || self.getattr_may_serve(m, first)))) =>
+                                && (param_stored(target)
+                                    || (check_getattr && self.getattr_may_serve(m, first))))) =>
                 {
                     return None;
                 }
@@ -9236,7 +9240,15 @@ impl ProjectDecls {
                         || self.alias_through_rebound_import(m, first, how.asker());
                     match m.aliases.get(first) {
                         Some(_) if held && through_rebound() => return None,
-                        Some(_) if exact && !self.stable_exact_alias(m, first, how.asker()) => {
+                        Some(_)
+                            if exact
+                                && !self.stable_exact_alias(
+                                    m,
+                                    first,
+                                    check_getattr,
+                                    how.asker(),
+                                ) =>
+                        {
                             return None;
                         }
                         Some(target)

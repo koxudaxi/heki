@@ -85,33 +85,69 @@ pub enum CapacityName {
 /// Per-file table of resolved queue capacities for parameterized attributes and globals.
 pub(crate) type NamedCapacities = BTreeMap<CapacityName, CapacityOf>;
 
-/// Per-file collector for parameterized attribute/global queue capacities that deduplicates
-/// equivalent resolved capacities so distinct attributes backed by the same parameter set reuse
-/// one canonical [`CapacityName`] reference.
+/// Per-file collector for parameterized attribute/global queue capacities: memoizes each
+/// [`CapacityName`] in O(1) before structural interning so repeat reads never re-hash large
+/// parameter sets, and deduplicates distinct names sharing an identical resolved capacity.
 #[derive(Debug, Default)]
 pub(crate) struct NamedCapacityCollector {
     entries: NamedCapacities,
-    by_capacity: FxHashMap<CapacityOf, CapacityName>,
+    by_name: FxHashMap<CapacityName, CapacityOf>,
+    by_capacity: FxHashMap<CapacityOf, CapacityOf>,
 }
 
 impl NamedCapacityCollector {
     pub(crate) fn intern(&mut self, resolved: &CapacityOf, name: CapacityName) -> CapacityOf {
-        let canonical = if let Some(existing) = self.by_capacity.get(resolved) {
+        let budget = Budget::unmetered("heki_effect::capacity::NamedCapacityCollector::intern");
+        if let Some(reference) = self.by_name.get(&name) {
+            budget.take(1);
+            return reference.clone();
+        }
+        budget.take(1 + resolved.params.len());
+        let reference = if let Some(existing) = self.by_capacity.get(resolved) {
             existing.clone()
         } else {
+            let reference = match &name {
+                CapacityName::Attr(c, a) => CapacityOf {
+                    attrs: BTreeSet::from([(c.clone(), a.clone())]),
+                    ..CapacityOf::default()
+                },
+                CapacityName::Global(g) => CapacityOf {
+                    globals: BTreeSet::from([g.clone()]),
+                    ..CapacityOf::default()
+                },
+            };
             self.entries.insert(name.clone(), resolved.clone());
-            self.by_capacity.insert(resolved.clone(), name.clone());
-            name
+            self.by_capacity.insert(resolved.clone(), reference.clone());
+            reference
         };
-        match canonical {
-            CapacityName::Attr(c, a) => CapacityOf {
-                attrs: BTreeSet::from([(c, a)]),
-                ..CapacityOf::default()
-            },
-            CapacityName::Global(g) => CapacityOf {
-                globals: BTreeSet::from([g]),
-                ..CapacityOf::default()
-            },
+        self.by_name.insert(name, reference.clone());
+        reference
+    }
+
+    /// Expand named references in `cap` back to their parameter union when a phi accumulated
+    /// more distinct multi-parameter names than the underlying parameters they cover.
+    pub(crate) fn collapse_if_smaller(&self, cap: &mut CapacityOf) {
+        let refs = cap.attrs.len() + cap.globals.len();
+        if refs < 32 || !refs.is_power_of_two() {
+            return;
+        }
+        let mut expanded = CapacityOf {
+            fixed: cap.fixed,
+            params: cap.params.clone(),
+            ..CapacityOf::default()
+        };
+        for (c, a) in &cap.attrs {
+            if let Some(resolved) = self.entries.get(&CapacityName::Attr(c.clone(), a.clone())) {
+                expanded.join(resolved);
+            }
+        }
+        for g in &cap.globals {
+            if let Some(resolved) = self.entries.get(&CapacityName::Global(g.clone())) {
+                expanded.join(resolved);
+            }
+        }
+        if expanded.params.len() <= cap.params.len() + refs {
+            *cap = expanded;
         }
     }
 
@@ -376,6 +412,9 @@ impl<'c, 'a> ValueCapacity<'c, 'a> {
                         out.join(w);
                     }
                 }
+                if let Some(named) = self.named {
+                    named.borrow().collapse_if_smaller(&mut out.capacity);
+                }
                 for m in members {
                     visits.get_mut(&m).expect("a visited value").on_stack = false;
                     walks.insert(m, out.clone());
@@ -542,15 +581,17 @@ impl<'c, 'a> ValueCapacity<'c, 'a> {
         }
     }
 
-    /// Return `resolved` directly when it depends on at most one parameter; otherwise intern
-    /// `resolved` once per file and return a size-1 canonical reference so distinct attributes
-    /// backed by the same parameter set reuse one name and keep phi sets O(1).
+    /// Return `resolved` inline when it depends on at most `INLINE_PARAM_LIMIT` parameters (so
+    /// small overlapping combinations collapse into their parameter union instead of multiplying
+    /// distinct named references); otherwise intern once per file through
+    /// [`NamedCapacityCollector`].
     fn named_or_inline(
         &self,
         resolved: Arc<CapacityOf>,
         name: impl FnOnce() -> CapacityName,
     ) -> CapacityOf {
-        if resolved.params.len() > 1
+        const INLINE_PARAM_LIMIT: usize = 16;
+        if resolved.params.len() > INLINE_PARAM_LIMIT
             && let Some(named) = self.named
         {
             return named.borrow_mut().intern(&resolved, name());
@@ -1453,10 +1494,15 @@ mod tests {
             &two_params,
             CapacityName::Attr("m.Holder".to_owned(), "a1".to_owned()),
         );
+        let repeat_attr = collector.intern(
+            &two_params,
+            CapacityName::Attr("m.Holder".to_owned(), "a0".to_owned()),
+        );
         assert_eq!(first_attr, second_attr);
+        assert_eq!(first_attr, repeat_attr);
 
         let three_params = CapacityOf {
-            params: BTreeSet::from([(f.clone(), 1), (f.clone(), 2), (f, 3)]),
+            params: BTreeSet::from([(f.clone(), 1), (f.clone(), 2), (f.clone(), 3)]),
             ..CapacityOf::default()
         };
         let first_global = collector.intern(&three_params, CapacityName::Global("m.G0".to_owned()));
@@ -1464,6 +1510,41 @@ mod tests {
             collector.intern(&three_params, CapacityName::Global("m.G1".to_owned()));
         assert_eq!(first_global, second_global);
         assert_eq!(first_global.globals, BTreeSet::from(["m.G0".to_owned()]));
-        assert_eq!(collector.into_entries().len(), 2);
+
+        // Collapsing 32 distinct overlapping multi-parameter references (31 attrs + 1 global)
+        // backed by 24 shared parameters shrinks the union back to those 24 parameters.
+        let mut union_cap = CapacityOf::default();
+        for i in 0u8..31 {
+            let mut params: BTreeSet<_> = (0u8..24).map(|p| (f.clone(), p)).collect();
+            if i < 24 {
+                params.remove(&(f.clone(), i));
+            } else {
+                params.remove(&(f.clone(), 0));
+                params.remove(&(f.clone(), i - 23));
+            }
+            let cap = CapacityOf {
+                params,
+                ..CapacityOf::default()
+            };
+            union_cap.join(&collector.intern(
+                &cap,
+                CapacityName::Attr("m.Holder".to_owned(), format!("c{i}")),
+            ));
+        }
+        let mut g_params: BTreeSet<_> = (0u8..24).map(|p| (f.clone(), p)).collect();
+        g_params.remove(&(f.clone(), 1));
+        g_params.remove(&(f, 2));
+        union_cap.join(&collector.intern(
+            &CapacityOf {
+                params: g_params,
+                ..CapacityOf::default()
+            },
+            CapacityName::Global("m.GC".to_owned()),
+        ));
+        collector.collapse_if_smaller(&mut union_cap);
+        assert!(union_cap.attrs.is_empty() && union_cap.globals.is_empty());
+        assert_eq!(union_cap.params.len(), 24);
+
+        assert_eq!(collector.into_entries().len(), 34);
     }
 }
