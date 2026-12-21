@@ -2868,21 +2868,34 @@ fn recommend_compares_callee_fingerprints_with_matching_facts() {
     );
     p.write(
         "pricing.py",
-        "import os\n\n\ndef location() -> str:\n    return os.getenv(\"LOCATION\", \"\")\n",
+        "import os\n\n\ndef loc_0() -> str:\n    return os.getenv(\"LOCATION\", \"\")\n\n\n\
+         def loc_1() -> int:\n    return 1\n\n\ndef loc_2() -> int:\n    return 2\n\n\n\
+         async def serve() -> str:\n    return loc_0()\n",
     );
-    p.write(
-        "heki.toml",
-        "[[effect-boundaries]]\nname = \"pricing\"\nscopes = [\"pricing\"]\nforbid = [\"blocking\"]\n",
-    );
-    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
     assert_eq!(code, 0, "{stderr}");
-    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let src = rec["config"]["src"]
-        .as_array()
-        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
-    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
-    let text = rec["config_toml"].as_str().unwrap_or("");
-    assert!(!text.contains("src = [\"backend\"]  #"), "{text}");
+    let config = p.read("heki.toml");
+    assert!(config.contains("[[effect-boundaries]]"), "{config}");
+    assert!(config.contains("# src = [\"backend\"]"), "{config}");
+}
+
+#[test]
+fn renamed_module_importlib_change_keeps_required_src_on_contracts_high() {
+    let p = Project::new("init_renamed_importlib_src");
+    p.write("app/app/models.py", "VALUE = 1\n");
+    p.write(
+        "app/pricing.py",
+        "import importlib\n\n\ndef price_0() -> object:\n    return importlib.import_module(\"app.models\")\n\n\n\
+         def price_1() -> int:\n    return 1\n\n\ndef price_2() -> int:\n    return 2\n\n\n\
+         async def serve() -> object:\n    return importlib.import_module(\"app.models\")\n",
+    );
+    p.write("app/other.py", "from app.models import VALUE\n");
+    p.write("app/admin.py", "def reset(o) -> None:\n    o.items = []\n");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high", "--no-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(config.contains("\nsrc = [\"app\"]\n"), "{config}");
+    assert_eq!(concise(&p).0, 0);
 }
 
 #[test]
@@ -2895,7 +2908,7 @@ fn selector_class_and_decorator_lists_are_compared_as_whole_predicates() {
     );
     p.write(
         "backend/main.py",
-        "from base import Base\n\n\ndef go(b: Base) -> int:\n    return b.run()\n",
+        "from base import Base\n\n\nclass Impl(Base):\n    def run(self) -> int:\n        return 2\n",
     );
     p.write(
         "heki.toml",
@@ -2947,12 +2960,35 @@ fn selector_class_and_decorator_lists_are_compared_as_whole_predicates() {
         .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
     assert_eq!(src, Some(vec!["backend"]), "{stdout}");
 
-    // Only the old decorator spelling is listed, so src = ["backend"] must stay commented out.
+    // Relative import of a decorator re-export keeps resolving to shared.mark.
+    let r = Project::new("init_selector_decorated_relative");
+    r.write("shared.py", "def mark(f):\n    return f\n");
+    r.write("backend/helper.py", "def value() -> int:\n    return 1\n");
+    r.write("backend/pkg/__init__.py", "");
+    r.write("backend/pkg/dec.py", "from shared import mark\n");
+    r.write(
+        "backend/pkg/user.py",
+        "from helper import value\nfrom .dec import mark\n\n\n@mark\ndef work() -> int:\n    return value()\n",
+    );
+    r.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"dec_rel\"\nscopes = [{ decorated-with = [\"shared.mark\"] }]\nforbid = [\"blocking\"]\n",
+    );
+    let (code, stdout, stderr) = r.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let src = rec["config"]["src"]
+        .as_array()
+        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
+    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
+
+    // Only the old decorator spelling is listed while main.py imports backend.dec.mark.
     let e = Project::new("init_selector_decorated_old_only");
     e.write("backend/dec.py", "def mark(f):\n    return f\n");
+    e.write("backend/helper.py", "def value() -> int:\n    return 1\n");
     e.write(
         "backend/main.py",
-        "from dec import mark\n\n\n@mark\ndef work() -> int:\n    return 1\n",
+        "from backend.dec import mark\nfrom helper import value\n\n\n@mark\ndef work() -> int:\n    return value()\n",
     );
     e.write(
         "heki.toml",

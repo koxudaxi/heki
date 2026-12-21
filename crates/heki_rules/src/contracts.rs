@@ -1275,29 +1275,81 @@ pub(crate) struct NameChange<'a> {
     pub named_now: bool,
 }
 
-/// First configured name whose selection changes when files are renamed from `now` to `then`.
+impl NameChange<'_> {
+    pub(crate) fn describe(&self) -> String {
+        let describe = |module: &str| match self.definition {
+            "<module>" => format!("module `{module}`"),
+            q => format!("`{module}.{q}`"),
+        };
+        let (from, to) = (describe(self.now), describe(self.then));
+        let c = self.name;
+        let whose = format!(
+            "`{}` ({}) of the {} contract `{}`",
+            c.text, c.key, c.kind, c.contract
+        );
+        if self.named_now {
+            format!("{whose} names {from}, and would not name it as {to}")
+        } else {
+            format!("{whose} would name {from} as {to}, which it does not name now")
+        }
+    }
+}
+
+pub(crate) fn uses_declarations(configured: &[ConfiguredName<'_>]) -> bool {
+    configured.iter().any(|c| {
+        c.selector
+            .as_ref()
+            .is_some_and(crate::selector::FunctionSelector::uses_declarations)
+    })
+}
+
+/// First configured name whose selection changes between `decls_now` and `decls_then` (or by
+/// renaming `now` to `then` when no separate declarations are provided).
 pub(crate) fn first_name_change<'a, S: AsRef<str>>(
     configured: &'a [ConfiguredName<'a>],
-    renamed: &'a [(&str, &str, &[S])],
-    decls: &ProjectDecls,
+    rows: &'a [(&str, &str, &[S])],
+    (decls_now, decls_then): (&ProjectDecls, Option<&ProjectDecls>),
     track_exclusions: bool,
     read: fn(&DottedPattern, &str, &str) -> (bool, bool),
 ) -> Option<NameChange<'a>> {
-    let layout = configured
-        .iter()
-        .any(|c| c.selector.is_some())
-        .then(|| crate::selector::LayoutRename::from_renamed(renamed));
     for c in configured {
-        for p in &c.patterns {
-            for (now, then, definitions) in renamed {
-                let Some((definition, named_now)) = c.name_change(
-                    p,
+        if let Some(selector) = &c.selector {
+            let uses_decls = selector.uses_declarations();
+            let refs_now = uses_decls.then(|| selector.resolve_refs(decls_now));
+            let decls_after = decls_then.unwrap_or(decls_now);
+            let refs_then = uses_decls.then(|| selector.resolve_refs(decls_after));
+            for (now, then, definitions) in rows {
+                if now == then && !uses_decls {
+                    continue;
+                }
+                let Some((definition, named_now)) = selector_name_change(
+                    selector,
                     (now, then),
                     definitions,
-                    (decls, layout.as_ref()),
+                    (decls_now, decls_after),
+                    (refs_now.as_ref(), refs_then.as_ref()),
                     track_exclusions,
-                    read,
                 ) else {
+                    continue;
+                };
+                return Some(NameChange {
+                    name: c,
+                    now,
+                    then,
+                    definition,
+                    named_now,
+                });
+            }
+            continue;
+        }
+        for p in &c.patterns {
+            for (now, then, definitions) in rows {
+                if now == then {
+                    continue;
+                }
+                let Some((definition, named_now)) =
+                    pattern_name_change(p, (now, then), definitions, read)
+                else {
                     continue;
                 };
                 return Some(NameChange {
@@ -1313,54 +1365,54 @@ pub(crate) fn first_name_change<'a, S: AsRef<str>>(
     None
 }
 
-impl ConfiguredName<'_> {
-    /// Returns `(definition, named_now)` when this configured name selects a renamed file
-    /// differently as `now` vs `then`.
-    pub(crate) fn name_change<'a, S: AsRef<str>>(
-        &self,
-        pattern: &DottedPattern,
-        (now, then): (&str, &str),
-        definitions: &'a [S],
-        (decls, layout): (&ProjectDecls, Option<&crate::selector::LayoutRename<'_>>),
-        track_exclusions: bool,
-        read: fn(&DottedPattern, &str, &str) -> (bool, bool),
-    ) -> Option<(&'a str, bool)> {
-        if let Some(selector) = &self.selector {
-            return definitions.iter().find_map(|q| {
-                let q = q.as_ref();
-                let key = FuncKey {
-                    module: now.to_owned(),
-                    qualname: q.to_owned(),
-                };
-                let was = selector.selection_state_as(decls, &key, now, None);
-                let will = selector.selection_state_as(decls, &key, then, layout);
-                let changed = if track_exclusions {
-                    was != will
-                } else {
-                    was.0 != will.0
-                };
-                if changed {
-                    return Some((q, was.0));
-                }
-                layout
-                    .and_then(|layout| {
-                        selector.references_change_as(
-                            decls,
-                            &format!("{now}.{q}"),
-                            layout,
-                            track_exclusions,
-                        )
-                    })
-                    .map(|named_now| (q, named_now))
-            });
-        }
-        let named = |module: &str, q: &str| read(pattern, &format!("{module}.{q}"), q);
-        definitions.iter().find_map(|q| {
-            let q = q.as_ref();
-            let (was, will) = (named(now, q), named(then, q));
-            (was != will).then_some((q, if was.0 == will.0 { was.1 } else { was.0 }))
-        })
-    }
+fn selector_name_change<'a, S: AsRef<str>>(
+    selector: &crate::selector::FunctionSelector,
+    (now, then): (&str, &str),
+    definitions: &'a [S],
+    (decls_now, decls_then): (&ProjectDecls, &ProjectDecls),
+    (refs_now, refs_then): (
+        Option<&crate::selector::ResolvedRefs>,
+        Option<&crate::selector::ResolvedRefs>,
+    ),
+    track_exclusions: bool,
+) -> Option<(&'a str, bool)> {
+    definitions.iter().find_map(|q| {
+        let q = q.as_ref();
+        let key_now = FuncKey {
+            module: now.to_owned(),
+            qualname: q.to_owned(),
+        };
+        let key_then = if now == then {
+            &key_now
+        } else {
+            &FuncKey {
+                module: then.to_owned(),
+                qualname: q.to_owned(),
+            }
+        };
+        let was = selector.selection_state_as(decls_now, &key_now, now, refs_now);
+        let will = selector.selection_state_as(decls_then, key_then, then, refs_then);
+        let changed = if track_exclusions {
+            was != will
+        } else {
+            was.0 != will.0
+        };
+        changed.then_some((q, was.0))
+    })
+}
+
+fn pattern_name_change<'a, S: AsRef<str>>(
+    pattern: &DottedPattern,
+    (now, then): (&str, &str),
+    definitions: &'a [S],
+    read: fn(&DottedPattern, &str, &str) -> (bool, bool),
+) -> Option<(&'a str, bool)> {
+    let named = |module: &str, q: &str| read(pattern, &format!("{module}.{q}"), q);
+    definitions.iter().find_map(|q| {
+        let q = q.as_ref();
+        let (was, will) = (named(now, q), named(then, q));
+        (was != will).then_some((q, if was.0 == will.0 { was.1 } else { was.0 }))
+    })
 }
 
 /// Every name the contracts of `config` give project functions, classes, attributes, or modules

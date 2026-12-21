@@ -725,7 +725,8 @@ impl Renamed {
     pub(super) fn changes_names_of(
         &self,
         cfg: &HekiConfig,
-        decls: &heki_effect::ProjectDecls,
+        decls_now: &heki_effect::ProjectDecls,
+        decls_then: &heki_effect::ProjectDecls,
     ) -> bool {
         let rows: Vec<_> = self
             .0
@@ -735,7 +736,7 @@ impl Renamed {
         first_name_change(
             &configured_names(cfg),
             &rows,
-            decls,
+            (decls_now, Some(decls_then)),
             true,
             DottedPattern::names_as_imported,
         )
@@ -1244,7 +1245,7 @@ impl SourceRootTrial<'_> {
             };
             let next = Names::under(self.tree, &layout);
             let prev = block.names.as_ref().unwrap_or(self.current);
-            let reason = self.refusal(prev, &next, dir, imports, &kept);
+            let reason = self.refusal(prev, &next, &layout, dir, imports, &kept);
             if reason.is_none() {
                 accepted.push(dir);
                 block.src = Some(with);
@@ -1264,6 +1265,7 @@ impl SourceRootTrial<'_> {
         &self,
         prev: &Names,
         next: &Names,
+        layout: &ModuleLayout,
         dir: &str,
         imports: &[Unresolved],
         kept: &[(usize, usize)],
@@ -1315,41 +1317,29 @@ impl SourceRootTrial<'_> {
             })
         });
         moved
-            .or_else(|| self.contract_change(prev, next))
+            .or_else(|| self.contract_change(prev, next, layout))
             .or_else(|| self.baseline_change(next))
     }
 
-    /// The first name a contract of the configuration gives definitions by whose rule would name
-    /// a definition otherwise once its file is named as `next` names it: the rules' matchers
-    /// ([`DottedPattern`]) judge its name now and its name then, for each file `prev` names
-    /// otherwise, the whole name before what holds its last part.
-    fn contract_change(&self, prev: &Names, next: &Names) -> Option<String> {
-        if self.configured.is_empty() {
-            return None;
-        }
-        let renamed = renamed_files(self.tree, self.current, prev, next);
-        let rows: Vec<_> = renamed
+    /// First contract name whose selection changes once files are named as `next` names them.
+    fn contract_change(&self, prev: &Names, next: &Names, layout: &ModuleLayout) -> Option<String> {
+        let uses_decls =
+            !self.configured.is_empty() && crate::contracts::uses_declarations(self.configured);
+        let decls_then = uses_decls.then(|| super::declarations_with_layout(self.project, layout));
+        let defs: Vec<Vec<&str>> = self
+            .tree
             .iter()
-            .map(|f| (f.now, f.then, f.definitions.as_slice()))
+            .enumerate()
+            .filter(|&(i, _)| uses_decls || prev.files[i].0 != next.files[i].0)
+            .map(|(_, f)| f.definitions())
             .collect();
-        let change = first_name_change(self.configured, &rows, self.decls, false, |p, fqn, q| {
-            (p.matches_def(fqn, q), p.names_within(fqn, q))
-        })?;
-        let (c, q) = (change.name, change.definition);
-        let describe = |module: &str| match q {
-            "<module>" => format!("module `{module}`"),
-            _ => format!("`{module}.{q}`"),
-        };
-        let (from, to) = (describe(change.now), describe(change.then));
-        let whose = format!(
-            "`{}` ({}) of the {} contract `{}`",
-            c.text, c.key, c.kind, c.contract
-        );
-        Some(if change.named_now {
-            format!("{whose} names {from}, and would not name it as {to}")
-        } else {
-            format!("{whose} would name {from} as {to}, which it does not name now")
-        })
+        let rows: Vec<_> = (0..self.tree.len())
+            .filter(|&i| uses_decls || prev.files[i].0 != next.files[i].0)
+            .zip(&defs)
+            .map(|(i, d)| (&*self.current.files[i].0, &*next.files[i].0, d.as_slice()))
+            .collect();
+        let decls_after = decls_then.as_ref().map(|d| &**d.decls());
+        super::contract_change_text(self.configured, &rows, self.decls, decls_after)
     }
 
     /// The first dotted name in an entry of the baseline that names a module `next` names
