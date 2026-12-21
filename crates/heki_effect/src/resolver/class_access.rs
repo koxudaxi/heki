@@ -119,43 +119,43 @@ impl ProjectDecls {
         .names
     }
 
-    /// Pack blocked-attribute slices for `class` and `classes`: keeps `class`'s own blockers
-    /// separate by `Arc::clone`, partitions remaining blockers into three size tiers (`<= 16`,
-    /// `17..=128`, `> 128`), and merges any tier with more than `MERGE_THRESHOLD` slices via
-    /// [`Self::merged_blocked_attrs`] so large shared bases are never copied alongside
-    /// sibling-unique mixins.
+    /// Pack blocked-attribute slices for `class` and `classes`: keeps `class`'s own blockers and
+    /// every large (`> SMALL_LIMIT`) MRO ancestor shared directly via `Arc::clone` (never copying
+    /// shared bases into sibling families regardless of unique mixins), and caches merged sets
+    /// only when small MRO ancestors or proper subclasses exceed `MERGE_THRESHOLD`.
     fn pack_blocked_for(&self, class: &str, classes: &[String]) -> Arc<[Arc<[String]>]> {
         const MERGE_THRESHOLD: usize = 8;
         const SMALL_LIMIT: usize = 16;
-        const MEDIUM_LIMIT: usize = 128;
         let own = self.own_blocked_write_attrs(class);
         let mut packed: Vec<Arc<[String]>> = Vec::new();
         if !own.is_empty() {
             packed.push(own);
         }
-        let mut small = Vec::new();
-        let mut medium = Vec::new();
-        let mut large = Vec::new();
+        let mro = self.mro(class);
+        let mut mro_small = Vec::new();
+        let mut sub_classes = Vec::new();
         for c in classes.iter().filter(|c| c.as_str() != class) {
             let s = self.own_blocked_write_attrs(c);
             if s.is_empty() {
                 continue;
             }
-            if s.len() <= SMALL_LIMIT {
-                small.push((c, s));
-            } else if s.len() <= MEDIUM_LIMIT {
-                medium.push((c, s));
+            if mro.iter().any(|m| m == c) {
+                if s.len() <= SMALL_LIMIT {
+                    mro_small.push((c, s));
+                } else {
+                    packed.push(s);
+                }
             } else {
-                large.push((c, s));
+                sub_classes.push((c, s));
             }
         }
-        for tier in [large, medium, small] {
-            if tier.len() > MERGE_THRESHOLD {
+        for group in [mro_small, sub_classes] {
+            if group.len() > MERGE_THRESHOLD {
                 packed.push(
-                    self.merged_blocked_attrs(tier.into_iter().map(|(c, _)| c.clone()).collect()),
+                    self.merged_blocked_attrs(group.into_iter().map(|(c, _)| c.clone()).collect()),
                 );
             } else {
-                packed.extend(tier.into_iter().map(|(_, s)| s));
+                packed.extend(group.into_iter().map(|(_, s)| s));
             }
         }
         packed.into()
@@ -163,14 +163,17 @@ impl ProjectDecls {
 
     /// Whether `fqn` or any project-module prefix of it (such as `pkg.backend` inside
     /// `pkg.backend.Client`) has a parent package attribute that may resolve to another object
-    /// (`FromImport::Open` or a non-submodule binding in the package).
+    /// (`FromImport::Open`, a non-submodule binding, or a package `__getattr__` serving it).
     pub(super) fn ambiguous_submodule_prefix(&self, fqn: &str) -> bool {
         let mut prefix = fqn;
         loop {
             if self.module(prefix).is_some()
-                && prefix
-                    .rsplit_once('.')
-                    .is_some_and(|(pkg, sub)| self.from_import(pkg, sub) != FromImport::Submodule)
+                && prefix.rsplit_once('.').is_some_and(|(pkg, sub)| {
+                    self.from_import(pkg, sub) != FromImport::Submodule
+                        || self
+                            .module(pkg)
+                            .is_some_and(|p| self.hook_may_serve(p, sub))
+                })
             {
                 return true;
             }
@@ -222,30 +225,24 @@ impl ProjectDecls {
     }
 
     /// Resolve an unchased module-level constructor reference `read` from a nested `__init__`
-    /// allocation to its canonical project class and whether its binding is proven exact.
+    /// allocation to its canonical project class when the binding is proven to hold that class
+    /// alone, together with whether the class constructs exact instances.
     pub(crate) fn nested_instance_target(
         &self,
         read: &str,
         asker: Asker,
     ) -> Option<(Box<str>, bool)> {
-        let target = self.object_named(read, asker);
-        let class = self.canonical(&target);
-        if !self.is_project_class(&class) {
+        let class = self.exact_value(read, true, asker)?;
+        if !self.is_project_class(&class) || !self.holds_class_alone(&class, asker) {
             return None;
         }
-        let exact = self.names_class_exactly(read, true, &class, asker);
+        let exact = self.constructs_exactly(&class, asker);
         Some((class.into(), exact))
     }
 
-    /// Whether `m`'s module-level `__getattr__` (own or star-imported) may serve `name`: false
-    /// when `name` is definitely bound before any hook on every path of `m`'s body (Python never
-    /// invokes `__getattr__` for an existing module attribute), when `m` has neither its own nor
-    /// a star-imported `__getattr__`, or when `m`'s own closed hook is unshadowed, untouched
-    /// elsewhere, and lists `name` in neither `served` nor `may_serve_bound` (both sorted).
-    pub(super) fn getattr_may_serve(&self, m: &ModuleDecls, name: &str) -> bool {
-        if !self.is_maybe_unbound(m, name) {
-            return false;
-        }
+    /// Whether `m`'s own or star-imported `__getattr__` may serve `name`, assuming `name` may be
+    /// absent from `m.__dict__`.
+    pub(super) fn hook_may_serve(&self, m: &ModuleDecls, name: &str) -> bool {
         if !m.binds("__getattr__") {
             return !matches!(self.star_binding(m, "__getattr__"), StarBinding::Unbound);
         }
@@ -270,6 +267,14 @@ impl ProjectDecls {
                     .binary_search_by(|s| s.as_str().cmp(name))
                     .is_err()
         })
+    }
+
+    /// Whether `m`'s module-level `__getattr__` (own or star-imported) may serve `name`: false
+    /// when `name` is definitely bound before any hook on every path of `m`'s body (Python never
+    /// invokes `__getattr__` for an existing module attribute), or when [`Self::hook_may_serve`]
+    /// is false.
+    pub(super) fn getattr_may_serve(&self, m: &ModuleDecls, name: &str) -> bool {
+        self.is_maybe_unbound(m, name) && self.hook_may_serve(m, name)
     }
 
     /// Whether the module-level alias `name` -> `target` of `m` is guaranteed to hold its single
@@ -729,12 +734,12 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn pack_blocked_for_shares_merged_bases_across_siblings() {
+    fn pack_blocked_for_shares_large_mro_bases_and_merges_subclasses() {
         let mut module = ModuleDecls {
             module_name: "m".to_owned(),
             ..ModuleDecls::default()
         };
-        for b in 0..9 {
+        for b in 0..8 {
             let mut decl = ClassDecl::default();
             for i in 0..140 {
                 decl.properties.insert(format!("b{b}_{i}"));
@@ -743,62 +748,75 @@ mod tests {
         }
         for m in 0..2 {
             let mut decl = ClassDecl::default();
-            for i in 0..17 {
+            for i in 0..129 {
                 decl.properties.insert(format!("m{m}_{i}"));
             }
-            module.classes.insert(format!("Med{m}"), Box::new(decl));
+            module.classes.insert(format!("Mix{m}"), Box::new(decl));
         }
         for s in 0..9 {
             let mut decl = ClassDecl::default();
             decl.properties.insert(format!("s{s}"));
             module.classes.insert(format!("Small{s}"), Box::new(decl));
         }
-        let mut own_sub = ClassDecl::default();
-        for i in 0..17 {
-            own_sub.properties.insert(format!("own_{i}"));
-        }
+        let mut sib_a_decl = ClassDecl {
+            bases: (0..8)
+                .map(|b| format!("m.Large{b}"))
+                .chain((0..9).map(|s| format!("m.Small{s}")))
+                .chain(["m.Mix0".to_owned()])
+                .collect(),
+            ..ClassDecl::default()
+        };
+        sib_a_decl.properties.insert("own_a".to_owned());
         module
             .classes
-            .insert("OwnSub".to_owned(), Box::new(own_sub));
-        let mut own_sub2 = ClassDecl::default();
-        for i in 0..17 {
-            own_sub2.properties.insert(format!("other_{i}"));
-        }
+            .insert("SibA".to_owned(), Box::new(sib_a_decl));
+        let mut sib_b_decl = ClassDecl {
+            bases: (0..8)
+                .map(|b| format!("m.Large{b}"))
+                .chain((0..9).map(|s| format!("m.Small{s}")))
+                .chain(["m.Mix1".to_owned()])
+                .collect(),
+            ..ClassDecl::default()
+        };
+        sib_b_decl.properties.insert("own_b".to_owned());
         module
             .classes
-            .insert("OwnSub2".to_owned(), Box::new(own_sub2));
+            .insert("SibB".to_owned(), Box::new(sib_b_decl));
+        for k in 0..9 {
+            let mut sub = ClassDecl {
+                bases: vec!["m.Large0".to_owned()],
+                ..ClassDecl::default()
+            };
+            sub.properties.insert(format!("sub_{k}"));
+            module.classes.insert(format!("Sub{k}"), Box::new(sub));
+        }
         module.classes.insert("Empty".to_owned(), Box::default());
         let project = ProjectDecls::new([module]);
 
-        // Four large bases + distinct 17-attr mixins per sibling keep every large base shared
-        // by `Arc::clone` without merging across size tiers.
-        let mut four_a: Vec<String> = (0..4).map(|b| format!("m.Large{b}")).collect();
-        four_a.extend([
-            "m.Med0".to_owned(),
-            "m.OwnSub".to_owned(),
+        // Eight large MRO bases + distinct 129-attr mixins keep every large base shared by
+        // `Arc::clone`, while the 9 shared small MRO mixins merge once and share across siblings.
+        let mut classes_a = vec![
+            "m.SibA".to_owned(),
+            "m.Mix0".to_owned(),
             "m.Empty".to_owned(),
-        ]);
-        let mut four_b: Vec<String> = (0..4).map(|b| format!("m.Large{b}")).collect();
-        four_b.extend(["m.Med1".to_owned(), "m.OwnSub2".to_owned()]);
-        let kept_a = project.pack_blocked_for("m.OwnSub", &four_a);
-        let kept_b = project.pack_blocked_for("m.OwnSub2", &four_b);
-        assert_eq!(kept_a.len(), 6);
-        assert_eq!(kept_b.len(), 6);
-        assert!(Arc::ptr_eq(&kept_a[1], &kept_b[1]));
+        ];
+        classes_a.extend((0..8).map(|b| format!("m.Large{b}")));
+        classes_a.extend((0..9).map(|s| format!("m.Small{s}")));
+        let mut classes_b = vec!["m.SibB".to_owned(), "m.Mix1".to_owned()];
+        classes_b.extend((0..8).map(|b| format!("m.Large{b}")));
+        classes_b.extend((0..9).map(|s| format!("m.Small{s}")));
+        let packed_a = project.pack_blocked_for("m.SibA", &classes_a);
+        let packed_b = project.pack_blocked_for("m.SibB", &classes_b);
+        assert_eq!(packed_a.len(), 11);
+        assert_eq!(packed_b.len(), 11);
+        assert!(Arc::ptr_eq(&packed_a[2], &packed_b[2]));
+        assert!(Arc::ptr_eq(&packed_a[10], &packed_b[10]));
 
-        // Nine shared large bases + nine shared small mixins + distinct medium mixins merge each
-        // crowded tier once and share both merged slices across siblings.
-        let mut nine_a: Vec<String> = (0..9).map(|b| format!("m.Large{b}")).collect();
-        nine_a.extend((0..9).map(|s| format!("m.Small{s}")));
-        nine_a.extend(["m.Med0".to_owned(), "m.OwnSub".to_owned()]);
-        let mut nine_b: Vec<String> = (0..9).map(|b| format!("m.Large{b}")).collect();
-        nine_b.extend((0..9).map(|s| format!("m.Small{s}")));
-        nine_b.extend(["m.Med1".to_owned(), "m.OwnSub2".to_owned()]);
-        let sib_a = project.pack_blocked_for("m.OwnSub", &nine_a);
-        let sib_b = project.pack_blocked_for("m.OwnSub2", &nine_b);
-        assert_eq!(sib_a.len(), 4);
-        assert_eq!(sib_b.len(), 4);
-        assert!(Arc::ptr_eq(&sib_a[1], &sib_b[1]));
-        assert!(Arc::ptr_eq(&sib_a[3], &sib_b[3]));
+        // Proper subclasses (> 8) of `Large0` merge into one cached sorted slice.
+        let mut base_family = vec!["m.Large0".to_owned()];
+        base_family.extend((0..9).map(|k| format!("m.Sub{k}")));
+        let base_packed = project.pack_blocked_for("m.Large0", &base_family);
+        assert_eq!(base_packed.len(), 2);
+        assert_eq!(base_packed[1].len(), 9);
     }
 }

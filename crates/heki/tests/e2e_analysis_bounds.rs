@@ -21323,6 +21323,37 @@ def mutate_nested_unambiguous_rack() -> None:
     h = CleanHolder()
     h.rack.items.append(Item())
 ";
+    let factory_override = "\
+from pkg.models import Rack
+
+SHARED_RACK = Rack()
+
+
+def Alias() -> Rack:
+    return SHARED_RACK
+";
+    let factory_api = "\
+from pkg.models import Rack
+
+Alias = Rack
+from pkg.factory_override import *
+";
+    let factory_holder = "\
+from pkg.factory_api import Alias
+from pkg.models import Item, Rack
+
+
+class FactoryHolder:
+    rack: Rack
+
+    def __init__(self) -> None:
+        self.rack = Alias()
+
+
+def mutate_nested_factory_shadowed_rack() -> None:
+    h = FactoryHolder()
+    h.rack.items.append(Item())
+";
     let p = Project::new("stable_class_alias_exact_rack");
     p.write("pyproject.toml", config)
         .write("pkg/__init__.py", "")
@@ -21337,7 +21368,10 @@ def mutate_nested_unambiguous_rack() -> None:
             "pkg/nested_holder.py",
             &format!("from pkg.models import Item\n{nested_holder}"),
         )
-        .write("pkg/clean_nested_holder.py", clean_nested_holder);
+        .write("pkg/clean_nested_holder.py", clean_nested_holder)
+        .write("pkg/factory_override.py", factory_override)
+        .write("pkg/factory_api.py", factory_api)
+        .write("pkg/factory_holder.py", factory_holder);
     let found = check(&p);
     let reported: BTreeSet<&str> = found
         .iter()
@@ -21356,7 +21390,8 @@ def mutate_nested_unambiguous_rack() -> None:
             && reported.contains("build_via_local_shadowed_import")
             && reported.contains("build_via_shadowed_module_receiver")
             && reported.contains("build_via_shadowed_module_attr")
-            && reported.contains("mutate_nested_shadowed_rack"),
+            && reported.contains("mutate_nested_shadowed_rack")
+            && reported.contains("mutate_nested_factory_shadowed_rack"),
         "shadowed aliases, module receivers, and nested constructors must stay conservative: {found:#?}"
     );
 }
@@ -21723,6 +21758,98 @@ from pkg.partial_init_api import Alias
 async def via_partial_init_alias() -> None:
     Alias().get()
 ";
+    let assigned_hook_mod = "\
+from pkg.models import Fast
+
+FLAG = False
+if FLAG:
+    from pkg.models import Slow as Remote
+
+
+def _lookup(name: str):
+    if name == \"Remote\":
+        return Fast
+    raise AttributeError(name)
+
+
+__getattr__ = _lookup
+";
+    let assigned_hook_alias = "\
+from pkg.assigned_hook_mod import Remote
+
+AssignedHookAlias = Remote
+";
+    let lazy_pkg_init = "\
+from pkg.ambig_pkg import alternative
+
+
+def __getattr__(name: str):
+    if name == \"backend\":
+        return alternative
+    raise AttributeError(name)
+";
+    let lazy_pkg_alias = "\
+from pkg.lazy_pkg import backend as api
+
+LazyPkgClient = api.Client
+";
+    let cond_export_src = "\
+FLAG = False
+if FLAG:
+    from pkg.models import Slow as Remote
+";
+    let cond_export_provider = "\
+from pkg.cond_export_src import *
+from pkg.models import Fast
+
+
+def __getattr__(name: str):
+    if name == \"Remote\":
+        return Fast
+    raise AttributeError(name)
+";
+    let cond_export_alias = "\
+from pkg.cond_export_provider import Remote
+
+CondExportAlias = Remote
+";
+    let cond_builtin_import = "\
+from pkg.cond_builtin_alias import SlowDict
+
+FLAG = False
+if FLAG:
+    from pkg.cond_builtin_alias import SlowDict as dict
+
+
+async def via_cond_builtin_import() -> None:
+    dict().clear()
+";
+    let split_import_hook_api = "\
+from pkg.models import Fast
+
+FLAG = False
+if FLAG:
+    from pkg.models import Slow as SplitAlias
+
+
+def __getattr__(name: str):
+    if name == \"SplitAlias\":
+        return Fast
+    raise AttributeError(name)
+
+
+from pkg import split_import_hook_consumer
+from pkg.models import Slow as SplitAlias
+";
+    let split_import_hook_consumer = "\
+from pkg.split_import_hook_api import SplitAlias
+
+HeldSplitAlias = SplitAlias
+
+
+async def via_split_import_hook() -> None:
+    HeldSplitAlias().get()
+";
     let cond_class = "\
 import time
 
@@ -21779,11 +21906,14 @@ def attach(name: str, value: object) -> None:
     let use_mod = "\
 from pkg import cond_import_getattr, dyn_api, m6, m8
 from pkg.ambig_alias import AmbigClient, AmbigDotted
+from pkg.assigned_hook_alias import AssignedHookAlias
 from pkg.class_body_alias import Alias as BodyAlias, AnnAlias
 from pkg.cond_api import Alias as CondAlias
 from pkg.cond_class_getattr_alias import TargetAlias
+from pkg.cond_export_alias import CondExportAlias
 from pkg.cond_star_api import Alias as CondStarAlias
 from pkg.getattr_mod import Alias as GetattrAlias
+from pkg.lazy_pkg_alias import LazyPkgClient
 from pkg.open_getattr_mod import Alias as OpenGetattrAlias
 from pkg.open_hook_unconditional_class import DefiniteSlow
 from pkg.rebound_class import ReplacedSlow
@@ -21839,6 +21969,18 @@ async def via_cond_star_getattr_alias() -> None:
     CondStarAlias().get()
 
 
+async def via_assigned_hook_alias() -> None:
+    AssignedHookAlias().get()
+
+
+async def via_lazy_pkg_prefix_alias() -> None:
+    LazyPkgClient().get()
+
+
+async def via_cond_star_export_alias() -> None:
+    CondExportAlias().get()
+
+
 async def via_definite_class_beside_open_hook() -> None:
     DefiniteSlow().get()
 
@@ -21885,6 +22027,20 @@ async def via_unrelated_dyn_setattr() -> None:
         .write("pkg/cond_star_api.py", cond_star_api)
         .write("pkg/partial_init_api.py", partial_init_api)
         .write("pkg/partial_init_consumer.py", partial_init_consumer)
+        .write("pkg/assigned_hook_mod.py", assigned_hook_mod)
+        .write("pkg/assigned_hook_alias.py", assigned_hook_alias)
+        .write("pkg/lazy_pkg/__init__.py", lazy_pkg_init)
+        .write("pkg/lazy_pkg/backend.py", ambig_pkg_backend)
+        .write("pkg/lazy_pkg_alias.py", lazy_pkg_alias)
+        .write("pkg/cond_export_src.py", cond_export_src)
+        .write("pkg/cond_export_provider.py", cond_export_provider)
+        .write("pkg/cond_export_alias.py", cond_export_alias)
+        .write("pkg/cond_builtin_import.py", cond_builtin_import)
+        .write("pkg/split_import_hook_api.py", split_import_hook_api)
+        .write(
+            "pkg/split_import_hook_consumer.py",
+            split_import_hook_consumer,
+        )
         .write("pkg/open_getattr_mod.py", open_getattr_mod)
         .write("pkg/open_getattr_mut.py", open_getattr_mut)
         .write("pkg/import_replacing_alias.py", import_replacing_alias)
@@ -21929,8 +22085,13 @@ async def via_unrelated_dyn_setattr() -> None:
         "via_ambiguous_pkg_attr_alias",
         "via_ambiguous_dotted_pkg_alias",
         "via_cond_builtin_alias",
+        "via_cond_builtin_import",
         "via_cond_star_getattr_alias",
+        "via_assigned_hook_alias",
+        "via_lazy_pkg_prefix_alias",
+        "via_cond_star_export_alias",
         "via_partial_init_alias",
+        "via_split_import_hook",
         "via_open_getattr_table",
         "via_import_replacing_alias",
         "via_eight_hops",
@@ -22093,14 +22254,14 @@ fn wide_sibling_subclasses_with_many_base_code_attrs_stay_linear() {
     check_linear(400, shape);
 }
 
-/// Many sibling subclasses inheriting from four shared bases growing with `n` class-body
-/// `code_attrs` plus a distinct 17-attribute mixin per sibling keep the shared large bases
-/// uncopied across size tiers.
+/// Many sibling subclasses inheriting from eight shared bases growing with `n` class-body
+/// `code_attrs` plus a distinct 129-attribute mixin per sibling keep every large MRO base shared
+/// by `Arc::clone` instead of copying ancestor attributes into sibling families.
 #[test]
 fn four_shared_large_bases_and_unique_medium_mixins_stay_linear() {
     let shape = |n: usize| {
         let mut lines = Vec::new();
-        for b in 0..4 {
+        for b in 0..8 {
             if b > 0 {
                 lines.extend([String::new(), String::new()]);
             }
@@ -22111,13 +22272,15 @@ fn four_shared_large_bases_and_unique_medium_mixins_stay_linear() {
         }
         for i in 0..n {
             lines.extend([String::new(), String::new(), format!("class Mixin{i}:")]);
-            for j in 0..17 {
+            for j in 0..129 {
                 lines.push(format!("    m_{i}_{j} = object()"));
             }
             lines.extend([
                 String::new(),
                 String::new(),
-                format!("class Sub{i}(Base0, Base1, Base2, Base3, Mixin{i}):"),
+                format!(
+                    "class Sub{i}(Base0, Base1, Base2, Base3, Base4, Base5, Base6, Base7, Mixin{i}):"
+                ),
                 "    def __init__(self, x: int) -> None:".to_owned(),
                 "        self.x = x".to_owned(),
             ]);
@@ -22126,7 +22289,7 @@ fn four_shared_large_bases_and_unique_medium_mixins_stay_linear() {
         p.write("m.py", &(lines.join("\n") + "\n"));
         p
     };
-    check_linear(400, shape);
+    check_linear(200, shape);
 }
 
 /// Many alias constructions read from a module whose closed `__getattr__` serves many names via
