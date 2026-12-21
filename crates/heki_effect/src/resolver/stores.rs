@@ -6360,11 +6360,13 @@ impl<'c, 'f> Classifier<'c, 'f> {
         };
         let members = self.types.ty(obj).map_or(&[][..], Ty::members);
         for class in members.iter().map(|o| project.canonical(&o.class)) {
-            let library = keeps(&class);
             match project.is_project_class(&class) {
-                true if !library.is_empty() => foreign.state_set_on.extend([class]),
-                true => {}
-                false => foreign.state_set_on.extend(library),
+                // A mixin's `self` may be an instance of a subclass that derives from such a
+                // library class too (`class Client(OfflineMixin, requests.Session)`).
+                true => (foreign.state_set_on).extend(
+                    (self.instance_classes(&class).into_iter()).filter(|c| !keeps(c).is_empty()),
+                ),
+                false => foreign.state_set_on.extend(keeps(&class)),
             }
         }
         if self.holders(obj).is_empty() && self.library_instance(obj).is_none() {

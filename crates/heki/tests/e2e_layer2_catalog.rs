@@ -5026,6 +5026,30 @@ fn replacing_what_a_library_client_runs_leaves_no_exact_call() {
             )],
         ),
         (
+            "in the container a mixin of a session subclass changes",
+            false,
+            &[(
+                "app.py",
+                "import requests\n\n\nclass Off(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\nclass OfflineMixin:\n    def go_offline(self):\n        self.adapters[\"https://\"] = Off()\n\n\nclass Client(OfflineMixin, requests.Session):\n    pass\n\n\nasync def fetch():\n    s = Client()\n    s.go_offline()\n    return s.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "in the container a mixin after the session along the MRO changes",
+            false,
+            &[(
+                "app.py",
+                "import requests\n\n\nclass Off(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\nclass OfflineMixin:\n    def go_offline(self):\n        self.adapters.update({\"https://\": Off()})\n\n\nclass Client(requests.Session, OfflineMixin):\n    def __init__(self):\n        super().__init__()\n        self.go_offline()\n\n\nasync def fetch():\n    return Client().get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
+            "in an attribute a mixin of another library's client changes",
+            true,
+            &[(
+                "app.py",
+                "import httpx\n\n\nclass LabelMixin:\n    def label(self):\n        self.adapters[\"name\"] = \"billing\"\n\n\nclass Api(LabelMixin, httpx.Client):\n    adapters = {}\n\n\nclass Plugins(LabelMixin):\n    adapters = {}\n\n\nasync def fetch():\n    client = Api()\n    client.label()\n    return client.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
             "a transport stored among the mounts of a client",
             false,
             &[(
