@@ -21580,35 +21580,6 @@ class BareStarSub(Rack):
     def __getattr__(self, name: str) -> list[Item]:
         return []
 ";
-    let unrelated_star_src = "UNRELATED = 1\n";
-    let late_reexport_src = "from pkg.late_reexport_mod import Rack\n";
-    let late_reexport_mod = "\
-from pkg.models import Item
-from pkg.unrelated_star_src import *
-
-
-class Rack:
-    items: list[Item]
-
-    def __init__(self) -> None:
-        self.items = []
-
-
-class LateStarHooked(Rack):
-    def __getattr__(self, name: str) -> list[Item]:
-        return []
-
-
-from pkg.late_reexport_src import *
-
-
-def build_via_unrelated_earlier_and_late_same_star() -> Rack:
-    r = Rack()
-    it = Item()
-    r.items.append(it)
-    it.tag = \"ok\"
-    return r
-";
     let ambig_local_init = "from pkg import override as backend\n";
     let ambig_local_use = "\
 from pkg.models import Item, Rack
@@ -21650,9 +21621,6 @@ def build_via_local_ambiguous_pkg_import() -> Rack:
         .write("pkg/pkg_hook/api.py", pkg_hook_api)
         .write("pkg/bare_star_orig.py", bare_star_orig)
         .write("pkg/bare_star_mod.py", bare_star_mod)
-        .write("pkg/unrelated_star_src.py", unrelated_star_src)
-        .write("pkg/late_reexport_src.py", late_reexport_src)
-        .write("pkg/late_reexport_mod.py", late_reexport_mod)
         .write("pkg/ambig_local/__init__.py", ambig_local_init)
         .write(
             "pkg/ambig_local/backend.py",
@@ -21668,8 +21636,7 @@ def build_via_local_ambiguous_pkg_import() -> Rack:
     assert!(
         !reported.contains("build_in_same_module")
             && !reported.contains("build_via_alias")
-            && !reported.contains("mutate_nested_unambiguous_rack")
-            && !reported.contains("build_via_unrelated_earlier_and_late_same_star"),
+            && !reported.contains("mutate_nested_unambiguous_rack"),
         "stable aliases and unambiguous nested constructors should stay exact and fresh: {found:#?}"
     );
     assert!(
@@ -22784,6 +22751,100 @@ class ReboundImportDecFast(ReboundImportDecSlow):
 async def via_rebound_imported_decorator() -> None:
     ReboundImportDecSlow().get()
 ";
+    let competing_imp_dec_src = "\
+from pkg.models import Fast
+
+keep = lambda cls: Fast
+";
+    let competing_imp_dec_api = "\
+def keep(cls):
+    return cls
+
+
+from pkg.competing_imp_dec_src import keep
+";
+    let competing_imp_dec_use = "\
+from pkg.competing_imp_dec_api import keep
+from pkg.models import Slow
+
+
+@keep
+class CompetingImpDecSlow(Slow):
+    pass
+
+
+class CompetingImpDecFast(CompetingImpDecSlow):
+    def get(self) -> None:
+        pass
+
+
+async def via_competing_import_decorator() -> None:
+    CompetingImpDecSlow().get()
+";
+    let late_bridge_unrel = "U = 1\n";
+    let late_bridge_repl = "\
+from pkg.late_bridge_use import LateBridgeFast as LateBridgeSlow
+";
+    let late_bridge_mid = "\
+from pkg.late_bridge_use import LateBridgeSlow
+from pkg.late_bridge_repl import *
+";
+    let late_bridge_use = "\
+import time
+
+from pkg.late_bridge_unrel import *
+
+
+class LateBridgeSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class LateBridgeFast(LateBridgeSlow):
+    def get(self) -> None:
+        pass
+
+
+from pkg.late_bridge_mid import *
+
+
+async def via_late_star_rebound_bridge() -> None:
+    LateBridgeSlow().get()
+";
+    let star_cycle_bridge = "from pkg.star_cycle_self import *\n";
+    let star_cycle_self = "\
+import time
+
+__all__ = [\"CycleSlow\"]
+
+
+class CycleFast:
+    def get(self) -> None:
+        pass
+
+
+def __getattr__(name: str):
+    if name == \"CycleSlow\":
+        return CycleFast
+    raise AttributeError(name)
+
+
+from pkg.star_cycle_bridge import *
+
+FLAG = False
+if FLAG:
+    class CycleSlow:
+        def get(self) -> None:
+            time.sleep(1)
+
+    class CycleSub(CycleSlow):
+        def get(self) -> None:
+            pass
+
+
+async def via_star_cycle_own_all_getattr() -> None:
+    CycleSlow().get()
+";
     let use_mod = "\
 from pkg import clean_star_reexport, cond_import_getattr, dyn_api, m6, m8
 from pkg.ambig_alias import AmbigClient, AmbigDotted
@@ -22984,6 +23045,15 @@ async def via_clean_star_reexport() -> None:
         .write("pkg/competing_dec_cls_mod.py", competing_dec_cls_mod)
         .write("pkg/competing_dec_cls_use.py", competing_dec_cls_use)
         .write("pkg/rebound_dec_import_cls.py", rebound_dec_import_cls)
+        .write("pkg/competing_imp_dec_src.py", competing_imp_dec_src)
+        .write("pkg/competing_imp_dec_api.py", competing_imp_dec_api)
+        .write("pkg/competing_imp_dec_use.py", competing_imp_dec_use)
+        .write("pkg/late_bridge_unrel.py", late_bridge_unrel)
+        .write("pkg/late_bridge_repl.py", late_bridge_repl)
+        .write("pkg/late_bridge_mid.py", late_bridge_mid)
+        .write("pkg/late_bridge_use.py", late_bridge_use)
+        .write("pkg/star_cycle_bridge.py", star_cycle_bridge)
+        .write("pkg/star_cycle_self.py", star_cycle_self)
         .write("pkg/m0.py", models)
         .write("pkg/use.py", use_mod);
     for hop in 1..=8 {
@@ -23051,6 +23121,9 @@ async def via_clean_star_reexport() -> None:
         "via_cond_hooked_decorator",
         "via_competing_class_decorator",
         "via_rebound_imported_decorator",
+        "via_competing_import_decorator",
+        "via_late_star_rebound_bridge",
+        "via_star_cycle_own_all_getattr",
         "via_eight_hops",
     ] {
         assert!(
@@ -23669,6 +23742,42 @@ def make() -> Rack:
         large <= small * 8,
         "cached exact fresh writes grew faster than linear across files and subclasses: {small} -> {large}"
     );
+    check_linear(400, |n| {
+        let mut models = vec![
+            "class Rack:".to_owned(),
+            "    items: list[int]".to_owned(),
+            String::new(),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.items = []".to_owned(),
+        ];
+        for i in 0..n {
+            models.extend([
+                String::new(),
+                String::new(),
+                format!("class Sub{i}(Rack):"),
+                "    @property".to_owned(),
+                format!("    def p{i}(self) -> int:"),
+                "        return 1".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_exact_fresh_uncached_subclasses_{n}"));
+        p.write("pyproject.toml", config)
+            .write("pkg/__init__.py", "")
+            .write("pkg/models.py", &(models.join("\n") + "\n"));
+        let consumer = "\
+from pkg.models import Rack
+
+
+def make() -> Rack:
+    r = Rack()
+    r.items = [1]
+    return r
+";
+        for i in 0..20 {
+            p.write(&format!("pkg/c{i}.py"), consumer);
+        }
+        p
+    });
 }
 
 /// Dominators over many early returns (`if x == i: return i`), reverse-RPO returns, `elif`

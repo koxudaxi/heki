@@ -243,7 +243,7 @@ pub(super) enum AttrReadKey {
     ClassOwnBlocked(String),
     ClassWriteFacts(String),
     ExactWriteFacts(String),
-    ModuleStarNames(String),
+    StarSourcesNames(Box<[String]>),
     MergedBlocked(Box<[String]>),
 }
 
@@ -432,7 +432,7 @@ impl ProjectDecls {
             ClassRead::DirectImport | ClassRead::ImportedAttr => true,
         };
         let earlier_star = (self.is_maybe_unbound(m, rest) || self.is_after_hook(m, rest))
-            && self.earlier_star_may_serve(m, rest);
+            && self.star_may_serve(m, rest);
         (!nested_in_class && !earlier_star && !(external_read && self.getattr_may_serve(m, rest)))
             .then_some(found.name)
     }
@@ -494,21 +494,17 @@ impl ProjectDecls {
         })
     }
 
-    /// All names that `m`'s transitive star imports may bind (`flag = true` when an external,
-    /// unread, or over-depth/over-budget star source may bind any name), cached once per module
-    /// so repeated star-binding queries across distinct class names never rescan `m.star_imports`.
-    fn module_star_names(&self, m: &ModuleDecls) -> KeptAttrRead {
+    /// All names that the transitive star-import roots `stars` may bind (`flag = true` when an
+    /// external, unread, or over-depth/over-budget star source may bind any name), keyed by
+    /// `stars` so importers sharing the same star sources share one immutable `Arc<[String]>` and
+    /// back-edges to an importer still include its own exports.
+    fn star_sources_names(&self, stars: &[String]) -> KeptAttrRead {
         const STAR_NAME_CAP: usize = 4_096;
-        let key = AttrReadKey::ModuleStarNames(m.module_name.clone());
+        let key = AttrReadKey::StarSourcesNames(stars.into());
         self.kept(&self.attr_reads, key, || {
-            let mut visited: FxHashSet<String> = FxHashSet::from_iter([m.module_name.clone()]);
-            let mut queue: VecDeque<(String, usize)> = m
-                .star_imports
-                .as_deref()
-                .into_iter()
-                .flatten()
-                .map(|s| (s.clone(), 1))
-                .collect();
+            let mut visited: FxHashSet<String> = FxHashSet::default();
+            let mut queue: VecDeque<(String, usize)> =
+                stars.iter().map(|s| (s.clone(), 1)).collect();
             let mut names: Vec<String> = Vec::new();
             let mut open = false;
             while let Some((src, depth)) = queue.pop_front() {
@@ -519,36 +515,41 @@ impl ProjectDecls {
                     open = true;
                     break;
                 };
+                let mut push_name = |name: &String| -> bool {
+                    if names.len() >= STAR_NAME_CAP {
+                        open = true;
+                        return false;
+                    }
+                    names.push(name.clone());
+                    true
+                };
                 if let Some(exports) = s.exports.as_deref() {
-                    names.extend(exports.iter().cloned());
+                    exports.iter().all(&mut push_name);
                 } else {
                     let allow_private = s.binds("__all__");
                     let keep =
                         |n: &&String| !n.contains('.') && (allow_private || !n.starts_with('_'));
-                    names.extend(
-                        s.imports
-                            .keys()
-                            .chain(s.aliases.keys())
-                            .chain(s.classes.keys())
-                            .chain(s.functions.keys())
-                            .chain(
-                                s.unknown_globals
-                                    .iter()
-                                    .filter(|n| !s.type_checking_only.contains(*n)),
-                            )
-                            .filter(keep)
-                            .cloned(),
-                    );
-                    if let Some(nested) = s.star_imports.as_deref() {
+                    s.imports
+                        .keys()
+                        .chain(s.aliases.keys())
+                        .chain(s.classes.keys())
+                        .chain(s.functions.keys())
+                        .chain(
+                            s.unknown_globals
+                                .iter()
+                                .filter(|n| !s.type_checking_only.contains(*n)),
+                        )
+                        .filter(keep)
+                        .all(&mut push_name);
+                    if !open && let Some(nested) = s.star_imports.as_deref() {
                         if depth >= super::MAX_STAR_IMPORT_DEPTH {
                             open = true;
-                            break;
+                        } else {
+                            queue.extend(nested.iter().map(|n| (n.clone(), depth + 1)));
                         }
-                        queue.extend(nested.iter().map(|n| (n.clone(), depth + 1)));
                     }
                 }
-                if names.len() > STAR_NAME_CAP {
-                    open = true;
+                if open {
                     break;
                 }
             }
@@ -569,52 +570,16 @@ impl ProjectDecls {
 
     /// Whether any star import of `m` (external or project) may supply `name`.
     fn star_may_serve(&self, m: &ModuleDecls, name: &str) -> bool {
-        if m.star_imports.is_none() {
+        let Some(stars) = m.star_imports.as_deref() else {
             return false;
-        }
-        let indexed = self.module_star_names(m);
+        };
+        let indexed = self.star_sources_names(stars);
         indexed.flag
             || (indexed
                 .names
                 .binary_search_by(|s| s.as_str().cmp(name))
                 .is_ok()
                 && !matches!(self.stars_binding(m, name), StarBinding::Unbound))
-    }
-
-    /// Whether a star import of `m` that can run before `name` is bound (any star import when
-    /// `name` may stay unbound; otherwise only those preceding `m.late_stars[name]`) may supply
-    /// `name`. Later star imports are checked separately by `late_star_binding`.
-    fn earlier_star_may_serve(&self, m: &ModuleDecls, name: &str) -> bool {
-        let Some(stars) = m.star_imports.as_deref() else {
-            return false;
-        };
-        let indexed = self.module_star_names(m);
-        if !indexed.flag
-            && indexed
-                .names
-                .binary_search_by(|s| s.as_str().cmp(name))
-                .is_err()
-        {
-            return false;
-        }
-        let earlier = if self.is_maybe_unbound(m, name) {
-            stars
-        } else {
-            let stop = m
-                .late_stars
-                .as_deref()
-                .and_then(|l| l.get(name))
-                .map_or(stars.len(), |&from| (from as usize).min(stars.len()));
-            &stars[..stop]
-        };
-        if earlier.is_empty() {
-            return false;
-        }
-        let mut held = FxHashMap::from_iter([(m.module_name.clone(), super::Holds::No)]);
-        !matches!(
-            self.sources_bind(earlier, name, &mut held, 0),
-            (StarBinding::Unbound, false)
-        )
     }
 
     /// Whether an external read of `name` on `m` may observe a module-level `__getattr__` (own or
@@ -672,6 +637,7 @@ impl ProjectDecls {
                                     && m.rebound_by_statement.is_none()
                                     && !m.type_checking_functions.contains(q)
                                     && !m.classes.contains_key(q)
+                                    && !m.imports.contains_key(q)
                                     && !m.aliases.contains_key(q)
                                     && !m.alias_paths.contains_key(q)
                                     && !(cross_module
@@ -1253,9 +1219,9 @@ mod tests {
     }
 
     #[test]
-    fn module_star_names_handles_exports_cycles_unread_depth_and_cap() {
+    fn star_sources_names_shares_storage_and_handles_cycles_unread_depth_and_cap() {
         let mut mods = vec![
-            // Explicit `__all__` export list + cycle back to importer.
+            // Explicit `__all__` export list + cycle back to importer carrying its own export.
             ModuleDecls {
                 module_name: "exp_src".to_owned(),
                 exports: Some(Box::new(["ONLY".to_owned()])),
@@ -1263,8 +1229,8 @@ mod tests {
             },
             ModuleDecls {
                 module_name: "cyc_a".to_owned(),
+                exports: Some(Box::new(["ROOT_ONLY".to_owned()])),
                 star_imports: Some(Box::new(["cyc_b".to_owned(), "exp_src".to_owned()])),
-                late_stars: Some(Box::new([("ONLY".to_owned(), 0)].into())),
                 ..ModuleDecls::default()
             },
             ModuleDecls {
@@ -1294,7 +1260,7 @@ mod tests {
                 ..ModuleDecls::default()
             });
         }
-        // Star source exceeding `STAR_NAME_CAP` marks the index open.
+        // Star source exceeding `STAR_NAME_CAP` marks the index open without retaining all names.
         let mut big = ModuleDecls {
             module_name: "big_src".to_owned(),
             ..ModuleDecls::default()
@@ -1310,27 +1276,25 @@ mod tests {
         });
         let project = ProjectDecls::new(mods);
 
-        let cyc_a = project.module("cyc_a").unwrap();
-        let cyc_idx = project.module_star_names(cyc_a);
+        let cyc_stars = project
+            .module("cyc_a")
+            .unwrap()
+            .star_imports
+            .as_deref()
+            .unwrap();
+        let cyc_idx = project.star_sources_names(cyc_stars);
         assert!(!cyc_idx.flag);
-        assert_eq!(cyc_idx.names.as_ref(), &["ONLY".to_owned()]);
-        // `late_stars["ONLY"] == 0` leaves no earlier star imports to scan.
-        assert!(!project.earlier_star_may_serve(cyc_a, "ONLY"));
+        assert_eq!(
+            cyc_idx.names.as_ref(),
+            &["ONLY".to_owned(), "ROOT_ONLY".to_owned()]
+        );
+        // Distinct callers sharing the same star-source list reuse one `Arc<[String]>`.
+        let shared_a = project.star_sources_names(&["exp_src".to_owned()]);
+        let shared_b = project.star_sources_names(&["exp_src".to_owned()]);
+        assert!(Arc::ptr_eq(&shared_a.names, &shared_b.names));
 
-        assert!(
-            project
-                .module_star_names(project.module("unread_imp").unwrap())
-                .flag
-        );
-        assert!(
-            project
-                .module_star_names(project.module("d0").unwrap())
-                .flag
-        );
-        assert!(
-            project
-                .module_star_names(project.module("big_imp").unwrap())
-                .flag
-        );
+        assert!(project.star_sources_names(&["unread_src".to_owned()]).flag);
+        assert!(project.star_sources_names(&["d1".to_owned()]).flag);
+        assert!(project.star_sources_names(&["big_src".to_owned()]).flag);
     }
 }

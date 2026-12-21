@@ -6391,6 +6391,51 @@ fn steps_exact_instances() -> Vec<Step> {
         )
         .absent(&[("pkg/xn_marked.py", "EFF101 [heuristic]")]),
         Step::new(
+            "a transitive star import before a class exports an unrelated name",
+            vec![
+                Action::Create("pkg/xn_star_src.py", "UNRELATED = 1\n".to_owned()),
+                Action::Create(
+                    "pkg/xn_star_bridge.py",
+                    "from pkg.xn_star_src import *\n".to_owned(),
+                ),
+                Action::Create(
+                    "pkg/xn_star_use.py",
+                    "\
+import time
+from pkg.xn_star_bridge import *
+
+
+class StarSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class StarFast(StarSlow):
+    def get(self) -> None:
+        pass
+
+
+async def run_star() -> None:
+    StarSlow().get()
+"
+                    .to_owned(),
+                ),
+            ],
+        )
+        .present(&[("pkg/xn_star_use.py", "EFF101")])
+        .absent(&[("pkg/xn_star_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the transitive star source exports the class name instead",
+            vec![save("pkg/xn_star_src.py", "class StarSlow:\n    pass\n")],
+        )
+        .present(&[("pkg/xn_star_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the transitive star source exports only the unrelated name again",
+            vec![save("pkg/xn_star_src.py", "UNRELATED = 1\n")],
+        )
+        .present(&[("pkg/xn_star_use.py", "EFF101")])
+        .absent(&[("pkg/xn_star_use.py", "EFF101 [heuristic]")]),
+        Step::new(
             "the subclass is deleted",
             vec![Action::Delete("pkg/xn_gate.py")],
         )
