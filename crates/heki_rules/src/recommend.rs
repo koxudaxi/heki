@@ -482,6 +482,8 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     let unmatched_entries = crate::unmatched_entries(env, index, completed, &current)?;
     phase("Searching contract candidates");
     let generated = candidates(&discovery, &current)?;
+    // Snapshot resolved callees before `types::suggest` consumes the discovery index.
+    let callees_before = discovery.index.resolved_callee_fingerprints();
     // The annotation trial builds its index from the discovery index's files: the discovery
     // index is gone afterwards.
     phase("Trying type annotations");
@@ -509,7 +511,13 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     }
     let project = any_slots::trial(project, selection, &mut discovered.unresolved, slot_edits)?;
     let left_out_files = (!left_out.truncated).then_some(&left_out_files[..]);
-    let mut roots = blind_spots::source_roots(&project, left_out_files, baseline.as_ref(), shown);
+    let mut roots = blind_spots::source_roots(
+        &project,
+        decls.decls(),
+        left_out_files,
+        baseline.as_ref(),
+        shown,
+    );
     if !roots.candidates.is_empty() {
         runs.push(Run {
             label: RunLabel::SourceRoots,
@@ -532,15 +540,17 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     // A source root the block sets renames modules and resolves imports the discovery run did
     // not: the contracts are drawn, tried, and verified with it, so that the block names them as
     // `heki check` will once it is set.
-    let (mut project, generated, decls) = match &src {
+    let (mut project, generated, decls_before, decls, reaching_renamed) = match &src {
         Some(roots) => {
             phase("Searching contract candidates under the source roots");
             runs.push(Run {
                 label: RunLabel::SourceRootDiscovery,
             });
-            under_source_roots(project.with_src(roots.clone()), &current)?
+            let (project, generated, decls_after, reaching) =
+                under_source_roots(project.with_src(roots.clone()), &current, &callees_before)?;
+            (project, generated, Some(decls), decls_after, reaching)
         }
-        None => (project, generated, decls),
+        None => (project, generated, None, decls, Vec::new()),
     };
     // The configuration as the trials and the verification run apply it, `src` included.
     let tried = project.env.cfg.clone();
@@ -551,8 +561,9 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         let trial = contracts::trial_config(&tried, &generated);
         let rules_run = contracts::trial_rules(&generated);
         let mut generated = generated;
-        let read =
-            |index: &ProjectIndex, kb: &EffectiveEcosystemKb| generated.read_members(index, kb);
+        let read = |index: &ProjectIndex, kb: &EffectiveEcosystemKb| {
+            generated.read_members(index, kb);
+        };
         let (analyzed, kept, suppressed) =
             analyze_reading(project, trial, &rules_run, &decls, read)?;
         project = analyzed;
@@ -623,7 +634,15 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
             label: RunLabel::Verification,
         });
     }
-    let needs_src = |cfg: &HekiConfig| renamed.changes_names_of(cfg);
+    let needs_src = |cfg: &HekiConfig| {
+        renamed.changes_names_of(
+            cfg,
+            decls_before.as_ref().unwrap_or(&decls).decls(),
+            decls.decls(),
+        ) || (!reaching_renamed.is_empty()
+            && !cfg.effect_boundaries.is_empty()
+            && crate::contracts::boundary_reaches(cfg, decls.decls(), &reaching_renamed))
+    };
     let additions = block::Additions {
         src,
         ..additions(&rules, &section, &current, &needs_src)
@@ -793,23 +812,131 @@ fn candidates(
 }
 
 /// The discovery run of `project` named under the source roots the block sets
-/// ([`Project::with_src`]): the project, its contract candidates, and its declarations, which
-/// the later runs are summarized against.
-type UnderSourceRoots = (Project, contracts::Generated, ProjectDeclarations);
+/// ([`Project::with_src`]): the project, its contract candidates, its declarations (which the
+/// later runs are summarized against), and callers outside renamed modules whose resolved callees
+/// changed under those source roots.
+type UnderSourceRoots = (
+    Project,
+    contracts::Generated,
+    ProjectDeclarations,
+    Vec<heki_effect::FuncKey>,
+);
 
 /// [`UnderSourceRoots`] of `project`, every rule selected as for the discovery run, so that the
-/// census is the one a run with the source roots set has.
+/// census and callee fingerprint comparison use the same `Facts::Recommend` settings.
 fn under_source_roots(
     project: Project,
     current: &RuleSelection,
+    callees_before: &rustc_hash::FxHashMap<(std::path::PathBuf, String), u64>,
 ) -> Result<UnderSourceRoots, RecommendError> {
     let decls = project.declarations();
     let selection = discovery_selection(&project.env.cfg.lint, current)?;
     let discovery = Indexed::build_declared(project, selection, None, Facts::Recommend, &decls)?;
     let generated = candidates(&discovery, current)?;
+    let reaching_renamed = discovery.index.callers_with_changed_callees(callees_before);
     let Indexed { project, index, .. } = discovery;
     drop(index);
-    Ok((project, generated, decls))
+    Ok((project, generated, decls, reaching_renamed))
+}
+
+/// Declarations of `project` (plus `left_out` files, if any) under `layout`, reusing already
+/// parsed project files whose module identity is unchanged.
+fn declarations_with_layout(
+    project: &Project,
+    left_out: &[blind_spots::LeftOutFile],
+    layout: &heki_effect::ModuleLayout,
+) -> ProjectDeclarations {
+    let env = &project.env;
+    let reparsed_project: Vec<ParsedFile> = crate::par::each(
+        project
+            .files
+            .iter()
+            .filter(|f| {
+                let (name, is_pkg) = crate::project::module_of(&f.rel, &f.path, layout);
+                name != f.module_name
+                    || is_pkg != f.is_package
+                    || layout.root_package.is_some() != f.root_package.is_some()
+            })
+            .collect::<Vec<_>>(),
+        |f| {
+            crate::project::ProjectFile::new(
+                &f.path,
+                f.rel.clone(),
+                f.source.clone(),
+                layout,
+                &env.cfg.test_files,
+            )
+            .parse(env.runtime)
+        },
+    )
+    .into_iter()
+    .filter_map(Result::ok)
+    .collect();
+    let reparsed_left_out: Vec<ParsedFile> = crate::par::each(
+        left_out
+            .iter()
+            .filter_map(|file| file.read.as_ref())
+            .collect::<Vec<_>>(),
+        |facts| {
+            crate::project::ProjectFile::new(
+                &facts.path,
+                facts.rel.clone(),
+                facts.source.clone(),
+                layout,
+                &env.cfg.test_files,
+            )
+            .parse(env.runtime)
+        },
+    )
+    .into_iter()
+    .filter_map(Result::ok)
+    .collect();
+    let changed_paths: FxHashSet<&Path> =
+        reparsed_project.iter().map(|f| f.path.as_path()).collect();
+    let mut inputs: Vec<heki_effect::ModuleInput<'_>> = project
+        .files
+        .iter()
+        .filter(|f| !changed_paths.contains(f.path.as_path()))
+        .map(ParsedFile::input)
+        .collect();
+    inputs.extend(reparsed_project.iter().map(ParsedFile::input));
+    inputs.extend(reparsed_left_out.iter().map(ParsedFile::input));
+    let unread: Vec<_> = (project.errors.iter())
+        .map(|e| crate::project::unread_module(&e.path, &env.root, layout))
+        .collect();
+    heki_effect::project_declarations(&inputs, &unread, &env.kb)
+        .with_data_directories(project.data_directories.clone())
+}
+
+fn contract_change_text(
+    configured: &[crate::contracts::ConfiguredName<'_>],
+    rows: &[(&str, &str, &[&str])],
+    decls: &heki_effect::ProjectDecls,
+    trial: Option<(
+        &Project,
+        &[blind_spots::LeftOutFile],
+        &heki_effect::ModuleLayout,
+    )>,
+) -> Option<String> {
+    let read = |p: &crate::DottedPattern, fqn: &str, q: &str| {
+        (p.matches_def(fqn, q), p.names_within(fqn, q))
+    };
+    let (decls_now, decls_then) = match trial {
+        Some((project, left_out, layout)) => (
+            (!left_out.is_empty())
+                .then(|| declarations_with_layout(project, left_out, &project.env.layout)),
+            Some(declarations_with_layout(project, left_out, layout)),
+        ),
+        None => (None, None),
+    };
+    let now = decls_now.as_ref().map_or(decls, |d| &**d.decls());
+    let then = decls_then.as_ref().map(|d| &**d.decls());
+    crate::contracts::first_name_change(configured, rows, (now, then), false, read)
+        .map(|change| change.describe())
+}
+
+fn file_definitions(f: &ParsedFile) -> impl Iterator<Item = &str> {
+    f.ir.functions.iter().map(|g| g.qualname.as_str())
 }
 
 /// What the block adds: the rules section 2 enables, the contracts section 3 keeps, each marked
@@ -854,7 +981,11 @@ fn reports_now(
 ) -> ReportsNow {
     let mut now: Vec<Diagnostic> = diags
         .iter()
-        .filter(|d| current.is_enabled(&d.rule_code))
+        .filter(|d| {
+            current.is_enabled(&d.rule_code)
+                || (d.rule_code == crate::project::INLINE_SUPPRESSION
+                    && current.inline_policy().denies_any())
+        })
         .cloned()
         .collect();
     let withheld_heuristic = current.withhold_heuristic(&mut now).shown();

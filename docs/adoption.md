@@ -5,9 +5,12 @@ project root, set heki up for it
 ([Set up a repository](getting-started.md#set-up-a-repository-heki-init)):
 
 1. `uvx heki check` runs the default rules, with no configuration.
-2. `uvx heki init --contracts high` writes `heki.toml` with the walls the code already keeps that
-   are ready to turn on, and a [Ratchet baseline](#ratchet-baselines) of today's findings, so that
-   heki fails only on new ones.
+2. `uvx heki init --contracts high` writes `heki.toml` with `inline-suppressions = "report"` (so
+   new `# heki: ignore[...]` comments fail the run while existing ones enter the baseline) and up
+   to three high-confidence coarse `effect-boundaries` walls, plus a
+   [Ratchet baseline](#ratchet-baselines) of today's findings, so that heki fails only on new ones.
+   Run `heki recommend` to inspect fine-grained ownership candidates (or pass `--contracts all` to
+   enable every ready contract across all four kinds).
 
 Look over `heki.toml` before you commit it. Each wall is a decision once you keep it, and a change
 that breaks one fails the run. The [starter recipes](#starter-recipes) below are the common setups
@@ -140,9 +143,11 @@ assigns to `get_settings().debug` or appends to `get_settings().hosts` as `MUT20
 
 ### Walls for a team or a coding agent
 
-The walls the code already keeps come from `heki init --contracts high`. Declare the rest of the
+The walls the code already keeps come from `heki init --contracts high` (up to three coarse
+`effect-boundaries` contracts; `--contracts all` opts into all four kinds). Declare the rest of the
 architecture as contracts, whose reports fail the run, and give the file an owner, so that a wall
-moves only in a reviewed change:
+moves only in a reviewed change. Replace the `inline-suppressions = "report"` line that `heki init`
+wrote under `[lint]` with `[lint.inline-suppressions]` (keeping both is a duplicate TOML key):
 
 ```toml
 # heki.toml

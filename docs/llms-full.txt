@@ -17,8 +17,7 @@ heki (壁, Japanese for "wall") is a static checker for Python, written in Rust.
 rules a project sets for its own code, such as which functions may commit a database transaction
 or which modules a package may import. It follows calls across files and never runs your code.
 
-`heki init --contracts high` finds rules the code already follows, such as an attribute that only
-one module changes, and writes them into `heki.toml` as contracts for you to review. Run
+`heki init --contracts high` enables the coarse boundaries the code already follows and inline-suppression auditing in `heki.toml` for you to review (see [Getting started](https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init) for the preset details). Run
 `heki check` in CI and as a coding agent's last step, and a change that breaks a contract fails it,
 with the contract's message as the fix. Once `heki.toml` denies suppression comments, a new
 `# noqa` or `# type: ignore` fails it too.
@@ -59,8 +58,8 @@ message = "Commit only through UnitOfWork.commit()."
 [Contracts](https://heki.koxudaxi.dev/contracts/) describes every kind of contract.
 
 `heki recommend` (experimental) lists the contracts the code keeps today, with the evidence for
-each. `heki init --contracts high` writes them into `heki.toml`, enables those that are ready as
-they are, and leaves the others commented out.
+each. `heki init --contracts high` writes a lean `heki.toml` with coarse boundaries enabled and
+leaves fine-grained ownership candidates to `heki recommend`.
 
 A coding agent runs `heki check` once before it ends its turn, through a
 [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code) or the lines
@@ -78,7 +77,7 @@ it with no install, and it checks a 100,000-line project in a few seconds. Later
 and the files they reach.
 
 1. `uvx heki check` finds bugs that cross files, with no configuration. Its default rules report only [what heki establishes](https://heki.koxudaxi.dev/precision/#certifications) under its static Python model. Every report they gave on 378 packages and a holdout of 100 more was checked by hand, and none was false. So a report can fail CI, a commit, or a coding agent's turn.
-2. `uvx heki init --contracts high` writes `heki.toml` with the [walls](https://heki.koxudaxi.dev/#walls-from-the-code) the code already keeps that are ready to turn on, and a Ratchet baseline of today's reports, so that only new ones fail. Look over `heki.toml` before you commit it. Each wall is a decision once you keep it.
+2. `uvx heki init --contracts high` writes a lean `heki.toml` with coarse [walls](https://heki.koxudaxi.dev/#walls-from-the-code) the code already keeps and a Ratchet baseline of today's reports, so that only new ones fail. Look over `heki.toml` before you commit it. Each wall is a decision once you keep it.
 
 A first run on mature code often reports nothing. `heki recommend` (experimental) then lists the rules, types, and contracts that fit the project, with the evidence for each. [Getting started](https://heki.koxudaxi.dev/getting-started/) reads a diagnostic and applies a fix, and `heki check --fix` rewrites code only when it proves that the results, the calls into other code, and the changes to shared objects stay the same ([Fixes](https://heki.koxudaxi.dev/fixes/)).
 
@@ -352,7 +351,8 @@ heki-baseline.toml records 1 report(s), which heki check no longer shows:
 handler.py:4:5: EFF101 [error] `handler` runs the waiting call `time.sleep` on the event loop
 `heki check --no-baseline` shows them.
 
-heki.toml enables the 1 contract(s) the code keeps with high confidence (1 write-owners), and heki check fails on a change that breaks one. Look over them before you commit heki.toml.
+`--contracts high` enables no contract: heki recommend found no `effect-boundaries` contract the code keeps with high confidence.
+heki recommend found 1 fine-grained ownership candidate(s): run `heki recommend` to inspect them.
 heki recommend found 1 exact type suggestion group(s): `heki recommend --focus types --diff | git apply` adds the annotations (heki init changes no Python file).
 Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.
 
@@ -371,15 +371,24 @@ functions, or a person adds the test module to the contract's allowed list.
 when that takes more than a second), and writes:
 
 - `heki.toml`, or a `[tool.heki]` table at the end of `pyproject.toml`, with `target-version`
-  from `requires-python`.
-- With `--contracts high` (experimental), every contract `heki recommend` marks ready, enabled
-  with its `message`. These are the contracts the code keeps with high
-  confidence. When one of them names a module by the name the source roots `heki recommend`
-  proposes give it, `src` is enabled with them. Otherwise `src` stays commented out with the
-  other keys. The baseline holds what `heki check` reports with the configuration written.
-- The other keys `heki recommend` proposes (experimental), commented out, with the first three
-  contracts of each kind: `heki check` reports what it reported before until you remove the `#`
-  of a key. `--no-recommend` leaves them out, and skips `heki recommend`, the slower analysis.
+  from `requires-python` and `[lint]` setting `inline-suppressions = "report"` (which reports
+  `# heki: ignore[...]`, bare `# noqa`, and `# noqa` lists naming heki rules, with a commented
+  example for replacing it with `{ deny = "all" }` to also audit other-tool-only lists such as
+  `# noqa: E501` and `# type: ignore`).
+- With `--contracts high` (experimental), up to three coarse `effect-boundaries` contracts
+  `heki recommend` marks ready, enabled with their `message`. These are the coarse boundary
+  contracts the code keeps with high confidence. Fine-grained ownership candidates
+  (`write-owners`, `read-owners`, `call-owners`) are left out of `heki.toml` by default; the
+  summary points to `heki recommend` to inspect them, and `--contracts all` opts into enabling
+  every ready contract across all four kinds. When an enabled contract names a module by the name
+  the source roots `heki recommend` proposes give it, `src` is enabled with them. Otherwise `src`
+  stays commented out with the other keys. The baseline holds what `heki check` reports with the
+  configuration written, including any pre-existing `# heki: ignore[...]` comments.
+- The other coarse keys `heki recommend` proposes (experimental), commented out, with up to three
+  `effect-boundaries` candidates: those commented keys change nothing until you remove their `#`.
+  (The `[lint]` `inline-suppressions = "report"` audit above is active immediately.)
+  `--no-recommend` leaves the recommended keys out, and skips `heki recommend`, the slower
+  analysis.
 - `heki-baseline.toml` and the `baseline` key, when `heki check` reports something now, so that
   only new reports fail. The summary lists the reports it records once, those that fail a run
   first, up to ten and a count of the rest. `heki check --no-baseline` shows them all. A file
@@ -394,17 +403,18 @@ when that takes more than a second), and writes:
   that a second run does not add it again. A `CLAUDE.md` with an `@AGENTS.md` line reads the
   section there.
 
-Without `--contracts`, the last question asks whether to enable those contracts, and Enter keeps
-them commented out:
+Without `--contracts`, the last question asks whether to enable those high-confidence coarse
+`effect-boundaries` contracts, and Enter keeps them commented out:
 
 ```text
-Enable the 1 contract(s) the code keeps with high confidence (1 write-owners), so that heki check fails on a change that breaks one? [y/N]
+Enable the 1 contract(s) the code keeps with high confidence (1 effect-boundaries), so that heki check fails on a change that breaks one? [y/N]
 ```
 
 It is asked only when `heki recommend` found such a contract. When one of them needs the `src`
-it proposes, the question names it, as `src` is enabled with them. `--contracts high` answers it with yes, and
-`--contracts commented` with no. After a no, the summary names `heki init --force --contracts high`,
-which writes them enabled. When there is none, `--contracts high` enables nothing, and the summary
+it proposes, the question names it, as `src` is enabled with them. `--contracts high` answers it with yes,
+`--contracts all` enables every ready contract across all four kinds, and
+`--contracts commented` answers it with no. After a no, the summary names `heki init --force --contracts high`,
+which writes the coarse contracts enabled. When there is none, `--contracts high` enables nothing, and the summary
 says so.
 
 `heki init` runs and imports no project code and changes no Python file: when `heki recommend` finds
@@ -474,9 +484,9 @@ Code heki cannot see into (no report either way)
 
 `total` only reads `prices`, so its annotation can say so. heki's catalog doesn't say what
 `stripe.Charge.create` does, so heki reports nothing through it. If the call waits on the
-network, `EFF101` would report it in `async def checkout`. Only `app.store` writes `Order.items`,
-so the report ends with the keys that make that a contract, the one `heki init --contracts high`
-enables.
+network, `EFF101` would report it in `async def checkout`. Only `app.store` writes `Order.items`, so the report ends with the keys that make that a contract,
+which `heki init --contracts all` enables (the default coarse preset leaves fine-grained ownership
+contracts in `heki recommend`).
 
 See [Configuration Advice](https://heki.koxudaxi.dev/recommend/) for the whole report. To adopt heki in a repository,
 start from the [starter recipes](https://heki.koxudaxi.dev/adoption/#starter-recipes).
@@ -675,9 +685,12 @@ project root, set heki up for it
 ([Set up a repository](https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init)):
 
 1. `uvx heki check` runs the default rules, with no configuration.
-2. `uvx heki init --contracts high` writes `heki.toml` with the walls the code already keeps that
-   are ready to turn on, and a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) of today's findings, so that
-   heki fails only on new ones.
+2. `uvx heki init --contracts high` writes `heki.toml` with `inline-suppressions = "report"` (so
+   new `# heki: ignore[...]` comments fail the run while existing ones enter the baseline) and up
+   to three high-confidence coarse `effect-boundaries` walls, plus a
+   [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) of today's findings, so that heki fails only on new ones.
+   Run `heki recommend` to inspect fine-grained ownership candidates (or pass `--contracts all` to
+   enable every ready contract across all four kinds).
 
 Look over `heki.toml` before you commit it. Each wall is a decision once you keep it, and a change
 that breaks one fails the run. The [starter recipes](https://heki.koxudaxi.dev/adoption/#starter-recipes) below are the common setups
@@ -810,9 +823,11 @@ assigns to `get_settings().debug` or appends to `get_settings().hosts` as `MUT20
 
 ### Walls for a team or a coding agent
 
-The walls the code already keeps come from `heki init --contracts high`. Declare the rest of the
+The walls the code already keeps come from `heki init --contracts high` (up to three coarse
+`effect-boundaries` contracts; `--contracts all` opts into all four kinds). Declare the rest of the
 architecture as contracts, whose reports fail the run, and give the file an owner, so that a wall
-moves only in a reviewed change:
+moves only in a reviewed change. Replace the `inline-suppressions = "report"` line that `heki init`
+wrote under `[lint]` with `[lint.inline-suppressions]` (keeping both is a duplicate TOML key):
 
 ```toml
 # heki.toml
@@ -2471,9 +2486,11 @@ Three layers carry the checks, and only the last one is written by hand:
 3. A dedicated `heki.toml` holds the core boundaries the team wants enforced, and nothing else.
 
 A contract list nobody can review stops protecting anything. Keep a wall when breaking it is a
-decision for the maintainers. `heki init --contracts high` enables the walls the code keeps with
-high confidence, so look over them before the commit, and delete a table that guards nothing the
-maintainers want kept.
+decision for the maintainers. `heki init --contracts high` enables up to three coarse
+`effect-boundaries` walls the code keeps with high confidence (and sets
+`inline-suppressions = "report"` to audit `# heki: ignore[...]` comments), leaving fine-grained
+ownership candidates to `heki recommend` (or `--contracts all`). Look over `heki.toml` before the
+commit, and delete a table that guards nothing the maintainers want kept.
 
 ### Draft walls over legacy code
 
@@ -2485,14 +2502,15 @@ the architecture. Declare the wall the team wants, and record what already cross
 a new one fails at once.
 
 [`heki init --contracts high`](https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init) (experimental)
-takes the candidates as they are, but only those the code keeps with high confidence, and only
-when someone chooses it with the option or a `y` at its last question. `--yes` leaves them
-commented out. So does a `write-owners` table that allows no writer after its object is built,
-since it gathers every attribute no code changes today. Each enabled table is a decision once it
-is kept, moved in a reviewed change like any other. A test that needs the state a contract keeps
-to its owners reads it through their functions, or a person adds the test module to the
-contract's allowed list. The comment above the enabled tables in `heki.toml` says so, and no
-report's `help` does, because an agent follows a `help` word for word.
+takes up to three coarse `effect-boundaries` candidates that the code keeps with high confidence,
+and only when someone chooses it with the option or a `y` at its last question. `--yes` leaves them
+commented out. Fine-grained ownership contracts (`write-owners`, `read-owners`, `call-owners`)
+stay out of `heki.toml` by default so the file stays reviewable; inspect them with `heki recommend`
+or opt in with `--contracts all`. Each enabled table is a decision once it is kept, moved in a
+reviewed change like any other. A test that needs the state a contract keeps to its owners reads it
+through their functions, or a person adds the test module to the contract's allowed list. The
+comment above the enabled tables in `heki.toml` says so, and no report's `help` does, because an
+agent follows a `help` word for word.
 
 The old violations go to the baseline file, which `CODEOWNERS` protects, not to inline comments.
 An agent copies the suppression comments it sees into new code, and silences a linter or a type
@@ -2598,7 +2616,9 @@ against them. Replace `app` with your package.
 
     Look over `heki.toml` before you commit it. Each enabled table is a decision once you keep it.
 
-2. Add the walls the team wants beyond those to `heki.toml`. Their reports fail the run.
+2. Add the walls the team wants beyond those to `heki.toml`, and replace the
+   `inline-suppressions = "report"` line that `heki init` wrote under `[lint]` with
+   `[lint.inline-suppressions]` (keeping both is a duplicate TOML key). Their reports fail the run.
    heki reads the first of `heki.toml`, `.heki.toml`, and `pyproject.toml` it finds and does not
    merge them: a project that already has `[tool.heki]` in `pyproject.toml` must move every
    setting into `heki.toml` (without the `tool.heki` prefix), or they stop applying:
@@ -11413,15 +11433,15 @@ Options:
           [possible values: heki.toml, pyproject.toml]
 
       --recommend
-          Run `heki recommend` and add the keys it proposes to the configuration, commented out (the default): `heki check` reports what it did before until you remove the `#` of a key
+          Run `heki recommend` and add the coarse keys it proposes to the configuration, commented out (the default): those commented keys change nothing until you remove their `#`. The `[lint]` table enabling `inline-suppressions = "report"` is still written either way
 
       --no-recommend
           Do not run `heki recommend`, which takes longer than `heki check` on a large project
 
       --contracts <WHICH>
-          Experimental: `high` writes the contracts `heki recommend` finds the code keeps with high confidence enabled, with their `message`, so that `heki check` fails on a change that breaks one, and the other keys commented out. When one of them names a module by the name the source roots `heki recommend` proposes give it, `src` is enabled with them, and the baseline is of what `heki check` reports with the configuration written. `commented` (the default answer) comments them out too. Without it, `heki init` asks when there are such contracts
+          Experimental: `high` writes up to 3 coarse `effect-boundaries` contracts `heki recommend` finds the code keeps with high confidence enabled, with their `message`, so that `heki check` fails on a change that breaks one, and leaves fine-grained ownership contracts out (inspect them with `heki recommend`). `all` enables every ready contract across all four contract kinds (`write-owners`, `read-owners`, `call-owners`, `effect-boundaries`) and comments out the other keys. When an enabled contract names a module by the name the source roots `heki recommend` proposes give it, `src` is enabled with them, and the baseline is of what `heki check` reports with the configuration written. `commented` (the default answer) comments out up to 3 coarse `effect-boundaries` candidates. Without it, `heki init` asks when there are high-confidence coarse contracts
           
-          [possible values: commented, high]
+          [possible values: commented, high, all]
 
       --baseline
           When `heki check` reports something now, record it in the Ratchet baseline `heki-baseline.toml` and set `baseline`, so that only new reports fail
@@ -11473,7 +11493,7 @@ Examples:
   heki init
       answer a few questions, then write the configuration and what the answers chose
   heki init --contracts high
-      the same, with the contracts the code keeps with high confidence enabled, so that `heki check` fails on a change that breaks one
+      the same, with up to 3 high-confidence coarse `effect-boundaries` contracts enabled, so that `heki check` fails on a change that breaks one
   heki init --yes --dry-run
       show what the default answers would write, and write nothing
   heki init --yes --skill claude-code --agents-md

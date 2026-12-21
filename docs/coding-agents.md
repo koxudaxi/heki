@@ -345,9 +345,11 @@ Three layers carry the checks, and only the last one is written by hand:
 3. A dedicated `heki.toml` holds the core boundaries the team wants enforced, and nothing else.
 
 A contract list nobody can review stops protecting anything. Keep a wall when breaking it is a
-decision for the maintainers. `heki init --contracts high` enables the walls the code keeps with
-high confidence, so look over them before the commit, and delete a table that guards nothing the
-maintainers want kept.
+decision for the maintainers. `heki init --contracts high` enables up to three coarse
+`effect-boundaries` walls the code keeps with high confidence (and sets
+`inline-suppressions = "report"` to audit `# heki: ignore[...]` comments), leaving fine-grained
+ownership candidates to `heki recommend` (or `--contracts all`). Look over `heki.toml` before the
+commit, and delete a table that guards nothing the maintainers want kept.
 
 ### Draft walls over legacy code
 
@@ -359,14 +361,15 @@ the architecture. Declare the wall the team wants, and record what already cross
 a new one fails at once.
 
 [`heki init --contracts high`](getting-started.md#set-up-a-repository-heki-init) (experimental)
-takes the candidates as they are, but only those the code keeps with high confidence, and only
-when someone chooses it with the option or a `y` at its last question. `--yes` leaves them
-commented out. So does a `write-owners` table that allows no writer after its object is built,
-since it gathers every attribute no code changes today. Each enabled table is a decision once it
-is kept, moved in a reviewed change like any other. A test that needs the state a contract keeps
-to its owners reads it through their functions, or a person adds the test module to the
-contract's allowed list. The comment above the enabled tables in `heki.toml` says so, and no
-report's `help` does, because an agent follows a `help` word for word.
+takes up to three coarse `effect-boundaries` candidates that the code keeps with high confidence,
+and only when someone chooses it with the option or a `y` at its last question. `--yes` leaves them
+commented out. Fine-grained ownership contracts (`write-owners`, `read-owners`, `call-owners`)
+stay out of `heki.toml` by default so the file stays reviewable; inspect them with `heki recommend`
+or opt in with `--contracts all`. Each enabled table is a decision once it is kept, moved in a
+reviewed change like any other. A test that needs the state a contract keeps to its owners reads it
+through their functions, or a person adds the test module to the contract's allowed list. The
+comment above the enabled tables in `heki.toml` says so, and no report's `help` does, because an
+agent follows a `help` word for word.
 
 The old violations go to the baseline file, which `CODEOWNERS` protects, not to inline comments.
 An agent copies the suppression comments it sees into new code, and silences a linter or a type
@@ -472,7 +475,9 @@ against them. Replace `app` with your package.
 
     Look over `heki.toml` before you commit it. Each enabled table is a decision once you keep it.
 
-2. Add the walls the team wants beyond those to `heki.toml`. Their reports fail the run.
+2. Add the walls the team wants beyond those to `heki.toml`, and replace the
+   `inline-suppressions = "report"` line that `heki init` wrote under `[lint]` with
+   `[lint.inline-suppressions]` (keeping both is a duplicate TOML key). Their reports fail the run.
    heki reads the first of `heki.toml`, `.heki.toml`, and `pyproject.toml` it finds and does not
    merge them: a project that already has `[tool.heki]` in `pyproject.toml` must move every
    setting into `heki.toml` (without the `tool.heki` prefix), or they stop applying:
