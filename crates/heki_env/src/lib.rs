@@ -14,6 +14,7 @@ pub mod problem;
 mod published;
 mod pytest_settings;
 pub mod regex;
+mod ruff;
 mod schema;
 mod selector;
 mod stdlib;
@@ -1710,12 +1711,12 @@ impl ConfigLayout {
                 message: cause.message().to_owned(),
             }
         };
-        let config = match self {
+        let mut config = match self {
             Self::PyProject => {
                 let wrapper: PyProjectWrapper = toml::from_str(text).map_err(toml_error)?;
                 let workspaces = wrapper.workspaces(path);
                 let table: toml::Table = toml::from_str(text).map_err(toml_error)?;
-                HekiConfig {
+                let mut cfg = HekiConfig {
                     requires_python: wrapper.requires_python(),
                     project_name: wrapper.project_name(),
                     workspaces,
@@ -1723,32 +1724,25 @@ impl ConfigLayout {
                     build: Some(Build::of(&table, hatch_toml(path).as_ref())),
                     configured: wrapper.tool.heki.is_some(),
                     ..wrapper.tool.heki.unwrap_or_default()
-                }
-                .with_source_roots(path)
+                };
+                ruff::inherit_excludes(&mut cfg, &table);
+                cfg.with_source_roots(path)
             }
             Self::TopLevel => {
-                let cfg: HekiConfig = toml::from_str(text).map_err(toml_error)?;
+                let mut cfg: HekiConfig = toml::from_str(text).map_err(toml_error)?;
                 let pyproject = root.join("pyproject.toml");
-                let project_metadata = project_pyproject(&pyproject)?;
-                HekiConfig {
-                    requires_python: (project_metadata.as_ref())
-                        .and_then(|(wrapper, _)| wrapper.requires_python()),
-                    project_name: project_metadata
-                        .as_ref()
-                        .and_then(|(wrapper, _)| wrapper.project_name()),
-                    declared: project_metadata
-                        .as_ref()
-                        .and_then(|(_, table)| Declared::of(table)),
-                    build: (project_metadata.as_ref())
-                        .map(|(_, table)| Build::of(table, hatch_toml(&pyproject).as_ref())),
-                    workspaces: (project_metadata
-                        .map(|(wrapper, _)| wrapper)
-                        .unwrap_or_default())
-                    .workspaces(&pyproject),
-                    configured: true,
-                    ..cfg
+                if let Some((w, t)) = project_pyproject(&pyproject)? {
+                    ruff::inherit_excludes(&mut cfg, &t);
+                    cfg.requires_python = w.requires_python();
+                    cfg.project_name = w.project_name();
+                    cfg.declared = Declared::of(&t);
+                    cfg.build = Some(Build::of(&t, hatch_toml(&pyproject).as_ref()));
+                    cfg.workspaces = w.workspaces(&pyproject);
+                } else {
+                    cfg.workspaces = PyProjectWrapper::default().workspaces(&pyproject);
                 }
-                .with_source_roots(path)
+                cfg.configured = true;
+                cfg.with_source_roots(path)
             }
         }?;
         inline_suppressions::check(&config.lint, self, path, text, doc.as_table())?;
@@ -1762,10 +1756,8 @@ impl ConfigLayout {
             group: None,
             reason: None,
         };
-        Ok(HekiConfig {
-            src_places: self.src_lines(doc, text).into_iter().map(place).collect(),
-            ..config
-        })
+        config.src_places = self.src_lines(doc, text).into_iter().map(place).collect();
+        Ok(config)
     }
 
     /// The line of each entry of the `src` setting in `text`.
