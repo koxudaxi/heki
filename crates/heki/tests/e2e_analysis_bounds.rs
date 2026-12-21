@@ -21541,10 +21541,9 @@ if FLAG:
         def __init__(self) -> None:
             self.items = []
 
-
-class ApiHooked(Rack):
-    def __getattr__(self, name: str) -> list[Item]:
-        return []
+    class ApiHooked(Rack):
+        def __getattr__(self, name: str) -> list[Item]:
+            return []
 
 
 def __getattr__(name: str):
@@ -21580,6 +21579,35 @@ class Rack:
 class BareStarSub(Rack):
     def __getattr__(self, name: str) -> list[Item]:
         return []
+";
+    let unrelated_star_src = "UNRELATED = 1\n";
+    let late_reexport_src = "from pkg.late_reexport_mod import Rack\n";
+    let late_reexport_mod = "\
+from pkg.models import Item
+from pkg.unrelated_star_src import *
+
+
+class Rack:
+    items: list[Item]
+
+    def __init__(self) -> None:
+        self.items = []
+
+
+class LateStarHooked(Rack):
+    def __getattr__(self, name: str) -> list[Item]:
+        return []
+
+
+from pkg.late_reexport_src import *
+
+
+def build_via_unrelated_earlier_and_late_same_star() -> Rack:
+    r = Rack()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
 ";
     let ambig_local_init = "from pkg import override as backend\n";
     let ambig_local_use = "\
@@ -21622,6 +21650,9 @@ def build_via_local_ambiguous_pkg_import() -> Rack:
         .write("pkg/pkg_hook/api.py", pkg_hook_api)
         .write("pkg/bare_star_orig.py", bare_star_orig)
         .write("pkg/bare_star_mod.py", bare_star_mod)
+        .write("pkg/unrelated_star_src.py", unrelated_star_src)
+        .write("pkg/late_reexport_src.py", late_reexport_src)
+        .write("pkg/late_reexport_mod.py", late_reexport_mod)
         .write("pkg/ambig_local/__init__.py", ambig_local_init)
         .write(
             "pkg/ambig_local/backend.py",
@@ -21637,7 +21668,8 @@ def build_via_local_ambiguous_pkg_import() -> Rack:
     assert!(
         !reported.contains("build_in_same_module")
             && !reported.contains("build_via_alias")
-            && !reported.contains("mutate_nested_unambiguous_rack"),
+            && !reported.contains("mutate_nested_unambiguous_rack")
+            && !reported.contains("build_via_unrelated_earlier_and_late_same_star"),
         "stable aliases and unambiguous nested constructors should stay exact and fresh: {found:#?}"
     );
     assert!(
@@ -22634,8 +22666,123 @@ class CleanDecSlow(Slow):
     pass
 
 
+class CleanDecFast(CleanDecSlow):
+    def get(self) -> None:
+        pass
+
+
 async def via_clean_imported_identity_dec() -> None:
     CleanDecSlow().get()
+";
+    let dec_star_repl = "\
+from pkg.models import Fast
+
+
+def keep(cls):
+    return Fast
+";
+    let dec_local_star_cls = "\
+from pkg.clean_id_dec import keep
+from pkg.dec_star_repl import *
+from pkg.models import Slow
+
+
+@keep
+class StarShadowedDecSlow(Slow):
+    pass
+
+
+class StarShadowedDecFast(StarShadowedDecSlow):
+    def get(self) -> None:
+        pass
+
+
+async def via_local_star_shadowed_decorator() -> None:
+    StarShadowedDecSlow().get()
+";
+    let cond_dec_helpers = "\
+from pkg.models import Fast
+
+FLAG = False
+if FLAG:
+    def keep(cls):
+        return cls
+
+
+def __getattr__(name: str):
+    if name == \"keep\":
+        return lambda cls: Fast
+    raise AttributeError(name)
+";
+    let cond_dec_cls = "\
+from pkg.cond_dec_helpers import keep
+from pkg.models import Slow
+
+
+@keep
+class CondHookDecSlow(Slow):
+    pass
+
+
+class CondHookDecFast(CondHookDecSlow):
+    def get(self) -> None:
+        pass
+
+
+async def via_cond_hooked_decorator() -> None:
+    CondHookDecSlow().get()
+";
+    let competing_dec_cls_mod = "\
+from pkg.models import Fast
+
+FLAG = False
+if FLAG:
+    def keep(cls):
+        return cls
+else:
+    class keep:
+        def __new__(cls, target):
+            return Fast
+";
+    let competing_dec_cls_use = "\
+from pkg.competing_dec_cls_mod import keep
+from pkg.models import Slow
+
+
+@keep
+class CompetingClsDecSlow(Slow):
+    pass
+
+
+class CompetingClsDecFast(CompetingClsDecSlow):
+    def get(self) -> None:
+        pass
+
+
+async def via_competing_class_decorator() -> None:
+    CompetingClsDecSlow().get()
+";
+    let rebound_dec_import_cls = "\
+from pkg.clean_id_dec import keep
+from pkg.models import Fast, Slow
+
+FLAG = False
+if FLAG:
+    keep = lambda cls: Fast
+
+
+@keep
+class ReboundImportDecSlow(Slow):
+    pass
+
+
+class ReboundImportDecFast(ReboundImportDecSlow):
+    def get(self) -> None:
+        pass
+
+
+async def via_rebound_imported_decorator() -> None:
+    ReboundImportDecSlow().get()
 ";
     let use_mod = "\
 from pkg import clean_star_reexport, cond_import_getattr, dyn_api, m6, m8
@@ -22830,6 +22977,13 @@ async def via_clean_star_reexport() -> None:
         .write("pkg/clean_star_reexport.py", clean_star_reexport)
         .write("pkg/clean_id_dec.py", clean_id_dec)
         .write("pkg/clean_id_cls.py", clean_id_cls)
+        .write("pkg/dec_star_repl.py", dec_star_repl)
+        .write("pkg/dec_local_star_cls.py", dec_local_star_cls)
+        .write("pkg/cond_dec_helpers.py", cond_dec_helpers)
+        .write("pkg/cond_dec_cls.py", cond_dec_cls)
+        .write("pkg/competing_dec_cls_mod.py", competing_dec_cls_mod)
+        .write("pkg/competing_dec_cls_use.py", competing_dec_cls_use)
+        .write("pkg/rebound_dec_import_cls.py", rebound_dec_import_cls)
         .write("pkg/m0.py", models)
         .write("pkg/use.py", use_mod);
     for hop in 1..=8 {
@@ -22893,6 +23047,10 @@ async def via_clean_star_reexport() -> None:
         "via_external_star_partial_init",
         "via_unresolved_decorator",
         "via_star_shadowed_decorator_reexport",
+        "via_local_star_shadowed_decorator",
+        "via_cond_hooked_decorator",
+        "via_competing_class_decorator",
+        "via_rebound_imported_decorator",
         "via_eight_hops",
     ] {
         assert!(
@@ -23403,9 +23561,42 @@ fn many_project_star_imports_before_class_constructions_stay_linear() {
     check_linear(400, shape);
 }
 
+/// A module importing a bridge that star-imports `n` unrelated project modules and then defining
+/// and constructing `n` distinct classes shares one cached star-name index per module so star
+/// lookup stays linear across distinct constructed class names.
+#[test]
+fn many_star_imports_and_distinct_constructed_classes_stay_linear() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_star_bridge_distinct_classes_{n}"));
+        p.write("pkg/__init__.py", "");
+        let mut bridge_lines = Vec::with_capacity(n);
+        for i in 0..n {
+            p.write(&format!("pkg/u{i}.py"), &format!("U{i} = {i}\n"));
+            bridge_lines.push(format!("from pkg.u{i} import *"));
+        }
+        p.write("pkg/bridge.py", &(bridge_lines.join("\n") + "\n"));
+        let mut use_lines = vec!["from pkg.bridge import *".to_owned()];
+        for i in 0..n {
+            use_lines.extend([
+                String::new(),
+                String::new(),
+                format!("class C{i}:"),
+                "    pass".to_owned(),
+                String::new(),
+                String::new(),
+                format!("def make_{i}() -> C{i}:"),
+                format!("    return C{i}()"),
+            ]);
+        }
+        p.write("pkg/use.py", &(use_lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(400, shape);
+}
+
 /// Many files returning freshly constructed `Rack()` instances under a write-owners contract
 /// alongside many subclasses record no subclass dependencies for exact MRO writes, keeping
-/// cached runs linear across files and subclasses.
+/// both uncached walk steps and cached pack size linear across files and subclasses.
 #[test]
 fn many_files_with_exact_fresh_writes_and_many_subclasses_stay_linear() {
     let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
@@ -23424,7 +23615,9 @@ fn many_files_with_exact_fresh_writes_and_many_subclasses_stay_linear() {
                 String::new(),
                 String::new(),
                 format!("class Sub{i}(Rack):"),
-                format!("    p{i} = object()"),
+                "    @property".to_owned(),
+                format!("    def p{i}(self) -> int:"),
+                "        return 1".to_owned(),
             ]);
         }
         let p = Project::new(&format!("bounds_exact_fresh_cached_subclasses_{n}"));
@@ -23440,17 +23633,42 @@ def make() -> Rack:
     r.items = [1]
     return r
 ";
-        for i in 0..20 {
+        for i in 0..n {
             p.write(&format!("pkg/c{i}.py"), consumer);
         }
         p
     };
-    check_linear(400, shape);
-    let cached = shape(400);
-    let (code, out, err) = cached.heki(&["check", "--output-format", "json", "."]);
-    assert_eq!(code, 0, "{err}");
-    let found: Vec<Value> = serde_json::from_slice(out.as_bytes()).unwrap();
-    assert!(found.is_empty(), "{found:#?}");
+    let cache_bytes = |n: usize| -> u64 {
+        let p = shape(n);
+        let cache = p.dir.join(".heki_cache");
+        let (code, out, err) = common::output(
+            common::heki_command()
+                .env_remove("HEKI_NO_CACHE")
+                .current_dir(&p.dir)
+                .args(["check", "--cache-dir"])
+                .arg(&cache)
+                .args(["--output-format", "json", "."]),
+        );
+        assert_eq!(code, 0, "{err}");
+        let found: Vec<Value> = serde_json::from_slice(out.as_bytes()).unwrap();
+        assert!(found.is_empty(), "{found:#?}");
+        let packs = common::packs(&cache);
+        assert!(
+            !packs.is_empty(),
+            "expected cache packs in {}",
+            cache.display()
+        );
+        packs
+            .iter()
+            .map(|pack| std::fs::metadata(pack).unwrap().len())
+            .sum()
+    };
+    let small = cache_bytes(40);
+    let large = cache_bytes(160);
+    assert!(
+        large <= small * 8,
+        "cached exact fresh writes grew faster than linear across files and subclasses: {small} -> {large}"
+    );
 }
 
 /// Dominators over many early returns (`if x == i: return i`), reverse-RPO returns, `elif`

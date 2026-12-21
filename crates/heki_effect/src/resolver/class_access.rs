@@ -4,6 +4,7 @@
 //! `ProjectDecls`.
 
 use std::cell::OnceCell;
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use heki_ast::Span;
@@ -242,7 +243,7 @@ pub(super) enum AttrReadKey {
     ClassOwnBlocked(String),
     ClassWriteFacts(String),
     ExactWriteFacts(String),
-    ModuleExternalStar(String),
+    ModuleStarNames(String),
     MergedBlocked(Box<[String]>),
 }
 
@@ -431,7 +432,7 @@ impl ProjectDecls {
             ClassRead::DirectImport | ClassRead::ImportedAttr => true,
         };
         let earlier_star = (self.is_maybe_unbound(m, rest) || self.is_after_hook(m, rest))
-            && self.star_may_serve(m, rest);
+            && self.earlier_star_may_serve(m, rest);
         (!nested_in_class && !earlier_star && !(external_read && self.getattr_may_serve(m, rest)))
             .then_some(found.name)
     }
@@ -493,23 +494,127 @@ impl ProjectDecls {
         })
     }
 
-    /// Whether `m` has any star import from a module outside the project, cached per module in
-    /// `self.attr_reads` so repeated constructor checks never rescan `m.star_imports`.
-    fn has_external_star(&self, module: &str, stars: &[String]) -> bool {
-        let key = AttrReadKey::ModuleExternalStar(module.to_owned());
-        self.kept(&self.attr_reads, key, || KeptAttrRead {
-            flag: stars.iter().any(|s| self.module(s).is_none()),
-            ..KeptAttrRead::default()
+    /// All names that `m`'s transitive star imports may bind (`flag = true` when an external,
+    /// unread, or over-depth/over-budget star source may bind any name), cached once per module
+    /// so repeated star-binding queries across distinct class names never rescan `m.star_imports`.
+    fn module_star_names(&self, m: &ModuleDecls) -> KeptAttrRead {
+        const STAR_NAME_CAP: usize = 4_096;
+        let key = AttrReadKey::ModuleStarNames(m.module_name.clone());
+        self.kept(&self.attr_reads, key, || {
+            let mut visited: FxHashSet<String> = FxHashSet::from_iter([m.module_name.clone()]);
+            let mut queue: VecDeque<(String, usize)> = m
+                .star_imports
+                .as_deref()
+                .into_iter()
+                .flatten()
+                .map(|s| (s.clone(), 1))
+                .collect();
+            let mut names: Vec<String> = Vec::new();
+            let mut open = false;
+            while let Some((src, depth)) = queue.pop_front() {
+                if !visited.insert(src.clone()) {
+                    continue;
+                }
+                let Some(s) = self.module(&src).filter(|s| !s.unread) else {
+                    open = true;
+                    break;
+                };
+                if let Some(exports) = s.exports.as_deref() {
+                    names.extend(exports.iter().cloned());
+                } else {
+                    let allow_private = s.binds("__all__");
+                    let keep =
+                        |n: &&String| !n.contains('.') && (allow_private || !n.starts_with('_'));
+                    names.extend(
+                        s.imports
+                            .keys()
+                            .chain(s.aliases.keys())
+                            .chain(s.classes.keys())
+                            .chain(s.functions.keys())
+                            .chain(
+                                s.unknown_globals
+                                    .iter()
+                                    .filter(|n| !s.type_checking_only.contains(*n)),
+                            )
+                            .filter(keep)
+                            .cloned(),
+                    );
+                    if let Some(nested) = s.star_imports.as_deref() {
+                        if depth >= super::MAX_STAR_IMPORT_DEPTH {
+                            open = true;
+                            break;
+                        }
+                        queue.extend(nested.iter().map(|n| (n.clone(), depth + 1)));
+                    }
+                }
+                if names.len() > STAR_NAME_CAP {
+                    open = true;
+                    break;
+                }
+            }
+            if open {
+                return KeptAttrRead {
+                    flag: true,
+                    ..KeptAttrRead::default()
+                };
+            }
+            names.sort();
+            names.dedup();
+            KeptAttrRead {
+                names: names.into(),
+                ..KeptAttrRead::default()
+            }
         })
-        .flag
     }
 
     /// Whether any star import of `m` (external or project) may supply `name`.
     fn star_may_serve(&self, m: &ModuleDecls, name: &str) -> bool {
-        m.star_imports.as_deref().is_some_and(|stars| {
-            self.has_external_star(&m.module_name, stars)
-                || !matches!(self.stars_binding(m, name), StarBinding::Unbound)
-        })
+        if m.star_imports.is_none() {
+            return false;
+        }
+        let indexed = self.module_star_names(m);
+        indexed.flag
+            || (indexed
+                .names
+                .binary_search_by(|s| s.as_str().cmp(name))
+                .is_ok()
+                && !matches!(self.stars_binding(m, name), StarBinding::Unbound))
+    }
+
+    /// Whether a star import of `m` that can run before `name` is bound (any star import when
+    /// `name` may stay unbound; otherwise only those preceding `m.late_stars[name]`) may supply
+    /// `name`. Later star imports are checked separately by `late_star_binding`.
+    fn earlier_star_may_serve(&self, m: &ModuleDecls, name: &str) -> bool {
+        let Some(stars) = m.star_imports.as_deref() else {
+            return false;
+        };
+        let indexed = self.module_star_names(m);
+        if !indexed.flag
+            && indexed
+                .names
+                .binary_search_by(|s| s.as_str().cmp(name))
+                .is_err()
+        {
+            return false;
+        }
+        let earlier = if self.is_maybe_unbound(m, name) {
+            stars
+        } else {
+            let stop = m
+                .late_stars
+                .as_deref()
+                .and_then(|l| l.get(name))
+                .map_or(stars.len(), |&from| (from as usize).min(stars.len()));
+            &stars[..stop]
+        };
+        if earlier.is_empty() {
+            return false;
+        }
+        let mut held = FxHashMap::from_iter([(m.module_name.clone(), super::Holds::No)]);
+        !matches!(
+            self.sources_bind(earlier, name, &mut held, 0),
+            (StarBinding::Unbound, false)
+        )
     }
 
     /// Whether an external read of `name` on `m` may observe a module-level `__getattr__` (own or
@@ -538,35 +643,46 @@ impl ProjectDecls {
     }
 
     /// Whether any class along the canonical `class`'s MRO carries an unresolved decorator or a
-    /// project decorator whose static binding cannot be proven to return its first parameter
-    /// unchanged: rejects unresolved/conditional decorators, replacement functions, decorator
-    /// factories, project methods / `@staticmethod` decorators, shadowed/star-rebound re-exports,
-    /// module aliases, and rebound decorators. Known external decorators (such as `@dataclass` or
-    /// `@typing.final`) are allowed under R1.
+    /// project decorator whose direct static binding cannot be proven to return its first
+    /// parameter unchanged: rejects unresolved/conditional decorators, replacement functions,
+    /// decorator factories, project methods / `@staticmethod` decorators, decorators in modules
+    /// with star imports or rebound imports, competing class definitions, assignment aliases,
+    /// cross-module `__getattr__` hooks or ambiguous submodule prefixes, and rebound decorators.
+    /// Known external decorators (such as `@dataclass` or `@typing.final`) are allowed under R1.
     pub(super) fn has_unproven_class_decorator(&self, class: &str, asker: Asker) -> bool {
         self.mro(class).iter().any(|c| {
+            let cm = self.split_module(c).map(|(cm, _)| cm);
             self.class(c).is_some_and(|decl| {
                 decl.unresolved_decorator
                     || decl.decorators.iter().any(|d| {
-                        let Some(found) = (!d.head.is_empty())
-                            .then(|| self.follow(&d.head, Chase::Exact(asker, true)))
-                            .flatten()
-                        else {
-                            return true;
-                        };
-                        let Some((m, q)) = self.split_module(&found.name) else {
-                            return false;
-                        };
-                        let proven_identity = !d.called
-                            && !m.type_checking_functions.contains(q)
-                            && !m.aliases.contains_key(q)
-                            && !m.alias_paths.contains_key(q)
-                            && !(found.name != d.head && self.getattr_may_serve(m, q))
-                            && self.holds_definition(&found.name, asker)
-                            && m.functions.get(q).is_some_and(|f| {
-                                !f.is_method && f.returns_param == Some((0, None))
-                            });
-                        !proven_identity
+                        d.head.is_empty()
+                            || self.split_module(&d.head).is_some_and(|(m, q)| {
+                                let defining_open = cm.is_some_and(|cm| {
+                                    cm.star_imports.is_some()
+                                        || cm.binds_unnamed
+                                        || cm.rebound_by_statement.is_some()
+                                        || cm.rebound_imports.is_some()
+                                });
+                                let cross_module =
+                                    cm.is_none_or(|cm| cm.module_name != m.module_name);
+                                let proven_identity = !d.called
+                                    && !defining_open
+                                    && m.star_imports.is_none()
+                                    && !m.binds_unnamed
+                                    && m.rebound_by_statement.is_none()
+                                    && !m.type_checking_functions.contains(q)
+                                    && !m.classes.contains_key(q)
+                                    && !m.aliases.contains_key(q)
+                                    && !m.alias_paths.contains_key(q)
+                                    && !(cross_module
+                                        && (m.binds("__getattr__")
+                                            || self.ambiguous_submodule_prefix(&d.head)))
+                                    && self.holds_definition(&d.head, asker)
+                                    && m.functions.get(q).is_some_and(|f| {
+                                        !f.is_method && f.returns_param == Some((0, None))
+                                    });
+                                !proven_identity
+                            })
                     })
             })
         })
@@ -1128,6 +1244,92 @@ mod tests {
         // Exact write facts stay on the canonical MRO and record no subclass dependencies.
         let (_, exact_reads) = project.record(|| project.exact_write_facts("m.Large0", |_| false));
         let (_, open_reads) = project.record(|| project.class_write_facts("m.Large0", |_| false));
-        assert!(exact_reads.hashes.len() < open_reads.hashes.len());
+        let sub_key = super::super::key_hash(super::KeyKind::Subclasses, "m.Large0");
+        let child_key = super::super::key_hash(super::KeyKind::ClassFact, "m.Sub0");
+        assert!(!exact_reads.hashes.contains(&sub_key));
+        assert!(!exact_reads.hashes.contains(&child_key));
+        assert!(open_reads.hashes.contains(&sub_key));
+        assert!(open_reads.hashes.contains(&child_key));
+    }
+
+    #[test]
+    fn module_star_names_handles_exports_cycles_unread_depth_and_cap() {
+        let mut mods = Vec::new();
+        // Explicit `__all__` export list + cycle back to importer.
+        mods.push(ModuleDecls {
+            module_name: "exp_src".to_owned(),
+            exports: Some(Box::new(["ONLY".to_owned()])),
+            ..ModuleDecls::default()
+        });
+        mods.push(ModuleDecls {
+            module_name: "cyc_a".to_owned(),
+            star_imports: Some(Box::new(["cyc_b".to_owned(), "exp_src".to_owned()])),
+            late_stars: Some(Box::new([("ONLY".to_owned(), 0)].into())),
+            ..ModuleDecls::default()
+        });
+        mods.push(ModuleDecls {
+            module_name: "cyc_b".to_owned(),
+            star_imports: Some(Box::new(["cyc_a".to_owned()])),
+            ..ModuleDecls::default()
+        });
+        // Unread star source marks the index open.
+        mods.push(ModuleDecls {
+            module_name: "unread_src".to_owned(),
+            unread: true,
+            ..ModuleDecls::default()
+        });
+        mods.push(ModuleDecls {
+            module_name: "unread_imp".to_owned(),
+            star_imports: Some(Box::new(["unread_src".to_owned()])),
+            ..ModuleDecls::default()
+        });
+        // Star chain exceeding `MAX_STAR_IMPORT_DEPTH` marks the index open.
+        let depth_len = super::super::MAX_STAR_IMPORT_DEPTH + 2;
+        for i in 0..depth_len {
+            mods.push(ModuleDecls {
+                module_name: format!("d{i}"),
+                star_imports: (i + 1 < depth_len)
+                    .then(|| Box::new([format!("d{}", i + 1)]) as Box<[String]>),
+                ..ModuleDecls::default()
+            });
+        }
+        // Star source exceeding `STAR_NAME_CAP` marks the index open.
+        let mut big = ModuleDecls {
+            module_name: "big_src".to_owned(),
+            ..ModuleDecls::default()
+        };
+        for i in 0..4_200 {
+            big.unknown_globals.insert(format!("G{i}"));
+        }
+        mods.push(big);
+        mods.push(ModuleDecls {
+            module_name: "big_imp".to_owned(),
+            star_imports: Some(Box::new(["big_src".to_owned()])),
+            ..ModuleDecls::default()
+        });
+        let project = ProjectDecls::new(mods);
+
+        let cyc_a = project.module("cyc_a").unwrap();
+        let cyc_idx = project.module_star_names(cyc_a);
+        assert!(!cyc_idx.flag);
+        assert_eq!(cyc_idx.names.as_ref(), &["ONLY".to_owned()]);
+        // `late_stars["ONLY"] == 0` leaves no earlier star imports to scan.
+        assert!(!project.earlier_star_may_serve(cyc_a, "ONLY"));
+
+        assert!(
+            project
+                .module_star_names(project.module("unread_imp").unwrap())
+                .flag
+        );
+        assert!(
+            project
+                .module_star_names(project.module("d0").unwrap())
+                .flag
+        );
+        assert!(
+            project
+                .module_star_names(project.module("big_imp").unwrap())
+                .flag
+        );
     }
 }
