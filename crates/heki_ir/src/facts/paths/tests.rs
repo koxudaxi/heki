@@ -792,3 +792,17 @@ def never(db):
     assert_eq!(any_of(src, "never", &["db.left"]), yes);
     assert_eq!(any_of(src, "one_side", &["db.missing"]), no);
 }
+
+#[test]
+fn every_path_passes_falls_back_to_all_edges_dominators_past_budget() {
+    let src = "def f(flag):\n    if flag:\n        return 1\n    return 2\n";
+    let ir = build(src);
+    let f = ir.functions.iter().find(|f| f.name == "f").unwrap();
+    let ix = FnIndex::new(f, &ir.constants);
+    let spent = Budget::of_function("every_path_passes_test", f);
+    spent.spend();
+    let entry = BlockId(0);
+    let last = BlockId((f.blocks.len() - 1) as u32);
+    assert!(ix.every_path_passes(entry, last, Some(&spent)));
+    assert!(!ix.every_path_passes(last, entry, Some(&spent)));
+}
