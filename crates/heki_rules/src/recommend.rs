@@ -494,6 +494,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     }
     // One index at a time: the trials build their own. (A partial move would keep it until the
     // end of the function.)
+    let callees_before = discovery.index.resolved_callee_fingerprints();
     let Indexed {
         project,
         index,
@@ -562,7 +563,8 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         let mut generated = generated;
         let read = |index: &ProjectIndex, kb: &EffectiveEcosystemKb| {
             if !renamed_then.is_empty() {
-                reaching_renamed = index.callers_reaching_modules(&renamed_then, decls.decls());
+                reaching_renamed =
+                    index.callers_with_changed_callees(&callees_before, &renamed_then);
             }
             generated.read_members(index, kb)
         };

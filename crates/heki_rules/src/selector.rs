@@ -599,8 +599,9 @@ impl FunctionKeys {
         let mut literal_modules = FxHashSet::default();
         let mut glob_modules = Vec::new();
         for module in &table.modules {
-            if module.contains(['*', '?', '[', '{']) {
-                glob_modules.push(NamePart::new(module, module, context)?);
+            let part = NamePart::new(module, module, context)?;
+            if module.contains(['*', '?', '[', ']', '{', '}', '\\']) {
+                glob_modules.push(part);
             } else {
                 literal_modules.insert(module.clone());
             }
@@ -795,12 +796,15 @@ impl FunctionSelector {
         self.selects_as(project, key, &key.module)
     }
 
-    /// Whether the table selects `key` (whose declarations are recorded under `key.module`) when
-    /// its module is named `module`.
-    pub(crate) fn selects_as(&self, project: &ProjectDecls, key: &FuncKey, module: &str) -> bool {
-        if !self.within(key, |k| self.keys.hold_as(project, k, module)) {
-            return false;
-        }
+    /// Returns `(selected, exclude_matches)` for `key` (whose declarations are under
+    /// `key.module`) when its module is named `module`. Comparing `exclude_matches` catches
+    /// exclusions that start or stop matching even when the final selection stays `false`.
+    pub(crate) fn selection_state_as(
+        &self,
+        project: &ProjectDecls,
+        key: &FuncKey,
+        module: &str,
+    ) -> (bool, Vec<bool>) {
         let pattern_key = if module == key.module {
             None
         } else {
@@ -826,7 +830,16 @@ impl FunctionSelector {
             };
             judged.push(named && !node.exclude.iter().any(|(_, e)| judged[*e]));
         }
-        !self.excluded(&judged)
+        let selected =
+            self.within(key, |k| self.keys.hold_as(project, k, module)) && !self.excluded(&judged);
+        let excluded: Vec<bool> = self.exclude.iter().map(|(_, e)| judged[*e]).collect();
+        (selected, excluded)
+    }
+
+    /// Whether the table selects `key` (whose declarations are recorded under `key.module`) when
+    /// its module is named `module`.
+    pub(crate) fn selects_as(&self, project: &ProjectDecls, key: &FuncKey, module: &str) -> bool {
+        self.selection_state_as(project, key, module).0
     }
 
     /// Whether an `exclude` entry of the table selects the function `judged` is of.

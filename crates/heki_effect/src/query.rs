@@ -531,33 +531,55 @@ impl ProjectIndex {
         self.reaching_any(unresolved)
     }
 
-    /// The functions outside `modules` whose calls or module-scope imports reach, transitively,
-    /// any module in `modules` (including re-exports imported from one of those modules).
-    pub fn callers_reaching_modules(
+    /// Compact fingerprint of each function's resolved project callees, keyed by `(file, qualname)`
+    /// so entries stay stable when `src` renames modules.
+    pub fn resolved_callee_fingerprints(
         &self,
+    ) -> FxHashMap<(std::path::PathBuf, String), (usize, u64)> {
+        let mut out = FxHashMap::default();
+        for (path, file) in &self.files {
+            let mut by_caller: FxHashMap<&str, Vec<(&std::path::Path, &str)>> =
+                FxHashMap::default();
+            for site in &file.call_sites {
+                for callee in site.project_callees() {
+                    if let Some(callee_path) = self.func_files.get(&callee.callee) {
+                        by_caller
+                            .entry(site.caller.qualname.as_str())
+                            .or_default()
+                            .push((callee_path.as_path(), callee.callee.qualname.as_str()));
+                    }
+                }
+            }
+            for (qualname, mut callees) in by_caller {
+                callees.sort_unstable();
+                callees.dedup();
+                let mut hasher = rustc_hash::FxHasher::default();
+                std::hash::Hash::hash(&callees, &mut hasher);
+                out.insert(
+                    (path.clone(), qualname.to_owned()),
+                    (callees.len(), std::hash::Hasher::finish(&hasher)),
+                );
+            }
+        }
+        out
+    }
+
+    /// Functions outside `modules` whose resolved project callees changed compared to `before`,
+    /// including their transitive callers.
+    pub fn callers_with_changed_callees(
+        &self,
+        before: &FxHashMap<(std::path::PathBuf, String), (usize, u64)>,
         modules: &FxHashSet<&str>,
-        decls: &crate::ProjectDecls,
     ) -> Vec<FuncKey> {
-        let imports_target = |module: &str| {
-            let Some(decl) = decls.module(module) else {
-                return false;
-            };
-            decl.imports.values().any(|fqn| {
-                modules.contains(fqn.as_str())
-                    || fqn
-                        .rsplit_once('.')
-                        .is_some_and(|(owner, _)| modules.contains(owner))
-            })
-        };
-        let importing_modules: FxHashSet<&str> = self
-            .func_files
-            .keys()
-            .map(|func| func.module.as_str())
-            .filter(|module| imports_target(module))
-            .collect();
-        let starts = self.func_files.keys().filter(|func| {
-            modules.contains(func.module.as_str())
-                || importing_modules.contains(func.module.as_str())
+        let after = self.resolved_callee_fingerprints();
+        let starts = self.func_files.iter().filter_map(|(func, path)| {
+            if modules.contains(func.module.as_str()) {
+                return None;
+            }
+            let key = (path.clone(), func.qualname.clone());
+            let prev = before.get(&key).copied().unwrap_or((0, 0));
+            let next = after.get(&key).copied().unwrap_or((0, 0));
+            (prev != next).then_some(func)
         });
         self.reaching_any(starts)
             .into_iter()

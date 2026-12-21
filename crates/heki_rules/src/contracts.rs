@@ -1278,9 +1278,9 @@ impl ConfiguredName<'_> {
                     module: now.to_owned(),
                     qualname: q.to_owned(),
                 };
-                let was = selector.selects(decls, &key);
-                let will = selector.selects_as(decls, &key, then);
-                (was != will).then_some((q, was))
+                let was = selector.selection_state_as(decls, &key, now);
+                let will = selector.selection_state_as(decls, &key, then);
+                (was != will).then_some((q, was.0))
             });
         }
         let named = |module: &str, q: &str| read(pattern, &format!("{module}.{q}"), q);
@@ -1329,6 +1329,13 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
                         crate::selector::FunctionSelector::new(table, key),
                         DottedPattern::new("*", key),
                     ) {
+                        let nested = key == "scopes"
+                            || !matches!(key, "invalidators" | "producers" | "ends-at");
+                        let selector = if nested {
+                            selector.covering_nested()
+                        } else {
+                            selector
+                        };
                         out.push(ConfiguredName {
                             kind,
                             contract,

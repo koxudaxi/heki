@@ -2583,6 +2583,121 @@ fn unrelated_same_name_function_in_backend_does_not_enable_src() {
 }
 
 #[test]
+fn exclusion_in_table_selector_keeps_required_src() {
+    let p = Project::new("init_table_exclusion_src");
+    let source = repo_root().join("tests/sample_service");
+    for (rel, bytes) in files(&source) {
+        if rel.starts_with("app/") {
+            p.write(
+                &format!("backend/{rel}"),
+                &String::from_utf8(bytes).unwrap(),
+            );
+        } else {
+            p.write(&rel, &String::from_utf8(bytes).unwrap());
+        }
+    }
+    p.write("backend/prices/__init__.py", "");
+    p.write(
+        "backend/prices/pricing.py",
+        "def p0() -> int:\n    return 0\n\n\ndef p1() -> int:\n    return 1\n\n\n\
+         def p2() -> int:\n    return 2\n\n\nasync def serve() -> int:\n    return p0()\n",
+    );
+    p.write(
+        "backend/prices/settings.py",
+        "import time\n\ntime.sleep(1)\n",
+    );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(config.contains("\nsrc = [\"backend\"]\n"), "{config}");
+    assert!(config.contains("prices.settings.<module>"), "{config}");
+    assert_eq!(concise(&p), (0, String::new()));
+}
+
+#[test]
+fn namespace_reexport_keeps_required_src_on_contracts_high() {
+    let p = Project::new("init_namespace_reexport_src");
+    p.write("shared.py", "def count() -> int:\n    return 0\n");
+    p.write("backend/app/store.py", "from shared import count\n");
+    p.write(
+        "pricing.py",
+        "import app.store\n\n\ndef price_0() -> int:\n    return app.store.count()\n\n\n\
+         def price_1() -> int:\n    return 1\n\n\ndef price_2() -> int:\n    return 2\n\n\n\
+         async def serve() -> int:\n    return app.store.count()\n",
+    );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(config.contains("\nsrc = [\"backend\"]\n"), "{config}");
+    p.write(
+        "shared.py",
+        "import time\n\n\ndef count() -> int:\n    time.sleep(1)\n    return 0\n",
+    );
+    let (code, stdout) = concise(&p);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("EFF201"), "{stdout}");
+}
+
+#[test]
+fn nested_exclude_in_table_selector_allows_source_root() {
+    let p = Project::new("init_nested_exclude_src");
+    p.write(
+        "app.py",
+        "class C:\n    def run(self) -> int:\n        return 1\n",
+    );
+    p.write(
+        "backend/helper.py",
+        "class C:\n    def run(self) -> int:\n        return 1\n",
+    );
+    p.write(
+        "backend/main.py",
+        "from helper import C\n\n\ndef use() -> int:\n    return C().run()\n",
+    );
+    p.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"nested\"\nscopes = [{ modules = [\"app\", \"backend.helper\"], names = [\"*.run\"], exclude = [\"C\"] }]\nforbid = [\"blocking\"]\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let src = rec["config"]["src"]
+        .as_array()
+        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
+    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
+}
+
+#[test]
+fn unrelated_import_in_sibling_function_does_not_enable_src() {
+    let p = backend_project("init_unrelated_sibling_import");
+    let pricing = p.read("backend/pricing.py");
+    std::fs::remove_file(p.dir.join("backend/pricing.py")).unwrap();
+    p.write("helper.py", "from config.env import load\n\n\ndef count() -> int:\n    return 0\n\n\ndef bootstrap() -> dict:\n    return load()\n");
+    p.write(
+        "pricing.py",
+        &format!(
+            "from helper import count\n\n{}",
+            pricing.replace("return 0", "return count()")
+        ),
+    );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-baseline", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    let text = p.read("heki.toml");
+    assert!(text.contains("\n# src = [\"backend\"]\n"), "{text}");
+}
+
+#[test]
+fn invalid_module_glob_without_opening_char_is_rejected() {
+    let p = Project::new("init_invalid_module_glob");
+    p.write("app.py", "def f() -> int:\n    return 1\n");
+    p.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"bad\"\nscopes = [{ modules = [\"app\", \"bad}\"] }]\nforbid = [\"blocking\"]\n",
+    );
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 2, "{stderr}");
+}
+
+#[test]
 fn table_selector_is_compared_as_a_whole_for_source_roots() {
     let p = Project::new("init_table_selector_whole_compare");
     p.write("backend/helper.py", "def other() -> int:\n    return 1\n");
