@@ -290,6 +290,8 @@ struct State {
     deleted: FxHashSet<PathBuf>,
     /// Debounce tokens per document.
     generation: FxHashMap<PathBuf, u64>,
+    /// Documents with a `didChange` edit still waiting for its debounce delay.
+    debouncing: BTreeSet<PathBuf>,
 }
 
 /// The folder whose diagnostics `path` shows: the innermost of `folders` whose project has it.
@@ -584,6 +586,29 @@ impl State {
         pubs
     }
 
+    /// Cancel any pending debounced analysis of `path`.
+    fn clear_debounce(&mut self, path: &Path) {
+        if self.debouncing.remove(path) {
+            *self.generation.entry(path.to_path_buf()).or_default() += 1;
+        }
+    }
+
+    /// Analyze every document still waiting for its debounce delay (other than those `skip`
+    /// names) so their summaries enter the index before a save, watched-file change, or close.
+    fn flush_debouncing(&mut self, skip: impl Fn(&Path) -> bool, loaded: &[usize]) -> Vec<Publish> {
+        let mut pubs = Vec::new();
+        for path in std::mem::take(&mut self.debouncing) {
+            *self.generation.entry(path.clone()).or_default() += 1;
+            if skip(&path) {
+                continue;
+            }
+            if let Some(text) = self.docs.get(&path).map(|d| d.text.clone()) {
+                pubs.extend(self.reanalyze_except(&path, &text, loaded));
+            }
+        }
+        pubs
+    }
+
     /// A document was saved: the folders whose module layout the save switched are loaded
     /// again, the others re-analyze it, then every queued file.
     fn saved(&mut self, path: &Path) -> (Vec<Publish>, Vec<Log>) {
@@ -599,6 +624,7 @@ impl State {
         let Some(text) = self.text_of(path) else {
             return (pubs, errors);
         };
+        pubs.extend(self.flush_debouncing(|p| p == path, &loaded));
         pubs.extend(self.reanalyze_except(path, &text, &loaded));
         self.note_data_directories();
         pubs.extend(self.flush_pending());
@@ -639,17 +665,27 @@ impl State {
             pubs.extend(p);
             errors.extend(e);
         }
-        for (path, typ) in changes {
-            let folders: Vec<usize> = (0..self.folders.len())
-                .filter(|i| !loaded.contains(i) && self.folders[*i].accepts(&path))
-                .collect();
-            // An open document's text is the file's until it is closed (`State::closed`), also
-            // when the file leaves the disk.
-            if folders.is_empty()
-                || (typ == FileChangeType::DELETED && self.docs.contains_key(&path))
-            {
-                continue;
-            }
+        let active: Vec<(PathBuf, Vec<usize>)> = changes
+            .into_iter()
+            .filter_map(|(path, typ)| {
+                let folders: Vec<usize> = (0..self.folders.len())
+                    .filter(|i| !loaded.contains(i) && self.folders[*i].accepts(&path))
+                    .collect();
+                // An open document's text is the file's until it is closed (`State::closed`), also
+                // when the file leaves the disk.
+                if folders.is_empty()
+                    || (typ == FileChangeType::DELETED && self.docs.contains_key(&path))
+                {
+                    return None;
+                }
+                Some((path, folders))
+            })
+            .collect();
+        if !active.is_empty() {
+            let changing: FxHashSet<&Path> = active.iter().map(|(p, _)| p.as_path()).collect();
+            pubs.extend(self.flush_debouncing(|p| changing.contains(p), &loaded));
+        }
+        for (path, folders) in active {
             match self.source_of(&path) {
                 Source::Text(text) => pubs.extend(self.reanalyze_except(&path, &text, &loaded)),
                 gone_or_unreadable => {
@@ -827,6 +863,7 @@ impl State {
             }
         }
         if queued {
+            pubs.extend(self.flush_debouncing(|_| false, &[]));
             self.note_data_directories();
             pubs.extend(self.flush_pending());
         }
@@ -1298,14 +1335,18 @@ impl LanguageServer for Backend {
         };
         // Documents change in message order (a `didChange` or `didClose` right after this one
         // applies after it); only the analysis runs later, on the document as it is then.
-        lock(&self.state).docs.insert(
-            path.clone(),
-            Doc {
-                uri: params.text_document.uri,
-                text: params.text_document.text,
-                version: params.text_document.version,
-            },
-        );
+        {
+            let mut st = lock(&self.state);
+            st.clear_debounce(&path);
+            st.docs.insert(
+                path.clone(),
+                Doc {
+                    uri: params.text_document.uri,
+                    text: params.text_document.text,
+                    version: params.text_document.version,
+                },
+            );
+        }
         let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
             let text = st.docs.get(&path).map(|d| d.text.clone());
             let p = text.and_then(|text| st.reanalyze(&path, &text));
@@ -1332,6 +1373,7 @@ impl LanguageServer for Backend {
                 doc.text = change.text;
             }
             doc.version = params.text_document.version;
+            st.debouncing.insert(path.clone());
             let g = st.generation.entry(path.clone()).or_default();
             *g += 1;
             *g
@@ -1344,6 +1386,7 @@ impl LanguageServer for Backend {
                 if st.generation.get(&path) != Some(&generation) {
                     return (Vec::new(), Vec::new());
                 }
+                st.debouncing.remove(&path);
                 let Some(text) = st.docs.get(&path).map(|d| d.text.clone()) else {
                     return (Vec::new(), Vec::new());
                 };
@@ -1401,7 +1444,11 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return;
         };
-        let was_open = lock(&self.state).docs.remove(&path).is_some();
+        let was_open = {
+            let mut st = lock(&self.state);
+            st.clear_debounce(&path);
+            st.docs.remove(&path).is_some()
+        };
         let uri = params.text_document.uri;
         let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
             st.closed(&path, uri, was_open)
