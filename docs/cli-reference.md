@@ -101,6 +101,12 @@ Options:
       --touched <FILE>...
           Show and fail on only the diagnostics in one of these files or with a hop of their call chain (`related`) in one, such as the files a commit or a pull request changed, and let `--fix` and `--diff` rewrite only these files; the analysis still covers PATHS (put PATHS before the option). With a baseline, every Ratchet regression is shown, wherever it is; without one, a note counts the diagnostics that would fail the run and are not shown. A configuration file (`pyproject.toml`, `heki.toml`, a file its `include` lists, the `pyproject.toml` of a workspace member, the baseline) or an ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any level) shows every diagnostic. Another TOML file is passed over, and another path that is not an analyzed file is named in a warning (an error with `--unmatched-paths error`)
 
+      --since <REF>
+          Check only code added or modified since git REF (for example `origin/main` or `HEAD~1`), plus untracked Python files. The analysis still covers PATHS for cross-file soundness, while reported findings are filtered to added/modified lines, touched functions, and call-chain hops introduced by the diff. Inline suppression comments (`# heki: ignore`, `# noqa`, `# type: ignore`, ...) introduced on added/modified lines are denied by default unless the configuration explicitly sets `lint.inline-suppressions = "allow"`
+
+      --show-parse-errors
+          Show every individual `invalid-syntax` diagnostic in text output even when more than five files fail to parse or decode (by default, larger bursts are collapsed into a 1-line summary)
+
       --select <SELECT>
           Comma-separated rule codes, prefixes, or slugs to enable
 
@@ -242,6 +248,8 @@ Examples:
       choose the rules for one run
   heki check --touched app/users.py app/api.py
       analyze the project, report only what touches the two files (pre-commit, a pull request)
+  heki check --since origin/main
+      check only code added or modified since `origin/main` and block new inline suppressions on diff lines
   heki check --diff
       show the fixes heki proves safe; `--fix` applies them
   heki check --baseline heki-baseline.toml --update-baseline
