@@ -496,3 +496,905 @@ fn a_table_changed_through_another_name_gives_no_exact_report() {
         assert_eq!(exact > 0, certainty == "exact", "{name}: {diags:#?}");
     }
 }
+
+/// The classes of the objects the rules below read, and the contracts naming one.
+const ITEM_CLASSES: &str = r#"import copy
+import threading
+from dataclasses import dataclass, field
+from functools import cached_property
+
+
+class Job:
+    limit = 3
+
+    def __init__(self):
+        self.n = 0
+
+    @cached_property
+    def total(self):
+        return self.n + 1
+
+    def go(self):
+        self.n += 1
+
+
+@dataclass(frozen=True)
+class Config:
+    tags: list[str] = field(default_factory=list)
+
+
+MISSING = object()
+
+
+@dataclass
+class Field:
+    default: object = MISSING
+
+
+def has_default(f: Field):
+    return f.default is not MISSING
+
+
+def poke(job):
+    job.n = 3
+
+
+class Tag:
+    def __eq__(self, other):
+        return self is other
+
+
+async def step():
+    pass
+"#;
+
+/// A table of such objects, which its module hands on.
+const ITEMS: &str = r#"
+
+ITEMS = {
+    "job": Job(),
+    "job_class": Job,
+    "config": Config(),
+    "field": Field(),
+    "names": ["a"],
+    "lock": threading.Lock(),
+    "tag": Tag(),
+    "name": "a",
+}
+
+
+def items():
+    return ITEMS
+"#;
+
+const OWNERS: &str = r#"[project]
+name = "t"
+
+[[tool.heki.write-owners]]
+name = "writers"
+targets = ["model.Job.n", "model.Job.limit"]
+allowed-writers = ["model.Job.*"]
+
+[[tool.heki.read-owners]]
+name = "readers"
+targets = ["model.Job.n"]
+allowed-readers = ["model.*"]
+
+[[tool.heki.call-owners]]
+name = "callers"
+targets = ["model.Job"]
+allowed-callers = ["model.*"]
+"#;
+
+/// What a rule reports of an object heki knows it reports of one that is a candidate, an item of a
+/// table its module hands on, as a heuristic report. A property value a `__getattribute__` may replace is open for more than its
+/// class, so the rules that ask which object it is, the contracts among them, leave it out.
+#[test]
+fn a_rule_reports_of_a_candidate_what_it_reports_of_a_known_object() {
+    let source = |hook: &str| {
+        format!(
+            r#"import copy
+import threading
+
+from model import Config, Field, Job, Tag, has_default, poke, step
+
+
+class Shop:
+    def {hook}(self, name):
+        return super().__getattribute__(name)
+
+    @property
+    def job(self) -> Job:
+        return self._job
+
+    @property
+    def job_class(self) -> type[Job]:
+        return self._job_class
+
+    @property
+    def config(self) -> Config:
+        return self._config
+
+    @property
+    def field(self) -> Field:
+        return self._field
+
+    @property
+    def names(self) -> list[str]:
+        return self._names
+
+    @property
+    def lock(self) -> threading.Lock:
+        return self._lock
+
+    @property
+    def tag(self) -> Tag:
+        return self._tag
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+
+def mut108(shop: Shop):
+    shop.config.tags.append("a")
+
+
+def mut111(shop: Shop):
+    return shop.job.total
+
+
+def mut118(shop: Shop):
+    return has_default(copy.deepcopy(shop.field))
+
+
+def mut119(shop: Shop):
+    shop.names.copy().append("a")
+
+
+def mut201(shop: Shop):
+    shop.job.n = 3
+
+
+def mut201_through_a_helper(shop: Shop):
+    poke(shop.job)
+
+
+def mut201_of_the_class(shop: Shop):
+    shop.job_class.limit = 4
+
+
+def mut203(shop: Shop):
+    return shop.job.n
+
+
+def mut204(shop: Shop):
+    return shop.job_class()
+
+
+def opt111(shops: list[Shop]):
+    tags = []
+    for shop in shops:
+        tag = shop.tag
+        if tag not in tags:
+            tags.append(tag)
+    return tags
+
+
+def opt111_of_names(shops: list[Shop]):
+    names = []
+    for shop in shops:
+        name = shop.name
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def opt112(shop: Shop, names):
+    return [shop.names.index(name) for name in names]
+
+
+async def eff106(shop: Shop):
+    with shop.lock:
+        await step()
+"#
+        )
+    };
+    let mut candidate = source("get").replace("from model import ", "from model import ITEMS, ");
+    // The longer names first: `shop.job_class` before `shop.job`.
+    for name in [
+        "job_class",
+        "job",
+        "config",
+        "field",
+        "names",
+        "name",
+        "lock",
+        "tag",
+    ] {
+        candidate = candidate.replace(&format!("shop.{name}"), &format!("ITEMS[\"{name}\"]"));
+    }
+    let p = Project::new("rules_of_candidates");
+    p.write("pyproject.toml", OWNERS)
+        .write("model.py", &format!("{ITEM_CLASSES}{ITEMS}"))
+        .write("known.py", &source("get"))
+        .write("candidate.py", &candidate)
+        .write("hooked.py", &source("__getattribute__"));
+    let select = "MUT108,MUT111,MUT118,MUT119,MUT201,MUT203,MUT204,OPT111,OPT112,EFF106";
+    let (_, stdout, stderr) = p.check(&["--select", select, "--output-format", "json"]);
+    let diags: Vec<Value> = serde_json::from_str(&stdout).expect(&stderr);
+    let of = |path: &str| -> Vec<(&str, &str)> {
+        (diags.iter().filter(|d| d["path"] == path))
+            .map(|d| {
+                let function = d["qualname"].as_str().unwrap();
+                let rule = d["rule_code"].as_str().unwrap();
+                assert!(function.starts_with(&rule.to_lowercase()), "{d:#}");
+                (function, d["certainty"].as_str().unwrap())
+            })
+            .collect()
+    };
+    let known = of("known.py");
+    assert_eq!(known.len(), 13, "{known:#?}");
+    let all: Vec<_> = known.iter().map(|(f, _)| (*f, "heuristic")).collect();
+    assert_eq!(of("candidate.py"), all);
+    let hooked = [
+        "mut119",
+        "mut204",
+        "opt111",
+        "opt111_of_names",
+        "opt112",
+        "eff106",
+    ];
+    let hooked = hooked.map(|f| (f, "heuristic"));
+    assert_eq!(of("hooked.py"), hooked);
+    // A candidate warns of objects that do not hash, and does not say that objects do.
+    let advice = |function: &str, path: &str, says: &str| {
+        (diags.iter())
+            .filter(|d| d["path"] == path && d["qualname"] == function)
+            .any(|d| d["help"].as_str().unwrap().contains(says))
+    };
+    for (function, says, of_candidate) in [
+        ("opt111", "no `set` can hold", true),
+        ("opt111_of_names", "are `str` instances", false),
+    ] {
+        assert!(advice(function, "known.py", says), "{function}");
+        assert_eq!(advice(function, "hooked.py", says), of_candidate);
+        assert_eq!(advice(function, "candidate.py", says), of_candidate);
+    }
+}
+
+/// The certainties of the `EFF101` reports of each module of `modules` (a name, its source, and
+/// the source of a module importing it as `reg`), checked as one project.
+fn certainties_of_tables(project: &str, modules: &[(&str, String, &str)]) -> Vec<Vec<String>> {
+    let p = Project::new(project);
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    for (name, source, other) in modules {
+        p.write(&format!("reg_{name}.py"), source).write(
+            &format!("app_{name}.py"),
+            &format!("import reg_{name} as reg\n\n\ndef put(table):\n    table[\"run\"] = print\n\n\n{other}\n"),
+        );
+    }
+    let (code, stdout, stderr) = p.check(&["--select", "EFF101", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let of = |name: &str| {
+        let path = format!("reg_{name}.py");
+        (diags.iter().filter(|d| d["path"] == path.as_str()))
+            .map(|d| d["certainty"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    modules.iter().map(|(name, ..)| of(name)).collect()
+}
+
+const SLOW: &str = "import sys\nimport time\nfrom types import MappingProxyType\n\n\ndef slow():\n    time.sleep(0.3)\n\n\n";
+
+/// A table its own module or another one hands to code heki does not follow, which may put
+/// another function into it: what is read out of it is one candidate, so the report stays and is
+/// heuristic. A use that only reads the table, and a change heki reads itself, leave it exact.
+#[test]
+fn a_table_handed_on_gives_no_exact_report() {
+    let table = "HANDLERS = {\"run\": slow}\n";
+    let main = "\n\nasync def main():\n    HANDLERS[\"run\"]()\n";
+    let own = |more: &str| format!("{SLOW}{table}{more}{main}");
+    let bound = |binding: &str| format!("{SLOW}{binding}{main}");
+    // More functions than one joined item type keeps as candidates.
+    let others: String = (0..12)
+        .map(|i| format!("def f{i}():\n    pass\n\n\n"))
+        .collect();
+    let entries: String = (0..12).map(|i| format!("\"k{i}\": f{i}, ")).collect();
+    let merges: String = (0..40)
+        .map(|i| format!("HANDLERS = HANDLERS if len(sys.argv) > {i} else {{\"run\": slow}}\n"))
+        .collect();
+    let handed_on = [
+        (
+            "class_attr",
+            own("\n\nclass R:\n    handlers = HANDLERS\n"),
+            "",
+        ),
+        (
+            "inst_attr",
+            own("\n\nclass R:\n    def __init__(self):\n        self.handlers = HANDLERS\n"),
+            "",
+        ),
+        (
+            "ctor_arg",
+            own(
+                "\n\nclass R:\n    def __init__(self, handlers):\n        self.handlers = handlers\n\n\nregistry = R(HANDLERS)\n",
+            ),
+            "",
+        ),
+        (
+            "returned",
+            own("\n\ndef handlers():\n    return HANDLERS\n"),
+            "",
+        ),
+        (
+            "own_passed",
+            own(
+                "\n\ndef put(table):\n    table[\"run\"] = print\n\n\ndef fill():\n    put(HANDLERS)\n",
+            ),
+            "",
+        ),
+        ("in_list", own("\nALL = [HANDLERS]\n"), ""),
+        ("in_dict", own("\nALL = {\"a\": HANDLERS}\n"), ""),
+        (
+            "func_global",
+            own(
+                "\n_shared = None\n\n\ndef expose():\n    global _shared\n    _shared = HANDLERS\n",
+            ),
+            "",
+        ),
+        (
+            "default_arg",
+            own("\n\ndef register(f, table=HANDLERS):\n    table[\"run\"] = f\n"),
+            "",
+        ),
+        ("bound_method", own("\nupdate = HANDLERS.update\n"), ""),
+        (
+            "yielded",
+            own("\n\ndef handlers():\n    yield HANDLERS\n"),
+            "",
+        ),
+        (
+            "self_import",
+            format!(
+                "import reg_self_import as me\n{SLOW}{table}\n\ndef handlers():\n    return me.HANDLERS\n{main}"
+            ),
+            "",
+        ),
+        (
+            "copied",
+            bound(
+                "_BASE = {\"run\": slow}\nHANDLERS = _BASE.copy()\n\n\ndef handlers():\n    return HANDLERS\n",
+            ),
+            "",
+        ),
+        (
+            "shown",
+            bound(
+                "_d = {\"run\": slow}\nHANDLERS = MappingProxyType(_d)\n\n\ndef handlers():\n    return _d\n",
+            ),
+            "",
+        ),
+        (
+            "choice",
+            bound("HANDLERS = {\"run\": slow}\nOTHER = HANDLERS if sys.argv else {}\n"),
+            "reg.OTHER[\"run\"] = print",
+        ),
+        (
+            "two_names",
+            bound("_BASE = {\"run\": slow}\nHANDLERS = OTHER = _BASE.copy()\n"),
+            "reg.OTHER[\"run\"] = print",
+        ),
+        (
+            "bound_there",
+            bound(
+                "HANDLERS = OTHER = {\"run\": slow}\n\n\ndef reset():\n    global HANDLERS, OTHER\n    HANDLERS = OTHER = {\"run\": slow}\n",
+            ),
+            "",
+        ),
+        (
+            "bound_returned",
+            bound(
+                "HANDLERS = {\"run\": slow}\n\n\ndef reset():\n    global HANDLERS\n    table = {\"run\": slow}\n    HANDLERS = table\n    return table\n",
+            ),
+            "",
+        ),
+        ("passed", own(""), "put(reg.HANDLERS)"),
+        (
+            "from_passed",
+            own(""),
+            "from reg_from_passed import HANDLERS\n\nput(HANDLERS)",
+        ),
+        (
+            "star_passed",
+            own(""),
+            "from reg_star_passed import *\n\nput(HANDLERS)",
+        ),
+        (
+            "star_changed",
+            own(""),
+            "from reg_star_changed import *\n\nHANDLERS[\"run\"] = print",
+        ),
+        (
+            "star_maybe",
+            own("\n__all__ = [name for name in dir() if name.isupper()]\n"),
+            "from reg_star_maybe import *\n\nput(HANDLERS)",
+        ),
+        // More objects than heki lists for one name.
+        (
+            "many",
+            bound(&format!("HANDLERS = {{\"run\": slow}}\n{merges}")),
+            "",
+        ),
+        ("held", own(""), "class R:\n    handlers = reg.HANDLERS"),
+        (
+            "other_entry",
+            bound("HANDLERS = {\"run\": print, \"live\": slow}\n"),
+            "put(reg.HANDLERS)",
+        ),
+        (
+            "twelve",
+            format!(
+                "{SLOW}{others}HANDLERS = {{\"run\": slow, {entries}}}\n\n\ndef handlers():\n    return HANDLERS\n{main}"
+            ),
+            "",
+        ),
+    ];
+    let read = [
+        (
+            "read",
+            own(
+                "\n\ndef names():\n    return sorted(HANDLERS), len(HANDLERS), \"run\" in HANDLERS, {**HANDLERS}\n",
+            ),
+            "print(*reg.HANDLERS, len(reg.HANDLERS), [k for k in reg.HANDLERS])",
+        ),
+        (
+            "item",
+            own("\n\ndef find(name):\n    return HANDLERS.get(name) or HANDLERS[name]\n"),
+            "put({\"a\": reg.HANDLERS[\"run\"]})",
+        ),
+        (
+            "stored",
+            own("\n\ndef register():\n    HANDLERS[\"b\"] = slow\n    HANDLERS.update(c=slow)\n"),
+            "",
+        ),
+        ("same_added", own(""), "reg.HANDLERS[\"b\"] = reg.slow"),
+        (
+            "same_added_by_two_names",
+            bound("HANDLERS = OTHER = {\"run\": slow}\n"),
+            "reg.HANDLERS[\"b\"] = reg.slow\nreg.OTHER[\"c\"] = reg.slow",
+        ),
+        (
+            "generator",
+            own(
+                "\n\ndef known(rows):\n    return all(HANDLERS.get(name) is not None for name, _ in rows)\n",
+            ),
+            "",
+        ),
+        (
+            "in_place",
+            bound("HANDLERS = {\"run\": slow}\nHANDLERS |= {\"b\": slow}\n"),
+            "",
+        ),
+        (
+            "rebound_there",
+            own("\n\ndef reset():\n    global HANDLERS\n    HANDLERS = {\"run\": slow}\n"),
+            "",
+        ),
+        (
+            "either",
+            bound("HANDLERS = {\"run\": slow} if sys.argv else {\"run\": slow, \"b\": slow}\n"),
+            "",
+        ),
+        (
+            "proxy",
+            bound(
+                "HANDLERS = MappingProxyType({\"run\": slow})\n\n\ndef handlers():\n    return HANDLERS\n",
+            ),
+            "put(reg.HANDLERS)",
+        ),
+    ];
+    let found = certainties_of_tables("tables_handed_on", &handed_on);
+    for ((name, ..), found) in handed_on.iter().zip(found) {
+        assert_eq!(found, ["heuristic"], "{name}");
+    }
+    let found = certainties_of_tables("tables_read", &read);
+    for ((name, ..), found) in read.iter().zip(found) {
+        assert_eq!(found, ["exact"], "{name}");
+    }
+}
+
+/// Every way to read an item of a table that is handed on gives one candidate, and so does an
+/// instance read out of it and kept in an attribute or a global; a tuple holds what it held.
+#[test]
+fn items_of_a_table_handed_on_are_candidates_however_they_are_read() {
+    let dict = "{\"run\": slow}";
+    let readers = [
+        ("get", dict, "HANDLERS.get(\"run\")()"),
+        ("any_key", dict, "HANDLERS[sys.argv[0]]()"),
+        (
+            "values",
+            dict,
+            "for handler in HANDLERS.values():\n        handler()",
+        ),
+        (
+            "items",
+            dict,
+            "for _, handler in HANDLERS.items():\n        handler()",
+        ),
+        ("list", "[slow]", "HANDLERS[0]()"),
+        (
+            "loop",
+            "[slow]",
+            "for handler in HANDLERS:\n        handler()",
+        ),
+        (
+            "set",
+            "{slow}",
+            "for handler in HANDLERS:\n        handler()",
+        ),
+        (
+            "comprehension",
+            "[slow]",
+            "[handler() for handler in HANDLERS]",
+        ),
+        ("class", "{\"run\": Job}", "HANDLERS[\"run\"]().go()"),
+        ("instance", "{\"run\": Job()}", "HANDLERS[\"run\"].go()"),
+        ("kept", "{\"run\": Job()}", "Keeper().job.go()"),
+        (
+            "kept_global",
+            "{\"run\": Job()}",
+            "JOB.go()\n\n\ndef keep():\n    global JOB\n    JOB = HANDLERS[\"run\"]\n\n\nJOB = Job()",
+        ),
+    ];
+    // One of several objects no one callee covers: each is asked for.
+    let several = [
+        (
+            "function",
+            "{\"run\": slow, \"b\": print}",
+            "HANDLERS[sys.argv[0]]()",
+        ),
+        (
+            "loop",
+            "{\"run\": slow, \"b\": dict}",
+            "for handler in HANDLERS.values():\n        handler()",
+        ),
+        (
+            "method",
+            "{\"run\": Job(), \"b\": threading.Event()}",
+            "HANDLERS[sys.argv[0]].wait()",
+        ),
+        (
+            "module",
+            "{\"run\": time, \"b\": sys}",
+            "HANDLERS[sys.argv[0]].sleep(1)",
+        ),
+    ];
+    let source = |items: &str, read: &str, more: &str| {
+        format!(
+            "import threading\n{SLOW}class Job:\n    def go(self):\n        time.sleep(0.3)\n\n    def wait(self):\n        time.sleep(0.3)\n\n\nHANDLERS = {items}\n\n\nclass Keeper:\n    def __init__(self):\n        self.job = HANDLERS[\"run\"]\n{more}\n\nasync def main():\n    {read}\n"
+        )
+    };
+    let returned = "\n\ndef handlers():\n    return HANDLERS\n";
+    let routes = [
+        ("alone", "", "", "exact"),
+        ("returned", returned, "", "heuristic"),
+        ("passed", "", "put(reg.HANDLERS)", "heuristic"),
+    ];
+    for (route, more, other, certainty) in routes {
+        let modules: Vec<_> = (readers.iter())
+            .map(|(name, items, read)| (*name, source(items, read, more), other))
+            .collect();
+        let found = certainties_of_tables(&format!("table_readers_{route}"), &modules);
+        for ((name, ..), found) in readers.iter().zip(found) {
+            assert_eq!(found, [certainty], "{route}: {name}");
+        }
+        let modules: Vec<_> = (several.iter())
+            .map(|(name, items, read)| (*name, source(items, read, more), other))
+            .collect();
+        let found = certainties_of_tables(&format!("several_{route}"), &modules);
+        for ((name, ..), found) in several.iter().zip(found) {
+            let heuristic = found.iter().all(|certainty| certainty == "heuristic");
+            assert!(heuristic && !found.is_empty(), "{route}: {name} {found:?}");
+        }
+        let tuple = [("tuple", source("(slow,)", "HANDLERS[0]()", more), other)];
+        let found = certainties_of_tables(&format!("tuple_{route}"), &tuple);
+        assert_eq!(found, [["exact"]], "{route}: a tuple");
+    }
+}
+
+/// Every rule that reads the class of an item reports it of a table handed on as of one that is
+/// not: the report may turn heuristic, it does not go away.
+#[test]
+fn reports_of_the_items_of_a_table_stay_when_it_is_handed_on() {
+    let rows = [
+        (
+            "MUT108",
+            "Config()",
+            "def use():\n    T[\"k\"].tags.append(1)",
+        ),
+        ("MUT111", "Job()", "def use():\n    return T[\"k\"].total"),
+        (
+            "MUT118",
+            "Field()",
+            "def use():\n    return has_default(copy.deepcopy(T[\"k\"]))",
+        ),
+        ("MUT119", "[1]", "def use():\n    T[\"k\"].copy().append(1)"),
+        ("MUT119", "list", "def use():\n    T[\"k\"]().append(1)"),
+        (
+            "MUT119",
+            "list",
+            "def make():\n    return T[\"k\"]()\n\n\ndef use():\n    make().append(1)",
+        ),
+        ("MUT201", "Job()", "def use():\n    T[\"k\"].n = 3"),
+        ("MUT201", "Job()", "def use():\n    poke(T[\"k\"])"),
+        ("MUT201", "Job", "def use():\n    T[\"k\"].limit = 4"),
+        ("MUT203", "Job()", "def use():\n    return T[\"k\"].n"),
+        ("MUT204", "Job", "def use():\n    return T[\"k\"]()"),
+        (
+            "OPT112",
+            "list(\"abc\")",
+            "def use(xs):\n    return [T[\"k\"].index(x) for x in xs]",
+        ),
+        (
+            "EFF106",
+            "threading.Lock()",
+            "async def use():\n    with T[\"k\"]:\n        await step()",
+        ),
+    ];
+    // An object the function builds is its own, whichever class of the table it calls.
+    let built = "def use():\n    job = T[\"k\"]()\n    job.n = 3\n    return job";
+    for (route, more, other) in [
+        ("alone", "", ""),
+        ("returned", "\n\ndef table():\n    return T\n", ""),
+        ("passed", "", "put(reg.T)"),
+    ] {
+        let p = Project::new(&format!("table_rules_{route}"));
+        p.write("pyproject.toml", OWNERS)
+            .write("model.py", ITEM_CLASSES);
+        let tables = (rows.iter().map(|(_, item, read)| (*item, *read))).chain([("Job", built)]);
+        for (i, (item, read)) in tables.enumerate() {
+            let source = format!(
+                "import copy\nimport threading\n\nfrom model import Config, Field, Job, has_default, poke, step\n\nT = {{\"k\": {item}}}\n\n\n{read}\n{more}"
+            );
+            p.write(&format!("reg_{i}.py"), &source).write(
+                &format!("app_{i}.py"),
+                &format!("import reg_{i} as reg\n\n\ndef put(table):\n    table[\"k\"] = print\n\n\n{other}\n"),
+            );
+        }
+        let mut select: Vec<&str> = rows.iter().map(|(rule, ..)| *rule).collect();
+        select.dedup();
+        let select = select.join(",");
+        let (_, stdout, stderr) = p.check(&["--select", &select, "--output-format", "json"]);
+        let diags: Vec<Value> = serde_json::from_str(&stdout).expect(&stderr);
+        // The module body builds the items on line 6, outside the owners too.
+        let of = |i: usize| -> Vec<(&str, &str)> {
+            let path = format!("reg_{i}.py");
+            (diags.iter())
+                .filter(|d| d["path"] == path.as_str() && d["line"].as_u64() > Some(6))
+                .map(|d| {
+                    (
+                        d["rule_code"].as_str().unwrap(),
+                        d["certainty"].as_str().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        for (i, (rule, item, read)) in rows.iter().enumerate() {
+            let exact = ["MUT111", "MUT119"].contains(rule) && route == "alone";
+            let certainty = if exact { "exact" } else { "heuristic" };
+            assert_eq!(of(i), [(*rule, certainty)], "{route}: {item} {read}");
+        }
+        assert_eq!(
+            of(rows.len()),
+            [("MUT204", "heuristic")],
+            "{route}: {built}"
+        );
+    }
+}
+
+/// An annotation types the items of a table whoever adds one, so a table handed on keeps its
+/// exact report where the stores say no more than the annotation does. Where they say which
+/// function a `Callable` is, or the annotation names no item type, the item is one candidate.
+#[test]
+fn items_an_annotation_types_stay_exact_when_the_table_is_handed_on() {
+    let tables = [
+        (
+            "job",
+            "dict[str, Job] = {\"run\": Job()}",
+            "T[\"run\"].go()",
+            "exact",
+        ),
+        ("list", "list[Job] = [Job()]", "T[0].go()", "exact"),
+        (
+            "class",
+            "dict[str, type[Job]] = {\"run\": Job}",
+            "T[\"run\"]().go()",
+            "exact",
+        ),
+        (
+            "bare",
+            "dict = {\"run\": Job()}",
+            "T[\"run\"].go()",
+            "heuristic",
+        ),
+        (
+            "callable",
+            "dict[str, Callable[[], None]] = {\"run\": slow}",
+            "T[\"run\"]()",
+            "heuristic",
+        ),
+    ];
+    for (route, more, other) in [
+        ("returned", "\n\ndef table():\n    return T\n", ""),
+        ("passed", "", "put(reg.T)"),
+    ] {
+        let modules: Vec<_> = (tables.iter())
+            .map(|(name, table, read, _)| {
+                let source = format!(
+                    "from collections.abc import Callable\n{SLOW}class Job:\n    def go(self):\n        time.sleep(0.3)\n\n\nT: {table}\n{more}\n\nasync def main():\n    {read}\n"
+                );
+                (*name, source, other)
+            })
+            .collect();
+        let found = certainties_of_tables(&format!("tables_annotated_{route}"), &modules);
+        for ((name, .., certainty), found) in tables.iter().zip(found) {
+            assert_eq!(found, [*certainty], "{route}: {name}");
+        }
+    }
+}
+
+/// A table an attribute holds, which another module changes through a receiver heki types late or
+/// not at all, or hands on: what is read out of it is one candidate. A use that only reads it
+/// leaves the report exact, as does a table an annotation types.
+#[test]
+fn a_table_an_attribute_holds_gives_no_exact_report_once_handed_on() {
+    let source = |table: &str, read: &str| {
+        format!(
+            "{SLOW}class Job:\n    def go(self):\n        time.sleep(0.3)\n\n\nclass Hub:\n    def __init__(self):\n        self.handlers{table}\n\n    def call(self):\n        self.handlers[\"run\"]()\n\n\nhub = Hub()\n\n\nasync def main():\n    {read}\n"
+        )
+    };
+    let (plain, item) = (" = {\"run\": slow}", "hub.handlers[\"run\"]()");
+    let typed = ": dict[str, Job] = {\"run\": Job()}";
+    let rows = [
+        ("none", plain, item, "", "exact"),
+        (
+            "read",
+            plain,
+            item,
+            "print(len(reg.hub.handlers), [k for k in reg.hub.handlers])",
+            "exact",
+        ),
+        (
+            "typed",
+            typed,
+            "hub.handlers[\"run\"].go()",
+            "put(reg.hub.handlers)",
+            "exact",
+        ),
+        (
+            "changed",
+            plain,
+            item,
+            "reg.hub.handlers[\"run\"] = print",
+            "heuristic",
+        ),
+        ("passed", plain, item, "put(reg.hub.handlers)", "heuristic"),
+        ("held", plain, item, "ALL = [reg.hub.handlers]", "heuristic"),
+        (
+            "parameter",
+            plain,
+            item,
+            "def fill(h):\n    h.handlers[\"run\"] = print\n\n\nfill(reg.hub)",
+            "heuristic",
+        ),
+        (
+            "method",
+            plain,
+            "hub.call()",
+            "put(reg.hub.handlers)",
+            "heuristic",
+        ),
+        (
+            "get",
+            plain,
+            "hub.handlers.get(\"run\")()",
+            "put(reg.hub.handlers)",
+            "heuristic",
+        ),
+    ];
+    let modules: Vec<_> = (rows.iter())
+        .map(|(name, table, read, other, _)| (*name, source(table, read), *other))
+        .collect();
+    for (row, module) in rows.iter().zip(modules) {
+        let found = certainties_of_tables(&format!("attribute_tables_{}", row.0), &[module]);
+        assert_eq!(found, [[row.4]], "{}", row.0);
+    }
+}
+
+/// A table inside a table, which the project changes through an item of the outer one or hands
+/// on: what is read out of it is one candidate. The items of the outer table are what they were,
+/// so a table of functions whose item is passed on keeps its exact report.
+#[test]
+fn a_table_inside_a_table_gives_no_exact_report_once_changed() {
+    let (nested, call) = ("{\"a\": {\"run\": slow}}", "TABLE[\"a\"][\"run\"]()");
+    let rows = [
+        ("none", nested, "", call, "", "exact"),
+        (
+            "read",
+            nested,
+            "",
+            call,
+            "print(len(reg.TABLE[\"a\"]), [k for t in reg.TABLE.values() for k in t])",
+            "exact",
+        ),
+        (
+            "item",
+            "{\"run\": slow}",
+            "",
+            "TABLE[\"run\"]()",
+            "put({\"x\": reg.TABLE[\"run\"]})",
+            "exact",
+        ),
+        (
+            "changed",
+            nested,
+            "",
+            call,
+            "reg.TABLE[\"a\"][\"run\"] = print",
+            "heuristic",
+        ),
+        (
+            "taken",
+            nested,
+            "",
+            call,
+            "t = reg.TABLE[\"a\"]\nt[\"run\"] = print",
+            "heuristic",
+        ),
+        (
+            "passed",
+            nested,
+            "",
+            call,
+            "put(reg.TABLE[\"a\"])",
+            "heuristic",
+        ),
+        (
+            "got",
+            nested,
+            "",
+            call,
+            "put(reg.TABLE.get(\"a\"))",
+            "heuristic",
+        ),
+        (
+            "looped",
+            nested,
+            "",
+            call,
+            "for _, t in reg.TABLE.items():\n    t.update(run=print)",
+            "heuristic",
+        ),
+        (
+            "own",
+            nested,
+            "\n\ndef inner():\n    return TABLE[\"a\"]\n",
+            call,
+            "",
+            "heuristic",
+        ),
+    ];
+    let modules: Vec<_> = (rows.iter())
+        .map(|(name, table, more, read, other, _)| {
+            let source =
+                format!("{SLOW}TABLE = {table}\n{more}\n\nasync def main():\n    {read}\n");
+            (*name, source, *other)
+        })
+        .collect();
+    let found = certainties_of_tables("inner_tables", &modules);
+    for (row, found) in rows.iter().zip(found) {
+        assert_eq!(found, [row.5], "{}", row.0);
+    }
+}

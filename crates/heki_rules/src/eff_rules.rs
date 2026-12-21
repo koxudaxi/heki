@@ -5973,6 +5973,7 @@ impl<'a> Reach<'a> {
                         .is_some_and(|protocol| cx.decls.protocol_declares(protocol, &a.name)),
                     class_object: false,
                     implementer_class: false,
+                    candidate: false,
                 };
                 if site.counts_for_contracts() {
                     typed.push((site, state, length));

@@ -150,7 +150,7 @@ fn changed(
     change: &Change<'_>,
 ) -> Option<Changed> {
     let made = &shape.inst(change.object)?.kind;
-    let class_of = |v: VarId| match types.get(&v) {
+    let class_of = |v: VarId| match types.get(&v).map(Val::closed) {
         Some(Val::Inst(class, _)) => Some(class.as_str()),
         _ => None,
     };
@@ -253,12 +253,14 @@ fn changed(
         None => changed.kind.takes_item_stores(),
     };
     // An augmented item assignment (`d[k] += v`) runs the item's own in-place operator first,
-    // which may change an item other code holds.
-    changed.exact &= !matches!(
-        change.inst.kind,
-        InstKind::SubscriptStore { value, .. }
-            if matches!(shape.inst(value).map(|i| &i.kind), Some(InstKind::BinOp { in_place: true, .. }))
-    );
+    // which may change an item other code holds. What an open value gives may be another object.
+    let open = matches!(types.get(&change.object), Some(Val::Open(_)));
+    changed.exact &= !open
+        && !matches!(
+            change.inst.kind,
+            InstKind::SubscriptStore { value, .. }
+                if matches!(shape.inst(value).map(|i| &i.kind), Some(InstKind::BinOp { in_place: true, .. }))
+        );
     changes.then_some(changed)
 }
 

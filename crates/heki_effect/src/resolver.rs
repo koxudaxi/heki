@@ -119,6 +119,7 @@ pub(crate) mod tables {
         pub(crate) ElsewhereUnnamedInTests = "index ProjectDecls::elsewhere.unnamed_in_tests";
         pub(crate) ElsewhereHandedOn = "index ProjectDecls::elsewhere.handed_on";
         pub(crate) ElsewhereHeld = "index ProjectDecls::elsewhere.held";
+        pub(crate) ElsewhereOpened = "index ProjectDecls::elsewhere.opened";
         pub(crate) ElsewhereUntypedAttrs = "index ProjectDecls::elsewhere.untyped_attrs";
         pub(crate) ElsewhereUntypedOnInstances = "index ProjectDecls::elsewhere.untyped_on_instances";
         pub(crate) ElsewhereUntypedOn = "index ProjectDecls::elsewhere.untyped_on";
@@ -1228,8 +1229,8 @@ pub struct StoresElsewhere {
     /// The globals of other project modules, by fqn, whose object it hands to code that may
     /// change it without changing it itself (`register(ROWS)`, `holder.rows = ROWS`,
     /// `return ROWS` after `from pkg.facts import ROWS`): the table such a global holds is
-    /// fixed no longer ([`ProjectDecls::table`]), while its
-    /// type is left as its own module's stores decide it.
+    /// fixed no longer, and what is read out of it is one candidate
+    /// ([`ProjectDecls::handed_on`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub handed_on: BTreeSet<String>,
     /// Where it binds a special method under a constant name, or an attribute hook
@@ -3108,6 +3109,11 @@ pub struct ModuleDecls {
     /// ([`heki_ir::ModuleConstants::copied_tables`]).
     #[serde(default, skip_serializing_if = "heki_ir::SharedNames::is_empty")]
     pub copied_tables: heki_ir::SharedNames,
+    /// The globals holding a container whose object the module hands to code heki does not follow
+    /// ([`heki_ir::handed_on`]): what is read out of one is one candidate
+    /// ([`ProjectDecls::handed_on`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub handed_on: BTreeSet<String>,
     /// The annotations of the module globals that declare their items (`SLOTS: dict[str, Slot]`,
     /// `HANDLERS: dict[str, Callable]`), by name: what another module changing the object in
     /// place leaves of the type, whose items the values stored may refine
@@ -3959,6 +3965,7 @@ impl ModuleDecls {
         out.tables.clear();
         out.key_tables.clear();
         out.copied_tables = heki_ir::SharedNames::new();
+        out.handed_on.clear();
         out.hook_cache_tables.clear();
         out.declared_items.clear();
         out.stores_elsewhere = None;
@@ -9114,7 +9121,7 @@ impl ProjectDecls {
         };
         let fixed = |table: &str| {
             let fqn = format!("{}.{table}", m.module_name);
-            !self.table_changed_elsewhere(m, &fqn, Asker::Production)
+            !self.table_changed_elsewhere(m, &fqn, true, Asker::Production)
         };
         let listings = (listing.listings.iter())
             .filter(|l| fixed(&l.table))
@@ -23364,6 +23371,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     hook_cache_tables: BTreeMap::new(),
     key_tables: BTreeMap::new(),
     copied_tables: heki_ir::SharedNames::new(),
+    handed_on: BTreeSet::new(),
     path_changes: None,
     str_constants: BTreeMap::new(),
     literal_constants: BTreeMap::new(),
@@ -23953,15 +23961,17 @@ impl<'a> TypeCtx<'a> {
     /// sorted}[key]`, `frozenset if a else set`), a project function and a library one (`try:
     /// from requests import post`, `except ImportError: def post(...)`). Each object's own, as
     /// a call of it alone resolves (`Callee::Unresolved` for one heki does not resolve). `None`
-    /// when it is not such a value or heki resolves none of them.
+    /// when it is not such a value or heki resolves none of them. An open value ([`Val::Open`])
+    /// may be another object as well.
     pub(crate) fn alternative_callees(&self, value: &Val) -> Option<Vec<Alternative>> {
-        let Val::OneOf(fqns) = value else {
+        let Val::OneOf(fqns) = value.closed() else {
             return None;
         };
         let callees: Vec<Callee> = (fqns.iter())
             .map(|f| self.call_targets(Some(Recv::Ref(f))))
             .collect();
-        let complete = (fqns.iter().zip(&callees)).all(|(f, c)| self.name_targets_complete(f, c));
+        let complete = !matches!(value, Val::Open(_))
+            && (fqns.iter().zip(&callees)).all(|(f, c)| self.name_targets_complete(f, c));
         alternatives(callees.into_iter().map(|c| (c, None)), complete)
     }
 
@@ -23974,7 +23984,7 @@ impl<'a> TypeCtx<'a> {
     /// or class: a protocol's implementations, a project subclass's override of a library
     /// class's method, a class heki finds no such method on, or a library class with catalog
     /// states leave them open, and so does a receiver that may hold another value than `recv`
-    /// (`may_hold_other`, [`Self::reads_unstored`]).
+    /// (`may_hold_other`, [`Self::reads_unstored`], an open one).
     ///
     /// Each target comes with the classes whose method it is ([`Alternative::classes`]).
     pub(crate) fn alternative_method_callees(
@@ -23984,6 +23994,8 @@ impl<'a> TypeCtx<'a> {
         may_hold_other: bool,
     ) -> Option<Vec<Alternative>> {
         let has = |owner: &&String| !self.project.lacks_member(owner, method, self.kb);
+        let may_hold_other = may_hold_other || matches!(recv, Val::Open(_));
+        let recv = recv.closed();
         let (callees, complete): (Vec<(Callee, Option<UnionMember>)>, bool) = match recv {
             Val::OneOf(fqns) => {
                 let objects: Vec<&String> = fqns.iter().filter(has).collect();
@@ -26022,9 +26034,9 @@ impl<'a> TypeCtx<'a> {
         literal(|v| shape.inst(v), &globals, shape.copy_root(var))
     }
 
-    /// The value the item `key` of the table `read` reads gives ([`ProjectDecls::table`]):
-    /// `Some(None)` for an entry of unknown value, `None` when `read` reads no table or the
-    /// table has no such key (reading it raises `KeyError`).
+    /// The value the item `key` of the table `read` reads gives
+    /// ([`ProjectDecls::table_entry`]): `Some(None)` for an entry of unknown value, `None` when
+    /// `read` reads no table or the table has no such key (reading it raises `KeyError`).
     pub(crate) fn table_value(&self, read: GlobalRead<'_>, key: &str) -> Option<Option<Ty>> {
         let fqn = match read {
             GlobalRead::Own(name) => match self.module.imports.get(name) {
@@ -26033,9 +26045,8 @@ impl<'a> TypeCtx<'a> {
             },
             GlobalRead::Other(fqn) => fqn,
         };
-        let entries = self.project.table(&fqn, self.asker())?;
-        let (_, value) = entries.iter().find(|(k, _)| &**k == key)?;
-        Some(value.as_ref().and_then(|t| self.project.declared_ty(t)))
+        let value = self.project.table_entry(&fqn, key, self.asker())?;
+        Some(value.and_then(|t| self.project.declared_ty(&t)))
     }
 
     /// [`ProjectDecls::catalog`] of this module's project.

@@ -20,13 +20,13 @@ use super::{
     ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, ClassDecorator, ClassStore,
     ConstructionFacts, ConstructionSite, HookSite, InitStep, KeyKind, MODEL_CONFIG, MemberRead,
     ModuleDecls, NewStore, PYDANTIC_MODELS, ParamGlobal, ProjectDecls, RestoreStores, RestoredBy,
-    StateKeys, StoreDependency, StoreFallbacks, StoreTarget, StoredElsewhere, StoredName,
-    StoresElsewhere, Table, TypeCtx, UnsetPath, aliases_of, is_any_callable, is_any_module,
-    is_summarized_function, kept_in_declarations, member_fqn, names_in_one, of_any_class,
-    own_class_swap, self_aliases, tables,
+    StarBinding, StateKeys, StoreDependency, StoreFallbacks, StoreTarget, StoredElsewhere,
+    StoredName, StoresElsewhere, Table, TypeCtx, UnsetPath, aliases_of, is_any_callable,
+    is_any_module, is_summarized_function, kept_in_declarations, member_fqn, names_in_one,
+    of_any_class, own_class_swap, self_aliases, tables,
 };
 use crate::infer::{Inferred, Keeping, KeptTypes};
-use crate::types::{Added, Change, Container, Obj, Ty};
+use crate::types::{Added, Change, Container, Obj, Opening, Ty};
 use crate::{ModuleInput, NameEnds};
 
 use heki_ir::walk::{
@@ -816,6 +816,9 @@ struct ChangedLoad<'f> {
     /// binds. What it hands on counts only for another module's global
     /// ([`Classifier::handed_on`]).
     handed_on: bool,
+    /// What the function changes or hands on is a container inside the load's object
+    /// ([`heki_ir::FnIndex::holding`]): `handed_on` is set too.
+    inner: bool,
 }
 
 /// What a [`ChangedLoad`] reads.
@@ -1139,6 +1142,31 @@ fn record_stores(
                 waiting,
             });
         }
+        // The globals bound to a container, and those of them whose object the module hands on.
+        let containers: BTreeSet<String> = (first.iter().flat_map(|f| &f.own.every))
+            .filter_map(|(target, stored)| match (target, stored) {
+                (StoreTarget::Global(name), Stored::Of(t)) if t.holds_container() => {
+                    Some(name.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        let mut handed_on = heki_ir::handed_on(
+            &input.ir.functions,
+            input.ir.module_fn,
+            &input.ir.constants,
+            &containers.iter().map(String::as_str).collect(),
+        );
+        // A name only a later round types as a container was not asked about: one candidate.
+        let read_as = |name: &str, t: Ty| {
+            let handed_on = |part: &str| {
+                let mut aliases = input.ir.constants.copied_tables.aliases(name);
+                !containers.contains(name)
+                    || handed_on.contains(&format!("{name}{part}"))
+                    || aliases.any(|other| handed_on.contains(&format!("{other}{part}")))
+            };
+            t.read_from_place(declared(name).as_ref(), handed_on)
+        };
         let (decided, fallbacks) = decide(
             input,
             project,
@@ -1148,7 +1176,13 @@ fn record_stores(
             first,
             &declared,
             &unfixed,
+            &read_as,
             &mut foreign,
+        );
+        let later = (decided.globals.iter())
+            .filter(|(name, t)| t.holds_container() && !containers.contains(*name));
+        handed_on.extend(
+            later.flat_map(|(name, _)| [name.clone(), format!("{name}{}", heki_ir::INNER)]),
         );
         // A module body storing nothing binds no table.
         let body = fns.iter().find(|s| s.f.is_module_body);
@@ -1189,7 +1223,7 @@ fn record_stores(
                 (d.without_items() != d).then(|| (name.clone(), d))
             })
             .collect();
-        let tables = (tables, key_tables, declaring, hook_cache_tables);
+        let tables = (tables, key_tables, declaring, hook_cache_tables, handed_on);
         let binds_unnamed = foreign.binds_unnamed;
         (
             decided,
@@ -1213,6 +1247,7 @@ fn record_stores(
         decls.key_tables,
         decls.declared_items,
         decls.hook_cache_tables,
+        decls.handed_on,
     ) = tables;
     decls.store_fallbacks = fallbacks.map(Box::new);
     decls.copied_tables = input.ir.constants.copied_tables.for_tables(|name| {
@@ -2068,6 +2103,7 @@ fn decide(
     first: Vec<First>,
     declared: &dyn Fn(&str) -> Option<Ty>,
     unfixed: &Unfixed<'_>,
+    read_as: &dyn Fn(&str, Ty) -> Ty,
     foreign: &mut Foreign,
 ) -> (Decided, Option<StoreFallbacks>) {
     let mut round0 = Joins::default();
@@ -2127,6 +2163,7 @@ fn decide(
         project,
         module: &input.module_name,
         decls,
+        read_as,
         establishable,
         stored_later,
         joins: RefCell::new(fixed),
@@ -2333,6 +2370,9 @@ struct Deciding<'d> {
     module: &'d str,
     /// The module's declarations, with their annotations.
     decls: &'d ModuleDecls,
+    /// What a read of a global of this type gives: a container the module hands on
+    /// ([`ModuleDecls::handed_on`]) may hold other items ([`Ty::container_handed_on`]).
+    read_as: &'d dyn Fn(&str, Ty) -> Ty,
     /// The names whose establishing stores bind a value in the first round.
     establishable: FxHashSet<StoreTarget>,
     /// The attributes whose stores bind a value in the first round while no establishing store
@@ -2496,7 +2536,10 @@ impl Deciding<'_> {
                 Some(Read::Pending)
             }
             Some(Stored::Open) => None,
-            Some(Stored::Of(_)) => joins.established(&target).map(Read::Of),
+            Some(Stored::Of(_)) => {
+                let t = joins.established(&target)?;
+                Some(Read::Of((self.read_as)(name, t)))
+            }
         }
     }
 
@@ -2643,6 +2686,17 @@ fn changed_loads<'f>(
             || (handed.get_or_init(|| index.changed_vars(true, heki_ir::Change::Contents)))
                 .contains(dst)
     };
+    let holds_changed = changes
+        .as_ref()
+        .map(|c| index.holding(c.aliased_by.keys().copied()));
+    let holds_handed = std::cell::OnceCell::new();
+    let holds_handed = |dst: &VarId| {
+        (holds_handed.get_or_init(|| {
+            let all = index.changed_vars(true, heki_ir::Change::Contents);
+            index.holding(all)
+        }))
+        .contains(dst)
+    };
     let imports: FxHashSet<VarId> = (insts(f).filter(|_| f.is_module_body))
         .filter_map(|inst| match inst.kind {
             InstKind::Import { dst, .. } => Some(dst),
@@ -2683,13 +2737,18 @@ fn changed_loads<'f>(
                 }
                 _ => return None,
             };
-            let handed_on = match changed(&dst) {
-                true => false,
-                false if from_import(&of) && handed_on(&dst) => true,
-                false => return None,
+            let from_import = std::cell::LazyCell::new(|| from_import(&of));
+            let whole = match changed(&dst) {
+                true => Some((false, false)),
+                false => (*from_import && handed_on(&dst)).then_some((true, false)),
             };
-            Some((dst, of, name.map(|name| (name, block, i)), handed_on))
+            let holds_changed = holds_changed.as_ref().map(|held| held.contains(&dst));
+            let inner = holds_changed.open_means(true) || *from_import && holds_handed(&dst);
+            let inner = inner.then_some((true, true));
+            let load = name.map(|name| (name, block, i));
+            Some((whole.into_iter().chain(inner)).map(move |how| (dst, of, load, how)))
         })
+        .flatten()
         .collect();
     let replacing = replacing_stores(
         shape,
@@ -2698,10 +2757,11 @@ fn changed_loads<'f>(
     );
     let loads = loads
         .into_iter()
-        .map(|(dst, of, load, handed_on)| ChangedLoad {
+        .map(|(dst, of, load, (handed_on, inner))| ChangedLoad {
             dst,
             of,
             handed_on,
+            inner,
             replaced: load.is_some_and(|(name, block, i)| {
                 replacing
                     .get(name)
@@ -2968,6 +3028,21 @@ fn storing_functions<'f>(
             && let Some(target) = super::import_target(imp, input)
         {
             imports.entry(&imp.bound_name).or_default().push(target);
+        }
+    }
+    // A name only a star import binds is another module's global too (`from pkg.facts import *`,
+    // then `register(ROWS)`), unless it is a class of that module.
+    if cx.module.star_imports.is_some() {
+        for inst in input.ir.functions.iter().flat_map(insts) {
+            if let InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } = &inst.kind
+                && !imports.contains_key(name.as_str())
+                && let StarBinding::Bound { origin, .. }
+                | StarBinding::BoundOrUnbound { origin, .. } =
+                    cx.project.star_binding(cx.module, name)
+                && cx.project.class_decl(&origin).is_none()
+            {
+                imports.insert(name, vec![origin]);
+            }
         }
     }
     // The other functions run once the body has bound each name: a name the body binds again
@@ -5112,6 +5187,14 @@ impl<'c, 'f> Classifier<'c, 'f> {
                         Holder::AnyModule => {}
                     }
                 }
+                // No type of what the change adds is kept for a receiver heki has no class for
+                // yet: the items are candidates.
+                if adds && self.holders(obj).is_empty() {
+                    let places = self.places(obj, attr);
+                    let any = places.is_empty() && self.of_no_class(obj);
+                    let any = any.then(|| format!(".{attr}"));
+                    out.foreign.handed_on.extend(places.into_iter().chain(any));
+                }
             }
             LoadOf::Import(span) => {
                 // An import load is listed only with its target ([`changed_loads`]).
@@ -5138,15 +5221,16 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// A load whose object the function hands to code that may change it
     /// ([`ChangedLoad::handed_on`]): another module's global it reads, by the name of an
     /// import or through the module's object, is one whose object may change
-    /// ([`StoresElsewhere::handed_on`]). The function's own names, and what the code it hands
-    /// them to adds, are not followed, as the module of a table fixes its own tables
-    /// ([`heki_ir::ModuleConstants::tables`]). Only a project module's global can hold a table,
-    /// so a name of another package (`Mapping` from `collections.abc`) is left out.
+    /// ([`StoresElsewhere::handed_on`]), also one of this module read through its own object
+    /// (`import reg as me`, then `me.ROWS`). The module's own names are not followed here: the
+    /// module decides them ([`heki_ir::handed_on`], [`heki_ir::ModuleConstants::tables`]). Only
+    /// a project module's global can hold a table, so a name of another package (`Mapping` from
+    /// `collections.abc`) is left out.
     fn handed_on(&self, out: &mut Sink<'_>, load: &ChangedLoad<'_>) {
-        if !self.hands_on(load.dst) {
+        if !load.inner && !self.hands_on(load.dst) {
             return;
         }
-        let module = self.cx.module_name();
+        let part = if load.inner { heki_ir::INNER } else { "" };
         let project = self.cx.project;
         let in_project = |m: &str| project.module(m).is_some();
         let project_global =
@@ -5155,7 +5239,8 @@ impl<'c, 'f> Classifier<'c, 'f> {
             LoadOf::Name(name) if !load.replaced => {
                 let fqns = self.s.imports.get(name).into_iter().flatten();
                 let fqns = fqns.map(|fqn| project.canonical(fqn));
-                out.foreign.handed_on.extend(fqns.filter(project_global));
+                let fqns = fqns.filter(project_global);
+                (out.foreign.handed_on).extend(fqns.map(|fqn| fqn + part));
             }
             LoadOf::Name(_) | LoadOf::Listing(_) => {}
             LoadOf::Attr(obj, _) | LoadOf::Dir(obj) => {
@@ -5163,25 +5248,40 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     LoadOf::Attr(_, attr) => attr,
                     _ => "__dir__",
                 };
-                // A module fixes its own tables, but not who calls its `__dir__`.
-                let own = matches!(load.of, LoadOf::Dir(_));
-                for holder in self.holders(obj) {
-                    if let Holder::Module(m) = holder
-                        && (own || m != module)
-                        && in_project(&m)
-                    {
-                        out.foreign.handed_on.insert(format!("{m}.{attr}"));
-                    }
+                let mut places = self.places(obj, attr);
+                if load.inner && self.of_no_class(obj) {
+                    places.push(format!(".{attr}"));
                 }
+                (out.foreign.handed_on).extend(places.into_iter().map(|place| place + part));
             }
             LoadOf::Import(span) => {
                 let fqn = self
                     .cx
                     .import_target(span)
                     .map(|fqn| project.canonical(fqn));
-                out.foreign.handed_on.extend(fqn.filter(project_global));
+                let fqn = fqn.filter(project_global);
+                (out.foreign.handed_on).extend(fqn.map(|fqn| fqn + part));
             }
         }
+    }
+
+    /// Where what the attribute `attr` of the object `obj` holds is kept, as
+    /// [`StoresElsewhere::handed_on`] names it: a global of a project module, the attribute of a
+    /// project class, or that of what a global holds (`reg.hub.handlers`), whose class
+    /// [`ProjectDecls::file_stores_through_globals`] finds.
+    fn places(&self, obj: VarId, attr: &str) -> Vec<String> {
+        let holders = self
+            .holders(obj)
+            .into_iter()
+            .filter_map(|holder| match holder {
+                Holder::Module(m) => self.cx.project.module(&m).is_some().then_some(m),
+                Holder::Class(class) => Some(class),
+                Holder::Own { class, .. } => Some(member_fqn(self.cx.module_name(), class)),
+                Holder::AnyModule => None,
+            });
+        (holders.chain(self.global_receiver(obj)))
+            .map(|holder| format!("{holder}.{attr}"))
+            .collect()
     }
 
     /// Whether the function hands `v`, the object of a load it changes nothing of, to code that
@@ -8178,6 +8278,10 @@ pub(super) struct Elsewhere {
     /// their tables are fixed no longer ([`ProjectDecls::table_changed_elsewhere`]).
     handed_on: Metered<FxHashMap<String, Asker>, tables::ElsewhereHandedOn>,
     held: Metered<FxHashMap<String, FxHashSet<StoreTarget>>, tables::ElsewhereHeld>,
+    /// By module, the names whose type comes from reading a global of it that is in
+    /// [`Self::handed_on`] (`self.job = JOBS["run"]`): one candidate, as what is read out of the
+    /// global is ([`ProjectDecls::handed_on`]).
+    opened: Metered<FxHashMap<String, FxHashSet<StoreTarget>>, tables::ElsewhereOpened>,
     /// The attributes some module stores through a receiver of no class heki knows
     /// ([`StoresElsewhere::untyped_attrs`]), with the code that sees the store ([`seen_by`]).
     untyped_attrs: Metered<SeenBy<String>, tables::ElsewhereUntypedAttrs>,
@@ -8309,6 +8413,13 @@ fn seen_by<K>(seen: std::collections::hash_map::Entry<'_, K, Asker>, by: Asker) 
     if by == Asker::Production {
         *entry = Asker::Production;
     }
+}
+
+/// The place a name of [`StoresElsewhere::handed_on`] names, and [`heki_ir::INNER`] for the
+/// containers inside its container.
+fn place_and_part(place: &str) -> (&str, &str) {
+    let inner = place.strip_suffix(heki_ir::INNER);
+    inner.map_or((place, ""), |name| (name, heki_ir::INNER))
 }
 
 /// The code that sees the values modules store under a name ([`seen_by`]).
@@ -8491,11 +8602,18 @@ impl Touched {
     /// The names of the module whose `fallbacks` hold: those a function of its fixpoint stores
     /// when it reads a name other modules store into, or one of these names in turn.
     fn held(&self, fallbacks: &StoreFallbacks) -> FxHashSet<StoreTarget> {
-        let dependencies = &fallbacks.dependencies;
-        let touched = |read: &StoreTarget| match read {
+        fallbacks.readers_of(|read| match read {
             StoreTarget::Global(name) => self.any_global || self.globals.contains(name),
             StoreTarget::Attr(_, attr) => self.any_attr || self.attrs.contains(attr),
-        };
+        })
+    }
+}
+
+impl StoreFallbacks {
+    /// The names a function of the module's fixpoint stores when it reads a name `touched`
+    /// holds for, or one of these names in turn.
+    fn readers_of(&self, touched: impl Fn(&StoreTarget) -> bool) -> FxHashSet<StoreTarget> {
+        let dependencies = &self.dependencies;
         let mut readers: FxHashMap<&StoreTarget, Vec<usize>> = FxHashMap::default();
         for (i, d) in dependencies.iter().enumerate() {
             for read in &d.reads {
@@ -8606,11 +8724,8 @@ impl Elsewhere {
         );
         let thawed = changed_keys(&self.thawed_configs, &after.thawed_configs);
         out.extend(thawed.into_iter().map(|c| thawed_config_key(c)));
-        for module in self.held.keys().chain(after.held.keys()) {
-            if self.held.get(module) != after.held.get(module) {
-                out.insert(module.clone());
-            }
-        }
+        let held = changed_keys(&self.held, &after.held).into_iter();
+        out.extend((held.chain(changed_keys(&self.opened, &after.opened))).cloned());
         let hooked = changed_keys(&self.hooked_classes, &after.hooked_classes);
         out.extend(hooked.into_iter().map(|c| hooked_class_key(c)));
         let state_set = changed_keys(&self.state_set_on, &after.state_set_on);
@@ -8833,9 +8948,12 @@ impl ProjectDecls {
             // without loading it (`from pkg.rows import ROWS` in `pkg.rows` itself), which the
             // module's own tables do not see ([`heki_ir::ModuleConstants::tables`]).
             for fqn in &stores.handed_on {
-                let fqn = self.canonical(fqn);
-                if self.split_module(&fqn).is_some() {
-                    seen_by(out.handed_on.entry(fqn), by);
+                // An attribute of any class (`.handlers`) is no name to follow.
+                let (name, part) = place_and_part(fqn);
+                let any = name.starts_with('.').then(|| name.to_owned());
+                let name = any.clone().unwrap_or_else(|| self.canonical(name));
+                if any.is_some() || self.split_module(&name).is_some() {
+                    seen_by(out.handed_on.entry(name + part), by);
                 }
             }
             for (written, t) in &stores.globals {
@@ -8913,7 +9031,47 @@ impl ProjectDecls {
                 Some((module.clone(), into.held(fallbacks)))
             })
             .collect();
+        out.opened = self.read_from_handed_on(&out.handed_on);
         out
+    }
+
+    /// [`Elsewhere::opened`], for the globals `handed_on` production code hands on, under every
+    /// name of their objects.
+    fn read_from_handed_on(
+        &self,
+        handed_on: &Metered<FxHashMap<String, Asker>, tables::ElsewhereHandedOn>,
+    ) -> Metered<FxHashMap<String, FxHashSet<StoreTarget>>, tables::ElsewhereOpened> {
+        let mut by_module: FxHashMap<&str, (&StoreFallbacks, FxHashSet<&str>)> =
+            FxHashMap::default();
+        for (fqn, _) in handed_on.iter().filter(|(_, by)| **by == Asker::Production) {
+            // An item of a table whose inner containers change may be one of them.
+            let (place, part) = place_and_part(fqn);
+            if let Some((m, name)) = self.split_module(place)
+                && let Some(fallbacks) = m.store_fallbacks.as_deref()
+                && let Some((own, t)) = m.global_types.get_key_value(name)
+                && (part.is_empty() || t.inner_handed_on(None) != *t)
+                && m.declared_items.get(name) != Some(t)
+            {
+                let (_, names) = (by_module.entry(&m.module_name))
+                    .or_insert_with(|| (fallbacks, FxHashSet::default()));
+                names.extend(m.copied_tables.aliases(own).chain([own.as_str()]));
+            }
+        }
+        (by_module.into_iter())
+            .map(|(module, (fallbacks, names))| {
+                let mut read = fallbacks.readers_of(
+                    |t| matches!(t, StoreTarget::Global(name) if names.contains(name.as_str())),
+                );
+                // A type that does not come from the read is what it was.
+                read.retain(|target| match target {
+                    StoreTarget::Global(name) => fallbacks.globals.contains_key(name),
+                    StoreTarget::Attr(class, attr) => {
+                        (fallbacks.attrs.get(class)).is_some_and(|attrs| attrs.contains_key(attr))
+                    }
+                });
+                (module.to_owned(), read)
+            })
+            .collect()
     }
 
     /// Files a store into the global `written` of a module (as the storing code names it),
@@ -9235,7 +9393,39 @@ impl ProjectDecls {
     /// `asker` names: the code of test modules also sees what test modules store
     /// ([`Elsewhere::globals_in_tests`]), joined the same way. A change in place of the object
     /// (any method call on it) leaves the name bound to it.
+    ///
+    /// The items of a container the project hands on are open ([`Self::handed_on`]).
     pub(super) fn global_type(&self, m: &ModuleDecls, name: &str, asker: Asker) -> Option<Ty> {
+        let t = self.global_type_joined(m, name, asker)?;
+        let declared = m.declared_items.get(name);
+        Some(t.read_from_place(declared, |part| self.handed_on(m, name, part, asker)))
+    }
+
+    /// Whether code heki does not follow may have changed the container the global `name` of `m`
+    /// holds, for a read in the code `asker` names: the module itself
+    /// ([`ModuleDecls::handed_on`]) or another one ([`Self::handed_on_elsewhere`]) hands it on,
+    /// under any name of the object ([`ModuleDecls::copied_tables`]). A mapping proxy has no
+    /// method that changes the dict it shows: only the names of the dict count for it.
+    /// With [`heki_ir::INNER`] as `part`, a container inside it.
+    fn handed_on(&self, m: &ModuleDecls, name: &str, part: &str, asker: Asker) -> bool {
+        let by_name = |name: &str| {
+            let fqn = || self.canonical(&member_fqn(&m.module_name, name)) + part;
+            m.handed_on.contains(&format!("{name}{part}"))
+                || self.handed_on_elsewhere(&fqn(), asker)
+        };
+        let own = (m.global_types.get(name)).is_none_or(|t| t.holds_container());
+        (own && by_name(name)) || m.copied_tables.aliases(name).any(by_name)
+    }
+
+    /// Whether what `target` of `m` is bound to was read out of a global another module hands on
+    /// ([`Elsewhere::opened`]).
+    fn reads_handed_on(&self, m: &ModuleDecls, target: impl FnOnce() -> StoreTarget) -> bool {
+        self.read(|k| k.note(KeyKind::GrownGlobal, &m.module_name));
+        (self.elsewhere.opened.get(&m.module_name)).is_some_and(|names| names.contains(&target()))
+    }
+
+    /// [`Self::global_type`] with the items its stores and the changes heki reads give.
+    fn global_type_joined(&self, m: &ModuleDecls, name: &str, asker: Asker) -> Option<Ty> {
         let fqn = self.canonical(&member_fqn(&m.module_name, name));
         self.read(|k| k.note(KeyKind::GrownGlobal, &fqn));
         let fallback = self.fallbacks_of(m).and_then(|(fallbacks, held)| {
@@ -9247,6 +9437,9 @@ impl ProjectDecls {
             Some(fallback) => fallback.as_ref(),
             None => m.global_types.get(name),
         }?;
+        let opened = (self.reads_handed_on(m, || StoreTarget::Global(name.to_owned())))
+            .then(|| own.clone().opened_as(Some(Opening::Candidate)));
+        let own = opened.as_ref().unwrap_or(own);
         let in_tests = asker == Asker::Tests;
         // A test's patch binds an object of no type heki knows (`monkeypatch.setattr(lib,
         // "client", fake)`), and so does a store under a name heki cannot read.
@@ -9320,36 +9513,54 @@ impl ProjectDecls {
         through
     }
 
-    /// The entries of the table the global `fqn` holds ([`ModuleDecls::tables`]), through
-    /// re-exports, unless another module stores into the name or changes its object in place
-    /// (`ModuleDecls::stores_elsewhere`), or rebinds it.
-    pub(crate) fn table(&self, fqn: &str, asker: Asker) -> Option<&[(Box<str>, Option<Ty>)]> {
-        self.table_entries(fqn, asker, |m, name| m.tables.get(name))
+    /// The value of the entry `key` of the table the global `fqn` holds
+    /// ([`ModuleDecls::tables`]), through re-exports (`Some(None)`: unknown), as one candidate
+    /// when the project hands it on ([`Self::handed_on`], [`Ty::item_handed_on`]). `None` when
+    /// another module stores into the name, changes its object in place, or rebinds it, and when
+    /// it hands the table on and the type of the items is known: the entry may be any of them
+    /// (`routes["test"] = routes["live"]`).
+    pub(crate) fn table_entry(&self, fqn: &str, key: &str, asker: Asker) -> Option<Option<Ty>> {
+        let fqn = self.canonical_value(fqn)?;
+        let (m, name) = self.split_module(&fqn)?;
+        let (_, value) = m.tables.get(name)?.iter().find(|(k, _)| &**k == key)?;
+        let items = || self.global_type(m, name, asker)?.held_item().cloned();
+        if self.table_changed_elsewhere(m, &fqn, true, asker)
+            && (self.table_changed_elsewhere(m, &fqn, false, asker) || items().is_some())
+        {
+            return None;
+        }
+        let copied = |place: String| self.handed_on_elsewhere(&place, asker);
+        let handed_on = |part: &str| {
+            let mut others = m.copied_tables.others(name);
+            self.handed_on(m, name, part, asker)
+                || others.any(|other| copied(member_fqn(&m.module_name, other) + part))
+        };
+        let declared = m.declared_items.get(name);
+        let mut value = value.clone();
+        if handed_on(heki_ir::INNER) {
+            let item = declared.and_then(Ty::held_item);
+            value = value.map(|t| t.container_handed_on(item).inner_handed_on(item));
+        }
+        if handed_on("") {
+            value = value.map(|t| t.item_handed_on(declared));
+        }
+        Some(value)
     }
 
-    /// [`Self::table`], or the keys of the table, each with an unknown value, for a table heki
+    /// The entries of the table the global `fqn` holds ([`ModuleDecls::tables`]), through
+    /// re-exports, or its keys, each with an unknown value, for a table heki
     /// keeps only the keys of ([`ModuleDecls::key_tables`]): what a reader of the key set alone
-    /// reads (`name in _LAZY` in a module's `__getattr__`).
+    /// reads (`name in _LAZY` in a module's `__getattr__`). `None` when another module changes it
+    /// ([`Self::table_changed_elsewhere`]).
     pub(crate) fn table_or_keys(
         &self,
         fqn: &str,
         asker: Asker,
     ) -> Option<&[(Box<str>, Option<Ty>)]> {
-        self.table_entries(fqn, asker, ModuleDecls::table_or_keys)
-    }
-
-    /// The table `of` gives for the global `fqn` in its module, through re-exports, unless
-    /// another module changes it ([`Self::table_changed_elsewhere`]).
-    fn table_entries<'s>(
-        &'s self,
-        fqn: &str,
-        asker: Asker,
-        of: impl Fn(&'s ModuleDecls, &str) -> Option<&'s Table>,
-    ) -> Option<&'s [(Box<str>, Option<Ty>)]> {
         let fqn = self.canonical_value(fqn)?;
         let (m, name) = self.split_module(&fqn)?;
-        let entries = of(m, name)?;
-        (!self.table_changed_elsewhere(m, &fqn, asker)).then_some(&**entries)
+        let entries = m.table_or_keys(name)?;
+        (!self.table_changed_elsewhere(m, &fqn, true, asker)).then_some(&**entries)
     }
 
     /// Whether another project module may change what the global `fqn` (canonical) of `m`
@@ -9358,11 +9569,18 @@ impl ProjectDecls {
     /// ([`Self::rebound_elsewhere`]), or does so through another name of the object, or of the
     /// display it copies, maybe before the copy ([`ModuleDecls::copied_tables`]). A display its
     /// own module fixes is then fixed no longer.
-    pub(crate) fn table_changed_elsewhere(&self, m: &ModuleDecls, fqn: &str, asker: Asker) -> bool {
+    /// With `handed_on`, code another module hands it to may too ([`Self::handed_on_elsewhere`]).
+    pub(crate) fn table_changed_elsewhere(
+        &self,
+        m: &ModuleDecls,
+        fqn: &str,
+        handed_on: bool,
+        asker: Asker,
+    ) -> bool {
         let changed = |fqn: &str| {
             self.global_stored_elsewhere(m, fqn, asker)
                 || self.rebound_elsewhere(fqn, asker)
-                || self.handed_on_elsewhere(fqn, asker)
+                || (handed_on && self.handed_on_elsewhere(fqn, asker))
         };
         let name = fqn.rsplit('.').next().unwrap_or(fqn);
         let mut others = m.copied_tables.others(name);
@@ -9860,6 +10078,20 @@ impl ProjectDecls {
     /// receiver typed with the class is filed ([`Elsewhere::on_instances`]). The globals' types
     /// read the other joins of [`Self::elsewhere`], so this runs once they are in.
     pub(super) fn file_stores_through_globals(&mut self) {
+        let mut handed_on: Vec<(String, Asker)> = Vec::new();
+        for (fqn, &by) in self.elsewhere.handed_on.iter() {
+            if let Some((owner, rest)) = self.split_module(fqn)
+                && let Some((name, attr)) = rest.split_once('.')
+                && let Some(t) = self.global_type(owner, name, by)
+            {
+                let classes = t.members().iter();
+                let classes = classes.filter_map(|o| self.instance_store_class(&o.class));
+                handed_on.extend(classes.map(|class| (format!("{class}.{attr}"), by)));
+            }
+        }
+        for (fqn, by) in handed_on {
+            seen_by(self.elsewhere.handed_on.entry(fqn), by);
+        }
         let mut filed: Vec<(String, String, Asker)> = Vec::new();
         for m in self.modules.values() {
             let Some(stores) = m.stores_elsewhere.as_deref() else {
@@ -10433,6 +10665,10 @@ impl ProjectDecls {
         let mut restoring = false;
         let mut in_place = false;
         let mut changed: Option<Added> = None;
+        // A store read its value out of a global another module hands on.
+        let mut opened = false;
+        // The stores say what the items are, no annotation.
+        let mut inferred = false;
         for (class, decl) in family
             .iter()
             .filter_map(|class| Some((class, self.class(class)?)))
@@ -10446,8 +10682,14 @@ impl ProjectDecls {
                 out.add(Some(Some(t)));
                 continue;
             }
+            inferred = true;
             in_place |= decl.in_place_attrs.iter().any(|a| &**a == attr);
             let store = self.attr_store(class, decl, attr);
+            opened |= store.is_some()
+                && self.split_module(class).is_some_and(|(m, qualname)| {
+                    let target = || StoreTarget::Attr(qualname.to_owned(), attr.to_owned());
+                    self.reads_handed_on(m, target)
+                });
             match store {
                 Some(AttrStore::Established(t) | AttrStore::Of(t)) => out.add(Some(Some(t))),
                 Some(AttrStore::Open) => return None,
@@ -10482,6 +10724,15 @@ impl ProjectDecls {
             Some(added) => t.with_added(added),
             None => t,
         });
+        let t = t.map(|t| t.opened_as(opened.then_some(Opening::Candidate)));
+        // Another module changes the container, through a receiver heki does not type, or hands
+        // it on.
+        let handed_on = |part: &str| {
+            let of =
+                |class: &str| self.handed_on_elsewhere(&format!("{class}.{attr}{part}"), asker);
+            inferred && (of("") || family.iter().any(|class| of(class)))
+        };
+        let t = t.map(|t| t.read_from_place(None, handed_on));
         t.filter(|t| !in_place || keeps_in_place(t))
     }
 

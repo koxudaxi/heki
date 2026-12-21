@@ -5500,7 +5500,9 @@ impl<'a> Extractor<'a> {
                 _ => raises::Message::Built,
             };
             // Python constructs a class it is handed with no arguments.
-            let (class, message) = match (self.class_object_of(exc), self.val(exc)) {
+            let held = self.val(exc);
+            may.open |= matches!(held, Some(Val::Open(_)));
+            let (class, message) = match (self.class_object_of(exc), held.map(Val::closed)) {
                 (Some(class), _) => (class, raises::Message::Absent),
                 (None, Some(Val::Inst(class, _))) => (class.clone(), message),
                 _ => {
@@ -6050,7 +6052,7 @@ impl<'a> Extractor<'a> {
         if let Some(class) = self.class_called(v) {
             return Some(class);
         }
-        match self.val(v)? {
+        match self.val(v)?.closed() {
             // A class object a library attribute holds (`pool.BROKEN`, `type[BrokenThreadPool]`).
             Val::Class(class) => (!resolver::of_any_class(class)).then(|| class.clone()),
             Val::Ref(symbol) => {
@@ -8205,7 +8207,7 @@ impl<'a> Extractor<'a> {
     /// the callees its calls and property reads resolve to.
     fn fresh_return(&self) -> Option<fresh::FreshReturn> {
         let shape = self.shape;
-        let class_of = |v: VarId| match self.types.get(&v) {
+        let class_of = |v: VarId| match self.types.get(&v).map(Val::closed) {
             Some(Val::Inst(class, _)) => Some(class.as_str()),
             _ => None,
         };
@@ -8217,14 +8219,15 @@ impl<'a> Extractor<'a> {
             let callee = self.callees.get(&at);
             let complete =
                 matches!(callee, Some(Callee::Project(..))) && self.targets_complete_at(at);
-            fresh::source(
-                &shape.inst(v)?.kind,
-                callee,
-                complete,
-                self.types.get(&v),
-                class_of,
-                self.cx.kb,
-            )
+            let made = self.types.get(&v);
+            let inst = &shape.inst(v)?.kind;
+            match fresh::source(inst, callee, complete, made, class_of, self.cx.kb)? {
+                // What an open callee gives may be another object, as a copy may.
+                fresh::Source::Built(kind) if matches!(made, Some(Val::Open(_))) => {
+                    Some(fresh::Source::Copied(kind))
+                }
+                source => Some(source),
+            }
         };
         let inspects = |b: BlockId, i: u32| {
             matches!(
@@ -10581,8 +10584,9 @@ impl<'a> Extractor<'a> {
             _ => owner.var.and_then(|v| self.typed_protocol(v)),
         }
         .filter(|p| project.protocol_declares(p, attr));
-        let class_object = (owner.var.and_then(|v| self.val(v)))
-            .or(owner.value.as_deref())
+        let held = (owner.var.and_then(|v| self.val(v))).or(owner.value.as_deref());
+        let candidate = matches!(held, Some(Val::Open(_)));
+        let class_object = held
             .and_then(|v| v.closed().class_object(project))
             .map(str::to_owned);
         // A class object typed `type[P]` reads the attribute of the class implementing `P` it
@@ -10605,6 +10609,7 @@ impl<'a> Extractor<'a> {
                     through_protocol,
                     class_object,
                     implementer_class,
+                    candidate,
                 });
         }
     }
@@ -11156,7 +11161,7 @@ impl<'a> Extractor<'a> {
     /// on which the operator raises.
     fn has_in_place_operator(&self, lhs: VarId, op: BinOpKind) -> bool {
         let changes = |c: &String| self.cx.project.operator_changes_in_place(c, op);
-        match self.val(lhs) {
+        match self.val(lhs).map(Val::closed) {
             Some(Val::Inst(class, _)) => changes(class),
             Some(Val::Union(cs)) => (cs.iter().filter(|c| *c != "builtins.NoneType")).all(changes),
             _ => false,

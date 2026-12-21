@@ -1424,6 +1424,9 @@ pub struct TypedFieldReadSite {
     /// itself, so the read is one of theirs, as one through an instance of `P` is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub implementer_class: bool,
+    /// The object is one candidate ([`resolver::Val::Open`]): it may be another one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub candidate: bool,
 }
 
 impl TypedFieldReadSite {
