@@ -1236,13 +1236,14 @@ pub(crate) fn first_name_change<'a, S: AsRef<str>>(
     configured: &'a [ConfiguredName<'a>],
     renamed: &'a [(&str, &str, &[S])],
     decls: &ProjectDecls,
+    track_exclusions: bool,
     read: fn(&DottedPattern, &str, &str) -> (bool, bool),
 ) -> Option<NameChange<'a>> {
     for c in configured {
         for p in &c.patterns {
             for (now, then, definitions) in renamed {
                 let Some((definition, named_now)) =
-                    c.name_change(p, now, then, definitions, decls, read)
+                    c.name_change(p, (now, then), definitions, decls, track_exclusions, read)
                 else {
                     continue;
                 };
@@ -1265,10 +1266,10 @@ impl ConfiguredName<'_> {
     pub(crate) fn name_change<'a, S: AsRef<str>>(
         &self,
         pattern: &DottedPattern,
-        now: &str,
-        then: &str,
+        (now, then): (&str, &str),
         definitions: &'a [S],
         decls: &ProjectDecls,
+        track_exclusions: bool,
         read: fn(&DottedPattern, &str, &str) -> (bool, bool),
     ) -> Option<(&'a str, bool)> {
         if let Some(selector) = &self.selector {
@@ -1280,7 +1281,12 @@ impl ConfiguredName<'_> {
                 };
                 let was = selector.selection_state_as(decls, &key, now);
                 let will = selector.selection_state_as(decls, &key, then);
-                (was != will).then_some((q, was.0))
+                let changed = if track_exclusions {
+                    was != will
+                } else {
+                    was.0 != will.0
+                };
+                changed.then_some((q, was.0))
             });
         }
         let named = |module: &str, q: &str| read(pattern, &format!("{module}.{q}"), q);

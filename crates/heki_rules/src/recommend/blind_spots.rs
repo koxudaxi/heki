@@ -736,6 +736,7 @@ impl Renamed {
             &configured_names(cfg),
             &rows,
             decls,
+            true,
             DottedPattern::names_as_imported,
         )
         .is_some()
@@ -1331,7 +1332,7 @@ impl SourceRootTrial<'_> {
             .iter()
             .map(|f| (f.now, f.then, f.definitions.as_slice()))
             .collect();
-        let change = first_name_change(self.configured, &rows, self.decls, |p, fqn, q| {
+        let change = first_name_change(self.configured, &rows, self.decls, false, |p, fqn, q| {
             (p.matches_def(fqn, q), p.names_within(fqn, q))
         })?;
         let (c, q) = (change.name, change.definition);

@@ -793,18 +793,22 @@ impl FunctionSelector {
 
     /// Whether the table selects the project function `key`.
     pub(crate) fn selects(&self, project: &ProjectDecls, key: &FuncKey) -> bool {
-        self.selects_as(project, key, &key.module)
+        self.keys_hold_within(&self.keys, project, key)
+            && !self.excluded(&self.judged(project, key))
     }
 
     /// Returns `(selected, exclude_matches)` for `key` (whose declarations are under
-    /// `key.module`) when its module is named `module`. Comparing `exclude_matches` catches
-    /// exclusions that start or stop matching even when the final selection stays `false`.
+    /// `key.module`) when its module is named `module`. When `key` is outside the table's positive
+    /// keys, returns `(false, Vec::new())` so irrelevant exclusions do not trigger false changes.
     pub(crate) fn selection_state_as(
         &self,
         project: &ProjectDecls,
         key: &FuncKey,
         module: &str,
     ) -> (bool, Vec<bool>) {
+        if !self.within(key, |k| self.keys.hold_as(project, k, module)) {
+            return (false, Vec::new());
+        }
         let pattern_key = if module == key.module {
             None
         } else {
@@ -830,16 +834,8 @@ impl FunctionSelector {
             };
             judged.push(named && !node.exclude.iter().any(|(_, e)| judged[*e]));
         }
-        let selected =
-            self.within(key, |k| self.keys.hold_as(project, k, module)) && !self.excluded(&judged);
         let excluded: Vec<bool> = self.exclude.iter().map(|(_, e)| judged[*e]).collect();
-        (selected, excluded)
-    }
-
-    /// Whether the table selects `key` (whose declarations are recorded under `key.module`) when
-    /// its module is named `module`.
-    pub(crate) fn selects_as(&self, project: &ProjectDecls, key: &FuncKey, module: &str) -> bool {
-        self.selection_state_as(project, key, module).0
+        (!self.excluded(&judged), excluded)
     }
 
     /// Whether an `exclude` entry of the table selects the function `judged` is of.

@@ -482,6 +482,8 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     let unmatched_entries = crate::unmatched_entries(env, index, completed, &current)?;
     phase("Searching contract candidates");
     let generated = candidates(&discovery, &current)?;
+    // Snapshot resolved callees before `types::suggest` consumes the discovery index.
+    let callees_before = discovery.index.resolved_callee_fingerprints();
     // The annotation trial builds its index from the discovery index's files: the discovery
     // index is gone afterwards.
     phase("Trying type annotations");
@@ -494,7 +496,6 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     }
     // One index at a time: the trials build their own. (A partial move would keep it until the
     // end of the function.)
-    let callees_before = discovery.index.resolved_callee_fingerprints();
     let Indexed {
         project,
         index,

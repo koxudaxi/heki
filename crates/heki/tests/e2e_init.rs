@@ -2698,6 +2698,97 @@ fn invalid_module_glob_without_opening_char_is_rejected() {
 }
 
 #[test]
+fn importlib_of_project_module_under_src_keeps_required_src() {
+    let p = Project::new("init_importlib_env_src");
+    p.write("backend/model.py", "X = 1\n");
+    p.write(
+        "backend/main.py",
+        "import os\nfrom model import X\n\n\ndef val() -> int:\n    return X + len(os.environ)\n",
+    );
+    p.write(
+        "pricing.py",
+        "import importlib\n\n\ndef p0() -> object:\n    return importlib.import_module(\"model\")\n\n\n\
+         def p1() -> int:\n    return 1\n\n\ndef p2() -> int:\n    return 2\n",
+    );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(config.contains("\nsrc = [\"backend\"]\n"), "{config}");
+    assert!(config.contains("reads-environment"), "{config}");
+    assert_eq!(concise(&p), (0, String::new()));
+}
+
+#[test]
+fn unrelated_annotation_trial_does_not_enable_unneeded_src() {
+    let p = backend_project("init_annotation_trial_src");
+    let pricing = p.read("backend/pricing.py");
+    std::fs::remove_file(p.dir.join("backend/pricing.py")).unwrap();
+    p.write("pricing.py", &pricing);
+    p.write(
+        "report.py",
+        "def total(prices: list[float]) -> float:\n    return sum(prices)\n",
+    );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-baseline", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    let text = p.read("heki.toml");
+    assert!(text.contains("\n# src = [\"backend\"]\n"), "{text}");
+}
+
+#[test]
+fn library_reexport_and_duplicate_site_keep_required_src() {
+    // Library re-export through `backend/app/store.py`.
+    let p = Project::new("init_library_reexport_src");
+    p.write("backend/app/__init__.py", "");
+    p.write("backend/app/store.py", "from math import ceil as count\n");
+    p.write(
+        "pricing.py",
+        "from app.store import count\n\n\ndef price_0() -> int:\n    return count(1.2)\n\n\n\
+         def price_1() -> int:\n    return 1\n\n\ndef price_2() -> int:\n    return 2\n\n\n\
+         async def serve() -> int:\n    return count(1.2)\n",
+    );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(p.read("heki.toml").contains("\nsrc = [\"backend\"]\n"));
+
+    // Duplicate call to `shared.count` directly and via re-export in the same function.
+    let q = Project::new("init_duplicate_site_src");
+    q.write("shared.py", "def count() -> int:\n    return 0\n");
+    q.write("backend/app/__init__.py", "");
+    q.write("backend/app/store.py", "from shared import count\n");
+    q.write(
+        "pricing.py",
+        "import shared\nfrom app.store import count\n\n\ndef price_0() -> int:\n    return shared.count() + count()\n\n\n\
+         def price_1() -> int:\n    return 1\n\n\ndef price_2() -> int:\n    return 2\n\n\n\
+         async def serve() -> int:\n    return shared.count()\n",
+    );
+    let (code, _, stderr) = q.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(q.read("heki.toml").contains("\nsrc = [\"backend\"]\n"));
+}
+
+#[test]
+fn exclusion_outside_positive_scope_allows_source_root() {
+    let p = Project::new("init_exclusion_outside_scope");
+    p.write("app/mod.py", "X = 1\n");
+    p.write("backend/helper.py", "X = 1\n");
+    p.write(
+        "backend/main.py",
+        "from helper import X\n\n\ndef use() -> int:\n    return X\n",
+    );
+    p.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"scoped\"\nscopes = [{ modules = [\"app.*\"], exclude = [\"*.helper\"] }]\nforbid = [\"blocking\"]\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let src = rec["config"]["src"]
+        .as_array()
+        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
+    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
+}
+
+#[test]
 fn table_selector_is_compared_as_a_whole_for_source_roots() {
     let p = Project::new("init_table_selector_whole_compare");
     p.write("backend/helper.py", "def other() -> int:\n    return 1\n");

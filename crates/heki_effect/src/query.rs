@@ -531,44 +531,90 @@ impl ProjectIndex {
         self.reaching_any(unresolved)
     }
 
-    /// Compact fingerprint of each function's resolved project callees, keyed by `(file, qualname)`
-    /// so entries stay stable when `src` renames modules.
-    pub fn resolved_callee_fingerprints(
-        &self,
-    ) -> FxHashMap<(std::path::PathBuf, String), (usize, u64)> {
+    /// Compact fingerprint of each function's resolved call sites, external accesses, blind calls,
+    /// and `unknown_calls` flag, keyed by `(file, qualname)` so entries stay stable when `src`
+    /// renames modules.
+    pub fn resolved_callee_fingerprints(&self) -> FxHashMap<(std::path::PathBuf, String), u64> {
+        use std::hash::{Hash, Hasher};
         let mut out = FxHashMap::default();
         for (path, file) in &self.files {
-            let mut by_caller: FxHashMap<&str, Vec<(&std::path::Path, &str)>> =
-                FxHashMap::default();
+            let mut per_func: FxHashMap<&str, Vec<u64>> = FxHashMap::default();
             for site in &file.call_sites {
-                for callee in site.project_callees() {
-                    if let Some(callee_path) = self.func_files.get(&callee.callee) {
-                        by_caller
-                            .entry(site.caller.qualname.as_str())
-                            .or_default()
-                            .push((callee_path.as_path(), callee.callee.qualname.as_str()));
+                let mut h = rustc_hash::FxHasher::default();
+                site.span.hash(&mut h);
+                match &site.target {
+                    crate::CallTarget::Project(callees) => {
+                        0u8.hash(&mut h);
+                        let mut targets: Vec<(&std::path::Path, &str)> = callees
+                            .iter()
+                            .filter_map(|c| {
+                                self.func_files
+                                    .get(&c.callee)
+                                    .map(|p| (p.as_path(), c.callee.qualname.as_str()))
+                            })
+                            .collect();
+                        targets.sort_unstable();
+                        targets.dedup();
+                        targets.hash(&mut h);
+                    }
+                    crate::CallTarget::Layer2 {
+                        symbol, effects, ..
+                    } => {
+                        1u8.hash(&mut h);
+                        symbol.hash(&mut h);
+                        effects.hash(&mut h);
                     }
                 }
+                per_func
+                    .entry(site.caller.qualname.as_str())
+                    .or_default()
+                    .push(h.finish());
             }
-            for (qualname, mut callees) in by_caller {
-                callees.sort_unstable();
-                callees.dedup();
-                let mut hasher = rustc_hash::FxHasher::default();
-                std::hash::Hash::hash(&callees, &mut hasher);
-                out.insert(
-                    (path.clone(), qualname.to_owned()),
-                    (callees.len(), std::hash::Hasher::finish(&hasher)),
-                );
+            for (func, accesses) in &file.external_accesses {
+                let items = per_func.entry(func.qualname.as_str()).or_default();
+                for access in accesses {
+                    let mut h = rustc_hash::FxHasher::default();
+                    2u8.hash(&mut h);
+                    access.span.hash(&mut h);
+                    std::mem::discriminant(&access.kind).hash(&mut h);
+                    access.name.hash(&mut h);
+                    access.imports_project_module.hash(&mut h);
+                    items.push(h.finish());
+                }
+            }
+            for (func, blinds) in file.blind_calls() {
+                let items = per_func.entry(func.qualname.as_str()).or_default();
+                for blind in blinds {
+                    let mut h = rustc_hash::FxHasher::default();
+                    3u8.hash(&mut h);
+                    blind.span.hash(&mut h);
+                    std::mem::discriminant(&blind.blind).hash(&mut h);
+                    items.push(h.finish());
+                }
+            }
+            for (func, summary) in &file.functions {
+                if summary.unknown_calls {
+                    per_func
+                        .entry(func.qualname.as_str())
+                        .or_default()
+                        .push(0x9e37_79b9_7f4a_7c15);
+                }
+            }
+            for (qualname, mut items) in per_func {
+                items.sort_unstable();
+                let mut h = rustc_hash::FxHasher::default();
+                items.hash(&mut h);
+                out.insert((path.clone(), qualname.to_owned()), h.finish());
             }
         }
         out
     }
 
-    /// Functions outside `modules` whose resolved project callees changed compared to `before`,
-    /// including their transitive callers.
+    /// Functions outside `modules` whose resolved calls, external accesses, or blind calls
+    /// changed compared to `before`, including their transitive callers.
     pub fn callers_with_changed_callees(
         &self,
-        before: &FxHashMap<(std::path::PathBuf, String), (usize, u64)>,
+        before: &FxHashMap<(std::path::PathBuf, String), u64>,
         modules: &FxHashSet<&str>,
     ) -> Vec<FuncKey> {
         let after = self.resolved_callee_fingerprints();
@@ -577,8 +623,8 @@ impl ProjectIndex {
                 return None;
             }
             let key = (path.clone(), func.qualname.clone());
-            let prev = before.get(&key).copied().unwrap_or((0, 0));
-            let next = after.get(&key).copied().unwrap_or((0, 0));
+            let prev = before.get(&key).copied().unwrap_or(0);
+            let next = after.get(&key).copied().unwrap_or(0);
             (prev != next).then_some(func)
         });
         self.reaching_any(starts)
