@@ -788,12 +788,21 @@ pub fn data_directories<'a>(
     };
     let mut builds: FxHashMap<PathBuf, bool> = FxHashMap::default();
     let mut may_be_built = |module: &Path| {
-        let above = (module.ancestors().skip(1)).take_while(|dir| *dir != root);
+        // `root` is resolved, the path of a module as the run names it (`../p/pkg/fast`).
+        let module = canonical_allowing_missing(module).unwrap_or_default();
+        // A module outside `root` belongs to another project (`heki check a b`).
+        let outside = module.parent().filter(|dir| !dir.starts_with(root));
+        let own = outside.map(|dir| find_root(dir, dir));
+        let root = own.as_deref().unwrap_or(root);
+        let above = (module.ancestors().skip(1)).take_while(|dir| dir.starts_with(root));
         above.chain([root]).any(|dir| {
             *(builds.entry(dir.to_path_buf())).or_insert_with(|| {
-                let text = |file| std::fs::read_to_string(dir.join(file)).unwrap_or_default();
-                (["pyproject.toml", "setup.py"].iter())
-                    .any(|file| heki_env::builds_extension_modules(&text(file)))
+                (["pyproject.toml", "setup.py"]
+                    .map(|file| dir.join(file))
+                    .iter())
+                .filter(|file| !gone(file))
+                .filter_map(|file| std::fs::read_to_string(file).ok())
+                .any(|text| heki_env::builds_extension_modules(&text))
             })
         })
     };

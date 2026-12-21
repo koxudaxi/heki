@@ -763,6 +763,187 @@ async def eff106(shop: Shop):
     }
 }
 
+/// A container inside a table, which other code gets through a saved method of the table or a
+/// read-only proxy of it, and a table another module gets by a star import: what is read out of it
+/// is one candidate. A saved method that gives no item and a proxy of no table leave it exact.
+#[test]
+fn a_container_inside_a_table_handed_on_gives_no_exact_report() {
+    let groups = |member: &str| {
+        format!(
+            "{SLOW}class Registry:\n    def __init__(self):\n        self.groups = {{\"a\": {{\"run\": slow}}}}\n\n{member}\n\nhub = Registry()\n\n\nasync def main():\n    hub.groups[\"a\"][\"run\"]()\n"
+        )
+    };
+    let view = "    def view(self):\n        return MappingProxyType(self.groups)\n";
+    let own = view.replace(
+        "return",
+        "from types import MappingProxyType\n\n        return",
+    );
+    let keys = "    def view(self):\n        return MappingProxyType({\"a\": len(self.groups)})\n";
+    let table = format!(
+        "{SLOW}HANDLERS = {{\"run\": slow}}\n\n\nasync def main():\n    HANDLERS[\"run\"]()\n"
+    );
+    let shown = format!(
+        "{SLOW}GROUPS = {{\"a\": {{\"run\": slow}}}}\n\n\ndef view():\n    return MappingProxyType(GROUPS)\n\n\nasync def main():\n    GROUPS[\"a\"][\"run\"]()\n"
+    );
+    let own_groups = |more: &str| {
+        format!(
+            "{SLOW}GROUPS = {{\"a\": {{\"run\": slow}}}}\n{more}\n\n\nasync def main():\n    GROUPS[\"a\"][\"run\"]()\n"
+        )
+    };
+    let nested = |more: &str| {
+        own_groups(more)
+            .replace(
+                "{\"a\": {\"run\": slow}}",
+                "{\"a\": {\"b\": {\"run\": slow}}}",
+            )
+            .replace("[\"a\"][\"run\"]()", "[\"a\"][\"b\"][\"run\"]()")
+    };
+    let view_of = |item: &str| format!("\n\ndef view():\n    return MappingProxyType({item})");
+    let rows = [
+        (
+            "get",
+            groups(""),
+            "get = reg.hub.groups.get\nput(get(\"a\"))",
+            "heuristic",
+        ),
+        (
+            "values",
+            groups(""),
+            "values = reg.hub.groups.values\nput(next(iter(values())))",
+            "heuristic",
+        ),
+        (
+            "copy",
+            groups(""),
+            "copy = reg.hub.groups.copy\nput(copy()[\"a\"])",
+            "heuristic",
+        ),
+        (
+            "keys",
+            groups(""),
+            "keys = reg.hub.groups.keys\nprint(list(keys()))",
+            "exact",
+        ),
+        (
+            "contains",
+            groups(""),
+            "has = reg.hub.groups.__contains__\nprint(has(\"a\"))",
+            "exact",
+        ),
+        ("proxy", groups(view), "", "heuristic"),
+        ("proxy_imported_here", groups(&own), "", "heuristic"),
+        ("proxy_of_another", groups(keys), "", "exact"),
+        ("proxy_of_a_global", shown, "", "heuristic"),
+        (
+            "proxy_of_a_flat_global",
+            table.replace(
+                "\n\n\nasync",
+                "\n\n\ndef view():\n    return MappingProxyType(HANDLERS)\n\n\nasync",
+            ),
+            "",
+            "exact",
+        ),
+        (
+            "own_get",
+            own_groups("get = GROUPS.get"),
+            "put(reg.get(\"a\"))",
+            "heuristic",
+        ),
+        (
+            "own_keys",
+            own_groups("keys = GROUPS.keys"),
+            "print(list(reg.keys()))",
+            "exact",
+        ),
+        (
+            "own_proxy",
+            own_groups("SHOWN = MappingProxyType(GROUPS)"),
+            "print(reg.SHOWN[\"a\"])",
+            "exact",
+        ),
+        (
+            "proxy_of_an_item",
+            nested(&view_of("GROUPS[\"a\"]")),
+            "put(reg.view()[\"b\"])",
+            "heuristic",
+        ),
+        (
+            "bound_proxy_of_an_item",
+            nested("SHOWN = MappingProxyType(GROUPS.get(\"a\"))"),
+            "put(reg.SHOWN[\"b\"])",
+            "heuristic",
+        ),
+        (
+            "proxy_of_an_item_elsewhere",
+            nested(""),
+            "from types import MappingProxyType\n\nput(MappingProxyType(reg.GROUPS[\"a\"])[\"b\"])",
+            "heuristic",
+        ),
+        (
+            "proxy_of_a_star_item",
+            nested(""),
+            "from types import MappingProxyType\nfrom reg_proxy_of_a_star_item import *\n\nget = MappingProxyType(GROUPS[\"a\"]).get\nput(get(\"b\"))",
+            "heuristic",
+        ),
+        (
+            "proxy_of_an_item_star_first",
+            nested(""),
+            "from reg_proxy_of_an_item_star_first import *\nfrom types import MappingProxyType\n\nget = MappingProxyType(GROUPS[\"a\"]).get\nput(get(\"b\"))",
+            "heuristic",
+        ),
+        (
+            "store_in_an_item_of_an_item",
+            nested("\n\ndef reset():\n    GROUPS[\"a\"][\"b\"][\"run\"] = print"),
+            "reg.reset()",
+            "heuristic",
+        ),
+        // The item holds functions alone, which the proxy protects.
+        (
+            "proxy_of_a_flat_item",
+            own_groups(&view_of("GROUPS[\"a\"]")),
+            "print(reg.view()[\"run\"])",
+            "exact",
+        ),
+        (
+            "proxy_of_a_flat_item_inside",
+            nested(&view_of("GROUPS[\"a\"][\"b\"]")),
+            "print(reg.view()[\"run\"])",
+            "exact",
+        ),
+        (
+            "class_body",
+            own_groups("class Plugin:\n    handlers = GROUPS[\"a\"]"),
+            "reg.Plugin.handlers[\"run\"] = print",
+            "heuristic",
+        ),
+        (
+            "class_body_text",
+            own_groups("class Plugin:\n    label = str(GROUPS[\"a\"])"),
+            "print(reg.Plugin.label)",
+            "exact",
+        ),
+        (
+            "star",
+            table.clone(),
+            "from reg_star import *\n\npending = [print]\nHANDLERS[\"run\"] = pending.pop()",
+            "heuristic",
+        ),
+        (
+            "star_read",
+            table,
+            "from reg_star_read import *\n\npending = [print]\npending.pop()\nprint(HANDLERS[\"run\"])",
+            "exact",
+        ),
+    ];
+    let modules: Vec<_> = (rows.iter())
+        .map(|(name, source, other, _)| (*name, source.clone(), *other))
+        .collect();
+    let found = certainties_of_tables("inside_tables", &modules);
+    for ((name, .., certainty), found) in rows.iter().zip(found) {
+        assert_eq!(found, [*certainty], "{name}");
+    }
+}
+
 /// The certainties of the `EFF101` reports of each module of `modules` (a name, its source, and
 /// the source of a module importing it as `reg`), checked as one project.
 fn certainties_of_tables(project: &str, modules: &[(&str, String, &str)]) -> Vec<Vec<String>> {
@@ -917,6 +1098,11 @@ fn a_table_handed_on_gives_no_exact_report() {
             "from reg_star_changed import *\n\nHANDLERS[\"run\"] = print",
         ),
         (
+            "star_in_place",
+            own(""),
+            "from reg_star_in_place import *\n\nHANDLERS |= {\"run\": print}",
+        ),
+        (
             "star_maybe",
             own("\n__all__ = [name for name in dir() if name.isupper()]\n"),
             "from reg_star_maybe import *\n\nput(HANDLERS)",
@@ -948,6 +1134,11 @@ fn a_table_handed_on_gives_no_exact_report() {
                 "\n\ndef names():\n    return sorted(HANDLERS), len(HANDLERS), \"run\" in HANDLERS, {**HANDLERS}\n",
             ),
             "print(*reg.HANDLERS, len(reg.HANDLERS), [k for k in reg.HANDLERS])",
+        ),
+        (
+            "star_len",
+            own(""),
+            "from reg_star_len import *\n\nprint(len(HANDLERS), sorted(HANDLERS), list(HANDLERS))",
         ),
         (
             "item",
@@ -1235,6 +1426,19 @@ fn items_an_annotation_types_stay_exact_when_the_table_is_handed_on() {
             "T[\"run\"]()",
             "heuristic",
         ),
+        // The keys of a mapping against the key type, the values against the value type.
+        (
+            "keys",
+            "dict[Job, str] = {Job(): \"run\"}",
+            "for job in T:\n        job.go()",
+            "exact",
+        ),
+        (
+            "bare_keys",
+            "dict = {Job(): \"run\"}",
+            "for job in T:\n        job.go()",
+            "heuristic",
+        ),
     ];
     for (route, more, other) in [
         ("returned", "\n\ndef table():\n    return T\n", ""),
@@ -1466,6 +1670,19 @@ fn a_table_changed_through_a_join_gives_no_exact_report() {
             local("h = t or {}\n    h[\"version\"] = 1"),
         ),
         ("local_update", local("(t or {}).update(run=fast)")),
+        ("elsewhere", module("h = HANDLERS if OTHER else {}")),
+        (
+            "elsewhere_operator",
+            module("h = HANDLERS if OTHER else {}"),
+        ),
+        (
+            "elsewhere_handed_on",
+            module("h = HANDLERS if OTHER else {}"),
+        ),
+        (
+            "elsewhere_the_table",
+            module("h = HANDLERS if OTHER else {}"),
+        ),
     ];
     let kept = [
         ("read", module("h = HANDLERS or {}\nprint(h[\"run\"])")),
@@ -1487,9 +1704,20 @@ fn a_table_changed_through_a_join_gives_no_exact_report() {
             "local_other",
             local("h = {\"run\": slow} or {}\n    h[\"run\"] = fast"),
         ),
+        // Binding the other name again leaves the table as it is.
+        ("elsewhere_rebound", module("h = HANDLERS if OTHER else {}")),
+        ("elsewhere_second_name_rebound", module("h = HANDLERS")),
     ];
+    let elsewhere = |name: &str| match name {
+        "elsewhere" => "reg.h[\"run\"] = print",
+        "elsewhere_operator" => "reg.h |= {\"run\": print}",
+        "elsewhere_handed_on" => "put(reg.h)",
+        "elsewhere_the_table" => "reg.HANDLERS = {\"run\": print}",
+        "elsewhere_rebound" | "elsewhere_second_name_rebound" => "reg.h = {}",
+        _ => "",
+    };
     let modules: Vec<_> = (changed.iter().chain(&kept))
-        .map(|(name, source)| (*name, source.clone(), ""))
+        .map(|(name, source)| (*name, source.clone(), elsewhere(name)))
         .collect();
     let found = certainties_of_tables("joined_tables", &modules);
     for (i, ((name, ..), found)) in modules.iter().zip(found).enumerate() {
@@ -1537,6 +1765,10 @@ fn a_table_an_attribute_holds_gives_no_exact_report_once_its_module_hands_it_out
         ("local", "    def table(self):\n        h = self.handlers\n        return h or {}\n", "", String::new()),
         ("closure", "    def table(self):\n        return lambda: self.handlers\n", "", String::new()),
         ("updater", "    def table(self):\n        return self.handlers.update\n", "", String::new()),
+        ("saved_clear", "    def reset(self):\n        clear = self.handlers.clear\n        clear()\n", "", String::new()),
+        ("proxy_and_table", "    def table(self):\n        return MappingProxyType(self.handlers), self.handlers\n", "", String::new()),
+        ("attribute_of_no_type", "", "class Plugins:\n    def __init__(self):\n        self.handlers = {}\n\n\nclass App:\n    def __init__(self, plugins):\n        self.plugins = plugins\n\n    def export(self):\n        return self.plugins.handlers\n", String::new()),
+        ("attribute_of_no_type_changed", "", "class Plugins:\n    def __init__(self):\n        self.handlers = {}\n\n\nclass App:\n    def __init__(self, plugins):\n        self.plugins = plugins\n\n    def export(self):\n        self.plugins.handlers[\"run\"] = print\n", String::new()),
         ("passed_on", "    def wire(self, put):\n        put(self.handlers)\n", "", String::new()),
         ("second_attribute", "    def wire(self):\n        self.table = self.handlers\n", "", String::new()),
         ("function", "", "def table():\n    return hub.handlers\n", String::new()),
@@ -1598,6 +1830,44 @@ fn a_table_an_attribute_holds_gives_no_exact_report_once_its_module_hands_it_out
             String::new(),
         ),
         ("other_class", "", other, String::new()),
+        // It gives items, and here no item is a container.
+        (
+            "saved_get",
+            "    def one(self, key):\n        get = self.handlers.get\n        return get(key)\n",
+            "",
+            String::new(),
+        ),
+        (
+            "saved_keys",
+            "    def names(self):\n        keys = self.handlers.keys\n        return list(keys())\n",
+            "",
+            String::new(),
+        ),
+        (
+            "proxy",
+            "    def table(self):\n        return MappingProxyType(self.handlers)\n",
+            "",
+            String::new(),
+        ),
+        // The stores of the module type the receiver after the first look at the function.
+        (
+            "attribute_typed_by_a_store",
+            "",
+            "class Plugins:\n    def __init__(self):\n        self.handlers = {}\n\n\nclass App:\n    def __init__(self):\n        self.plugins = Plugins()\n\n    def export(self):\n        return self.plugins.handlers\n",
+            String::new(),
+        ),
+        (
+            "attribute_typed_by_a_store_changed",
+            "",
+            "class Plugins:\n    def __init__(self):\n        self.handlers = {}\n\n\nclass App:\n    def __init__(self):\n        self.plugins = Plugins()\n\n    def export(self):\n        self.plugins.handlers[\"run\"] = print\n",
+            String::new(),
+        ),
+        (
+            "attributes_typed_by_stores",
+            "",
+            "class Plugins:\n    def __init__(self):\n        self.handlers = {}\n\n\nclass Box:\n    def __init__(self):\n        self.plugins = Plugins()\n\n\nclass App:\n    def __init__(self):\n        self.box = Box()\n\n    def export(self):\n        return self.box.plugins.handlers\n",
+            String::new(),
+        ),
         (
             "typed_copy",
             "",

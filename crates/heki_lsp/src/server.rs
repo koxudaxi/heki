@@ -692,8 +692,12 @@ impl State {
         for folder in &mut self.folders {
             if let Some(ws) = folder.workspace.as_mut() {
                 // Other files are not watched all the time: the disk tells whether they are there.
-                let python = |path: &Path| path.extension().is_some_and(|e| e == "py");
-                let gone = |path: &Path| python(path) && self.deleted.contains(path);
+                let watched =
+                    |path: &Path| path.extension().is_some_and(|e| e == "py" || e == "toml");
+                // An open document is there, as in `Self::load`.
+                let gone = |path: &Path| {
+                    watched(path) && self.deleted.contains(path) && !self.docs.contains_key(path)
+                };
                 folder.rechecked.extend(ws.note_data_directories(&gone));
             }
         }

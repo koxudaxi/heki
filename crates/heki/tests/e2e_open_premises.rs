@@ -1779,6 +1779,22 @@ fn a_rewrite_in_a_loop_the_code_counts_leaves_the_trip_count_open() {
             rule,
         );
     }
+    // A slice whose stop may be negative may keep every item but the last: the code may fix a
+    // small count, and the record claims no bound.
+    let shape = TRIP_SHAPES[1].1;
+    let source = trip_source(shape, "items[:min(config, 3)]", false);
+    let found = reports("cond_opt110_may_be_small", OPT, &source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0]["certainty"], "heuristic");
+    assert_eq!(
+        conditions_of(&found[0]),
+        vec![(
+            "Trip count open".to_owned(),
+            "trip-count-fixed".to_owned(),
+            "none".to_owned(),
+            None
+        )]
+    );
 }
 
 /// The exact tier of a size-dependent rewrite asks for a loop whose items the data decides, as

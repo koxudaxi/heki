@@ -987,6 +987,46 @@ fn lsp_drops_a_deleted_module_whatever_the_disk_still_shows() {
     lsp.stop(true);
 }
 
+/// The build configuration above a gone module, deleted while the disk still shows it: the
+/// module is certainly gone then, as in a fresh check without the file. One open in the editor is
+/// still there.
+#[test]
+fn lsp_reads_no_deleted_build_configuration() {
+    for (file, text, deleted) in [
+        ("setup.py", "setup(ext_modules=[])\n", "exact"),
+        ("pkg/pyproject.toml", "[tool.maturin]\n", "exact"),
+        ("setup.py", "setup(ext_modules=[ ])\n", "heuristic"),
+    ] {
+        let p = Project::new(&format!("lsp_deleted_build_{deleted}_{}", file.len()));
+        p.write("pyproject.toml", "[project]\nname = \"pkg\"\n")
+            .write("pkg/__init__.py", "")
+            .write("pkg/fast.py", "def run():\n    return 1\n")
+            .write(file, text);
+        assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+        std::fs::remove_file(p.dir.join("pkg/fast.py")).unwrap();
+        let init = uri(&p.dir.join("pkg/__init__.py"));
+        let watches =
+            json!({"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}});
+        let mut lsp = ready_server(&p, watches);
+        lsp.open(&init, "");
+        if deleted == "heuristic" {
+            lsp.open(&uri(&p.dir.join(file)), text);
+        }
+        lsp.settle();
+        let certainties = |lsp: &Lsp| -> Vec<String> {
+            let found = lsp.latest[&init].iter().filter(|d| d["code"] == "IMP107");
+            (found.map(|d| d["data"]["certainty"].as_str().unwrap().to_owned())).collect()
+        };
+        assert_eq!(certainties(&lsp), ["heuristic"], "{file}");
+        for (kind, certainty) in [(3, deleted), (1, "heuristic")] {
+            changed_on_disk(&mut lsp, &uri(&p.dir.join(file)), kind);
+            lsp.settle();
+            assert_eq!(certainties(&lsp), [certainty], "{file}");
+        }
+        lsp.stop(true);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn lsp_counts_a_deleted_package_marker_gone_for_the_module_layout() {

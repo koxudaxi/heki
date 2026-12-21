@@ -482,7 +482,10 @@ Missed findings close as heki learns more:
   other than a builtin or `collections` container (`Box[int]()`), and calls of a `type[A | B]`.
 - A module-level table of functions (`HANDLERS = {"create": create}`) gives the value of a key
   a string constant gives, and one of its values for any other key, only while no code changes
-  it in place; a change through a call it is handed to (`register(HANDLERS)`) is not seen.
+  it in place. Once code hands the table on (to a call, `register(HANDLERS)`, an attribute, a
+  container, or a return) or changes it through a second name, an item read from it is one
+  candidate (heuristic). Code that only reads it (`len`, `in`, iteration) or copies it keeps the
+  exact report, and so does an item whose class an annotation of the table names.
   A table built as `{**OTHER, "k": v}` from another table of the module, or as
   `MappingProxyType(<dict display or table>)`, keeps the rows of what it spreads or wraps; a
   `Mapping` annotation on the global keeps the items the stored dict holds. A local bound to one of

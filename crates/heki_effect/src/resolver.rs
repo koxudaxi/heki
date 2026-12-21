@@ -1154,7 +1154,7 @@ pub struct StoresElsewhere {
     /// ([`ProjectDecls::bound_on_library_class`]); for project classes `__new__` alone
     /// ([`ProjectDecls::new_stored_along`]), as their other stores are filed by class.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub tied_stores: BTreeSet<(StoreTie, String, bool)>,
+    pub tied_stores: BTreeSet<(StoreTie, TiedName, bool)>,
     /// The parameters a function that is no method stores an attribute of
     /// ([`FunctionDecl::stores_on_params`]) that a call of its code hands anything but a
     /// class by its name, or leaves their default or binds through an unpacking, as
@@ -1362,6 +1362,26 @@ pub enum StoreTie {
     Library(String),
     /// Any object: a value of no class heki ties the store to.
     Any,
+}
+
+/// The name of a store of [`StoresElsewhere::tied_stores`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum TiedName {
+    /// The name, or `head*tail` for one built at run time.
+    Pattern(String),
+    /// One of those the functions of the receiver have already (`for name, f in
+    /// inspect.getmembers(cls, inspect.isfunction): setattr(cls, name, f)`).
+    ItsFunctions,
+}
+
+impl TiedName {
+    /// The names it may be: any for one of the receiver's functions.
+    pub fn pattern(&self) -> &str {
+        match self {
+            TiedName::Pattern(pattern) => pattern,
+            TiedName::ItsFunctions => "*",
+        }
+    }
 }
 
 /// A name a store binds ([`StoresElsewhere::on_classes`]), as far as heki reads it.
@@ -8858,11 +8878,18 @@ impl ProjectDecls {
     /// Through an `__all__` heki cannot read (built at run time, changed in place), it binds
     /// any name the namespace may hold to an object heki cannot name. A star import of a
     /// module outside the project binds names only the catalog describes; it leaves open a
-    /// name another star import binds. The answer is kept for the life of the indexes.
+    /// name another star import binds.
     pub(crate) fn star_binding(&self, m: &ModuleDecls, name: &str) -> StarBinding {
-        if m.star_imports.is_none() || m.binds(name) {
-            return StarBinding::Unbound;
+        match m.star_imports.is_none() || m.binds(name) {
+            true => StarBinding::Unbound,
+            false => self.stars_binding(m, name),
         }
+    }
+
+    /// [`Self::star_binding`], for a module with star imports, also for a name `m` binds itself,
+    /// which a load before its own statement reads (`HANDLERS |= more`). The answer is kept for
+    /// the life of the indexes.
+    pub(crate) fn stars_binding(&self, m: &ModuleDecls, name: &str) -> StarBinding {
         let key = (m.module_name.clone(), name.to_owned());
         self.kept(&self.star_bindings, key, || {
             let mut held = FxHashMap::default();
@@ -13808,6 +13835,12 @@ impl ProjectDecls {
             return self.class_object(&self.class_named(class, names)?);
         }
         let named = |o: &crate::types::Obj| self.type_name(&o.class).filter(|_| names);
+        // How the code reads the class, or the alias naming it.
+        let read =
+            |o: &crate::types::Obj| (o.open).and_then(|why| self.opened_read(&o.class, why, asker));
+        let expanded = |o: &crate::types::Obj, t: &Ty| {
+            Some(self.declared_ty_with(t, false, asker)?.opened_as(read(o)))
+        };
         let canonical = |o: &crate::types::Obj| {
             let (class, opened) = self.followed_through(&o.class, Chase::Declared);
             if let Some((m, rest)) = self.split_module(&class)
@@ -13833,12 +13866,11 @@ impl ProjectDecls {
                 }
                 args => args.map_elems(|t| self.declared_ty_with(t, names, asker)),
             };
-            let read = (o.open).and_then(|why| self.opened_read(&o.class, why, asker));
             Some(crate::types::Obj {
                 class,
                 args,
                 unlocked: o.unlocked,
-                open: read.max(opened.then_some(Opening::Candidate)),
+                open: read(o).max(opened.then_some(Opening::Candidate)),
                 excluded: Default::default(),
             })
         };
@@ -13846,7 +13878,7 @@ impl ProjectDecls {
         if let [o] = members
             && let Some(t) = named(o)
         {
-            return self.declared_ty_with(t, false, asker);
+            return expanded(o, t);
         }
         if !members.iter().any(|o| named(o).is_some()) {
             return ty.map_members(canonical);
@@ -13857,7 +13889,7 @@ impl ProjectDecls {
         for o in members {
             match named(o) {
                 Some(t) => {
-                    let t = self.declared_ty_with(t, false, asker)?;
+                    let t = expanded(o, t)?;
                     if t.members().is_empty() {
                         return None;
                     }
