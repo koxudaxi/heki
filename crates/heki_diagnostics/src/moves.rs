@@ -9,6 +9,14 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 /// to the maximal non-destructive pass.
 const MAX_SEARCH_STEPS: usize = 4_096;
 
+/// Soft ceiling on queued candidate indices across all active DFS frames before clamping each new
+/// frame to [`TIGHT_FRAME_CAP`], keeping total pool memory below 512 KiB even on deep trees of
+/// thousands of distinct group capacities.
+const CAND_POOL_BUDGET: usize = 32_768;
+
+/// Maximum candidates retained per frame once [`CAND_POOL_BUDGET`] is reached.
+const TIGHT_FRAME_CAP: usize = 8;
+
 /// Remaining site capacity of one baseline group pool. Invariant: `exact <= count`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Cap {
@@ -274,6 +282,8 @@ fn pass_one(
         steps: 0,
         scratch: vec![Cap { count: 0, exact: 0 }; caps.len()],
         failed: HashSet::new(),
+        cand_pool: Vec::new(),
+        seen_caps: HashSet::new(),
     };
     search
         .run(&mut caps, rem_exact, &mut assignment)
@@ -315,8 +325,8 @@ struct Frame {
     depth: usize,
     rem_exact: u64,
     state: (u64, u64),
-    spill_pass: bool,
-    next_group: usize,
+    cand_start: usize,
+    cand_cursor: usize,
     chosen: Option<(usize, Cap)>,
 }
 
@@ -331,6 +341,10 @@ struct Search<'a, 'b> {
     /// 128-bit fingerprints of exhausted `(depth, sorted_caps)` states, keeping memoization
     /// memory O(MAX_SEARCH_STEPS) regardless of group count.
     failed: HashSet<(u64, u64)>,
+    /// Shared flat candidate stack across all active frames, truncated on pop.
+    cand_pool: Vec<usize>,
+    /// Reusable per-frame deduplication set for identical group capacities.
+    seen_caps: HashSet<Cap>,
 }
 
 impl Search<'_, '_> {
@@ -348,22 +362,69 @@ impl Search<'_, '_> {
         (h1.finish(), h2.finish())
     }
 
-    /// Iterative bounded DFS mutating `caps` and `assignment` in place with O(1) call stack and
-    /// O(MAX_SEARCH_STEPS + groups) heap memory.
+    fn push_frame(
+        &mut self,
+        stack: &mut Vec<Frame>,
+        depth: usize,
+        rem_exact: u64,
+        state: (u64, u64),
+        caps: &[Cap],
+    ) {
+        let idx = self.multi[depth];
+        let need = self.regs[idx].need;
+        let min_child_exact = self.suffix_exact[depth + 1];
+        let cand_start = self.cand_pool.len();
+        self.seen_caps.clear();
+        for (g, &cap) in caps.iter().enumerate() {
+            if !cap.fits(need) {
+                continue;
+            }
+            let next = cap.consume(need);
+            let spent_exact = cap.exact - next.exact;
+            if rem_exact - spent_exact < min_child_exact {
+                continue;
+            }
+            if !self.seen_caps.insert(cap) {
+                continue;
+            }
+            self.cand_pool.push(g);
+        }
+
+        let slice = &mut self.cand_pool[cand_start..];
+        if cand_start >= CAND_POOL_BUDGET && slice.len() > TIGHT_FRAME_CAP {
+            slice.select_nth_unstable_by_key(TIGHT_FRAME_CAP, |&g| (caps[g].exact_spill(need), g));
+            slice[..TIGHT_FRAME_CAP].sort_unstable_by_key(|&g| (caps[g].exact_spill(need), g));
+            self.cand_pool.truncate(cand_start + TIGHT_FRAME_CAP);
+        } else {
+            slice.sort_unstable_by_key(|&g| (caps[g].exact_spill(need), g));
+            if self.cand_pool.len() > CAND_POOL_BUDGET
+                && self.cand_pool.len() - cand_start > TIGHT_FRAME_CAP
+            {
+                self.cand_pool.truncate(cand_start + TIGHT_FRAME_CAP);
+            }
+        }
+
+        stack.push(Frame {
+            depth,
+            rem_exact,
+            state,
+            cand_start,
+            cand_cursor: cand_start,
+            chosen: None,
+        });
+    }
+
+    /// Iterative bounded DFS mutating `caps` and `assignment` in place with O(1) call stack,
+    /// ascending `(exact_spill, group)` branching order, O(1) capacity deduplication, and bounded
+    /// heap memory.
     fn run(&mut self, caps: &mut [Cap], rem_exact: u64, assignment: &mut [Option<usize>]) -> bool {
         if rem_exact < self.suffix_exact[0] {
             return false;
         }
         let root_state = self.state_fingerprint(0, caps);
         self.steps = 1;
-        let mut stack = vec![Frame {
-            depth: 0,
-            rem_exact,
-            state: root_state,
-            spill_pass: false,
-            next_group: 0,
-            chosen: None,
-        }];
+        let mut stack = Vec::new();
+        self.push_frame(&mut stack, 0, rem_exact, root_state, caps);
 
         while let Some(frame) = stack.last_mut() {
             let depth = frame.depth;
@@ -377,80 +438,46 @@ impl Search<'_, '_> {
             }
 
             let need = self.regs[idx].need;
-            let has_heuristic = need.exact < need.count;
-            let mut pushed = None;
+            let mut next_child = None;
 
-            loop {
-                while frame.next_group < caps.len() {
-                    let g = frame.next_group;
-                    frame.next_group += 1;
+            while frame.cand_cursor < self.cand_pool.len() {
+                let g = self.cand_pool[frame.cand_cursor];
+                frame.cand_cursor += 1;
 
-                    let prev = caps[g];
-                    if !prev.fits(need) {
-                        continue;
-                    }
-                    let spills = prev.exact_spill(need) > 0;
-                    if spills != frame.spill_pass {
-                        continue;
-                    }
-                    // Identical capacities in the same pass are symmetric; skip duplicates in place.
-                    if caps[..g].contains(&prev) {
-                        continue;
-                    }
+                let prev = caps[g];
+                let next = prev.consume(need);
+                let spent_exact = prev.exact - next.exact;
+                let child_rem_exact = frame.rem_exact - spent_exact;
 
-                    let next = prev.consume(need);
-                    let spent_exact = prev.exact - next.exact;
-                    let child_rem_exact = frame.rem_exact - spent_exact;
-                    if child_rem_exact < self.suffix_exact[depth + 1] {
-                        continue;
-                    }
-
-                    caps[g] = next;
-                    assignment[idx] = Some(g);
-                    let child_depth = depth + 1;
-                    if child_depth == self.multi.len() {
-                        // `rem_count >= unit_count` and `rem_exact >= unit_exact` guarantee
-                        // `assign_units` succeeds at a leaf.
-                        return assign_units(caps, self.units, self.regs, assignment);
-                    }
-                    if self.steps >= MAX_SEARCH_STEPS {
-                        return false;
-                    }
-
-                    let child_state = self.state_fingerprint(child_depth, caps);
-                    if self.failed.contains(&child_state) {
-                        assignment[idx] = None;
-                        caps[g] = prev;
-                        continue;
-                    }
-
-                    self.steps += 1;
-                    frame.chosen = Some((g, prev));
-                    pushed = Some(Frame {
-                        depth: child_depth,
-                        rem_exact: child_rem_exact,
-                        state: child_state,
-                        spill_pass: false,
-                        next_group: 0,
-                        chosen: None,
-                    });
-                    break;
+                caps[g] = next;
+                assignment[idx] = Some(g);
+                let child_depth = depth + 1;
+                if child_depth == self.multi.len() {
+                    // `rem_count >= unit_count` and `rem_exact >= unit_exact` guarantee
+                    // `assign_units` succeeds at a leaf.
+                    return assign_units(caps, self.units, self.regs, assignment);
+                }
+                if self.steps >= MAX_SEARCH_STEPS {
+                    return false;
                 }
 
-                if pushed.is_some() {
-                    break;
-                }
-                if !frame.spill_pass && has_heuristic {
-                    frame.spill_pass = true;
-                    frame.next_group = 0;
+                let child_state = self.state_fingerprint(child_depth, caps);
+                if self.failed.contains(&child_state) {
+                    assignment[idx] = None;
+                    caps[g] = prev;
                     continue;
                 }
+
+                self.steps += 1;
+                frame.chosen = Some((g, prev));
+                next_child = Some((child_depth, child_rem_exact, child_state));
                 break;
             }
 
-            if let Some(child) = pushed {
-                stack.push(child);
+            if let Some((child_depth, child_rem_exact, child_state)) = next_child {
+                self.push_frame(&mut stack, child_depth, child_rem_exact, child_state, caps);
             } else if let Some(done) = stack.pop() {
+                self.cand_pool.truncate(done.cand_start);
                 self.failed.insert(done.state);
             }
         }
@@ -1049,5 +1076,104 @@ mod tests {
             ],
         );
         assert_all_satisfied(&base, &cmp, &moves);
+    }
+
+    #[test]
+    fn ascending_exact_spill_order_solves_fifteen_key_partition() {
+        let counts_by_group = [10u32, 9, 9, 10, 18, 13, 14];
+        let heur_by_group = [0u32, 0, 0, 1, 1, 1, 1];
+        let demands = [8u32, 8, 7, 7, 6, 6, 5, 5, 5, 5, 5, 5, 4, 4, 3];
+
+        // Case 1: `[0, 0, 0, 1, 1, 1, 1]` heuristic allowances (all heuristic demands, forcing
+        // spill = 7 vs spill = 8 ordering to find the exact 83-site partition).
+        let mut counts = BTreeMap::new();
+        let mut groups = BaselineGroups::default();
+        for (i, (&c, &h)) in counts_by_group.iter().zip(&heur_by_group).enumerate() {
+            let group = format!("g{i}");
+            let key = k("old.py", &format!("pool{i}"));
+            counts.insert(key.clone(), tally(c, h));
+            groups
+                .reasons
+                .insert(group.clone(), format!("reason for {group}"));
+            groups.of.insert(key, group);
+        }
+        let base = RatchetBaseline {
+            counts,
+            version: BaselineVersion::V8,
+            written_by: None,
+            groups,
+            contracts: BTreeMap::new(),
+            families: Default::default(),
+        };
+        let current: BTreeMap<BaselineKey, Tally> = demands
+            .iter()
+            .enumerate()
+            .map(|(i, &d)| (k("new.py", &format!("f{i:02}")), tally(d, d)))
+            .collect();
+        let cmp = base.compare(&current);
+        let moves = base.moves(&cmp, &current, &|_| true, &|_| true);
+        assert_all_satisfied(&base, &cmp, &moves);
+
+        // Case 2: `[0, 0, 0, 1, 1, 1, 1]` exact allowances with 4 exact-needing demands.
+        let mut counts = BTreeMap::new();
+        let mut groups = BaselineGroups::default();
+        for (i, (&c, &e)) in counts_by_group.iter().zip(&heur_by_group).enumerate() {
+            let group = format!("g{i}");
+            let key = k("old.py", &format!("pool{i}"));
+            counts.insert(key.clone(), tally(c, c - e));
+            groups
+                .reasons
+                .insert(group.clone(), format!("reason for {group}"));
+            groups.of.insert(key, group);
+        }
+        let base = RatchetBaseline {
+            counts,
+            version: BaselineVersion::V8,
+            written_by: None,
+            groups,
+            contracts: BTreeMap::new(),
+            families: Default::default(),
+        };
+        let current: BTreeMap<BaselineKey, Tally> = demands
+            .iter()
+            .enumerate()
+            .map(|(i, &d)| {
+                let exact = u32::from(i < 4);
+                (k("new.py", &format!("f{i:02}")), tally(d, d - exact))
+            })
+            .collect();
+        let cmp = base.compare(&current);
+        let moves = base.moves(&cmp, &current, &|_| true, &|_| true);
+        assert_all_satisfied(&base, &cmp, &moves);
+    }
+
+    #[test]
+    fn identical_three_site_groups_deduplicate_in_constant_time() {
+        let mut counts = BTreeMap::new();
+        let mut groups = BaselineGroups::default();
+        let mut current = BTreeMap::new();
+        for i in 0..3_072usize {
+            let group = format!("g{i:04}");
+            let old_key = k("old.py", &format!("f{i:04}"));
+            counts.insert(old_key.clone(), tally(3, 3));
+            groups
+                .reasons
+                .insert(group.clone(), format!("reason for {group}"));
+            groups.of.insert(old_key, group);
+        }
+        for i in 0..3_073usize {
+            current.insert(k("new.py", &format!("r{i:04}")), tally(2, 2));
+        }
+        let base = RatchetBaseline {
+            counts,
+            version: BaselineVersion::V8,
+            written_by: None,
+            groups,
+            contracts: BTreeMap::new(),
+            families: Default::default(),
+        };
+        let cmp = base.compare(&current);
+        let moves = base.moves(&cmp, &current, &|_| true, &|_| true);
+        assert_eq!(moves.len(), 3_072);
     }
 }
