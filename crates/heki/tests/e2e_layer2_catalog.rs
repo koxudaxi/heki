@@ -5018,6 +5018,14 @@ fn replacing_what_a_library_client_runs_leaves_no_exact_call() {
             )],
         ),
         (
+            "in an attribute named like the container of another library's client",
+            true,
+            &[(
+                "app.py",
+                "import httpx\n\n\nclass Api(httpx.Client):\n    adapters = {}\n\n\ndef label(client: Api):\n    client.adapters[\"name\"] = \"billing\"\n\n\nasync def fetch():\n    client = Api()\n    label(client)\n    return client.get(\"https://example.org/\")\n",
+            )],
+        ),
+        (
             "a transport stored among the mounts of a client",
             false,
             &[(

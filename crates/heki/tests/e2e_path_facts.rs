@@ -311,6 +311,13 @@ def preflight(cases, db):
         db.one(case)
 
 
+def sliced(rows, n, db):
+    for row in rows[:min(n, 3)]:
+        db.one(row)
+    for row in rows[:3]:
+        db.one(row)
+
+
 def changed(report, db, other):
     if len(report["runs"]) != 40:
         raise ValueError(report)
@@ -458,6 +465,10 @@ def live_bypass(rows, db, flag):
     assert_eq!(trips("matrix"), vec![fixed(40)]);
     // A cap on input is an upper bound, not a fixed count.
     assert_eq!(trips("preflight"), vec![capped(1000)]);
+    // A stop that may be negative bounds nothing (`n = -1` keeps all but the last row), while the
+    // code may still fix a small count.
+    let may_be_small = json!({"known": "may_be_small"});
+    assert_eq!(trips("sliced"), vec![may_be_small, fixed(3)]);
     // A store into the root, a deletion from it, or a call it is passed to between the test and
     // the loop leaves the count open.
     assert_eq!(trips("changed"), vec![json!("open")]);

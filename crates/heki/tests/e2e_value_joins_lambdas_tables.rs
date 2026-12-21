@@ -1426,6 +1426,19 @@ fn items_an_annotation_types_stay_exact_when_the_table_is_handed_on() {
             "T[\"run\"]()",
             "heuristic",
         ),
+        // The keys of a mapping against the key type, the values against the value type.
+        (
+            "keys",
+            "dict[Job, str] = {Job(): \"run\"}",
+            "for job in T:\n        job.go()",
+            "exact",
+        ),
+        (
+            "bare_keys",
+            "dict = {Job(): \"run\"}",
+            "for job in T:\n        job.go()",
+            "heuristic",
+        ),
     ];
     for (route, more, other) in [
         ("returned", "\n\ndef table():\n    return T\n", ""),

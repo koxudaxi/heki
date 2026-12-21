@@ -6340,21 +6340,31 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// ([`Self::receiver_state`]). Through a receiver of no class it counts as a store of the
     /// attribute ([`Self::untyped_value`]).
     fn changes_delegates(&self, foreign: &mut Foreign, obj: VarId, attr: &str) {
-        let mut keeping = keeping_delegates_in(attr).peekable();
-        if keeping.peek().is_none() {
+        let keeping: Vec<&str> = keeping_delegates_in(attr).collect();
+        if keeping.is_empty() {
             return;
         }
         let project = self.cx.project;
         if let Some(global) = self.global_receiver(obj) {
-            let held = keeping.map(|c| (global.clone(), c.to_owned()));
+            let held = keeping.iter().map(|c| (global.clone(), (*c).to_owned()));
             foreign.state_set_through.extend(held);
             return;
         }
+        // Of the library classes along the MRO of `class`, those that keep such a container.
+        let keeps = |class: &str| -> Vec<String> {
+            (project.mro(class).iter())
+                .filter(|c| !project.is_project_class(c))
+                .flat_map(|c| self.cx.kb.classes_named(c))
+                .filter(|c| keeping.contains(&c.as_str()))
+                .collect()
+        };
         let members = self.types.ty(obj).map_or(&[][..], Ty::members);
         for class in members.iter().map(|o| project.canonical(&o.class)) {
+            let library = keeps(&class);
             match project.is_project_class(&class) {
-                true => foreign.state_set_on.extend([class]),
-                false => (foreign.state_set_on).extend(self.cx.kb.classes_named(&class)),
+                true if !library.is_empty() => foreign.state_set_on.extend([class]),
+                true => {}
+                false => foreign.state_set_on.extend(library),
             }
         }
         if self.holders(obj).is_empty() && self.library_instance(obj).is_none() {
@@ -9883,7 +9893,7 @@ impl ProjectDecls {
         let item = declared.and_then(Ty::held_item);
         value = value.map(|t| t.read_inside(item, &handed_on));
         if handed_on("") {
-            value = value.map(|t| t.item_handed_on(declared));
+            value = value.map(|t| t.item_handed_on(item));
         }
         Some(value)
     }

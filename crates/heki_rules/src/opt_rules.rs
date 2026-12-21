@@ -339,9 +339,9 @@ impl<'a, 'c> TripCounts<'a, 'c> {
     /// has parts, however large the input, and the rewrite pays off only with a large count.
     fn open_record(&mut self, c: &OptCandidate) -> Option<OpenRecord> {
         let (f, li) = c.trip_loop?;
-        if let Some(n) = c.fixed_trips {
-            let at_most = format!("the loop runs at most {n} times");
-            return Some(premises::TRIP_COUNT_FIXED.open_at(None, Some(at_most)));
+        if let Some(trips) = c.fixed_trips {
+            let at_most = (trips.at_most()).map(|n| format!("the loop runs at most {n} times"));
+            return Some(premises::TRIP_COUNT_FIXED.open_at(None, at_most));
         }
         let (cx, unit) = (self.cx, self.unit);
         let tcx = self.tcx.get_or_insert_with(|| unit.type_ctx(cx));

@@ -40,7 +40,7 @@ use crate::{
 use heki_ast::Span;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hash;
 use std::rc::Rc;
@@ -388,6 +388,9 @@ pub enum Trips {
     /// slice (`rows[:100]`), a `zip` with an iterable the code does not bound. An upper bound,
     /// not a fixed count.
     Capped(u32),
+    /// The code may fix a small count, or none: a slice ends at a small cap that may be negative
+    /// (`rows[:min(n, 3)]` holds all but the last row for `n = -1`).
+    MayBeSmall,
 }
 
 impl Trips {
@@ -399,10 +402,11 @@ impl Trips {
         }
     }
 
-    /// The most times the loop runs.
-    pub fn at_most(self) -> u32 {
+    /// The most times the loop runs, when the code bounds it.
+    pub fn at_most(self) -> Option<u32> {
         match self {
-            Self::Fixed(n) | Self::Capped(n) => n,
+            Self::Fixed(n) | Self::Capped(n) => Some(n),
+            Self::MayBeSmall => None,
         }
     }
 }
@@ -681,6 +685,8 @@ pub struct FnIndex<'a> {
     /// [`Self::display_at`] of each value and sink asked so far, in the same way: two lists that
     /// extend each other hold no display the code fixes.
     sink_displays: RefCell<FxHashMap<(VarId, Sink), Option<SmallDisplay>>>,
+    /// Whether the walk of [`Self::fixed_trips`] took a slice's size only as one it may have.
+    may_be_small: Cell<bool>,
     /// The questions of the three memos above being decided. Their decisions ask each other (the
     /// size of a list asks for the size of each list extending it) as deep as chains in the code
     /// go, which this keeps to a bounded depth on the native stack.
@@ -962,6 +968,7 @@ impl<'a> FnIndex<'a> {
             bounds: RefCell::default(),
             trips: RefCell::default(),
             sink_displays: RefCell::default(),
+            may_be_small: Cell::new(false),
             sizes: Recursion::default(),
             measured: OnceCell::new(),
             guards: OnceCell::new(),
@@ -2354,7 +2361,10 @@ impl<'a> FnIndex<'a> {
                 ..
             } if past_small && !self.grows(&[v], &[], None) => {
                 *capped = true;
-                self.slice_len(*obj, *index, true)
+                let n = self.slice_len(*obj, *index, true);
+                let bound = n.is_none() || self.slice_len(*obj, *index, false).is_some();
+                self.may_be_small.update(|was| was || !bound);
+                n
             }
             InstKind::AllocBuiltin { dst, kind, elems }
                 if past_small
@@ -3153,8 +3163,12 @@ impl<'a> FnIndex<'a> {
                 .map_or(Answer::Open, |n| Answer::Known(Trips::Fixed(n)));
         };
         let mut capped = false;
+        self.may_be_small.set(false);
         if let Some(n) = self.iter_bound_depth(iterable, leaf, 0, u32::MAX, &mut capped) {
-            return Answer::Known(Trips::of(n, !capped));
+            return Answer::Known(match self.may_be_small.get() {
+                true => Trips::MayBeSmall,
+                false => Trips::of(n, !capped),
+            });
         }
         // The `MakeIter` of the header's `IterNext`, before the loop.
         let made = self

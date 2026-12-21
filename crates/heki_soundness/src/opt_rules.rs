@@ -107,8 +107,8 @@ pub struct OptCandidate {
     /// The loop a size-dependent rewrite pays off over, as its function and its index into that
     /// function's loops; `None` for the others.
     pub trip_loop: Option<(FunctionId, usize)>,
-    /// The most times that loop runs, when the code fixes or caps it (`FnIndex::fixed_trips`).
-    pub fixed_trips: Option<u32>,
+    /// How the code fixes or caps the trip count of that loop, when it may (`FnIndex::fixed_trips`).
+    pub fixed_trips: Option<heki_ir::Trips>,
     pub edits: Vec<TextEdit>,
     /// The list a `set` would be built from, when the proof cannot tell whether its elements
     /// hash (`ZeroTripExceptionSafe` not established): the Advisory lane may know their types.
@@ -1064,7 +1064,7 @@ impl<'a, 'c> Rules<'a, 'c> {
             cost_evidence,
             trip_loop: lp.and_then(|lp| Some((self.f().id, self.ix.shape.index_of(lp)?))),
             fixed_trips: lp.and_then(|lp| match self.ix.fixed_trips(lp, &mut |_| None) {
-                Answer::Known(trips) => Some(trips.at_most()),
+                Answer::Known(trips) => Some(trips),
                 Answer::Open => None,
             }),
             edits,
