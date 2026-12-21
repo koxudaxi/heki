@@ -765,7 +765,7 @@ fn opt112_reports_linear_scans_of_long_lived_lists_in_data_sized_loops() {
     assert_eq!(diags[0]["rule_slug"], "loop-linear-list-lookup");
     assert_no_fix(&diags);
 
-    // `--fix` applies nothing for it (the default fix only covers `OPT101` / `OPT102`).
+    // `--fix` applies nothing for it: its reports carry no rewrite.
     let (_, _, stderr) = p.check(&["--select", "OPT112", "--fix"]);
     assert!(stderr.contains("Fixed 0 issue(s)"), "{stderr}");
     assert_eq!(p.read("lookups.py"), LOOKUPS);
@@ -1047,7 +1047,8 @@ def fetched(found, index, search):
 fn opt113_reports_nested_loop_equijoins_but_not_traversals_or_all_pairs_loops() {
     let p = Project::new("v1x_opt113");
     p.write("joins.py", JOINS);
-    let diags: Vec<Value> = diagnostics(&p, &[])
+    // Opt-in: the run names it.
+    let diags: Vec<Value> = diagnostics(&p, &["--extend-select", "OPT113"])
         .into_iter()
         .filter(|d| d["rule_code"] == "OPT113")
         .collect();

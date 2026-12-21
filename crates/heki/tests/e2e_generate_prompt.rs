@@ -36,13 +36,15 @@ def add(store: Store):
     store.items.append(1)
 ";
 
-/// An `OPT101` report whose rewrite is not proven: a heuristic report of an exact rule.
-const BLOCKED: &str = "def build(items, sink):
-    x = []
-    for i in items:
-        x = x + [i]
-        sink(x)
-    return x
+/// A loop that makes a request only when `flag` is set: a heuristic report of the exact rule
+/// `EFF102`, which a run that does not name the rule withholds.
+const MAYBE_REQUEST_PER_ITEM: &str = "import requests
+
+
+def fetch_all(urls, flag):
+    for u in urls:
+        if flag:
+            requests.get(u, timeout=5)
 ";
 
 const CONFIG: &str = r#"[project]
@@ -52,7 +54,7 @@ name = "t"
 src = ["src"]
 
 [tool.heki.lint]
-extend-select = ["EFF105"]
+extend-select = ["EFF105", "OPT101"]
 ignore = ["OPT110"]
 fail-on = "warning"
 
@@ -174,7 +176,7 @@ fn the_prompt_holds_the_configuration_rules_diagnostics_question_and_guidance() 
 - Target Python version: `py312`
 - Source roots: `src` (the `src` setting)
 - `select`: the default rules
-- `extend-select`: `EFF105`
+- `extend-select`: `EFF105`, `OPT101`
 - `ignore`: `OPT110`
 - `per-file-ignores`: `tests/*`: `EFF101`
 - `lint.heuristic`: `false`
@@ -209,10 +211,10 @@ targets = ["app.store.Store.items"]
             r["activation"].as_str().unwrap(),
             first_claim_paragraph(r["doc"].as_str().unwrap())
         );
-        // `ignore` removes `OPT110`, and `EFF105` is opt-in and selected.
+        // `ignore` removes `OPT110`, and `EFF105` and `OPT101` are opt-in and selected.
         let applies = match code {
             "OPT110" => false,
-            "EFF105" => true,
+            "EFF105" | "OPT101" => true,
             _ => r["default_enabled"] == true,
         };
         assert_eq!(rules.contains(&line), applies, "{code}: {rules}");
@@ -282,7 +284,7 @@ fn the_json_object_holds_the_same_content_and_follows_its_schema() {
             "source_roots_from": "src",
             "selection": {
                 "select": null,
-                "extend_select": ["EFF105"],
+                "extend_select": ["EFF105", "OPT101"],
                 "ignore": ["OPT110"],
                 "per_file_ignores": {"tests/*": ["EFF101"]},
                 "heuristic": false,
@@ -521,9 +523,11 @@ fn the_diagnostics_are_capped_with_a_note_counting_the_rest() {
         })
         .collect();
     p.write("app.py", &functions);
-    let lines = concise(&p, &[]);
+    // `OPT101` is opt-in: every run names it.
+    let selected = ["--extend-select", "OPT101"];
+    let lines = concise(&p, &selected);
     assert_eq!(lines.len(), 400);
-    let object = prompt_json(&p, &["--generate-prompt"]);
+    let object = prompt_json(&p, &[&selected[..], &["--generate-prompt"]].concat());
     let diagnostics = &object["diagnostics"];
     let shown = diagnostics["shown"].as_array().unwrap().len();
     let omitted = diagnostics["omitted"].as_u64().unwrap() as usize;
@@ -535,7 +539,7 @@ fn the_diagnostics_are_capped_with_a_note_counting_the_rest() {
     let bytes = |n: usize| lines[..n].iter().map(|l| l.len() + 1).sum::<usize>();
     assert!(bytes(shown) <= 16384 && bytes(shown + 1) > 16384, "{shown}");
 
-    let text = prompt(&p, &["--generate-prompt"]);
+    let text = prompt(&p, &[&selected[..], &["--generate-prompt"]].concat());
     let section = section(&text, "Diagnostics");
     assert_eq!(
         section,
@@ -552,19 +556,21 @@ fn the_diagnostics_are_capped_with_a_note_counting_the_rest() {
 fn a_baseline_withheld_heuristic_reports_and_files_heki_cannot_parse_are_said() {
     let p = Project::new("prompt_baseline");
     p.write("app.py", API);
-    let (code, _, err) = p.heki(&["check", "--baseline", "b.toml", "--update-baseline"]);
+    // `OPT101` is opt-in: every run names it.
+    let baseline = ["--extend-select", "OPT101", "--baseline", "b.toml"];
+    let (code, _, err) = p.heki(&[&["check"][..], &baseline, &["--update-baseline"]].concat());
     assert_eq!(code, 0, "{err}");
     p.write("more.py", API)
-        .write("blocked.py", BLOCKED)
+        .write("fetch.py", MAYBE_REQUEST_PER_ITEM)
         .write("broken.py", "def f(:\n");
-    let text = prompt(&p, &["--baseline", "b.toml", "--generate-prompt"]);
+    let text = prompt(&p, &[&baseline[..], &["--generate-prompt"]].concat());
     let configuration = section(&text, "Configuration");
     assert!(
         configuration
             .contains("- Baseline: `b.toml` (only the reports it does not allow are shown)\n"),
         "{configuration}"
     );
-    let regressions = concise(&p, &["--baseline", "b.toml"]);
+    let regressions = concise(&p, &baseline);
     assert!(
         regressions.len() == 3
             && regressions[0].starts_with("broken.py:1:7: invalid-syntax ")
@@ -584,7 +590,7 @@ fn a_baseline_withheld_heuristic_reports_and_files_heki_cannot_parse_are_said() 
     // below counts it, and so does the prompt of a run without the baseline.
     let note = "\nNot shown: 1 heuristic report(s), which may be wrong about the code (`--heuristic` lists them).\n";
     assert!(!diagnostics.contains("Not shown:"), "{diagnostics}");
-    let unbaselined = prompt(&p, &["--generate-prompt"]);
+    let unbaselined = prompt(&p, &["--extend-select", "OPT101", "--generate-prompt"]);
     let without = section(&unbaselined, "Diagnostics");
     assert!(without.contains(note), "{without}");
     assert!(
@@ -594,7 +600,7 @@ fn a_baseline_withheld_heuristic_reports_and_files_heki_cannot_parse_are_said() 
         ),
         "{diagnostics}"
     );
-    let object = prompt_json(&p, &["--baseline", "b.toml", "--generate-prompt"]);
+    let object = prompt_json(&p, &[&baseline[..], &["--generate-prompt"]].concat());
     assert_eq!(object["configuration"]["baseline"], "b.toml");
     assert_eq!(object["diagnostics"]["heuristic_reports_withheld"], 1);
     let not_analyzed = object["diagnostics"]["files_not_analyzed"]

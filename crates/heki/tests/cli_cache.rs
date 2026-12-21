@@ -353,18 +353,26 @@ fn fix_and_diff_use_the_disk_result_and_never_cache_unwritten_edits() {
     let p = Project::new("cache_fix");
     let original = "def build(items):\n    result = []\n    for item in items:\n        result = result + [item]\n    return result\n";
     p.write("build.py", original);
-    let cold = check(&p.dir, &[], &[]);
+    // `OPT101` is opt-in: every run names it.
+    let run = |args: &[&str]| {
+        check(
+            &p.dir,
+            &[&["--extend-select", "OPT101"][..], args].concat(),
+            &[],
+        )
+    };
+    let cold = run(&[]);
     assert!(cold.1.contains("OPT101"), "{cold:?}");
-    let diff = check(&p.dir, &["--diff"], &[]);
+    let diff = run(&["--diff"]);
     assert_eq!(diff.0, 1, "{diff:?}");
     assert_eq!(p.read("build.py"), original);
-    assert_eq!(check(&p.dir, &[], &[]), cold);
-    let fixed = check(&p.dir, &["--fix"], &[]);
+    assert_eq!(run(&[]), cold);
+    let fixed = run(&["--fix"]);
     assert_eq!(fixed.0, 0, "{fixed:?}");
     assert!(p.read("build.py").contains("result.append(item)"));
-    let again = check(&p.dir, &["--fix"], &[]);
+    let again = run(&["--fix"]);
     assert!(again.2.contains("Fixed 0 issue(s)"), "{again:?}");
-    assert_eq!(again, check(&p.dir, &["--fix", "--no-cache"], &[]));
+    assert_eq!(again, run(&["--fix", "--no-cache"]));
 }
 
 #[test]

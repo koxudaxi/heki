@@ -113,9 +113,11 @@ fn a_project_without_configuration_is_rooted_where_heki_runs() {
         "from defs import STATUS_ORDER\n\n\ndef f(metrics):\n    return [m for s in STATUS_ORDER for m in metrics if m.status == s]\n",
     );
     let proj = p.dir.join("tools/proj");
-    assert_eq!(concise_in(&proj, &[]), (0, String::new()));
+    // `OPT113` is opt-in: the runs name it.
+    let opt113 = ["--extend-select", "OPT113"];
+    assert_eq!(concise_in(&proj, &opt113), (0, String::new()));
     // Run from the top, the top is the root: `tools/proj/src/defs.py` is `tools.proj.src.defs`.
-    let (code, stdout) = concise_in(&p.dir, &["tools/proj"]);
+    let (code, stdout) = concise_in(&p.dir, &[&opt113[..], &["tools/proj"]].concat());
     assert_eq!(code, 1);
     assert!(
         stdout.contains("tools/proj/b_func.py:5:57: OPT113 "),
@@ -123,12 +125,18 @@ fn a_project_without_configuration_is_rooted_where_heki_runs() {
     );
     // So it is from a directory that does not hold the checked one.
     std::fs::create_dir_all(p.dir.join("tools/other")).unwrap();
-    let (code, stdout) = concise_in(&p.dir.join("tools/other"), &["../proj"]);
+    let (code, stdout) = concise_in(
+        &p.dir.join("tools/other"),
+        &[&opt113[..], &["../proj"]].concat(),
+    );
     assert_eq!(code, 1);
     assert!(stdout.contains("proj/b_func.py:5:57: OPT113 "), "{stdout}");
     // A configuration file roots the project where it is, wherever heki runs.
     p.write("tools/proj/heki.toml", "");
-    assert_eq!(concise_in(&p.dir, &["tools/proj"]), (0, String::new()));
+    assert_eq!(
+        concise_in(&p.dir, &[&opt113[..], &["tools/proj"]].concat()),
+        (0, String::new())
+    );
 
     // Outside a Git working tree too: `heki check pkg` names the modules `pkg.*`.
     let p = Project::new("disc_no_marker");
@@ -469,10 +477,15 @@ fn a_typing_stub_importing_builtins_patches_nothing() {
         "def build(items):\n    xs = list()\n    for item in items:\n        xs = xs + [item]\n    return xs\n",
     )
     .write("m.pyi", "import builtins\n\n\ndef f(x: builtins.str) -> None: ...\n");
-    assert!(concise(&p).1.contains("a.py:4:9: OPT101 "));
+    // `OPT101` is opt-in: the runs name it.
+    let concise = || {
+        p.check(&["--output-format", "concise", "--extend-select", "OPT101"])
+            .1
+    };
+    assert!(concise().contains("a.py:4:9: OPT101 "));
     // The same import in a module that runs may rebind `list`.
     p.write("m.py", "import builtins\n");
-    assert!(!concise(&p).1.contains("OPT101"));
+    assert!(!concise().contains("OPT101"));
 }
 
 #[test]
@@ -495,7 +508,9 @@ fn a_file_that_does_not_parse_is_reported_and_the_others_are_checked() {
             "import builtins\nbuiltins.list = tuple\nprint \"done\"\n",
         );
     std::fs::write(p.dir.join("pkg/bytes.py"), b"x = '\xff'\n").unwrap();
-    let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    // `OPT101` is opt-in: every run names it.
+    let check = |args: &[&str]| p.check(&[&["--extend-select", "OPT101"][..], args].concat());
+    let (code, stdout, stderr) = check(&["--output-format", "concise"]);
     assert_eq!(code, 1, "{stderr}");
     assert!(stdout.contains("pkg/api.py:5:5: EFF101 "), "{stdout}");
     assert!(stdout.contains("pkg/build.py:4:9: OPT101 "), "{stdout}");
@@ -510,10 +525,10 @@ fn a_file_that_does_not_parse_is_reported_and_the_others_are_checked() {
         "{stdout}"
     );
     // JSON and SARIF hold them among the diagnostics; the run executed successfully.
-    let (_, stdout, _) = p.check(&["--output-format", "json"]);
+    let (_, stdout, _) = check(&["--output-format", "json"]);
     let diags: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(diags.as_array().map(Vec::len), Some(4), "{stdout}");
-    let (code, stdout, _) = p.check(&["--output-format", "sarif"]);
+    let (code, stdout, _) = check(&["--output-format", "sarif"]);
     assert_eq!(code, 1);
     let sarif: Value = serde_json::from_str(&stdout).unwrap();
     let run = &sarif["runs"][0];
@@ -533,13 +548,13 @@ fn a_file_that_does_not_parse_is_reported_and_the_others_are_checked() {
     let place = &syntax["locations"][0]["physicalLocation"];
     assert_eq!(place["artifactLocation"]["uri"], "pkg/py2.py");
     assert_eq!(place["region"]["startLine"], 3, "{place}");
-    let (code, _, stderr) = p.check(&["--fix"]);
+    let (code, _, stderr) = check(&["--fix"]);
     assert_eq!(code, 1, "{stderr}");
     assert!(p.read("pkg/build.py").contains("xs.append(item)"));
     // Once every file reads and parses, the run executes successfully.
     p.write("pkg/py2.py", "print(\"done\")\n")
         .write("pkg/bytes.py", "x = 1\n");
-    let (code, stdout, _) = p.check(&["--output-format", "sarif"]);
+    let (code, stdout, _) = check(&["--output-format", "sarif"]);
     assert_eq!(code, 1);
     let sarif: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(

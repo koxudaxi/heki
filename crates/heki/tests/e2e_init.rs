@@ -176,11 +176,11 @@ fn yes_writes_the_configuration_and_a_baseline_of_the_reports_now() {
 #[test]
 fn the_reports_a_new_baseline_records_are_listed_once() {
     let p = Project::new("init_recorded_listed");
-    // Eleven exact warnings, then an exact error in the order of the reports.
-    let concat =
-        "def build(items):\n    x = []\n    for i in items:\n        x = x + [i]\n    return x\n";
+    // Eleven exact warnings (a generator function called as a statement), then an exact error
+    // in the order of the reports.
+    let unrun = "def numbers():\n    yield 1\n\n\ndef run():\n    numbers()\n";
     for n in 0..11 {
-        p.write(&format!("a{n:02}.py"), concat);
+        p.write(&format!("a{n:02}.py"), unrun);
     }
     p.write("z.py", BLOCKING);
     let (code, _, stderr) = p.heki(&["init", "--no-recommend"]);
@@ -198,8 +198,9 @@ fn the_reports_a_new_baseline_records_are_listed_once() {
     let warnings: String = (0..9)
         .map(|n| {
             format!(
-                "a{n:02}.py:4:9: OPT101 [warning] `x = x + [...]` copies the whole list each time \
-                 it runs in the loop\n"
+                "a{n:02}.py:6:5: EFF116 [warning] the call of `numbers` is a statement, and \
+                 `numbers` is a generator function: calling it only creates a generator, so the \
+                 body does not run\n"
             )
         })
         .collect();

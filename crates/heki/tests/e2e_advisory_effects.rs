@@ -666,7 +666,7 @@ def combine(a, b):
     return a + b
 "#,
     );
-    let diags = diagnostics(&p, &[]);
+    let diags = diagnostics(&p, &["--extend-select", "DATA101"]);
     assert_eq!(
         found(&diags),
         vec![d("frames.py", 7, "DATA101", "pandas.concat")]

@@ -30,7 +30,7 @@ const CONFIG: &str = r#"[project]
 name = "t"
 
 [tool.heki.lint]
-extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "EFF121", "EFF124", "EFF125", "DATA104", "MUT115", "MUT118", "MUT119", "MUT120", "MUT121", "OPT112", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130", "DATA102", "DATA103", "DATA105"]
+extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "EFF121", "EFF124", "EFF125", "DATA104", "MUT115", "MUT118", "MUT119", "MUT120", "MUT121", "OPT112", "OPT113", "OPT101", "OPT102", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130", "DATA101", "DATA102", "DATA103", "DATA105"]
 
 [tool.heki.lint.exceptions]
 entries = ["pkg.escaping_cli.main"]
@@ -21992,30 +21992,31 @@ sessions!(interface, Session::start_interface, {
 
 // ------------------------------------------- a project below a Git working tree (session 3)
 
-// `src/defs.py` is `defs` under the project root: four statuses, a small constant (`OPT113`).
+// `src/defs.py` is `defs` under the project root: four statuses, a small constant, which a loop
+// sending a request per item (`EFF102`) steps through a fixed number of times.
 const DEFS: &str =
     "STATUS_ORDER = [\"available\", \"caveated\", \"approximate\", \"unavailable\"]\n";
-const JOIN: &str = "from defs import STATUS_ORDER\n\n\ndef f(metrics):\n    return [m for s in STATUS_ORDER for m in metrics if m.status == s]\n";
+const PER_STATUS: &str = "import requests\n\nfrom defs import STATUS_ORDER\n\n\ndef f(base):\n    for s in STATUS_ORDER:\n        requests.get(base + s, timeout=5)\n";
 
 #[test]
 fn lsp_diagnostics_equal_a_full_check_below_a_git_working_tree() {
     let files = vec![
         ("src/defs.py", DEFS.to_owned()),
-        ("b_func.py", JOIN.to_owned()),
+        ("b_func.py", PER_STATUS.to_owned()),
     ];
     let s = Session::start_below_working_tree("lsp_oracle_working_tree", &[], files);
     let steps = [
-        Step::new("initial index", Vec::new()).absent(&[("b_func.py", "OPT113")]),
+        Step::new("initial index", Vec::new()).absent(&[("b_func.py", "EFF102")]),
         Step::new(
             "src becomes a package",
             vec![Action::Write("src/__init__.py", String::new())],
         )
-        .present(&[("b_func.py", "OPT113")]),
+        .present(&[("b_func.py", "EFF102")]),
         Step::new(
             "src is a source root again",
             vec![Action::Delete("src/__init__.py")],
         )
-        .absent(&[("b_func.py", "OPT113")]),
+        .absent(&[("b_func.py", "EFF102")]),
     ];
     run_steps(s, &steps);
 }
