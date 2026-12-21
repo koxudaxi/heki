@@ -26,3 +26,10 @@ pub const AMBIGUOUS_MODULE_READ: OpenCause = OpenCause {
     states: "the expression read with `module-reads` may hold a value other than that module",
     closer: Closer::Code,
 };
+
+pub const AMBIGUOUS_PACKAGE_OR_SUBMODULE: OpenCause = OpenCause {
+    id: "ambiguous-package-or-submodule",
+    premise: &MODULE_LOADED,
+    states: "the `from` import may resolve to an allowed submodule rather than the forbidden package alone",
+    closer: Closer::Code,
+};

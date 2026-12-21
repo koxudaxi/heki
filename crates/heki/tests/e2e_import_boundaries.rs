@@ -3216,3 +3216,71 @@ unresolved = "report"
         "{open:#?}"
     );
 }
+
+#[test]
+fn package_getattr_hook_and_package_only_ambiguous_from_import_stay_heuristic() {
+    let p = project(
+        "imp201_getattr_hook_and_package_only_from",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "no-hooked-lex"
+importers = ["use_hook"]
+forbid-imports = ["hookpkg.lex"]
+module-reads = "report"
+
+[[tool.heki.import-boundaries]]
+name = "no-pkg-root"
+importers = ["use_from"]
+forbid-imports = ["rootpkg"]
+"#,
+    );
+    p.write(
+        "hookpkg/__init__.py",
+        "def __getattr__(name: str) -> int:\n    if name == \"lex\":\n        return 1\n    raise AttributeError(name)\n",
+    )
+    .write("hookpkg/lex.py", "REAL = 2\n")
+    .write("use_hook.py", "import hookpkg\n\nVALUE = hookpkg.lex\n")
+    .write(
+        "rootpkg/__init__.py",
+        "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    lex = 1\n",
+    )
+    .write("rootpkg/lex.py", "SUB = 2\n")
+    .write("use_from.py", "from rootpkg import lex\n");
+
+    let (_, out, err) = p.heki(&["check", "--output-format", "json"]);
+    assert!(!out.is_empty(), "{err}");
+    let diags: Vec<Value> = serde_json::from_str(&out).unwrap();
+    // Neither `hookpkg.lex` (intercepted by `hookpkg.__getattr__`) nor `from rootpkg import lex`
+    // (package-only breach where `rootpkg.lex` is allowed) may be reported as exact IMP201.
+    assert!(
+        diags
+            .iter()
+            .all(|d| !(d["rule_code"] == "IMP201" && d["certainty"] == "exact")),
+        "hooked module read and ambiguous package-only breach must not be exact: {diags:#?}"
+    );
+    assert!(
+        diags.iter().any(|d| d["path"] == "use_hook.py"
+            && d["rule_code"] == "IMP201"
+            && d["certainty"] == "heuristic"),
+        "{diags:#?}"
+    );
+    assert!(
+        diags.iter().any(|d| d["path"] == "use_from.py"
+            && d["rule_code"] == "IMP201"
+            && d["certainty"] == "heuristic"),
+        "{diags:#?}"
+    );
+    let (code, dumped, err) = p.heki(&["dump-open-premises"]);
+    assert_eq!(code, 0, "{err}");
+    let open: Value = serde_json::from_str(&dumped).unwrap();
+    let has_cause = |cause: &str| {
+        open["reports"].as_array().into_iter().flatten().any(|r| {
+            r["rule"] == "IMP201"
+                && r["open_premises"]
+                    .as_array()
+                    .is_some_and(|ps| ps.iter().any(|p| p["cause"] == cause))
+        })
+    };
+    assert!(has_cause("ambiguous-module-read"), "{open:#?}");
+    assert!(has_cause("ambiguous-package-or-submodule"), "{open:#?}");
+}

@@ -566,8 +566,8 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         let read = |index: &ProjectIndex, kb: &EffectiveEcosystemKb| {
             generated.read_members(index, kb);
         };
-        let (analyzed, kept, suppressed) =
-            analyze_reading(project, trial, &rules_run, &decls, read)?;
+        let (analyzed, kept, suppressed, unused_errors) =
+            analyze_reading_unused(project, trial, &rules_run, &decls, read)?;
         project = analyzed;
         runs.push(Run {
             label: RunLabel::ContractTrial,
@@ -576,6 +576,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
             generated,
             &tried,
             (&kept, &suppressed),
+            &unused_errors,
             (&left_out, project.errors.len()),
             shown,
             all,
@@ -617,18 +618,10 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         for rule in section.rules() {
             rules_run.push(rule);
         }
-        if applied
-            .import_boundaries_defaults
-            .as_ref()
-            .and_then(|d| d.unresolved.as_deref())
-            == Some("report")
-            && !applied.import_boundaries.is_empty()
-        {
-            rules_run.push("IMP202");
-        }
-        let (analyzed, kept, _) = analyze(project, applied, &rules_run, &decls)?;
+        let (analyzed, kept, _, unused_errors) =
+            analyze_reading_unused(project, applied, &rules_run, &decls, |_, _| ())?;
         project = analyzed;
-        section.judge_verified(&tried, &kept, shown);
+        section.judge_verified(&tried, &kept, &unused_errors, shown);
         rules::recount(
             &mut rules,
             &rules::Inputs {
@@ -771,24 +764,52 @@ fn analyze(
 
 /// [`analyze`], with `read` given the index of the run before it is dropped.
 fn analyze_reading(
-    mut project: Project,
+    project: Project,
     cfg: HekiConfig,
     codes: &[&str],
     declarations: &ProjectDeclarations,
     read: impl FnOnce(&ProjectIndex, &EffectiveEcosystemKb),
 ) -> Result<(Project, Vec<Diagnostic>, Vec<Diagnostic>), RecommendError> {
+    let (project, kept, suppressed, _) =
+        analyze_reading_unused(project, cfg, codes, declarations, read)?;
+    Ok((project, kept, suppressed))
+}
+
+/// [`analyze_reading`], also returning the `(contract_kind, contract_index)` pairs that triggered
+/// `unused-allowances = "error"` during the run.
+#[allow(clippy::type_complexity)]
+fn analyze_reading_unused(
+    mut project: Project,
+    cfg: HekiConfig,
+    codes: &[&str],
+    declarations: &ProjectDeclarations,
+    read: impl FnOnce(&ProjectIndex, &EffectiveEcosystemKb),
+) -> Result<
+    (
+        Project,
+        Vec<Diagnostic>,
+        Vec<Diagnostic>,
+        rustc_hash::FxHashSet<(&'static str, usize)>,
+    ),
+    RecommendError,
+> {
     let own = project.set_config(cfg)?;
     let codes = codes.iter().map(|c| (*c).to_owned()).collect();
     let selection = selection_of(&project.env.cfg.lint, codes)?;
     let indexed = Indexed::build_declared(project, selection, None, Facts::Check, declarations)?;
     let (kept, suppressed) = indexed.diagnose_with_suppressed()?;
+    let unused_errors = indexed
+        .allowance_uses
+        .as_ref()
+        .map(|u| u.unused_error_contracts(&indexed.project.env.cfg))
+        .unwrap_or_default();
     let Indexed {
         mut project, index, ..
     } = indexed;
     read(&index, &project.env.kb);
     drop(index);
     project.set_config(own)?;
-    Ok((project, kept, suppressed))
+    Ok((project, kept, suppressed, unused_errors))
 }
 
 /// The contract candidates of the project a discovery run analyzed: what the census of its

@@ -141,8 +141,7 @@ fn propose_for_package(
             }
             record_target_edges(
                 graph,
-                root,
-                &subpkg_index,
+                &mod_to_sub,
                 from_sub,
                 from_name,
                 target,
@@ -220,8 +219,14 @@ fn propose_for_package(
     }
 
     // Step B: near-clean layer boundaries inside multi-node SCCs (1–3 reverse-edge outliers).
-    // Pre-rank candidates by forward dominance before checking indirect reachability or expanding
-    // ancestors.
+    // Group actual intra-SCC incoming edges by destination in O(E) so sparse rings never incur
+    // quadratic all-pairs scans, and enforce `MAX_FORBID_LAYERS` on `upper_in_scc`.
+    let mut incoming_in_scc: Vec<Vec<(usize, usize)>> = vec![Vec::new(); subpkgs.len()];
+    for (&(u, v), pairs) in &edge_pairs {
+        if scc_of[u] == scc_of[v] && sccs[scc_of[v]].len() >= 2 {
+            incoming_in_scc[v].push((u, pairs.len()));
+        }
+    }
     struct NearClean {
         cid: usize,
         node: usize,
@@ -230,45 +235,51 @@ fn propose_for_package(
         rank: (Reverse<usize>, Reverse<usize>, usize),
     }
     let mut near_ranked: Vec<NearClean> = Vec::new();
-    for (cid, comp) in sccs.iter().enumerate() {
-        if comp.len() < 2 {
+    for (v, incoming) in incoming_in_scc.into_iter().enumerate() {
+        if incoming.is_empty() {
             continue;
         }
-        let mut sorted_comp = comp.clone();
-        sorted_comp.sort_unstable();
-        for &v in &sorted_comp {
-            let mut upper_in_scc: Vec<usize> = Vec::new();
-            let mut forward_count = 0usize;
-            let mut reverse_pairs: BTreeSet<(String, String)> = BTreeSet::new();
-            for &u in &sorted_comp {
-                if u == v {
-                    continue;
-                }
-                let fwd = edge_pairs.get(&(u, v)).map_or(0, BTreeSet::len);
+        let cid = scc_of[v];
+        let mut candidates: Vec<(usize, usize)> = incoming
+            .into_iter()
+            .filter(|&(u, fwd)| {
                 let rev = edge_pairs.get(&(v, u)).map_or(0, BTreeSet::len);
-                if fwd > rev {
-                    upper_in_scc.push(u);
-                    forward_count += fwd;
-                    if let Some(pairs) = edge_pairs.get(&(v, u)) {
-                        reverse_pairs.extend(pairs.iter().cloned());
-                    }
-                }
-            }
-            if reverse_pairs.is_empty()
-                || reverse_pairs.len() > MAX_REVERSE_OUTLIERS
-                || forward_count < 3 * reverse_pairs.len()
-            {
-                continue;
-            }
-            let guarded = sub_modules[v].len();
-            near_ranked.push(NearClean {
-                cid,
-                node: v,
-                upper_in_scc,
-                reverse_pairs,
-                rank: (Reverse(forward_count * guarded.max(1)), Reverse(guarded), v),
-            });
+                fwd > rev
+            })
+            .collect();
+        if candidates.is_empty() {
+            continue;
         }
+        // Cap intra-SCC upper layers to `MAX_FORBID_LAYERS` (highest forward count first) before
+        // verifying outlier count and dominance so `forbid-imports` always respects the cap.
+        if candidates.len() > MAX_FORBID_LAYERS {
+            candidates.sort_by_key(|&(u, fwd)| (Reverse(fwd), u));
+            candidates.truncate(MAX_FORBID_LAYERS);
+        }
+        let mut upper_in_scc: Vec<usize> = Vec::with_capacity(candidates.len());
+        let mut forward_count = 0usize;
+        let mut reverse_pairs: BTreeSet<(String, String)> = BTreeSet::new();
+        for (u, fwd) in candidates {
+            upper_in_scc.push(u);
+            forward_count += fwd;
+            if let Some(pairs) = edge_pairs.get(&(v, u)) {
+                reverse_pairs.extend(pairs.iter().cloned());
+            }
+        }
+        if reverse_pairs.is_empty()
+            || reverse_pairs.len() > MAX_REVERSE_OUTLIERS
+            || forward_count < 3 * reverse_pairs.len()
+        {
+            continue;
+        }
+        let guarded = sub_modules[v].len();
+        near_ranked.push(NearClean {
+            cid,
+            node: v,
+            upper_in_scc,
+            reverse_pairs,
+            rank: (Reverse(forward_count * guarded.max(1)), Reverse(guarded), v),
+        });
     }
     near_ranked.sort_by_key(|n| n.rank);
     near_ranked.truncate(MAX_LAYER_CANDIDATES);
@@ -404,11 +415,18 @@ fn build_candidate(
         outliers.push(format!("{imp_from} -> {imp_to}"));
     }
 
-    // Representative module name for each upper subpackage, for evaluating real policy semantics.
-    let upper_rep = |u: usize| -> &str {
-        sub_modules[u]
-            .first()
-            .map_or(subpkgs[u].as_str(), |&m| graph.name(ModuleRef::Project(m)))
+    // Actual production modules in each upper subpackage, for evaluating real policy semantics.
+    let upper_mods = |u: usize| -> Vec<&str> {
+        let mut mods: Vec<&str> = sub_modules[u]
+            .iter()
+            .map(|&m| graph.name(ModuleRef::Project(m)))
+            .collect();
+        mods.sort_unstable();
+        mods.dedup();
+        if mods.is_empty() {
+            mods.push(subpkgs[u].as_str());
+        }
+        mods
     };
     let candidate_rule = |uppers: &[usize]| ImportBoundaryRule {
         importers: Some(importers.clone()),
@@ -431,12 +449,12 @@ fn build_candidate(
         .iter()
         .copied()
         .filter(|&u| {
-            let target = upper_rep(u);
+            let targets = upper_mods(u);
             lower_mod_names.iter().any(|&imp| {
-                !reverse_pairs
-                    .iter()
-                    .any(|(f, t)| f == imp && (t == target || t.starts_with(&subpkgs[u])))
-                    && effective_policy.forbids(imp, target)
+                targets.iter().any(|&target| {
+                    !reverse_pairs.contains(&(imp.to_owned(), target.to_owned()))
+                        && effective_policy.forbids(imp, target)
+                })
             })
         })
         .collect();
@@ -444,10 +462,14 @@ fn build_candidate(
         return None;
     }
 
-    // Check actual allow/forbid/exclude coverage against existing `[[import-boundaries]]`.
+    // Check actual allow/forbid/exclude coverage across ALL upper modules (not just the first
+    // module) while ignoring pairs the candidate itself excludes.
     if let Some(existing) = existing {
-        let upper_reps: Vec<&str> = effective_uppers.iter().map(|&u| upper_rep(u)).collect();
-        if existing.already_covers(&lower_mod_names, &upper_reps) {
+        let upper_all_mods: Vec<&str> = effective_uppers
+            .iter()
+            .flat_map(|&u| upper_mods(u))
+            .collect();
+        if existing.already_covers(&lower_mod_names, &upper_all_mods, reverse_pairs) {
             return None;
         }
     }
@@ -509,25 +531,24 @@ fn build_candidate(
     })
 }
 
-/// Record directed subpackage edges from `from_sub` to any other subpackage definitely loaded by
-/// `target`. Ambiguous submodules of `Target::PackageOrSubmodule` are not treated as definite
-/// edges because `from pkg import attr` may bind a module attribute rather than loading `pkg.attr`.
-#[allow(clippy::too_many_arguments)]
+/// Record directed subpackage edges from `from_sub` to any other production subpackage definitely
+/// loaded by `target`. Ambiguous submodules of `Target::PackageOrSubmodule`, conditional
+/// alternatives of `Target::AnyOf`, and non-production/test/apart targets are excluded from
+/// definite positive layer evidence.
 fn record_target_edges(
     graph: &ImportGraph<'_>,
-    root: &str,
-    subpkg_index: &FxHashMap<&str, usize>,
+    mod_to_sub: &FxHashMap<u32, usize>,
     from_sub: usize,
     from_name: &str,
     target: &Target,
     adj: &mut [BTreeSet<usize>],
     edge_pairs: &mut BTreeMap<(usize, usize), BTreeSet<(String, String)>>,
 ) {
-    let mut add_module = |target_name: &str| {
-        if let Some(sub) = second_level_under(root, target_name)
-            && let Some(&to_sub) = subpkg_index.get(sub)
+    let mut add_project_module = |target_id: u32| {
+        if let Some(&to_sub) = mod_to_sub.get(&target_id)
             && to_sub != from_sub
         {
+            let target_name = graph.name(ModuleRef::Project(target_id));
             adj[from_sub].insert(to_sub);
             edge_pairs
                 .entry((from_sub, to_sub))
@@ -536,20 +557,11 @@ fn record_target_edges(
         }
     };
     match target {
-        Target::Module(ModuleRef::Project(t)) => add_module(graph.name(ModuleRef::Project(*t))),
-        Target::PackageOrSubmodule {
-            package: ModuleRef::Project(p),
+        Target::Module(ModuleRef::Project(t))
+        | Target::PackageOrSubmodule {
+            package: ModuleRef::Project(t),
             ..
-        } => {
-            add_module(graph.name(ModuleRef::Project(*p)));
-        }
-        Target::AnyOf(parts) => {
-            for part in parts {
-                if let Target::Module(ModuleRef::Project(t)) = part {
-                    add_module(graph.name(ModuleRef::Project(*t)));
-                }
-            }
-        }
+        } => add_project_module(*t),
         _ => {}
     }
 }

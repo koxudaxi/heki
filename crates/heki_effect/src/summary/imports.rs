@@ -906,6 +906,19 @@ impl Extractor<'_> {
             open = true;
         }
         let project = self.cx.project;
+        // A package `__getattr__` hook may intercept `pkg.sub` and return a value without loading
+        // the submodule `pkg.sub`, so attribute/getattr reads of a submodule under a hooked
+        // package stay heuristic rather than exact.
+        if matches!(
+            inst,
+            InstKind::AttrLoad { .. } | InstKind::Call { .. } | InstKind::MethodCall { .. }
+        ) && let Some((parent, _)) = module.rsplit_once('.')
+            && project.module(parent).is_some_and(|m| {
+                m.functions.contains_key("__getattr__") || m.lazy_listing.is_some()
+            })
+        {
+            open = true;
+        }
         let of_project = || matches!(project.symbol(module), resolver::Symbol::Module);
         let reached = match inst {
             InstKind::SubscriptLoad { obj, .. } if matches!(held(*obj), Some(Val::Ref(h)) if h == "sys.modules") => {

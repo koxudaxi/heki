@@ -1041,17 +1041,20 @@ def check_imp104(claim, runs, sources=None):
 
 
 def check_imp201(claim, runs, sources=None):
-    """Importing the reported importer module loads the claimed forbidden module (or the module
-    owning the claimed `module.name`) into `sys.modules`."""
+    """Importing the reported importer module loads the claimed forbidden module into
+    `sys.modules` (or its owning parent module only when the claim is for a name imported from
+    that module)."""
     result = Result(claim)
     target = claim["target"]
-    parent = target.rsplit(".", 1)[0] if "." in target else target
+    is_name = bool(claim.get("is_name"))
+    parent = target.rsplit(".", 1)[0] if is_name and "." in target else None
     for run in runs:
         if run.get("entry") != claim["module"]:
             continue
         result.checked += 1
         loaded = set(run.get("loaded") or ())
-        if run.get("error") is None and (target in loaded or parent in loaded):
+        ok = run.get("error") is None and (target in loaded or (parent is not None and parent in loaded))
+        if ok:
             continue
         kind = "import-failed" if run.get("error") is not None else "module-not-loaded"
         premise = f"Claim: importing `{run['entry']}` did not load `{target}` ({_import_outcome(run)})"

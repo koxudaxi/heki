@@ -1014,7 +1014,12 @@ pub(super) fn generate(
     let proposes = |kind| !ignored.contains(&kind);
     let strict_ignored: Vec<ContractKind> = ContractKind::ALL
         .into_iter()
-        .filter(|k| proposes(*k) && k.strict_rule().is_some_and(|r| current.is_ignored(r)))
+        .filter(|k| {
+            proposes(*k)
+                && k.strict_rule()
+                    .or((*k == ContractKind::ImportBoundaries).then_some("IMP202"))
+                    .is_some_and(|r| current.is_ignored(r))
+        })
         .collect();
     let decls = index.project_decls();
     let census = Census::of(index, &decls, kb);
@@ -1090,6 +1095,7 @@ pub(super) fn generate(
         let on_event_loop = index.blind_spot_reach().on_event_loop;
         let walls = Walls {
             index,
+            cfg,
             modules: &modules,
             test_modules: &test_modules,
             declared,
@@ -1773,6 +1779,9 @@ pub(super) struct Section {
     off_loop: usize,
     /// [`Generated::environment_readers`].
     environment_readers: (usize, usize),
+    /// Whether proposed `import-boundaries` entries with `unresolved = None` inherit
+    /// `unresolved = "report"` from `import-boundaries-defaults` (and `IMP202` is not ignored).
+    import_defaults_report: bool,
 }
 
 /// Where each report a run made belongs: the candidates `entries` (in the order they are
@@ -2037,6 +2046,7 @@ pub(super) fn judge<'d>(
     generated: Generated,
     cfg: &HekiConfig,
     (kept, suppressed): (&'d [Diagnostic], &'d [Diagnostic]),
+    unused_errors: &FxHashSet<(&'static str, usize)>,
     unanalyzed: (&LeftOut, usize),
     shown: &dyn Fn(&Path) -> String,
     all: bool,
@@ -2052,16 +2062,28 @@ pub(super) fn judge<'d>(
     } = generated;
     let entries: Vec<&Entry> = candidates.iter().map(|c| &c.entry).collect();
     let reports = attribute_reports(cfg, &entries, kept, suppressed);
+    let import_defaults_report = cfg
+        .import_boundaries_defaults
+        .as_ref()
+        .and_then(|d| d.unresolved.as_deref())
+        == Some("report")
+        && !strict_ignored.contains(&ContractKind::ImportBoundaries);
     let mut section = Section {
         not_tried,
         ignored,
         off_loop,
         environment_readers,
+        import_defaults_report,
         ..Section::default()
     };
+    let mut next_index: FxHashMap<ContractKind, usize> = FxHashMap::default();
     let mut kept_ones = Vec::new();
     for (candidate, reports) in candidates.into_iter().zip(reports) {
         let kind = candidate.entry.kind();
+        let trial_idx = *next_index
+            .entry(kind)
+            .and_modify(|i| *i += 1)
+            .or_insert_with(|| kind.declared_in(cfg));
         let mut candidate = Kept {
             trial: tally(kind, &reports, shown),
             reports,
@@ -2069,7 +2091,8 @@ pub(super) fn judge<'d>(
             confidence: Confidence::High,
         };
         candidate.weigh(unanalyzed, strict_ignored.contains(&kind));
-        if rejects(&candidate.candidate.entry, &candidate.trial) {
+        let has_unused_error = unused_errors.contains(&(kind.key(), trial_idx));
+        if rejects(&candidate.candidate.entry, &candidate.trial) || has_unused_error {
             section.rejected.push(RejectedContract {
                 kind,
                 target: candidate.candidate.shown,
@@ -2666,12 +2689,20 @@ impl Section {
         &mut self,
         cfg: &HekiConfig,
         kept: &[Diagnostic],
+        unused_errors: &FxHashSet<(&'static str, usize)>,
         shown: &dyn Fn(&Path) -> String,
     ) {
         let entries: Vec<&Entry> = self.entries().collect();
         let reports = attribute_reports(cfg, &entries, kept, &[]);
+        let mut next_index: FxHashMap<ContractKind, usize> = FxHashMap::default();
+        let mut failed_unused: Vec<bool> = Vec::with_capacity(self.blocks.len());
         for (block, mut reports) in self.blocks.iter_mut().zip(reports) {
             let kind = block.entry.kind();
+            let verified_idx = *next_index
+                .entry(kind)
+                .and_modify(|i| *i += 1)
+                .or_insert_with(|| kind.declared_in(cfg));
+            failed_unused.push(unused_errors.contains(&(kind.key(), verified_idx)));
             reports.sort_by(|(a, _), (b, _)| {
                 (&a.path, a.line, a.column).cmp(&(&b.path, b.line, b.column))
             });
@@ -2719,6 +2750,8 @@ impl Section {
             let first = example.map(|e| (e.path.as_str(), e.line));
             block.unresolved_note = Some(unknown_class_note(kind, unresolved, first));
         }
+        let mut failed_iter = failed_unused.into_iter();
+        self.blocks.retain(|_| !failed_iter.next().unwrap_or(false));
         self.leave_out_duplicates();
         name_blocks(&mut self.blocks, cfg);
     }
@@ -2779,6 +2812,11 @@ impl Section {
             rules.insert(entry.kind().rule());
             if entry.reports_unresolved() {
                 rules.extend(entry.kind().strict_rule());
+            }
+            if self.import_defaults_report
+                && matches!(entry, Entry::Import(e) if e.unresolved.is_none())
+            {
+                rules.insert("IMP202");
             }
         }
         rules.into_iter()

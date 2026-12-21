@@ -24897,3 +24897,58 @@ fn recommend_concentrated_effect_walls_collect_audience_in_single_pass() {
         "{stdout}"
     );
 }
+
+/// A sparse ring of subpackages (`p0 -> p1 -> ... -> p_{n-1} -> p0`) and a near-clean hub inside a
+/// 35-upper-package SCC both stay linear and respect the 32-layer `forbid-imports` cap.
+#[test]
+fn recommend_import_layers_bound_sparse_cycle_and_wide_near_clean_scc() {
+    // 1. Sparse ring of 80 subpackages forms one SCC with 80 edges (no quadratic pair scan).
+    let ring = Project::new("bounds_recommend_sparse_cycle_80");
+    ring.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    ring.write("app/__init__.py", "");
+    for i in 0..80 {
+        let next = (i + 1) % 80;
+        ring.write(&format!("app/p{i}/__init__.py"), "");
+        ring.write(
+            &format!("app/p{i}/m.py"),
+            &format!("from app.p{next}.m import f\n\n\ndef f() -> int:\n    return 1\n"),
+        );
+    }
+    let (code, _stdout, stderr) = ring.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+
+    // 2. 35 upper packages in a ring all importing `app.core.m`, with 1 reverse import from
+    // `app.core.legacy` into `app.u0.a`: `forbid-imports` stays capped at 32.
+    let wide = Project::new("bounds_recommend_wide_near_clean_scc_35");
+    wide.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    wide.write("app/__init__.py", "");
+    wide.write("app/core/__init__.py", "");
+    wide.write("app/core/m.py", "X = 1\n");
+    wide.write("app/core/legacy.py", "from app.u0.a import A\n");
+    for i in 0..35 {
+        let next = (i + 1) % 35;
+        wide.write(&format!("app/u{i}/__init__.py"), "");
+        wide.write(
+            &format!("app/u{i}/a.py"),
+            &format!("from app.core.m import X\nfrom app.u{next}.a import A as NEXT\n\nA = X\n"),
+        );
+    }
+    wide.write("app/u0/b.py", "from app.core.m import X\n\nB = X\n");
+    let (code, stdout, stderr) = wide.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: Value = serde_json::from_str(&stdout).unwrap();
+    let imports: Vec<&Value> = rec["contracts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["kind"] == "import-boundaries")
+        .collect();
+    assert!(!imports.is_empty(), "{stdout}");
+    for c in imports {
+        let forbidden = c["entry"]["forbid-imports"].as_array().unwrap().len();
+        assert!(
+            forbidden <= 32,
+            "near-clean SCC forbid-imports must stay <= 32: {c:#}"
+        );
+    }
+}

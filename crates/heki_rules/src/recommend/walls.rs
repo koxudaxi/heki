@@ -12,7 +12,7 @@ use crate::census::ModuleUse;
 use crate::contracts::{Declared, Wall};
 use crate::names_module_literally;
 use heki_effect::{FuncKey, ProjectIndex};
-use heki_env::{EffectBoundaryRule, FunctionEntry, ScopeEntry};
+use heki_env::{EffectBoundaryRule, FunctionEntry, HekiConfig, ScopeEntry, with_defaults};
 use heki_kb::ExecEffectKind;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Reverse;
@@ -36,6 +36,7 @@ pub(super) const CONCENTRATED_WALLS: [(Wall, ExecEffectKind); 3] = [
 /// and the boundaries the configuration declares.
 pub(super) struct Walls<'a> {
     pub(super) index: &'a ProjectIndex,
+    pub(super) cfg: &'a HekiConfig,
     pub(super) modules: &'a [&'a ModuleUse<'a>],
     pub(super) test_modules: &'a FxHashSet<&'a str>,
     pub(super) declared: &'a Declared,
@@ -368,34 +369,86 @@ impl<'a> Walls<'a> {
             exclude.push(fqn.clone());
             outliers.push(fqn);
         }
-        // Include guarded module bodies in `unseen` so uncatalogued calls at module top level are
-        // disclosed alongside function calls.
-        let unseen: BTreeSet<String> = guarded_modules
-            .iter()
-            .flat_map(|m| m.unseen.iter().filter(|f| !outlier_set.contains(*f)))
-            .map(|f| f.fqn())
-            .collect();
+        let rule = EffectBoundaryRule {
+            scopes: scopes
+                .into_iter()
+                .map(|s| ScopeEntry::Code(FunctionEntry::from(s)))
+                .collect(),
+            exclude: exclude.into_iter().map(FunctionEntry::from).collect(),
+            forbid: vec![wall.forbid().to_owned()],
+            ..EffectBoundaryRule::default()
+        };
+        // Evaluate the effective boundary after inheriting `effect-boundaries-defaults` (e.g.
+        // default `exclude` entries) so neutralized candidates are discarded and counts reflect
+        // only functions the effective boundary actually guards.
+        let (guarded_fns, newly_guarded, effective_modules, unseen) = if self
+            .cfg
+            .effect_boundaries_defaults
+            .as_ref()
+            .is_some_and(|d| !d.exclude.is_empty())
+        {
+            let effective = with_defaults(&rule, self.cfg.effect_boundaries_defaults.as_ref());
+            let effective_scopes =
+                crate::eff_rules::BoundaryScopes::of(&effective, crate::mut_rules::Overrides::Off)
+                    .ok()?;
+            let eff_fns: Vec<&'a FuncKey> = guarded_fns
+                .into_iter()
+                .filter(|f| effective_scopes.hold(f))
+                .collect();
+            if eff_fns.len() < MIN_SCOPE_FUNCTIONS {
+                return None;
+            }
+            let eff_new = eff_fns
+                .iter()
+                .filter(|f| !blocking_covered.contains(*f) && !self.declared.bounds(wall, f))
+                .count();
+            if eff_new < MIN_SCOPE_FUNCTIONS {
+                return None;
+            }
+            let eff_fn_set: FxHashSet<&'a FuncKey> = eff_fns.iter().copied().collect();
+            let eff_seen = guarded_modules.iter().any(|m| {
+                m.functions
+                    .iter()
+                    .any(|f| eff_fn_set.contains(f) && m.unseen.binary_search(f).is_err())
+            });
+            if !eff_seen {
+                return None;
+            }
+            let eff_mods: BTreeSet<String> = eff_fns.iter().map(|f| f.module.clone()).collect();
+            let eff_unseen: BTreeSet<String> = guarded_modules
+                .iter()
+                .flat_map(|m| {
+                    m.unseen
+                        .iter()
+                        .filter(|f| !outlier_set.contains(*f) && effective_scopes.hold(f))
+                })
+                .map(|f| f.fqn())
+                .collect();
+            (eff_fns, eff_new, eff_mods, eff_unseen)
+        } else {
+            let mods: BTreeSet<String> = guarded_modules
+                .iter()
+                .map(|m| m.module.to_owned())
+                .collect();
+            // Include guarded module bodies in `unseen` so uncatalogued calls at module top level
+            // are disclosed alongside function calls.
+            let unseen: BTreeSet<String> = guarded_modules
+                .iter()
+                .flat_map(|m| m.unseen.iter().filter(|f| !outlier_set.contains(*f)))
+                .map(|f| f.fqn())
+                .collect();
+            (guarded_fns, newly_guarded, mods, unseen)
+        };
         let label = format!("{root} without {}", wall.without());
         Some((
             Candidate {
-                entry: Entry::Boundary(EffectBoundaryRule {
-                    scopes: scopes
-                        .into_iter()
-                        .map(|s| ScopeEntry::Code(FunctionEntry::from(s)))
-                        .collect(),
-                    exclude: exclude.into_iter().map(FunctionEntry::from).collect(),
-                    forbid: vec![wall.forbid().to_owned()],
-                    ..EffectBoundaryRule::default()
-                }),
+                entry: Entry::Boundary(rule),
                 name: label.clone(),
                 full_name: label,
                 module: root.to_owned(),
                 seen: Seen {
                     functions: guarded_fns.iter().map(|f| f.fqn()).collect(),
-                    modules: guarded_modules
-                        .iter()
-                        .map(|m| m.module.to_owned())
-                        .collect(),
+                    modules: effective_modules,
                     audience: BTreeSet::new(),
                     in_place: false,
                     unseen,

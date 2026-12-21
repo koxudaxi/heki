@@ -579,6 +579,33 @@ impl AllowanceUses {
         self.unused_of(config, &marked)
     }
 
+    /// The `(contract_kind, contract_index)` pairs that have at least one unused allowance entry
+    /// configured with `unused-allowances = "error"`.
+    pub(crate) fn unused_error_contracts(
+        &self,
+        config: &HekiConfig,
+    ) -> rustc_hash::FxHashSet<(&'static str, usize)> {
+        let marked: rustc_hash::FxHashSet<u32> = self.marked().into_iter().collect();
+        let mut out = rustc_hash::FxHashSet::default();
+        for c in contracts(config) {
+            if c.judged != Some(UnusedAllowances::Error) {
+                continue;
+            }
+            let kind = c.kind.kind;
+            for &key in c.kind.keys {
+                let EntryMarks(Some(KeyRef { marks, first, .. })) = self.key(kind, c.index, key)
+                else {
+                    continue;
+                };
+                if (0..marks.len()).any(|i| !marked.contains(&(first + i as u32))) {
+                    out.insert((kind, c.index));
+                    break;
+                }
+            }
+        }
+        out
+    }
+
     /// [`Self::unused`] when the slots `marked` are the marks of the run ([`Self::marked_by`] of
     /// its judgments).
     pub fn unused_of(

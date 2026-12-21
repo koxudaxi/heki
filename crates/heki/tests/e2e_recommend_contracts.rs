@@ -3751,3 +3751,144 @@ fn import_boundaries_respect_inherited_defaults_unused_allowances_existing_cover
         "unspellable test file must not trip EFF201:\n{out}\n{err}\n{block4}"
     );
 }
+
+#[test]
+fn recommend_audits_unused_default_allowances_effective_excludes_imp202_selection_and_exact_layer_edges()
+ {
+    // 1. Inherited `allow-imports = ["<stdlib>"]` + `unused-allowances = "error"` would fail
+    // `heki check`, so the candidate is rejected instead of advertised as ready.
+    let p1 = Project::new("recommend_import_unused_default_allowance_rejected");
+    p1.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.import-boundaries-defaults]\n\
+         allow-imports = [\"<stdlib>\"]\nunused-allowances = \"error\"\n",
+    )
+    .write("app/__init__.py", "")
+    .write("app/core/__init__.py", "")
+    .write("app/core/models.py", "class Item:\n    pass\n")
+    .write("app/web/__init__.py", "")
+    .write("app/web/views.py", "from app.core.models import Item\n");
+    let r1 = recommend_json(&p1, &["--all"]);
+    assert!(
+        contracts_of(&r1, "import-boundaries").is_empty(),
+        "unused default allowance under error policy must reject boundary: {r1:#}"
+    );
+
+    // 2. Inherited `effect-boundaries-defaults.exclude = ["app.model"]` neutralizes the only
+    // guarded functions in `app.model`, so no empty blocking-net wall is proposed.
+    let p2 = Project::new("recommend_effect_default_exclude_neutralizes_wall");
+    p2.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.effect-boundaries-defaults]\nexclude = [\"app.model\"]\n",
+    )
+    .write("app/__init__.py", "")
+    .write(
+        "app/net.py",
+        "import requests\n\n\ndef fetch() -> None:\n    requests.get(\"https://example.com\", timeout=1)\n",
+    )
+    .write(
+        "app/model.py",
+        "def a() -> int:\n    return 1\n\n\ndef b() -> int:\n    return 2\n\n\ndef c() -> int:\n    return 3\n",
+    )
+    .write("app/test_smoke.py", "def test_ok() -> None:\n    assert True\n");
+    let r2 = recommend_json(&p2, &["--all"]);
+    assert!(
+        contracts_of(&r2, "effect-boundaries").is_empty(),
+        "default-excluded functions must not qualify a concentrated wall: {r2:#}"
+    );
+
+    // 3. `[lint] select = ["EFF101"]` + `[import-boundaries-defaults] unresolved = "report"`
+    // emits `IMP202` alongside `IMP201` in `extend-select` when a clean import boundary inherits
+    // report mode.
+    let p3 = Project::new("recommend_import_selects_imp202_on_default_report");
+    let cfg3 = "[project]\nname = \"t\"\n\n[tool.heki.import-boundaries-defaults]\nunresolved = \"report\"\n\n\
+                [tool.heki.lint]\nselect = [\"EFF101\"]\n";
+    p3.write("pyproject.toml", cfg3)
+        .write("app/__init__.py", "")
+        .write("app/core/__init__.py", "")
+        .write("app/core/models.py", "class Item:\n    pass\n")
+        .write("app/web/__init__.py", "")
+        .write("app/web/views.py", "from app.core.models import Item\n");
+    let r3 = recommend_json(&p3, &["--all"]);
+    let block3 = r3["config_toml"].as_str().unwrap();
+    assert!(
+        block3.contains("\"IMP201\"") && block3.contains("\"IMP202\""),
+        "expected both IMP201 and IMP202 in extend-select:\n{block3}"
+    );
+    let merged3 = format!("{cfg3}\n{}", block3.replace("[tool.heki.lint]\n", ""));
+    p3.write("pyproject.toml", &merged3);
+    let (code, out, err) = p3.heki(&["check", "--output-format", "concise"]);
+    assert_eq!(code, 0, "{out}\n{err}\n{block3}");
+    assert!(
+        !err.contains("IMP202"),
+        "applied config must run IMP202 cleanly:\n{err}"
+    );
+
+    // 4. Existing contract forbidding only `app.web` (not `app.web.views`) does NOT suppress the
+    // `app.web.*` layer proposal, and applying a near-clean cycle boundary with an excluded pair
+    // does NOT propose a duplicate `(2)` boundary on re-run.
+    let p4 = Project::new("recommend_import_full_upper_coverage_and_no_dup_outlier");
+    p4.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"root-only\"\n\
+         importers = [\"app.core.*\"]\nforbid-imports = [\"app.web\"]\n",
+    )
+    .write("app/__init__.py", "")
+    .write("app/core/__init__.py", "")
+    .write("app/core/models.py", "class Item:\n    pass\n")
+    .write("app/web/__init__.py", "")
+    .write("app/web/views.py", "from app.core.models import Item\n");
+    let r4 = recommend_json(&p4, &["--all"]);
+    assert!(
+        contracts_of(&r4, "import-boundaries")
+            .iter()
+            .any(|c| c["entry"]["forbid-imports"] == json!(["app.web.*"])),
+        "root-only forbid must not suppress app.web.* proposal: {r4:#}"
+    );
+    let p5 = Project::new("recommend_import_outlier_no_duplicate_on_rerun");
+    p5.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("app/__init__.py", "")
+        .write("app/core/__init__.py", "")
+        .write("app/core/model.py", "X = 1\n")
+        .write("app/core/legacy.py", "import app.web\n")
+        .write("app/web/__init__.py", "")
+        .write("app/web/a.py", "from app.core.model import X\n")
+        .write("app/web/b.py", "from app.core.model import X\n")
+        .write("app/web/c.py", "from app.core.model import X\n");
+    let r5_first = recommend_json(&p5, &["--all"]);
+    assert_eq!(
+        contracts_of(&r5_first, "import-boundaries").len(),
+        1,
+        "{r5_first:#}"
+    );
+    let block5 = r5_first["config_toml"].as_str().unwrap();
+    p5.write(
+        "pyproject.toml",
+        &applied("[project]\nname = \"t\"\n", block5),
+    );
+    let r5_second = recommend_json(&p5, &["--all"]);
+    assert!(
+        contracts_of(&r5_second, "import-boundaries").is_empty(),
+        "re-running recommend after applying outlier boundary must not propose duplicate: {r5_second:#}"
+    );
+
+    // 5. Conditional `Target::AnyOf` (`importlib.import_module("app.core.model" if TYPE_CHECKING else "json")`)
+    // and non-production target (`app.core.test_helper`) do NOT count as definite layer edges.
+    let p6 = Project::new("recommend_import_no_anyof_or_test_target_edge");
+    p6.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("app/__init__.py", "")
+        .write("app/core/__init__.py", "")
+        .write("app/core/model.py", "X = 1\n")
+        .write("app/core/test_helper.py", "HELPER = 2\n")
+        .write("app/web/__init__.py", "")
+        .write(
+            "app/web/views.py",
+            "import importlib\nfrom typing import TYPE_CHECKING\nfrom app.core.test_helper import HELPER\n\n\n\
+             def run() -> object:\n    _ = HELPER\n    return importlib.import_module(\"app.core.model\" if TYPE_CHECKING else \"json\")\n",
+        );
+    let r6 = recommend_json(&p6, &["--all"]);
+    assert!(
+        contracts_of(&r6, "import-boundaries").is_empty(),
+        "Target::AnyOf and test_helper target must not create definite layer edges: {r6:#}"
+    );
+}

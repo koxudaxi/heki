@@ -1305,11 +1305,15 @@ class ImportPrograms(unittest.TestCase):
             self.assertEqual((result["checked"], [f["kind"] for f in result["refutations"]]), (1, [kind]))
 
     def test_imp201_confirmed_when_importer_loads_forbidden_module(self):
-        claim = {"id": "c", "rule": "IMP201", "module": "app.core.models", "target": "app.web.views"}
-        loaded_run = {"entry": "app.core.models", "error": None, "loaded": ["app.core.models", "app.web.views"]}
+        claim = {"id": "c", "rule": "IMP201", "module": "app.core.models", "target": "app.web.views", "is_name": False}
+        loaded_run = {"entry": "app.core.models", "error": None, "loaded": ["app.core.models", "app.web", "app.web.views"]}
         self.assertEqual(checkers.check(claim, [loaded_run])["refutations"], [])
-        missing_run = {"entry": "app.core.models", "error": None, "loaded": ["app.core.models"]}
-        self.assertEqual([f["kind"] for f in checkers.check(claim, [missing_run])["refutations"]], ["module-not-loaded"])
+        # A parent module alone must NOT confirm a concrete submodule claim.
+        parent_only = {"entry": "app.core.models", "error": None, "loaded": ["app.core.models", "app.web", "app.web.other"]}
+        self.assertEqual([f["kind"] for f in checkers.check(claim, [parent_only])["refutations"]], ["module-not-loaded"])
+        # A `from app.web import VALUE` name claim is confirmed when `app.web` loads.
+        name_claim = {"id": "c", "rule": "IMP201", "module": "app.core.models", "target": "app.web.VALUE", "is_name": True}
+        self.assertEqual(checkers.check(name_claim, [parent_only])["refutations"], [])
 
     def test_every_report_of_an_import_rule_records_the_stripped_premise(self):
         import driver

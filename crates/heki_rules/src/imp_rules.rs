@@ -1152,8 +1152,9 @@ fn quoted(names: &[String], word: &str) -> String {
 enum Verdict {
     Fine,
     /// The site imports these modules (several for a by-name import of one of them), each
-    /// breaking the contract for its reason.
-    Breaks(Vec<(String, Breach)>),
+    /// breaking the contract for its reason; `exact` is `false` when an ambiguous `from` import
+    /// only breaks on the package and not on the possible submodule in statement mode.
+    Breaks(Vec<(String, Breach)>, bool),
     /// The site may import a module that breaks the contract, for one of these reasons.
     Open(OpenImport, Vec<Why>),
 }
@@ -1618,18 +1619,20 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         };
         match target {
             Target::Module(module) => match one(*module, 0, !walked) {
-                Some(why) => Verdict::Breaks(vec![(graph.name(*module).to_owned(), why)]),
+                Some(why) => Verdict::Breaks(vec![(graph.name(*module).to_owned(), why)], true),
                 None => Verdict::Fine,
             },
             Target::PackageOrSubmodule { package, submodule } => {
                 // The name the import takes may be the submodule, which a forbidden name does not
                 // name: that break alone is open, not exact.
                 let mut whys = Vec::new();
+                let mut pkg_breach = None;
                 if let Some(breach) = one(*package, 0, !walked) {
                     if judge(Imported::of(graph, *package).by(by), 0, !walked).is_some() {
-                        return Verdict::Breaks(vec![(graph.name(*package).to_owned(), breach)]);
+                        pkg_breach = Some(breach);
+                    } else {
+                        whys.push(breach.why);
                     }
-                    whys.push(breach.why);
                 }
                 let imported = Imported {
                     name: submodule,
@@ -1638,6 +1641,12 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     importer: by,
                 };
                 let submodule_breach = judge(imported, 0, true);
+                if let Some(breach) = pkg_breach {
+                    // When only the package breaks a statement contract and the possible submodule
+                    // is allowed, keep the report heuristic rather than exact.
+                    let exact = walked || submodule_breach.is_some();
+                    return Verdict::Breaks(vec![(graph.name(*package).to_owned(), breach)], exact);
+                }
                 // Judging a package the contract accepts or allows marks every entry clearing it,
                 // a name entry too. The submodule is asked again with the allowing keys empty, as
                 // an allowed module pattern may have accepted it.
@@ -1701,7 +1710,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     })
                     .collect();
                 if !broken.is_empty() && broken.len() == parts.len() {
-                    return Verdict::Breaks(broken);
+                    return Verdict::Breaks(broken, true);
                 }
                 // Each reason once, in the order of the parts giving it.
                 let mut whys: Vec<Why> = Vec::new();
@@ -1899,7 +1908,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 Some(found) => found,
                 None => self.cut(c, m, imported.name, &hops, cut_budget),
             };
-            let verdict = Verdict::Breaks(vec![(imported.name.to_owned(), breach)]);
+            let verdict = Verdict::Breaks(vec![(imported.name.to_owned(), breach)], true);
             self.emit(c, m, site, &chain[1..], verdict, cut);
         }
         // The sites whose module a walk cannot take: judged where the chain to them ends. The
@@ -1917,7 +1926,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 }
                 let mut verdict = self.verdict(c, r, site, target, own, true);
                 // A step names the name it takes of a module, as the importer's own sites do.
-                if let Verdict::Breaks(broken) = &mut verdict
+                if let Verdict::Breaks(broken, _) = &mut verdict
                     && !own
                     && let [(module, _)] = &mut broken[..]
                     && let Some(taken) = taken_name(site, module)
@@ -1925,7 +1934,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     *module = format!("{module}.{taken}");
                 }
                 let what = match &verdict {
-                    Verdict::Breaks(broken) => {
+                    Verdict::Breaks(broken, _) => {
                         let names: Vec<String> = broken.iter().map(|(n, _)| n.clone()).collect();
                         quoted(&names, "or")
                     }
@@ -1982,7 +1991,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 (contract.forbidden.names() || !matches!(target, Target::Module(_)))
                     && match self.verdict(c, r, site, target, false, true) {
                         Verdict::Fine => false,
-                        Verdict::Breaks(_) => true,
+                        Verdict::Breaks(..) => true,
                         Verdict::Open(..) => contract.report_unresolved,
                     }
             })
@@ -2097,9 +2106,11 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         // The entry of the first module the report names that an entry breaks the contract by.
         let mut entry = None;
         let mut help = contract.note.map(str::to_owned);
+        let mut exact_verdict = true;
         let (code, (target, reached), message) = match verdict {
             Verdict::Fine => return,
-            Verdict::Breaks(mut broken) => {
+            Verdict::Breaks(mut broken, exact) => {
+                exact_verdict = exact;
                 entry = broken.iter().find_map(|(_, breach)| breach.entry);
                 // `from m import n` imports the name `n` of `m`: the report names it.
                 if let ([(module, _)], None) = (&mut broken[..], first)
@@ -2166,6 +2177,14 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             d.related = related;
             d.contracts = contract_places([c]);
             d.contract_entries = entries;
+            if !exact_verdict {
+                d.certainty = Certainty::Heuristic;
+                if cx.open_premises {
+                    d.open_records.push(OpenRecord::from(
+                        crate::premises::AMBIGUOUS_PACKAGE_OR_SUBMODULE.open_at(None, None),
+                    ));
+                }
+            }
             d.key_module = module_key;
             d.reached = reached;
         }

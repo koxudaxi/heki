@@ -5,6 +5,7 @@
 use super::{ImportContracts, Imported, Importer};
 use heki_effect::ProjectDecls;
 use heki_env::ImportBoundaryRule;
+use std::collections::BTreeSet;
 
 /// Compiled `[[import-boundaries]]` rules for evaluating actual allow/forbid/exclude semantics
 /// against representative project `(importer, imported)` module pairs.
@@ -43,19 +44,32 @@ impl<'c> ImportPolicy<'c> {
         (0..self.contracts.contracts.len()).any(|c| self.contract_forbids(c, importer, imported))
     }
 
-    /// Whether a single contract in this policy already forbids every non-excluded
-    /// `(importer, target)` pair across `importers` and `targets`.
-    pub(crate) fn already_covers(&self, importers: &[&str], targets: &[&str]) -> bool {
+    /// Whether a single contract in this policy already forbids every `(importer, target)` pair
+    /// across `importers` and `targets` that the candidate itself does not exclude (`excluded`).
+    pub(crate) fn already_covers(
+        &self,
+        importers: &[&str],
+        targets: &[&str],
+        excluded: &BTreeSet<(String, String)>,
+    ) -> bool {
         if importers.is_empty() || targets.is_empty() {
             return false;
         }
         (0..self.contracts.contracts.len()).any(|c| {
-            importers.iter().all(|&imp| {
-                self.contracts.judging(imp).contains(&c)
-                    && targets
-                        .iter()
-                        .all(|&tgt| self.contract_forbids(c, imp, tgt))
-            })
+            let mut checked_any = false;
+            let all_covered = importers.iter().all(|&imp| {
+                if !self.contracts.judging(imp).contains(&c) {
+                    return false;
+                }
+                targets.iter().all(|&tgt| {
+                    if excluded.contains(&(imp.to_owned(), tgt.to_owned())) {
+                        return true;
+                    }
+                    checked_any = true;
+                    self.contract_forbids(c, imp, tgt)
+                })
+            });
+            all_covered && checked_any
         })
     }
 }
