@@ -88,14 +88,12 @@ struct Toward {
 impl SharedWalk {
     /// The walks of contract `c` in `run` from every module the contract judges, whatever modules
     /// a check reports on, so that `heki check` and the language server read the same answers.
-    /// `None` when the forward walk runs past `budget` or when targets exist and none completes:
-    /// then each importer walks on its own.
     pub(super) fn of(
         run: &Run<'_, '_, '_>,
         c: usize,
         budget: &Budget,
         cut_budget: Option<&Budget>,
-    ) -> Option<Self> {
+    ) -> Self {
         let graph = run.graph;
         let holders = run.holders(c);
         let importers = (0..graph.module_count())
@@ -103,7 +101,7 @@ impl SharedWalk {
             .filter(|&m| run.contracts.judging(graph.name(m)).contains(&c));
         let mut nodes = Vec::new();
         let mut listed: Vec<Vec<(Hop, ModuleRef)>> = Vec::new();
-        let forward = reach_breadth_first::<_, ()>(
+        let _ = reach_breadth_first::<_, ()>(
             budget,
             importers,
             |k, next| {
@@ -117,9 +115,6 @@ impl SharedWalk {
                 Visit::Expand
             },
         );
-        if forward.is_open() {
-            return None;
-        }
         let node_of: FxHashMap<ModuleRef, u32> = (nodes.iter().enumerate())
             .map(|(i, &k)| (k, i as u32))
             .collect();
@@ -220,23 +215,17 @@ impl SharedWalk {
             }
             if want_cuts {
                 let cut_budget = cut_budget.expect("want_cuts requires cut_budget");
-                let built = (!cut_budget.spent()).then(|| {
-                    build_target_cuts(
-                        run,
-                        &nodes,
-                        &listing_sites,
-                        target,
-                        &touched,
-                        &mut local_of,
-                        cut_budget,
-                    )
-                });
-                target_cuts.push(built.flatten());
+                target_cuts.push(build_target_cuts(
+                    run,
+                    &nodes,
+                    &listing_sites,
+                    target,
+                    &touched,
+                    &mut local_of,
+                    cut_budget,
+                ));
             }
             completed = t + 1;
-        }
-        if completed == 0 && !targets.is_empty() {
-            return None;
         }
         // One multi-source backwards BFS from any incomplete targets identifies which importers
         // must fall back to per-importer walks; all other importers still use the completed
@@ -260,7 +249,7 @@ impl SharedWalk {
             }
         }
         targets.truncate(completed);
-        Some(Self {
+        Self {
             nodes,
             node_of,
             steps,
@@ -268,7 +257,7 @@ impl SharedWalk {
             toward,
             reaches_incomplete,
             target_cuts,
-        })
+        }
     }
 
     /// What node `k` knows of target `t`, when it leads there.

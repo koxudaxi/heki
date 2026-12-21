@@ -324,9 +324,9 @@ mod tests {
 
     fn verify_against_reference(preds: &[SmallVec<[u32; 2]>]) {
         let budget = Budget::unmetered("dominators_test");
-        let Answer::Known(idom) = immediate_dominators(preds, &budget) else {
-            panic!("unmetered budget returned Open");
-        };
+        let ans = immediate_dominators(preds, &budget);
+        assert!(!ans.is_open(), "unmetered budget returned Open");
+        let idom = ans.open_means(Vec::new());
         let (preorder, subtree) = preorder_intervals(&idom);
         let ref_dom = reference_doms(preds);
         let n = preds.len();
@@ -456,9 +456,9 @@ mod tests {
             preds[n].push(i as u32);
         }
         let budget = Budget::of_graph("dominators_linear", n);
-        let Answer::Known(idom) = immediate_dominators(&preds, &budget) else {
-            panic!("expected linear budget to succeed");
-        };
+        let ans = immediate_dominators(&preds, &budget);
+        assert!(!ans.is_open(), "expected linear budget to succeed");
+        let idom = ans.open_means(Vec::new());
         assert_eq!(idom[n], 0);
         for (i, &dom) in idom.iter().enumerate().take(n).skip(1) {
             assert_eq!(dom, (i - 1) as u32);
@@ -498,9 +498,9 @@ mod tests {
         // Find exact total steps taken with a fresh budget, then test every smaller limit down
         // to `n + total_edges` so both `eval` call sites hit budget exhaustion during compression.
         let full = Budget::of_graph("dominators_compress_full", n);
-        let Answer::Known(full_idom) = immediate_dominators(&preds, &full) else {
-            panic!("expected full budget to succeed");
-        };
+        let ans = immediate_dominators(&preds, &full);
+        assert!(!ans.is_open(), "expected full budget to succeed");
+        let full_idom = ans.open_means(Vec::new());
         let needed = full.taken();
         let upfront = n + preds.iter().map(SmallVec::len).sum::<usize>();
         assert!(

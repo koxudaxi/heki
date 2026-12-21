@@ -1826,10 +1826,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             let findings = cut_budget
                 .as_ref()
                 .map_or(Findings::Skipped, Findings::Reported);
-            let done = match &shared {
-                Some(shared) => shared.judge(self, c, m, &budget, findings),
-                None => self.walk(c, m, &budget, findings),
-            };
+            let done = shared.judge(self, c, m, &budget, findings);
             if done {
                 judged += 1;
             } else {

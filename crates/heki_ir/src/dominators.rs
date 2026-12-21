@@ -14,9 +14,6 @@ pub fn immediate_dominators(
     takes: impl Fn(BlockId, BlockId) -> bool,
 ) -> Vec<Option<BlockId>> {
     let n = shape.f.blocks.len();
-    if n == 0 {
-        return Vec::new();
-    }
     let mut preds: Vec<SmallVec<[u32; 2]>> = vec![SmallVec::new(); n];
     for &b in shape.rpo() {
         let dst = &mut preds[b.0 as usize];

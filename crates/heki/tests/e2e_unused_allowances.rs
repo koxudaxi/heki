@@ -1744,17 +1744,18 @@ fn named_cut_used_only_by_third_importer_beyond_two_cycle_witnesses() {
 #[test]
 fn named_cut_third_importer_on_witness_chain_avoids_itself_via_alternate_path() {
     // `a`, `b`, and `c` all import `s`, which takes `X` from `a`. The shortest breach chain from
-    // `a` passes through `c` to forbidden `b`, so `a`, `b`, and `c` all lie on `chain`; only `c`
-    // has an alternate breach path `a -> d -> json` avoiding `c`, making `a.X` used.
+    // `a` passes through `c` to forbidden `b`, so `a`, `b`, and `c` all lie on `chain`; `b`
+    // holds itself and cannot reach `b`, while `c` has the alternate breach path `a -> d -> b`
+    // avoiding `c`, making `a.X` used exclusively through the third-importer self-avoiding path.
     let p = contract_project(
         "unused_allowances_third_importer_on_chain_alt",
-        "importers = [\"a\", \"b\", \"c\"]\nforbid-imports = [\"b\", \"json\"]\n\
+        "importers = [\"a\", \"b\", \"c\"]\nforbid-imports = [\"b\"]\n\
          allow-imports = [\"a.X\"]\nreach = \"all\"\n",
         &[
             ("a.py", "import c\nimport d\nimport s\n\nX = 1\n"),
             ("b.py", "import s\n"),
             ("c.py", "import b\nimport s\n"),
-            ("d.py", "import b\nimport json\n"),
+            ("d.py", "import b\n"),
             ("s.py", "from a import X\n"),
         ],
     );
@@ -1850,4 +1851,123 @@ fn reverse_witness_cache_does_not_poison_later_cut_after_skipping_excluded_targe
     let (code, stdout, stderr) = p.heki(&["check"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(unused(&stderr).is_empty(), "{stderr}");
+}
+
+#[test]
+fn reach_allowances_skip_self_imports_and_judge_transitive_forbidden_names() {
+    // Importer `a` (with a second importer `b` so `a` is not a universal holder) imports itself
+    // (`import a`) and takes an allowed name from itself (`from a import X`), which is skipped
+    // as self-held; `a` also reaches `mid`, which takes a forbidden name `secret.TOKEN` allowed
+    // by `allow-imports`.
+    let p = contract_project(
+        "unused_allowances_self_and_transitive_name",
+        "importers = [\"a\", \"b\"]\nforbid-imports = [\"secret.TOKEN\"]\n\
+         allow-imports = [\"a.X\", \"secret.TOKEN\"]\nreach = \"all\"\n",
+        &[
+            ("a.py", "import a\nfrom a import X\nimport mid\n\nX = 1\n"),
+            ("b.py", "x = 1\n"),
+            ("mid.py", "from secret import TOKEN\n"),
+            ("secret.py", "TOKEN = 1\n"),
+        ],
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let entries = unused(&stderr);
+    assert_eq!(entries.len(), 1, "{entries:#?}");
+    assert!(entries[0].contains("`a.X`"), "{entries:#?}");
+}
+
+#[test]
+fn shared_self_dead_subgraph_and_holder_prefix_chain_merge_preserve_verdicts() {
+    // 1. Sole importer `sole` reaches `w0.X` and `w1.X`, both leading through `mid -> sole ->
+    //    json`: `w0` caches `mid` in `sole`'s self-dead set and `w1` prunes on `mid`, reporting
+    //    `w*.X` unused.
+    // 2. Shared module `s` reached by `a` and `b` takes `u0.X` (establishing `group_chains[a]`)
+    //    then `h.Y` where holder `h` leads into `a`, merging `h` with the cached chain at `a`
+    //    and marking both `u0.X` and `h.Y` used via `b`.
+    let p = contract_project(
+        "unused_allowances_self_dead_and_chain_merge",
+        "importers = [\"a\", \"b\", \"h\", \"sole\"]\nforbid-imports = [\"json\"]\n\
+         allow-imports = [\"w*.X\", \"u0.X\", \"h.Y\", \"json\"]\nreach = \"all\"\n",
+        &[
+            (
+                "sole.py",
+                "from w0 import X as x0\nfrom w1 import X as x1\nimport json\n",
+            ),
+            ("a.py", "import s\nimport json\n"),
+            ("b.py", "import s\n"),
+            ("h.py", "import a\n\nY = 1\n"),
+            ("mid.py", "import sole\n"),
+            ("w0.py", "import mid\n\nX = 1\n"),
+            ("w1.py", "import mid\n\nX = 1\n"),
+            ("u0.py", "import a\n\nX = 1\n"),
+            ("s.py", "from u0 import X\nfrom h import Y\n"),
+        ],
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let entries = unused(&stderr);
+    assert_eq!(entries.len(), 1, "{entries:#?}");
+    assert!(entries[0].contains("`w*.X`"), "{entries:#?}");
+}
+
+#[test]
+fn many_reached_named_cuts_cover_cross_group_cache_dead_pruning_and_two_importer_fallback() {
+    // 1. Cross-group `past.chains` reuse and group-dead pruning on `Many`-reached cuts:
+    //    `p0.m` populates `past.chains[shared]`; `p1.a` and `p1.b` (a distinct parent-package
+    //    group) both reach `s1`, reusing `past.chains[shared]` for `shared.X` and discovering
+    //    that `dead0.X` and `dead1.X` only reach `json` through their blocked parent `p1` (so
+    //    `dead1` prunes on `dead_mid` in `group_dead` and `dead*.X` is reported unused).
+    let p = contract_project(
+        "unused_allowances_many_group_cache_and_dead",
+        "importers = [\"entry\", \"p0.m\", \"p1.a\", \"p1.b\"]\nforbid-imports = [\"json\"]\n\
+         allow-imports = [\"shared.X\", \"dead*.X\"]\nreach = \"all\"\n",
+        &[
+            ("entry.py", "import p0\nimport p1\n"),
+            ("p0/__init__.py", ""),
+            ("p0/m.py", "from shared import X\n"),
+            ("p1/__init__.py", "import json\n"),
+            ("p1/a.py", "import s1\n"),
+            ("p1/b.py", "import s1\n"),
+            ("shared.py", "import json\n\nX = 1\n"),
+            ("dead_mid.py", "import p1\n"),
+            ("dead0.py", "import dead_mid\n\nX = 1\n"),
+            ("dead1.py", "import dead_mid\n\nX = 1\n"),
+            (
+                "s1.py",
+                "from shared import X as sx\nfrom dead0 import X as d0\nfrom dead1 import X as d1\n",
+            ),
+        ],
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let entries = unused(&stderr);
+    assert_eq!(entries.len(), 1, "{entries:#?}");
+    assert!(entries[0].contains("`dead*.X`"), "{entries:#?}");
+
+    // 2. Two-importer group where both witnesses lie on `chain`: `alt_cut.X` succeeds via
+    //    candidate `a`'s self-avoiding alternate path `alt_cut -> c1 -> c2 -> b`, while
+    //    `only_cycle.X` has no alternate path and returns unused without a third importer.
+    let p2 = contract_project(
+        "unused_allowances_many_two_importer_alt_and_unused",
+        "importers = [\"a\", \"b\"]\nforbid-imports = [\"b\"]\n\
+         allow-imports = [\"alt_cut.X\", \"only_cycle.X\", \"b\"]\nreach = \"all\"\n",
+        &[
+            ("a.py", "import b\nimport s\n"),
+            ("b.py", "import s\n"),
+            ("c1.py", "import c2\n"),
+            ("c2.py", "import b\n"),
+            ("alt_cut.py", "import a\nimport c1\n\nX = 1\n"),
+            ("only_cycle.py", "import a\n\nX = 1\n"),
+            (
+                "s.py",
+                "from alt_cut import X as ax\nfrom only_cycle import X as ox\n",
+            ),
+        ],
+    );
+    let (code2, stdout2, stderr2) = p2.heki(&["check"]);
+    assert_eq!(code2, 1, "{stdout2}{stderr2}");
+    let entries2 = unused(&stderr2);
+    assert_eq!(entries2.len(), 1, "{entries2:#?}");
+    assert!(entries2[0].contains("`only_cycle.X`"), "{entries2:#?}");
 }

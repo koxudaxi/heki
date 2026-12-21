@@ -27,12 +27,12 @@ crates/heki_effect/src/tests.rs 3920
 crates/heki_effect/src/walks.rs 2658
 crates/heki_env/src/lib.rs 2892
 crates/heki_ir/src/builder.rs 6107
-crates/heki_ir/src/facts.rs 5856
+crates/heki_ir/src/facts.rs 5848
 crates/heki_ir/src/lib.rs 2313
 crates/heki_kb/src/lib.rs 11146
 crates/heki_lsp/src/engine.rs 3652
 crates/heki_rules/src/eff_rules.rs 6987
-crates/heki_rules/src/imp_rules.rs 2402
+crates/heki_rules/src/imp_rules.rs 2399
 crates/heki_rules/src/inspect.rs 2915
 crates/heki_rules/src/lib.rs 3862
 crates/heki_rules/src/mut_rules.rs 9577

@@ -20815,8 +20815,9 @@ fn repeated_self_avoiding_named_cuts_memoize_dead_subgraphs() {
     let _ = check_linear(300, shape);
 }
 
-/// Repeated aliased named cuts when both `Many` witnesses lie on the breach chain must memoize
-/// `(from, to)` verdicts per group so the reverse BFS runs once rather than once per alias.
+/// Repeated aliased named cuts when both `Many` witnesses lie on the breach chain and a third
+/// importer `c` reaches the chain must memoize `(from, to)` verdicts per group so the reverse BFS
+/// runs once rather than once per alias while still marking `a.X` used and detecting `unused.Y`.
 #[test]
 fn repeated_aliased_named_cuts_memoize_reverse_witness_search() {
     let shape = |n: usize| -> Project {
@@ -20824,11 +20825,14 @@ fn repeated_aliased_named_cuts_memoize_reverse_witness_search() {
         p.write(
             "pyproject.toml",
             "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-b\"\n\
-             importers = [\"a\", \"b\"]\nforbid-imports = [\"b\"]\n\
-             allow-imports = [\"a.X\", \"b\"]\nreach = \"all\"\nunused-allowances = \"error\"\n",
+             importers = [\"a\", \"b\", \"c\"]\nforbid-imports = [\"b\"]\n\
+             allow-imports = [\"a.X\", \"b\", \"unused.Y\"]\nreach = \"all\"\n\
+             unused-allowances = \"error\"\n",
         );
         p.write("a.py", "import b\nimport c0\n\nX = 1\n");
         p.write("b.py", "import c0\n");
+        p.write("c.py", "import c0\n");
+        p.write("unused.py", "Y = 2\n");
         for i in 0..n {
             let next = if i + 1 < n {
                 format!("import c{}\n", i + 1)
@@ -20837,10 +20841,11 @@ fn repeated_aliased_named_cuts_memoize_reverse_witness_search() {
             };
             p.write(&format!("c{i}.py"), &next);
         }
-        let mut sink_lines = Vec::with_capacity(n);
+        let mut sink_lines = Vec::with_capacity(n + 1);
         for i in 0..n {
             sink_lines.push(format!("from a import X as x_{i}"));
         }
+        sink_lines.push("from unused import Y".to_owned());
         p.write("sink.py", &(sink_lines.join("\n") + "\n"));
         p
     };
@@ -20848,8 +20853,12 @@ fn repeated_aliased_named_cuts_memoize_reverse_witness_search() {
     let (code, stdout, stderr) = p.heki(&["check", "--no-cache"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(
-        stderr.contains("`allow-imports` entry `a.X`"),
-        "expected unused allowance error, got:\n{stderr}"
+        stderr.contains("`allow-imports` entry `unused.Y`"),
+        "expected unused allowance error for `unused.Y`, got:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("`allow-imports` entry `a.X`"),
+        "`a.X` should be marked used via third importer `c`, got:\n{stderr}"
     );
     let _ = check_linear(320, shape);
 }
@@ -20932,4 +20941,127 @@ fn positive_self_avoiding_named_cuts_memoize_across_distinct_modules() {
         "expected unused allowance error for `unused.U`, got:\n{stderr}"
     );
     let _ = check_linear(520, shape);
+}
+
+/// When only one importer `a` reaches many distinct named cuts `w_i.X` whose breach paths all
+/// return through `a` itself, searching avoiding `a` directly avoids re-expanding `a`'s outgoing
+/// edges per target so `import_named_cuts` stays linear and still reports `w*.X` unused.
+#[test]
+fn sole_reaching_importer_named_cuts_skip_self_held_group_walk() {
+    let shape = |n: usize| -> Project {
+        let p = Project::new(&format!("bounds_sole_importer_self_cuts_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\n\
+             importers = [\"a\", \"b\"]\nforbid-imports = [\"json\"]\n\
+             allow-imports = [\"w*.X\", \"json\"]\nreach = \"all\"\n\
+             unused-allowances = \"error\"\n",
+        );
+        let mut a_lines = Vec::with_capacity(n + 1);
+        for i in 0..n {
+            a_lines.push(format!("from w{i} import X as x_{i}"));
+            p.write(&format!("w{i}.py"), "import a\n\nX = 1\n");
+        }
+        a_lines.push("import json".to_owned());
+        p.write("a.py", &(a_lines.join("\n") + "\n"));
+        p.write("b.py", "x = 1\n");
+        p
+    };
+    let p = shape(250);
+    let (code, stdout, stderr) = p.heki(&["check", "--no-cache"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("`allow-imports` entry `w*.X`"),
+        "expected unused allowance error for `w*.X`, got:\n{stderr}"
+    );
+    let _ = check_linear(250, shape);
+}
+
+/// Positive counterpart to `distinct_modules_on_chain_keep_reverse_witness_search_linear`:
+/// when a third importer `c` reaches the head of a long chain whose modules each take `a.X`,
+/// successful reverse witnesses are cached along the chain so `import_named_cuts` stays linear
+/// and still reports an unrelated `unused.Y` entry at the end.
+#[test]
+fn distinct_modules_on_chain_reuse_positive_reverse_witness() {
+    let shape = |n: usize| -> Project {
+        let p = Project::new(&format!("bounds_positive_reverse_chain_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-b\"\n\
+             importers = [\"a\", \"b\", \"c\"]\nforbid-imports = [\"b\"]\n\
+             allow-imports = [\"a.X\", \"b\", \"unused.Y\"]\nreach = \"all\"\n\
+             unused-allowances = \"error\"\n",
+        );
+        p.write("a.py", "import b\nimport c0\n\nX = 1\n");
+        p.write("b.py", "import c0\n");
+        p.write("c.py", "import c0\n");
+        p.write("unused.py", "Y = 2\n");
+        for i in 0..n {
+            let body = if i + 1 < n {
+                format!("import c{}\nfrom a import X\n", i + 1)
+            } else {
+                "from a import X\nfrom unused import Y\n".to_owned()
+            };
+            p.write(&format!("c{i}.py"), &body);
+        }
+        p
+    };
+    let p = shape(400);
+    let (code, stdout, stderr) = p.heki(&["check", "--no-cache"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("`allow-imports` entry `unused.Y`"),
+        "expected unused allowance error for `unused.Y`, got:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("`allow-imports` entry `a.X`"),
+        "`a.X` should be marked used via third importer `c`, got:\n{stderr}"
+    );
+    let _ = check_linear(400, shape);
+}
+
+/// High fan-in module `s` imported by `a`, `b`, `c`, and `n` other reachable modules while
+/// taking `n` distinct allowed `w_i.X` whose breach paths go through `a -> b`: once `c` is
+/// discovered at `s`, later targets reuse `c` in O(1) without rescanning `s`'s predecessors.
+#[test]
+fn high_fan_in_named_cuts_reuse_third_importer_across_targets() {
+    let shape = |n: usize| -> Project {
+        let p = Project::new(&format!("bounds_high_fan_in_named_cuts_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-b\"\n\
+             importers = [\"a\", \"b\", \"c\"]\nforbid-imports = [\"b\"]\n\
+             allow-imports = [\"w*.X\", \"b\", \"unused.Y\"]\nreach = \"all\"\n\
+             unused-allowances = \"error\"\n",
+        );
+        let mut a_lines = vec!["import b".to_owned(), "import s".to_owned()];
+        for i in 0..n {
+            a_lines.push(format!("import r{i}"));
+            p.write(&format!("r{i}.py"), "import s\n");
+            p.write(&format!("w{i}.py"), "import a\n\nX = 1\n");
+        }
+        p.write("a.py", &(a_lines.join("\n") + "\n"));
+        p.write("b.py", "import s\n");
+        p.write("c.py", "import s\n");
+        p.write("unused.py", "Y = 2\n");
+        let mut s_lines = Vec::with_capacity(n + 1);
+        for i in 0..n {
+            s_lines.push(format!("from w{i} import X as x_{i}"));
+        }
+        s_lines.push("from unused import Y".to_owned());
+        p.write("s.py", &(s_lines.join("\n") + "\n"));
+        p
+    };
+    let p = shape(400);
+    let (code, stdout, stderr) = p.heki(&["check", "--no-cache"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("`allow-imports` entry `unused.Y`"),
+        "expected unused allowance error for `unused.Y`, got:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("`allow-imports` entry `w*.X`"),
+        "`w*.X` should be marked used via third importer `c`, got:\n{stderr}"
+    );
+    let _ = check_linear(400, shape);
 }

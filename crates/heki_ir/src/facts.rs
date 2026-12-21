@@ -701,8 +701,8 @@ pub struct FnIndex<'a> {
     /// The branches the code of `f` decides ([`Self::decided`]).
     decided: OnceCell<Decided>,
     /// The blocks every path to another block passes, over the path facts' graph
-    /// ([`Self::every_path_passes`]); `None` past the budget of the walk.
-    block_dominators: OnceCell<Option<paths::BlockDominators>>,
+    /// ([`Self::every_path_passes`]).
+    block_dominators: OnceCell<paths::BlockDominators>,
     /// The edges whose test leaves a value at 0 or more ([`Self::sign_tests`]); `None` past the
     /// budget of the walk.
     sign_tests: OnceCell<Option<FxHashMap<VarId, Vec<BlockId>>>>,
@@ -3275,20 +3275,12 @@ impl<'a> FnIndex<'a> {
 
     /// Whether every path from the entry to block `at` passes block `through`, over the graph of
     /// the path facts (`paths::Paths`): a branch the module's constants decide is not taken, and
-    /// a block raises into its handler only where an instruction of it may raise. Past the
-    /// budget of that walk, the dominator tree of every edge answers.
+    /// a block raises into its handler only where an instruction of it may raise.
     fn every_path_passes(&self, through: BlockId, at: BlockId) -> bool {
-        let dominators = self.block_dominators.get_or_init(|| {
-            let budget = Budget::of_function("heki_ir::facts::FnIndex::every_path_passes", self.f);
-            match paths::Paths::new(self, &paths::PathReader::ir(), &budget).block_dominators() {
-                Answer::Known(d) => Some(d),
-                Answer::Open => None,
-            }
-        });
-        match dominators {
-            Some(d) => d.passes(through, at),
-            None => !self.shape.reachable(at) || self.shape.dominators().dominates(through, at),
-        }
+        let dominators = self
+            .block_dominators
+            .get_or_init(|| paths::BlockDominators::of_ir(self));
+        dominators.passes(through, at)
     }
 
     /// The most items `v` holds in the block `at`, and while the blocks `during` run, by the

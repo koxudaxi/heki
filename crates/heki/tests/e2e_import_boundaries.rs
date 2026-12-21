@@ -2837,3 +2837,102 @@ unresolved = "report"
         ]
     );
 }
+
+/// Under `reach = "import-time"`, when a strict parent package of an importer (`pkg`) also
+/// reaches the forbidden target (`json`), the shared post-dominator cut table falls back to
+/// per-importer `cut` search so the reported cut excludes paths through `pkg`.
+#[test]
+fn import_time_cut_falls_back_when_parent_package_reaches_target() {
+    let p = project(
+        "imp_cut_parent_fallback",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "no-json"
+importers = ["pkg.m", "other"]
+forbid-imports = ["json"]
+reach = "import-time"
+"#,
+    );
+    p.write("pkg/__init__.py", "import helper\n");
+    p.write("pkg/m.py", "import helper\n");
+    p.write("other.py", "import pkg\n");
+    p.write("helper.py", "import json\n");
+    let diags = diagnostics(&p);
+    let m_diag = diags
+        .iter()
+        .find(|d| d["path"] == "pkg/m.py" && d["rule_code"] == "IMP201")
+        .expect("expected IMP201 on pkg/m.py");
+    assert!(
+        m_diag["help"]
+            .as_str()
+            .is_some_and(|h| h.contains("goes through") && h.contains("`helper`")),
+        "{m_diag:#?}"
+    );
+}
+
+/// Under `reach = "import-time"`, a cycle passing through the forbidden target itself (`bad ->
+/// helper -> bad`) still computes the shared post-dominator cut cleanly.
+#[test]
+fn import_time_cut_handles_cycle_through_forbidden_target() {
+    let p = project(
+        "imp_cut_cycle_through_target",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "no-bad"
+importers = ["entry"]
+forbid-imports = ["bad"]
+reach = "import-time"
+"#,
+    );
+    p.write("entry.py", "import mid\n");
+    p.write("mid.py", "import bad\n");
+    p.write("bad.py", "import helper\n");
+    p.write("helper.py", "import bad\n");
+    let diags = diagnostics(&p);
+    let entry_diag = diags
+        .iter()
+        .find(|d| d["path"] == "entry.py" && d["rule_code"] == "IMP201")
+        .expect("expected IMP201 on entry.py");
+    assert!(
+        entry_diag["help"]
+            .as_str()
+            .is_some_and(|h| h.contains("goes through") && h.contains("`mid`")),
+        "{entry_diag:#?}"
+    );
+}
+
+/// Many forbidden targets under `reach = "import-time"` exhaust `import_cut_tables` before
+/// `import_reach_tables`, omitting precomputed post-dominator cuts for later targets while
+/// still reporting every forbidden import.
+#[test]
+fn import_cut_tables_budget_exhaustion_omits_later_target_cuts() {
+    let n = 80usize;
+    let p = project(
+        "imp_cut_tables_budget_exhaustion",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "no-t"
+importers = ["m0"]
+forbid-imports = ["t*"]
+reach = "import-time"
+"#,
+    );
+    for i in 0..n {
+        let next = if i + 1 < n {
+            format!("import m{}\n", i + 1)
+        } else {
+            "import t0\n".to_owned()
+        };
+        p.write(&format!("m{i}.py"), &next);
+    }
+    for i in 0..n {
+        let next = if i + 1 < n {
+            format!("import t{}\n", i + 1)
+        } else {
+            String::new()
+        };
+        p.write(&format!("t{i}.py"), &next);
+    }
+    let found = reports(&p);
+    assert_eq!(found.len(), n);
+}
