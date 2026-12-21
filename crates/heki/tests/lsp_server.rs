@@ -3085,3 +3085,218 @@ fn lsp_save_sharing_snapshot_with_dirty_close_skips_flushed_callee() {
     assert_eq!(code, 0, "{stdout}{stderr}");
     lsp.stop(true);
 }
+
+/// A queued `didOpen` analyzes its arrival version even when a later `didChange` arrives before
+/// the open runs, so a queued save between them renders related locations against the same
+/// source version that entered the index.
+#[test]
+fn lsp_open_snapshot_matches_queued_save_before_later_edit() {
+    let mid_disk = "def helper(url):\n    return url\n";
+    let mid_v1 = "import requests\n\n\ndef helper(url):\n    return requests.get(url)\n";
+    let mid_v2 = "import requests\n# 1\n# 2\n# 3\n# 4\n# 5\n# 6\n\n\ndef helper(url):\n    return requests.get(url)\n";
+    let top_text =
+        "from pkg.mid import helper\n\n\nasync def handler(url):\n    return helper(url)\n";
+
+    let p = Project::new("lsp_open_snapshot_before_edit");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/unrelated.py", "x = 0\n")
+        .write("pkg/mid.py", mid_disk)
+        .write("pkg/top.py", top_text);
+    let unrelated = uri(&p.dir.join("pkg/unrelated.py"));
+    let mid = uri(&p.dir.join("pkg/mid.py"));
+    let top = uri(&p.dir.join("pkg/top.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&unrelated, "x = 0\n");
+    lsp.open(&top, top_text);
+    lsp.settle();
+    assert_eq!(lsp.latest[&top], Vec::<Value>::new());
+
+    for i in 1..=16 {
+        lsp.notify(
+            "textDocument/didSave",
+            json!({"textDocument": {"uri": unrelated}, "text": format!("x = {i}\n")}),
+        );
+    }
+    lsp.open(&mid, mid_v1);
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": top}, "text": top_text}),
+    );
+    lsp.change(&mid, 2, mid_v2);
+
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
+    let related = lsp.latest[&top][0]["relatedInformation"]
+        .as_array()
+        .unwrap();
+    let mid_loc = related
+        .iter()
+        .find(|r| r["location"]["uri"] == mid)
+        .expect("related location in mid.py");
+    assert_eq!(
+        mid_loc["location"]["range"]["start"],
+        json!({"line": 4, "character": 11}),
+        "{mid_loc}"
+    );
+    assert_eq!(
+        mid_loc["location"]["range"]["end"],
+        json!({"line": 4, "character": 28}),
+        "{mid_loc}"
+    );
+    lsp.stop(true);
+}
+
+/// Closing a document whose unsaved edit has not even debounced yet still flushes other
+/// debouncing edits so their dependents refresh to match CLI parity.
+#[test]
+fn lsp_dirty_close_before_debounce_flushes_other_debouncing_callee() {
+    let low_clean = "def fetch(url):\n    return url\n";
+    let mid_blocking = "import requests\n\n\ndef helper(url):\n    return requests.get(url)\n";
+    let mid_clean = "from pkg.low import fetch\n\n\ndef helper(url):\n    return fetch(url)\n";
+    let top_text =
+        "from pkg.mid import helper\n\n\nasync def handler(url):\n    return helper(url)\n";
+
+    let p = Project::new("lsp_dirty_close_before_debounce");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/other.py", "y = 1\n")
+        .write("pkg/low.py", low_clean)
+        .write("pkg/mid.py", mid_blocking)
+        .write("pkg/top.py", top_text);
+    let other = uri(&p.dir.join("pkg/other.py"));
+    let mid = uri(&p.dir.join("pkg/mid.py"));
+    let top = uri(&p.dir.join("pkg/top.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&other, "y = 1\n");
+    lsp.open(&mid, mid_blocking);
+    lsp.open(&top, top_text);
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
+
+    lsp.change(&other, 2, "y = 2\n");
+    lsp.change(&mid, 2, mid_clean);
+    lsp.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": other}}),
+    );
+
+    lsp.settle();
+    assert_eq!(lsp.latest[&top], Vec::<Value>::new());
+    assert_eq!(lsp.latest[&mid], Vec::<Value>::new());
+
+    p.write("pkg/mid.py", mid_clean);
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    lsp.stop(true);
+}
+
+/// A watched-file Deleted event for an open document leaves no watched path to analyze directly
+/// but still drains queued dependents, so it flushes debouncing edits first.
+#[test]
+fn lsp_watched_delete_of_open_doc_flushes_debouncing_before_pending() {
+    let mid_blocking = "import requests\n\n\ndef helper(url):\n    return requests.get(url)\n";
+    let mid_clean = "def helper(url):\n    return url\n";
+    let top_text =
+        "from pkg.mid import helper\n\n\nasync def handler(url):\n    return helper(url)\n";
+
+    let p = Project::new("lsp_watched_delete_open_flushes");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/other.py", "y = 1\n")
+        .write("pkg/mid.py", mid_blocking)
+        .write("pkg/top.py", top_text);
+    let other = uri(&p.dir.join("pkg/other.py"));
+    let mid = uri(&p.dir.join("pkg/mid.py"));
+    let top = uri(&p.dir.join("pkg/top.py"));
+    let mut lsp = ready_server(
+        &p,
+        json!({"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}}),
+    );
+
+    lsp.open(&other, "y = 1\n");
+    lsp.open(&mid, mid_blocking);
+    lsp.open(&top, top_text);
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
+
+    // Let the clean edit debounce so `top` is queued in `folder.pending` while still showing EFF101.
+    lsp.change(&mid, 2, mid_clean);
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
+
+    // Restore the blocking call without waiting for debounce, then report open `other.py` deleted.
+    lsp.change(&mid, 3, mid_blocking);
+    changed_on_disk(&mut lsp, &other, 3);
+
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
+    lsp.stop(true);
+}
+
+/// Failure recovery (`show_failures`) runs inside the same arrival snapshot as the save that
+/// repaired the failing rule option, so a post-save edit to another open buffer cannot shift
+/// related locations in republished diagnostics.
+#[test]
+fn lsp_failure_recovery_uses_arrival_snapshot_for_republished_diagnostics() {
+    let config = "[tool.heki]\n\n[[tool.heki.effect-boundaries]]\nname = \"rule-option\"\nscopes = [{ passed-to = \"pkg.ro_tables.gate\", parameter = \"check\" }]\nforbid-reads = [\"pkg.ro_tables.LocalParser.*\"]\nallow-reads = [\"pkg.ro_tables.LocalParser.config\"]\n\n[[tool.heki.lambda-parameters]]\npassed-to = \"pkg.ro_tables.gate\"\nparameter = \"check\"\nclasses = [\"pkg.ro_tables.Local*\"]\n";
+    let ro_broken = "def gate(check):\n    return check\n\ngate(lambda x: x)\n";
+    let ro_fixed = "class LocalParser:\n    config = 1\n\ndef gate(check):\n    return check\n\ngate(lambda x: x.config)\n";
+    let mid_v1 = "import requests\n\n\ndef helper(url):\n    return requests.get(url)\n";
+    let mid_v2 = "import requests\n# 1\n# 2\n# 3\n# 4\n# 5\n# 6\n\n\ndef helper(url):\n    return requests.get(url)\n";
+    let top_text =
+        "from pkg.mid import helper\n\n\nasync def handler(url):\n    return helper(url)\n";
+
+    let p = Project::new("lsp_failure_recovery_snapshot");
+    p.write("pyproject.toml", config)
+        .write("pkg/__init__.py", "")
+        .write("pkg/unrelated.py", "x = 0\n")
+        .write("pkg/ro_tables.py", ro_broken)
+        .write("pkg/mid.py", mid_v1)
+        .write("pkg/top.py", top_text);
+    let unrelated = uri(&p.dir.join("pkg/unrelated.py"));
+    let ro_tables = uri(&p.dir.join("pkg/ro_tables.py"));
+    let mid = uri(&p.dir.join("pkg/mid.py"));
+    let top = uri(&p.dir.join("pkg/top.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&unrelated, "x = 0\n");
+    lsp.open(&ro_tables, ro_broken);
+    lsp.open(&mid, mid_v1);
+    lsp.open(&top, top_text);
+    lsp.settle();
+    assert_eq!(lsp.latest[&top], Vec::<Value>::new());
+
+    for i in 1..=16 {
+        lsp.notify(
+            "textDocument/didSave",
+            json!({"textDocument": {"uri": unrelated}, "text": format!("x = {i}\n")}),
+        );
+    }
+    p.write("pkg/ro_tables.py", ro_fixed);
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": ro_tables}, "text": ro_fixed}),
+    );
+    lsp.change(&mid, 2, mid_v2);
+
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
+    let related = lsp.latest[&top][0]["relatedInformation"]
+        .as_array()
+        .unwrap();
+    let mid_loc = related
+        .iter()
+        .find(|r| r["location"]["uri"] == mid)
+        .expect("related location in mid.py");
+    assert_eq!(
+        mid_loc["location"]["range"]["start"],
+        json!({"line": 4, "character": 11}),
+        "{mid_loc}"
+    );
+    assert_eq!(
+        mid_loc["location"]["range"]["end"],
+        json!({"line": 4, "character": 28}),
+        "{mid_loc}"
+    );
+    lsp.stop(true);
+}

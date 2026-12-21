@@ -61,7 +61,7 @@ pub const DEBOUNCE: Duration = Duration::from_millis(250);
 #[derive(Clone)]
 struct Doc {
     uri: Url,
-    text: String,
+    text: Arc<String>,
     version: i32,
 }
 
@@ -312,6 +312,18 @@ struct FlushSnapshot {
     debouncing: Vec<(PathBuf, u64)>,
 }
 
+/// Restores the live open-document map when a snapshot-scoped analysis returns or unwinds.
+struct DocsGuard<'a> {
+    state: &'a mut State,
+    live: FxHashMap<PathBuf, Doc>,
+}
+
+impl Drop for DocsGuard<'_> {
+    fn drop(&mut self) {
+        std::mem::swap(&mut self.state.docs, &mut self.live);
+    }
+}
+
 #[derive(Default)]
 struct FlushedDebouncing {
     pubs: Vec<Publish>,
@@ -373,7 +385,7 @@ impl State {
         let overrides: FxHashMap<PathBuf, String> = self
             .docs
             .iter()
-            .map(|(p, d)| (p.clone(), d.text.clone()))
+            .map(|(p, d)| (p.clone(), (*d.text).clone()))
             .collect();
         let removed: FxHashSet<PathBuf> = self
             .deleted
@@ -631,7 +643,7 @@ impl State {
     /// `index_rev` has not moved since a flush.
     fn debounce_tick(&mut self, path: &Path, generation: u64) -> Vec<Publish> {
         let Some(text) = (self.generation.get(path) == Some(&generation))
-            .then(|| self.docs.get(path).map(|d| d.text.clone()))
+            .then(|| self.docs.get(path).map(|d| Arc::clone(&d.text)))
             .flatten()
         else {
             return Vec::new();
@@ -669,17 +681,19 @@ impl State {
         }
     }
 
-    /// Temporarily swap `self.docs` with `docs` for the duration of a save, watched-file change,
-    /// or close analysis so every helper reads the open buffers as they were on arrival.
+    /// Temporarily swap `self.docs` with `docs` for the duration of an analysis and its failure
+    /// recovery, restoring the live documents even if the analysis panics.
     fn with_docs<R>(
         &mut self,
         mut docs: FxHashMap<PathBuf, Doc>,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
         std::mem::swap(&mut self.docs, &mut docs);
-        let out = f(self);
-        self.docs = docs;
-        out
+        let guard = DocsGuard {
+            state: self,
+            live: docs,
+        };
+        f(guard.state)
     }
 
     /// Analyze every document from `debouncing` whose captured generation has not been analyzed
@@ -706,7 +720,7 @@ impl State {
             if skip(path) {
                 continue;
             }
-            if let Some(text) = self.docs.get(path).map(|d| d.text.clone()) {
+            if let Some(text) = self.docs.get(path).map(|d| Arc::clone(&d.text)) {
                 out.pubs.extend(self.reanalyze_except(path, &text, loaded));
             }
         }
@@ -723,29 +737,26 @@ impl State {
 
     /// A document was saved: the folders whose module layout the save switched are loaded
     /// again, the others re-analyze it, then every queued file.
-    fn saved(&mut self, path: &Path, snap: FlushSnapshot) -> (Vec<Publish>, Vec<Log>) {
-        let FlushSnapshot { docs, debouncing } = snap;
-        self.with_docs(docs, |st| {
-            let (mut pubs, mut errors) = (Vec::new(), Vec::new());
-            let loaded: Vec<usize> = (0..st.folders.len())
-                .filter(|&i| st.folders[i].layout_changed(&st.deleted))
-                .collect();
-            for &i in &loaded {
-                let (p, e, _) = st.load(i);
-                pubs.extend(p);
-                errors.extend(e);
-            }
-            let Some(text) = st.text_of(path) else {
-                return (pubs, errors);
-            };
-            let flushed = st.flush_debouncing(&debouncing, |p| p == path, &loaded);
-            pubs.extend(flushed.pubs);
-            pubs.extend(st.reanalyze_except(path, &text, &loaded));
-            st.note_data_directories();
-            pubs.extend(st.flush_pending());
-            st.record_flushed(flushed.flushed);
-            (pubs, errors)
-        })
+    fn saved(&mut self, path: &Path, debouncing: Vec<(PathBuf, u64)>) -> (Vec<Publish>, Vec<Log>) {
+        let (mut pubs, mut errors) = (Vec::new(), Vec::new());
+        let loaded: Vec<usize> = (0..self.folders.len())
+            .filter(|&i| self.folders[i].layout_changed(&self.deleted))
+            .collect();
+        for &i in &loaded {
+            let (p, e, _) = self.load(i);
+            pubs.extend(p);
+            errors.extend(e);
+        }
+        let Some(text) = self.text_of(path) else {
+            return (pubs, errors);
+        };
+        let flushed = self.flush_debouncing(&debouncing, |p| p == path, &loaded);
+        pubs.extend(flushed.pubs);
+        pubs.extend(self.reanalyze_except(path, &text, &loaded));
+        self.note_data_directories();
+        pubs.extend(self.flush_pending());
+        self.record_flushed(flushed.flushed);
+        (pubs, errors)
     }
 
     /// Files changed on the disk (`workspace/didChangeWatchedFiles`): a folder whose
@@ -757,98 +768,91 @@ impl State {
     fn files_changed(
         &mut self,
         changes: Vec<FileEvent>,
-        snap: FlushSnapshot,
+        debouncing: Vec<(PathBuf, u64)>,
     ) -> (Vec<Publish>, Vec<Log>) {
-        let FlushSnapshot { docs, debouncing } = snap;
-        self.with_docs(docs, |st| {
-            let changes: Vec<(PathBuf, FileChangeType)> = changes
-                .into_iter()
-                .filter_map(|c| Some((path_of(&c.uri)?, c.typ)))
-                .collect();
-            // Before the configuration or the layout is looked at: a deleted package marker or
-            // module counts as gone for both.
-            for (path, typ) in &changes {
-                if *typ == FileChangeType::DELETED {
-                    st.deleted.insert(path.clone());
-                } else {
-                    st.deleted.remove(path);
+        let changes: Vec<(PathBuf, FileChangeType)> = changes
+            .into_iter()
+            .filter_map(|c| Some((path_of(&c.uri)?, c.typ)))
+            .collect();
+        // Before the configuration or the layout is looked at: a deleted package marker or
+        // module counts as gone for both.
+        for (path, typ) in &changes {
+            if *typ == FileChangeType::DELETED {
+                self.deleted.insert(path.clone());
+            } else {
+                self.deleted.remove(path);
+            }
+        }
+        let loaded: Vec<usize> = (0..self.folders.len())
+            .filter(|&i| {
+                let folder = &self.folders[i];
+                let included = folder.included_config_files();
+                changes.iter().any(|(p, _)| folder.reloads_on(p, &included))
+                    || folder.layout_changed(&self.deleted)
+            })
+            .collect();
+        let (mut pubs, mut errors) = (Vec::new(), Vec::new());
+        for &i in &loaded {
+            let (p, e, _) = self.load(i);
+            pubs.extend(p);
+            errors.extend(e);
+        }
+        let active: Vec<(PathBuf, Vec<usize>)> = changes
+            .into_iter()
+            .filter_map(|(path, typ)| {
+                let folders: Vec<usize> = (0..self.folders.len())
+                    .filter(|i| !loaded.contains(i) && self.folders[*i].accepts(&path))
+                    .collect();
+                // An open document's text is the file's until it is closed (`State::closed`), also
+                // when the file leaves the disk.
+                if folders.is_empty()
+                    || (typ == FileChangeType::DELETED && self.docs.contains_key(&path))
+                {
+                    return None;
                 }
-            }
-            let loaded: Vec<usize> = (0..st.folders.len())
-                .filter(|&i| {
-                    let folder = &st.folders[i];
-                    let included = folder.included_config_files();
-                    changes.iter().any(|(p, _)| folder.reloads_on(p, &included))
-                        || folder.layout_changed(&st.deleted)
-                })
-                .collect();
-            let (mut pubs, mut errors) = (Vec::new(), Vec::new());
-            for &i in &loaded {
-                let (p, e, _) = st.load(i);
-                pubs.extend(p);
-                errors.extend(e);
-            }
-            let active: Vec<(PathBuf, Vec<usize>)> = changes
-                .into_iter()
-                .filter_map(|(path, typ)| {
-                    let folders: Vec<usize> = (0..st.folders.len())
-                        .filter(|i| !loaded.contains(i) && st.folders[*i].accepts(&path))
-                        .collect();
-                    // An open document's text is the file's until it is closed (`State::closed`), also
-                    // when the file leaves the disk.
-                    if folders.is_empty()
-                        || (typ == FileChangeType::DELETED && st.docs.contains_key(&path))
-                    {
-                        return None;
-                    }
-                    Some((path, folders))
-                })
-                .collect();
-            let mut flushed = Vec::new();
-            if !active.is_empty() {
-                let changing: FxHashSet<&Path> = active.iter().map(|(p, _)| p.as_path()).collect();
-                let done = st.flush_debouncing(&debouncing, |p| changing.contains(p), &loaded);
-                pubs.extend(done.pubs);
-                flushed = done.flushed;
-            }
-            for (path, folders) in active {
-                match st.source_of(&path) {
-                    Source::Text(text) => pubs.extend(st.reanalyze_except(&path, &text, &loaded)),
-                    gone_or_unreadable => {
-                        st.index_rev += 1;
-                        let read = run_reader(&st.docs, &st.deleted);
-                        let texts = RunTexts::new(&read);
-                        // A file that is not text in its encoding keeps its report, as in
-                        // `heki check`, from the folder that shows it.
-                        let report = (owner(&st.folders, &path))
-                            .and_then(|o| st.folders[o].workspace.as_ref())
-                            .map(|ws| file_report(ws, &path, &gone_or_unreadable))
-                            .unwrap_or_default();
-                        for i in folders {
-                            let folder = &mut st.folders[i];
-                            let ws = folder.workspace.as_mut().expect("it accepts the file");
-                            let affected = if matches!(gone_or_unreadable, Source::Gone) {
-                                ws.remove(&path, &texts)
-                            } else {
-                                ws.unreadable(&path, &texts)
-                            };
-                            folder.pending.extend(affected);
-                            folder.pending.remove(&path);
-                            folder.rechecked.remove(&path);
-                        }
-                        pubs.extend(if report.is_empty() {
-                            clear(&mut st.diags, &st.docs, &path)
+                Some((path, folders))
+            })
+            .collect();
+        let changing: FxHashSet<&Path> = active.iter().map(|(p, _)| p.as_path()).collect();
+        let flushed = self.flush_debouncing(&debouncing, |p| changing.contains(p), &loaded);
+        pubs.extend(flushed.pubs);
+        for (path, folders) in active {
+            match self.source_of(&path) {
+                Source::Text(text) => pubs.extend(self.reanalyze_except(&path, &text, &loaded)),
+                gone_or_unreadable => {
+                    self.index_rev += 1;
+                    let read = run_reader(&self.docs, &self.deleted);
+                    let texts = RunTexts::new(&read);
+                    // A file that is not text in its encoding keeps its report, as in
+                    // `heki check`, from the folder that shows it.
+                    let report = (owner(&self.folders, &path))
+                        .and_then(|o| self.folders[o].workspace.as_ref())
+                        .map(|ws| file_report(ws, &path, &gone_or_unreadable))
+                        .unwrap_or_default();
+                    for i in folders {
+                        let folder = &mut self.folders[i];
+                        let ws = folder.workspace.as_mut().expect("it accepts the file");
+                        let affected = if matches!(gone_or_unreadable, Source::Gone) {
+                            ws.remove(&path, &texts)
                         } else {
-                            publish(&mut st.diags, &st.docs, &texts, &path, report)
-                        });
+                            ws.unreadable(&path, &texts)
+                        };
+                        folder.pending.extend(affected);
+                        folder.pending.remove(&path);
+                        folder.rechecked.remove(&path);
                     }
+                    pubs.extend(if report.is_empty() {
+                        clear(&mut self.diags, &self.docs, &path)
+                    } else {
+                        publish(&mut self.diags, &self.docs, &texts, &path, report)
+                    });
                 }
             }
-            st.note_data_directories();
-            pubs.extend(st.flush_pending());
-            st.record_flushed(flushed);
-            (pubs, errors)
-        })
+        }
+        self.note_data_directories();
+        pubs.extend(self.flush_pending());
+        self.record_flushed(flushed.flushed);
+        (pubs, errors)
     }
 
     /// Queue the files whose checks the files on the disk that are no modules change
@@ -942,110 +946,114 @@ impl State {
         total
     }
 
-    /// A document was closed (`was_open`: it was open): the file on the disk is its text again.
-    /// In each folder whose index took another text (an unsaved edit was discarded, or one
-    /// still waiting for its debounced analysis), the index forgets it: the file is re-analyzed
-    /// from the disk, stays a module heki knows nothing about when the disk text cannot be
-    /// read, or leaves the project when it is not on the disk or a Deleted event reported it,
-    /// and so is everything that affects. The document's diagnostics leave with it, except the
-    /// report of a disk text that is not text in its encoding, which `heki check` shows too.
+    /// A document was closed (`closed_doc`: the buffer removed when closing, if it was open):
+    /// the file on the disk is its text again. In each folder whose index took another text (an
+    /// unsaved edit was discarded, or one still waiting for its debounced analysis), the index
+    /// forgets it: the file is re-analyzed from the disk, stays a module heki knows nothing
+    /// about when the disk text cannot be read, or leaves the project when it is not on the disk
+    /// or a Deleted event reported it, and so is everything that affects. Closing a dirty
+    /// document before its own debounce ran also flushes other open documents waiting for their
+    /// debounce delay. The document's diagnostics leave with it, except the report of a disk
+    /// text that is not text in its encoding, which `heki check` shows too.
     fn closed(
         &mut self,
         path: &Path,
         uri: Url,
-        was_open: bool,
-        snap: FlushSnapshot,
+        closed_doc: Option<Doc>,
+        debouncing: Vec<(PathBuf, u64)>,
     ) -> (Vec<Publish>, Vec<Log>) {
-        let FlushSnapshot { docs, debouncing } = snap;
-        self.with_docs(docs, |st| {
-            let mut pubs = Vec::new();
-            let disk = st.source_of(path);
-            let report = (owner(&st.folders, path))
-                .and_then(|o| st.folders[o].workspace.as_ref())
-                .map(|ws| file_report(ws, path, &disk))
-                .unwrap_or_default();
-            let mut queued = false;
-            let mut index_changed = false;
-            {
-                let read = run_reader(&st.docs, &st.deleted);
-                let texts = RunTexts::new(&read);
-                for folder in &mut st.folders {
-                    let Some(ws) = (folder.workspace.as_mut()).filter(|ws| {
-                        was_open
-                            && ws.accepts(path)
-                            && !matches!(&disk, Source::Text(on_disk) if ws.took(path, on_disk))
-                    }) else {
-                        continue;
-                    };
-                    // The run ends before the re-analyses it queued.
-                    queued = true;
-                    match &disk {
-                        Source::Text(on_disk) => {
-                            let outcome = ws.edit(path, on_disk, &texts);
-                            folder.pending.remove(path);
-                            folder.rechecked.remove(path);
-                            let stats = ws.stats();
-                            index_changed |= !outcome.affected.is_empty()
-                                || !outcome.rechecked.is_empty()
-                                || stats.last_summary_changed
-                                || stats.last_decls_changed
-                                || stats.last_structure_changed;
-                            folder.pending.extend(outcome.affected);
-                            folder.rechecked.extend(outcome.rechecked);
-                        }
-                        Source::Unreadable(_) => {
-                            index_changed = true;
-                            let affected = ws.unreadable(path, &texts);
-                            folder.pending.extend(affected);
-                        }
-                        Source::Gone => {
-                            index_changed = true;
-                            let affected = ws.remove(path, &texts);
-                            folder.pending.extend(affected);
-                            folder.pending.remove(path);
-                            folder.rechecked.remove(path);
-                        }
+        let mut pubs = Vec::new();
+        let disk = self.source_of(path);
+        let report = (owner(&self.folders, path))
+            .and_then(|o| self.folders[o].workspace.as_ref())
+            .map(|ws| file_report(ws, path, &disk))
+            .unwrap_or_default();
+        let was_open = closed_doc.is_some();
+        let mut queued = false;
+        let mut index_changed = false;
+        {
+            let read = run_reader(&self.docs, &self.deleted);
+            let texts = RunTexts::new(&read);
+            for folder in &mut self.folders {
+                let Some(ws) = (folder.workspace.as_mut()).filter(|ws| {
+                    was_open
+                        && ws.accepts(path)
+                        && !matches!(&disk, Source::Text(on_disk) if ws.took(path, on_disk))
+                }) else {
+                    continue;
+                };
+                // The run ends before the re-analyses it queued.
+                queued = true;
+                match &disk {
+                    Source::Text(on_disk) => {
+                        let outcome = ws.edit(path, on_disk, &texts);
+                        folder.pending.remove(path);
+                        folder.rechecked.remove(path);
+                        let stats = ws.stats();
+                        index_changed |= !outcome.affected.is_empty()
+                            || !outcome.rechecked.is_empty()
+                            || stats.last_summary_changed
+                            || stats.last_decls_changed
+                            || stats.last_structure_changed;
+                        folder.pending.extend(outcome.affected);
+                        folder.rechecked.extend(outcome.rechecked);
+                    }
+                    Source::Unreadable(_) => {
+                        index_changed = true;
+                        let affected = ws.unreadable(path, &texts);
+                        folder.pending.extend(affected);
+                    }
+                    Source::Gone => {
+                        index_changed = true;
+                        let affected = ws.remove(path, &texts);
+                        folder.pending.extend(affected);
+                        folder.pending.remove(path);
+                        folder.rechecked.remove(path);
                     }
                 }
             }
-            if queued {
-                if index_changed {
-                    st.index_rev += 1;
-                }
-                let flushed = st.flush_debouncing(&debouncing, |_| false, &[]);
-                pubs.extend(flushed.pubs);
-                st.note_data_directories();
-                pubs.extend(st.flush_pending());
-                st.record_flushed(flushed.flushed);
+        }
+        let was_dirty = closed_doc.as_ref().is_some_and(|doc| {
+            self.folders.iter().any(|f| f.accepts(path))
+                && !matches!(&disk, Source::Text(on_disk) if *doc.text == *on_disk)
+        });
+        if queued || was_dirty {
+            if index_changed {
+                self.index_rev += 1;
             }
-            st.diags.remove(path);
-            if report.is_empty() {
-                pubs.push(Publish {
-                    path: path.to_path_buf(),
-                    uri,
-                    diagnostics: Vec::new(),
-                    version: None,
-                });
-            } else {
-                let read = run_reader(&st.docs, &st.deleted);
-                pubs.extend(publish(
-                    &mut st.diags,
-                    &st.docs,
-                    &RunTexts::new(&read),
-                    path,
-                    report,
-                ));
-            }
-            (pubs, Vec::new())
-        })
+            let flushed = self.flush_debouncing(&debouncing, |_| false, &[]);
+            pubs.extend(flushed.pubs);
+            self.note_data_directories();
+            pubs.extend(self.flush_pending());
+            self.record_flushed(flushed.flushed);
+        }
+        self.diags.remove(path);
+        if report.is_empty() {
+            pubs.push(Publish {
+                path: path.to_path_buf(),
+                uri,
+                diagnostics: Vec::new(),
+                version: None,
+            });
+        } else {
+            let read = run_reader(&self.docs, &self.deleted);
+            pubs.extend(publish(
+                &mut self.diags,
+                &self.docs,
+                &RunTexts::new(&read),
+                path,
+                report,
+            ));
+        }
+        (pubs, Vec::new())
     }
 }
 
 /// The text of a related file: the open document or deletion `texts` holds, else the disk,
 /// read here without the state lock and dropped once its locations are converted.
-fn related_text(texts: &FxHashMap<PathBuf, Option<String>>, path: &Path) -> Option<String> {
+fn related_text(texts: &FxHashMap<PathBuf, Option<Arc<String>>>, path: &Path) -> Option<String> {
     match texts.get(path) {
-        Some(text) => text.clone(),
+        Some(text) => text.as_deref().cloned(),
         None => Source::read(path).text(),
     }
 }
@@ -1055,7 +1063,7 @@ fn related_text(texts: &FxHashMap<PathBuf, Option<String>>, path: &Path) -> Opti
 /// reading the disk finds.
 fn source_of(docs: &FxHashMap<PathBuf, Doc>, deleted: &FxHashSet<PathBuf>, path: &Path) -> Source {
     match docs.get(path) {
-        Some(d) => Source::Text(d.text.clone()),
+        Some(d) => Source::Text((*d.text).clone()),
         None if deleted.contains(path) => Source::Gone,
         None => Source::read(path),
     }
@@ -1342,6 +1350,23 @@ impl Backend {
         .await
     }
 
+    /// [`Self::publishing`] with `docs` temporarily installed as `st.docs` through both `f`
+    /// and [`State::show_failures`].
+    async fn publishing_with_docs<'w>(
+        work: &'w Work,
+        state: &Arc<Mutex<State>>,
+        docs: FxHashMap<PathBuf, Doc>,
+        f: impl FnOnce(&mut State) -> (Vec<Publish>, Vec<Log>) + Send + 'static,
+    ) -> ((Vec<Publish>, Vec<Log>), tokio::sync::MutexGuard<'w, ()>) {
+        Self::blocking(work, state, move |st| {
+            st.with_docs(docs, |st| {
+                let out = f(st);
+                st.show_failures(out)
+            })
+        })
+        .await
+    }
+
     /// `heki/stats`: engine counters plus whether the index is ready, how many documents are
     /// open (a client can tell when an earlier `didOpen` has been applied), and the work in
     /// flight (see [`Activity`]).
@@ -1486,25 +1511,28 @@ impl LanguageServer for Backend {
             return;
         };
         // Documents change in message order (a `didChange` or `didClose` right after this one
-        // applies after it); only the analysis runs later, on the document as it is then.
-        {
+        // applies after it); snapshot the open buffers at arrival so queued analyses read the
+        // version from when this notification arrived.
+        let docs = {
             let mut st = lock(&self.state);
             st.clear_debounce(&path);
             st.docs.insert(
                 path.clone(),
                 Doc {
                     uri: params.text_document.uri,
-                    text: params.text_document.text,
+                    text: Arc::new(params.text_document.text),
                     version: params.text_document.version,
                 },
             );
-        }
-        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
-            let text = st.docs.get(&path).map(|d| d.text.clone());
-            let p = text.and_then(|text| st.reanalyze(&path, &text));
-            (p.into_iter().collect(), Vec::new())
-        })
-        .await;
+            st.docs.clone()
+        };
+        let ((pubs, errors), gate) =
+            Self::publishing_with_docs(&work, &self.state, docs, move |st| {
+                let text = st.docs.get(&path).map(|d| Arc::clone(&d.text));
+                let p = text.and_then(|text| st.reanalyze(&path, &text));
+                (p.into_iter().collect(), Vec::new())
+            })
+            .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
     }
 
@@ -1522,7 +1550,7 @@ impl LanguageServer for Backend {
                 return;
             }
             if let Some(change) = params.content_changes.into_iter().last() {
-                doc.text = change.text;
+                doc.text = Arc::new(change.text);
             }
             doc.version = params.text_document.version;
             st.debouncing.insert(path.clone());
@@ -1548,28 +1576,32 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return;
         };
-        let snap = {
+        let FlushSnapshot { docs, debouncing } = {
             let mut st = lock(&self.state);
             // The editor wrote the file.
             st.deleted.remove(&path);
             if let (Some(text), Some(doc)) = (params.text, st.docs.get_mut(&path)) {
-                doc.text = text;
+                doc.text = Arc::new(text);
             }
             st.snapshot_flush()
         };
         let ((pubs, errors), gate) =
-            Self::publishing(&work, &self.state, move |st| st.saved(&path, snap)).await;
+            Self::publishing_with_docs(&work, &self.state, docs, move |st| {
+                st.saved(&path, debouncing)
+            })
+            .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
         self.watch_loaded_files();
     }
 
     async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
         let work = Work::start(&self.activity);
-        let snap = lock(&self.state).snapshot_flush();
-        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
-            st.files_changed(params.changes, snap)
-        })
-        .await;
+        let FlushSnapshot { docs, debouncing } = lock(&self.state).snapshot_flush();
+        let ((pubs, errors), gate) =
+            Self::publishing_with_docs(&work, &self.state, docs, move |st| {
+                st.files_changed(params.changes, debouncing)
+            })
+            .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
         self.watch_loaded_files();
     }
@@ -1578,10 +1610,12 @@ impl LanguageServer for Backend {
         let work = Work::start(&self.activity);
         let added = folder_paths(params.event.added);
         let removed = folder_paths(params.event.removed);
-        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
-            st.folders_changed(added, &removed)
-        })
-        .await;
+        let docs = lock(&self.state).docs.clone();
+        let ((pubs, errors), gate) =
+            Self::publishing_with_docs(&work, &self.state, docs, move |st| {
+                st.folders_changed(added, &removed)
+            })
+            .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
         self.watch_loaded_files();
     }
@@ -1591,17 +1625,18 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return;
         };
-        let (was_open, snap) = {
+        let (closed_doc, FlushSnapshot { docs, debouncing }) = {
             let mut st = lock(&self.state);
             st.clear_debounce(&path);
-            let was_open = st.docs.remove(&path).is_some();
-            (was_open, st.snapshot_flush())
+            let closed_doc = st.docs.remove(&path);
+            (closed_doc, st.snapshot_flush())
         };
         let uri = params.text_document.uri;
-        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
-            st.closed(&path, uri, was_open, snap)
-        })
-        .await;
+        let ((pubs, errors), gate) =
+            Self::publishing_with_docs(&work, &self.state, docs, move |st| {
+                st.closed(&path, uri, closed_doc, debouncing)
+            })
+            .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
         self.watch_loaded_files();
     }
@@ -1637,7 +1672,7 @@ impl LanguageServer for Backend {
             }) {
                 match st.docs.get(p) {
                     Some(d) => {
-                        texts.insert(p.clone(), Some(d.text.clone()));
+                        texts.insert(p.clone(), Some(Arc::clone(&d.text)));
                     }
                     None if st.deleted.contains(p) => {
                         texts.insert(p.clone(), None);
@@ -1651,7 +1686,7 @@ impl LanguageServer for Backend {
                 .map(|ws| ws.env.cfg.lint.clone())
                 .unwrap_or_default();
             (
-                doc.text.clone(),
+                Arc::clone(&doc.text),
                 doc.uri.clone(),
                 version,
                 hits,
@@ -1668,7 +1703,7 @@ impl LanguageServer for Backend {
             let run = RunTexts::new(&read);
             let own = FileText {
                 lines: LineIndex::from_source(&text),
-                text,
+                text: (*text).clone(),
             };
             let lsp = |d: &Diagnostic| convert::diagnostic(d, &own, &run);
             let target = convert::EditTarget { uri: &uri, version };
@@ -1853,7 +1888,11 @@ fn environment_warnings(python: &heki_env::environment::Selection) -> Vec<String
 
 #[cfg(test)]
 mod tests {
-    use super::literal_glob_for;
+    use super::{Doc, State, literal_glob_for};
+    use std::panic::AssertUnwindSafe;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use tower_lsp::lsp_types::Url;
 
     #[test]
     fn literal_glob_keeps_a_backslash_where_it_is_a_name_character() {
@@ -1874,5 +1913,39 @@ mod tests {
         ] {
             assert_eq!(literal_glob_for(path, true), want);
         }
+    }
+
+    #[test]
+    fn with_docs_shares_buffer_text_and_restores_live_docs_on_panic() {
+        let mut state = State::default();
+        let path = PathBuf::from("/p/a.py");
+        let uri = Url::parse("file:///p/a.py").expect("valid file url");
+        state.docs.insert(
+            path.clone(),
+            Doc {
+                uri: uri.clone(),
+                text: Arc::new("v1\n".to_owned()),
+                version: 1,
+            },
+        );
+        let snap = state.snapshot_flush();
+        assert!(Arc::ptr_eq(&state.docs[&path].text, &snap.docs[&path].text));
+        state.docs.insert(
+            path.clone(),
+            Doc {
+                uri,
+                text: Arc::new("v2\n".to_owned()),
+                version: 2,
+            },
+        );
+        let panicked = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            state.with_docs(snap.docs, |st| {
+                assert_eq!(st.docs[&path].text.as_str(), "v1\n");
+                panic!("simulated analysis panic");
+            });
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(state.docs[&path].text.as_str(), "v2\n");
+        assert_eq!(state.docs[&path].version, 2);
     }
 }
