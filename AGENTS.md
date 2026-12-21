@@ -87,8 +87,8 @@ python3.15 scripts/build_llms_txt.py --check
   the resolver or summary extractor. A new suggestion kind of `heki recommend` passes the same
   gate, with premises of its own.
 - A single bug fix that adds more than 300 lines across `crates/*/src/` requires an architecture
-  review before implementation to verify it belongs inside R1 and does not duplicate an existing
-  abstraction.
+  review before implementation to verify it does not duplicate an existing abstraction (and, for
+  Advisory-resolution fixes, that it belongs inside R1).
 - Every new rule and every filter change comes with true-positive and true-negative end-to-end
   tests through the real binary (`crates/heki/tests/`), plus `tests/semantic/fixtures.py` or
   `tests/difftest/` where they apply.

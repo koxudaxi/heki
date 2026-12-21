@@ -55,8 +55,9 @@ every exact group, and `--focus types --diff` prints them as a patch
   that shows the reports they count (with the paths given; a rule the configuration ignores is
   left out of it, since `ignore` wins). The rules without reports here are on one line: how
   many, the exact ones by code, the experimental exact ones apart, and the number of heuristic
-  ones, which `--all` names. `--all`, a saved summary snapshot, or `--snapshot PATH` also shows
-  how to run `IMP107` and `MUT103`.
+  ones, which `--all` names. `--all`, a saved summary snapshot, or `--snapshot PATH` (when
+  `IMP107` or `MUT103` is selected, e.g. `heki recommend --select IMP107 --snapshot base.json`)
+  also shows how to run `IMP107` and `MUT103`.
 - **Rules the code already follows (contract candidates)**: the `write-owners`, `read-owners`,
   `call-owners`, and `effect-boundaries` contracts the code already keeps, as blocks: the
   candidates whose entries differ only in their targets or scopes are one entry. Each block has its confidence, evidence, and the trial run of
