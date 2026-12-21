@@ -153,36 +153,34 @@ impl GroupChains {
     }
 }
 
-/// Contract-wide interner and per-group step list for imports cut by `allow-imports` name
-/// entries: matching entry positions are interned by `(target, taken_name)` so repeated imports
-/// of the same name share one `Vec<usize>` and scan `allow-imports` patterns only once.
+/// Contract-wide cache and per-group step list for imports cut by `allow-imports` name entries.
+///
+/// Only the boolean match verdict is cached by `(target, taken_name)` during group walks; matching
+/// entry positions are deferred until a cut actually leads to a breach so distinct imported names
+/// with many overlapping allow globs retain `O(1)` per site.
 #[derive(Default)]
 pub(super) struct NamedSteps<'r> {
-    entry_lists: Vec<Vec<usize>>,
-    intern: FxHashMap<(ModuleRef, &'r str), Option<u32>>,
-    steps: Vec<(u32, ModuleRef, u32)>,
+    intern: FxHashMap<(ModuleRef, &'r str), bool>,
+    steps: Vec<(u32, ModuleRef, &'r str)>,
 }
 
 impl<'r> NamedSteps<'r> {
-    pub(super) fn intern(
+    pub(super) fn matches_name(
         &mut self,
         target: ModuleRef,
         taken: Option<&'r str>,
-        collect: impl FnOnce() -> Vec<usize>,
-    ) -> Option<u32> {
+        matches_any: impl FnOnce() -> bool,
+    ) -> Option<&'r str> {
         let taken = taken?;
-        *self.intern.entry((target, taken)).or_insert_with(|| {
-            let entries = collect();
-            (!entries.is_empty()).then(|| {
-                let idx = self.entry_lists.len() as u32;
-                self.entry_lists.push(entries);
-                idx
-            })
-        })
+        (*self
+            .intern
+            .entry((target, taken))
+            .or_insert_with(matches_any))
+        .then_some(taken)
     }
 
-    pub(super) fn push(&mut self, from: u32, target: ModuleRef, idx: u32) {
-        self.steps.push((from, target, idx));
+    pub(super) fn push(&mut self, from: u32, target: ModuleRef, taken: &'r str) {
+        self.steps.push((from, target, taken));
     }
 
     fn clear_steps(&mut self) {
@@ -193,10 +191,8 @@ impl<'r> NamedSteps<'r> {
         self.steps.is_empty()
     }
 
-    fn iter(&self) -> impl Iterator<Item = (u32, ModuleRef, &[usize])> {
-        self.steps
-            .iter()
-            .map(|&(from, target, idx)| (from, target, self.entry_lists[idx as usize].as_slice()))
+    fn iter(&self) -> impl Iterator<Item = (u32, ModuleRef, &'r str)> + '_ {
+        self.steps.iter().copied()
     }
 }
 
@@ -652,16 +648,16 @@ fn mark_group_named(
         res
     };
 
-    // Per-target reverse-reachability verdicts for `ReachingSet::Many` fallback searches:
+    // Per-target reverse-reachability verdicts for `ReachingSet::Many` reduced-DAG searches:
     // `Some(m)` means importer `m` reaches the node and is valid for `w`; `None` means no
     // importer in `group_importers` reaching the node is valid for `w`.
     let mut rev_for_w: FxHashMap<ModuleRef, FxHashMap<ModuleRef, Option<u32>>> =
         FxHashMap::default();
-    // Pair- and target-independent exact reaching-importer sets (up to `REACHING_CAP`), computed
-    // lazily by SCC on `rev` so shared fan-in hubs are never rescanned across witness pairs or
-    // targets and each node caches only importers proven to reach it.
+    // Pair- and target-independent exact reaching-importer summaries computed lazily by SCC on
+    // `rev`, collapsing `One(m)` and `Exact` predecessors once into each `ManyNode::direct` list
+    // so shared fan-in hubs are never rescanned across witness pairs or targets.
     let mut reaching_cache: FxHashMap<ModuleRef, ReachingSet> = FxHashMap::default();
-    let mut rev_queue: VecDeque<ModuleRef> = VecDeque::new();
+    let mut rev_queue: VecDeque<Arc<ManyNode>> = VecDeque::new();
     let mut rev_seen: FxHashSet<ModuleRef> = FxHashSet::default();
     let mut rev_parent: FxHashMap<ModuleRef, ModuleRef> = FxHashMap::default();
 
@@ -669,7 +665,7 @@ fn mark_group_named(
     // same named import (`from a import X as x_i`) never re-run the reverse BFS or self search.
     let mut named_verdict: FxHashMap<(u32, ModuleRef), Option<u32>> = FxHashMap::default();
 
-    for (from, to, entries) in named.iter() {
+    for (from, to, taken) in named.iter() {
         let marked_by = if let Some(&cached) = named_verdict.get(&(from, to)) {
             cached
         } else {
@@ -834,21 +830,18 @@ fn mark_group_named(
                                     .iter()
                                     .copied()
                                     .find(|&m| third_viable(m, &mut group_dead, &mut group_chains)),
-                                ReachingSet::Many(sample) => {
-                                    if let Some(&m) = sample.iter().find(|&&m| {
-                                        third_viable(m, &mut group_dead, &mut group_chains)
-                                    }) {
-                                        return Some(m);
-                                    }
+                                ReachingSet::Many(start_node) => {
+                                    let start_rep = start_node.rep;
                                     rev_queue.clear();
                                     rev_seen.clear();
                                     rev_parent.clear();
-                                    rev_seen.insert(from_ref);
-                                    rev_queue.push_back(from_ref);
+                                    rev_seen.insert(start_rep);
+                                    rev_queue.push_back(start_node);
                                     let mut rev_found: Option<(u32, ModuleRef)> = None;
                                     'rev_bfs: while !past.budget.spent()
-                                        && let Some(k) = rev_queue.pop_front()
+                                        && let Some(node) = rev_queue.pop_front()
                                     {
+                                        let k = node.rep;
                                         if let Some(&cached) =
                                             rev_for_w.get(&w).and_then(|map| map.get(&k))
                                         {
@@ -858,48 +851,25 @@ fn mark_group_named(
                                             }
                                             continue;
                                         }
-                                        if let Some(ReachingSet::Exact(imps)) =
-                                            reaching_cache.get(&k)
-                                        {
-                                            if let Some(&m) = imps.iter().find(|&&m| {
+                                        if let Some(&m) = node
+                                            .direct
+                                            .iter()
+                                            .take_while(|_| past.budget.take(1))
+                                            .find(|&&m| {
                                                 third_viable(m, &mut group_dead, &mut group_chains)
-                                            }) {
-                                                rev_found = Some((m, k));
-                                                break 'rev_bfs;
-                                            }
-                                            continue;
+                                            })
+                                        {
+                                            rev_found = Some((m, k));
+                                            break 'rev_bfs;
                                         }
-                                        for &pred in rev
-                                            .get(&k)
-                                            .into_iter()
-                                            .flatten()
+                                        for pred in node
+                                            .many_preds
+                                            .iter()
                                             .take_while(|_| past.budget.take(1))
                                         {
-                                            if !rev_seen.insert(pred) {
-                                                continue;
-                                            }
-                                            let is_one = matches!(
-                                                walk.state.get(&pred),
-                                                Some(ReachedBy::One(_))
-                                            );
-                                            let direct_m = match walk.state.get(&pred) {
-                                                Some(ReachedBy::One(m)) => Some(*m),
-                                                _ => pred.project().filter(|m| gset.contains(m)),
-                                            };
-                                            if let Some(m) = direct_m
-                                                && third_viable(
-                                                    m,
-                                                    &mut group_dead,
-                                                    &mut group_chains,
-                                                )
-                                            {
-                                                rev_parent.insert(pred, k);
-                                                rev_found = Some((m, pred));
-                                                break 'rev_bfs;
-                                            }
-                                            if !is_one {
-                                                rev_parent.insert(pred, k);
-                                                rev_queue.push_back(pred);
+                                            if rev_seen.insert(pred.rep) {
+                                                rev_parent.insert(pred.rep, k);
+                                                rev_queue.push_back(Arc::clone(pred));
                                             }
                                         }
                                     }
@@ -908,7 +878,7 @@ fn mark_group_named(
                                         let mut at = at_start;
                                         loop {
                                             w_cache.insert(at, Some(m));
-                                            if at == from_ref {
+                                            if at == start_rep {
                                                 break;
                                             }
                                             at = rev_parent[&at];
@@ -940,42 +910,41 @@ fn mark_group_named(
 
         if let Some(attr_m) = marked_by {
             let _judging = Judging::file(graph.path(attr_m));
-            entries.iter().for_each(|&p| marks.set(p));
+            let mut imported = Imported::of(graph, to);
+            imported.taken = Some(taken);
+            run.contracts.naming(c, imported).for_each(|p| marks.set(p));
         }
     }
 }
 
-/// Cap on exact per-node reaching-importer sets cached across witness pairs and targets.
+/// Cap on exact per-node reaching-importer sets collapsed into a single flat list.
 const REACHING_CAP: usize = 4;
 
 /// Pair- and target-independent summary of importers in `group_importers` reaching a node in
 /// `walk.out_edges`.
+///
+/// Every `One(m)` and `Exact` predecessor is collapsed once into `ManyNode::direct`, while `Many`
+/// child SCCs are referenced as an acyclic `Arc<ManyNode>` DAG, bounding total retained memory to
+/// `O(V + E)` without ever rescanning raw high-fan-in reverse edges per target.
 #[derive(Clone)]
 enum ReachingSet {
-    /// Complete set of reaching importers (length `<= REACHING_CAP`).
+    /// Complete deduplicated set of reaching importers (length `<= REACHING_CAP`).
     Exact(Arc<[u32]>),
-    /// Strictly more than `REACHING_CAP` importers reach this node; holds the first `REACHING_CAP`.
-    Many(Arc<[u32]>),
+    /// Strictly more than `REACHING_CAP` importers reach this node, represented exactly as the
+    /// union of `direct` across all nodes reachable in the condensed `many_preds` DAG.
+    Many(Arc<ManyNode>),
 }
 
-fn merge_importers(dst: &mut Vec<u32>, overflow: &mut bool, src: &[u32]) {
-    for &m in src {
-        if dst.contains(&m) {
-            continue;
-        }
-        if dst.len() < REACHING_CAP {
-            dst.push(m);
-        } else {
-            *overflow = true;
-            return;
-        }
-    }
+struct ManyNode {
+    rep: ModuleRef,
+    direct: Arc<[u32]>,
+    many_preds: Box<[Arc<ManyNode>]>,
 }
 
-/// Compute the exact (up to `REACHING_CAP`) [`ReachingSet`] for `start` and every reverse-reachable
+/// Compute the pair- and target-independent [`ReachingSet`] for `start` and every reverse-reachable
 /// `Many` SCC in `rev`, treating `ReachedBy::One(m)` nodes and already-cached nodes as leaves.
-/// Returns `None` if `budget` runs out before `start`'s SCC finishes; any child SCC that finished
-/// before exhaustion remains exact in `cache`.
+/// Returns `Answer::Open` if `budget` runs out before `start`'s SCC finishes; any child SCC that
+/// finished before exhaustion remains exact in `cache`.
 fn compute_reaching(
     start: ModuleRef,
     rev: &FxHashMap<ModuleRef, Vec<ModuleRef>>,
@@ -1058,33 +1027,37 @@ fn compute_reaching(
                     break;
                 }
             }
-            let mut imps: Vec<u32> = Vec::new();
-            let mut overflow = false;
+            let mut direct: Vec<u32> = Vec::new();
+            let mut many_preds: Vec<Arc<ManyNode>> = Vec::new();
             for &v in &scc {
                 if let ModuleRef::Project(m) = v
                     && gset.contains(&m)
                 {
-                    merge_importers(&mut imps, &mut overflow, &[m]);
+                    direct.push(m);
                 }
                 for &p in rev.get(&v).into_iter().flatten() {
                     if let Some(ReachedBy::One(m)) = walk.state.get(&p) {
-                        merge_importers(&mut imps, &mut overflow, &[*m]);
+                        direct.push(*m);
                     } else if let Some(cached) = cache.get(&p) {
                         match cached {
-                            ReachingSet::Exact(s) => merge_importers(&mut imps, &mut overflow, s),
-                            ReachingSet::Many(s) => {
-                                overflow = true;
-                                merge_importers(&mut imps, &mut overflow, s);
-                            }
+                            ReachingSet::Exact(s) => direct.extend_from_slice(s),
+                            ReachingSet::Many(node) => many_preds.push(Arc::clone(node)),
                         }
                     }
                 }
             }
-            let arc: Arc<[u32]> = Arc::from(imps.as_slice());
-            let set = if overflow {
-                ReachingSet::Many(arc)
+            direct.sort_unstable();
+            direct.dedup();
+            many_preds.sort_unstable_by_key(|n| n.rep);
+            many_preds.dedup_by_key(|n| n.rep);
+            let set = if many_preds.is_empty() && direct.len() <= REACHING_CAP {
+                ReachingSet::Exact(Arc::from(direct.as_slice()))
             } else {
-                ReachingSet::Exact(arc)
+                ReachingSet::Many(Arc::new(ManyNode {
+                    rep: u,
+                    direct: Arc::from(direct.as_slice()),
+                    many_preds: many_preds.into_boxed_slice(),
+                }))
             };
             for v in scc {
                 cache.insert(v, set.clone());

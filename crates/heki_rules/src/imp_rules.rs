@@ -968,15 +968,16 @@ impl<'c> ImportContracts<'c> {
         t: ModuleRef,
         module: Imported<'r>,
         named: Option<&mut NamedSteps<'r>>,
-    ) -> Option<Option<u32>> {
+    ) -> Option<Option<&'r str>> {
         let pairs = self.ignoring(c, importer, |p| p.matches(module) || p.names(module));
         let marks = &self.contracts[c].marks;
         pairs.iter().for_each(|&p| marks.excluded.set(p));
-        // The entries are listed only for a caller that judges them; the others ask whether
-        // one names the import.
+        // The taken name is recorded only for a caller that judges named cuts; matching
+        // `allow-imports` entry positions are deferred until a cut actually leads to a breach.
         if let Some(named) = named {
-            let idx = named.intern(t, module.taken, || self.naming(c, module).collect());
-            (!pairs.is_empty() || idx.is_some()).then_some(idx)
+            let taken =
+                named.matches_name(t, module.taken, || self.naming(c, module).next().is_some());
+            (!pairs.is_empty() || taken.is_some()).then_some(taken)
         } else {
             (!pairs.is_empty() || self.naming(c, module).next().is_some()).then_some(None)
         }
@@ -2042,12 +2043,11 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 continue;
             };
             let imported = Imported::of(graph, t).at(site);
-            if let Some(entry_idx) = contracts.cuts(c, from_name, t, imported, named.as_deref_mut())
-            {
+            if let Some(taken) = contracts.cuts(c, from_name, t, imported, named.as_deref_mut()) {
                 if let Some(named) = named.as_deref_mut()
-                    && let Some(idx) = entry_idx
+                    && let Some(taken) = taken
                 {
-                    named.push(from, t, idx);
+                    named.push(from, t, taken);
                 }
                 continue;
             }
