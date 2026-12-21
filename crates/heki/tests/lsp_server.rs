@@ -3869,3 +3869,217 @@ fn lsp_code_action_uses_analyzed_related_locations_during_pending_callee_edit() 
     lsp.settle();
     lsp.stop(true);
 }
+
+/// Adding a workspace folder stages captured debouncing edits before loading the folder so
+/// configuration validation sees the current open buffers.
+#[test]
+fn lsp_adding_workspace_folder_uses_captured_debouncing_edits() {
+    let init_ambiguous = "class m:\n    a = 1\n";
+    let init_clean = "";
+    let mod_text = "class C:\n    def __init__(self) -> None:\n        self.a = 1\n\ndef bad(c: C) -> None:\n    c.a = 2\n";
+    let config_valid = "[[write-owners]]\nname = \"w\"\ntargets = [\"pkg.m.C.a\"]\n";
+
+    let p = Project::new("lsp_add_folder_debouncing");
+    p.write("other/placeholder.py", "x = 1\n")
+        .write("sub/heki.toml", config_valid)
+        .write("sub/pkg/__init__.py", init_ambiguous)
+        .write("sub/pkg/m.py", mod_text);
+    let other_root = uri(&p.dir.join("other"));
+    let sub_root = uri(&p.dir.join("sub"));
+    let init = uri(&p.dir.join("sub/pkg/__init__.py"));
+    let m = uri(&p.dir.join("sub/pkg/m.py"));
+
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "workspaceFolders": [{"uri": other_root, "name": "other"}],
+            "capabilities": {"workspace": {"workspaceFolders": true}}
+        }),
+    );
+    lsp.notify("initialized", json!({}));
+    lsp.ready();
+
+    lsp.open(&init, init_ambiguous);
+    lsp.open(&m, mod_text);
+    lsp.settle();
+
+    // Remove the colliding `class m` without waiting for debounce, then add the `sub` folder.
+    lsp.change(&init, 2, init_clean);
+    lsp.notify(
+        "workspace/didChangeWorkspaceFolders",
+        json!({"event": {"added": [{"uri": sub_root, "name": "sub"}], "removed": []}}),
+    );
+
+    let stats = lsp.settle();
+    assert_eq!(stats["ready"], true, "{stats}");
+    assert_eq!(codes(&lsp.latest[&m]), ["MUT201"]);
+    lsp.stop(true);
+}
+
+/// Adding a parent workspace folder does not clear retained debounce recheck markers owned by
+/// an inner workspace folder.
+#[test]
+fn lsp_adding_parent_workspace_preserves_inner_folder_recheck() {
+    let caller_initial = "def handler(url):\n    return url\n";
+    let caller_updated =
+        "from pkg.helper import work\n\n\nasync def handler(url):\n    return work(url)\n";
+    let helper_blocking = "import requests\n\n\ndef work(url):\n    return requests.get(url)\n";
+
+    let p = Project::new("lsp_parent_folder_keeps_inner_recheck");
+    p.write("heki.toml", "")
+        .write("inner/heki.toml", "")
+        .write("inner/pkg/__init__.py", "")
+        .write("inner/pkg/caller.py", caller_initial);
+    let parent_root = uri(&p.dir);
+    let inner_root = uri(&p.dir.join("inner"));
+    let caller = uri(&p.dir.join("inner/pkg/caller.py"));
+    let helper = uri_in(&p.dir, "inner/pkg/helper.py");
+
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "workspaceFolders": [{"uri": inner_root, "name": "inner"}],
+            "capabilities": {"workspace": {"workspaceFolders": true}}
+        }),
+    );
+    lsp.notify("initialized", json!({}));
+    lsp.ready();
+
+    lsp.open(&caller, caller_initial);
+    lsp.settle();
+    assert_eq!(lsp.latest[&caller], Vec::<Value>::new());
+
+    lsp.change(&caller, 2, caller_updated);
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": caller}, "text": caller_updated}),
+    );
+    lsp.open(&helper, helper_blocking);
+    lsp.notify(
+        "workspace/didChangeWorkspaceFolders",
+        json!({"event": {"added": [{"uri": parent_root, "name": "parent"}], "removed": []}}),
+    );
+
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&caller]), ["EFF101"]);
+    lsp.stop(true);
+}
+
+/// Once a dependent consumes its queued work through its own analysis, closing the now-clean
+/// source file does not flush unrelated debouncing edits.
+#[test]
+fn lsp_clean_close_after_consumed_dependent_does_not_flush_unrelated_edit() {
+    let helper_disk = "def work(url):\n    return url\n";
+    let helper_blocking = "import requests\n\n\ndef work(url):\n    return requests.get(url)\n";
+    let caller_v1 =
+        "from pkg.helper import work\n\n\nasync def handler(url):\n    return work(url)\n";
+    let caller_v2 = format!("# edit\n{caller_v1}");
+    let mid_blocking = "import requests\n\n\ndef fetch(url):\n    return requests.get(url)\n";
+    let mid_clean = "def fetch(url):\n    return url\n";
+    let other_top = "from pkg.mid import fetch\n\n\nasync def other(url):\n    return fetch(url)\n";
+
+    let p = Project::new("lsp_clean_close_consumed_dep");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/helper.py", helper_disk)
+        .write("pkg/caller.py", caller_v1)
+        .write("pkg/mid.py", mid_blocking)
+        .write("pkg/other_top.py", other_top);
+    let helper = uri(&p.dir.join("pkg/helper.py"));
+    let caller = uri(&p.dir.join("pkg/caller.py"));
+    let mid = uri(&p.dir.join("pkg/mid.py"));
+    let top = uri(&p.dir.join("pkg/other_top.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&helper, helper_disk);
+    lsp.open(&caller, caller_v1);
+    lsp.open(&mid, mid_blocking);
+    lsp.open(&top, other_top);
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
+
+    // Edit `helper` (queuing `caller`), revert `helper` to disk, then let `caller` consume it.
+    lsp.change(&helper, 2, helper_blocking);
+    lsp.settle();
+    lsp.change(&helper, 3, helper_disk);
+    lsp.settle();
+    lsp.change(&caller, 2, &caller_v2);
+    lsp.settle();
+    assert_eq!(lsp.latest[&caller], Vec::<Value>::new());
+
+    // Start an unrelated debouncing edit on `mid` and close the now-clean `helper`.
+    lsp.change(&mid, 2, mid_clean);
+    lsp.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": helper}}),
+    );
+    lsp.settle();
+
+    assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
+    lsp.stop(true);
+}
+
+/// Code actions reuse the exact LSP diagnostics published for the caller even after a callee
+/// debounces to a different text and then reverts.
+#[test]
+fn lsp_code_action_preserves_published_related_locations_after_callee_debounces() {
+    let callee_blocking = "import requests\n\n\ndef work(url):\n    return requests.get(url)\n";
+    let callee_empty = "";
+    let caller_text =
+        "from pkg.callee import work\n\n\nasync def handler(url):\n    return work(url)\n";
+
+    let p = Project::new("lsp_code_action_published_related");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/callee.py", callee_blocking)
+        .write("pkg/caller.py", caller_text);
+    let callee = uri(&p.dir.join("pkg/callee.py"));
+    let caller = uri(&p.dir.join("pkg/caller.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&callee, callee_blocking);
+    lsp.open(&caller, caller_text);
+    let diags = lsp.diagnostics(&caller, |d| codes(d) == ["EFF101"]);
+    let eff = diags[0].clone();
+    let published_range = eff["relatedInformation"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["location"]["uri"] == callee)
+        .unwrap()["location"]["range"]
+        .clone();
+    assert_eq!(
+        published_range,
+        json!({"start": {"line": 4, "character": 11}, "end": {"line": 4, "character": 28}}),
+        "{eff}"
+    );
+
+    // Clear `callee` and wait for debounce (`analyzed_docs[callee]` is now empty), then undo it.
+    lsp.change(&callee, 2, callee_empty);
+    lsp.settle();
+    lsp.change(&callee, 3, callee_blocking);
+
+    let actions = lsp.request(
+        "textDocument/codeAction",
+        json!({
+            "textDocument": {"uri": caller},
+            "range": eff["range"],
+            "context": {"diagnostics": [eff]}
+        }),
+    );
+    let actions = actions.as_array().unwrap();
+    assert!(!actions.is_empty(), "{actions:#?}");
+    let action_range = actions[0]["diagnostics"][0]["relatedInformation"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["location"]["uri"] == callee)
+        .unwrap()["location"]["range"]
+        .clone();
+    assert_eq!(action_range, published_range, "{actions:#?}");
+
+    lsp.settle();
+    lsp.stop(true);
+}

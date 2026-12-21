@@ -72,6 +72,7 @@ struct Published {
     version: Option<i32>,
     text: Option<Arc<String>>,
     diags: Vec<Diagnostic>,
+    lsp: Vec<tower_lsp::lsp_types::Diagnostic>,
 }
 
 /// Work the server has accepted but not finished (`heki/stats`: `in_flight`, `published`).
@@ -190,8 +191,12 @@ struct Folder {
     pending: BTreeSet<PathBuf>,
     /// Files whose checks only are made again on the next save (`EditOutcome::rechecked`).
     rechecked: BTreeSet<PathBuf>,
-    /// Files whose edits queued entries in `pending` or `rechecked` since the last flush.
-    dirty_sources: FxHashSet<PathBuf>,
+    /// Files whose edits queued entries in `pending` or `rechecked`, mapped to the dependents
+    /// still waiting to be refreshed.
+    dirty_sources: FxHashMap<PathBuf, FxHashSet<PathBuf>>,
+    /// Files invalidated by a `didOpen` in this folder since its last flush or load, eligible for
+    /// a retained debounce timer recheck.
+    recheck_flushed: FxHashSet<PathBuf>,
     /// The error the checks of the loaded workspace fail on, as last logged
     /// ([`State::show_failures`]): while they fail, the folder shows no diagnostics.
     failed: Option<heki_env::Problem>,
@@ -213,7 +218,8 @@ impl Folder {
             included: Vec::new(),
             pending: BTreeSet::new(),
             rechecked: BTreeSet::new(),
-            dirty_sources: FxHashSet::default(),
+            dirty_sources: FxHashMap::default(),
+            recheck_flushed: FxHashSet::default(),
             failed: None,
         }
     }
@@ -304,9 +310,6 @@ struct State {
     debouncing: BTreeSet<PathBuf>,
     /// Latest debounce generation already analyzed for each document.
     flushed_gen: FxHashMap<PathBuf, u64>,
-    /// Files invalidated by a `didOpen` since the last flush, eligible for a retained debounce
-    /// timer recheck.
-    recheck_flushed: FxHashSet<PathBuf>,
 }
 
 struct PendingFlush {
@@ -409,6 +412,7 @@ impl State {
         folder.pending.clear();
         folder.rechecked.clear();
         folder.dirty_sources.clear();
+        folder.recheck_flushed.clear();
         let (workspace, errors, reported) = match loaded {
             Ok((ws, errors)) => {
                 folder.baseline = ws.baseline_path().map(Path::to_path_buf);
@@ -447,7 +451,6 @@ impl State {
             _ => Vec::new(),
         };
         self.folders[i].workspace = workspace;
-        self.recheck_flushed.retain(|p| !self.folders[i].accepts(p));
         // A reload logs the error its checks fail on again, as a failed load logs its own.
         self.folders[i].failed = None;
         let mut files = shown_before;
@@ -519,6 +522,7 @@ impl State {
                 p.diagnostics.clear();
                 if let Some(published) = self.diags.get_mut(&p.path) {
                     published.diags.clear();
+                    published.lsp.clear();
                 }
             }
             if before.is_none() {
@@ -561,7 +565,6 @@ impl State {
         let texts = RunTexts::new(&read);
         let shows = owner(&self.folders, path);
         let mut shown = None;
-        self.recheck_flushed.remove(path);
         for (i, folder) in self.folders.iter_mut().enumerate() {
             let Some(ws) =
                 (folder.workspace.as_mut()).filter(|ws| !loaded.contains(&i) && ws.accepts(path))
@@ -573,10 +576,20 @@ impl State {
             // Analyzed against the current index: no queued re-analysis of it is left to do.
             folder.pending.remove(path);
             folder.rechecked.remove(path);
+            folder.recheck_flushed.remove(path);
+            folder.dirty_sources.retain(|_, deps| {
+                deps.remove(path);
+                !deps.is_empty()
+            });
             if !outcome.affected.is_empty() || !outcome.rechecked.is_empty() {
-                folder.dirty_sources.insert(path.to_path_buf());
+                folder
+                    .dirty_sources
+                    .entry(path.to_path_buf())
+                    .or_default()
+                    .extend(outcome.affected.iter().chain(&outcome.rechecked).cloned());
                 if record_recheck {
-                    self.recheck_flushed
+                    folder
+                        .recheck_flushed
                         .extend(outcome.affected.iter().chain(&outcome.rechecked).cloned());
                 }
             }
@@ -610,11 +623,11 @@ impl State {
         let (docs, deleted) = (&self.analyzed_docs, &self.deleted);
         let read = run_reader(docs, deleted);
         let texts = RunTexts::new(&read);
-        self.recheck_flushed.clear();
         for i in 0..self.folders.len() {
             let pending = std::mem::take(&mut self.folders[i].pending);
             let rechecked = std::mem::take(&mut self.folders[i].rechecked);
             self.folders[i].dirty_sources.clear();
+            self.folders[i].recheck_flushed.clear();
             if pending.is_empty() && rechecked.is_empty() {
                 continue;
             }
@@ -650,7 +663,11 @@ impl State {
             return Vec::new();
         }
         let already_flushed = self.flushed_gen.get(path) == Some(&generation);
-        if already_flushed && !self.recheck_flushed.remove(path) {
+        let needs_recheck = self
+            .folders
+            .iter_mut()
+            .fold(false, |acc, f| acc | f.recheck_flushed.remove(path));
+        if already_flushed && !needs_recheck {
             return Vec::new();
         }
         self.debouncing.remove(path);
@@ -885,6 +902,7 @@ impl State {
         &mut self,
         added: Vec<PathBuf>,
         removed: &[PathBuf],
+        debouncing: Vec<PendingFlush>,
     ) -> (Vec<Publish>, Vec<Log>) {
         let removed_roots: Vec<PathBuf> = removed.iter().map(|p| folder_path(p)).collect();
         let gone = |f: &Folder| removed.contains(&f.named) || removed_roots.contains(&f.root);
@@ -897,13 +915,23 @@ impl State {
         let mut pubs = self.republish(orphaned);
         let mut errors = Vec::new();
         let config = self.config.clone();
+        let mut loaded = Vec::new();
         for folder in added.into_iter().map(|f| Folder::new(f, config.as_deref())) {
             if self.folders.iter().all(|f| f.root != folder.root) {
+                if loaded.is_empty() {
+                    self.stage_debouncing(&debouncing);
+                }
+                let idx = self.folders.len();
                 self.folders.push(folder);
-                let (p, e, _) = self.load(self.folders.len() - 1);
+                loaded.push(idx);
+                let (p, e, _) = self.load(idx);
                 pubs.extend(p);
                 errors.extend(e);
             }
+        }
+        if !loaded.is_empty() {
+            pubs.extend(self.flush_debouncing(&debouncing, |_| false, &loaded));
+            pubs.extend(self.flush_pending());
         }
         (pubs, errors)
     }
@@ -981,7 +1009,7 @@ impl State {
         let had_pending = self
             .folders
             .iter_mut()
-            .fold(false, |acc, f| acc | f.dirty_sources.remove(path));
+            .fold(false, |acc, f| acc | f.dirty_sources.remove(path).is_some());
         let mut reverted = false;
         {
             let read = run_reader(&self.analyzed_docs, &self.deleted);
@@ -1027,7 +1055,9 @@ impl State {
             pubs.extend(self.flush_pending());
         }
         self.flushed_gen.remove(path);
-        self.recheck_flushed.remove(path);
+        for folder in &mut self.folders {
+            folder.recheck_flushed.remove(path);
+        }
         self.diags.remove(path);
         if report.is_empty() {
             pubs.push(Publish {
@@ -1047,15 +1077,6 @@ impl State {
             ));
         }
         (pubs, Vec::new())
-    }
-}
-
-/// The text of a related file: the open document or deletion `texts` holds, else the disk,
-/// read here without the state lock and dropped once its locations are converted.
-fn related_text(texts: &FxHashMap<PathBuf, Option<Arc<String>>>, path: &Path) -> Option<String> {
-    match texts.get(path) {
-        Some(text) => text.as_deref().cloned(),
-        None => Source::read(path).text(),
     }
 }
 
@@ -1192,6 +1213,7 @@ fn publish(
             version,
             text,
             diags,
+            lsp: lsp.clone(),
         },
     );
     Some(Publish {
@@ -1599,8 +1621,9 @@ impl LanguageServer for Backend {
         let work = Work::start(&self.activity);
         let added = folder_paths(params.event.added);
         let removed = folder_paths(params.event.removed);
+        let debouncing = lock(&self.state).snapshot_debouncing();
         let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
-            st.folders_changed(added, &removed)
+            st.folders_changed(added, &removed, debouncing)
         })
         .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
@@ -1635,7 +1658,7 @@ impl LanguageServer for Backend {
         if !convert::RequestedKinds(only.as_deref()).any_offered() {
             return Ok(Some(Vec::new()));
         }
-        let (text, uri, version, hits, texts, lint) = {
+        let (text, uri, version, hits, lint) = {
             let st = lock(&self.state);
             let (Some(doc), Some(published)) = (st.docs.get(&path), st.diags.get(&path)) else {
                 return Ok(None);
@@ -1652,56 +1675,38 @@ impl LanguageServer for Backend {
                 return Ok(None);
             }
             let lines = LineIndex::from_source(&doc.text);
-            let hits: Vec<_> =
+            let hits: Vec<(Diagnostic, tower_lsp::lsp_types::Diagnostic)> =
                 convert::touching(&doc.text, &lines, &published.diags, &params.range)
                     .into_iter()
-                    .cloned()
+                    .filter_map(|d| {
+                        let idx = published.diags.iter().position(|x| std::ptr::eq(x, d))?;
+                        Some((d.clone(), published.lsp[idx].clone()))
+                    })
                     .collect();
-            let mut texts = FxHashMap::default();
-            for p in hits.iter().flat_map(|d| {
-                let related = d.related.iter().map(|r| &r.path);
-                related.chain(d.contract_locations.iter().map(|c| &c.path))
-            }) {
-                match st.analyzed_docs.get(p) {
-                    Some(d) => {
-                        texts.insert(p.clone(), Some(Arc::clone(&d.text)));
-                    }
-                    None if st.deleted.contains(p) => {
-                        texts.insert(p.clone(), None);
-                    }
-                    None => {}
-                }
-            }
             let version = st.versioned_edits.then_some(doc.version);
             let lint = (owner(&st.folders, &path))
                 .and_then(|o| st.folders[o].workspace.as_ref())
                 .map(|ws| ws.env.cfg.lint.clone())
                 .unwrap_or_default();
-            (
-                Arc::clone(&doc.text),
-                doc.uri.clone(),
-                version,
-                hits,
-                texts,
-                lint,
-            )
+            (Arc::clone(&doc.text), doc.uri.clone(), version, hits, lint)
         };
         if hits.is_empty() {
             return Ok(Some(Vec::new()));
         }
         // The edits are checked by parsing the document, which needs the analysis stack.
         let actions = analyze(move || {
-            let read = |p: &Path| related_text(&texts, p);
-            let run = RunTexts::new(&read);
-            let own = FileText {
-                lines: LineIndex::from_source(&text),
-                text: (*text).clone(),
+            let lines = LineIndex::from_source(&text);
+            let lsp = |d: &Diagnostic| {
+                hits.iter()
+                    .find(|(h, _)| std::ptr::eq(h, d))
+                    .expect("code_actions queries only diagnostics from `refs`")
+                    .1
+                    .clone()
             };
-            let lsp = |d: &Diagnostic| convert::diagnostic(d, &own, &run);
             let target = convert::EditTarget { uri: &uri, version };
-            let refs: Vec<_> = hits.iter().collect();
+            let refs: Vec<_> = hits.iter().map(|(d, _)| d).collect();
             let kinds = convert::RequestedKinds(only.as_deref());
-            convert::code_actions(&target, &own.text, &own.lines, &refs, &lsp, &lint, &kinds)
+            convert::code_actions(&target, &text, &lines, &refs, &lsp, &lint, &kinds)
         })
         .await
         .unwrap_or_default();
