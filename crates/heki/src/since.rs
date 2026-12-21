@@ -10,7 +10,7 @@ use crate::check::{log_line, shown_text};
 use anyhow::Result;
 use heki_ast::raw_ast::{ExceptHandler, Stmt};
 use heki_ast::{LineIndex, Ranged, Span};
-use heki_diagnostics::{Diagnostic, TextEdit};
+use heki_diagnostics::{Diagnostic, TextEdit, UnresolvedSite};
 use heki_env::problem::INVALID_SYNTAX;
 use heki_env::{
     DeniedTools, Docs, EveryTool, InlineSuppressionTable, InlineSuppressionWord,
@@ -76,9 +76,11 @@ impl FileChanges {
         }
     }
 
+    /// In `git diff --unified=0`, `+N,0` denotes a deletion strictly after line `N`, so a
+    /// deletion is inside a function `[start, end]` only when `start <= N < end`.
     fn deletions_overlap(&self, start: u32, end: u32) -> bool {
         let idx = self.deletions.partition_point(|&line| line < start);
-        self.deletions.get(idx).is_some_and(|&line| line <= end)
+        self.deletions.get(idx).is_some_and(|&line| line < end)
     }
 
     fn remap(&mut self, old_source: &str, edits: &[&TextEdit]) {
@@ -161,10 +163,10 @@ impl SinceDiff {
     pub(crate) fn resolve<T, C>(&self, project: &Project<T, C>) -> ResolvedSince {
         let mut files: FxHashMap<PathBuf, FileDiffInfo> = FxHashMap::default();
         for file in &project.files {
-            let Ok(canon) = canonical(&file.path) else {
-                continue;
-            };
-            let Some(changes) = self.files.get(&canon) else {
+            let Some(changes) = canonical(&file.path)
+                .ok()
+                .and_then(|canon| self.files.get(&canon))
+            else {
                 continue;
             };
             let line_index = LineIndex::from_source(&file.source);
@@ -182,10 +184,10 @@ impl SinceDiff {
             );
         }
         for err in &project.errors {
-            let Ok(canon) = canonical(&err.path) else {
-                continue;
-            };
-            let Some(changes) = self.files.get(&canon) else {
+            let Some(changes) = canonical(&err.path)
+                .ok()
+                .and_then(|canon| self.files.get(&canon))
+            else {
                 continue;
             };
             files
@@ -294,6 +296,11 @@ impl ResolvedSince {
             self.files
                 .get(&r.path)
                 .is_some_and(|info| info.added_overlaps(r.line, r.span))
+        }) || d.unresolved_sites.iter().any(|site| {
+            let (path, line, span) = unresolved_site_place(site);
+            self.files
+                .get(path)
+                .is_some_and(|info| info.added_overlaps(line, span))
         })
     }
 
@@ -370,42 +377,38 @@ pub(crate) fn collect(git_ref: &str, analyzed_paths: &[PathBuf]) -> Result<Since
     // Restrict patch generation to Python files (`*.py`, `*.pyi`), force textual diffs (`--text`)
     // so NUL-containing or `-diff` Python files are never silently dropped, and disable
     // inter-hunk context so untouched lines between edits stay untouched.
-    let diff_out = run_git(
-        &repo_root,
-        &[
-            "-c",
-            "core.quotepath=false",
-            "-c",
-            "diff.noprefix=false",
-            "-c",
-            "diff.mnemonicPrefix=false",
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--text",
-            "--unified=0",
-            "--inter-hunk-context=0",
-            "--no-color",
-            "--diff-filter=ACMR",
-            &base_oid,
-            "--",
-            "*.py",
-            "*.pyi",
-        ],
-    )?;
+    let diff_args = [
+        "-c",
+        "core.quotepath=false",
+        "-c",
+        "diff.noprefix=false",
+        "-c",
+        "diff.mnemonicPrefix=false",
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--text",
+        "--unified=0",
+        "--inter-hunk-context=0",
+        "--no-color",
+        "--diff-filter=ACMRT",
+        &base_oid,
+        "--",
+        "*.py",
+        "*.pyi",
+    ];
+    let diff_out = run_git(&repo_root, &diff_args)?;
     let mut raw_files = parse_unified_zero_diff(&diff_out);
-    let untracked = run_git(
-        &repo_root,
-        &[
-            "ls-files",
-            "--others",
-            "--exclude-standard",
-            "-z",
-            "--",
-            "*.py",
-            "*.pyi",
-        ],
-    )?;
+    let ls_args = [
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+        "*.py",
+        "*.pyi",
+    ];
+    let untracked = run_git(&repo_root, &ls_args)?;
     for entry in untracked.split('\0').filter(|s| !s.is_empty()) {
         let rel = Path::new(entry);
         if is_python_path(rel) {
@@ -415,7 +418,10 @@ pub(crate) fn collect(git_ref: &str, analyzed_paths: &[PathBuf]) -> Result<Since
     let mut files = FxHashMap::default();
     for (rel, changes) in raw_files {
         let abs = repo_root.join(rel);
-        if let Ok(canon) = canonical(&abs) {
+        // Never follow symlinks onto an unchanged target file: git's diff for a symlink records
+        // the link destination, not edits to the target Python source.
+        let regular_file = std::fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_file());
+        if regular_file && let Ok(canon) = canonical(&abs) {
             files.insert(canon, changes);
         }
     }
@@ -566,6 +572,14 @@ fn unescape_git_quoted(s: &str) -> String {
     out
 }
 
+fn unresolved_site_place(site: &UnresolvedSite) -> (&Path, u32, Span) {
+    match site {
+        UnresolvedSite::Call(c) => (&c.path, c.line, c.span),
+        UnresolvedSite::Read(r) => (&r.path, r.line, r.span),
+        UnresolvedSite::Write(w) => (&w.path, w.line, w.span),
+    }
+}
+
 fn parse_hunk_new_range(line: &str) -> Option<HunkRange> {
     let header = line.strip_prefix("@@ ")?.split(" @@").next()?;
     let new_part = header
@@ -577,10 +591,8 @@ fn parse_hunk_new_range(line: &str) -> Option<HunkRange> {
     };
     if count == 0 {
         Some(HunkRange::Deleted(start.max(1)))
-    } else if start > 0 {
-        Some(HunkRange::Added(start, start.saturating_add(count - 1)))
     } else {
-        None
+        (start > 0).then(|| HunkRange::Added(start, start.saturating_add(count - 1)))
     }
 }
 
@@ -697,7 +709,9 @@ diff --git a/pkg/deleted.py b/pkg/deleted.py
         assert!(!app.added.overlaps(14, 22));
         assert!(app.added.overlaps(23, 23));
         assert!(app.deletions_overlap(30, 35));
+        assert!(!app.deletions_overlap(30, 32));
         assert!(!app.deletions_overlap(1, 31));
+        assert!(parse_hunk_new_range("@@ -1 +0,1 @@").is_none());
         assert!(LineSet::All.overlaps(1, 1));
         assert!(parsed.contains_key(Path::new("tab\tname.py")));
         assert_eq!(unescape_git_quoted(r#"a\nb\rc\\d\"e\x"#), "a\nb\rc\\d\"ex");
@@ -757,32 +771,126 @@ class Foo:
 
     #[test]
     fn remaps_diff_ranges_when_edits_add_or_remove_lines() {
-        let source = "a = 1\nb = 2\nc = 3\nd = 4\ne = 5\n";
+        let source = "x = 0\na = 1\nb = 2\nc = 3\nd = 4\ne = 5\n";
         let mut changes = FileChanges {
-            added: LineSet::from_ranges(vec![(2, 2), (5, 5)]),
-            deletions: vec![4],
+            added: LineSet::from_ranges(vec![(1, 1), (3, 3), (6, 6)]),
+            deletions: vec![1, 3, 5],
         };
-        // Replace lines 1..=3 (`a = 1\nb = 2\nc = 3`) with a single line (`abc = 6`, delta = -2):
-        // an interior range `(2, 2)` maps to `(1, 1)` rather than staying at line 2.
+        // Replace lines 2..=4 (`a = 1\nb = 2\nc = 3`) with a single line (`abc = 6`, delta = -2):
+        // line 1 stays at 1, interior range `(3, 3)` maps to `(2, 2)`, and line 6 shifts to 4.
         let edit = TextEdit {
-            span: Span { start: 0, end: 17 },
+            span: Span { start: 6, end: 23 },
             replacement: "abc = 6".into(),
         };
         let noop = TextEdit {
-            span: Span { start: 18, end: 23 },
+            span: Span { start: 24, end: 29 },
             replacement: "d = 9".into(),
         };
         changes.remap(source, &[&edit, &noop]);
-        assert_eq!(changes.added, LineSet::Ranges(vec![(1, 1), (3, 3)]));
-        assert_eq!(changes.deletions, vec![2]);
+        assert_eq!(changes.added, LineSet::Ranges(vec![(1, 2), (4, 4)]));
+        assert_eq!(changes.deletions, vec![1, 2, 3]);
 
         // A range starting before and extending past the edit shrinks its end by delta.
         let mut spanning = FileChanges {
-            added: LineSet::from_ranges(vec![(1, 5)]),
+            added: LineSet::from_ranges(vec![(1, 6)]),
             deletions: Vec::new(),
         };
         spanning.remap(source, &[&edit]);
-        assert_eq!(spanning.added, LineSet::Ranges(vec![(1, 3)]));
+        assert_eq!(spanning.added, LineSet::Ranges(vec![(1, 4)]));
+
+        // `LineSet::All` stays `All` without modification.
+        let mut all = FileChanges::all();
+        all.remap(source, &[&edit]);
+        assert_eq!(all.added, LineSet::All);
+
+        // All three `UnresolvedSite` variants resolve to their file, line, and span.
+        let span = Span { start: 0, end: 1 };
+        let call = UnresolvedSite::Call(heki_diagnostics::UnresolvedCall {
+            path: PathBuf::from("a.py"),
+            line: 2,
+            column: 1,
+            function: "f".to_owned(),
+            callee: None,
+            reason: "r".to_owned(),
+            parameter: None,
+            span,
+        });
+        let read = UnresolvedSite::Read(heki_diagnostics::UnresolvedRead {
+            path: PathBuf::from("b.py"),
+            line: 3,
+            column: 1,
+            function: "f".to_owned(),
+            attribute: None,
+            kind: "get_attr".to_owned(),
+            access: heki_diagnostics::ReadAccess::Read,
+            span,
+        });
+        let write = UnresolvedSite::Write(heki_diagnostics::UnresolvedWrite {
+            path: PathBuf::from("c.py"),
+            line: 4,
+            column: 1,
+            function: "f".to_owned(),
+            attribute: None,
+            kind: "set_attr".to_owned(),
+            span,
+        });
+        assert_eq!(unresolved_site_place(&call), (Path::new("a.py"), 2, span));
+        assert_eq!(unresolved_site_place(&read), (Path::new("b.py"), 3, span));
+        assert_eq!(unresolved_site_place(&write), (Path::new("c.py"), 4, span));
+
+        // `ResolvedSince::matches` checks `unresolved_sites` on aggregated contract diagnostics.
+        let mut resolved_files = FxHashMap::default();
+        resolved_files.insert(
+            PathBuf::from("a.py"),
+            FileDiffInfo {
+                added: LineSet::from_ranges(vec![(2, 2)]),
+                line_index: None,
+                touched_function_spans: LineSet::Ranges(Vec::new()),
+            },
+        );
+        let resolved = ResolvedSince {
+            git_ref: "HEAD".to_owned(),
+            files: resolved_files,
+        };
+        let diag = Diagnostic {
+            path: PathBuf::from("caller.py"),
+            line: 1,
+            column: 1,
+            span,
+            qualname: "f".to_owned(),
+            rule_code: "EFF201".to_owned(),
+            rule_slug: "effect-boundary".to_owned(),
+            target: Default::default(),
+            severity: heki_env::Severity::Error,
+            certainty: heki_diagnostics::Certainty::Exact,
+            consequence: None,
+            message: Default::default(),
+            help: None,
+            evidence: None,
+            blocker: None,
+            related: Vec::new(),
+            contract_locations: Vec::new(),
+            fix: None,
+            sites: 1,
+            unresolved_sites: vec![call],
+            fold_key: None,
+            open_records: Vec::new(),
+            contracts: Vec::new(),
+            contract_entries: Vec::new(),
+            allowed_examples: Vec::new(),
+            group: false,
+            key_target: None,
+            key_module: None,
+            reached: Vec::new(),
+            key_qualname: None,
+            folded: Vec::new(),
+            fails_run_by_config: false,
+            baseline_never: false,
+            finding: None,
+            claim_sinks: Vec::new(),
+            takes_report_of: Vec::new(),
+        };
+        assert!(resolved.matches(&diag));
     }
 
     #[test]

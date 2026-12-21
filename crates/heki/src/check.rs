@@ -1340,18 +1340,13 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
         analyzed = if run.fixes == 0 {
             run.last
         } else {
-            let refreshed_since = args
+            let refreshed = args
                 .since
                 .as_deref()
-                .map(|git_ref| crate::since::collect(git_ref, &paths.analyzed))
+                .map(|r| crate::since::collect(r, &paths.analyzed))
                 .transpose()?;
-            analyze(
-                args,
-                &paths,
-                read_pass(args, &paths, None)?,
-                &baseline,
-                refreshed_since.as_ref(),
-            )?
+            let read = read_pass(args, &paths, None)?;
+            analyze(args, &paths, read, &baseline, refreshed.as_ref())?
         };
     }
     analyzed.project.errors.extend(conflicts);

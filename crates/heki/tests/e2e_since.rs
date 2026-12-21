@@ -462,8 +462,8 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
         "a = 1\nb = ++ 2\nc = 3\nd = 4  # type: ignore\n",
     );
     // 5. Staged NUL-byte Python file (classified binary by git) is still reported as invalid-syntax.
-    std::fs::write(r.dir.join("app/nul.py"), b"x = 1\0\n").unwrap();
-    r.git(&["add", "app/nul.py"]);
+    std::fs::write(r.dir.join("app/zero_byte.py"), b"x = 1\0\n").unwrap();
+    r.git(&["add", "app/zero_byte.py"]);
 
     let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
@@ -480,7 +480,7 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
         stdout.contains("app/triple_plus.py:4:8: inline-suppression"),
         "{stdout}"
     );
-    assert!(stdout.contains("app/nul.py:1:"), "{stdout}");
+    assert!(stdout.contains("app/zero_byte.py:1:"), "{stdout}");
 
     // 6. Multiline OPT101 fix shifting line numbers still reports a newly added `# type: ignore`
     // and never rewrites an untouched following function that shifts onto the old edited line.
@@ -524,4 +524,36 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
     let (code, _, stderr) = r3.check(&["--since", "HEAD"]);
     assert_eq!(code, 2, "{stderr}");
     assert!(stderr.contains("blockng"), "{stderr}");
+
+    // 8. Deleting a following function never selects an untouched preceding function.
+    let r4 = Repo::new("deletion_after_fn");
+    r4.init_git()
+        .write(
+            "app/p.py",
+            "def untouched(items):\n    xs = []\n    for i in items:\n        xs = xs + [i]\n    return xs\n\ndef gone():\n    return 1\n",
+        )
+        .commit_all("initial");
+    r4.write(
+        "app/p.py",
+        "def untouched(items):\n    xs = []\n    for i in items:\n        xs = xs + [i]\n    return xs\n",
+    );
+    let (code, stdout, stderr) = r4.check(&["--since", "HEAD", "--diff"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn since_does_not_apply_symlink_diffs_to_unchanged_targets() {
+    let r = Repo::new("symlink_target");
+    r.init_git()
+        .write(
+            "app/legacy.py",
+            "def slow(items):\n    xs = []\n    for i in items:\n        xs = xs + [i]\n    return xs\n",
+        )
+        .commit_all("initial");
+    std::os::unix::fs::symlink(r.dir.join("app/legacy.py"), r.dir.join("app/link.py")).unwrap();
+    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--diff"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
 }
