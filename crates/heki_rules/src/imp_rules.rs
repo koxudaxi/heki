@@ -962,20 +962,6 @@ impl<'c> ImportContracts<'c> {
             .map(|(position, _)| position)
     }
 
-    /// Whether contract `c` has any named `allow-imports` or `relative-imports` entry that can
-    /// match `from <imported> import <name>` even when `imported` itself is forbidden.
-    fn allows_any_name(&self, c: usize, imported: &str) -> bool {
-        let contract = &self.contracts[c];
-        let prefix = format!("{imported}.");
-        (contract.allowed.patterns.iter())
-            .chain(contract.relative.patterns.iter())
-            .any(|p| match p {
-                ImportPattern::Name { module, .. } => module.is_match(imported),
-                ImportPattern::Module(part) if part.glob().is_some() => p.may_match_under(&prefix),
-                _ => false,
-            })
-    }
-
     /// Whether contract `c` names the name that the import of `module` takes, as an allowed
     /// import or as an accepted one of `importer`: the import is the contract's own, whatever
     /// it takes the module to be (a submodule or a name of it). The entries naming it are
@@ -1473,8 +1459,13 @@ impl<'r, 'g> Run<'r, '_, 'g> {
 
     /// Contract `c` on the statements of module `m`: each import site it counts.
     fn statements(&mut self, c: usize, m: u32) {
-        for (_, site, target) in self.counted(c, m) {
-            let verdict = self.verdict(c, m, site, &target, true, false);
+        for (j, site, target) in self.counted(c, m) {
+            let mut verdict = self.verdict(c, m, site, &target, true, false);
+            if self.graph.hook_before(m, j)
+                && let Verdict::Breaks(_, open @ None) = &mut verdict
+            {
+                *open = Some(&crate::premises::AMBIGUOUS_PACKAGE_OR_SUBMODULE);
+            }
             self.emit(c, m, (site, &target), &[], verdict, None);
         }
     }
@@ -1909,7 +1900,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 continue;
             };
             let own = r == m;
-            for (_, site, target) in self.counted(c, r) {
+            for (j, site, target) in self.counted(c, r) {
                 // A module a step imports is judged where the walk reaches it, unless the
                 // contract forbids names: only the site says which name it takes.
                 if matches!(target.as_ref(), Target::Module(_))
@@ -1919,6 +1910,11 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     continue;
                 }
                 let mut verdict = self.verdict(c, r, site, &target, own, true);
+                if self.graph.hook_before(r, j)
+                    && let Verdict::Breaks(_, open @ None) = &mut verdict
+                {
+                    *open = Some(&crate::premises::AMBIGUOUS_PACKAGE_OR_SUBMODULE);
+                }
                 // A step names the name it takes of a module, as the importer's own sites do.
                 if let Verdict::Breaks(broken, _) = &mut verdict
                     && !own
@@ -2024,6 +2020,19 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     named.push(from, t, taken);
                 }
                 continue;
+            }
+            if let Target::PackageOrSubmodule { package, submodule } = target.as_ref() {
+                let sub = Imported {
+                    name: submodule,
+                    project: matches!(package, ModuleRef::Project(_)),
+                    taken: None,
+                    importer: None,
+                };
+                let pairs = contracts.ignoring(c, from_name, |p| p.matches(sub));
+                pairs.iter().for_each(|&p| contract.marks.excluded.set(p));
+                if !pairs.is_empty() {
+                    continue;
+                }
             }
             for w in graph.parents(t).into_iter().chain([t]) {
                 if enters(w) {

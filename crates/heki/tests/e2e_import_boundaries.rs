@@ -3516,3 +3516,99 @@ forbid-imports = ["sub"]
         "root __getattr__ hook must not produce exact IMP201: {root_diags:#?}"
     );
 }
+
+#[test]
+fn imp201_exactness_guards_reexported_loader_excluded_reach_subscript_and_bound_submodules() {
+    let p = project(
+        "imp201_exactness_guards_v3",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "reexported-loader"
+importers = ["use_reexp_loader"]
+forbid-imports = ["target.sub"]
+
+[[tool.heki.import-boundaries]]
+name = "excluded-reach-sub"
+importers = ["use_reach"]
+forbid-imports = ["json"]
+reach = "all"
+exclude = [{ importer = "use_reach", imported = "rhook.sub" }]
+
+[[tool.heki.import-boundaries]]
+name = "subscript-hook-read"
+importers = ["use_sub_read"]
+forbid-imports = ["shook.sub"]
+module-reads = "report"
+
+[[tool.heki.import-boundaries]]
+name = "bound-sub-after-hook"
+importers = ["use_bound"]
+forbid-imports = ["bhook"]
+"#,
+    );
+    // 1. Re-exported conditionally rebound loader in `loader_lib.py`.
+    p.write("target/__init__.py", "")
+        .write("target/sub.py", "X = 1\n")
+        .write(
+            "loader_lib.py",
+            "from importlib import import_module as load\nfrom typing import TYPE_CHECKING\n\n\
+             if not TYPE_CHECKING:\n    load = lambda name: 42\n",
+        )
+        .write(
+            "use_reexp_loader.py",
+            "from loader_lib import load\n\n\ndef run() -> object:\n    return load(\"target.sub\")\n",
+        )
+        // 2. Excluded submodule `rhook.sub` on `reach = "all"` through ambiguous hook.
+        .write(
+            "rhook/__init__.py",
+            "import json\n\n\ndef __getattr__(name: str) -> int:\n    raise AttributeError(f\"not found: {name}\")\n",
+        )
+        .write("rhook/sub.py", "Y = 2\n")
+        .write("use_reach.py", "from rhook import sub\n")
+        // 3. Hook-intercepted module read flowing through a list subscript (`mods[0]`).
+        .write(
+            "shook/__init__.py",
+            "def __getattr__(name: str) -> int:\n    if name == \"sub\":\n        return 42\n    raise AttributeError(name)\n",
+        )
+        .write("shook/sub.py", "Z = 3\n")
+        .write(
+            "use_sub_read.py",
+            "import shook\n\n\ndef get() -> object:\n    mods = [shook.sub]\n    return mods[0]\n",
+        )
+        // 4. Plain hook serving `sub` followed by `import bhook.sub` binding the submodule.
+        .write(
+            "bhook/__init__.py",
+            "def __getattr__(name: str) -> int:\n    if name == \"sub\":\n        return 42\n    raise AttributeError(name)\n\n\
+             import bhook.sub\n",
+        )
+        .write("bhook/sub.py", "W = 4\n")
+        .write("use_bound.py", "from bhook import sub\n");
+
+    let (_, out, err) = p.heki(&["check", "--output-format", "json"]);
+    assert!(!out.is_empty(), "{err}");
+    let diags: Vec<Value> = serde_json::from_str(&out).unwrap();
+    assert!(
+        diags
+            .iter()
+            .all(|d| !(d["rule_code"] == "IMP201" && d["certainty"] == "exact")),
+        "none of these 4 cases may emit exact IMP201: {diags:#?}"
+    );
+    // Re-exported rebound loader and excluded reach step must emit no IMP201 at all.
+    for path in ["use_reexp_loader.py", "use_reach.py"] {
+        assert!(
+            diags
+                .iter()
+                .all(|d| !(d["path"] == path && d["rule_code"] == "IMP201")),
+            "expected no IMP201 for {path}: {diags:#?}"
+        );
+    }
+    // Both subscript read and bound-submodule hook stay heuristic IMP201.
+    for path in ["use_sub_read.py", "use_bound.py"] {
+        assert!(
+            diags.iter().any(|d| d["path"] == path
+                && d["rule_code"] == "IMP201"
+                && d["certainty"] == "heuristic"),
+            "expected heuristic IMP201 for {path}: {diags:#?}"
+        );
+    }
+}

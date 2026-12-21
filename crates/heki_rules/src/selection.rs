@@ -488,11 +488,14 @@ impl RuleSelection {
 
     /// `is_enabled` minus `per-file-ignores` matching the project-relative POSIX `rel_path`.
     pub fn is_enabled_for(&self, code: &str, rel_path: &str) -> bool {
-        self.is_enabled(code)
-            && !self
-                .per_file
-                .iter()
-                .any(|(g, rules)| rules.contains(code) && g.is_match(rel_path))
+        self.is_enabled(code) && !self.is_ignored_for(code, rel_path)
+    }
+
+    /// Whether `per-file-ignores` ignores `code` for the project-relative POSIX `rel_path`.
+    pub fn is_ignored_for(&self, code: &str, rel_path: &str) -> bool {
+        self.per_file
+            .iter()
+            .any(|(g, rules)| rules.contains(code) && g.is_match(rel_path))
     }
 
     /// Whether `ignore` (of the configuration or the command line) names the rule `code`.

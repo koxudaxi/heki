@@ -763,7 +763,12 @@ impl Extractor<'_> {
                 };
                 match bound_import {
                     Some(name) if m.imports.contains_key(name) => {
-                        (m.import_candidates.as_deref()).is_some_and(|s| s.contains(name))
+                        let target_open = m
+                            .imports
+                            .get(name)
+                            .is_some_and(|t| self.cx.named(t).opening().is_some());
+                        target_open
+                            || (m.import_candidates.as_deref()).is_some_and(|s| s.contains(name))
                             || m.alias_paths.contains_key(name)
                             || m.deleted_names.contains(name)
                             || (!self.cx.ir().constants.dynamic
@@ -944,16 +949,24 @@ impl Extractor<'_> {
             open = true;
         }
         let project = self.cx.project;
-        // Any ancestor package (including the root package) whose `__getattr__` hook may serve
-        // the next segment can intercept attribute reads or re-exported imports without loading
-        // the submodule, so those reads stay heuristic.
-        if matches!(
+        let is_sys_modules = matches!(
             inst,
-            InstKind::Import { .. }
-                | InstKind::AttrLoad { .. }
-                | InstKind::Call { .. }
-                | InstKind::MethodCall { .. }
-        ) {
+            InstKind::SubscriptLoad { obj, .. }
+                if matches!(held(*obj), Some(Val::Ref(h)) if h == "sys.modules")
+        );
+        // Any ancestor package (including the root package) whose `__getattr__` hook may serve
+        // the next segment can intercept attribute reads, re-exported imports, or container
+        // reads (except direct `sys.modules[...]` lookups) without loading the submodule.
+        if !is_sys_modules
+            && matches!(
+                inst,
+                InstKind::Import { .. }
+                    | InstKind::AttrLoad { .. }
+                    | InstKind::SubscriptLoad { .. }
+                    | InstKind::Call { .. }
+                    | InstKind::MethodCall { .. }
+            )
+        {
             let first = module.split('.').next().unwrap_or(module);
             let root_intercepts =
                 project.package_hook_may_serve(heki_semantic::RootPackage::FILE, first);
@@ -969,9 +982,7 @@ impl Extractor<'_> {
         }
         let of_project = || matches!(project.symbol(module), resolver::Symbol::Module);
         let reached = match inst {
-            InstKind::SubscriptLoad { obj, .. } if matches!(held(*obj), Some(Val::Ref(h)) if h == "sys.modules") => {
-                true
-            }
+            InstKind::SubscriptLoad { .. } if is_sys_modules => true,
             InstKind::Import { .. } => {
                 self.cx
                     .import_target(span)

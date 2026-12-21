@@ -9,6 +9,7 @@
 use super::contracts::{Candidate, Entry, Seen, is_synthetic};
 use crate::imp_rules::{ImportPolicy, MAX_POLICY_PAIR_CHECKS};
 use crate::names_module_literally;
+use crate::selection::RuleSelection;
 use heki_effect::imports::{ImportGraph, ModuleRef, Target, Timing};
 use heki_effect::{ProjectDecls, ProjectIndex};
 use heki_env::{HekiConfig, ImportBoundaryRule, ImportExclusion, with_defaults};
@@ -42,6 +43,8 @@ pub(super) fn propose(
     index: &ProjectIndex,
     decls: &ProjectDecls,
     cfg: &HekiConfig,
+    selection: &RuleSelection,
+    root: &Path,
     apart: &FxHashSet<&Path>,
     test_modules: &FxHashSet<&str>,
 ) -> Vec<Candidate> {
@@ -73,14 +76,16 @@ pub(super) fn propose(
         by_root.entry(root.to_owned()).or_default().push(id);
     }
     let mut out = Vec::new();
-    for (root, mod_ids) in by_root {
+    for (pkg_root, mod_ids) in by_root {
         propose_for_package(
-            &root,
+            &pkg_root,
             &mod_ids,
             &graph,
             index,
             decls,
             cfg,
+            selection,
+            root,
             existing.as_ref(),
             &unsafe_wildcard_prefixes,
             &mut out,
@@ -97,6 +102,8 @@ fn propose_for_package(
     index: &ProjectIndex,
     decls: &ProjectDecls,
     cfg: &HekiConfig,
+    selection: &RuleSelection,
+    project_root: &Path,
     existing: Option<&ImportPolicy<'_>>,
     unsafe_wildcard_prefixes: &FxHashSet<String>,
     out: &mut Vec<Candidate>,
@@ -214,6 +221,8 @@ fn propose_for_package(
             index,
             decls,
             cfg,
+            selection,
+            project_root,
             existing,
             unsafe_wildcard_prefixes,
         ) {
@@ -314,6 +323,8 @@ fn propose_for_package(
             index,
             decls,
             cfg,
+            selection,
+            project_root,
             existing,
             unsafe_wildcard_prefixes,
         ) {
@@ -370,6 +381,8 @@ fn build_candidate(
     index: &ProjectIndex,
     decls: &ProjectDecls,
     cfg: &HekiConfig,
+    selection: &RuleSelection,
+    project_root: &Path,
     existing: Option<&ImportPolicy<'_>>,
     unsafe_wildcard_prefixes: &FxHashSet<String>,
 ) -> Option<Candidate> {
@@ -377,40 +390,41 @@ fn build_candidate(
     // list the positive production modules explicitly so no test `exclude` entries are needed
     // (satisfying `unused-allowances = "error"`) and unspellable test files never leak in.
     let mut importers: Vec<String> = Vec::new();
-    let mut lower_mod_names: Vec<&str> = Vec::new();
+    let mut lower_mods: Vec<(&str, &Path)> = Vec::new();
     for &s in lower_subs {
-        let mut names: Vec<&str> = sub_modules[s]
+        let mut mods: Vec<(&str, &Path)> = sub_modules[s]
             .iter()
             .filter_map(|&m| {
                 let name = graph.name(ModuleRef::Project(m));
+                let path = graph.path(m);
                 if unsafe_wildcard_prefixes.contains(&subpkgs[s])
                     && matches!(
-                        graph.path(m).file_name().and_then(|f| f.to_str()),
+                        path.file_name().and_then(|f| f.to_str()),
                         Some("__init__.py" | "__init__.pyi")
                     )
                     && index
                         .files
-                        .get(graph.path(m))
+                        .get(path)
                         .is_some_and(crate::unmatched::holds_no_code)
                 {
                     return None;
                 }
-                Some(name)
+                Some((name, path))
             })
             .collect();
-        names.sort_unstable();
-        names.dedup();
-        if names.is_empty() {
+        mods.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        mods.dedup_by(|a, b| a.0 == b.0);
+        if mods.is_empty() {
             continue;
         }
-        lower_mod_names.extend(names.iter().copied());
+        lower_mods.extend(mods.iter().copied());
         if unsafe_wildcard_prefixes.contains(&subpkgs[s]) {
-            importers.extend(names.into_iter().map(str::to_owned));
+            importers.extend(mods.into_iter().map(|(n, _)| n.to_owned()));
         } else {
             importers.push(format!("{}.*", subpkgs[s]));
         }
     }
-    if importers.is_empty() || lower_mod_names.is_empty() {
+    if importers.is_empty() || lower_mods.is_empty() {
         return None;
     }
 
@@ -451,9 +465,14 @@ fn build_candidate(
         cfg.import_boundaries_defaults.as_ref(),
     );
     let effective_policy = ImportPolicy::new(std::slice::from_ref(&probe_rule), decls)?;
-    let guarded_lower_names: Vec<&str> = lower_mod_names
+    let guarded_lower_names: Vec<&str> = lower_mods
         .into_iter()
-        .filter(|&imp| effective_policy.judges(imp))
+        .filter(|&(imp, path)| {
+            effective_policy.judges(imp)
+                && !selection
+                    .is_ignored_for("IMP201", &crate::project::rel_posix(path, project_root))
+        })
+        .map(|(imp, _)| imp)
         .collect();
     if guarded_lower_names.is_empty() {
         return None;

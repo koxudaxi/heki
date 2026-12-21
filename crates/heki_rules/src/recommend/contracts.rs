@@ -1005,7 +1005,7 @@ pub(super) fn generate(
     cfg: &HekiConfig,
     declared: &Declared,
     current: &RuleSelection,
-    (tests, apart): (&FxHashSet<&Path>, &FxHashSet<&Path>),
+    (tests, apart, root): (&FxHashSet<&Path>, &FxHashSet<&Path>, &Path),
 ) -> Generated {
     let ignored: Vec<ContractKind> = ContractKind::ALL
         .into_iter()
@@ -1099,6 +1099,8 @@ pub(super) fn generate(
             modules: &modules,
             test_modules: &test_modules,
             declared,
+            selection: current,
+            root,
         };
         let (candidates, off, blocking_covered) = walls.blocking(&on_event_loop);
         by_kind.insert(
@@ -1120,7 +1122,7 @@ pub(super) fn generate(
         environment_readers = readers;
     }
     if proposes(ContractKind::ImportBoundaries) {
-        let candidates = layers::propose(index, &decls, cfg, apart, &test_modules);
+        let candidates = layers::propose(index, &decls, cfg, current, root, apart, &test_modules);
         if !candidates.is_empty() {
             by_kind.insert((ContractKind::ImportBoundaries, None), candidates);
         }

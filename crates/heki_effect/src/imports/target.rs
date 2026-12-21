@@ -1,7 +1,17 @@
 //! Resolved targets of import sites and strict-hook view over [`ImportGraph`].
 
-use super::{ImportFailure, ImportGraph, ModuleRef};
+use super::{ImportFailure, ImportForm, ImportGraph, ModuleRef};
 use std::borrow::Cow;
+
+/// How a package `__getattr__` hook leaves a resolved submodule target open for strict checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum HookOpen {
+    /// The hook may intercept the import (or an earlier submodule import may bypass a plain hook).
+    Ambiguous,
+    /// A plain hook serves the name, but the package loads another project module before defining
+    /// the hook so imports running during package load still take the submodule.
+    BeforeHook,
+}
 
 /// Resolved targets of every module's import sites (`None` for a module left without facts), by
 /// module in the graph's order.
@@ -9,8 +19,8 @@ use std::borrow::Cow;
 pub struct ImportTargets {
     pub(super) externals: Vec<String>,
     pub(super) sites: Vec<Option<Vec<Target>>>,
-    /// `(module, site)` pairs whose submodule target may be intercepted by a package `__getattr__`.
-    pub(super) hook_open: Vec<(u32, usize)>,
+    /// `(module, site, kind)` entries where a package `__getattr__` hook leaves the target open.
+    pub(super) hook_open: Vec<(u32, usize, HookOpen)>,
 }
 
 /// What one import site loads ([`ImportGraph::target_with_hook`]).
@@ -60,24 +70,40 @@ impl Target {
 }
 
 impl ImportGraph<'_> {
+    /// Whether site `j` of module `m` targets a submodule whose package has a plain `__getattr__`
+    /// serving that name, defined after the package may load another project module.
+    pub fn hook_before(&self, m: u32, j: usize) -> bool {
+        self.hook_open.get(&(m, j)) == Some(&HookOpen::BeforeHook)
+    }
+
     /// What site `j` of module `m` loads with unproved package `__getattr__` hooks kept open:
     /// returns `PackageOrSubmodule` for nested packages or `Open` for the root package instead
     /// of assuming the submodule loads.
     pub fn strict_target(&self, m: u32, j: usize) -> Option<Cow<'_, Target>> {
-        let (_, target) = self.sites(m)?.get(j)?;
-        if !self.hook_open.contains(&(m, j)) {
+        let (site, target) = self.sites(m)?.get(j)?;
+        if self.hook_open.get(&(m, j)) != Some(&HookOpen::Ambiguous) {
             return Some(Cow::Borrowed(target));
         }
-        let Target::Module(ModuleRef::Project(sub)) = target else {
+        let Target::Module(ModuleRef::Project(id)) = target else {
             return Some(Cow::Borrowed(target));
         };
-        let sub_name = &self.modules[*sub as usize];
-        let open = sub_name
+        let mod_name = &self.modules[*id as usize];
+        // When `hook_gives` returned the package itself, an earlier `import pkg.sub` can still
+        // bind `sub` on `pkg.__dict__` and bypass `__getattr__`, so keep both alternatives open.
+        if let ImportForm::From(name) = &site.form
+            && self.module(&format!("{mod_name}.{name}")).is_some()
+        {
+            return Some(Cow::Owned(Target::PackageOrSubmodule {
+                package: ModuleRef::Project(*id),
+                submodule: format!("{mod_name}.{name}"),
+            }));
+        }
+        let open = mod_name
             .rsplit_once('.')
             .and_then(|(pkg, _)| self.module(pkg))
             .map_or(Target::Open, |pkg| Target::PackageOrSubmodule {
                 package: ModuleRef::Project(pkg),
-                submodule: sub_name.clone(),
+                submodule: mod_name.clone(),
             });
         Some(Cow::Owned(open))
     }

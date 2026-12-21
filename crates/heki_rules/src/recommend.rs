@@ -897,7 +897,7 @@ fn candidates(
         &env.cfg,
         &declared,
         current,
-        (&tests, &apart),
+        (&tests, &apart, &env.root),
     ))
 }
 

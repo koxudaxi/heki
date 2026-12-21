@@ -2,7 +2,7 @@
 //! `heki recommend` to check existing coverage and verify inherited defaults do not neutralize
 //! a proposed layer boundary.
 
-use super::{ImportContracts, Imported, Importer};
+use super::{ImportContracts, ImportPattern, Imported, Importer};
 use heki_effect::ProjectDecls;
 use heki_effect::imports::Timing;
 use heki_env::ImportBoundaryRule;
@@ -91,6 +91,22 @@ impl<'c> ImportPolicy<'c> {
         false
     }
 
+    /// Whether contract `c` has any named `allow-imports`, `relative-imports`, or `exclude`
+    /// entry for `importer` matching `from <imported> import <name>` when `imported` is forbidden.
+    fn allows_any_name(&self, c: usize, importer: &str, imported: &str) -> bool {
+        let contract = &self.contracts.contracts[c];
+        let prefix = format!("{imported}.");
+        let names_under = |p: &ImportPattern| match p {
+            ImportPattern::Name { module, .. } => module.is_match(imported),
+            ImportPattern::Module(part) if part.glob().is_some() => p.may_match_under(&prefix),
+            _ => false,
+        };
+        (contract.allowed.patterns.iter())
+            .chain(contract.relative.patterns.iter())
+            .any(names_under)
+            || !self.contracts.ignoring(c, importer, names_under).is_empty()
+    }
+
     /// Whether contract `c` covers every timing class that `effective_candidate` counts.
     fn covers_timings(&self, c: usize, effective_candidate: &Self) -> bool {
         let existing = &self.contracts.contracts[c];
@@ -132,9 +148,9 @@ impl<'c> ImportPolicy<'c> {
                     continue;
                 }
                 checked += 1;
-                let extra_named_allowance = self.contracts.allows_any_name(c, tgt)
+                let extra_named_allowance = self.allows_any_name(c, imp, tgt)
                     && !(0..effective_candidate.contracts.contracts.len())
-                        .any(|ec| effective_candidate.contracts.allows_any_name(ec, tgt));
+                        .any(|ec| effective_candidate.allows_any_name(ec, imp, tgt));
                 if !imp_judged || !self.contract_forbids(c, imp, tgt) || extra_named_allowance {
                     return Some(false);
                 }

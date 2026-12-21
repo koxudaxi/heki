@@ -384,7 +384,12 @@ fn a_read_through_an_import_name_the_module_may_bind_again_is_a_read() {
         let mut out: Vec<_> = (diags.iter())
             .filter(|d| d["path"].as_str().unwrap().ends_with(file))
             .map(|d| {
-                assert_eq!(d["certainty"], "heuristic", "{d}");
+                let expected_certainty = if file == "plain.py" && d["rule_code"] == "IMP201" {
+                    "exact"
+                } else {
+                    "heuristic"
+                };
+                assert_eq!(d["certainty"], expected_certainty, "{d}");
                 (
                     d["line"].as_u64().unwrap(),
                     d["column"].as_u64().unwrap(),

@@ -21,6 +21,7 @@ pub use handlers::ImportFailure;
 pub(crate) use handlers::ImportHandlers;
 pub use imported::{ImportedModule, ImportedModules, ImportedName, MAX_IMPORTED, STATEMENT};
 use loading::{AnnotationLoads, LoadReads, read_by_annotations};
+use target::HookOpen;
 pub use target::{ImportTargets, Target};
 
 use crate::resolver::{FromImport, ProjectDecls, loaded_module, resolve_relative_module};
@@ -1255,9 +1256,9 @@ pub struct ImportGraph<'i> {
     /// Per project module, whether it defines its `__getattr__` before its body can load a module
     /// of the project ([`ModuleImports::hook_comes_first`]); made at the first question.
     hook_first: Vec<OnceCell<bool>>,
-    /// `(module, site)` pairs whose submodule target may be intercepted by a package `__getattr__`
-    /// hook not proven to reject the imported name ([`Self::strict_target`]).
-    hook_open: FxHashSet<(u32, usize)>,
+    /// `(module, site)` entries where a package `__getattr__` hook leaves the target open
+    /// ([`Self::strict_target`], [`Self::hook_before`]).
+    hook_open: FxHashMap<(u32, usize), HookOpen>,
 }
 
 /// The submodule `from package import name` loads when `package` is a namespace package of the
@@ -1288,14 +1289,14 @@ impl<'i> ImportGraph<'i> {
         Self::assemble(
             files,
             Vec::new(),
-            FxHashSet::default(),
+            FxHashMap::default(),
             |graph, m, facts| {
                 resolves(&graph.modules[m]).then(|| {
                     (facts.sites.iter().enumerate())
                         .map(|(j, site)| {
                             let (target, hook_open) = graph.target_with_hook(site, decls);
-                            if hook_open {
-                                graph.hook_open.insert((m as u32, j));
+                            if let Some(kind) = hook_open {
+                                graph.hook_open.insert((m as u32, j), kind);
                             }
                             target
                         })
@@ -1311,7 +1312,11 @@ impl<'i> ImportGraph<'i> {
         files: impl IntoIterator<Item = &'i FileSummary>,
         targets: &ImportTargets,
     ) -> Self {
-        let hook_open = targets.hook_open.iter().copied().collect();
+        let hook_open = targets
+            .hook_open
+            .iter()
+            .map(|&(m, j, kind)| ((m, j), kind))
+            .collect();
         Self::assemble(files, targets.externals.clone(), hook_open, |_, m, _| {
             targets.sites[m].clone()
         })
@@ -1322,7 +1327,11 @@ impl<'i> ImportGraph<'i> {
         let sites = (self.sites.iter())
             .map(|sites| Some(sites.as_ref()?.iter().map(|(_, t)| t.clone()).collect()))
             .collect();
-        let mut hook_open: Vec<(u32, usize)> = self.hook_open.iter().copied().collect();
+        let mut hook_open: Vec<(u32, usize, HookOpen)> = self
+            .hook_open
+            .iter()
+            .map(|(&(m, j), &kind)| (m, j, kind))
+            .collect();
         hook_open.sort_unstable();
         ImportTargets {
             externals: self.externals.clone(),
@@ -1337,7 +1346,7 @@ impl<'i> ImportGraph<'i> {
     fn assemble(
         files: impl IntoIterator<Item = &'i FileSummary>,
         externals: Vec<String>,
-        hook_open: FxHashSet<(u32, usize)>,
+        hook_open: FxHashMap<(u32, usize), HookOpen>,
         mut resolve: impl FnMut(&mut Self, usize, &'i ModuleImports) -> Option<Vec<Target>>,
     ) -> Self {
         let mut files: Vec<&'i FileSummary> = files.into_iter().collect();
@@ -1409,11 +1418,14 @@ impl<'i> ImportGraph<'i> {
         graph
     }
 
-    /// What `site` loads, together with whether an unproved package `__getattr__` hook may
-    /// intercept a resolved submodule target (`hook_open`).
-    fn target_with_hook(&mut self, site: &ImportSite, decls: &ProjectDecls) -> (Target, bool) {
+    /// What `site` loads, together with how a package `__getattr__` hook leaves the target open.
+    fn target_with_hook(
+        &mut self,
+        site: &ImportSite,
+        decls: &ProjectDecls,
+    ) -> (Target, Option<HookOpen>) {
         let Answer::Known(named) = &site.modules else {
-            return (Target::Open, false);
+            return (Target::Open, None);
         };
         if let (ImportForm::From(name), [Named::Module(package)]) = (&site.form, &named[..])
             && package.is_empty()
@@ -1423,18 +1435,22 @@ impl<'i> ImportGraph<'i> {
                 FromImport::Submodule
                     if decls.holds_module(name) && !self.hook_gives(init, name, decls) =>
                 {
-                    (
-                        self.module_target(name, decls),
-                        decls.package_hook_may_serve(init, name),
-                    )
+                    let open = if decls.plain_hook_serves(init, name) {
+                        Some(HookOpen::BeforeHook)
+                    } else if decls.package_hook_may_serve(init, name) {
+                        Some(HookOpen::Ambiguous)
+                    } else {
+                        None
+                    };
+                    (self.module_target(name, decls), open)
                 }
-                _ => (Target::Open, false),
+                _ => (Target::Open, None),
             };
         }
         if let (ImportForm::From(name), [Named::Module(package)]) = (&site.form, &named[..])
             && let Some(submodule) = namespace_submodule(package, name, decls)
         {
-            return (self.module_target(&submodule, decls), false);
+            return (self.module_target(&submodule, decls), None);
         }
         let mut targets: Vec<Target> = named
             .iter()
@@ -1444,10 +1460,10 @@ impl<'i> ImportGraph<'i> {
             })
             .collect();
         match (&site.form, targets.len()) {
-            (_, 0) => (Target::Missing(String::new()), false),
+            (_, 0) => (Target::Missing(String::new()), None),
             (ImportForm::From(name), 1) => self.imported_from(targets.remove(0), name, decls),
-            (_, 1) => (targets.remove(0), false),
-            _ => (Target::AnyOf(targets), false),
+            (_, 1) => (targets.remove(0), None),
+            _ => (Target::AnyOf(targets), None),
         }
     }
 
@@ -1457,7 +1473,7 @@ impl<'i> ImportGraph<'i> {
         package: Target,
         name: &str,
         decls: &ProjectDecls,
-    ) -> (Target, bool) {
+    ) -> (Target, Option<HookOpen>) {
         match package {
             Target::Module(ModuleRef::Project(p)) => {
                 let package_name = self.modules[p as usize].clone();
@@ -1471,21 +1487,27 @@ impl<'i> ImportGraph<'i> {
                     FromImport::Submodule
                         if held && self.hook_gives(&package_name, name, decls) =>
                     {
-                        (package, false)
+                        (package, Some(HookOpen::Ambiguous))
                     }
-                    FromImport::Submodule if held => (
-                        self.module_target(&full, decls),
-                        decls.package_hook_may_serve(&package_name, name),
-                    ),
+                    FromImport::Submodule if held => {
+                        let open = if decls.plain_hook_serves(&package_name, name) {
+                            Some(HookOpen::BeforeHook)
+                        } else if decls.package_hook_may_serve(&package_name, name) {
+                            Some(HookOpen::Ambiguous)
+                        } else {
+                            None
+                        };
+                        (self.module_target(&full, decls), open)
+                    }
                     // A name the package binds nowhere is the submodule, which the project's
                     // files lack: Python finds it elsewhere (a compiled extension module) or
                     // not at all.
-                    FromImport::Submodule => (either(), false),
+                    FromImport::Submodule => (either(), None),
                     // The package binds the name to an object of the submodule after importing
                     // it (`from .parse import parse`): until its body has, the import loads the
                     // submodule and takes it, as it does while the package is still loading.
-                    FromImport::Open if held => (either(), false),
-                    FromImport::Attribute => (either(), false),
+                    FromImport::Open if held => (either(), None),
+                    FromImport::Attribute => (either(), None),
                     // The package binds the name again after importing the submodule under it
                     // (`try: from . import _speedups`, then `_speedups = None`): until the
                     // import has run, a `from` import of the name looks for the submodule.
@@ -1493,9 +1515,9 @@ impl<'i> ImportGraph<'i> {
                         if (decls.module(&package_name))
                             .is_some_and(|d| d.imports.get(name) == Some(&full)) =>
                     {
-                        (either(), false)
+                        (either(), None)
                     }
-                    FromImport::Open => (package, false),
+                    FromImport::Open => (package, None),
                 }
             }
             Target::Module(m @ ModuleRef::External(e)) => (
@@ -1503,9 +1525,9 @@ impl<'i> ImportGraph<'i> {
                     package: m,
                     submodule: format!("{}.{name}", self.externals[e as usize]),
                 },
-                false,
+                None,
             ),
-            other => (other, false),
+            other => (other, None),
         }
     }
 

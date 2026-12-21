@@ -11,12 +11,14 @@ use super::scopes::{
 use crate::census::ModuleUse;
 use crate::contracts::{Declared, Wall};
 use crate::names_module_literally;
+use crate::selection::RuleSelection;
 use heki_effect::{FuncKey, ProjectIndex};
 use heki_env::{EffectBoundaryRule, FunctionEntry, HekiConfig, ScopeEntry, with_defaults};
 use heki_kb::ExecEffectKind;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 /// The most outlier functions a token-concentrated effect boundary may exclude and surface.
 pub(super) const MAX_CONCENTRATED_OUTLIERS: usize = 3;
@@ -40,6 +42,8 @@ pub(super) struct Walls<'a> {
     pub(super) modules: &'a [&'a ModuleUse<'a>],
     pub(super) test_modules: &'a FxHashSet<&'a str>,
     pub(super) declared: &'a Declared,
+    pub(super) selection: &'a RuleSelection,
+    pub(super) root: &'a Path,
 }
 
 impl Wall {
@@ -380,67 +384,56 @@ impl<'a> Walls<'a> {
             forbid: vec![wall.forbid().to_owned()],
             ..EffectBoundaryRule::default()
         };
-        // Evaluate the effective boundary after inheriting `effect-boundaries-defaults` (e.g.
-        // default `exclude` entries) so neutralized candidates are discarded and counts reflect
-        // only functions the effective boundary actually guards.
-        let (guarded_fns, newly_guarded, effective_modules, unseen) = if self
-            .cfg
-            .effect_boundaries_defaults
-            .as_ref()
-            .is_some_and(|d| !d.exclude.is_empty())
-        {
-            let effective = with_defaults(&rule, self.cfg.effect_boundaries_defaults.as_ref());
-            let effective_scopes =
-                crate::eff_rules::BoundaryScopes::of(&effective, crate::mut_rules::Overrides::Off)
-                    .ok()?;
-            let eff_fns: Vec<&'a FuncKey> = guarded_fns
-                .into_iter()
-                .filter(|f| effective_scopes.hold(f))
-                .collect();
-            if eff_fns.len() < MIN_SCOPE_FUNCTIONS {
-                return None;
-            }
-            let eff_new = eff_fns
-                .iter()
-                .filter(|f| !blocking_covered.contains(*f) && !self.declared.bounds(wall, f))
-                .count();
-            if eff_new < MIN_SCOPE_FUNCTIONS {
-                return None;
-            }
-            let eff_fn_set: FxHashSet<&'a FuncKey> = eff_fns.iter().copied().collect();
-            let eff_seen = guarded_modules.iter().any(|m| {
-                m.functions
-                    .iter()
-                    .any(|f| eff_fn_set.contains(f) && m.unseen.binary_search(f).is_err())
-            });
-            if !eff_seen {
-                return None;
-            }
-            let eff_mods: BTreeSet<String> = eff_fns.iter().map(|f| f.module.clone()).collect();
-            let eff_unseen: BTreeSet<String> = guarded_modules
-                .iter()
-                .flat_map(|m| {
-                    m.unseen
-                        .iter()
-                        .filter(|f| !outlier_set.contains(*f) && effective_scopes.hold(f))
-                })
-                .map(|f| f.fqn())
-                .collect();
-            (eff_fns, eff_new, eff_mods, eff_unseen)
-        } else {
-            let mods: BTreeSet<String> = guarded_modules
-                .iter()
-                .map(|m| m.module.to_owned())
-                .collect();
-            // Include guarded module bodies in `unseen` so uncatalogued calls at module top level
-            // are disclosed alongside function calls.
-            let unseen: BTreeSet<String> = guarded_modules
-                .iter()
-                .flat_map(|m| m.unseen.iter().filter(|f| !outlier_set.contains(*f)))
-                .map(|f| f.fqn())
-                .collect();
-            (guarded_fns, newly_guarded, mods, unseen)
+        // Evaluate the effective boundary after inheriting `effect-boundaries-defaults` and
+        // applying both generated and inherited `exclude` entries plus `per-file-ignores`, so
+        // excluded or ignored functions are never counted as guarded evidence.
+        let effective = with_defaults(&rule, self.cfg.effect_boundaries_defaults.as_ref());
+        let effective_scopes =
+            crate::eff_rules::BoundaryScopes::of(&effective, crate::mut_rules::Overrides::Off)
+                .ok()?;
+        let eff201_ignored_mods: FxHashSet<&str> = guarded_modules
+            .iter()
+            .filter(|m| {
+                self.selection
+                    .is_ignored_for("EFF201", &crate::project::rel_posix(m.path, self.root))
+            })
+            .map(|m| m.module)
+            .collect();
+        let enforceable = |f: &FuncKey| {
+            effective_scopes.hold(f) && !eff201_ignored_mods.contains(f.module.as_str())
         };
+        let guarded_fns: Vec<&'a FuncKey> =
+            guarded_fns.into_iter().filter(|f| enforceable(f)).collect();
+        if guarded_fns.len() < MIN_SCOPE_FUNCTIONS {
+            return None;
+        }
+        let newly_guarded = guarded_fns
+            .iter()
+            .filter(|f| !blocking_covered.contains(*f) && !self.declared.bounds(wall, f))
+            .count();
+        if newly_guarded < MIN_SCOPE_FUNCTIONS {
+            return None;
+        }
+        let eff_fn_set: FxHashSet<&'a FuncKey> = guarded_fns.iter().copied().collect();
+        let eff_seen = guarded_modules.iter().any(|m| {
+            m.functions
+                .iter()
+                .any(|f| eff_fn_set.contains(f) && m.unseen.binary_search(f).is_err())
+        });
+        if !eff_seen {
+            return None;
+        }
+        let effective_modules: BTreeSet<String> =
+            guarded_fns.iter().map(|f| f.module.clone()).collect();
+        let unseen: BTreeSet<String> = guarded_modules
+            .iter()
+            .flat_map(|m| {
+                m.unseen
+                    .iter()
+                    .filter(|f| !outlier_set.contains(*f) && enforceable(f))
+            })
+            .map(|f| f.fqn())
+            .collect();
         let label = format!("{root} without {}", wall.without());
         Some((
             Candidate {

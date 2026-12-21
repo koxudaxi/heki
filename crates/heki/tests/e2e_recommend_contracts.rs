@@ -4046,4 +4046,85 @@ fn recommend_audits_unused_default_allowances_effective_excludes_imp202_selectio
             .any(|c| c["entry"]["forbid-imports"] == json!(["app.web.*"])),
         "named allow-imports exception must not suppress full layer ban: {r13:#}"
     );
+
+    // 11. Named `exclude` pair (`{ importer = "app.core.a", imported = "app.web.v.render" }`)
+    // does NOT suppress a full layer boundary either.
+    let p14 = Project::new("recommend_named_exclude_pair_does_not_cover_full_layer");
+    p14.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"named-excl\"\n\
+         importers = [\"app.core.*\"]\nforbid-imports = [\"app.web.*\"]\n\
+         exclude = [{ importer = \"app.core.a\", imported = \"app.web.v.render\" }]\n",
+    )
+    .write("app/__init__.py", "")
+    .write("app/core/__init__.py", "")
+    .write("app/core/a.py", "X = 1\n")
+    .write("app/web/__init__.py", "")
+    .write(
+        "app/web/v.py",
+        "from app.core.a import X\n\ndef render() -> int:\n    return X\n",
+    );
+    let r14 = recommend_json(&p14, &["--all"]);
+    assert!(
+        contracts_of(&r14, "import-boundaries")
+            .iter()
+            .any(|c| c["entry"]["forbid-imports"] == json!(["app.web.*"])),
+        "named exclude pair must not suppress full layer ban: {r14:#}"
+    );
+
+    // 12. `per-file-ignores` ignoring IMP201 on the lower layer or EFF201 on guarded modules
+    // prevents proposing unenforceable contracts; nested helpers inside an excluded outlier
+    // function are not counted as guarded evidence.
+    let p15 = Project::new("recommend_per_file_ignores_and_nested_outlier_helpers");
+    p15.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint.per-file-ignores]\n\
+         \"app/core/**\" = [\"IMP201\"]\n\"app/biz/**\" = [\"EFF201\"]\n",
+    )
+    .write("app/__init__.py", "")
+    .write("app/core/__init__.py", "")
+    .write("app/core/a.py", "X = 1\n")
+    .write("app/web/__init__.py", "")
+    .write("app/web/v.py", "from app.core.a import X\n")
+    .write("app/net/__init__.py", "")
+    .write(
+        "app/net/client.py",
+        "import requests\n\n\
+         def n1(): return requests.get(\"https://a\")\n\
+         def n2(): return requests.get(\"https://a\")\n\
+         def n3(): return requests.get(\"https://a\")\n\
+         def n4(): return requests.get(\"https://a\")\n\
+         def n5(): return requests.get(\"https://a\")\n\
+         def n6(): return requests.get(\"https://a\")\n\
+         def n7(): return requests.get(\"https://a\")\n\
+         def n8(): return requests.get(\"https://a\")\n\
+         def n9(): return requests.get(\"https://a\")\n\
+         def n10(): return requests.get(\"https://a\")\n",
+    )
+    .write("app/biz/__init__.py", "")
+    .write(
+        "app/biz/work.py",
+        "def w1(): return 1\ndef w2(): return 2\ndef w3(): return 3\n",
+    )
+    .write("app/legacy/__init__.py", "")
+    .write(
+        "app/legacy/old.py",
+        "import requests\n\n\
+         def old():\n\
+         \x20   def h1(): return 1\n\
+         \x20   def h2(): return 2\n\
+         \x20   def h3(): return 3\n\
+         \x20   return requests.get(\"https://a\"), h1(), h2(), h3()\n",
+    );
+    let r15 = recommend_json(&p15, &["--all"]);
+    assert!(
+        contracts_of(&r15, "import-boundaries").is_empty(),
+        "IMP201 per-file-ignores on lower layer must suppress layer boundary: {r15:#}"
+    );
+    assert!(
+        contracts_of(&r15, "effect-boundaries")
+            .iter()
+            .all(|c| c["entry"]["forbid"] != json!(["blocking-net"])),
+        "EFF201 per-file-ignores and excluded nested helpers must suppress blocking-net wall: {r15:#}"
+    );
 }
