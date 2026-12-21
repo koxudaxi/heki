@@ -42,6 +42,16 @@ impl Cap {
     fn has_heuristic(self) -> bool {
         self.count > self.exact
     }
+
+    /// Upper bound on how many copies of `need` can fit simultaneously in this group.
+    fn max_copies(self, need: Need) -> u64 {
+        let by_count = self.count / u64::from(need.count);
+        if need.exact == 0 {
+            by_count
+        } else {
+            by_count.min(self.exact / u64::from(need.exact))
+        }
+    }
 }
 
 /// Site requirement of one move-eligible regression. Invariant: `0 < count && exact <= count`.
@@ -271,12 +281,14 @@ fn pass_one(
     for d in (0..multi.len()).rev() {
         suffix_exact[d] = suffix_exact[d + 1] + u64::from(regs[multi[d]].need.exact);
     }
+    let run_len = compute_run_lengths(&multi, regs);
 
     let mut search = Search {
         regs,
         multi: &multi,
         units: &units,
         suffix_exact,
+        run_len,
         steps: 0,
         scratch: vec![Cap { count: 0, exact: 0 }; caps.len()],
         failed: HashSet::new(),
@@ -287,6 +299,17 @@ fn pass_one(
     search
         .run(&mut caps, rem_exact, &mut assignment)
         .then_some(assignment)
+}
+
+/// Length of the contiguous run of identical needs starting at each position in sorted `multi`.
+fn compute_run_lengths(multi: &[usize], regs: &[Reg<'_>]) -> Vec<u64> {
+    let mut run_len = vec![1u64; multi.len()];
+    for d in (0..multi.len().saturating_sub(1)).rev() {
+        if regs[multi[d]].need == regs[multi[d + 1]].need {
+            run_len[d] = run_len[d + 1] + 1;
+        }
+    }
+    run_len
 }
 
 /// Try to place `order` greedily (first-fit or best-fit, minimizing exact spill) and then cover
@@ -337,6 +360,7 @@ struct Search<'a, 'b> {
     multi: &'b [usize],
     units: &'b [usize],
     suffix_exact: Vec<u64>,
+    run_len: Vec<u64>,
     steps: usize,
     /// Single reusable buffer for canonicalizing `caps` before hashing failed states.
     scratch: Vec<Cap>,
@@ -352,6 +376,21 @@ struct Search<'a, 'b> {
 }
 
 impl Search<'_, '_> {
+    /// Return whether `caps` can jointly accommodate the contiguous run of identical demands
+    /// starting at `depth`. This is a sound necessary condition (never prunes a valid plan).
+    fn can_fit_run(&self, depth: usize, caps: &[Cap]) -> bool {
+        let need = self.regs[self.multi[depth]].need;
+        let required = self.run_len[depth];
+        let mut total = 0u64;
+        for &cap in caps {
+            total += cap.max_copies(need);
+            if total >= required {
+                return true;
+            }
+        }
+        false
+    }
+
     fn state_fingerprint(&mut self, depth: usize, caps: &[Cap]) -> (u64, u64) {
         self.scratch.copy_from_slice(caps);
         self.scratch.sort_unstable();
@@ -446,7 +485,7 @@ impl Search<'_, '_> {
     /// ascending `(exact_spill, group)` branching order, O(1) capacity deduplication, and bounded
     /// heap memory.
     fn run(&mut self, caps: &mut [Cap], rem_exact: u64, assignment: &mut [Option<usize>]) -> bool {
-        if rem_exact < self.suffix_exact[0] {
+        if rem_exact < self.suffix_exact[0] || !self.can_fit_run(0, caps) {
             return false;
         }
         let root_state = self.state_fingerprint(0, caps);
@@ -485,6 +524,11 @@ impl Search<'_, '_> {
                         // `rem_count >= unit_count` and `rem_exact >= unit_exact` guarantee
                         // `assign_units` succeeds at a leaf.
                         return assign_units(caps, self.units, self.regs, assignment);
+                    }
+                    if !self.can_fit_run(child_depth, caps) {
+                        assignment[idx] = None;
+                        caps[g] = prev;
+                        continue;
                     }
                     if self.steps >= MAX_SEARCH_STEPS {
                         return false;
@@ -1266,9 +1310,58 @@ mod tests {
     }
 
     #[test]
+    fn prunes_impossible_repeated_demand_run_before_refilling() {
+        let mut counts = BTreeMap::new();
+        let mut groups = BaselineGroups::default();
+        let mut idx = 0usize;
+        let mut add_pool = |count: u32, exact: u32| {
+            let group = format!("g{idx:03}");
+            let key = k("old.py", &format!("p{idx:03}"));
+            counts.insert(key.clone(), tally(count, count - exact));
+            groups
+                .reasons
+                .insert(group.clone(), format!("reason for {group}"));
+            groups.of.insert(key, group);
+            idx += 1;
+        };
+
+        for c in 27..=42u32 {
+            for e in 1..=16u32 {
+                add_pool(c, e);
+            }
+        }
+        add_pool(19, 3);
+        for e in 3..=14u32 {
+            add_pool(16, e);
+        }
+        add_pool(17, 2);
+
+        let mut current = BTreeMap::new();
+        for i in 0..256usize {
+            current.insert(k("new.py", &format!("a{i:03}")), tally(27, 26));
+        }
+        current.insert(k("new.py", "b000"), tally(17, 16));
+        for i in 0..13usize {
+            current.insert(k("new.py", &format!("c{i:03}")), tally(16, 13));
+        }
+
+        let base = RatchetBaseline {
+            counts,
+            version: BaselineVersion::V8,
+            written_by: None,
+            groups,
+            contracts: BTreeMap::new(),
+            families: Default::default(),
+        };
+        let cmp = base.compare(&current);
+        let moves = base.moves(&cmp, &current, &|_| true, &|_| true);
+        assert_all_satisfied(&base, &cmp, &moves);
+    }
+
+    #[test]
     fn bounded_candidate_pool_capacity_stays_within_budget() {
         let group_count = 4_096usize;
-        let reg_count = 8_193usize;
+        let reg_count = 8_192usize;
         let keys: Vec<BaselineKey> = (0..reg_count)
             .map(|i| k("new.py", &format!("r{i:04}")))
             .collect();
@@ -1292,11 +1385,13 @@ mod tests {
             .collect();
         let rem_exact = 0;
         let mut assignment = vec![None; reg_count];
+        let run_len = compute_run_lengths(&multi, &regs);
         let mut search = Search {
             regs: &regs,
             multi: &multi,
             units: &[],
             suffix_exact: vec![0; reg_count + 1],
+            run_len,
             steps: 0,
             scratch: vec![Cap { count: 0, exact: 0 }; group_count],
             failed: HashSet::new(),
@@ -1306,6 +1401,7 @@ mod tests {
         };
 
         assert!(!search.run(&mut caps, rem_exact, &mut assignment));
+        assert_eq!(search.steps, MAX_SEARCH_STEPS);
         assert!(search.cand_pool.capacity() <= MAX_SEARCH_STEPS * FRAME_BATCH_CAP);
     }
 }
