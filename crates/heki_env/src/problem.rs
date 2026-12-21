@@ -516,7 +516,145 @@ fn settings_in_files(
     if !explicit.is_empty() || setting.key.is_none() {
         return explicit;
     }
+    if let Some(ValuePath::Field(field)) = value_path
+        && let Some(value) = setting.value.as_deref()
+    {
+        let grouped = grouped_field_places(main, &docs, main_root, setting, entry, field, value);
+        if !grouped.is_empty() {
+            return grouped;
+        }
+    }
     collect(locate_defaults)
+}
+
+fn grouped_field_places(
+    main: &Path,
+    docs: &[(
+        PathBuf,
+        String,
+        ConfigLayout,
+        Option<toml_edit::Document<String>>,
+    )],
+    main_root: Option<&dyn toml_edit::TableLike>,
+    setting: &Setting,
+    entry: EntryMatch<'_>,
+    field: &str,
+    value: &str,
+) -> Vec<(PathBuf, (u32, u32))> {
+    let mut wanted: std::collections::HashMap<PathBuf, Vec<(u32, u32)>> =
+        std::collections::HashMap::new();
+    let mut order = Vec::new();
+    for (path, text, layout, doc) in docs {
+        let Some(root) = doc
+            .as_ref()
+            .and_then(|d| settings_root(d.as_table(), *layout))
+        else {
+            continue;
+        };
+        let positions = selector_table_positions(root, main_root, text, setting, entry);
+        if !positions.is_empty() {
+            order.push((path.clone(), positions.clone()));
+            wanted.insert(path.clone(), positions);
+        }
+    }
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let root = main.parent().unwrap_or(main);
+    let wanted_values: std::collections::HashSet<&str> = [value].into_iter().collect();
+    let Some(places) = TablePlaces::open(main, root, &wanted, &wanted_values) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (path, positions) in order {
+        for (line, column) in positions {
+            for nested in places.resolve(&path, line, column, field, value) {
+                out.push((nested.path.clone(), (nested.place.line, nested.column)));
+            }
+        }
+    }
+    out
+}
+
+fn selector_table_positions(
+    root: &dyn toml_edit::TableLike,
+    main_root: Option<&dyn toml_edit::TableLike>,
+    text: &str,
+    setting: &Setting,
+    entry: EntryMatch<'_>,
+) -> Vec<(u32, u32)> {
+    let mut tables = vec![root];
+    for part in setting.table.split('.').filter(|p| !p.is_empty()) {
+        tables = tables
+            .into_iter()
+            .filter_map(|t| t.get(part))
+            .flat_map(table_items)
+            .collect();
+    }
+    let defaults_key = format!("{}{}", setting.table, crate::defaults::SUFFIX);
+    let file_defaults = root
+        .get(&defaults_key)
+        .and_then(toml_edit::Item::as_table_like);
+    let main_defaults = main_root
+        .and_then(|r| r.get(&defaults_key))
+        .and_then(toml_edit::Item::as_table_like);
+    let mut positions = Vec::new();
+    for t in tables {
+        if !entry_matches(entry, &setting.table, t, file_defaults, main_defaults) {
+            continue;
+        }
+        let Some(key) = setting.key.as_deref() else {
+            continue;
+        };
+        let Some(item) = t.get(key) else {
+            continue;
+        };
+        collect_item_table_positions(item, text, &mut positions);
+    }
+    positions
+}
+
+fn collect_item_table_positions(item: &toml_edit::Item, text: &str, out: &mut Vec<(u32, u32)>) {
+    if let Some(arr) = item.as_array() {
+        for v in arr {
+            if let Some(t) = v.as_inline_table()
+                && let Some(span) = t.span()
+            {
+                out.push(line_column(text, span.start));
+            }
+        }
+    } else if let Some(tables) = item.as_array_of_tables() {
+        for t in tables {
+            if let Some(span) = t.span() {
+                out.push(line_column(text, span.start));
+            }
+        }
+    } else if let Some(t) = item.as_table()
+        && let Some(span) = t.span()
+    {
+        out.push(line_column(text, span.start));
+    }
+}
+
+fn entry_matches(
+    entry: EntryMatch<'_>,
+    table: &str,
+    t: &dyn toml_edit::TableLike,
+    file_defaults: Option<&dyn toml_edit::TableLike>,
+    main_defaults: Option<&dyn toml_edit::TableLike>,
+) -> bool {
+    let named = t.get("name").or_else(|| t.get("passed-to"));
+    let is_unnamed = named.is_none_or(|n| n.as_str() == Some(""));
+    match entry {
+        EntryMatch::Any => true,
+        EntryMatch::Exact(name) => named.map_or(Some(""), toml_edit::Item::as_str) == Some(name),
+        EntryMatch::Unnamed => is_unnamed,
+        EntryMatch::Derived(name) => {
+            is_unnamed
+                && table_derived_name(table, t, file_defaults, main_defaults).as_deref()
+                    == Some(name)
+        }
+    }
 }
 
 /// An entry of the configuration written in a form heki no longer reads, and how it is written
@@ -726,22 +864,7 @@ fn locate_in(
         .and_then(toml_edit::Item::as_table_like);
     tables
         .into_iter()
-        .filter(|t| {
-            let named = t.get("name").or_else(|| t.get("passed-to"));
-            let is_unnamed = named.is_none_or(|n| n.as_str() == Some(""));
-            match entry {
-                EntryMatch::Any => true,
-                EntryMatch::Exact(name) => {
-                    named.map_or(Some(""), toml_edit::Item::as_str) == Some(name)
-                }
-                EntryMatch::Unnamed => is_unnamed,
-                EntryMatch::Derived(name) => {
-                    is_unnamed
-                        && table_derived_name(table, *t, file_defaults, main_defaults).as_deref()
-                            == Some(name)
-                }
-            }
-        })
+        .filter(|t| entry_matches(entry, table, *t, file_defaults, main_defaults))
         .filter_map(|t| {
             let keys: Vec<&str> = t.iter().map(|(k, _)| k).collect();
             keys.into_iter()

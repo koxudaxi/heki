@@ -544,6 +544,20 @@ fn an_exclude_entry_read_two_ways_is_a_configuration_error() {
     let (code, stderr, _) = check_config(&p, &boundary(sibling), "concise");
     assert_eq!(code, 2, "{stderr}");
     assert!(stderr.starts_with("error: heki.toml:6:49: "), "{stderr}");
+    p.write(
+        "heki.toml",
+        "include = [\"contracts.toml\"]\n[lint]\nselect = [\"EFF201\"]\n[effect-boundaries-defaults]\nscopes = [{ modules = [\"shop.*\"], exclude = [\"shop.core\"] }]\n",
+    )
+    .write(
+        "contracts.toml",
+        "[groups]\nskip = [\"shop.core\"]\n[[effect-boundaries]]\nname = \"no-env\"\nforbid = [\"reads-environment\"]\nscopes = [{ modules = [\"shop.*\"], exclude = [\"@skip\"] }, \"shop.core\"]\n",
+    );
+    let (code, _, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.starts_with("error: contracts.toml:2:9: "),
+        "{stderr}"
+    );
 }
 
 #[test]

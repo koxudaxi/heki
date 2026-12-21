@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NestedPlace {
     pub path: PathBuf,
+    pub column: u32,
     pub place: EntryPlace,
 }
 
@@ -138,6 +139,7 @@ struct GroupLeaf {
     path: PathBuf,
     shown: String,
     line: u32,
+    column: u32,
     group: String,
 }
 
@@ -329,16 +331,14 @@ impl NodeBuilder<'_> {
             if self.wanted_values.contains(s)
                 && let Some(span) = value.span()
             {
+                let (line, column) = self.origin.starts.line_column(self.origin.text, span.start);
                 self.direct.push(GroupLeaf {
                     field: field.to_owned(),
                     text: s.to_owned(),
                     path: self.origin.path.to_path_buf(),
                     shown: self.origin.shown.to_owned(),
-                    line: self
-                        .origin
-                        .starts
-                        .line_column(self.origin.text, span.start)
-                        .0,
+                    line,
+                    column,
                     group: self.group.to_owned(),
                 });
             }
@@ -412,6 +412,7 @@ impl<'b> TableCollector<'_, 'b> {
             for leaf in &node.direct {
                 let place = NestedPlace {
                     path: leaf.path.clone(),
+                    column: leaf.column,
                     place: EntryPlace {
                         file: leaf.shown.clone(),
                         line: leaf.line,
@@ -454,15 +455,13 @@ impl<'b> TableCollector<'_, 'b> {
             if self.ctx.wanted_values.contains(s)
                 && let Some(span) = value.span()
             {
+                let (line, column) = self.origin.starts.line_column(self.origin.text, span.start);
                 let place = NestedPlace {
                     path: self.origin.path.to_path_buf(),
+                    column,
                     place: EntryPlace {
                         file: self.origin.shown.to_owned(),
-                        line: self
-                            .origin
-                            .starts
-                            .line_column(self.origin.text, span.start)
-                            .0,
+                        line,
                         group: None,
                         reason: None,
                     },
