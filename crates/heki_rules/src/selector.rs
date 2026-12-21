@@ -697,7 +697,10 @@ impl FunctionKeys {
     }
 
     fn uses_declarations(&self) -> bool {
-        !self.subclasses_of.is_empty() || !self.decorated_with.is_empty()
+        self.tests
+            || self.methods.is_some()
+            || !self.subclasses_of.is_empty()
+            || !self.decorated_with.is_empty()
     }
 
     /// Whether `key` of the table holds for the project function `func`.

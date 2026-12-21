@@ -2999,3 +2999,102 @@ fn selector_class_and_decorator_lists_are_compared_as_whole_predicates() {
     let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert!(rec["config"].get("src").is_none(), "{stdout}");
 }
+
+#[test]
+fn methods_and_tests_selectors_use_trial_declarations() {
+    let p = Project::new("init_methods_only_selector_src");
+    p.write(
+        "backend/helper.py",
+        "class C:\n    def run(self) -> int:\n        return 1\n",
+    );
+    p.write(
+        "backend/main.py",
+        "from helper import C\n\n\ndef go() -> int:\n    return C().run()\n",
+    );
+    p.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"methods\"\nscopes = [{ methods = \"run\" }]\nforbid = [\"blocking\"]\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let src = rec["config"]["src"]
+        .as_array()
+        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
+    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
+
+    let t = Project::new("init_tests_selector_src");
+    t.write("backend/helper.py", "def value() -> int:\n    return 1\n");
+    t.write(
+        "backend/tests/test_a.py",
+        "from helper import value\n\n\ndef test_ok() -> None:\n    assert value() == 1\n",
+    );
+    t.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"tests_only\"\nscopes = [\"<tests>\"]\nforbid = [\"blocking\"]\n",
+    );
+    let (code, stdout, stderr) = t.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let src = rec["config"]["src"]
+        .as_array()
+        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
+    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
+}
+
+#[test]
+fn partial_path_recommend_includes_left_out_decorator_reexport() {
+    let p = Project::new("init_partial_path_left_out_dec");
+    p.write("shared.py", "def mark(f):\n    return f\n");
+    p.write("backend/helper.py", "def value() -> int:\n    return 1\n");
+    p.write("backend/pkg/__init__.py", "");
+    p.write("backend/pkg/dec.py", "from shared import mark\n");
+    p.write("backend/pkg/sub/__init__.py", "");
+    p.write(
+        "backend/pkg/sub/user.py",
+        "from helper import value\nfrom ..dec import mark\n\n\n@mark\ndef work() -> int:\n    return value()\n",
+    );
+    p.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"dec\"\nscopes = [{ decorated-with = [\"backend.pkg.dec.mark\", \"shared.mark\"] }]\nforbid = [\"blocking\"]\n",
+    );
+    let (code, stdout, stderr) = p.heki(&[
+        "recommend",
+        "backend/pkg/sub",
+        "backend/helper.py",
+        "--output-format",
+        "json",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let src = rec["config"]["src"]
+        .as_array()
+        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
+    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
+}
+
+#[test]
+fn uniterated_generator_call_does_not_force_src_on_contracts_high() {
+    let p = Project::new("init_uniterated_gen_no_src");
+    p.write("backend/app/__init__.py", "");
+    p.write(
+        "backend/app/store.py",
+        "def count() -> int:\n    return 0\n",
+    );
+    p.write(
+        "helpers.py",
+        "from app.store import count\n\n\ndef gen():\n    yield count()\n",
+    );
+    p.write(
+        "pricing.py",
+        "from helpers import gen\n\n\ndef price_0():\n    return gen()\n\n\n\
+         def price_1() -> int:\n    return 1\n\n\ndef price_2() -> int:\n    return 2\n\n\n\
+         async def serve():\n    return price_0()\n",
+    );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high", "--no-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(config.contains("[[effect-boundaries]]"), "{config}");
+    assert!(config.contains("# src = [\"backend\"]"), "{config}");
+    assert_eq!(concise(&p).0, 0);
+}

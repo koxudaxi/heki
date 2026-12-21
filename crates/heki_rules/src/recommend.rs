@@ -839,29 +839,71 @@ fn under_source_roots(
     Ok((project, generated, decls, reaching_renamed))
 }
 
-/// Declarations of `project` re-parsed under `layout` without consuming `project`.
+/// Declarations of `project` (plus `left_out` files, if any) under `layout`, reusing already
+/// parsed project files whose module identity is unchanged.
 fn declarations_with_layout(
     project: &Project,
+    left_out: &[blind_spots::LeftOutFile],
     layout: &heki_effect::ModuleLayout,
 ) -> ProjectDeclarations {
     let env = &project.env;
-    let files: Vec<ParsedFile> = crate::par::each(project.files.iter().collect::<Vec<_>>(), |f| {
-        crate::project::ProjectFile::new(
-            &f.path,
-            f.rel.clone(),
-            f.source.clone(),
-            layout,
-            &env.cfg.test_files,
-        )
-        .parse(env.runtime)
-    })
+    let reparsed_project: Vec<ParsedFile> = crate::par::each(
+        project
+            .files
+            .iter()
+            .filter(|f| {
+                let (name, is_pkg) = crate::project::module_of(&f.rel, &f.path, layout);
+                name != f.module_name
+                    || is_pkg != f.is_package
+                    || layout.root_package.is_some() != f.root_package.is_some()
+            })
+            .collect::<Vec<_>>(),
+        |f| {
+            crate::project::ProjectFile::new(
+                &f.path,
+                f.rel.clone(),
+                f.source.clone(),
+                layout,
+                &env.cfg.test_files,
+            )
+            .parse(env.runtime)
+        },
+    )
     .into_iter()
     .filter_map(Result::ok)
     .collect();
+    let reparsed_left_out: Vec<ParsedFile> = crate::par::each(
+        left_out
+            .iter()
+            .filter_map(|file| file.read.as_ref())
+            .collect::<Vec<_>>(),
+        |facts| {
+            crate::project::ProjectFile::new(
+                &facts.path,
+                facts.rel.clone(),
+                facts.source.clone(),
+                layout,
+                &env.cfg.test_files,
+            )
+            .parse(env.runtime)
+        },
+    )
+    .into_iter()
+    .filter_map(Result::ok)
+    .collect();
+    let changed_paths: FxHashSet<&Path> =
+        reparsed_project.iter().map(|f| f.path.as_path()).collect();
+    let mut inputs: Vec<heki_effect::ModuleInput<'_>> = project
+        .files
+        .iter()
+        .filter(|f| !changed_paths.contains(f.path.as_path()))
+        .map(ParsedFile::input)
+        .collect();
+    inputs.extend(reparsed_project.iter().map(ParsedFile::input));
+    inputs.extend(reparsed_left_out.iter().map(ParsedFile::input));
     let unread: Vec<_> = (project.errors.iter())
         .map(|e| crate::project::unread_module(&e.path, &env.root, layout))
         .collect();
-    let inputs: Vec<_> = files.iter().map(ParsedFile::input).collect();
     heki_effect::project_declarations(&inputs, &unread, &env.kb)
         .with_data_directories(project.data_directories.clone())
 }
@@ -869,13 +911,27 @@ fn declarations_with_layout(
 fn contract_change_text(
     configured: &[crate::contracts::ConfiguredName<'_>],
     rows: &[(&str, &str, &[&str])],
-    decls_now: &heki_effect::ProjectDecls,
-    decls_then: Option<&heki_effect::ProjectDecls>,
+    decls: &heki_effect::ProjectDecls,
+    trial: Option<(
+        &Project,
+        &[blind_spots::LeftOutFile],
+        &heki_effect::ModuleLayout,
+    )>,
 ) -> Option<String> {
     let read = |p: &crate::DottedPattern, fqn: &str, q: &str| {
         (p.matches_def(fqn, q), p.names_within(fqn, q))
     };
-    crate::contracts::first_name_change(configured, rows, (decls_now, decls_then), false, read)
+    let (decls_now, decls_then) = match trial {
+        Some((project, left_out, layout)) => (
+            (!left_out.is_empty())
+                .then(|| declarations_with_layout(project, left_out, &project.env.layout)),
+            Some(declarations_with_layout(project, left_out, layout)),
+        ),
+        None => (None, None),
+    };
+    let now = decls_now.as_ref().map_or(decls, |d| &**d.decls());
+    let then = decls_then.as_ref().map(|d| &**d.decls());
+    crate::contracts::first_name_change(configured, rows, (now, then), false, read)
         .map(|change| change.describe())
 }
 

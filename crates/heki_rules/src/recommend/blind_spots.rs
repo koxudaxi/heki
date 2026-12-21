@@ -815,9 +815,9 @@ fn definitions(f: &ParsedFile) -> impl Iterator<Item = &str> {
 /// its definitions.
 #[derive(Debug)]
 pub struct LeftOutFacts {
-    path: PathBuf,
-    /// Relative to the project root, POSIX.
-    rel: String,
+    pub(super) path: PathBuf,
+    pub(super) rel: String,
+    pub(super) source: String,
     imports: Vec<ModuleImport>,
     names: Vec<String>,
 }
@@ -826,31 +826,30 @@ pub struct LeftOutFacts {
 #[derive(Debug)]
 pub struct LeftOutFile {
     path: PathBuf,
-    read: Option<LeftOutFacts>,
+    pub(super) read: Option<LeftOutFacts>,
 }
 
 impl LeftOutFile {
     pub(super) fn read<T, C>(project: &Project<T, C>, path: PathBuf) -> Self {
         let env = &project.env;
-        let read = heki_ast::read_source(&path)
-            .ok()
-            .and_then(|source| {
-                parse_source(
-                    &path,
-                    &env.root,
-                    source,
-                    &env.layout,
-                    env.runtime,
-                    &env.cfg.test_files,
-                )
-                .ok()
-            })
-            .map(|f| LeftOutFacts {
+        let read = heki_ast::read_source(&path).ok().and_then(|source| {
+            let f = parse_source(
+                &path,
+                &env.root,
+                source.clone(),
+                &env.layout,
+                env.runtime,
+                &env.cfg.test_files,
+            )
+            .ok()?;
+            Some(LeftOutFacts {
                 names: definitions(&f).map(str::to_owned).collect(),
                 imports: f.analysis.semantic.imports,
                 path: f.path,
                 rel: f.rel,
-            });
+                source,
+            })
+        });
         Self { path, read }
     }
 }
@@ -1116,6 +1115,7 @@ pub(super) fn source_roots(
     let trial = SourceRootTrial {
         project,
         decls,
+        left_out: left_out.unwrap_or_default(),
         tree: &tree,
         current: &current,
         ranked: &ranked,
@@ -1190,6 +1190,7 @@ pub(super) fn source_roots(
 struct SourceRootTrial<'t> {
     project: &'t Project,
     decls: &'t heki_effect::ProjectDecls,
+    left_out: &'t [LeftOutFile],
     tree: &'t [TreeFile<'t>],
     current: &'t Names,
     ranked: &'t [(String, Vec<Unresolved>)],
@@ -1321,25 +1322,18 @@ impl SourceRootTrial<'_> {
             .or_else(|| self.baseline_change(next))
     }
 
-    /// First contract name whose selection changes once files are named as `next` names them.
     fn contract_change(&self, prev: &Names, next: &Names, layout: &ModuleLayout) -> Option<String> {
         let uses_decls =
             !self.configured.is_empty() && crate::contracts::uses_declarations(self.configured);
-        let decls_then = uses_decls.then(|| super::declarations_with_layout(self.project, layout));
-        let defs: Vec<Vec<&str>> = self
-            .tree
-            .iter()
-            .enumerate()
-            .filter(|&(i, _)| uses_decls || prev.files[i].0 != next.files[i].0)
-            .map(|(_, f)| f.definitions())
-            .collect();
-        let rows: Vec<_> = (0..self.tree.len())
-            .filter(|&i| uses_decls || prev.files[i].0 != next.files[i].0)
+        let picked =
+            (0..self.tree.len()).filter(|&i| uses_decls || prev.files[i].0 != next.files[i].0);
+        let defs: Vec<_> = picked.clone().map(|i| self.tree[i].definitions()).collect();
+        let rows: Vec<_> = picked
             .zip(&defs)
-            .map(|(i, d)| (&*self.current.files[i].0, &*next.files[i].0, d.as_slice()))
+            .map(|(i, d)| (&*self.current.files[i].0, &*next.files[i].0, &d[..]))
             .collect();
-        let decls_after = decls_then.as_ref().map(|d| &**d.decls());
-        super::contract_change_text(self.configured, &rows, self.decls, decls_after)
+        let ctx = uses_decls.then_some((self.project, self.left_out, layout));
+        super::contract_change_text(self.configured, &rows, self.decls, ctx)
     }
 
     /// The first dotted name in an entry of the baseline that names a module `next` names

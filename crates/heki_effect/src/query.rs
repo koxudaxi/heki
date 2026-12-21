@@ -610,20 +610,27 @@ impl ProjectIndex {
         out
     }
 
-    /// Functions whose resolved calls, external accesses, or blind calls changed compared to
-    /// `before`, including their transitive callers and functions inside renamed modules.
+    /// Functions whose delivered execution reaches a function whose resolved calls, external
+    /// accesses, or blind calls changed compared to `before` (respecting generator and coroutine
+    /// delivery, matching `EFF201`).
     pub fn callers_with_changed_callees(
         &self,
         before: &FxHashMap<(std::path::PathBuf, String), u64>,
     ) -> Vec<FuncKey> {
         let after = self.resolved_callee_fingerprints();
-        let starts = self.func_files.iter().filter_map(|(func, path)| {
-            let key = (path.clone(), func.qualname.clone());
-            let prev = before.get(&key).copied().unwrap_or(0);
-            let next = after.get(&key).copied().unwrap_or(0);
-            (prev != next).then_some(func)
-        });
-        self.reaching_any(starts).into_iter().cloned().collect()
+        let starts: FxHashSet<&FuncKey> = self
+            .func_files
+            .iter()
+            .filter_map(|(func, path)| {
+                let key = (path.clone(), func.qualname.clone());
+                let prev = before.get(&key).copied().unwrap_or(0);
+                let next = after.get(&key).copied().unwrap_or(0);
+                (prev != next).then_some(func)
+            })
+            .collect();
+        self.functions_reaching("boundary source root reach", |func| starts.contains(func))
+            .into_iter()
+            .collect()
     }
 
     /// The functions whose calls reach one of `starts`, transitively, `starts` among them.
