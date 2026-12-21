@@ -1751,3 +1751,28 @@ fn invalid_targets_nested_in_exclusions_keep_their_location() {
         assert_eq!(json["error"]["column"], col, "{stdout}");
     }
 }
+
+#[test]
+fn inspect_contracts_preserves_non_target_key_locations() {
+    let p = Project::new("inspect_contracts_target_key");
+    p.write("app.py", "class Store:\n    data = {}\n");
+    let cases = [
+        (
+            "[[effect-boundaries]]\nscopes = [\"app\"]\nforbid-writes = [\"bad\"]\n",
+            (3, 18),
+        ),
+        (
+            "[[write-owners]]\ntargets = [\"app.Store.data\"]\nguarded-by = \"bad\"\n",
+            (3, 14),
+        ),
+    ];
+    for (config, (line, col)) in cases {
+        p.write("heki.toml", config);
+        let (code, stdout, stderr) = p.heki(&["inspect", "--contracts", "--output-format", "json"]);
+        assert_eq!(code, 2, "{stderr}");
+        let json: Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(json["error"]["path"], "heki.toml", "{stdout}");
+        assert_eq!(json["error"]["line"], line, "{stdout}");
+        assert_eq!(json["error"]["column"], col, "{stdout}");
+    }
+}

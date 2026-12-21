@@ -1829,15 +1829,9 @@ fn unmatched_attributes<'a>(
         };
         vec![(None, missing)]
     };
-    let section = context.split_once('.').map_or(context, |(kind, _)| kind);
-    let targets = parse_targets(
-        cx,
-        &names.classes,
-        std::slice::from_ref(entry),
-        section,
-        context,
-    );
-    let targets = targets?;
+    let section = context.strip_suffix(".targets").unwrap_or(context);
+    let one = std::slice::from_ref(entry);
+    let targets = parse_targets(cx, &names.classes, one, section, context)?;
     if let Some(ClassEntry::Table(classes)) = &table.classes
         && let Some(unselected) =
             TableSelector::new(classes, context)?.unmatched(cx, &names.classes, Subclasses::Covered)
@@ -2390,9 +2384,10 @@ fn glob_holder_named(
 fn judge_attribute<'a>(
     cx: &CheckContext<'a>,
     names: &mut ProjectNames<'a>,
-    (section, context): (&'static str, &'static str),
+    (_, context): (&'static str, &'static str),
     entry: &str,
 ) -> Result<Option<Missing>, RuleConfigError> {
+    let section = context.strip_suffix(".targets").unwrap_or(context);
     let names_class = |base: &str| {
         DottedPattern::new(base, context)
             .is_ok_and(|p| names.candidate_classes(base).any(|c| p.matches_class(c)))
