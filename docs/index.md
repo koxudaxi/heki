@@ -9,10 +9,7 @@ heki (壁, Japanese for "wall") is a static checker for Python, written in Rust.
 rules a project sets for its own code, such as which functions may commit a database transaction
 or which modules a package may import. It follows calls across files and never runs your code.
 
-`heki init --contracts high` enables `inline-suppressions = "report"` and up to three coarse
-`effect-boundaries` contracts the code already follows in `heki.toml` for you to review (use
-`heki recommend` or `--contracts all` for fine-grained ownership rules such as an attribute that
-only one module changes). Run
+`heki init --contracts high` enables the coarse boundaries the code already follows and inline-suppression auditing in `heki.toml` for you to review (see [Getting started](getting-started.md#set-up-a-repository-heki-init) for the preset details). Run
 `heki check` in CI and as a coding agent's last step, and a change that breaks a contract fails it,
 with the contract's message as the fix. Once `heki.toml` denies suppression comments, a new
 `# noqa` or `# type: ignore` fails it too.
@@ -53,9 +50,8 @@ message = "Commit only through UnitOfWork.commit()."
 [Contracts](contracts/index.md) describes every kind of contract.
 
 `heki recommend` (experimental) lists the contracts the code keeps today, with the evidence for
-each. `heki init --contracts high` sets `inline-suppressions = "report"` and enables up to three
-high-confidence coarse `effect-boundaries` contracts in `heki.toml`; fine-grained ownership
-candidates stay in `heki recommend` (or `--contracts all`).
+each. `heki init --contracts high` writes a lean `heki.toml` with coarse boundaries enabled and
+leaves fine-grained ownership candidates to `heki recommend`.
 
 A coding agent runs `heki check` once before it ends its turn, through a
 [Stop hook](coding-agents.md#a-stop-hook-for-claude-code) or the lines
@@ -73,7 +69,7 @@ it with no install, and it checks a 100,000-line project in a few seconds. Later
 and the files they reach.
 
 1. `uvx heki check` finds bugs that cross files, with no configuration. Its default rules report only [what heki establishes](precision.md#certifications) under its static Python model. Every report they gave on 378 packages and a holdout of 100 more was checked by hand, and none was false. So a report can fail CI, a commit, or a coding agent's turn.
-2. `uvx heki init --contracts high` writes `heki.toml` with `inline-suppressions = "report"` and up to three coarse `effect-boundaries` [walls](#walls-from-the-code) the code already keeps, plus a Ratchet baseline of today's reports, so that only new ones fail. Look over `heki.toml` before you commit it. Each wall is a decision once you keep it. Run `heki recommend` for fine-grained ownership candidates (or `--contracts all` to opt into all four kinds).
+2. `uvx heki init --contracts high` writes a lean `heki.toml` with coarse [walls](#walls-from-the-code) the code already keeps and a Ratchet baseline of today's reports, so that only new ones fail. Look over `heki.toml` before you commit it. Each wall is a decision once you keep it.
 
 A first run on mature code often reports nothing. `heki recommend` (experimental) then lists the rules, types, and contracts that fit the project, with the evidence for each. [Getting started](getting-started.md) reads a diagnostic and applies a fix, and `heki check --fix` rewrites code only when it proves that the results, the calls into other code, and the changes to shared objects stay the same ([Fixes](fixes.md)).
 

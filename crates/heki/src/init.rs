@@ -49,7 +49,8 @@ const MAX_COARSE_BOUNDARIES: usize = 3;
 /// What goes in the `[lint]` table `heki init` writes to audit inline suppressions.
 const INLINE_SUPPRESSIONS: &str = "\
 inline-suppressions = \"report\"
-# inline-suppressions = { deny = \"all\" }  # uncomment to also audit # noqa and # type: ignore
+# To also audit other tools' suppressions (e.g. # noqa: E501, # type: ignore), replace with:
+# inline-suppressions = { deny = \"all\" }
 ";
 /// How many of the reports a new baseline records the summary lists, those that fail a run
 /// first: as many as a reader takes in at once. `heki check --no-baseline` shows them all.
@@ -984,11 +985,15 @@ fn enableable(advice: &Advice, scope: ContractScope) -> Vec<(ContractKind, &Cont
 }
 
 /// How many fine-grained ownership candidates (`write-owners`, `read-owners`, `call-owners`)
-/// `heki recommend` found.
+/// `heki recommend` found across merged contract blocks.
 fn fine_grained_candidates(advice: &Advice) -> usize {
-    contract_tables(advice)
-        .filter(|(kind, _)| !is_coarse(*kind))
-        .count()
+    advice
+        .report
+        .contracts
+        .iter()
+        .filter(|contract| !is_coarse(contract.kind))
+        .map(|contract| contract.candidates)
+        .sum()
 }
 
 /// How many of `tables` there are of each kind, in their order: `2 write-owners, 1 read-owners`.

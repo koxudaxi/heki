@@ -97,8 +97,10 @@ functions, or a person adds the test module to the contract's allowed list.
 when that takes more than a second), and writes:
 
 - `heki.toml`, or a `[tool.heki]` table at the end of `pyproject.toml`, with `target-version`
-  from `requires-python` and `[lint]` setting `inline-suppressions = "report"` (with a commented
-  line showing `{ deny = "all" }` if you also want to audit `# noqa` and `# type: ignore`).
+  from `requires-python` and `[lint]` setting `inline-suppressions = "report"` (which reports
+  `# heki: ignore[...]`, bare `# noqa`, and `# noqa` lists naming heki rules, with a commented
+  example for replacing it with `{ deny = "all" }` to also audit other-tool-only lists such as
+  `# noqa: E501` and `# type: ignore`).
 - With `--contracts high` (experimental), up to three coarse `effect-boundaries` contracts
   `heki recommend` marks ready, enabled with their `message`. These are the coarse boundary
   contracts the code keeps with high confidence. Fine-grained ownership candidates

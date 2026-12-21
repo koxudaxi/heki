@@ -14,8 +14,8 @@ use std::process::Stdio;
 const BLOCKING: &str = "import time\n\nasync def handler():\n    time.sleep(1)\n";
 const DOCS: &str = "https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init";
 const HEADER: &str = "# heki settings: https://heki.koxudaxi.dev/configuration/\n";
-const LINT_SECTION: &str = "\n[lint]\ninline-suppressions = \"report\"\n# inline-suppressions = { deny = \"all\" }  # uncomment to also audit # noqa and # type: ignore\n";
-const PYPROJECT_LINT_SECTION: &str = "\n[tool.heki.lint]\ninline-suppressions = \"report\"\n# inline-suppressions = { deny = \"all\" }  # uncomment to also audit # noqa and # type: ignore\n";
+const LINT_SECTION: &str = "\n[lint]\ninline-suppressions = \"report\"\n# To also audit other tools' suppressions (e.g. # noqa: E501, # type: ignore), replace with:\n# inline-suppressions = { deny = \"all\" }\n";
+const PYPROJECT_LINT_SECTION: &str = "\n[tool.heki.lint]\ninline-suppressions = \"report\"\n# To also audit other tools' suppressions (e.g. # noqa: E501, # type: ignore), replace with:\n# inline-suppressions = { deny = \"all\" }\n";
 const NEXT: &str = "\nNext: `heki check`, and `heki recommend` for what else fits the project.\n";
 /// The help line of a question left open without a terminal, unless `--skill` or `--agents-md`
 /// is given: the command a coding agent's shell sets heki up with.
@@ -384,7 +384,7 @@ fn a_dry_run_writes_nothing() {
     assert_eq!(files(&p.dir), before);
     assert!(
         stdout.starts_with(&format!(
-            "--- a/heki.toml\n+++ b/heki.toml\n@@ -0,0 +1,6 @@\n+{HEADER}"
+            "--- a/heki.toml\n+++ b/heki.toml\n@@ -0,0 +1,7 @@\n+{HEADER}"
         )),
         "{stdout}"
     );
@@ -2204,6 +2204,18 @@ fn preexisting_heki_ignore_is_recorded_in_baseline_and_new_one_fails() {
     let (code, stdout) = concise(&p);
     assert_eq!(code, 1, "{stdout}");
     assert!(stdout.contains("inline-suppression"), "{stdout}");
+    // Following the comment to replace the active line with `{ deny = "all" }` parses cleanly and
+    // audits other tools' suppressions too.
+    let replaced = config.replace(
+        "inline-suppressions = \"report\"\n# To also audit other tools' suppressions (e.g. # noqa: E501, # type: ignore), replace with:\n# inline-suppressions = { deny = \"all\" }\n",
+        "inline-suppressions = { deny = \"all\" }\n",
+    );
+    assert_ne!(replaced, config);
+    p.write("heki.toml", &replaced);
+    let (code, stdout) = concise(&p);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("# noqa: E501"), "{stdout}");
+    assert!(stdout.contains("# type: ignore[assignment]"), "{stdout}");
 }
 
 #[test]
@@ -2227,20 +2239,23 @@ fn coarse_preset_keeps_only_effect_boundaries_up_to_three_and_omits_ownership_ta
     p.write("app/__init__.py", "");
     p.write(
         "app/models.py",
-        "class Order:\n    def __init__(self) -> None:\n        self.items: list[str] = []\n",
+        "class Order:\n    def __init__(self) -> None:\n        self.items: list[str] = []\n        self.tags: list[str] = []\n",
     );
-    p.write("app/store.py", "from app.models import Order\n\n\ndef add(o: Order, x: str) -> None:\n    o.items.append(x)\n");
+    p.write(
+        "app/store.py",
+        "from app.models import Order\n\n\ndef add(o: Order, x: str) -> None:\n    o.items.append(x)\n    o.tags.append(x)\n",
+    );
     p.write(
         "app/view.py",
-        "from app.models import Order\n\n\ndef count(o: Order) -> int:\n    return len(o.items)\n",
+        "from app.models import Order\n\n\ndef count(o: Order) -> int:\n    return len(o.items) + len(o.tags)\n",
     );
     p.write(
         "app/report.py",
-        "from app.models import Order\n\n\ndef first(o: Order) -> str:\n    return o.items[0]\n",
+        "from app.models import Order\n\n\ndef first(o: Order) -> str:\n    return o.items[0] + o.tags[0]\n",
     );
 
     // Commented (default) keeps only coarse `effect-boundaries` (at most 3) and omits
-    // fine-grained ownership tables.
+    // fine-grained ownership tables while counting merged candidates (2 attributes, 1 block).
     let (code, _, stderr) = p.heki(&["init", "--yes", "--no-baseline"]);
     assert_eq!(code, 0, "{stderr}");
     let commented = p.read("heki.toml");
@@ -2252,8 +2267,9 @@ fn coarse_preset_keeps_only_effect_boundaries_up_to_three_and_omits_ownership_ta
     );
     assert!(!commented.contains("write-owners"), "{commented}");
     assert!(
-        stderr
-            .contains("fine-grained ownership candidate(s): run `heki recommend` to inspect them."),
+        stderr.contains(
+            "heki recommend found 2 fine-grained ownership candidate(s): run `heki recommend` to inspect them."
+        ),
         "{stderr}"
     );
 
