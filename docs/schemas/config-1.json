@@ -5225,7 +5225,7 @@
         },
         "heuristic": {
           "default": false,
-          "description": "Whether the rules that run without their code or name being selected also show their\nheuristic reports (an `OPT` report whose rewrite is not proven). It runs no other rule.\nDefaults to `false`.",
+          "description": "Whether the rules that run without their code or name being selected also show their\nheuristic reports (an `EFF101` report of a call only some paths make). It runs no other rule.\nDefaults to `false`.",
           "type": "boolean"
         },
         "ignore": {

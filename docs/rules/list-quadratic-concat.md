@@ -2,13 +2,16 @@
 
 # list-quadratic-concat (OPT101)
 
-Family: Complexity Rewrites (OPT) · Exact · Default · Severity `warning` (slower code) · Safe fix (`--fix`)
+Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity `warning` (slower code) · Safe fix (`--fix`)
 
 Unconditionally profitable `list` quadratic concatenation (`x = x + [e]` -> `x.append(e)`).
 
 ## What it does
 Checks loops that grow a list by building a new one every iteration, `x = x + [e]`, and
 rewrites it to `x.append(e)` (`x.extend([...])` for several elements).
+
+Opt-in: it runs when `extend-select` names it, and `--fix` then applies its proven rewrites
+(`lint.unfixable` keeps them out).
 
 ## What a report states
 

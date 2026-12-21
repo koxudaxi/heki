@@ -107,8 +107,8 @@ declaration of the project's Python environment
 ([Library types](configuration.md#library-types-toolhekilibrary-types)) does not establish its
 targets: nothing pins the declaration, so a report resting on the call is heuristic. The same
 holds for every report, of any rule, made in a function whose analysis reads such a declaration,
-or that calls a project function that does: `heki check --fix` applies no `OPT` rewrite there by
-default. By default heki shows the exact reports of the default rules, which are all exact,
+or that calls a project function that does: `heki check --fix` leaves an `OPT101` or `OPT102`
+rewrite there to the author. By default heki shows the exact reports of the default rules, which are all exact,
 and every violation of a declared contract, the heuristic ones included.
 
 - A heuristic rule is opt-in or a contract rule. An opt-in rule runs when `select` or

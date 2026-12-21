@@ -3,7 +3,7 @@
 //!
 //! Reported: candidates that are not `Disproved`, are profitable, and have proven cost
 //! (`OptCandidate::is_reportable`). A diagnostic carries `fix` only when the rewrite is `Safe`;
-//! whether `--fix` applies it by default is the rule's `auto_fix_default` (`OPT101` / `OPT102`).
+//! whether it pays off for every input is the rule's `auto_fix_default` (`OPT101` / `OPT102`).
 //! A report whose rewrite is not `Safe` has a premise it did not establish, so it is heuristic
 //! whatever its rule's certainty (the proven reports are the rule's exact tier), and so
 //! is a size-dependent one over a loop whose trip count the data does not decide

@@ -451,7 +451,7 @@
           "$ref": "#/$defs/Activation"
         },
         "auto_fix_default": {
-          "description": "Whether `--fix` applies the rule's fix by default.",
+          "description": "Whether the rule's safe rewrite pays off for every input (an editor's preferred quick fix).",
           "type": "boolean"
         },
         "certainty": {

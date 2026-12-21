@@ -30,18 +30,14 @@ false ([Rule Precision](precision.md#certifications)). Without configuration, it
 - [`EFF103` (loop-db-query)](rules/loop-db-query.md)
 - [`EFF109` (lock-reacquired-while-held)](rules/lock-reacquired-while-held.md)
 - [`EFF116` (generator-never-iterated)](rules/generator-never-iterated.md)
-- [`DATA101` (loop-carried-concat)](rules/loop-carried-concat.md)
-- [`OPT101` (list-quadratic-concat)](rules/list-quadratic-concat.md)
-- [`OPT102` (set-dict-quadratic-merge)](rules/set-dict-quadratic-merge.md)
-- [`OPT113` (nested-loop-equijoin)](rules/nested-loop-equijoin.md)
 
 <!-- End of the generated default-rules. -->
 
 `MUT101`, `MUT111`, `DATA101`, and the `OPT` rules (`OPT101`, `OPT102`, `OPT103`, `OPT110`, `OPT111`,
 `OPT113`, `OPT120`, `OPT121`, `OPT130`) are exact too, but run only when `select` or `extend-select` names them (in `pyproject.toml` or on the command
-line, by code or name), and `--fix` then applies the proven rewrites of the seven with one (not
-`OPT103` or `OPT113`). `DATA101` and the `OPT` rules report slower code, not a bug, and the reports
-of the others were rarely harmful ([Rule Precision](precision.md)).
+line, by code or name), and `--fix` then applies the proven rewrites of the seven `OPT` rules
+with one (not `OPT103` or `OPT113`). `DATA101` and the `OPT` rules report slower code, not a bug,
+and the reports of the others were rarely harmful ([Rule Precision](precision.md)).
 
 A report of an exact rule that did not establish every premise of its claim, such as an `OPT`
 rewrite heki could not prove safe, is heuristic. A text run says how many heuristic rules and

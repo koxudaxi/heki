@@ -96,9 +96,9 @@ only the findings the baseline does not allow. Do not update the baseline to mak
 
 ## `--fix` leaves a reported rewrite
 
-`--fix` applies the rewrites heki proves safe of the rules that run. The size-dependent `OPT`
-rules, whose rewrites pay off only for large inputs, are opt-in: ask the user before selecting
-one, and list it in `lint.unfixable` to read its reports without rewriting the code.
+`--fix` applies the rewrites heki proves safe of the rules that run. The `OPT` rules report
+slower code and are opt-in, so no rewrite is applied until one is selected: ask the user before
+selecting one, and list it in `lint.unfixable` to read its reports without rewriting the code.
 
 ## `MUT103` warns that the snapshot does not exist
 

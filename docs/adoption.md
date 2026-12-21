@@ -1058,8 +1058,9 @@ exact ones that are not opt-in do ([Getting Started](getting-started.md#run-it) 
   exception. `MUT109` is now `MUT208` and the old code is no alias, so an entry with rule `MUT109`
   no longer matches: its report counts as a regression. Change `rule_code = "MUT109"` to
   `"MUT208"` in those entries, or record the baseline anew.
-- `heki check --fix` applied the proven fixes of `OPT101` and `OPT102` by default, as in 0.1,
-  until 0.35 ([From heki 0.35 and earlier](#from-heki-035-and-earlier)).
+- `heki check --fix` applies the proven fixes of `OPT101` and `OPT102` where the selection names
+  the rules: 0.1 applied them by default, as every release up to 0.35 did
+  ([From heki 0.35 and earlier](#from-heki-035-and-earlier)).
 
 ### From heki 0.2 and 0.3
 

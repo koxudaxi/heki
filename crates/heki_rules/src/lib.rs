@@ -150,7 +150,7 @@ pub struct RuleMeta {
     pub certainty: Certainty,
     pub activation: Activation,
     pub consequence: Consequence,
-    /// Whether `--fix` applies the rule's fix by default.
+    /// Whether the rule's safe rewrite pays off for every input (an editor's preferred quick fix).
     pub auto_fix_default: bool,
     /// A proven-safe rewrite that pays off with size: the rule is opt-in, and `--fix` applies the
     /// rewrite when a selection names the rule.
@@ -179,9 +179,9 @@ impl RuleMeta {
     }
 
     /// Whether the enabled rule shows its heuristic reports, the single heuristic reports of an
-    /// exact `Default` rule (an `OPT` report whose rewrite is not proven) or every report of
-    /// another rule: with `lint.heuristic` (`heuristic`), when `select` / `extend-select` names
-    /// its code or name (`named`), and always for an opt-in or contract rule.
+    /// exact `Default` rule (an `EFF101` report of a call only some paths make) or every report
+    /// of another rule: with `lint.heuristic` (`heuristic`), when `select` / `extend-select`
+    /// names its code or name (`named`), and always for an opt-in or contract rule.
     pub const fn shows_heuristic_reports(&self, named: bool, heuristic: bool) -> bool {
         match self.activation {
             Activation::Default => heuristic || named,
@@ -3631,8 +3631,8 @@ mod registry_tests {
 
     #[test]
     fn default_fix_is_safe_and_unconditional() {
-        // AGENTS.md, invariant 4: `heki check --fix` applies by default only the rewrites that
-        // are safe (no `unsafe_fix`) and pay off for every input (`Unconditional`).
+        // AGENTS.md, invariant 4: `auto_fix_default` marks only the rewrites that are safe
+        // (no `unsafe_fix`) and pay off for every input (`Unconditional`).
         for r in CORE_RULES {
             let unconditional = heki_soundness::OptRule::ALL.iter().any(|o| {
                 o.code() == r.code

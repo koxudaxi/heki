@@ -179,7 +179,7 @@ pub struct LintConfig {
     #[schemars(extend("default" = flags::RELAX_SLOWDOWN_IN_TESTS))]
     pub relax_slowdown_in_tests: Option<bool>,
     /// Whether the rules that run without their code or name being selected also show their
-    /// heuristic reports (an `OPT` report whose rewrite is not proven). It runs no other rule.
+    /// heuristic reports (an `EFF101` report of a call only some paths make). It runs no other rule.
     /// Defaults to `false`.
     #[schemars(extend("default" = false))]
     pub heuristic: Option<bool>,
