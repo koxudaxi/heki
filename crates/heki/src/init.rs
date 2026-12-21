@@ -248,7 +248,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         (analysis.as_ref()).map_or(errors.as_slice(), |a| a.project.errors.as_slice());
     problems.extend(failure::of_files(unread(written_errors)));
     let advice = (analysis.filter(|_| run_recommend))
-        .map(|analysis| advise(&root, analysis, baseline.as_ref().map(|b| &b.data)))
+        .map(|analysis| advise(&root, analysis))
         .transpose()?;
     let scope = match args.contracts {
         Some(InitContracts::All) => ContractScope::All,
@@ -495,7 +495,12 @@ fn summarize(plan: &Plan, args: &InitArgs, styles: &Stylesheet) {
             enabled: plan.enabled,
             scope: plan.scope,
         };
-        lines.extend(advice_lines(&shown_config, proposed, args));
+        lines.extend(advice_lines(
+            &shown_config,
+            proposed,
+            plan.baseline.is_some(),
+            args,
+        ));
     }
     let mut owned = vec![plan.file];
     if plan.baseline.is_some() {
@@ -866,28 +871,24 @@ impl Config<'_> {
             }
             None => (Vec::new(), Vec::new(), "", String::new()),
         };
-        // Root settings (including commented `src`) precede `[lint]` so uncommenting a root key
-        // never lands inside `[lint]`.
-        if !proposed_src.is_empty() {
-            let _ = write!(out, "\n{PROPOSED}{}", commented(proposed_src));
+        // Root settings (including commented `src`) and commented contracts precede `[lint]` so
+        // uncommenting a root key never lands inside `[lint]`, and `toml_edit` removes generated
+        // comments cleanly with `[tool.heki.lint]` on forced `pyproject.toml` updates.
+        if !proposed_src.is_empty() || !others.is_empty() {
+            let mut parts = Vec::new();
+            if !proposed_src.is_empty() {
+                parts.push(commented(proposed_src));
+            }
+            for (table, _) in others {
+                parts.push(commented(table));
+            }
+            let _ = write!(out, "\n{PROPOSED}{}", parts.join("\n"));
         }
         let _ = write!(out, "\n{lint_header}\n");
         if !proposed_lint.is_empty() {
             let _ = write!(out, "{}", commented(&proposed_lint));
         }
         let _ = write!(out, "{INLINE_SUPPRESSIONS}");
-        if !others.is_empty() {
-            let header = if proposed_src.is_empty() {
-                PROPOSED
-            } else {
-                ""
-            };
-            let parts: Vec<String> = others
-                .into_iter()
-                .map(|(table, _)| commented(table))
-                .collect();
-            let _ = write!(out, "\n{header}{}", parts.join("\n"));
-        }
         if !enabled.is_empty() {
             let tables: Vec<&str> = enabled.into_iter().map(|(table, _)| table).collect();
             let _ = write!(out, "\n{ENABLED}{}", tables.join("\n"));
@@ -1121,7 +1122,6 @@ struct NewBaseline {
     path: PathBuf,
     /// Whether a file is there now, which `--force` replaces.
     replaces: bool,
-    data: RatchetBaseline,
     text: String,
     entries: usize,
     reports: usize,
@@ -1147,14 +1147,11 @@ fn new_baseline(root: &Path, analysis: &Analysis) -> NewBaseline {
             ..d.clone()
         })
         .collect();
-    let text = baseline.to_toml_string();
-    let entries = baseline.counts.len();
     NewBaseline {
         replaces: path.exists(),
         path,
-        data: baseline,
-        text,
-        entries,
+        text: baseline.to_toml_string(),
+        entries: baseline.counts.len(),
         reports: diags.len(),
         listed,
     }
@@ -1293,7 +1290,7 @@ fn with_section(text: &str, force: bool, shown: &Path) -> Result<Option<String>>
 
 /// `heki recommend` on the analyzed project, as it runs with the configuration `heki init`
 /// writes.
-fn advise(root: &Path, analysis: Analysis, baseline: Option<&RatchetBaseline>) -> Result<Advice> {
+fn advise(root: &Path, analysis: Analysis) -> Result<Advice> {
     let paths = [root.to_path_buf()];
     let errors = shown_errors(&analysis.project.errors);
     let surroundings = Surroundings::read(&analysis.project, &shown_text)?;
@@ -1306,7 +1303,7 @@ fn advise(root: &Path, analysis: Analysis, baseline: Option<&RatchetBaseline>) -
         root: shown_dir(root),
         current: analysis.selection,
         snapshot: None,
-        baseline: baseline.cloned(),
+        baseline: None,
         paths: &paths,
         analyzed_paths: &paths,
         check_options: Vec::new(),
@@ -1327,7 +1324,12 @@ fn advise(root: &Path, analysis: Analysis, baseline: Option<&RatchetBaseline>) -
 /// What the summary says of the advice: the contracts enabled, where the other keys are, the
 /// contracts that could be enabled, and the exact type suggestions, which only `heki recommend`
 /// applies.
-fn advice_lines(shown_config: &str, proposed: Proposed<'_>, args: &InitArgs) -> Vec<String> {
+fn advice_lines(
+    shown_config: &str,
+    proposed: Proposed<'_>,
+    has_baseline: bool,
+    args: &InitArgs,
+) -> Vec<String> {
     let advice = proposed.advice;
     let ready = enableable(advice, proposed.scope);
     let fine_grained = fine_grained_candidates(advice);
@@ -1388,10 +1390,19 @@ fn advice_lines(shown_config: &str, proposed: Proposed<'_>, args: &InitArgs) -> 
         ));
     }
     if proposed.scope == ContractScope::Coarse && fine_grained > 0 {
-        lines.push(format!(
-            "heki recommend found {fine_grained} fine-grained ownership candidate(s): run \
-             `heki recommend` to inspect them."
-        ));
+        if has_baseline && proposed_src(advice).is_some() && !proposed.sets_src() {
+            lines.push(format!(
+                "heki recommend found {fine_grained} fine-grained ownership candidate(s) before \
+                 writing {BASELINE_FILE}: run `heki recommend` to inspect them (if \
+                 {BASELINE_FILE} blocks the proposed `src`, remove it temporarily or enable `src` \
+                 first)."
+            ));
+        } else {
+            lines.push(format!(
+                "heki recommend found {fine_grained} fine-grained ownership candidate(s): run \
+                 `heki recommend` to inspect them."
+            ));
+        }
     }
     let (exact, _) = advice.report.suggestions.totals();
     if exact > 0 {

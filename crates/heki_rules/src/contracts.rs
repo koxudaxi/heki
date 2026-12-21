@@ -1178,14 +1178,40 @@ pub(crate) struct ConfiguredName<'c> {
     /// The name without its item key or argument list, then the part of that before its last
     /// dot: the class or module holding a member ([`FunctionMatcher`], `parse_targets`).
     pub patterns: Vec<DottedPattern>,
+    /// True for `modules` entries inside selector tables, which match complete module names only.
+    pub module_only: bool,
+}
+
+impl ConfiguredName<'_> {
+    /// Returns `(definition, named_now)` when `pattern` names a renamed file differently as `now`
+    /// vs `then`.
+    pub(crate) fn name_change<'a, S: AsRef<str>>(
+        &self,
+        pattern: &DottedPattern,
+        now: &str,
+        then: &str,
+        definitions: &'a [S],
+        read: fn(&DottedPattern, &str, &str) -> (bool, bool),
+    ) -> Option<(&'a str, bool)> {
+        if self.module_only {
+            let was = pattern.matches_whole(now);
+            return (was != pattern.matches_whole(then)).then_some(("<module>", was));
+        }
+        let named = |module: &str, q: &str| read(pattern, &format!("{module}.{q}"), q);
+        definitions.iter().find_map(|q| {
+            let q = q.as_ref();
+            let (was, will) = (named(now, q), named(then, q));
+            (was != will).then_some((q, if was.0 == will.0 { was.1 } else { was.0 }))
+        })
+    }
 }
 
 /// Every name the contracts of `config` give project functions, classes, attributes, or modules
 /// by (effects and messages are no names).
 pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
-    /// An entry as written, with the pattern it reads as: a table of module names reads as
-    /// its module glob and its name ([`AttributeEntry::pattern`]).
-    type Named<'c> = (&'c str, &'c str);
+    /// An entry as written, the pattern it reads as, and whether it matches whole module names
+    /// only (`modules` inside a selector table).
+    type Named<'c> = (&'c str, &'c str, bool);
     fn add<'c>(
         out: &mut Vec<ConfiguredName<'c>>,
         kind: &'static str,
@@ -1194,39 +1220,45 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     ) {
         for (key, entries) in lists {
             let key = *key;
-            for &(text, pattern) in entries {
-                let base = split_item(pattern).map_or(pattern, |(base, _)| base);
-                let base = base.strip_suffix(ITEMS_ATTR).unwrap_or(base);
-                let holder = split_last_dot(base).map(|(holder, _)| holder);
-                let patterns = std::iter::once(base)
-                    .chain(holder)
-                    .filter_map(|p| DottedPattern::new(p, key).ok())
-                    .collect();
+            for &(text, pattern, module_only) in entries {
+                let patterns = if module_only {
+                    DottedPattern::new(pattern, key).into_iter().collect()
+                } else {
+                    let base = split_item(pattern).map_or(pattern, |(base, _)| base);
+                    let base = base.strip_suffix(ITEMS_ATTR).unwrap_or(base);
+                    let holder = split_last_dot(base).map(|(holder, _)| holder);
+                    std::iter::once(base)
+                        .chain(holder)
+                        .filter_map(|p| DottedPattern::new(p, key).ok())
+                        .collect()
+                };
                 out.push(ConfiguredName {
                     kind,
                     contract,
                     key,
                     text,
                     patterns,
+                    module_only,
                 });
             }
         }
     }
     fn texts(entries: &[String]) -> Vec<Named<'_>> {
-        entries.iter().map(|t| (t.as_str(), t.as_str())).collect()
+        entries
+            .iter()
+            .map(|t| (t.as_str(), t.as_str(), false))
+            .collect()
     }
     fn collect_function<'c>(entry: &'c FunctionEntry, out: &mut Vec<Named<'c>>) {
         match entry {
-            FunctionEntry::Pattern(text) => out.push((text.as_str(), text.as_str())),
+            FunctionEntry::Pattern(text) => out.push((text.as_str(), text.as_str(), false)),
             FunctionEntry::Table(table) => {
                 let text = entry.text();
-                for name in table
-                    .modules
-                    .iter()
-                    .chain(&table.subclasses_of)
-                    .chain(&table.decorated_with)
-                {
-                    out.push((text, name.as_str()));
+                for module in &table.modules {
+                    out.push((text, module.as_str(), true));
+                }
+                for name in table.subclasses_of.iter().chain(&table.decorated_with) {
+                    out.push((text, name.as_str(), false));
                 }
                 for excluded in &table.exclude {
                     collect_function(excluded, out);
@@ -1245,7 +1277,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     }
     fn targets(entries: &[AttributeEntry]) -> Vec<Named<'_>> {
         (entries.iter())
-            .filter_map(|e| Some((e.text(), e.pattern()?)))
+            .filter_map(|e| Some((e.text(), e.pattern()?, false)))
             .collect()
     }
     fn functions(entries: &[FunctionEntry]) -> Vec<Named<'_>> {
@@ -1257,15 +1289,14 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     }
     fn call_targets(entries: &[CallOwnerTarget]) -> Vec<Named<'_>> {
         (entries.iter())
-            .filter_map(CallOwnerTarget::pattern)
-            .map(|p| (p, p))
+            .filter_map(|e| Some((e.text(), e.pattern()?, false)))
             .collect()
     }
     // A selector table gives no single name.
     fn patterns(entries: &[ClassEntry]) -> Vec<Named<'_>> {
         (entries.iter())
             .filter(|e| matches!(e, ClassEntry::Pattern(_)))
-            .map(|e| (e.text(), e.text()))
+            .map(|e| (e.text(), e.text(), false))
             .collect()
     }
     let mut out = Vec::new();
@@ -1327,7 +1358,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     }
     for r in &config.walk_mirrors {
         let walks: Vec<Named<'_>> = (r.home.iter().chain(&r.mirrors))
-            .map(|e| (e.function(), e.function()))
+            .map(|e| (e.function(), e.function(), false))
             .collect();
         let lists = [("home", walks), ("ends-at", functions(&r.ends_at))];
         add(&mut out, "walk-mirrors", &r.name, &lists);

@@ -780,24 +780,21 @@ fn name_change<'a, S: AsRef<str>>(
     renamed: &'a [RenamedFile<S>],
     read: fn(&DottedPattern, &str, &str) -> (bool, bool),
 ) -> Option<NameChange<'a>> {
-    let named = |p: &DottedPattern, module: &str, q: &str| read(p, &format!("{module}.{q}"), q);
     for c in configured {
         for p in &c.patterns {
             for file in renamed {
                 let (now, then) = (file.now.as_ref(), file.then.as_ref());
-                let Some((q, was)) = (file.definitions.iter())
-                    .map(|q| (q.as_ref(), named(p, now, q.as_ref())))
-                    .find(|(q, was)| *was != named(p, then, q))
+                let Some((definition, named_now)) =
+                    c.name_change(p, now, then, &file.definitions, read)
                 else {
                     continue;
                 };
-                let will = named(p, then, q);
                 return Some(NameChange {
                     name: c,
                     now,
                     then,
-                    definition: q,
-                    named_now: if was.0 == will.0 { was.1 } else { was.0 },
+                    definition,
+                    named_now,
                 });
             }
         }

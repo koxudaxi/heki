@@ -2100,9 +2100,8 @@ fn src_stays_commented_out_with_the_contracts_unless_they_are_enabled() {
     assert!(stderr.contains(question), "{stderr}");
     let text = p.read("heki.toml");
     assert!(
-        text.contains(&format!(
-            "\n# src = [\"backend\"]\n{LINT_SECTION}\n# [[effect-boundaries]]\n"
-        )) && !text.contains(ENABLED),
+        text.contains("\n# src = [\"backend\"]\n\n# [[effect-boundaries]]\n")
+            && !text.contains(ENABLED),
         "{text}"
     );
     assert!(
@@ -2367,7 +2366,7 @@ fn table_scoped_effect_boundary_keeps_required_src() {
 }
 
 #[test]
-fn omitted_ownership_candidates_match_heki_recommend_with_written_baseline() {
+fn omitted_ownership_candidates_note_when_baseline_may_block_src() {
     let p = Project::new("init_baseline_consistent_recommend");
     let source = repo_root().join("tests/sample_service");
     for (rel, bytes) in files(&source) {
@@ -2382,31 +2381,96 @@ fn omitted_ownership_candidates_match_heki_recommend_with_written_baseline() {
     }
     p.write(
         "backend/other/users.py",
-        "from functools import cache\n\n\n@cache\ndef base_headers() -> dict[str, str]:\n    return {}\n\n\n\
-         def use() -> None:\n    h = base_headers()\n    h[\"x\"] = \"1\"\n",
+        "from functools import cache\n\n\n@cache\ndef base_headers(key: str) -> dict[str, str]:\n    return {key: \"v\"}\n\n\n\
+         def use() -> None:\n    h = base_headers(\"k\")\n    h[\"x\"] = \"1\"\n",
     );
     let (code, _, stderr) = p.heki(&["init", "--yes"]);
     assert_eq!(code, 0, "{stderr}");
-    let (_, rec_out, _) = p.heki(&["recommend", "--all", "--output-format", "json"]);
-    let rec: serde_json::Value = serde_json::from_str(&rec_out).unwrap();
-    let rec_ownership: usize = rec["contracts"]
+    let baseline = p.read("heki-baseline.toml");
+    assert!(
+        baseline.contains("backend.other.users.base_headers"),
+        "{baseline}"
+    );
+    assert!(
+        stderr.contains("before writing heki-baseline.toml"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn provisional_baseline_does_not_block_required_src_on_contracts_high() {
+    let p = backend_project("init_src_not_blocked_by_provisional_baseline");
+    p.write(
+        "backend/users.py",
+        "from functools import cache\n\n\n@cache\ndef base_headers(key: str) -> dict[str, str]:\n    return {key: \"v\"}\n\n\n\
+         def use() -> None:\n    h = base_headers(\"k\")\n    h[\"x\"] = \"1\"\n",
+    );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(config.contains("\nsrc = [\"backend\"]\n"), "{config}");
+    assert_eq!(concise(&p), (0, String::new()));
+    // The boundary catches a blocking call introduced through `config.env.load`.
+    p.write(
+        "backend/pricing.py",
+        "from config.env import load\n\n\ndef price_3() -> dict:\n    return load()\n",
+    );
+    let (code, stdout) = concise(&p);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("EFF201"), "{stdout}");
+}
+
+#[test]
+fn table_module_selector_matches_complete_module_names_only() {
+    let p = Project::new("init_module_selector_whole_match");
+    p.write("app/config/env.py", "X = 1\n");
+    p.write("backend/config/mod.py", "X = 1\n");
+    p.write(
+        "backend/main.py",
+        "from config.mod import X\n\n\ndef run() -> int:\n    return X\n",
+    );
+    p.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"env\"\nscopes = [{ modules = [\"*.config.env\"] }]\nforbid = [\"blocking\"]\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let src = rec["config"]["src"]
         .as_array()
-        .unwrap()
-        .iter()
-        .filter(|c| c["kind"] != "effect-boundaries")
-        .map(|c| c["candidates"].as_u64().unwrap() as usize)
-        .sum();
-    if rec_ownership == 0 {
-        assert!(
-            !stderr.contains("fine-grained ownership candidate(s)"),
-            "{stderr}\n{rec_out}"
-        );
-    } else {
-        assert!(
-            stderr.contains(&format!(
-                "heki recommend found {rec_ownership} fine-grained ownership candidate(s)"
-            )),
-            "{stderr}\n{rec_out}"
-        );
-    }
+        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
+    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
+}
+
+#[test]
+fn forced_pyproject_update_removes_stale_commented_contracts() {
+    let p = sample_service("init_pyproject_stale_comments");
+    p.write("app/admin.py", "def reset(o) -> None:\n    o.items = []\n");
+    let (code, _, stderr) = p.heki(&[
+        "init",
+        "--yes",
+        "--config",
+        "pyproject.toml",
+        "--contracts",
+        "all",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        p.read("pyproject.toml")
+            .contains("# [[tool.heki.write-owners]]"),
+        "{}",
+        p.read("pyproject.toml")
+    );
+    let (code, _, stderr) = p.heki(&[
+        "init",
+        "--yes",
+        "--force",
+        "--config",
+        "pyproject.toml",
+        "--contracts",
+        "high",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let after = p.read("pyproject.toml");
+    assert!(!after.contains("write-owners"), "{after}");
 }
