@@ -9,7 +9,8 @@ use anyhow::Result;
 use heki_diagnostics::Diagnostic;
 use heki_effect::resolver::{DeclKeys, DerivedPasses, KeyKind, ModuleDecls};
 use heki_effect::{
-    CacheFlow, CallSite, EffectSummary, ExternalAccess, FileSummary, FuncFlow, FuncKey, OptInTables,
+    CacheFlow, CallSite, CapacityName, CapacityOf, EffectSummary, ExternalAccess, FileSummary,
+    FuncFlow, FuncKey, OptInTables,
 };
 use heki_env::{CACHE_DIR_NAME, HekiConfig};
 use heki_kb::{EnvironmentReads, EnvironmentRows};
@@ -26,6 +27,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -34,11 +36,13 @@ use std::time::SystemTime;
 mod packed;
 pub(crate) mod restore;
 
+use packed::{decode_frame as decode, encode_frame as encode};
+
 /// The version of the format of the files in the cache, and the name of the folder that holds
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 13;
+const FORMAT_VERSION: u32 = 14;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -640,6 +644,7 @@ pub(crate) struct StoredSummary<'a> {
     flows: Cow<'a, FxHashMap<FuncKey, FuncFlow>>,
     cache_flows: Cow<'a, FxHashMap<FuncKey, Vec<CacheFlow>>>,
     external_accesses: Cow<'a, FxHashMap<FuncKey, Vec<ExternalAccess>>>,
+    named_capacities: Cow<'a, BTreeMap<CapacityName, CapacityOf>>,
     opt_in_tables: Option<Cow<'a, OptInTables>>,
 }
 
@@ -659,6 +664,7 @@ impl<'a> StoredSummary<'a> {
             flows,
             cache_flows,
             external_accesses,
+            named_capacities,
             opt_in_tables,
         } = summary;
         let mut local: Vec<_> = (local_functions.iter())
@@ -686,6 +692,7 @@ impl<'a> StoredSummary<'a> {
             flows: Cow::Borrowed(flows),
             cache_flows: Cow::Borrowed(cache_flows),
             external_accesses: Cow::Borrowed(external_accesses),
+            named_capacities: Cow::Borrowed(named_capacities),
             opt_in_tables: opt_in_tables.as_deref().map(Cow::Borrowed),
         }
     }
@@ -715,32 +722,10 @@ impl<'a> StoredSummary<'a> {
             flows: self.flows.into_owned(),
             cache_flows: self.cache_flows.into_owned(),
             external_accesses: self.external_accesses.into_owned(),
+            named_capacities: self.named_capacities.into_owned(),
             opt_in_tables: self.opt_in_tables.map(|t| Box::new(t.into_owned())),
         }
     }
-}
-
-/// `value` as an entry's body: MessagePack with fields and variants named by their positions
-/// ([`packed`]) in an LZ4 frame. The module and class names repeat within an entry. The encoding
-/// goes into the frame as it is made, a buffer at a time, so only the compressed body is held
-/// whole.
-fn encode(value: &impl Serialize) -> Option<Vec<u8>> {
-    use lz4_flex::frame::{BlockMode, BlockSize, FrameEncoder, FrameInfo};
-    // Each block refers back to the one before it, as one block over the whole body would.
-    let info = (FrameInfo::new().block_size(BlockSize::Max64KB)).block_mode(BlockMode::Linked);
-    let frame = FrameEncoder::with_frame_info(info, Vec::new());
-    let buffered = std::io::BufWriter::with_capacity(1 << 16, frame);
-    let frame = packed::write(buffered, value).ok()?.into_inner().ok()?;
-    frame.finish().ok()
-}
-
-/// The value [`encode`] wrote into `body`. The frame is decompressed whole first: reading the
-/// value from a slice costs less than reading it from the frame a few bytes at a time.
-fn decode<T: DeserializeOwned>(body: &[u8]) -> Option<T> {
-    use std::io::Read;
-    let mut bytes = Vec::with_capacity(body.len() * 4);
-    (lz4_flex::frame::FrameDecoder::new(body).read_to_end(&mut bytes)).ok()?;
-    rmp_serde::from_slice(&bytes).ok()
 }
 
 /// What the analysis of a project left besides its files' entries.

@@ -17,7 +17,7 @@
 //! not count.
 
 use crate::resolver::{
-    DeclKeys, ModuleDecls, ProjectDecls, TypeCtx, func_qualname, is_summarized_function,
+    DeclKeys, ModuleDecls, ProjectDecls, TypeCtx, Val, func_qualname, is_summarized_function,
     passed_var, self_aliases,
 };
 use crate::types::Ty;
@@ -25,13 +25,15 @@ use crate::{
     BoundCallee, CallHop, CallSite, ConstClass, EffectGuards, EffectSummary, FuncKey, ModuleInput,
     ProjectIndex, SiteRole, guards,
 };
-use heki_ir::walk::Answer;
+use heki_ir::walk::{Answer, Budget};
 use heki_ir::{BlockId, ConstLiteral, FnIndex, Inst, InstKind, IrFunction, PhiNode, VarId};
 use heki_kb::{ArgSlot, EffectiveEcosystemKb, ExecEffectKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::hash::Hash;
+use std::path::Path;
 use std::sync::Arc;
 
 /// What the code establishes about how many items a queue holds. The variants are ordered by
@@ -72,9 +74,163 @@ fn join(a: Option<Capacity>, b: Option<Capacity>) -> Option<Capacity> {
 /// A parameter of a function, by position.
 pub type ParamOf = (FuncKey, u8);
 
+/// A project attribute or module global whose resolved queue capacity is recorded once per file
+/// ([`crate::FileSummary::named_capacities`]), so each wait or hand-off carries only its name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CapacityName {
+    Attr(String, String),
+    Global(String),
+}
+
+/// Per-file table of resolved queue capacities for parameterized attributes and globals.
+pub(crate) type NamedCapacities = BTreeMap<CapacityName, CapacityOf>;
+
+/// Per-file collector for parameterized attribute/global queue capacities: keeps shared
+/// `Arc<CapacityOf>` handles in O(1) during summarization so widened or discarded reads never
+/// hash or clone large parameter sets, then prunes unreferenced entries and deduplicates only
+/// surviving file-summary capacities.
+#[derive(Debug, Default)]
+pub(crate) struct NamedCapacityCollector {
+    entries: FxHashMap<CapacityName, Arc<CapacityOf>>,
+}
+
+impl NamedCapacityCollector {
+    pub(crate) fn intern(&mut self, resolved: Arc<CapacityOf>, name: CapacityName) -> CapacityOf {
+        let budget = Budget::unmetered("heki_effect::capacity::NamedCapacityCollector::intern");
+        budget.take(1);
+        self.entries.entry(name.clone()).or_insert(resolved);
+        match name {
+            CapacityName::Attr(c, a) => CapacityOf {
+                attrs: BTreeSet::from([(c, a)]),
+                ..CapacityOf::default()
+            },
+            CapacityName::Global(g) => CapacityOf {
+                globals: BTreeSet::from([g]),
+                ..CapacityOf::default()
+            },
+        }
+    }
+
+    /// Expand named references in `cap` back to their parameter union when a phi crossed a
+    /// power-of-two size threshold (`>= 32`) from `prev_refs` and accumulated more distinct
+    /// multi-parameter names than the underlying parameters they cover.
+    pub(crate) fn collapse_if_smaller(&self, cap: &mut CapacityOf, prev_refs: usize) {
+        let refs = cap.attrs.len() + cap.globals.len();
+        if (prev_refs | 31).leading_zeros() <= (refs | 31).leading_zeros() {
+            return;
+        }
+        let mut expanded = CapacityOf {
+            fixed: cap.fixed,
+            params: cap.params.clone(),
+            ..CapacityOf::default()
+        };
+        for (c, a) in &cap.attrs {
+            if let Some(resolved) = self.entries.get(&CapacityName::Attr(c.clone(), a.clone())) {
+                expanded.join(resolved);
+            }
+        }
+        for g in &cap.globals {
+            if let Some(resolved) = self.entries.get(&CapacityName::Global(g.clone())) {
+                expanded.join(resolved);
+            }
+        }
+        if expanded.params.len() <= cap.params.len() + refs {
+            *cap = expanded;
+        }
+    }
+
+    /// Return only the named capacities still referenced by `file`'s surviving waits or queue
+    /// hand-offs, dropping entries whose values were widened to unknown or discarded, and
+    /// deduplicating distinct surviving names sharing an identical resolved capacity.
+    pub(crate) fn finish(self, file: &mut crate::FileSummary) -> NamedCapacities {
+        if self.entries.is_empty() {
+            return NamedCapacities::new();
+        }
+        let mut attrs: FxHashSet<(&str, &str)> = FxHashSet::default();
+        let mut globals: FxHashSet<&str> = FxHashSet::default();
+        let waits = file
+            .local_functions
+            .values()
+            .flat_map(|s| s.capacity_waits.iter().map(|w| &w.wait.capacity));
+        let sites = file.call_sites.iter().flat_map(site_capacities);
+        for c in waits.chain(sites) {
+            attrs.extend(c.attrs.iter().map(|(c, a)| (c.as_str(), a.as_str())));
+            globals.extend(c.globals.iter().map(String::as_str));
+        }
+        let mut kept: Vec<(CapacityName, Arc<CapacityOf>)> = self
+            .entries
+            .into_iter()
+            .filter(|(name, _)| match name {
+                CapacityName::Attr(c, a) => attrs.contains(&(c.as_str(), a.as_str())),
+                CapacityName::Global(g) => globals.contains(g.as_str()),
+            })
+            .collect();
+        if kept.is_empty() {
+            return NamedCapacities::new();
+        }
+        if kept.len() == 1 {
+            let (name, cap) = kept.pop().unwrap();
+            return NamedCapacities::from([(name, (*cap).clone())]);
+        }
+        kept.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let mut out = NamedCapacities::new();
+        let mut by_capacity: FxHashMap<&CapacityOf, CapacityName> = FxHashMap::default();
+        let mut remap: FxHashMap<CapacityName, CapacityName> = FxHashMap::default();
+        for (name, cap) in &kept {
+            if let Some(canonical) = by_capacity.get(cap.as_ref()) {
+                remap.insert(name.clone(), canonical.clone());
+            } else {
+                by_capacity.insert(cap.as_ref(), name.clone());
+                out.insert(name.clone(), (**cap).clone());
+            }
+        }
+        if !remap.is_empty() {
+            let rewrite = |c: &mut CapacityOf| {
+                let old_attrs = std::mem::take(&mut c.attrs)
+                    .into_iter()
+                    .map(|(cls, attr)| CapacityName::Attr(cls, attr));
+                let old_globals = std::mem::take(&mut c.globals)
+                    .into_iter()
+                    .map(CapacityName::Global);
+                for key in old_attrs.chain(old_globals) {
+                    match remap.get(&key).unwrap_or(&key) {
+                        CapacityName::Attr(cls, attr) => {
+                            c.attrs.insert((cls.clone(), attr.clone()));
+                        }
+                        CapacityName::Global(g) => {
+                            c.globals.insert(g.clone());
+                        }
+                    }
+                }
+            };
+            for s in file.local_functions.values_mut() {
+                if !s.capacity_waits.is_empty() {
+                    for w in &mut Arc::make_mut(s).capacity_waits {
+                        rewrite(&mut w.wait.capacity);
+                    }
+                }
+            }
+            for q in file
+                .call_sites
+                .iter_mut()
+                .filter_map(|s| s.queues.as_deref_mut())
+            {
+                if let Some(w) = &mut q.while_full {
+                    rewrite(&mut w.capacity);
+                }
+                for (_, _, c) in &mut q.handed {
+                    rewrite(c);
+                }
+            }
+        }
+        out
+    }
+}
+
 /// What a value gives a queue, path by path: what the code fixes, and the project facts it
-/// takes the rest from. A summary's values name parameters only; the declarations' name the
-/// attributes and globals they store too, which the declarations resolve.
+/// takes the rest from. A summary's values name parameters, or attributes and globals whose
+/// resolved capacities live in [`crate::FileSummary::named_capacities`]; the declarations' name
+/// attributes and globals directly, which the declarations resolve.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CapacityOf {
     /// The join of what the code fixes (`None`: nothing, such as only `None`).
@@ -123,9 +279,17 @@ impl CapacityOf {
         let open = !(self.params.is_empty() && self.attrs.is_empty() && self.globals.is_empty());
         (self.is_unknown() || !open).then_some(self.fixed)
     }
+    /// The sole parameter of `key` that can make `c` bounded (when `c` fixes nothing bounded and
+    /// names no other parameter, attribute, or global).
+    pub(crate) fn own_param(&self, key: &FuncKey) -> Option<u8> {
+        if !self.attrs.is_empty() || !self.globals.is_empty() || self.params.len() != 1 {
+            return None;
+        }
+        let (f, p) = self.params.iter().next()?;
+        (matches!(self.fixed, None | Some(Answer::Known(Bound::Unbounded))) && f == key)
+            .then_some(*p)
+    }
 }
-
-/// The blocking effects of a call that waits only while its receiver, a queue, is full
 /// (`heki_kb::EcosystemEntry::waits_while_full`), with the capacity of the receiver, which the
 /// project decides ([`SiteQueues::while_full`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,6 +374,8 @@ pub(crate) struct ValueCapacity<'c, 'a> {
     pub queue_params: u64,
     pub in_decls: bool,
     pub walks: &'c RefCell<Walks>,
+    /// Per-file table recording resolved parameterized attribute/global capacities once.
+    pub named: Option<&'c RefCell<NamedCapacityCollector>>,
 }
 
 /// One value of a walk in progress (Tarjan's algorithm over what values come from): its
@@ -221,6 +387,48 @@ struct Visit {
     on_stack: bool,
     own: Walked,
     sources: Vec<VarId>,
+}
+
+/// Walk `var` in summary extraction mode, resolving attributes and globals through the project
+/// declarations and recording parameterized names once per file.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn walk_summary<'a>(
+    cx: &TypeCtx<'a>,
+    f: &'a IrFunction,
+    key: &FuncKey,
+    defs: &FxHashMap<VarId, &'a Inst>,
+    phis: &FxHashMap<VarId, (BlockId, &'a PhiNode)>,
+    ints: &OnceCell<FnIndex<'a>>,
+    self_vars: &FxHashSet<VarId>,
+    types: &FxHashMap<VarId, Val>,
+    walks: &RefCell<Walks>,
+    named: Option<&RefCell<NamedCapacityCollector>>,
+    var: VarId,
+) -> Walked {
+    let owner = cx.owner_fqn(f);
+    let class_of = |v: VarId| {
+        if self_vars.contains(&v) {
+            return owner.clone();
+        }
+        match types.get(&v) {
+            Some(Val::Inst(c, _)) if cx.project.is_project_class(c) => Some(c.clone()),
+            _ => None,
+        }
+    };
+    ValueCapacity {
+        cx,
+        f,
+        key,
+        defs,
+        phis,
+        ints,
+        class_of: &class_of,
+        queue_params: u64::MAX,
+        in_decls: false,
+        walks,
+        named,
+    }
+    .walk(var)
 }
 
 impl<'c, 'a> ValueCapacity<'c, 'a> {
@@ -268,12 +476,20 @@ impl<'c, 'a> ValueCapacity<'c, 'a> {
                 let members = stack.split_off(at);
                 let mut walks = self.walks.borrow_mut();
                 let mut out = Walked::default();
+                let mut max_source_refs = 0usize;
                 for m in &members {
                     let visit = &visits[m];
                     out.join(&visit.own);
                     for w in visit.sources.iter().filter_map(|w| walks.get(w)) {
+                        max_source_refs =
+                            max_source_refs.max(w.capacity.attrs.len() + w.capacity.globals.len());
                         out.join(w);
                     }
+                }
+                if let Some(named) = self.named {
+                    named
+                        .borrow()
+                        .collapse_if_smaller(&mut out.capacity, max_source_refs);
                 }
                 for m in members {
                     visits.get_mut(&m).expect("a visited value").on_stack = false;
@@ -416,7 +632,11 @@ impl<'c, 'a> ValueCapacity<'c, 'a> {
                 ..Walked::of(named)
             }
         } else {
-            Walked::of(self.cx.project.attr_capacity(&class, attr))
+            let class = self.cx.project.canonical(&class);
+            let resolved = self.cx.project.attr_capacity(&class, attr);
+            Walked::of(
+                self.named_or_inline(resolved, || CapacityName::Attr(class, attr.to_owned())),
+            )
         }
     }
 
@@ -431,8 +651,28 @@ impl<'c, 'a> ValueCapacity<'c, 'a> {
                 ..Walked::of(named)
             }
         } else {
-            Walked::of(self.cx.project.global_capacity(&fqn))
+            let fqn = self.cx.project.canonical(&fqn);
+            let resolved = self.cx.project.global_capacity(&fqn);
+            Walked::of(self.named_or_inline(resolved, || CapacityName::Global(fqn)))
         }
+    }
+
+    /// Return `resolved` inline when it depends on at most `INLINE_PARAM_LIMIT` parameters (so
+    /// small overlapping combinations collapse into their parameter union instead of multiplying
+    /// distinct named references); otherwise intern once per file through
+    /// [`NamedCapacityCollector`].
+    fn named_or_inline(
+        &self,
+        resolved: Arc<CapacityOf>,
+        name: impl FnOnce() -> CapacityName,
+    ) -> CapacityOf {
+        const INLINE_PARAM_LIMIT: usize = 16;
+        if resolved.params.len() > INLINE_PARAM_LIMIT
+            && let Some(named) = self.named
+        {
+            return named.borrow_mut().intern(resolved, name());
+        }
+        (*resolved).clone()
     }
 
     /// The `bounded_by` argument of the catalogued queue class named `fqn`.
@@ -512,14 +752,50 @@ pub(crate) fn is_queue_class(kb: &EffectiveEcosystemKb, class: &str) -> bool {
 
 // ----------------------------------------------------------------------------- the project
 
-/// What the project callers bind to the parameters the index's waits name, over every call
-/// site: the join of the arguments, unknown when a call binds the parameter to something heki
-/// cannot see or when the function has no project caller.
+/// A node in the project queue-capacity dependency graph: a function parameter, a class
+/// attribute, or a module global.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum CapacityKey {
+    Param(FuncKey, u8),
+    Attr(String, String),
+    Global(String),
+}
+
+impl CapacityKey {
+    fn from_name(name: &CapacityName) -> Self {
+        match name {
+            CapacityName::Attr(c, a) => Self::Attr(c.clone(), a.clone()),
+            CapacityName::Global(g) => Self::Global(g.clone()),
+        }
+    }
+}
+
+/// What the project callers bind to the parameters, attributes, and globals the index's waits
+/// name, over every call site and per-file named capacity: the join of the arguments, unknown
+/// when a call binds a parameter to something heki cannot see or when the function has no project
+/// caller.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ParamCapacities {
-    values: FxHashMap<ParamOf, Capacity>,
+    params: FxHashMap<ParamOf, Capacity>,
+    attrs: FxHashMap<(String, String), Capacity>,
+    globals: FxHashMap<String, Capacity>,
     /// The functions a parameter of which is asked about: what a call of one binds counts.
     asked: FxHashSet<FuncKey>,
+}
+
+/// The parameters, attributes, and globals whose resolved capacities changed between two
+/// [`ParamCapacities`] tables.
+#[derive(Debug, Default)]
+pub(crate) struct ChangedCapacities {
+    params: FxHashSet<ParamOf>,
+    attrs: FxHashSet<(String, String)>,
+    globals: FxHashSet<String>,
+}
+
+impl ChangedCapacities {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.params.is_empty() && self.attrs.is_empty() && self.globals.is_empty()
+    }
 }
 
 /// What `site` binds to parameter `p` of its callee `bc`: unknown unless it binds it exactly
@@ -543,86 +819,176 @@ pub(crate) fn bound_capacity(site: &CallSite, bc: &BoundCallee, p: usize) -> Cap
     }
 }
 
-/// The join of what `c` fixes and what `value` gives its parameters (`None`: no queue). A value
-/// still naming an attribute or a global, which only declarations hold, is not known.
-fn resolve_with(c: &CapacityOf, value: impl Fn(&ParamOf) -> Option<Capacity>) -> Option<Capacity> {
-    let named = (!c.attrs.is_empty() || !c.globals.is_empty()).then_some(Answer::Open);
-    c.params.iter().map(value).fold(join(c.fixed, named), join)
+fn collect_keys(c: &CapacityOf, out: &mut FxHashSet<CapacityKey>) {
+    for (f, i) in &c.params {
+        out.insert(CapacityKey::Param(f.clone(), *i));
+    }
+    for (cls, attr) in &c.attrs {
+        out.insert(CapacityKey::Attr(cls.clone(), attr.clone()));
+    }
+    for g in &c.globals {
+        out.insert(CapacityKey::Global(g.clone()));
+    }
+}
+
+fn diff_map<K: Clone + Eq + Hash>(
+    a: &FxHashMap<K, Capacity>,
+    b: &FxHashMap<K, Capacity>,
+) -> FxHashSet<K> {
+    let mut out = FxHashSet::default();
+    for (k, v) in a {
+        if b.get(k) != Some(v) {
+            out.insert(k.clone());
+        }
+    }
+    for (k, v) in b {
+        if a.get(k) != Some(v) {
+            out.insert(k.clone());
+        }
+    }
+    out
 }
 
 impl ParamCapacities {
-    /// The capacities of every parameter the index's waits name, and of the parameters the
-    /// queues calls hand on name: the latter are all the parameters a call's binding can name,
-    /// so one pass over the calls finds every source.
+    /// The capacities of every parameter, attribute, and global the index's waits, call
+    /// hand-offs, and per-file named capacities reference. Each key merges its sources into one
+    /// [`CapacityOf`] and propagates monotonically over a height-3 lattice, taking work linear in
+    /// the keys and their dependency edges.
     pub(crate) fn of(index: &ProjectIndex) -> Self {
-        let mut keys: FxHashSet<ParamOf> = FxHashSet::default();
+        let budget = Budget::unmetered("heki_effect::capacity::ParamCapacities::of");
+        let mut keys: FxHashSet<CapacityKey> = FxHashSet::default();
+        let mut sources: FxHashMap<CapacityKey, CapacityOf> = FxHashMap::default();
         for file in index.files.values() {
             for s in file.local_functions.values() {
-                keys.extend(
-                    s.capacity_waits
-                        .iter()
-                        .flat_map(|w| w.wait.capacity.params.iter().cloned()),
-                );
+                for w in &s.capacity_waits {
+                    let c = &w.wait.capacity;
+                    budget.take(1 + c.params.len() + c.attrs.len() + c.globals.len());
+                    collect_keys(c, &mut keys);
+                }
             }
             for c in file.call_sites.iter().flat_map(site_capacities) {
-                keys.extend(c.params.iter().cloned());
+                budget.take(1 + c.params.len() + c.attrs.len() + c.globals.len());
+                collect_keys(c, &mut keys);
+            }
+            for (name, cap) in &file.named_capacities {
+                budget.take(1 + cap.params.len() + cap.attrs.len() + cap.globals.len());
+                let key = CapacityKey::from_name(name);
+                keys.insert(key.clone());
+                collect_keys(cap, &mut keys);
+                sources
+                    .entry(key)
+                    .and_modify(|e| e.join(cap))
+                    .or_insert_with(|| cap.clone());
             }
         }
         let mut wanted: FxHashMap<&FuncKey, Vec<u8>> = FxHashMap::default();
-        for (f, i) in &keys {
-            wanted.entry(f).or_default().push(*i);
+        let mut asked: FxHashSet<FuncKey> = FxHashSet::default();
+        for k in &keys {
+            if let CapacityKey::Param(f, i) = k {
+                wanted.entry(f).or_default().push(*i);
+                asked.insert(f.clone());
+            }
         }
-        // The arguments of every call binding them, and which parameters each one's value
-        // depends on.
-        let mut sources: FxHashMap<ParamOf, Vec<CapacityOf>> = FxHashMap::default();
         let calls = index.files.values().flat_map(|f| &f.call_sites);
         for site in calls.filter(|s| s.role == SiteRole::Call) {
             for bc in site.project_callees() {
                 for &i in wanted.get(&bc.callee).into_iter().flatten() {
                     let c = bound_capacity(site, bc, usize::from(i));
-                    sources.entry((bc.callee.clone(), i)).or_default().push(c);
+                    budget.take(1 + c.params.len() + c.attrs.len() + c.globals.len());
+                    sources
+                        .entry(CapacityKey::Param(bc.callee.clone(), i))
+                        .and_modify(|e| e.join(&c))
+                        .or_insert(c);
                 }
             }
         }
-        let mut dependents: FxHashMap<&ParamOf, Vec<&ParamOf>> = FxHashMap::default();
-        for (k, srcs) in &sources {
-            for p in srcs.iter().flat_map(|c| &c.params) {
-                dependents.entry(p).or_default().push(k);
+        let mut key_list: Vec<CapacityKey> = keys.into_iter().collect();
+        key_list.sort();
+        let key_id: FxHashMap<&CapacityKey, usize> =
+            key_list.iter().enumerate().map(|(i, k)| (k, i)).collect();
+        let n = key_list.len();
+        let mut values: Vec<Option<Capacity>> = vec![None; n];
+        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut queue: VecDeque<usize> = VecDeque::new();
+        let mut in_queue: Vec<bool> = vec![false; n];
+        for (target, k) in key_list.iter().enumerate() {
+            match sources.get(k) {
+                None => {
+                    values[target] = Some(Answer::Open);
+                    in_queue[target] = true;
+                    queue.push_back(target);
+                }
+                Some(src) => {
+                    values[target] = src.fixed;
+                    if src.fixed.is_some() {
+                        in_queue[target] = true;
+                        queue.push_back(target);
+                    }
+                    for (f, i) in &src.params {
+                        if let Some(&dep) = key_id.get(&CapacityKey::Param(f.clone(), *i)) {
+                            dependents[dep].push(target);
+                        }
+                    }
+                    for (cls, attr) in &src.attrs {
+                        if let Some(&dep) =
+                            key_id.get(&CapacityKey::Attr(cls.clone(), attr.clone()))
+                        {
+                            dependents[dep].push(target);
+                        }
+                    }
+                    for g in &src.globals {
+                        if let Some(&dep) = key_id.get(&CapacityKey::Global(g.clone())) {
+                            dependents[dep].push(target);
+                        }
+                    }
+                }
             }
         }
-        // A join fixpoint over a worklist: a value only grows, three times at most, and each
-        // change queues the parameters that depend on it.
-        let mut values: FxHashMap<&ParamOf, Option<Capacity>> = FxHashMap::default();
-        let mut queue: Vec<&ParamOf> = keys.iter().collect();
-        queue.sort();
-        let mut queued: FxHashSet<&ParamOf> = queue.iter().copied().collect();
-        while let Some(k) = queue.pop() {
-            queued.remove(k);
-            let now = sources.get(k).map_or(Some(Answer::Open), |srcs| {
-                let value = |p: &ParamOf| values.get(p).copied().flatten();
-                srcs.iter().map(|c| resolve_with(c, value)).fold(None, join)
-            });
-            if values.insert(k, now) == Some(now) {
-                continue;
+        // Monotonic push-propagation over a 4-element chain (`None < Unbounded < Bounded < Open`):
+        // each node is dequeued at most three times, visiting each outgoing edge once per increase.
+        while let Some(id) = queue.pop_front() {
+            in_queue[id] = false;
+            let val = values[id];
+            budget.take(1 + dependents[id].len());
+            for &target in &dependents[id] {
+                let next = join(values[target], val);
+                if next != values[target] {
+                    values[target] = next;
+                    if !in_queue[target] {
+                        in_queue[target] = true;
+                        queue.push_back(target);
+                    }
+                }
             }
-            for d in dependents.get(k).into_iter().flatten() {
-                if queued.insert(d) {
-                    queue.push(d);
+        }
+        let mut params = FxHashMap::default();
+        let mut attrs = FxHashMap::default();
+        let mut globals = FxHashMap::default();
+        for (k, v) in key_list.into_iter().zip(values) {
+            let Some(v) = v else { continue };
+            match k {
+                CapacityKey::Param(f, i) => {
+                    params.insert((f, i), v);
+                }
+                CapacityKey::Attr(cls, attr) => {
+                    attrs.insert((cls, attr), v);
+                }
+                CapacityKey::Global(g) => {
+                    globals.insert(g, v);
                 }
             }
         }
         Self {
-            asked: keys.iter().map(|(f, _)| f.clone()).collect(),
-            values: values
-                .into_iter()
-                .filter_map(|(k, v)| Some((k.clone(), v?)))
-                .collect(),
+            params,
+            attrs,
+            globals,
+            asked,
         }
     }
 
     /// Whether replacing a file's summary, `files` before and after, can change the
-    /// capacities: one of them has queue facts of its own (waits, calls waiting on a queue or
-    /// handing one on), or calls a function a parameter of which is asked about.
+    /// capacities: one of them has queue facts of its own (waits, named capacities, calls waiting
+    /// on a queue or handing one on), or calls a function a parameter of which is asked about.
     pub(crate) fn touched_by<'f>(
         &self,
         files: impl IntoIterator<Item = &'f crate::FileSummary>,
@@ -633,6 +999,7 @@ impl ParamCapacities {
                 .values()
                 .any(|s| !s.capacity_waits.is_empty());
             waits
+                || !f.named_capacities.is_empty()
                 || f.call_sites.iter().any(|c| {
                     c.queues.is_some()
                         || c.project_callees()
@@ -644,26 +1011,30 @@ impl ParamCapacities {
 
     /// What `c` resolves to: `None` when no queue reaches it.
     pub(crate) fn resolve(&self, c: &CapacityOf) -> Option<Capacity> {
-        resolve_with(c, |p| self.values.get(p).copied())
+        let mut out = c.fixed;
+        for p in &c.params {
+            out = join(out, self.params.get(p).copied());
+        }
+        for a in &c.attrs {
+            out = join(out, self.attrs.get(a).copied());
+        }
+        for g in &c.globals {
+            out = join(out, self.globals.get(g).copied());
+        }
+        out
     }
 
     pub(crate) fn bounded(&self, c: &CapacityOf) -> bool {
         self.resolve(c) == Some(Answer::Known(Bound::Bounded))
     }
 
-    /// The parameters whose capacities differ between `self` and `other`.
-    pub(crate) fn changed(&self, other: &Self) -> FxHashSet<ParamOf> {
-        let differ = |a: &Self, b: &Self| -> Vec<ParamOf> {
-            a.values
-                .iter()
-                .filter(|(k, v)| b.values.get(*k) != Some(*v))
-                .map(|(k, _)| k.clone())
-                .collect()
-        };
-        differ(self, other)
-            .into_iter()
-            .chain(differ(other, self))
-            .collect()
+    /// The parameters, attributes, and globals whose capacities differ between `self` and `other`.
+    pub(crate) fn changed(&self, other: &Self) -> ChangedCapacities {
+        ChangedCapacities {
+            params: diff_map(&self.params, &other.params),
+            attrs: diff_map(&self.attrs, &other.attrs),
+            globals: diff_map(&self.globals, &other.globals),
+        }
     }
 
     /// Add to `s`, the summary being computed from `local`, the effects of the waits of `local`
@@ -703,12 +1074,16 @@ fn site_capacities(site: &CallSite) -> impl Iterator<Item = &CapacityOf> {
     })
 }
 
-/// The functions of `file` whose facts name one of `params`: their waits, or their calls.
+/// The functions of `file` whose facts name one of `changed`: their waits, or their calls.
 pub(crate) fn asking<'f>(
     file: &'f crate::FileSummary,
-    params: &FxHashSet<ParamOf>,
+    changed: &ChangedCapacities,
 ) -> FxHashSet<&'f FuncKey> {
-    let names = |c: &CapacityOf| c.params.iter().any(|p| params.contains(p));
+    let names = |c: &CapacityOf| {
+        c.params.iter().any(|p| changed.params.contains(p))
+            || c.attrs.iter().any(|a| changed.attrs.contains(a))
+            || c.globals.iter().any(|g| changed.globals.contains(g))
+    };
     let waiting = file
         .local_functions
         .iter()
@@ -721,22 +1096,43 @@ pub(crate) fn asking<'f>(
     waiting.map(|(k, _)| k).chain(calling).collect()
 }
 
-/// What `start` gives a queue through the declarations, in terms of parameters only: what it
-/// fixes, joined with the answer of each attribute and global it names ([`NameWalk`]).
-pub(crate) fn resolve_in_decls(project: &ProjectDecls, start: CapacityOf) -> CapacityOf {
-    let mut out = CapacityOf {
-        fixed: start.fixed,
-        params: start.params,
-        ..CapacityOf::default()
-    };
-    for name in names(start.attrs, start.globals) {
-        let (value, reads) = NameWalk { project }.answer(name);
-        if let Some(reads) = reads {
-            project.replay(reads);
-        }
-        out.join(&value);
+/// Recompute project queue capacities after replacing `path` (from `old_file`) and return the
+/// functions elsewhere whose queue capacities changed.
+pub(crate) fn recapacitate(
+    index: &mut ProjectIndex,
+    old_file: Option<&crate::FileSummary>,
+    path: &Path,
+) -> FxHashSet<FuncKey> {
+    let touched = old_file.into_iter().chain(index.files.get(path));
+    if !index.param_capacities.touched_by(touched) {
+        return FxHashSet::default();
     }
-    out
+    let capacities = ParamCapacities::of(index);
+    let recapacitated = capacities.changed(&index.param_capacities);
+    index.param_capacities = capacities;
+    if recapacitated.is_empty() {
+        return FxHashSet::default();
+    }
+    index
+        .files
+        .values()
+        .flat_map(|f| {
+            asking(f, &recapacitated)
+                .into_iter()
+                .filter(|k| index.func_files.get(*k) == Some(&f.path))
+        })
+        .cloned()
+        .collect()
+}
+
+/// What `start` (a single attribute or global) gives a queue through the declarations, in terms
+/// of parameters only ([`NameWalk`]).
+pub(crate) fn resolve_in_decls(project: &ProjectDecls, start: CapacityOf) -> Arc<CapacityOf> {
+    let (value, reads) = NameWalk { project }.answer(start);
+    if let Some(reads) = reads {
+        project.replay(reads);
+    }
+    value
 }
 
 /// Each attribute and global of `attrs` and `globals` as the `CapacityOf` naming only it, the
@@ -758,7 +1154,7 @@ fn names(
 
 /// An answer of the declarations (`ProjectDecls::known_capacity`): the capacity, in terms of
 /// parameters only, and what computing it read while recording.
-type NameAnswer = (CapacityOf, Option<Arc<DeclKeys>>);
+type NameAnswer = (Arc<CapacityOf>, Option<Arc<DeclKeys>>);
 
 /// The answers of attributes and globals: what the declarations record of each one's stores
 /// (`ProjectDecls::stored_attr_capacities`, `ProjectDecls::stored_global_capacity`), joined
@@ -831,7 +1227,7 @@ impl NameWalk<'_> {
                 let answer = self.settle(&members, &mut visits, &done);
                 for m in members {
                     self.project
-                        .keep_capacity(m.clone(), answer.0.clone(), answer.1.clone());
+                        .keep_capacity(m.clone(), Arc::clone(&answer.0), answer.1.clone());
                     done.insert(m, answer.clone());
                 }
             }
@@ -903,7 +1299,7 @@ impl NameWalk<'_> {
                 }
             }
         }
-        (value, reads.map(Arc::new))
+        (Arc::new(value), reads.map(Arc::new))
     }
 }
 
@@ -979,6 +1375,7 @@ pub(crate) fn record(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &mut Modu
             queue_params,
             in_decls: true,
             walks: &walks,
+            named: None,
         };
         let attr_of = |name: &str| {
             let class = &owner.as_ref().expect("a class's own store").0;
@@ -1128,4 +1525,136 @@ fn imports_a_queue(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &ModuleDecl
                         .is_some_and(|rest| rest.starts_with('.'))
             })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CapacityName, CapacityOf, CapacityWait, NamedCapacityCollector, WhileFull};
+    use crate::FuncKey;
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    #[test]
+    fn named_capacity_collector_deduplicates_equivalent_attr_and_global_capacities() {
+        let mut collector = NamedCapacityCollector::default();
+        let f = FuncKey {
+            module: "m".to_owned(),
+            qualname: "Holder.__init__".to_owned(),
+        };
+        let two_params = Arc::new(CapacityOf {
+            params: BTreeSet::from([(f.clone(), 1), (f.clone(), 2)]),
+            ..CapacityOf::default()
+        });
+        let first_attr = collector.intern(
+            Arc::clone(&two_params),
+            CapacityName::Attr("m.Holder".to_owned(), "a0".to_owned()),
+        );
+        let second_attr = collector.intern(
+            Arc::clone(&two_params),
+            CapacityName::Attr("m.Holder".to_owned(), "a1".to_owned()),
+        );
+        assert_eq!(
+            first_attr.attrs,
+            BTreeSet::from([("m.Holder".to_owned(), "a0".to_owned())])
+        );
+        assert_eq!(
+            second_attr.attrs,
+            BTreeSet::from([("m.Holder".to_owned(), "a1".to_owned())])
+        );
+
+        let three_params = Arc::new(CapacityOf {
+            params: BTreeSet::from([(f.clone(), 1), (f.clone(), 2), (f.clone(), 3)]),
+            ..CapacityOf::default()
+        });
+        let first_global = collector.intern(
+            Arc::clone(&three_params),
+            CapacityName::Global("m.G0".to_owned()),
+        );
+        let second_global = collector.intern(
+            Arc::clone(&three_params),
+            CapacityName::Global("m.G1".to_owned()),
+        );
+        assert_eq!(first_global.globals, BTreeSet::from(["m.G0".to_owned()]));
+        assert_eq!(second_global.globals, BTreeSet::from(["m.G1".to_owned()]));
+
+        // Collapsing 32 distinct overlapping multi-parameter references (31 attrs + 1 global)
+        // backed by 24 shared parameters shrinks the union back to those 24 parameters.
+        let mut union_cap = CapacityOf::default();
+        for i in 0u8..31 {
+            let mut params: BTreeSet<_> = (0u8..24).map(|p| (f.clone(), p)).collect();
+            if i < 24 {
+                params.remove(&(f.clone(), i));
+            } else {
+                params.remove(&(f.clone(), 0));
+                params.remove(&(f.clone(), i - 23));
+            }
+            let cap = Arc::new(CapacityOf {
+                params,
+                ..CapacityOf::default()
+            });
+            union_cap.join(&collector.intern(
+                cap,
+                CapacityName::Attr("m.Holder".to_owned(), format!("c{i}")),
+            ));
+        }
+        let mut g_params: BTreeSet<_> = (0u8..24).map(|p| (f.clone(), p)).collect();
+        g_params.remove(&(f.clone(), 1));
+        g_params.remove(&(f.clone(), 2));
+        union_cap.join(&collector.intern(
+            Arc::new(CapacityOf {
+                params: g_params,
+                ..CapacityOf::default()
+            }),
+            CapacityName::Global("m.GC".to_owned()),
+        ));
+        collector.collapse_if_smaller(&mut union_cap, 31);
+        assert!(union_cap.attrs.is_empty() && union_cap.globals.is_empty());
+        assert_eq!(union_cap.params.len(), 24);
+        assert_eq!(collector.entries.len(), 36);
+
+        let mut file = crate::FileSummary::default();
+        let mut summary = crate::EffectSummary::default();
+        let mut combined = first_attr;
+        combined.join(&second_attr);
+        combined.join(&first_global);
+        combined.join(&second_global);
+        summary.capacity_waits.push(CapacityWait {
+            wait: WhileFull {
+                effects: BTreeSet::new(),
+                capacity: combined,
+            },
+            guards: crate::EffectGuards::default(),
+            hop: crate::CallHop {
+                caller: f.clone(),
+                callee: "queue.Queue.put".to_owned(),
+                path: std::path::PathBuf::new(),
+                span: heki_ast::Span { start: 0, end: 0 },
+            },
+            cleanup: false,
+        });
+        file.local_functions.insert(f, Arc::new(summary));
+        let kept = collector.finish(&mut file);
+        assert_eq!(kept.len(), 2);
+        assert!(kept.contains_key(&CapacityName::Attr("m.Holder".to_owned(), "a0".to_owned())));
+        assert!(kept.contains_key(&CapacityName::Global("m.G0".to_owned())));
+        let wait_cap = &file.local_functions.values().next().unwrap().capacity_waits[0]
+            .wait
+            .capacity;
+        assert_eq!(
+            wait_cap.attrs,
+            BTreeSet::from([("m.Holder".to_owned(), "a0".to_owned())])
+        );
+        assert_eq!(wait_cap.globals, BTreeSet::from(["m.G0".to_owned()]));
+
+        let mut unreferenced = NamedCapacityCollector::default();
+        unreferenced.intern(
+            two_params,
+            CapacityName::Attr("m.Holder".to_owned(), "unused".to_owned()),
+        );
+        assert!(
+            unreferenced
+                .finish(&mut crate::FileSummary::default())
+                .is_empty()
+        );
+    }
 }

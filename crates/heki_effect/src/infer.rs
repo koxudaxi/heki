@@ -254,34 +254,7 @@ fn predicate_classes(
     Some(out)
 }
 
-/// The name the class object `callee` is read under, `named` giving what a name holds: a
-/// global of the function's module, what an import or a class statement in the function binds,
-/// or a member of a module.
-fn class_read<'n>(
-    cx: &TypeCtx<'_>,
-    shape: &FnShape<'_>,
-    callee: VarId,
-    named: impl Fn(VarId) -> Option<&'n str>,
-) -> Option<String> {
-    match &shape.inst(shape.copy_root(callee))?.kind {
-        InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => {
-            Some(format!("{}.{name}", cx.module_name()))
-        }
-        InstKind::Import { .. } | InstKind::MakeClosure { .. } => named(callee).map(str::to_owned),
-        InstKind::AttrLoad { obj, attr, .. } => named(*obj)
-            .filter(|m| cx.project.module(m).is_some())
-            .map(|module| format!("{module}.{attr}")),
-        _ => None,
-    }
-}
-
-/// Whether a call of the name `read` makes an instance of exactly the class `made`: the name
-/// holds it whenever it is read ([`ProjectDecls::canonical_value`]), and the class constructs
-/// exactly ([`ProjectDecls::constructs_exactly`]).
-fn names_exactly(cx: &TypeCtx<'_>, read: &str, made: &str) -> bool {
-    cx.project.canonical_value(read).as_deref() == Some(made)
-        && cx.project.constructs_exactly(made, cx.asker())
-}
+use crate::resolver::{class_read, module_receiver_read};
 
 /// The variables of `f` holding an instance of exactly their class: the result of calling a
 /// project class by the name it is defined under (read as a global, imported, or as a member of
@@ -331,15 +304,14 @@ fn exact_instances(
                 {
                     foreign.insert(*dst);
                 }
-                // The name the callee is read under: a global of the function's module, what
-                // an import in the function binds, or a member of a module.
-                let Some(read) = class_read(cx, shape, *c, named) else {
+                let (Some((read, bare)), Some(class)) =
+                    (class_read(cx, shape, *c, named), instance_class(*dst))
+                else {
                     continue;
                 };
-                let Some(class) = instance_class(*dst) else {
-                    continue;
-                };
-                if project.canonical(fqn) != class || !names_exactly(cx, &read, class) {
+                if project.canonical(fqn) != class
+                    || !project.names_class_exactly(&read, bare, class, cx.asker())
+                {
                     continue;
                 }
                 (*dst, class)
@@ -358,11 +330,19 @@ fn exact_instances(
                 {
                     foreign.insert(*dst);
                 }
-                let (Some(module), Some(class)) = (module_named(*recv), instance_class(*dst))
-                else {
+                let (Some(_), Some((base, bare)), Some(class)) = (
+                    module_named(*recv),
+                    module_receiver_read(cx, shape, *recv),
+                    instance_class(*dst),
+                ) else {
                     continue;
                 };
-                if !names_exactly(cx, &format!("{module}.{method}"), class) {
+                if !project.names_class_exactly(
+                    &format!("{base}.{method}"),
+                    bare,
+                    class,
+                    cx.asker(),
+                ) {
                     continue;
                 }
                 (*dst, class)
@@ -5365,11 +5345,17 @@ impl<'e, 'a> Engine<'e, 'a> {
                 method,
                 is_awaited: false,
                 ..
-            }) => named(*recv).map(|module| format!("{module}.{method}")),
+            }) => named(*recv)
+                .filter(|m| self.cx.project.module(m).is_some())
+                .and_then(|_| module_receiver_read(self.cx, self.shape, *recv))
+                .map(|(base, bare)| (format!("{base}.{method}"), bare)),
             _ => None,
         };
-        (read.zip(recv.obj())).is_some_and(|(read, o)| names_exactly(self.cx, &read, &o.class))
-            && self.only_receives(self.shape.copy_root(obj))
+        (read.zip(recv.obj())).is_some_and(|((read, bare), o)| {
+            self.cx
+                .project
+                .names_class_exactly(&read, bare, &o.class, self.cx.asker())
+        }) && self.only_receives(self.shape.copy_root(obj))
     }
 
     /// Whether every use of `made` and of its copies reads or stores an attribute of it or calls
@@ -5488,9 +5474,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         t.map(|t| t.opened_as(read.and_then(Ty::opening)))
     }
 
-    /// The member `name` of the module or library class `recv` names (`os.listdir`), by its
-    /// canonical name. An open module is read as the module it holds: what the call gives is
-    /// open again ([`Self::unlocked_from`]).
+    /// The member `name` of the module or library class `recv` names (`os.listdir`).
     fn module_member(&self, recv: Option<&Ty>, name: &str) -> Option<String> {
         let project = &self.cx.project;
         match recv?.through_open() {

@@ -8,6 +8,7 @@
 //! Everything else is written as `rmp_serde` writes it.
 
 use rmp::encode;
+use serde::de::DeserializeOwned;
 use serde::ser::{self, Serialize};
 use std::fmt::{self, Debug, Display};
 use std::io::Write;
@@ -32,6 +33,28 @@ impl ser::Error for Refused {
 
 fn written<T, E: Debug>(result: Result<T, E>) -> Result<(), Refused> {
     result.map(|_| ()).map_err(|e| Refused(format!("{e:?}")))
+}
+
+/// `value` as an entry's body: MessagePack with fields and variants named by their positions
+/// in an LZ4 frame. The module and class names repeat within an entry. The encoding goes into the
+/// frame as it is made, a buffer at a time, so only the compressed body is held whole.
+pub(crate) fn encode_frame(value: &impl Serialize) -> Option<Vec<u8>> {
+    use lz4_flex::frame::{BlockMode, BlockSize, FrameEncoder, FrameInfo};
+    // Each block refers back to the one before it, as one block over the whole body would.
+    let info = (FrameInfo::new().block_size(BlockSize::Max64KB)).block_mode(BlockMode::Linked);
+    let frame = FrameEncoder::with_frame_info(info, Vec::new());
+    let buffered = std::io::BufWriter::with_capacity(1 << 16, frame);
+    let frame = write(buffered, value).ok()?.into_inner().ok()?;
+    frame.finish().ok()
+}
+
+/// The value [`encode_frame`] wrote into `body`. The frame is decompressed whole first: reading
+/// the value from a slice costs less than reading it from the frame a few bytes at a time.
+pub(crate) fn decode_frame<T: DeserializeOwned>(body: &[u8]) -> Option<T> {
+    use std::io::Read;
+    let mut bytes = Vec::with_capacity(body.len() * 4);
+    (lz4_flex::frame::FrameDecoder::new(body).read_to_end(&mut bytes)).ok()?;
+    rmp_serde::from_slice(&bytes).ok()
 }
 
 /// Write `value` into `out`.

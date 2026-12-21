@@ -281,6 +281,7 @@ fn extract_module(
         content_hash: input.content_hash.clone(),
         ..FileSummary::default()
     };
+    let named_capacities = RefCell::new(capacity::NamedCapacityCollector::default());
     if opt_in.raises {
         let guards = (input.semantic.guards.iter())
             .filter(|g| g.kind == heki_semantic::GuardKind::MainGuard)
@@ -429,6 +430,7 @@ fn extract_module(
             opt_in,
             &cell_aliases,
         )
+        .with_named_capacities(&named_capacities)
         .with_passed_values(passed_values(f.id))
         .with_forwarding(passed_lambdas.contains(&f.id))
         .run();
@@ -468,6 +470,7 @@ fn extract_module(
                 opt_in,
                 &cell_aliases,
             )
+            .with_named_capacities(&named_capacities)
             .with_passed_values(passed_values(body_id))
             .run();
             record_passed(body_id, facts.passed_functions);
@@ -640,6 +643,7 @@ fn extract_module(
     {
         file.opt_in_tables_mut().imports = Some(Box::new(imports));
     }
+    file.named_capacities = named_capacities.into_inner().finish(&mut file);
     release_spare_capacity(&mut file);
     file
 }
@@ -1876,6 +1880,7 @@ struct Extractor<'a> {
     ints: OnceCell<heki_ir::FnIndex<'a>>,
     /// What the queue capacity walks of the function's values found so far.
     capacity_walks: RefCell<capacity::Walks>,
+    named_capacities: Option<&'a RefCell<capacity::NamedCapacityCollector>>,
     /// The loops around each block.
     around: OnceCell<Vec<Vec<&'a NaturalLoop>>>,
     /// The positions where the function certainly holds a lock ([`Self::lock_held_at`]).
@@ -2442,6 +2447,14 @@ impl<'a> Extractor<'a> {
         self
     }
 
+    fn with_named_capacities(
+        mut self,
+        named: &'a RefCell<capacity::NamedCapacityCollector>,
+    ) -> Self {
+        self.named_capacities = Some(named);
+        self
+    }
+
     fn new(
         shape: &'a FnShape<'a>,
         key: &'a FuncKey,
@@ -2551,6 +2564,7 @@ impl<'a> Extractor<'a> {
             phis: OnceCell::new(),
             ints: OnceCell::new(),
             capacity_walks: RefCell::default(),
+            named_capacities: None,
             around: OnceCell::new(),
             lock_blocks: std::collections::BTreeMap::new(),
             takes_on_every_return: FxHashSet::default(),
@@ -3051,32 +3065,18 @@ impl<'a> Extractor<'a> {
         Some((callee.clone(), slot, self.capacity_of(var).capacity))
     }
 
-    /// What `var` gives a queue (`capacity`): attributes and globals through the project's
-    /// declarations, the parameters as keys.
     fn capacity_of(&self, var: VarId) -> capacity::Walked {
-        let owner = self.cx.owner_fqn(self.f);
-        let class_of = |v: VarId| {
-            if self.self_vars.contains(&v) {
-                return owner.clone();
-            }
-            match self.types.get(&v) {
-                Some(Val::Inst(c, _)) if self.cx.project.is_project_class(c) => Some(c.clone()),
-                _ => None,
-            }
-        };
-        capacity::ValueCapacity {
-            cx: self.cx,
-            f: self.f,
-            key: self.key,
-            defs: &self.defs,
-            phis: guards::phi_table(self.f, &self.phis),
-            ints: &self.ints,
-            class_of: &class_of,
-            queue_params: u64::MAX,
-            in_decls: false,
-            walks: &self.capacity_walks,
-        }
-        .walk(var)
+        let phis = guards::phi_table(self.f, &self.phis);
+        let (cx, f, key, defs, ints) = (self.cx, self.f, self.key, &self.defs, &self.ints);
+        let (selfs, types, walks, named) = (
+            &self.self_vars,
+            &self.types,
+            &self.capacity_walks,
+            self.named_capacities,
+        );
+        capacity::walk_summary(
+            cx, f, key, defs, phis, ints, selfs, types, walks, named, var,
+        )
     }
 
     /// The constant key of a subscript: its string literal, or the module-level `Final`
@@ -7521,7 +7521,7 @@ impl<'a> Extractor<'a> {
                         // descriptor (`__set__` may store a copy) takes it.
                         && (self.cx.project).attr_write_stores_value(
                             &class,
-                            &[attr.as_str()],
+                            attr.as_str(),
                             |base| self.catalog_stores(base),
                         ))
                 });
@@ -8312,19 +8312,19 @@ impl<'a> Extractor<'a> {
             else {
                 return None;
             };
-            let named = |a: &str| a == attr;
-            let plain = |built| matches!(built, Constructor::KeepsNothing { plain: true, .. });
-            let new_instance =
-                |c: &str| self.cx.project.is_project_class(c) && plain(self.constructor(c, true));
             let part = (containers.iter())
-                .find_map(|(a, k)| named(a).then_some(Made::Container(*k)))
+                .find_map(|(a, k)| (&**a == attr).then_some(Made::Container(*k)))
                 .or_else(|| {
-                    (instances.iter())
-                        .find(|(a, c)| named(a) && new_instance(c))
-                        .map(|(_, c)| Made::Instance(c.clone()))
+                    let (_, r) = instances.iter().find(|(a, _)| &**a == attr)?;
+                    let (c, ex) = self.cx.project.nested_instance_target(r, self.cx.asker())?;
+                    let plain = matches!(
+                        self.constructor(&c, ex),
+                        Constructor::KeepsNothing { plain: true, .. }
+                    );
+                    plain.then_some(Made::Instance(c, ex))
                 })?;
             (self.cx.project)
-                .attr_read_finds_stored(class, attr, |base| self.catalog_stores(base))
+                .attr_read_finds_stored_on(class, exact, attr, |base| self.catalog_stores(base))
                 .then_some(part)
         };
         let (answers, returned) = rec.resolve(
@@ -8613,16 +8613,13 @@ impl<'a> Extractor<'a> {
         found
     }
 
-    /// Whether the call `call` constructs exactly the class it names: the value called is the
-    /// class named by its name (`Model(...)`), or a member of a module or class named by its name
-    /// (`models.Model(...)`), not a class object that may be a subclass (`cls(...)`, a
-    /// `type[Model]`).
+    /// Whether the call `call` constructs an instance of exactly the class it names: its inferred
+    /// result carries `InstReach::Exact`, which verifies both the class binding (not `cls(...)`,
+    /// a star-import shadow, or a rebound module binding) and `ProjectDecls::constructs_exactly`.
     fn constructs_exactly(&self, call: &Call<'_>) -> bool {
-        let named = |v: VarId| matches!(self.val(v), Some(Val::Ref(_)));
-        match call.value {
-            Some(v) => named(v),
-            None => call.recv_var.is_some_and(named),
-        }
+        call.dst.is_some_and(
+            |dst| matches!(self.types.get(&dst), Some(Val::Inst(_, reach)) if reach.is_exact()),
+        )
     }
 
     /// Whether the catalog says storing an attribute on an instance of the library class `base`
@@ -8636,12 +8633,17 @@ impl<'a> Extractor<'a> {
     /// instance of a project class whose write of `attr` stores the value itself and runs no
     /// code (`ProjectDecls::attr_write_stores_value`).
     fn link_holder(&self, obj: VarId, attr: &str) -> Option<VarId> {
-        let Some(Val::Inst(class, _)) = self.types.get(&obj).map(Val::tied) else {
+        let Some(Val::Inst(class, reach)) = self.types.get(&obj).map(Val::tied) else {
             return None;
         };
         (self.may_be_new(obj)
-            && (self.cx.project)
-                .attr_write_stores_value(class, &[attr], |base| self.catalog_stores(base)))
+            && !self.cx.project.decorated_away(class, false)
+            && self
+                .cx
+                .project
+                .attr_write_stores_value_on(class, reach.is_exact(), attr, |base| {
+                    self.catalog_stores(base)
+                }))
         .then_some(obj)
     }
 
@@ -11107,15 +11109,18 @@ impl<'a> Extractor<'a> {
     /// Whether storing or deleting `attr` on `var`'s object raises on every class it may be
     /// (`None`, [`ProjectDecls::store_raises`]): the store writes nothing.
     fn refuses_store(&self, var: VarId, attr: &str) -> bool {
-        let classes: &[String] = match self.val(var) {
-            Some(Val::Inst(c, _)) => std::slice::from_ref(c),
-            Some(Val::Union(cs)) => cs,
-            _ => return false,
+        let raises = |c: &str, exact| {
+            c == "builtins.NoneType"
+                || self
+                    .cx
+                    .project
+                    .store_raises_on(c, exact, attr, self.cx.asker())
         };
-        let project = self.cx.project;
-        classes
-            .iter()
-            .all(|c| c == "builtins.NoneType" || project.store_raises(c, attr, self.cx.asker()))
+        match self.val(var) {
+            Some(Val::Inst(c, reach)) => raises(c, reach.is_exact()),
+            Some(Val::Union(cs)) => cs.iter().all(|c| raises(c, cs.is_exact(c))),
+            _ => false,
+        }
     }
 
     /// Whether the augmented assignment `lhs op= ...` (defining `dst`) changes the container
@@ -16192,15 +16197,9 @@ impl<'a> Extractor<'a> {
         // A queue that only the function's parameter can make bounded: each call decides, so
         // the wait is an effect needing a bounded queue there. Any other is resolved over the
         // project before propagation (`capacity::ParamCapacities::realize`).
-        let own_param = while_full.as_ref().and_then(|w| {
-            let c = &w.capacity;
-            match (c.fixed, c.params.iter().collect::<Vec<_>>().as_slice()) {
-                (None | Some(Answer::Known(Bound::Unbounded)), [(f, p)]) if f == self.key => {
-                    Some(*p)
-                }
-                _ => None,
-            }
-        });
+        let own_param = while_full
+            .as_ref()
+            .and_then(|w| w.capacity.own_param(self.key));
         let guarded = own_param.and(while_full.as_ref()).map(|w| &w.effects);
         let by_value = match case {
             Some(_) => Vec::new(),

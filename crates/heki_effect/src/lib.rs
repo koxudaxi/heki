@@ -86,7 +86,9 @@ pub use cache_flow::{
     CacheEvent, CacheFlow, CallLeaves, EntryStep, FlowBlock, FlowSteps, HandMemo, Hold, Holds,
     InPlaceChange, KeptRemoval, SelfAttrWrite, at_block_starts, attr_writes, self_attr_writes,
 };
-pub use capacity::{Bound, Capacity, CapacityOf, CapacityWait, ParamOf, SiteQueues, WhileFull};
+pub use capacity::{
+    Bound, Capacity, CapacityName, CapacityOf, CapacityWait, ParamOf, SiteQueues, WhileFull,
+};
 pub use contracts::{ContractClass, Contracts, OverrideRoles};
 pub use environment::{AccessKind, ExternalAccess};
 pub use infer::{KeptTypes, NarrowedVals};
@@ -4504,6 +4506,10 @@ pub struct FileSummary {
     /// the reads of the environment).
     #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
     pub external_accesses: FxHashMap<FuncKey, Vec<ExternalAccess>>,
+    /// Resolved queue capacities of parameterized project attributes and globals read by this
+    /// file, recorded once per name so each wait or hand-off carries only the name (IR-free).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub named_capacities: BTreeMap<CapacityName, CapacityOf>,
     /// The facts of the file's functions that only opt-in readers ask for (IR-free; `None`
     /// while the file has none of them, so that a run without them keeps one word per file).
     /// Read through [`Self::blind_calls`], [`Self::unawaited_handoffs`], and
@@ -4738,12 +4744,18 @@ impl FileSummary {
             flows,
             cache_flows,
             external_accesses,
+            named_capacities,
             opt_in_tables,
         } = self;
         (
             (path, module_name, local_functions, call_sites),
             (reference_sites, decls, decl_reads, flows),
-            (cache_flows, external_accesses, opt_in_tables),
+            (
+                cache_flows,
+                external_accesses,
+                named_capacities,
+                opt_in_tables,
+            ),
         )
     }
 
@@ -4766,6 +4778,7 @@ impl FileSummary {
             flows,
             cache_flows,
             external_accesses,
+            named_capacities,
             opt_in_tables,
         } = self;
         let mut relocating = positions::Relocating::new(path);
@@ -4777,6 +4790,7 @@ impl FileSummary {
         relocating.entries(&old.flows, flows)?;
         relocating.entries(&old.cache_flows, cache_flows)?;
         relocating.entries(&old.external_accesses, external_accesses)?;
+        relocating.part(&old.named_capacities, named_capacities)?;
         relocating.part(&old.opt_in_tables, opt_in_tables)?;
         relocating.finish()
     }
@@ -6070,30 +6084,9 @@ impl ProjectIndex {
             }
         }
         // The functions elsewhere waiting on a queue whose capacity the edit changed (what the
-        // file's calls bind to a parameter): their effects change without an edit of their own.
-        let touched = old_file.iter().chain(self.files.get(&path));
-        let recapacitated = if self.param_capacities.touched_by(touched) {
-            let capacities = capacity::ParamCapacities::of(self);
-            let changed = capacities.changed(&self.param_capacities);
-            self.param_capacities = capacities;
-            changed
-        } else {
-            FxHashSet::default()
-        };
-        let waiting: FxHashSet<FuncKey> = if recapacitated.is_empty() {
-            FxHashSet::default()
-        } else {
-            self.files
-                .values()
-                .flat_map(|f| {
-                    let asking = capacity::asking(f, &recapacitated);
-                    asking
-                        .into_iter()
-                        .filter(|k| self.func_files.get(*k) == Some(&f.path))
-                })
-                .cloned()
-                .collect()
-        };
+        // file's calls bind to a parameter or what its named capacities hold): their effects
+        // change without an edit of their own.
+        let waiting = capacity::recapacitate(self, old_file.as_ref(), &path);
 
         // Region 0: the file's functions (and those waiting on queues it changed) plus every
         // function sharing a (cross-file) SCC with them, so cycles cannot keep stale effects of

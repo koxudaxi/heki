@@ -6110,6 +6110,9 @@ const XN_GATE: &str = "import time\n\nfrom pkg.xn_core import Notes, prepare\n\n
 const XN_HUB: &str = "from pkg.xn_core import Notes, prepare\n";
 const XN_HUB_REBOUND: &str = "from pkg.xn_core import Notes, prepare\nfrom pkg.xn_gate import Gate\n\n\ndef use_gate() -> None:\n    global Notes\n    Notes = Gate\n";
 const XN_VIA: &str = "from pkg import xn_hub\n\n\nasync def via_hub() -> int:\n    return xn_hub.prepare(xn_hub.Notes())\n";
+const XN_LAZY_ALIAS_OTHER: &str = "from pkg.xn_gate import Gate\n\nFLAG = False\nif FLAG:\n    from pkg.xn_core import Notes as Alias\n\n\ndef __getattr__(name: str):\n    if name == \"OTHER\":\n        return Gate\n    raise AttributeError(name)\n";
+const XN_LAZY_ALIAS_SELF: &str = "from pkg.xn_gate import Gate\n\nFLAG = False\nif FLAG:\n    from pkg.xn_core import Notes as Alias\n\n\ndef __getattr__(name: str):\n    if name == \"Alias\":\n        return Gate\n    raise AttributeError(name)\n";
+const XN_LAZY_USE: &str = "from pkg.xn_core import prepare\nfrom pkg.xn_lazy_alias import Alias\n\n\nasync def via_lazy_alias() -> int:\n    return prepare(Alias())\n";
 const XN_PATCH: &str = "from pkg.xn_base import Root\n\n\ndef make(cls: type) -> object:\n    return object.__new__(cls)\n\n\nRoot.__new__ = staticmethod(make)\n";
 const XN_HAND: &str = "def make(cls, *args):\n    return object.__new__(cls)\n\n\ndef install(cls):\n    cls.__new__ = staticmethod(make)\n";
 const XN_HANDED_OWN: &str =
@@ -6351,6 +6354,24 @@ fn steps_exact_instances() -> Vec<Step> {
         )
         .absent(&[("pkg/xn_via.py", "EFF101 [heuristic]")]),
         Step::new(
+            "a conditional alias stands beside a closed `__getattr__` serving an unrelated name",
+            vec![
+                Action::Create("pkg/xn_lazy_alias.py", XN_LAZY_ALIAS_OTHER.to_owned()),
+                Action::Create("pkg/xn_lazy_use.py", XN_LAZY_USE.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/xn_lazy_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the module `__getattr__` is edited to serve the conditionally bound alias",
+            vec![save("pkg/xn_lazy_alias.py", XN_LAZY_ALIAS_SELF)],
+        )
+        .present(&[("pkg/xn_lazy_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the module `__getattr__` serves only the unrelated name again",
+            vec![save("pkg/xn_lazy_alias.py", XN_LAZY_ALIAS_OTHER)],
+        )
+        .absent(&[("pkg/xn_lazy_use.py", "EFF101 [heuristic]")]),
+        Step::new(
             "a class decorator from another module returns its class",
             vec![
                 Action::Create("pkg/xn_mark.py", XN_MARK.to_owned()),
@@ -6369,6 +6390,51 @@ fn steps_exact_instances() -> Vec<Step> {
             vec![save("pkg/xn_mark.py", XN_MARK)],
         )
         .absent(&[("pkg/xn_marked.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "a transitive star import before a class exports an unrelated name",
+            vec![
+                Action::Create("pkg/xn_star_src.py", "UNRELATED = 1\n".to_owned()),
+                Action::Create(
+                    "pkg/xn_star_bridge.py",
+                    "from pkg.xn_star_src import *\n".to_owned(),
+                ),
+                Action::Create(
+                    "pkg/xn_star_use.py",
+                    "\
+import time
+from pkg.xn_star_bridge import *
+
+
+class StarSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class StarFast(StarSlow):
+    def get(self) -> None:
+        pass
+
+
+async def run_star() -> None:
+    StarSlow().get()
+"
+                    .to_owned(),
+                ),
+            ],
+        )
+        .present(&[("pkg/xn_star_use.py", "EFF101")])
+        .absent(&[("pkg/xn_star_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the transitive star source exports the class name instead",
+            vec![save("pkg/xn_star_src.py", "class StarSlow:\n    pass\n")],
+        )
+        .present(&[("pkg/xn_star_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the transitive star source exports only the unrelated name again",
+            vec![save("pkg/xn_star_src.py", "UNRELATED = 1\n")],
+        )
+        .present(&[("pkg/xn_star_use.py", "EFF101")])
+        .absent(&[("pkg/xn_star_use.py", "EFF101 [heuristic]")]),
         Step::new(
             "the subclass is deleted",
             vec![Action::Delete("pkg/xn_gate.py")],
@@ -14685,6 +14751,87 @@ fn steps_queue_capacity() -> Vec<Step> {
             ("pkg/q_mirror.py", "EFF101 [heuristic]"),
             ("pkg/q_local.py", "EFF101 [heuristic]"),
         ]),
+        Step::new(
+            "17 subclasses back the attribute with 18 constructor parameters (named capacity), all unbounded",
+            vec![
+                save("pkg/q_telemetry.py", &{
+                    let mut src = Q_TELEMETRY.to_owned();
+                    for i in 0..17 {
+                        src.push_str(&format!(
+                            "\n\nclass ExtraTelemetry{i}(Telemetry):\n    def __init__(self, events: queue.Queue):\n        self._events = events\n"
+                        ));
+                    }
+                    src
+                }),
+                save("pkg/q_owner.py", &{
+                    let imports: String = (0..17)
+                        .map(|i| format!("ExtraTelemetry{i}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let mut src = format!(
+                        "import queue\n\nfrom pkg.q_telemetry import Telemetry, {imports}\n\n\nclass Topology:\n    def __init__(self):\n        self.telemetry = Telemetry(queue.Queue())\n"
+                    );
+                    for i in 0..17 {
+                        src.push_str(&format!(
+                            "        self.extra{i} = ExtraTelemetry{i}(queue.Queue())\n"
+                        ));
+                    }
+                    src
+                }),
+            ],
+        )
+        .absent(&[("pkg/q_publish.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "one contributing caller of the named capacity attribute passes a bounded queue",
+            vec![save("pkg/q_owner.py", &{
+                let imports: String = (0..17)
+                    .map(|i| format!("ExtraTelemetry{i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut src = format!(
+                    "import queue\n\nfrom pkg.q_telemetry import Telemetry, {imports}\n\n\nclass Topology:\n    def __init__(self):\n        self.telemetry = Telemetry(queue.Queue())\n"
+                );
+                for i in 0..17 {
+                    let arg = if i == 16 {
+                        "queue.Queue(maxsize=4)"
+                    } else {
+                        "queue.Queue()"
+                    };
+                    src.push_str(&format!(
+                        "        self.extra{i} = ExtraTelemetry{i}({arg})\n"
+                    ));
+                }
+                src
+            })],
+        )
+        .present(&[("pkg/q_publish.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "that contributing caller passes an unbounded queue again",
+            vec![save("pkg/q_owner.py", &{
+                let imports: String = (0..17)
+                    .map(|i| format!("ExtraTelemetry{i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut src = format!(
+                    "import queue\n\nfrom pkg.q_telemetry import Telemetry, {imports}\n\n\nclass Topology:\n    def __init__(self):\n        self.telemetry = Telemetry(queue.Queue())\n"
+                );
+                for i in 0..17 {
+                    src.push_str(&format!(
+                        "        self.extra{i} = ExtraTelemetry{i}(queue.Queue())\n"
+                    ));
+                }
+                src
+            })],
+        )
+        .absent(&[("pkg/q_publish.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the named capacity attribute returns to its original single-class layout",
+            vec![
+                save("pkg/q_telemetry.py", Q_TELEMETRY),
+                save("pkg/q_owner.py", Q_OWNER),
+            ],
+        )
+        .absent(&[("pkg/q_publish.py", "EFF101 [heuristic]")]),
     ]
 }
 

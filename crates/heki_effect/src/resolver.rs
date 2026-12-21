@@ -59,6 +59,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 mod binding;
 mod chained_methods;
+mod class_access;
+pub(crate) use class_access::{class_read, module_receiver_read};
 mod decorated;
 mod fields;
 pub(crate) mod fixtures;
@@ -3507,6 +3509,19 @@ pub struct SparseDecls {
     /// where every store binds `None`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub late_globals: BTreeMap<String, Option<Ty>>,
+    /// Module aliases or runtime imports bound by a conflicting earlier store in the module
+    /// (such as replacing an earlier runtime import), sorted.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub multi_store_aliases: Box<[Box<str>]>,
+    /// Top-level classes, runtime imports, module aliases, or `"*"` (star imports) not guaranteed
+    /// to be bound on every normal path of the module body (conditional or deleted), sorted.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub maybe_unbound: Box<[Box<str>]>,
+    /// Unconditional top-level classes, runtime imports, module aliases, or `"*"` (star imports)
+    /// with no unconditional binding preceding the module's first `__getattr__` / star import,
+    /// sorted.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub after_hook: Box<[Box<str>]>,
 }
 
 /// A member the code of a module reads off an object it names (`Store.export`), to bind it in a
@@ -3603,12 +3618,15 @@ pub struct GetattrExports {
 }
 
 /// How a module lists the names its own `__getattr__` serves ([`ModuleDecls::lazy_listing`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LazyListing {
     /// The names the hook returns a value for, whatever heki knows of the value (empty for a
     /// hook a factory makes, [`ProjectDecls::lazy_listing`] reads those).
     #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
     pub served: Box<[String]>,
+    /// Names the hook also serves that the module body binds on some path.
+    #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
+    pub may_serve_bound: Box<[String]>,
     /// The hook binds the name it serves in the module before every `return` of a value
     /// (`globals()[name] = value`, `setattr(sys.modules[__name__], name, value)`): a name read
     /// once is then a global of the module.
@@ -6183,7 +6201,7 @@ pub struct ProjectDecls {
     /// The answers of [`Self::copy_of`] so far, by class and depth; cleared with the indexes.
     copies: KeptAnswers<(String, CopyDepth), CopyMade>,
     /// The answers of [`Self::capacity`] so far; cleared with the indexes.
-    capacities: KeptAnswers<CapacityOf, CapacityOf>,
+    capacities: KeptAnswers<CapacityOf, Arc<CapacityOf>>,
     /// The answers of [`Self::star_binding`] so far, by module and name; cleared with the
     /// indexes.
     star_bindings: KeptAnswers<(String, String), StarBinding>,
@@ -6202,9 +6220,9 @@ pub struct ProjectDecls {
     /// The answers of [`Self::object_attr_read_runs_no_code`] so far, by class and name;
     /// cleared with the indexes.
     object_attr_reads: SharedMemo<(String, String), bool, DeclKeys>,
-    /// The answers of [`Self::attr_read`] so far, by class and name; cleared with the indexes
-    /// they read ([`Self::forget_class_reads`]).
-    attr_reads: KeptAnswers<(String, String, Asker), AttrRead>,
+    /// The answers of [`Self::attr_read`] and class-access caches so far; cleared with the
+    /// indexes they read ([`Self::forget_class_reads`]).
+    attr_reads: KeptAnswers<class_access::AttrReadKey, class_access::KeptAttrRead>,
     /// [`Self::outside_instances`], by class.
     outside_instances: KeptAnswers<String, Option<Arc<[String]>>>,
     /// [`Self::reads_own_class`], by class and asker.
@@ -6481,6 +6499,9 @@ enum Chase {
     /// Through re-exports, `None` past one its module binds again, or another module stores
     /// into ([`ProjectDecls::canonical_value`]).
     Values,
+    /// [`Self::Values`] plus unambiguous static module aliases ([`ProjectDecls::exact_value`]);
+    /// the boolean records whether hop 0 is a bare global read inside the reader's own module.
+    Exact(Asker, bool),
     /// Through re-exports, `None` past an import name another module stores into, for a read
     /// in the code the [`Asker`] names ([`ProjectDecls::name_holds`]).
     Held(Asker),
@@ -6504,7 +6525,7 @@ impl Chase {
     /// declarations, asks as production code.
     fn asker(self) -> Asker {
         match self {
-            Chase::Objects(asker) | Chase::Held(asker) => asker,
+            Chase::Objects(asker) | Chase::Held(asker) | Chase::Exact(asker, _) => asker,
             _ => Asker::Production,
         }
     }
@@ -7809,7 +7830,10 @@ impl ProjectDecls {
             && self
                 .split_module(&self.canonical(class))
                 .is_some_and(|(m, rest)| {
-                    !m.aliases.contains_key(rest) && !m.alias_paths.contains_key(rest)
+                    !m.aliases.contains_key(rest)
+                        && !m.alias_paths.contains_key(rest)
+                        && !(m.functions.contains_key(rest)
+                            && !m.type_checking_functions.contains(rest))
                 })
     }
 
@@ -9115,15 +9139,21 @@ impl ProjectDecls {
     /// names the object it bound (`_orig = fetch`, then `fetch = _patched`), so a definition the
     /// module binds again stays that definition past it ([`Followed::definition`]).
     fn follow(&self, fqn: &str, how: Chase) -> Option<Followed> {
-        let aliases = matches!(how, Chase::Objects(_) | Chase::Types | Chase::Declared);
-        let values = how == Chase::Values;
+        let exact = matches!(how, Chase::Exact(..));
+        let bare_global = matches!(how, Chase::Exact(_, true));
+        let aliases = matches!(
+            how,
+            Chase::Objects(_) | Chase::Types | Chase::Declared | Chase::Exact(..)
+        );
+        let values = matches!(how, Chase::Values | Chase::Exact(..));
         let held = values || matches!(how, Chase::Held(_));
         let objects = matches!(how, Chase::Objects(_));
         let mut cur = fqn.to_owned();
         let mut aliased_in: Option<String> = None;
         let mut declared_only = false;
         let mut opened = false;
-        for _ in 0..MAX_ALIAS_CHASE {
+        let mut steps = 0;
+        while steps < MAX_ALIAS_CHASE {
             let Some((m, rest)) = self.split_module(&cur) else {
                 break;
             };
@@ -9131,7 +9161,10 @@ impl ProjectDecls {
                 // A submodule read as an attribute of its package (`from pkg import model`,
                 // `pkg.model`) is what the package's attribute holds, which code may bind to
                 // another object (`pkg.model = remote`, [`Self::submodule_rebound`]).
-                if (held || objects) && self.submodule_rebound(m, how.asker()) {
+                if (held || objects)
+                    && (self.submodule_rebound(m, how.asker())
+                        || (exact && self.submodule_param_stored(&m.module_name, how.asker())))
+                {
                     if held {
                         return None;
                     }
@@ -9177,12 +9210,26 @@ impl ProjectDecls {
                 self.import_param_stored(m, first, how.asker())
                     || (tail.is_some() && self.submodule_param_stored(target, how.asker()))
             };
+            let check_getattr = !(bare_global && steps == 0);
             let target = match m.imports.get(first) {
                 Some(_) if values && m.fixed_import(first).is_none() => return None,
                 Some(_) if held && rebound() => return None,
                 // Another binding of the name on another path: one of them ([`NamedObject::on_paths`]).
                 Some(_) if m.alias_paths.contains_key(first) => break,
-                Some(target) if held && swapped(target) => return None,
+                Some(target)
+                    if held
+                        && (swapped(target)
+                            || (exact
+                                && (param_stored(target)
+                                    || self.is_multi_store(m, first)
+                                    || tail.is_some_and(|t| {
+                                        self.ambiguous_submodule_prefix(&member_fqn(target, t))
+                                    })
+                                    || (!check_getattr && self.is_maybe_unbound(m, first))
+                                    || (check_getattr && self.getattr_may_serve(m, first))))) =>
+                {
+                    return None;
+                }
                 Some(target) => {
                     opened |= (objects || declared)
                         && (rebound() || swapped(target) || param_stored(target));
@@ -9190,7 +9237,7 @@ impl ProjectDecls {
                     target
                 }
                 None => {
-                    if aliases {
+                    if aliases && !exact {
                         let rebound_definition = (m.aliases.contains_key(first)
                             || m.alias_paths.contains_key(first))
                             && (m.classes.contains_key(first) || m.functions.contains_key(first));
@@ -9212,6 +9259,19 @@ impl ProjectDecls {
                     match m.aliases.get(first) {
                         Some(_) if held && through_rebound() => return None,
                         Some(target)
+                            if exact
+                                && !self.stable_exact_alias(
+                                    m,
+                                    first,
+                                    target,
+                                    tail,
+                                    check_getattr,
+                                    how.asker(),
+                                ) =>
+                        {
+                            return None;
+                        }
+                        Some(target)
                             if aliases
                                 && !self.alias_rebound(&m.module_name, first, how.asker()) =>
                         {
@@ -9222,10 +9282,22 @@ impl ProjectDecls {
                             target
                         }
                         Some(_) => break,
+                        None if exact && m.alias_paths.contains_key(first) => return None,
                         // A name the module binds no other way is what its star imports bind,
                         // else what its `__getattr__` serves or its `if TYPE_CHECKING:` import
                         // binds.
                         None => match self.star_binding(m, first) {
+                            StarBinding::Bound { target, .. }
+                                if exact
+                                    && (self.is_maybe_unbound(m, "*")
+                                        || (check_getattr
+                                            && self.is_after_hook(m, "*")
+                                            && self.hook_may_serve(m, first))
+                                        || self.ambiguous_expanded(&target, tail)
+                                        || self.star_target_uncertain(m, first)) =>
+                            {
+                                return None;
+                            }
                             StarBinding::Bound { target, .. } => {
                                 aliased_in = None;
                                 bound_elsewhere = target;
@@ -9233,6 +9305,12 @@ impl ProjectDecls {
                             }
                             StarBinding::BoundOrUnbound { .. } | StarBinding::Open if values => {
                                 return None;
+                            }
+                            StarBinding::Unbound if exact => {
+                                if !m.binds(first) {
+                                    return None;
+                                }
+                                break;
                             }
                             StarBinding::Unbound => match self.unbound_name(m, first, how) {
                                 Some((target, declared)) => {
@@ -9256,6 +9334,10 @@ impl ProjectDecls {
                 break;
             }
             cur = next;
+            steps += 1;
+        }
+        if exact && steps == MAX_ALIAS_CHASE {
+            return None;
         }
         Some(Followed {
             name: cur,
@@ -9712,24 +9794,26 @@ impl ProjectDecls {
     /// What attribute `attr` of an instance of the project class `class` gives a queue
     /// (`crate::capacity`): what the declarations record of every store an instance may hold,
     /// with the attributes and globals the records name followed, in terms of parameters only.
-    pub fn attr_capacity(&self, class: &str, attr: &str) -> CapacityOf {
+    pub fn attr_capacity(&self, class: &str, attr: &str) -> Arc<CapacityOf> {
+        let class = self.canonical(class);
         self.capacity(CapacityOf {
-            attrs: BTreeSet::from([(class.to_owned(), attr.to_owned())]),
+            attrs: BTreeSet::from([(class, attr.to_owned())]),
             ..CapacityOf::default()
         })
     }
 
     /// What the module global `fqn` gives a queue, as [`Self::attr_capacity`].
-    pub fn global_capacity(&self, fqn: &str) -> CapacityOf {
+    pub fn global_capacity(&self, fqn: &str) -> Arc<CapacityOf> {
+        let fqn = self.canonical(fqn);
         self.capacity(CapacityOf {
-            globals: BTreeSet::from([fqn.to_owned()]),
+            globals: BTreeSet::from([fqn]),
             ..CapacityOf::default()
         })
     }
 
     /// `start` resolved through the declarations ([`crate::capacity::resolve_in_decls`], which
     /// keeps the answer of each attribute and global until the indexes change).
-    fn capacity(&self, start: CapacityOf) -> CapacityOf {
+    fn capacity(&self, start: CapacityOf) -> Arc<CapacityOf> {
         crate::capacity::resolve_in_decls(self, start)
     }
 
@@ -9739,7 +9823,7 @@ impl ProjectDecls {
     pub(crate) fn known_capacity(
         &self,
         name: &CapacityOf,
-    ) -> Option<(CapacityOf, Option<Arc<DeclKeys>>)> {
+    ) -> Option<(Arc<CapacityOf>, Option<Arc<DeclKeys>>)> {
         let recording = self.recorder.on();
         self.capacities
             .shard(name)
@@ -9747,13 +9831,13 @@ impl ProjectDecls {
             .unwrap_or_else(PoisonError::into_inner)
             .get(name)
             .filter(|k| !recording || k.reads.is_some())
-            .map(|k| (k.value.clone(), k.reads.clone()))
+            .map(|k| (Arc::clone(&k.value), k.reads.clone()))
     }
 
     pub(crate) fn keep_capacity(
         &self,
         name: CapacityOf,
-        value: CapacityOf,
+        value: Arc<CapacityOf>,
         reads: Option<Arc<DeclKeys>>,
     ) {
         self.capacities
@@ -10807,21 +10891,6 @@ impl ProjectDecls {
         open.then_some(WriteHook::Open)
     }
 
-    /// Whether storing or deleting `attr` on a value of the project class `class` raises instead
-    /// of writing, on the class and on each project subclass the code `asker` names
-    /// ([`Self::instance_refuses`]). A base of the class that is one candidate
-    /// ([`ClassDecl::candidate_bases`]) proves nothing; a subclass read through one derives from
-    /// the class where a value of it is meant. `object.__setattr__` gets past the class's own
-    /// refusal, so this is the answer for a plain store, `setattr` and `delattr` only.
-    pub fn store_raises(&self, class: &str, attr: &str, asker: Asker) -> bool {
-        let class = self.canonical(class);
-        self.is_project_class(&class)
-            && !self.passes_candidate_base(&self.mro(&class), asker)
-            && self.instance_refuses(&class, attr, asker)
-            && (self.subclasses_of(&class, asker).iter())
-                .all(|c| self.instance_refuses(c, attr, asker))
-    }
-
     /// Whether a class of `mro` has a base that is one candidate
     /// ([`Self::candidate_base`]): what comes after it may be no base of it.
     fn passes_candidate_base(&self, mro: &[String], asker: Asker) -> bool {
@@ -11034,132 +11103,6 @@ impl ProjectDecls {
             })
     }
 
-    /// Whether storing or deleting `attr` on a value of the class `class` changes that
-    /// instance's own attribute, or raises, on every class the value may be under R2: no class
-    /// along their MROs defines `__setattr__` or `__delattr__`, binds `attr` to a property or to
-    /// anything that may be a descriptor (`ClassDecl::code_attrs`), or has a metaclass heki does
-    /// not know, and every class outside the project is a plain base or one whose `__setattr__`
-    /// the ecosystem catalog says stores on the instance (`catalog_stores`: R3,
-    /// `pydantic.BaseModel`); and nothing may bind a hook on one after its body
-    /// ([`Self::bound_after_body`]). A strict form of [`Self::attr_write_runs_code`]'s question,
-    /// for an exact claim.
-    pub fn attr_store_on_instance(
-        &self,
-        class: &str,
-        attr: &str,
-        catalog_stores: impl Fn(&str) -> bool,
-    ) -> bool {
-        self.binds_none_of(class, &["__setattr__", "__delattr__"], &catalog_stores)
-            && !self.value_classes(class).iter().any(|c| {
-                self.read(|k| k.note(KeyKind::ClassFact, c));
-                self.class(c)
-                    .is_some_and(|d| d.properties.contains(attr) || d.code_attrs.contains(attr))
-            })
-    }
-
-    /// Whether storing or deleting each of `attrs` on a value of the project class `class` runs
-    /// no code on every class it may be under R2: as [`Self::attr_store_on_instance`], except
-    /// that a class body may bind the name to a function it defines that no decorator replaces
-    /// (a method, which an instance's own attribute shadows) or that is a getter without a
-    /// setter or deleter (`FunctionDecl::is_property`: a `property` raises, a cached property's
-    /// value is the instance's own attribute).
-    pub(crate) fn attr_write_runs_no_code(
-        &self,
-        class: &str,
-        attrs: &[&str],
-        catalog_stores: impl Fn(&str) -> bool,
-    ) -> bool {
-        let class = self.canonical(class);
-        let classes = self.value_classes(&class);
-        self.writes_run_no_code_among(&class, &classes, attrs, catalog_stores)
-    }
-
-    /// [`Self::attr_write_runs_no_code`] of the canonical `class`, with `classes` the classes an
-    /// instance of it may be.
-    fn writes_run_no_code_among(
-        &self,
-        class: &str,
-        classes: &[String],
-        attrs: &[&str],
-        catalog_stores: impl Fn(&str) -> bool,
-    ) -> bool {
-        let plain_function = |c: &str, attr: &str| {
-            self.own_method(c, attr)
-                .and_then(|k| self.function_decl(&k))
-                .is_some_and(|f| f.called_as_defined || f.is_property)
-        };
-        let hooks = &["__setattr__", "__delattr__"];
-        self.binds_none_among(class, classes, hooks, &catalog_stores)
-            && classes.iter().all(|c| {
-                self.read(|k| k.note(KeyKind::ClassFact, c));
-                self.class(c).is_some_and(|d| {
-                    attrs.iter().all(|attr| {
-                        !d.properties.contains(*attr)
-                            && (!d.code_attrs.contains(*attr) || plain_function(c, attr))
-                    })
-                })
-            })
-    }
-
-    /// Whether storing each of `attrs` on a value of the project class `class` binds the
-    /// instance's own attribute to the value itself and runs no code of the project, on every
-    /// class it may be under R2: as [`Self::attr_write_runs_no_code`], and when one of those
-    /// classes derives from a base the catalog says stores on the instance (`catalog_stores`),
-    /// none of them configures it: binds a model configuration ([`ClassDecl::configures_model`])
-    /// or passes class keywords (`ClassDecl::passes_keywords`). With `validate_assignment`,
-    /// `pydantic.BaseModel` stores a validated conversion and runs the project's validators,
-    /// which may keep the value.
-    pub(crate) fn attr_write_stores_value(
-        &self,
-        class: &str,
-        attrs: &[&str],
-        catalog_stores: impl Fn(&str) -> bool,
-    ) -> bool {
-        let class = self.canonical(class);
-        let classes = self.value_classes(&class);
-        self.writes_store_values_among(&class, &classes, attrs, catalog_stores)
-    }
-
-    /// [`Self::attr_write_stores_value`] of the canonical `class`, with `classes` the classes an
-    /// instance of it may be.
-    fn writes_store_values_among(
-        &self,
-        class: &str,
-        classes: &[String],
-        attrs: &[&str],
-        catalog_stores: impl Fn(&str) -> bool,
-    ) -> bool {
-        if !self.writes_run_no_code_among(class, classes, attrs, &catalog_stores) {
-            return false;
-        }
-        let decls = || classes.iter().filter_map(|c| self.class(c));
-        let catalog_base = |d: &ClassDecl| {
-            d.bases.iter().any(|b| {
-                let base = self.canonical(b);
-                !self.is_project_class(&base) && catalog_stores(&base)
-            })
-        };
-        !decls().any(catalog_base) || decls().all(|d| !d.passes_keywords && !d.configures_model())
-    }
-
-    /// Whether reading `attr` on a value of the class `class` finds the value an instance
-    /// stores there, as [`Self::plain_attr`] decides for project classes, with the classes
-    /// outside the project along the MROs of every class the value may be (R2) plain bases or
-    /// ones whose `__setattr__` the catalog says stores on the instance, which install no
-    /// descriptor and define no `__getattribute__` (`catalog_stores`: `pydantic.BaseModel`).
-    pub fn attr_read_finds_stored(
-        &self,
-        class: &str,
-        attr: &str,
-        catalog_stores: impl Fn(&str) -> bool,
-    ) -> bool {
-        let read = self.attr_read(class, attr);
-        read.declared
-            && !read.runs_hook(true)
-            && read.code_binders.is_empty()
-            && self.binds_none_of(class, &["__getattribute__", "__getattr__"], catalog_stores)
-    }
-
     /// Whether a call of the class `class` may give an existing instance, or run a metaclass
     /// `__call__` that returns anything (an instance of a subclass): what the call makes is not
     /// decided by the class body. For a call in the code `asker` names.
@@ -11282,19 +11225,10 @@ impl ProjectDecls {
             }
             from = i + 1;
         }
-        if !stores.is_empty() {
-            let class = self.canonical(class);
-            let classes: Vec<String> = if exact {
-                (mro.iter())
-                    .filter(|c| self.is_project_class(c))
-                    .cloned()
-                    .collect()
-            } else {
-                self.value_classes(&class)
-            };
-            if !self.writes_store_values_among(&class, &classes, &stores, &catalog_stores) {
-                return Constructor::HandsToInit;
-            }
+        if !stores.is_empty()
+            && !self.constructor_stores_plain(class, exact, &stores, &catalog_stores)
+        {
+            return Constructor::HandsToInit;
         }
         let changes_construction = |d: &ClassDecl| {
             !d.decorators.is_empty()
@@ -11695,57 +11629,6 @@ impl ProjectDecls {
     /// bases walk the chain once.
     pub fn attr_read(&self, class: &str, attr: &str) -> AttrRead {
         self.attr_read_for(class, attr, Asker::Tests)
-    }
-
-    /// [`Self::attr_read`] over the classes a value may be in the code `asker` names
-    /// ([`Self::value_classes_for`]).
-    fn attr_read_for(&self, class: &str, attr: &str, asker: Asker) -> AttrRead {
-        let class = self.canonical(class);
-        let key = (class.clone(), attr.to_owned(), asker);
-        self.kept(&self.attr_reads, key, || {
-            self.read_attr(&class, attr, asker)
-        })
-    }
-
-    /// [`Self::attr_read`] of the canonical `class`.
-    fn read_attr(&self, class: &str, attr: &str, asker: Asker) -> AttrRead {
-        let mut read = AttrRead {
-            bases_known: true,
-            ..AttrRead::default()
-        };
-        for c in self.mro(class).iter() {
-            self.read(|k| k.note(KeyKind::ClassFact, c));
-            match self.class(c) {
-                Some(d) => read.declared |= d.members.contains(attr),
-                None => read.bases_known &= PLAIN_BASES.contains(&c.as_str()),
-            }
-        }
-        for c in self.value_classes_for(class, asker) {
-            self.read(|k| k.note(KeyKind::ClassFact, &c));
-            let Some(d) = self.class(&c) else { continue };
-            read.custom_metaclass |= d.custom_metaclass;
-            for b in d.bases.iter().map(|b| self.canonical(b)) {
-                if b != class
-                    && !self.is_project_class(&b)
-                    && unread_base(&b)
-                    && !read.unread_bases.contains(&b)
-                {
-                    read.unread_bases.push(b);
-                }
-            }
-            read.getattribute |= d.members.contains("__getattribute__");
-            read.getattr |= d.members.contains("__getattr__");
-            if d.members.contains(attr) {
-                read.binders.push(c.clone());
-            }
-            if d.class_stores.contains_key(attr) {
-                read.stored_on.push(c.clone());
-            }
-            if d.code_attrs.contains(attr) {
-                read.code_binders.push(c);
-            }
-        }
-        read
     }
 
     /// Whether reading `attr`, an attribute every object has (`__class__`, `__dict__`), on a
@@ -15283,8 +15166,10 @@ impl ProjectDecls {
     pub(crate) fn constructs_exactly(&self, class: &str, asker: Asker) -> bool {
         let class = self.canonical(class);
         self.is_project_class(&class)
+            && !self.kept_mro(&class, Chase::Reexports).switched
             && !self.call_rebound(&class, asker)
             && !self.construction_is_open(&class, asker)
+            && !self.has_unproven_class_decorator(&class, asker)
     }
 
     /// Whether reading `attr` on every instance of the project class `class` or of a project
@@ -16938,6 +16823,33 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     let stores = GlobalStores::of(&input.ir.functions);
     (decls.aliases, decls.alias_paths, decls.alias_imports) =
         module_aliases(input, &decls, &bindings, &stores);
+    let mut multi_aliases: Vec<Box<str>> = decls
+        .aliases
+        .keys()
+        .filter(|name| {
+            !decls.classes.contains_key(*name)
+                && !decls.functions.contains_key(*name)
+                && !decls.imports.contains_key(*name)
+                && !stores.once(name)
+        })
+        .chain(decls.imports.keys().filter(|name| {
+            bindings.by_name.get(name.as_str()).is_some_and(|binds| {
+                binds
+                    .at
+                    .iter()
+                    .any(|&(_, at)| !bindings.kept.contains(&(name.as_str(), at)))
+            })
+        }))
+        .map(|name| name.as_str().into())
+        .collect();
+    multi_aliases.sort();
+    multi_aliases.dedup();
+    if !multi_aliases.is_empty() {
+        decls
+            .sparse
+            .get_or_insert_with(Box::default)
+            .multi_store_aliases = multi_aliases.into();
+    }
     // Before the type names: a module global shadows the builtin of its name.
     decls.unknown_globals = unknown_globals(&stores, &decls);
     decls.type_checking_only = type_checking_only(semantic, &stores, &decls);
@@ -16955,6 +16867,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     decls.rebound_definitions = definitions;
     decls.rebound_by_statement = again.map(Box::new);
     let stars = runtime_star_imports(input);
+    class_access::record_exact_binding_flags(input, &bindings, &stars, &mut decls);
     let late = late_stars(&decls, &bindings, &stars);
     decls.late_stars = (!late.is_empty()).then(|| Box::new(late));
     decls.pytest = fixtures::PytestDecls::of(input, &decls, &stores).map(Box::new);

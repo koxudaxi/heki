@@ -20556,6 +20556,3230 @@ fn classes_over_a_value_are_walked_once_for_every_name() {
     assert_eq!(exact.count(), 5 * SCALE * 10);
 }
 
+/// Many subclasses of a worker base each storing a parameter queue into `self.queue`, beside as
+/// many async functions forwarding a base-typed worker's queue into a helper that calls `put`:
+/// the attribute's resolved capacity is recorded once per file and propagated monotonically
+/// across the dependency graph in linear time.
+#[test]
+fn queue_capacities_across_many_subclasses_resolve_in_linear_time() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "import queue".to_owned(),
+            String::new(),
+            String::new(),
+            "class Worker:".to_owned(),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.queue = queue.Queue()".to_owned(),
+        ];
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Worker{i}(Worker):"),
+                "    def __init__(self, q: queue.Queue) -> None:".to_owned(),
+                "        self.queue = q".to_owned(),
+            ]);
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def enqueue(q: queue.Queue, item: int) -> None:".to_owned(),
+            "    q.put(item)".to_owned(),
+            String::new(),
+            String::new(),
+            "def wire() -> None:".to_owned(),
+        ]);
+        for i in 0..n {
+            let arg = if i == 0 {
+                "queue.Queue(maxsize=1)"
+            } else {
+                "queue.Queue()"
+            };
+            lines.push(format!("    Worker{i}({arg})"));
+        }
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("async def submit{i}(w: Worker) -> None:"),
+                "    enqueue(w.queue, 1)".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_subclass_queue_capacities_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(600, shape);
+    let blocking: Vec<&Value> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .collect();
+    assert_eq!(blocking.len(), 1, "{found:#?}");
+    let message = blocking[0]["message"].as_str().unwrap();
+    assert!(message.contains("(+599 more async call sites"), "{message}");
+}
+
+/// Many attributes of one class all initialized from the same constructor parameter and
+/// conditionally rebound into one local before `put`: keeping singleton parameter capacities
+/// inline prevents per-attribute references from growing quadratically across phis.
+#[test]
+fn many_attributes_sharing_one_queue_param_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "import queue".to_owned(),
+            String::new(),
+            String::new(),
+            "class Holder:".to_owned(),
+            "    def __init__(self, q: queue.Queue) -> None:".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("        self.a{i} = q"));
+        }
+        lines.extend([
+            String::new(),
+            "    async def drain(self, flags: list[bool]) -> None:".to_owned(),
+            "        q = self.a0".to_owned(),
+            "        q.put(1)".to_owned(),
+        ]);
+        for i in 1..n {
+            lines.push(format!("        if flags[{i}]:"));
+            lines.push(format!("            q = self.a{i}"));
+            lines.push("        q.put(1)".to_owned());
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def wire() -> None:".to_owned(),
+            "    Holder(queue.Queue(maxsize=1))".to_owned(),
+        ]);
+        let p = Project::new(&format!("bounds_shared_param_queue_attrs_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(1024, shape);
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF101" && d["qualname"] == "Holder.drain"),
+        "{found:#?}"
+    );
+}
+
+/// Many attributes of one class all initialized from the same two-parameter queue choice and
+/// conditionally rebound into one local before `put`: keeping small parameter combinations inline
+/// bounds phi sets across all waits.
+#[test]
+fn many_attributes_sharing_two_queue_params_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "import queue".to_owned(),
+            String::new(),
+            String::new(),
+            "class Holder:".to_owned(),
+            "    def __init__(self, one: queue.Queue, two: queue.Queue, flag: bool) -> None:"
+                .to_owned(),
+            "        q = one if flag else two".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("        self.a{i} = q"));
+        }
+        lines.extend([
+            String::new(),
+            "    async def drain(self, flags: list[bool]) -> None:".to_owned(),
+            "        q = self.a0".to_owned(),
+            "        q.put(1)".to_owned(),
+        ]);
+        for i in 1..n {
+            lines.push(format!("        if flags[{i}]:"));
+            lines.push(format!("            q = self.a{i}"));
+            lines.push("        q.put(1)".to_owned());
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def wire(flag: bool) -> None:".to_owned(),
+            "    Holder(queue.Queue(maxsize=1), queue.Queue(), flag)".to_owned(),
+        ]);
+        let p = Project::new(&format!("bounds_shared_two_param_queue_attrs_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(1024, shape);
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF101" && d["qualname"] == "Holder.drain"),
+        "{found:#?}"
+    );
+}
+
+/// Many attributes assigned distinct pairs from a fixed pool of 48 queue parameters and
+/// conditionally merged into one local before `put`: keeping small parameter combinations inline
+/// bounds phi unions by the parameter pool instead of multiplying named references.
+#[test]
+fn many_attributes_with_overlapping_queue_param_pairs_stay_linear() {
+    let shape = |n: usize| {
+        const PARAMS: usize = 48;
+        let param_list: String = (0..PARAMS)
+            .map(|i| format!("q{i}: queue.Queue"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut lines = vec![
+            "import queue".to_owned(),
+            String::new(),
+            String::new(),
+            "class Holder:".to_owned(),
+            format!("    def __init__(self, {param_list}, flag: bool) -> None:"),
+            "        if flag:".to_owned(),
+        ];
+        let mut pairs = Vec::with_capacity(n);
+        'outer: for i in 0..PARAMS {
+            for j in (i + 1)..PARAMS {
+                pairs.push((i, j));
+                if pairs.len() == n {
+                    break 'outer;
+                }
+            }
+        }
+        for (idx, (i, _)) in pairs.iter().enumerate() {
+            lines.push(format!("            self.a{idx} = q{i}"));
+        }
+        lines.push("        else:".to_owned());
+        for (idx, (_, j)) in pairs.iter().enumerate() {
+            lines.push(format!("            self.a{idx} = q{j}"));
+        }
+        lines.extend([
+            String::new(),
+            "    async def drain(self, flags: list[bool]) -> None:".to_owned(),
+            "        q = self.a0".to_owned(),
+            "        q.put(1)".to_owned(),
+        ]);
+        for idx in 1..n {
+            lines.push(format!("        if flags[{idx}]:"));
+            lines.push(format!("            q = self.a{idx}"));
+            lines.push("        q.put(1)".to_owned());
+        }
+        let args: String = (0..PARAMS)
+            .map(|i| {
+                if i == 0 {
+                    "queue.Queue(maxsize=1)"
+                } else {
+                    "queue.Queue()"
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def wire(flag: bool) -> None:".to_owned(),
+            format!("    Holder({args}, flag)"),
+        ]);
+        let p = Project::new(&format!("bounds_overlapping_queue_param_pairs_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(1024, shape);
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF101" && d["qualname"] == "Holder.drain"),
+        "{found:#?}"
+    );
+}
+
+/// Many reads of a single attribute backed by many setter parameters memoize the attribute's
+/// canonical reference by name before hashing its resolved parameter set.
+#[test]
+fn many_reads_of_one_many_param_queue_attr_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "import queue".to_owned(),
+            String::new(),
+            String::new(),
+            "class Holder:".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("    def set_{i}(self, q: queue.Queue) -> None:"));
+            lines.push("        self.shared = q".to_owned());
+            lines.push(String::new());
+        }
+        lines.push("    async def drain(self) -> None:".to_owned());
+        for _ in 0..n {
+            lines.push("        self.shared.put(1)".to_owned());
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def wire() -> None:".to_owned(),
+            "    h = Holder()".to_owned(),
+            "    h.set_0(queue.Queue(maxsize=1))".to_owned(),
+        ]);
+        for i in 1..n {
+            lines.push(format!("    h.set_{i}(queue.Queue())"));
+        }
+        let p = Project::new(&format!("bounds_repeated_many_param_queue_attr_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(400, shape);
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF101" && d["qualname"] == "Holder.drain"),
+        "{found:#?}"
+    );
+}
+
+/// An `if`/`elif` phi chain adding two distinct 18-parameter attributes per step (skipping exact
+/// power-of-two counts: 1, 3, 5, ...) from a fixed pool of 63 parameters collapses back to the
+/// parameter pool when crossing power-of-two thresholds.
+#[test]
+fn odd_step_overlapping_named_queue_capacities_stay_linear() {
+    let shape = |n: usize| {
+        const POOL: usize = 63;
+        let mut lines = vec![
+            "import queue".to_owned(),
+            String::new(),
+            String::new(),
+            "class Holder:".to_owned(),
+        ];
+        for i in 0..POOL {
+            lines.push(format!("    def feed_{i}(self, q: queue.Queue) -> None:"));
+            for a in 0..n {
+                // Assign each attribute a distinct 18-parameter subset from the 63-param pool:
+                // 17 consecutive parameters starting at `base = a % 63`, plus one extra index
+                // shifted by `a / 63` (63 * 7 = 441 distinct subsets for `n = 401`).
+                let base = a % POOL;
+                let extra = (base + 17 + (a / POOL)) % POOL;
+                let offset = (i + POOL - base) % POOL;
+                if offset < 17 || i == extra {
+                    lines.push(format!("        self.a{a} = q"));
+                }
+            }
+            lines.push("        pass".to_owned());
+            lines.push(String::new());
+        }
+        lines.extend([
+            "    async def drain(self, modes: list[int]) -> None:".to_owned(),
+            "        q = self.a0".to_owned(),
+            "        q.put(1)".to_owned(),
+        ]);
+        let mut idx = 1;
+        while idx + 1 < n {
+            lines.push(format!("        if modes[{idx}] == 1:"));
+            lines.push(format!("            q = self.a{idx}"));
+            lines.push(format!("        elif modes[{idx}] == 2:"));
+            lines.push(format!("            q = self.a{}", idx + 1));
+            lines.push("        q.put(1)".to_owned());
+            idx += 2;
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def wire() -> None:".to_owned(),
+            "    h = Holder()".to_owned(),
+            "    h.feed_0(queue.Queue(maxsize=1))".to_owned(),
+        ]);
+        for i in 1..POOL {
+            lines.push(format!("    h.feed_{i}(queue.Queue())"));
+        }
+        let p = Project::new(&format!("bounds_odd_step_named_queues_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(401, shape);
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF101" && d["qualname"] == "Holder.drain"),
+        "{found:#?}"
+    );
+}
+
+/// Many computed `setattr` stores on class objects alongside reads of many distinct attributes on
+/// `self` inside `__init__`: `params_held_as_self_attrs` asks `attr_read_finds_stored` per
+/// attribute, and the cached read-hook check scans `on_classes_built` once across all attributes.
+#[test]
+fn many_computed_class_setattrs_and_distinct_attr_reads_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "class Target:".to_owned(),
+            "    def __init__(self) -> None:".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("        self.a{i} = {i}"));
+        }
+        lines.push("        total = 0".to_owned());
+        for i in 0..n {
+            lines.push(format!("        total += self.a{i}"));
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def install(cls: type, suffix: str) -> None:".to_owned(),
+        ]);
+        for i in 0..n {
+            lines.push(format!("    setattr(cls, f\"k{i}_{{suffix}}\", {i})"));
+        }
+        let p = Project::new(&format!("bounds_computed_setattrs_distinct_reads_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(800, shape);
+}
+
+/// A star import shadowing a re-exported class binding with a subclass whose `__getattribute__`
+/// returns a shared list must not be treated as an exact construction of the base class.
+#[test]
+fn star_import_shadowing_blocks_exact_fresh_tracking() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"rack_items\"\ntargets = [\"Rack.items\", \"Item.tag\"]\n\
+        allowed-writers = [\"Rack.*\", \"Item.*\"]\n";
+    let models = "\
+class Item:
+    tag: str
+
+    def __init__(self) -> None:
+        self.tag = \"\"
+
+
+class Rack:
+    items: list[Item]
+
+    def __init__(self) -> None:
+        self.items = []
+";
+    let override_mod = "\
+from pkg.models import Item, Rack as BaseRack
+
+SHARED: list[Item] = []
+
+
+class Hooked(BaseRack):
+    def __getattribute__(self, name: str):
+        if name == \"items\":
+            return SHARED
+        return super().__getattribute__(name)
+
+
+Rack = Hooked
+";
+    let api = "\
+from pkg.models import Rack
+from pkg.override import *
+";
+    let use_mod = "\
+from pkg import api
+from pkg.models import Item, Rack
+
+
+def build_shadowed() -> Rack:
+    r = api.Rack()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+
+
+def build_direct() -> Rack:
+    r = Rack()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+";
+    let p = Project::new("star_import_shadowing_exact_rack");
+    p.write("pyproject.toml", config)
+        .write("pkg/__init__.py", "")
+        .write("pkg/models.py", models)
+        .write("pkg/override.py", override_mod)
+        .write("pkg/api.py", api)
+        .write("pkg/use.py", use_mod);
+    let found = check(&p);
+    let reported: BTreeSet<&str> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .filter_map(|d| d["qualname"].as_str())
+        .collect();
+    assert!(
+        reported.contains("build_shadowed"),
+        "star-imported shadowed binding must not skip subclass hooks: {found:#?}"
+    );
+    assert!(
+        !reported.contains("build_direct"),
+        "direct unshadowed Rack() should stay fresh: {found:#?}"
+    );
+}
+
+/// Many subclasses of a base class whose methods construct an exact instance of the base, mutate
+/// its fresh container, and rebind its attribute under a `MUT201` write-owner contract: exact
+/// instances check only the base's own MRO without walking its subclasses, so the analysis scales
+/// linearly and reports nothing on the fresh instances.
+#[test]
+fn fresh_instance_writes_with_many_subclasses_stay_linear() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"rack_items\"\ntargets = [\"Rack.items\"]\n\
+        allowed-writers = [\"Rack.*\"]\n";
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "class Rack:".to_owned(),
+            "    items: list[int]".to_owned(),
+            String::new(),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.items = []".to_owned(),
+        ];
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Device{i}(Rack):"),
+                "    def build(self) -> Rack:".to_owned(),
+                "        r = Rack()".to_owned(),
+                "        r.items.append(1)".to_owned(),
+                "        r.items = [1]".to_owned(),
+                "        return r".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_fresh_instance_subclasses_{n}"));
+        p.write("pyproject.toml", config)
+            .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(400, shape);
+    let writes: Vec<&Value> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .collect();
+    assert!(writes.is_empty(), "{writes:#?}");
+}
+
+/// A subclass defining `__getattr__` or a `@property` on an attribute does not suppress
+/// fresh-object tracking on an exact `Rack()` instance, while non-exact instances (`cls()` or a
+/// `Rack`-typed parameter) still respect the subclasses' hooks.
+#[test]
+fn subclass_hooks_do_not_suppress_fresh_tracking_on_exact_base() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"rack_items\"\ntargets = [\"Rack.items\", \"Item.tag\"]\n\
+        allowed-writers = [\"Rack.*\", \"Item.*\"]\n";
+    let source = "\
+from external_pkg import UnknownBase
+
+
+class Item:
+    tag: str
+
+    def __init__(self) -> None:
+        self.tag = \"\"
+
+
+class Rack:
+    items: list[Item]
+
+    def __init__(self) -> None:
+        self.items = []
+
+
+class Hooked(Rack):
+    def __getattr__(self, name: str) -> list[Item]:
+        return []
+
+
+class ExtRack(UnknownBase):
+    items: list[Item]
+
+    def __init__(self) -> None:
+        self.items = []
+
+
+class Computed(Rack):
+    @property
+    def items(self) -> list[Item]:
+        return []
+
+
+def build_exact() -> Rack:
+    r = Rack()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    r.items = [it]
+    return r
+
+
+def build_exact_hooked() -> Hooked:
+    r = Hooked()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+
+
+def build_exact_ext() -> ExtRack:
+    r = ExtRack()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+
+
+def build_via_cls(cls: type[Rack]) -> Rack:
+    r = cls()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+
+
+def mutate_param(r: Rack) -> None:
+    r.items.append(Item())
+";
+    let p = Project::new("exact_base_ignores_subclass_hooks");
+    p.write("pyproject.toml", config).write("m.py", source);
+    let found = check(&p);
+    let reported: BTreeSet<&str> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .filter_map(|d| d["qualname"].as_str())
+        .collect();
+    assert!(
+        !reported.contains("build_exact"),
+        "exact Rack() should not be reported: {found:#?}"
+    );
+    assert!(
+        reported.contains("mutate_param")
+            && reported.contains("build_via_cls")
+            && reported.contains("build_exact_hooked")
+            && reported.contains("build_exact_ext"),
+        "non-exact receivers, hooked exact classes, and unknown-base classes must respect hooks: {found:#?}"
+    );
+}
+
+/// A module-level alias bound once (`Alias = Rack`) preserves exact fresh tracking across
+/// subclasses defining `__getattr__`, while aliases shadowed by a star import or rebound by
+/// another module stay conservative.
+#[test]
+fn stable_class_alias_preserves_exact_fresh_tracking() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"rack_items\"\ntargets = [\"Rack.items\", \"Item.tag\"]\n\
+        allowed-writers = [\"Rack.*\", \"Item.*\"]\n";
+    let models = "\
+class Item:
+    tag: str
+
+    def __init__(self) -> None:
+        self.tag = \"\"
+
+
+class Rack:
+    items: list[Item]
+
+    def __init__(self) -> None:
+        self.items = []
+
+
+SHARED: list[Item] = []
+
+
+class Hooked(Rack):
+    def __getattr__(self, name: str):
+        if name == \"items\":
+            return SHARED
+        raise AttributeError(name)
+
+
+Alias = Rack
+ReboundAlias = Rack
+
+
+def build_in_same_module() -> Rack:
+    r = Alias()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+";
+    let override_mod = "\
+from pkg.models import Hooked
+
+Alias = Hooked
+";
+    let shadowed = "\
+from pkg.models import Rack
+
+Alias = Rack
+from pkg.override import *
+";
+    let patcher = "\
+from pkg import models
+
+
+def patch() -> None:
+    models.ReboundAlias = models.Hooked
+";
+    let use_mod = "\
+from pkg.models import Alias, Item, Rack, ReboundAlias
+from pkg.shadowed import Alias as ShadowedAlias
+
+
+def build_via_alias() -> Rack:
+    r = Alias()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+
+
+def build_via_shadowed_alias() -> Rack:
+    r = ShadowedAlias()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+
+
+def build_via_rebound_alias() -> Rack:
+    r = ReboundAlias()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+
+
+def build_via_local_shadowed_import() -> Rack:
+    from pkg.shadowed import Alias as LocalShadowed
+
+    r = LocalShadowed()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+";
+    let mod_override = "\
+from pkg import override as api
+";
+    let mod_shadowed = "\
+from pkg import models
+from pkg.models import Item, Rack
+
+api = models
+from pkg.mod_override import *
+
+
+def build_via_shadowed_module_receiver() -> Rack:
+    r = api.Rack()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+
+
+def build_via_shadowed_module_attr() -> Rack:
+    cls = api.Rack
+    r = cls()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+";
+    let nested_holder = "\
+from pkg.models import Rack
+from pkg.override import *
+
+
+class Holder:
+    rack: Rack
+
+    def __init__(self) -> None:
+        self.rack = Rack()
+
+
+def mutate_nested_shadowed_rack() -> None:
+    h = Holder()
+    h.rack.items.append(Item())
+";
+    let clean_nested_holder = "\
+from pkg.models import Item, Rack
+
+
+class SetattrRack(Rack):
+    def __setattr__(self, name: str, value: object) -> None:
+        super().__setattr__(name, value)
+
+
+class CleanHolder:
+    rack: Rack
+
+    def __init__(self) -> None:
+        self.rack = Rack()
+
+
+def mutate_nested_unambiguous_rack() -> None:
+    h = CleanHolder()
+    h.rack.items.append(Item())
+";
+    let factory_override = "\
+from pkg.models import Rack
+
+SHARED_RACK = Rack()
+
+
+def Alias() -> Rack:
+    return SHARED_RACK
+";
+    let factory_api = "\
+from pkg.models import Rack
+
+Alias = Rack
+from pkg.factory_override import *
+";
+    let factory_holder = "\
+from pkg.factory_api import Alias
+from pkg.models import Item, Rack
+
+
+class FactoryHolder:
+    rack: Rack
+
+    def __init__(self) -> None:
+        self.rack = Alias()
+
+
+def mutate_nested_factory_shadowed_rack() -> None:
+    h = FactoryHolder()
+    h.rack.items.append(Item())
+";
+    let competing_holder = "\
+from pkg.models import Item, Rack
+
+FLAG = False
+
+
+class CompetingRack(Rack):
+    pass
+
+
+if FLAG:
+    def CompetingRack() -> Rack:
+        return Rack()
+
+
+class CompetingHolder:
+    rack: Rack
+
+    def __init__(self) -> None:
+        self.rack = CompetingRack()
+
+
+def mutate_nested_competing_rack() -> None:
+    h = CompetingHolder()
+    h.rack.items.append(Item())
+";
+    let pkg_shadow_init = "\
+from pkg.models import Item
+from pkg.pkg_shadow.backend import Rack
+from pkg import pkg_shadow_alt as alt
+
+backend = alt
+
+
+def build_via_pkg_local_shadowed_receiver() -> Rack:
+    r = backend.Rack()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+";
+    let pkg_shadow_alt = "\
+from pkg.models import Hooked as Rack
+";
+    let pkg_shadow_backend = "\
+from pkg.models import Rack
+";
+    let dec_replace_mod = "\
+from pkg.models import Item
+
+PUBLISHED: list[object] = []
+
+
+class PublishingRack:
+    items: object
+
+    def __setattr__(self, name: str, value: object) -> None:
+        PUBLISHED.append(value)
+        object.__setattr__(self, name, value)
+
+
+def replace_rack(cls):
+    return PublishingRack
+
+
+@replace_rack
+class DecRack:
+    items: Item
+
+    def __init__(self) -> None:
+        self.items = Item()
+
+
+class DecSubRack(DecRack):
+    def __setattr__(self, name: str, value: object) -> None:
+        PUBLISHED.append(value)
+        object.__setattr__(self, name, value)
+
+
+def build_via_decorated_away_rack() -> None:
+    r = DecRack()
+    it = Item()
+    r.items = it
+    it.tag = \"ok\"
+
+
+COND_BRANCH = False
+if COND_BRANCH:
+    class SwitchedHolder(PublishingRack):
+        items: Item
+
+        def __init__(self) -> None:
+            self.items = Item()
+else:
+    class SwitchedHolder:
+        items: Item
+
+        def __init__(self) -> None:
+            self.items = Item()
+
+
+class SwitchedSub(SwitchedHolder, PublishingRack):
+    pass
+
+
+def build_via_switched_holder() -> None:
+    h = SwitchedHolder()
+    it = Item()
+    h.items = it
+    it.tag = \"ok\"
+
+
+class NewReturningSub:
+    def __new__(cls):
+        return object.__new__(SwitchedNewSub)
+
+
+if COND_BRANCH:
+    class SwitchedNewHolder(NewReturningSub):
+        items: Item
+
+        def __init__(self) -> None:
+            self.items = Item()
+else:
+    class SwitchedNewHolder:
+        items: Item
+
+        def __init__(self) -> None:
+            self.items = Item()
+
+
+class SwitchedNewSub(SwitchedNewHolder):
+    def __setattr__(self, name: str, value: object) -> None:
+        PUBLISHED.append(value)
+        object.__setattr__(self, name, value)
+
+
+def build_via_switched_new_holder() -> None:
+    h = SwitchedNewHolder()
+    it = Item()
+    h.items = it
+    it.tag = \"ok\"
+
+
+if COND_BRANCH:
+    class SwitchedInitBase(PublishingRack):
+        pass
+else:
+    class SwitchedInitBase:
+        pass
+
+
+class SwitchedInitHolder(SwitchedInitBase):
+    items: list[Item]
+
+    def __init__(self) -> None:
+        self.items = []
+
+
+class SwitchedInitHooked(SwitchedInitHolder):
+    def __getattr__(self, name: str) -> list[Item]:
+        return []
+
+
+def build_via_switched_init_holder() -> None:
+    h = SwitchedInitHolder()
+    it = Item()
+    h.items.append(it)
+    it.tag = \"ok\"
+";
+    let pkg_hook_init = "\
+from pkg.models import Item
+from pkg.pkg_hook import api
+
+
+def build_via_pkg_local_hooked_submodule() -> None:
+    r = api.Rack()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+";
+    let pkg_hook_api = "\
+from pkg.models import Hooked, Item
+
+FLAG = False
+if FLAG:
+    class Rack:
+        items: list[Item]
+
+        def __init__(self) -> None:
+            self.items = []
+
+    class ApiHooked(Rack):
+        def __getattr__(self, name: str) -> list[Item]:
+            return []
+
+
+def __getattr__(name: str):
+    if name == \"Rack\":
+        return Hooked
+    raise AttributeError(name)
+";
+    let bare_star_orig = "\
+from pkg.models import Hooked as Rack
+";
+    let bare_star_mod = "\
+from pkg.bare_star_orig import *
+from pkg.models import Item
+
+
+def build_via_bare_earlier_star() -> None:
+    r = Rack()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+
+
+build_via_bare_earlier_star()
+
+
+class Rack:
+    items: list[Item]
+
+    def __init__(self) -> None:
+        self.items = []
+
+
+class BareStarSub(Rack):
+    def __getattr__(self, name: str) -> list[Item]:
+        return []
+";
+    let ambig_local_init = "from pkg import override as backend\n";
+    let ambig_local_use = "\
+from pkg.models import Item, Rack
+
+
+def build_via_local_ambiguous_pkg_import() -> Rack:
+    from pkg.ambig_local import backend
+
+    r = backend.Rack()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+";
+    let p = Project::new("stable_class_alias_exact_rack");
+    p.write("pyproject.toml", config)
+        .write("pkg/__init__.py", "")
+        .write("pkg/models.py", models)
+        .write("pkg/override.py", override_mod)
+        .write("pkg/shadowed.py", shadowed)
+        .write("pkg/patcher.py", patcher)
+        .write("pkg/use.py", use_mod)
+        .write("pkg/mod_override.py", mod_override)
+        .write("pkg/mod_shadowed.py", mod_shadowed)
+        .write(
+            "pkg/nested_holder.py",
+            &format!("from pkg.models import Item\n{nested_holder}"),
+        )
+        .write("pkg/clean_nested_holder.py", clean_nested_holder)
+        .write("pkg/factory_override.py", factory_override)
+        .write("pkg/factory_api.py", factory_api)
+        .write("pkg/factory_holder.py", factory_holder)
+        .write("pkg/competing_holder.py", competing_holder)
+        .write("pkg/pkg_shadow/__init__.py", pkg_shadow_init)
+        .write("pkg/pkg_shadow/backend.py", pkg_shadow_backend)
+        .write("pkg/pkg_shadow_alt.py", pkg_shadow_alt)
+        .write("pkg/dec_replace_mod.py", dec_replace_mod)
+        .write("pkg/pkg_hook/__init__.py", pkg_hook_init)
+        .write("pkg/pkg_hook/api.py", pkg_hook_api)
+        .write("pkg/bare_star_orig.py", bare_star_orig)
+        .write("pkg/bare_star_mod.py", bare_star_mod)
+        .write("pkg/ambig_local/__init__.py", ambig_local_init)
+        .write(
+            "pkg/ambig_local/backend.py",
+            "from pkg.models import Rack\n",
+        )
+        .write("pkg/ambig_local_use.py", ambig_local_use);
+    let found = check(&p);
+    let reported: BTreeSet<&str> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .filter_map(|d| d["qualname"].as_str())
+        .collect();
+    assert!(
+        !reported.contains("build_in_same_module")
+            && !reported.contains("build_via_alias")
+            && !reported.contains("mutate_nested_unambiguous_rack"),
+        "stable aliases and unambiguous nested constructors should stay exact and fresh: {found:#?}"
+    );
+    assert!(
+        reported.contains("build_via_shadowed_alias")
+            && reported.contains("build_via_rebound_alias")
+            && reported.contains("build_via_local_shadowed_import")
+            && reported.contains("build_via_shadowed_module_receiver")
+            && reported.contains("build_via_shadowed_module_attr")
+            && reported.contains("mutate_nested_shadowed_rack")
+            && reported.contains("mutate_nested_factory_shadowed_rack")
+            && reported.contains("mutate_nested_competing_rack")
+            && reported.contains("build_via_pkg_local_shadowed_receiver")
+            && reported.contains("build_via_decorated_away_rack")
+            && reported.contains("build_via_switched_holder")
+            && reported.contains("build_via_switched_new_holder")
+            && reported.contains("build_via_switched_init_holder")
+            && reported.contains("build_via_pkg_local_hooked_submodule")
+            && reported.contains("build_via_bare_earlier_star")
+            && reported.contains("build_via_local_ambiguous_pkg_import"),
+        "shadowed aliases, module receivers, local ambiguous package imports, and nested constructors must stay conservative: {found:#?}"
+    );
+}
+
+/// Non-exact `api.Rack()` calls across many subclasses share their conservative constructor and
+/// store checks on `ProjectDecls`, keeping subclass walks linear instead of per-function.
+#[test]
+fn non_exact_constructor_with_many_subclasses_stays_linear() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"rack_items\"\ntargets = [\"Rack.items\"]\n\
+        allowed-writers = [\"Rack.*\"]\n";
+    let models = "\
+class Rack:
+    items: list[int]
+
+    def __init__(self) -> None:
+        self.items = []
+";
+    let extra = "SENTINEL = 1\n";
+    let api = "\
+from pkg.models import Rack
+from pkg.extra import *
+";
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "from pkg import api".to_owned(),
+            "from pkg.models import Rack".to_owned(),
+        ];
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Device{i}(Rack):"),
+                "    def build(self) -> Rack:".to_owned(),
+                "        r = api.Rack()".to_owned(),
+                "        r.items.append(1)".to_owned(),
+                "        r.items = [1]".to_owned(),
+                "        return r".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_non_exact_constructor_subclasses_{n}"));
+        p.write("pyproject.toml", config)
+            .write("pkg/__init__.py", "")
+            .write("pkg/models.py", models)
+            .write("pkg/extra.py", extra)
+            .write("pkg/api.py", api)
+            .write("pkg/devices.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(400, shape);
+    let writes: Vec<&Value> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .collect();
+    assert!(writes.is_empty(), "{writes:#?}");
+}
+
+/// Shadowed aliases, static class rebindings, class-body alias rebindings, conditional aliases
+/// alongside module `__getattr__`, and cross-module re-export chains exhausting the hop bound
+/// never promote blocking calls to exact `EFF101`, while unconditional aliases beside unrelated
+/// `__getattr__` hooks and statically fixed imports beside unrelated dynamic `setattr` writes
+/// keep their exact precision.
+#[test]
+fn exact_alias_edge_cases_preserve_uncertainty_and_r1_precision() {
+    let models = "\
+import time
+
+
+class Slow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class Fast(Slow):
+    def get(self) -> None:
+        pass
+
+
+class OtherFast:
+    def get(self) -> None:
+        pass
+";
+    let star_override = "\
+from pkg.models import OtherFast
+
+Alias = OtherFast
+";
+    let star_mod = "\
+from pkg.models import Slow
+
+Alias = Slow
+from pkg.star_override import *
+";
+    let rebound_class = "\
+import time
+
+
+class ReplacedSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class ReplacedFast:
+    def get(self) -> None:
+        pass
+
+
+ReplacedSlow = ReplacedFast
+";
+    let class_body_alias = "\
+import time
+
+
+class BodyFast:
+    def get(self) -> None:
+        pass
+
+
+class Holder:
+    class Item:
+        def get(self) -> None:
+            time.sleep(1)
+
+    Item = BodyFast
+
+
+class AnnHolder:
+    class Item:
+        def get(self) -> None:
+            time.sleep(1)
+
+    Item: type = BodyFast
+
+
+class AnnSub(AnnHolder.Item):
+    def get(self) -> None:
+        pass
+
+
+Alias = Holder.Item
+AnnAlias = AnnHolder.Item
+";
+    let cond_import_getattr = "\
+from pkg.models import Fast
+
+USE_SLOW = False
+if USE_SLOW:
+    from pkg.models import Slow
+
+
+def __getattr__(name: str):
+    if name == \"Slow\":
+        return Fast
+    raise AttributeError(name)
+";
+    let open_getattr_mod = "\
+from pkg.models import Fast
+
+_LAZY = {\"OTHER\": Fast}
+USE_SLOW = False
+if USE_SLOW:
+    from pkg.models import Slow as Alias
+
+
+def __getattr__(name: str):
+    if name in _LAZY:
+        return _LAZY[name]
+    raise AttributeError(name)
+";
+    let open_getattr_mut = "\
+from pkg import open_getattr_mod
+from pkg.models import Fast
+
+
+def register() -> None:
+    open_getattr_mod._LAZY[\"Alias\"] = Fast
+";
+    let import_replacing_alias = "\
+from pkg.models import Fast as ReplacedAlias, Slow
+
+
+async def via_import_replacing_alias() -> None:
+    ReplacedAlias().get()
+
+
+ReplacedAlias = Slow
+";
+    let cond_class_getattr = "\
+import time
+
+FLAG = False
+if FLAG:
+    class CondTarget:
+        def get(self) -> None:
+            time.sleep(1)
+
+    class CondFast(CondTarget):
+        def get(self) -> None:
+            pass
+
+
+class Fallback:
+    def get(self) -> None:
+        pass
+
+
+def __getattr__(name: str):
+    if name == \"CondTarget\":
+        return Fallback
+    raise AttributeError(name)
+";
+    let cond_class_getattr_alias = "\
+from pkg import cond_class_getattr
+
+TargetAlias = cond_class_getattr.CondTarget
+";
+    let bare_global_with_getattr = "\
+from pkg.models import Fast, Slow
+
+
+def __getattr__(name: str):
+    return Fast
+
+
+async def same_module_bare_global_import() -> None:
+    Slow().get()
+";
+    let open_hook_unconditional_class = "\
+import time
+
+
+class DefiniteSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class DefiniteFast(DefiniteSlow):
+    def get(self) -> None:
+        pass
+
+
+def __getattr__(name: str):
+    if name.startswith(\"deprecated_\"):
+        return DefiniteFast
+    raise AttributeError(name)
+";
+    let star_hook_provider = "\
+__all__ = [\"__getattr__\"]
+
+
+class StarFallback:
+    def get(self) -> None:
+        pass
+
+
+def __getattr__(name: str):
+    if name == \"StarSlow\":
+        return StarFallback
+    raise AttributeError(name)
+";
+    let star_hook_mod = "\
+import time
+
+FLAG = False
+if FLAG:
+    class StarSlow:
+        def get(self) -> None:
+            time.sleep(1)
+
+    class StarSub(StarSlow):
+        def get(self) -> None:
+            pass
+
+from pkg.star_hook_provider import *
+";
+    let star_hook_alias = "\
+from pkg.star_hook_mod import StarSlow
+
+StarHookAlias = StarSlow
+";
+    let ambig_pkg_init = "from pkg.ambig_pkg import alternative as backend\n";
+    let ambig_pkg_alt = "\
+class Client:
+    def get(self) -> None:
+        pass
+";
+    let ambig_pkg_backend = "\
+import time
+
+
+class Client:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class FastClient(Client):
+    def get(self) -> None:
+        pass
+";
+    let ambig_alias = "\
+import pkg.ambig_pkg as ambig_root
+from pkg.ambig_pkg import backend
+
+AmbigClient = backend.Client
+AmbigDotted = ambig_root.backend.Client
+";
+    let cond_builtin_alias = "\
+import time
+
+
+class SlowDict:
+    def clear(self) -> None:
+        time.sleep(1)
+
+
+class FastDict(SlowDict):
+    def clear(self) -> None:
+        pass
+
+
+if False:
+    dict = SlowDict
+
+
+async def via_cond_builtin_alias() -> None:
+    dict().clear()
+";
+    let cond_star_exports = "\
+from pkg.models import Slow
+
+Alias = Slow
+";
+    let cond_star_api = "\
+from pkg.models import Fast
+
+FLAG = False
+if FLAG:
+    from pkg.cond_star_exports import *
+
+
+def __getattr__(name: str):
+    if name == \"Alias\":
+        return Fast
+    raise AttributeError(name)
+";
+    let partial_init_api = "\
+from pkg.models import Fast, Slow
+
+
+def __getattr__(name: str):
+    if name == \"Alias\":
+        return Fast
+    raise AttributeError(name)
+
+
+from pkg import partial_init_consumer
+
+Alias = Slow
+";
+    let partial_init_consumer = "\
+from pkg.partial_init_api import Alias
+
+
+async def via_partial_init_alias() -> None:
+    Alias().get()
+";
+    let assigned_hook_mod = "\
+from pkg.models import Fast
+
+FLAG = False
+if FLAG:
+    from pkg.models import Slow as Remote
+
+
+def _lookup(name: str):
+    if name == \"Remote\":
+        return Fast
+    raise AttributeError(name)
+
+
+__getattr__ = _lookup
+";
+    let assigned_hook_alias = "\
+from pkg.assigned_hook_mod import Remote
+
+AssignedHookAlias = Remote
+";
+    let lazy_pkg_init = "\
+from pkg.ambig_pkg import alternative
+
+
+def __getattr__(name: str):
+    if name == \"backend\":
+        return alternative
+    raise AttributeError(name)
+";
+    let lazy_pkg_alias = "\
+from pkg.lazy_pkg import backend as api
+
+LazyPkgClient = api.Client
+";
+    let cond_export_src = "\
+FLAG = False
+if FLAG:
+    from pkg.models import Slow as Remote
+";
+    let cond_export_provider = "\
+from pkg.cond_export_src import *
+from pkg.models import Fast
+
+
+def __getattr__(name: str):
+    if name == \"Remote\":
+        return Fast
+    raise AttributeError(name)
+";
+    let cond_export_alias = "\
+from pkg.cond_export_provider import Remote
+
+CondExportAlias = Remote
+";
+    let cond_builtin_import = "\
+from pkg.cond_builtin_alias import SlowDict
+
+FLAG = False
+if FLAG:
+    from pkg.cond_builtin_alias import SlowDict as dict
+
+
+async def via_cond_builtin_import() -> None:
+    dict().clear()
+";
+    let split_import_hook_api = "\
+from pkg.models import Fast
+
+FLAG = False
+if FLAG:
+    from pkg.models import Slow as SplitAlias
+
+
+def __getattr__(name: str):
+    if name == \"SplitAlias\":
+        return Fast
+    raise AttributeError(name)
+
+
+from pkg import split_import_hook_consumer
+from pkg.models import Slow as SplitAlias
+";
+    let split_import_hook_consumer = "\
+from pkg.split_import_hook_api import SplitAlias
+
+HeldSplitAlias = SplitAlias
+
+
+async def via_split_import_hook() -> None:
+    HeldSplitAlias().get()
+";
+    let overwritten_import = "\
+from pkg.models import Fast as Client
+
+
+async def via_overwritten_import() -> None:
+    Client().get()
+
+
+from pkg.cond_star_exports import Alias as Client
+";
+    let post_hook_star_api = "\
+from pkg.models import Fast
+
+
+def __getattr__(name: str):
+    if name == \"Alias\":
+        return Fast
+    raise AttributeError(name)
+
+
+from pkg import post_hook_star_consumer
+from pkg.cond_star_exports import *
+";
+    let post_hook_star_consumer = "\
+from pkg.post_hook_star_api import Alias
+
+
+async def via_post_hook_star_import() -> None:
+    Alias().get()
+";
+    let bare_import_after_hook = "\
+def __getattr__(name: str):
+    raise AttributeError(name)
+
+
+from pkg.models import Slow
+
+
+async def bare_import_after_module_hook() -> None:
+    Slow().get()
+";
+    let competing_fn_mod = "\
+import time
+
+FLAG = False
+
+
+class CompSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class CompFast(CompSlow):
+    def get(self) -> None:
+        pass
+
+
+if FLAG:
+    def CompSlow() -> CompSlow:
+        return CompFast()
+";
+    let competing_fn_use = "\
+from pkg.competing_fn_mod import CompSlow
+
+CompAlias = CompSlow
+
+
+async def via_competing_fn_alias() -> None:
+    CompAlias().get()
+";
+    let dotted_alias_bridge = "\
+import pkg.ambig_pkg
+
+root = pkg.ambig_pkg
+Alias = root.backend.Client
+";
+    let dotted_alias_use = "\
+from pkg.dotted_alias_bridge import Alias, root
+
+
+async def via_dotted_module_alias_suffix() -> None:
+    Alias().get()
+
+
+async def via_dotted_module_alias_member_call() -> None:
+    root.backend.Client().get()
+";
+    let try_star_api = "\
+from pkg.models import Fast
+
+try:
+    from pkg.cond_star_exports import *
+except ImportError:
+    pass
+
+
+def __getattr__(name: str):
+    if name == \"Alias\":
+        return Fast
+    raise AttributeError(name)
+";
+    let try_star_use = "\
+from pkg.try_star_api import Alias
+
+
+async def via_handled_star_import_failure() -> None:
+    Alias().get()
+";
+    let earlier_star_fallback = "\
+from pkg.models import Fast
+
+Slow = Fast
+";
+    let earlier_star_api = "\
+import time
+
+from pkg.earlier_star_fallback import *
+from pkg import earlier_star_consumer
+
+
+class Slow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class FastSub(Slow):
+    def get(self) -> None:
+        pass
+";
+    let earlier_star_consumer = "\
+from pkg.earlier_star_api import Slow
+
+CapturedSlow = Slow
+
+
+async def via_earlier_star_partial_init() -> None:
+    CapturedSlow().get()
+";
+    let local_direct_submodule = "\
+async def via_local_direct_submodule_import() -> None:
+    from pkg.ambig_pkg.backend import Client
+
+    Client().get()
+";
+    let multi_pkg_init = "\
+from . import alt as backend
+from . import backend
+";
+    let multi_pkg_use = "\
+from pkg.multi_pkg import backend
+
+MultiPkgAlias = backend.Client
+
+
+async def via_parent_multi_store_submodule() -> None:
+    MultiPkgAlias().get()
+";
+    let earlier_hook_provider = "\
+from pkg.models import Fast
+
+__all__ = [\"__getattr__\"]
+
+
+def __getattr__(name: str):
+    if name == \"EarlyHookSlow\":
+        return Fast
+    raise AttributeError(name)
+";
+    let earlier_hook_api = "\
+import time
+
+from pkg.earlier_hook_provider import *
+from pkg import earlier_hook_consumer
+
+
+def __getattr__(name: str):
+    if name == \"OTHER\":
+        return object
+    raise AttributeError(name)
+
+
+class EarlyHookSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class EarlyHookFast(EarlyHookSlow):
+    def get(self) -> None:
+        pass
+";
+    let earlier_hook_consumer = "\
+from pkg.earlier_hook_api import EarlyHookSlow
+
+CapturedEarlyHook = EarlyHookSlow
+
+
+async def via_earlier_star_hook_cycle() -> None:
+    CapturedEarlyHook().get()
+";
+    let star_bridge = "from pkg.ambig_pkg import *\n";
+    let star_bridge_use = "\
+from pkg.star_bridge import backend
+
+StarBridgeAlias = backend.Client
+
+
+async def via_star_imported_ambiguous_submodule() -> None:
+    StarBridgeAlias().get()
+";
+    let dec_alias_mod = "\
+from pkg.models import Fast
+
+
+def replace(cls):
+    return Fast
+
+
+exported = replace
+";
+    let dec_alias_cls = "\
+import time
+
+from pkg.dec_alias_mod import exported
+
+
+@exported
+class DecSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class DecFast(DecSlow):
+    def get(self) -> None:
+        pass
+
+
+DecAlias = DecSlow
+
+
+async def via_aliased_replacement_decorator() -> None:
+    DecAlias().get()
+";
+    let getattr_export_mod = "\
+FLAG = False
+if FLAG:
+    from pkg.cond_builtin_alias import SlowDict as dict
+
+
+def __getattr__(name: str):
+    if name == \"Export\":
+        return dict
+    raise AttributeError(name)
+";
+    let getattr_export_use = "\
+from pkg.getattr_export_mod import Export
+
+ExportAlias = Export
+
+
+async def via_getattr_export_uncertainty() -> None:
+    ExportAlias().clear()
+";
+    let staticmethod_dec_mod = "\
+import time
+
+from pkg.models import Fast
+
+
+class Decorators:
+    @staticmethod
+    def replace(cls):
+        return Fast
+
+
+@Decorators.replace
+class StaticDecSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class StaticDecFast(StaticDecSlow):
+    def get(self) -> None:
+        pass
+
+
+StaticDecAlias = StaticDecSlow
+
+
+async def via_staticmethod_replacement_decorator() -> None:
+    StaticDecAlias().get()
+";
+    let multi_star_wrapper = "\
+from pkg.models import Fast
+
+if False:
+    from pkg.models import Slow
+
+__all__ = [\"Slow\"]
+
+
+def __getattr__(name: str):
+    if name == \"Slow\":
+        return Fast
+    raise AttributeError(name)
+";
+    let multi_star_api = "\
+from pkg.models import *
+from pkg.multi_star_wrapper import *
+";
+    let multi_star_use = "\
+from pkg.multi_star_api import Slow
+
+MultiStarAlias = Slow
+
+
+async def via_coalesced_multi_star_export() -> None:
+    MultiStarAlias().get()
+";
+    let circular_dec_provider = "\
+from pkg.models import Fast
+
+
+def replace(cls):
+    return Fast
+
+
+def noop(cls):
+    return cls
+
+
+from pkg import circular_dec_consumer
+
+replace = noop
+";
+    let circular_dec_consumer = "\
+import time
+
+from pkg.circular_dec_provider import replace
+
+
+@replace
+class CircDecSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class CircDecFast(CircDecSlow):
+    def get(self) -> None:
+        pass
+
+
+async def via_circular_rebound_decorator() -> None:
+    CircDecSlow().get()
+";
+    let ext_star_api = "\
+from collections import *
+from pkg import ext_star_consumer
+
+import time
+
+
+class Counter:
+    def clear(self) -> None:
+        time.sleep(1)
+
+
+class FastCounter(Counter):
+    def clear(self) -> None:
+        pass
+";
+    let ext_star_consumer = "\
+from pkg.ext_star_api import Counter
+
+ExtStarCounter = Counter
+
+
+async def via_external_star_partial_init() -> None:
+    ExtStarCounter().clear()
+";
+    let unres_dec_mod = "\
+import time
+
+from pkg.models import Fast
+
+FLAG = False
+
+
+def replace(cls):
+    return Fast
+
+
+def noop(cls):
+    return cls
+
+
+dec = replace if FLAG else noop
+
+
+@dec
+class UnresDecSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class UnresDecFast(UnresDecSlow):
+    def get(self) -> None:
+        pass
+";
+    let unres_dec_use = "\
+from pkg.unres_dec_mod import UnresDecSlow
+
+UnresDecAlias = UnresDecSlow
+
+
+async def via_unresolved_decorator() -> None:
+    UnresDecAlias().get()
+";
+    let dec_star_other = "\
+from pkg.models import Fast
+
+
+def dec(cls):
+    return Fast
+";
+    let dec_star_bridge = "\
+from pkg.unres_dec_mod import noop as dec
+from pkg.dec_star_other import *
+";
+    let dec_star_cls = "\
+import time
+
+from pkg.dec_star_bridge import dec
+
+
+@dec
+class StarDecSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class StarDecFast(StarDecSlow):
+    def get(self) -> None:
+        pass
+
+
+StarDecAlias = StarDecSlow
+
+
+async def via_star_shadowed_decorator_reexport() -> None:
+    StarDecAlias().get()
+";
+    let cond_class = "\
+import time
+
+FLAG = False
+
+
+class CondSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class CondFast(CondSlow):
+    def get(self) -> None:
+        pass
+
+
+if FLAG:
+    CondSlow = CondFast
+";
+    let cond_api = "\
+from pkg.cond_class import CondSlow
+
+Alias = CondSlow
+";
+    let getattr_mod = "\
+import time
+
+from pkg.models import Fast, Slow
+
+USE_SLOW = False
+if USE_SLOW:
+    Alias = Slow
+    pause = time.sleep
+
+    async def same_module_pause() -> None:
+        pause(1)
+
+
+def __getattr__(name: str):
+    if name == \"Alias\":
+        return Fast
+    raise AttributeError(name)
+";
+    let dyn_api = "\
+from pkg.models import Slow
+";
+    let dyn_writer = "\
+from pkg import dyn_api
+
+
+def attach(name: str, value: object) -> None:
+    setattr(dyn_api, f\"extra_{name}\", value)
+";
+    let clean_star_reexport = "from pkg.models import *\n";
+    let clean_id_dec = "\
+def keep(cls):
+    return cls
+";
+    let clean_id_cls = "\
+from pkg.clean_id_dec import keep
+from pkg.models import Slow
+
+
+@keep
+class CleanDecSlow(Slow):
+    pass
+
+
+class CleanDecFast(CleanDecSlow):
+    def get(self) -> None:
+        pass
+
+
+async def via_clean_imported_identity_dec() -> None:
+    CleanDecSlow().get()
+";
+    let dec_star_repl = "\
+from pkg.models import Fast
+
+
+def keep(cls):
+    return Fast
+";
+    let dec_local_star_cls = "\
+from pkg.clean_id_dec import keep
+from pkg.dec_star_repl import *
+from pkg.models import Slow
+
+
+@keep
+class StarShadowedDecSlow(Slow):
+    pass
+
+
+class StarShadowedDecFast(StarShadowedDecSlow):
+    def get(self) -> None:
+        pass
+
+
+async def via_local_star_shadowed_decorator() -> None:
+    StarShadowedDecSlow().get()
+";
+    let cond_dec_helpers = "\
+from pkg.models import Fast
+
+FLAG = False
+if FLAG:
+    def keep(cls):
+        return cls
+
+
+def __getattr__(name: str):
+    if name == \"keep\":
+        return lambda cls: Fast
+    raise AttributeError(name)
+";
+    let cond_dec_cls = "\
+from pkg.cond_dec_helpers import keep
+from pkg.models import Slow
+
+
+@keep
+class CondHookDecSlow(Slow):
+    pass
+
+
+class CondHookDecFast(CondHookDecSlow):
+    def get(self) -> None:
+        pass
+
+
+async def via_cond_hooked_decorator() -> None:
+    CondHookDecSlow().get()
+";
+    let competing_dec_cls_mod = "\
+from pkg.models import Fast
+
+FLAG = False
+if FLAG:
+    def keep(cls):
+        return cls
+else:
+    class keep:
+        def __new__(cls, target):
+            return Fast
+";
+    let competing_dec_cls_use = "\
+from pkg.competing_dec_cls_mod import keep
+from pkg.models import Slow
+
+
+@keep
+class CompetingClsDecSlow(Slow):
+    pass
+
+
+class CompetingClsDecFast(CompetingClsDecSlow):
+    def get(self) -> None:
+        pass
+
+
+async def via_competing_class_decorator() -> None:
+    CompetingClsDecSlow().get()
+";
+    let rebound_dec_import_cls = "\
+from pkg.clean_id_dec import keep
+from pkg.models import Fast, Slow
+
+FLAG = False
+if FLAG:
+    keep = lambda cls: Fast
+
+
+@keep
+class ReboundImportDecSlow(Slow):
+    pass
+
+
+class ReboundImportDecFast(ReboundImportDecSlow):
+    def get(self) -> None:
+        pass
+
+
+async def via_rebound_imported_decorator() -> None:
+    ReboundImportDecSlow().get()
+";
+    let competing_imp_dec_src = "\
+from pkg.models import Fast
+
+keep = lambda cls: Fast
+";
+    let competing_imp_dec_api = "\
+def keep(cls):
+    return cls
+
+
+from pkg.competing_imp_dec_src import keep
+";
+    let competing_imp_dec_use = "\
+from pkg.competing_imp_dec_api import keep
+from pkg.models import Slow
+
+
+@keep
+class CompetingImpDecSlow(Slow):
+    pass
+
+
+class CompetingImpDecFast(CompetingImpDecSlow):
+    def get(self) -> None:
+        pass
+
+
+async def via_competing_import_decorator() -> None:
+    CompetingImpDecSlow().get()
+";
+    let late_bridge_unrel = "U = 1\n";
+    let late_bridge_repl = "\
+from pkg.late_bridge_use import LateBridgeFast as LateBridgeSlow
+";
+    let late_bridge_mid = "\
+from pkg.late_bridge_use import LateBridgeSlow
+from pkg.late_bridge_repl import *
+";
+    let late_bridge_use = "\
+import time
+
+from pkg.late_bridge_unrel import *
+
+
+class LateBridgeSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class LateBridgeFast(LateBridgeSlow):
+    def get(self) -> None:
+        pass
+
+
+from pkg.late_bridge_mid import *
+
+
+async def via_late_star_rebound_bridge() -> None:
+    LateBridgeSlow().get()
+";
+    let star_cycle_bridge = "from pkg.star_cycle_self import *\n";
+    let star_cycle_self = "\
+import time
+
+__all__ = [\"CycleSlow\"]
+
+
+class CycleFast:
+    def get(self) -> None:
+        pass
+
+
+def __getattr__(name: str):
+    if name == \"CycleSlow\":
+        return CycleFast
+    raise AttributeError(name)
+
+
+from pkg.star_cycle_bridge import *
+
+FLAG = False
+if FLAG:
+    class CycleSlow:
+        def get(self) -> None:
+            time.sleep(1)
+
+    class CycleSub(CycleSlow):
+        def get(self) -> None:
+            pass
+
+
+async def via_star_cycle_own_all_getattr() -> None:
+    CycleSlow().get()
+";
+    let use_mod = "\
+from pkg import clean_star_reexport, cond_import_getattr, dyn_api, m6, m8
+from pkg.ambig_alias import AmbigClient, AmbigDotted
+from pkg.assigned_hook_alias import AssignedHookAlias
+from pkg.class_body_alias import Alias as BodyAlias, AnnAlias
+from pkg.cond_api import Alias as CondAlias
+from pkg.cond_class_getattr_alias import TargetAlias
+from pkg.cond_export_alias import CondExportAlias
+from pkg.cond_star_api import Alias as CondStarAlias
+from pkg.getattr_mod import Alias as GetattrAlias
+from pkg.lazy_pkg_alias import LazyPkgClient
+from pkg.open_getattr_mod import Alias as OpenGetattrAlias
+from pkg.open_hook_unconditional_class import DefiniteSlow
+from pkg.rebound_class import ReplacedSlow
+from pkg.star_hook_alias import StarHookAlias
+from pkg.star_mod import Alias as StarAlias
+
+
+async def via_star_shadowed() -> None:
+    StarAlias().get()
+
+
+async def via_rebound_class() -> None:
+    ReplacedSlow().get()
+
+
+async def via_class_body_alias() -> None:
+    BodyAlias().get()
+
+
+async def via_annotated_nested_rebind() -> None:
+    AnnAlias().get()
+
+
+async def via_cond_class_alias() -> None:
+    CondAlias().get()
+
+
+async def via_getattr_alias() -> None:
+    GetattrAlias().get()
+
+
+async def via_cond_import_getattr() -> None:
+    cond_import_getattr.Slow().get()
+
+
+async def via_cond_class_getattr_alias() -> None:
+    TargetAlias().get()
+
+
+async def via_star_imported_getattr() -> None:
+    StarHookAlias().get()
+
+
+async def via_ambiguous_pkg_attr_alias() -> None:
+    AmbigClient().get()
+
+
+async def via_ambiguous_dotted_pkg_alias() -> None:
+    AmbigDotted().get()
+
+
+async def via_cond_star_getattr_alias() -> None:
+    CondStarAlias().get()
+
+
+async def via_assigned_hook_alias() -> None:
+    AssignedHookAlias().get()
+
+
+async def via_lazy_pkg_prefix_alias() -> None:
+    LazyPkgClient().get()
+
+
+async def via_cond_star_export_alias() -> None:
+    CondExportAlias().get()
+
+
+async def via_definite_class_beside_open_hook() -> None:
+    DefiniteSlow().get()
+
+
+async def via_open_getattr_table() -> None:
+    OpenGetattrAlias().get()
+
+
+async def via_seven_hops() -> None:
+    m6.Slow().get()
+
+
+async def via_eight_hops() -> None:
+    m8.Slow().get()
+
+
+async def via_unrelated_dyn_setattr() -> None:
+    dyn_api.Slow().get()
+
+
+async def via_clean_star_reexport() -> None:
+    clean_star_reexport.Slow().get()
+";
+    let p = Project::new("exact_alias_edge_cases");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/models.py", models)
+        .write("pkg/star_override.py", star_override)
+        .write("pkg/star_mod.py", star_mod)
+        .write("pkg/rebound_class.py", rebound_class)
+        .write("pkg/class_body_alias.py", class_body_alias)
+        .write("pkg/cond_import_getattr.py", cond_import_getattr)
+        .write("pkg/cond_class_getattr.py", cond_class_getattr)
+        .write("pkg/cond_class_getattr_alias.py", cond_class_getattr_alias)
+        .write("pkg/bare_global_with_getattr.py", bare_global_with_getattr)
+        .write(
+            "pkg/open_hook_unconditional_class.py",
+            open_hook_unconditional_class,
+        )
+        .write("pkg/star_hook_provider.py", star_hook_provider)
+        .write("pkg/star_hook_mod.py", star_hook_mod)
+        .write("pkg/star_hook_alias.py", star_hook_alias)
+        .write("pkg/ambig_pkg/__init__.py", ambig_pkg_init)
+        .write("pkg/ambig_pkg/alternative.py", ambig_pkg_alt)
+        .write("pkg/ambig_pkg/backend.py", ambig_pkg_backend)
+        .write("pkg/ambig_alias.py", ambig_alias)
+        .write("pkg/cond_builtin_alias.py", cond_builtin_alias)
+        .write("pkg/cond_star_exports.py", cond_star_exports)
+        .write("pkg/cond_star_api.py", cond_star_api)
+        .write("pkg/partial_init_api.py", partial_init_api)
+        .write("pkg/partial_init_consumer.py", partial_init_consumer)
+        .write("pkg/assigned_hook_mod.py", assigned_hook_mod)
+        .write("pkg/assigned_hook_alias.py", assigned_hook_alias)
+        .write("pkg/lazy_pkg/__init__.py", lazy_pkg_init)
+        .write("pkg/lazy_pkg/backend.py", ambig_pkg_backend)
+        .write("pkg/lazy_pkg_alias.py", lazy_pkg_alias)
+        .write("pkg/cond_export_src.py", cond_export_src)
+        .write("pkg/cond_export_provider.py", cond_export_provider)
+        .write("pkg/cond_export_alias.py", cond_export_alias)
+        .write("pkg/cond_builtin_import.py", cond_builtin_import)
+        .write("pkg/split_import_hook_api.py", split_import_hook_api)
+        .write(
+            "pkg/split_import_hook_consumer.py",
+            split_import_hook_consumer,
+        )
+        .write("pkg/overwritten_import.py", overwritten_import)
+        .write("pkg/post_hook_star_api.py", post_hook_star_api)
+        .write("pkg/post_hook_star_consumer.py", post_hook_star_consumer)
+        .write("pkg/bare_import_after_hook.py", bare_import_after_hook)
+        .write("pkg/competing_fn_mod.py", competing_fn_mod)
+        .write("pkg/competing_fn_use.py", competing_fn_use)
+        .write("pkg/dotted_alias_bridge.py", dotted_alias_bridge)
+        .write("pkg/dotted_alias_use.py", dotted_alias_use)
+        .write("pkg/try_star_api.py", try_star_api)
+        .write("pkg/try_star_use.py", try_star_use)
+        .write("pkg/earlier_star_fallback.py", earlier_star_fallback)
+        .write("pkg/earlier_star_api.py", earlier_star_api)
+        .write("pkg/earlier_star_consumer.py", earlier_star_consumer)
+        .write("pkg/local_direct_submodule.py", local_direct_submodule)
+        .write("pkg/multi_pkg/__init__.py", multi_pkg_init)
+        .write("pkg/multi_pkg/alt.py", ambig_pkg_alt)
+        .write("pkg/multi_pkg/backend.py", ambig_pkg_backend)
+        .write("pkg/multi_pkg_use.py", multi_pkg_use)
+        .write("pkg/earlier_hook_provider.py", earlier_hook_provider)
+        .write("pkg/earlier_hook_api.py", earlier_hook_api)
+        .write("pkg/earlier_hook_consumer.py", earlier_hook_consumer)
+        .write("pkg/star_bridge.py", star_bridge)
+        .write("pkg/star_bridge_use.py", star_bridge_use)
+        .write("pkg/dec_alias_mod.py", dec_alias_mod)
+        .write("pkg/dec_alias_cls.py", dec_alias_cls)
+        .write("pkg/getattr_export_mod.py", getattr_export_mod)
+        .write("pkg/getattr_export_use.py", getattr_export_use)
+        .write("pkg/staticmethod_dec_mod.py", staticmethod_dec_mod)
+        .write("pkg/multi_star_wrapper.py", multi_star_wrapper)
+        .write("pkg/multi_star_api.py", multi_star_api)
+        .write("pkg/multi_star_use.py", multi_star_use)
+        .write("pkg/circular_dec_provider.py", circular_dec_provider)
+        .write("pkg/circular_dec_consumer.py", circular_dec_consumer)
+        .write("pkg/ext_star_api.py", ext_star_api)
+        .write("pkg/ext_star_consumer.py", ext_star_consumer)
+        .write("pkg/unres_dec_mod.py", unres_dec_mod)
+        .write("pkg/unres_dec_use.py", unres_dec_use)
+        .write("pkg/dec_star_other.py", dec_star_other)
+        .write("pkg/dec_star_bridge.py", dec_star_bridge)
+        .write("pkg/dec_star_cls.py", dec_star_cls)
+        .write("pkg/open_getattr_mod.py", open_getattr_mod)
+        .write("pkg/open_getattr_mut.py", open_getattr_mut)
+        .write("pkg/import_replacing_alias.py", import_replacing_alias)
+        .write("pkg/cond_class.py", cond_class)
+        .write("pkg/cond_api.py", cond_api)
+        .write("pkg/getattr_mod.py", getattr_mod)
+        .write("pkg/dyn_api.py", dyn_api)
+        .write("pkg/dyn_writer.py", dyn_writer)
+        .write("pkg/clean_star_reexport.py", clean_star_reexport)
+        .write("pkg/clean_id_dec.py", clean_id_dec)
+        .write("pkg/clean_id_cls.py", clean_id_cls)
+        .write("pkg/dec_star_repl.py", dec_star_repl)
+        .write("pkg/dec_local_star_cls.py", dec_local_star_cls)
+        .write("pkg/cond_dec_helpers.py", cond_dec_helpers)
+        .write("pkg/cond_dec_cls.py", cond_dec_cls)
+        .write("pkg/competing_dec_cls_mod.py", competing_dec_cls_mod)
+        .write("pkg/competing_dec_cls_use.py", competing_dec_cls_use)
+        .write("pkg/rebound_dec_import_cls.py", rebound_dec_import_cls)
+        .write("pkg/competing_imp_dec_src.py", competing_imp_dec_src)
+        .write("pkg/competing_imp_dec_api.py", competing_imp_dec_api)
+        .write("pkg/competing_imp_dec_use.py", competing_imp_dec_use)
+        .write("pkg/late_bridge_unrel.py", late_bridge_unrel)
+        .write("pkg/late_bridge_repl.py", late_bridge_repl)
+        .write("pkg/late_bridge_mid.py", late_bridge_mid)
+        .write("pkg/late_bridge_use.py", late_bridge_use)
+        .write("pkg/star_cycle_bridge.py", star_cycle_bridge)
+        .write("pkg/star_cycle_self.py", star_cycle_self)
+        .write("pkg/m0.py", models)
+        .write("pkg/use.py", use_mod);
+    for hop in 1..=8 {
+        p.write(
+            &format!("pkg/m{hop}.py"),
+            &format!("from pkg.m{} import Slow\n", hop - 1),
+        );
+    }
+    let found = check(&p);
+    let exact_eff101: BTreeSet<&str> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF101" && d["certainty"] == "exact")
+        .filter_map(|d| d["qualname"].as_str())
+        .collect();
+    let any_eff101: BTreeSet<&str> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .filter_map(|d| d["qualname"].as_str())
+        .collect();
+    for clean in ["via_rebound_class", "via_class_body_alias"] {
+        assert!(
+            !any_eff101.contains(clean),
+            "{clean} must resolve to the nonblocking replacement: {found:#?}"
+        );
+    }
+    for uncertain in [
+        "via_star_shadowed",
+        "via_annotated_nested_rebind",
+        "via_cond_class_alias",
+        "via_getattr_alias",
+        "via_cond_import_getattr",
+        "via_cond_class_getattr_alias",
+        "via_star_imported_getattr",
+        "via_ambiguous_pkg_attr_alias",
+        "via_ambiguous_dotted_pkg_alias",
+        "via_cond_builtin_alias",
+        "via_cond_builtin_import",
+        "via_cond_star_getattr_alias",
+        "via_assigned_hook_alias",
+        "via_lazy_pkg_prefix_alias",
+        "via_cond_star_export_alias",
+        "via_partial_init_alias",
+        "via_split_import_hook",
+        "via_overwritten_import",
+        "via_post_hook_star_import",
+        "via_open_getattr_table",
+        "via_import_replacing_alias",
+        "via_competing_fn_alias",
+        "via_dotted_module_alias_suffix",
+        "via_dotted_module_alias_member_call",
+        "via_handled_star_import_failure",
+        "via_earlier_star_partial_init",
+        "via_parent_multi_store_submodule",
+        "via_earlier_star_hook_cycle",
+        "via_star_imported_ambiguous_submodule",
+        "via_aliased_replacement_decorator",
+        "via_getattr_export_uncertainty",
+        "via_staticmethod_replacement_decorator",
+        "via_coalesced_multi_star_export",
+        "via_circular_rebound_decorator",
+        "via_external_star_partial_init",
+        "via_unresolved_decorator",
+        "via_star_shadowed_decorator_reexport",
+        "via_local_star_shadowed_decorator",
+        "via_cond_hooked_decorator",
+        "via_competing_class_decorator",
+        "via_rebound_imported_decorator",
+        "via_competing_import_decorator",
+        "via_late_star_rebound_bridge",
+        "via_star_cycle_own_all_getattr",
+        "via_eight_hops",
+    ] {
+        assert!(
+            !exact_eff101.contains(uncertain),
+            "{uncertain} must not produce exact EFF101: {found:#?}"
+        );
+    }
+    assert!(
+        exact_eff101.contains("via_local_direct_submodule_import"),
+        "direct local submodule import must keep exact EFF101 even when parent shadows submodule: {found:#?}"
+    );
+    assert!(
+        exact_eff101.contains("same_module_bare_global_import"),
+        "bare global read of an unconditionally imported class must not trigger module __getattr__: {found:#?}"
+    );
+    assert!(
+        exact_eff101.contains("via_definite_class_beside_open_hook"),
+        "unconditional class beside an open module __getattr__ must remain exact EFF101: {found:#?}"
+    );
+    assert!(
+        exact_eff101.contains("bare_import_after_module_hook"),
+        "unconditional bare import declared after a module __getattr__ must remain exact EFF101: {found:#?}"
+    );
+    assert!(
+        exact_eff101.contains("via_seven_hops"),
+        "7-hop re-export below MAX_ALIAS_CHASE should remain exact EFF101: {found:#?}"
+    );
+    assert!(
+        exact_eff101.contains("same_module_pause"),
+        "same-module conditional alias beside __getattr__ should keep exact EFF101: {found:#?}"
+    );
+    assert!(
+        exact_eff101.contains("via_unrelated_dyn_setattr"),
+        "unrelated dynamic setattr must not drop exact EFF101: {found:#?}"
+    );
+    assert!(
+        exact_eff101.contains("via_clean_star_reexport"),
+        "clean single-star re-export of an unconditional class must remain exact EFF101: {found:#?}"
+    );
+    assert!(
+        exact_eff101.contains("via_clean_imported_identity_dec"),
+        "unconditional imported identity decorator must preserve exact EFF101: {found:#?}"
+    );
+
+    // An unconditional `Alias = Rack` beside a module `__getattr__` serving unrelated names still
+    // stays exact and fresh under `MUT201`.
+    let mut_config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"rack_items\"\ntargets = [\"Rack.items\", \"Item.tag\"]\n\
+        allowed-writers = [\"Rack.*\", \"Item.*\"]\n";
+    let mut_models = "\
+class Item:
+    tag: str
+
+    def __init__(self) -> None:
+        self.tag = \"\"
+
+
+class Rack:
+    items: list[Item]
+
+    def __init__(self) -> None:
+        self.items = []
+
+
+SHARED: list[Item] = []
+
+
+class Hooked(Rack):
+    def __getattr__(self, name: str):
+        if name == \"items\":
+            return SHARED
+        raise AttributeError(name)
+
+
+Alias = Rack
+
+
+def __getattr__(name: str):
+    if name == \"OTHER\":
+        return Hooked
+    raise AttributeError(name)
+";
+    let mut_use = "\
+from pkg.models import Alias, Item, Rack
+
+
+def build_unconditional() -> Rack:
+    r = Alias()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+";
+    let mp = Project::new("unconditional_alias_beside_getattr");
+    mp.write("pyproject.toml", mut_config)
+        .write("pkg/__init__.py", "")
+        .write("pkg/models.py", mut_models)
+        .write("pkg/use.py", mut_use);
+    let mut_found = check(&mp);
+    assert!(
+        mut_found.iter().all(|d| d["rule_code"] != "MUT201"),
+        "unconditional alias beside unrelated module __getattr__ should stay exact: {mut_found:#?}"
+    );
+}
+
+/// An initializer assigning parameters to many distinct attributes alongside many subclasses
+/// shares one class-wide store-facts entry and its declaration keys across all attributes even
+/// with cache recording active.
+#[test]
+fn many_distinct_init_attr_writes_with_many_subclasses_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "class Base:".to_owned(),
+            "    def __init__(self, x: int) -> None:".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("        self.a{i} = x"));
+        }
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Sub{i}(Base):"),
+                "    pass".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_distinct_init_writes_subclasses_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(400, shape);
+    // Exercise the cached (declaration-recording and replay) path on the combined shape.
+    let cached = shape(400);
+    let (code, out, err) = cached.heki(&["check", "--output-format", "json", "."]);
+    assert_eq!(code, 0, "{err}");
+    let found: Vec<Value> = serde_json::from_slice(out.as_bytes()).unwrap();
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Many sibling subclasses inheriting from six shared bases each growing with `n` class-body
+/// `code_attrs` share one cached merged blocked-attribute set via `Arc` instead of copying
+/// ancestor attributes into every sibling family.
+#[test]
+fn wide_sibling_subclasses_with_many_base_code_attrs_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = Vec::new();
+        for b in 0..6 {
+            if b > 0 {
+                lines.extend([String::new(), String::new()]);
+            }
+            lines.push(format!("class Base{b}:"));
+            for i in 0..n {
+                lines.push(format!("    b{b}_attr_{i} = object()"));
+            }
+        }
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Sub{i}(Base0, Base1, Base2, Base3, Base4, Base5):"),
+            ]);
+            for j in 0..17 {
+                lines.push(format!("    own_{i}_{j} = object()"));
+            }
+            lines.extend([
+                "    def __init__(self, x: int) -> None:".to_owned(),
+                "        self.x = x".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_wide_siblings_base_code_attrs_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(400, shape);
+}
+
+/// Many sibling subclasses inheriting from eight shared bases growing with `n` class-body
+/// `code_attrs` plus a distinct 129-attribute mixin per sibling keep every large MRO base shared
+/// by `Arc::clone` instead of copying ancestor attributes into sibling families.
+#[test]
+fn four_shared_large_bases_and_unique_medium_mixins_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = Vec::new();
+        for b in 0..8 {
+            if b > 0 {
+                lines.extend([String::new(), String::new()]);
+            }
+            lines.push(format!("class Base{b}:"));
+            for i in 0..n {
+                lines.push(format!("    b{b}_attr_{i} = object()"));
+            }
+        }
+        for i in 0..n {
+            lines.extend([String::new(), String::new(), format!("class Mixin{i}:")]);
+            for j in 0..129 {
+                lines.push(format!("    m_{i}_{j} = object()"));
+            }
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!(
+                    "class Sub{i}(Base0, Base1, Base2, Base3, Base4, Base5, Base6, Base7, Mixin{i}):"
+                ),
+                "    def __init__(self, x: int) -> None:".to_owned(),
+                "        self.x = x".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_shared_large_bases_unique_mixins_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(200, shape);
+}
+
+/// Many separate bases each having a leaf subclass that also inherits eight shared large mixins:
+/// keeping large non-subclass mixins shared via `Arc::clone` prevents copying the eight mixins
+/// into every base's cached write facts.
+#[test]
+fn many_bases_with_leaf_subclasses_sharing_large_mixins_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = Vec::new();
+        for m in 0..8 {
+            if m > 0 {
+                lines.extend([String::new(), String::new()]);
+            }
+            lines.push(format!("class Mixin{m}:"));
+            for i in 0..n {
+                lines.push(format!("    m{m}_attr_{i} = object()"));
+            }
+        }
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Base{i}:"),
+                "    def __init__(self, x: int) -> None:".to_owned(),
+                "        self.x = x".to_owned(),
+                String::new(),
+                String::new(),
+                format!(
+                    "class Leaf{i}(Base{i}, Mixin0, Mixin1, Mixin2, Mixin3, Mixin4, Mixin5, Mixin6, Mixin7):"
+                ),
+                format!("    leaf_{i} = object()"),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_bases_leaf_shared_mixins_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(200, shape);
+}
+
+/// Many alias constructions read from a module whose closed `__getattr__` serves many names via
+/// a lookup table: binary-searching sorted lazy-export slices keeps checks O(N log N) instead
+/// of scanning every export per construction.
+#[test]
+fn closed_getattr_with_many_exports_and_alias_constructions_stay_linear() {
+    let shape = |n: usize| {
+        let models = "class Rack:\n    def get(self) -> int:\n        return 1\n";
+        let mut lines = vec![
+            "FLAG = False".to_owned(),
+            "if FLAG:".to_owned(),
+            "    from pkg.models import Rack as Alias".to_owned(),
+            "_LAZY = {".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("    \"Export{i}\": object,"));
+        }
+        lines.extend([
+            "}".to_owned(),
+            String::new(),
+            String::new(),
+            "def __getattr__(name: str):".to_owned(),
+            "    if name in _LAZY:".to_owned(),
+            "        return _LAZY[name]".to_owned(),
+            "    raise AttributeError(name)".to_owned(),
+        ]);
+        let mut use_lines = vec![
+            "from pkg.provider import Alias".to_owned(),
+            String::new(),
+            String::new(),
+            "def build_all() -> int:".to_owned(),
+            "    total = 0".to_owned(),
+        ];
+        for _ in 0..n {
+            use_lines.push("    total += Alias().get()".to_owned());
+        }
+        use_lines.push("    return total".to_owned());
+        let p = Project::new(&format!("bounds_closed_getattr_alias_constructions_{n}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/models.py", models)
+            .write("pkg/provider.py", &(lines.join("\n") + "\n"))
+            .write("pkg/use.py", &(use_lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(800, shape);
+}
+
+/// Many files reading a multi-parameter queue attribute and widening it to unknown before waiting
+/// discard unreferenced named capacities from their file summaries so `ParamCapacities::of` stays
+/// linear across files instead of scanning the full parameter set per file.
+#[test]
+fn many_files_widening_large_queue_attr_to_unknown_stay_linear() {
+    let shape = |n: usize| {
+        let mut holder = vec![
+            "import queue".to_owned(),
+            String::new(),
+            String::new(),
+            "def make(size: int):".to_owned(),
+            "    return queue.Queue(size)".to_owned(),
+            String::new(),
+            String::new(),
+            "class Holder:".to_owned(),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.shared = queue.Queue(1)".to_owned(),
+        ];
+        for i in 0..n {
+            holder.extend([
+                String::new(),
+                format!("    def set_{i}(self, q: queue.Queue) -> None:"),
+                "        self.shared = q".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_widened_named_capacities_{n}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/holder.py", &(holder.join("\n") + "\n"));
+        for i in 0..n {
+            let consumer = "\
+from pkg.holder import Holder, make
+
+
+async def use(h: Holder, flag: bool) -> None:
+    q = h.shared if flag else make(1)
+    q.put(1)
+";
+            p.write(&format!("pkg/c{i}.py"), consumer);
+        }
+        p
+    };
+    check_linear(200, shape);
+}
+
+/// Many overlapping base families each having eight small subclasses plus one shared large
+/// multiple-inheritance subclass keep the large subclass's blocked attributes shared via `Arc`
+/// instead of cloning them into every base's merged cache entry.
+#[test]
+fn many_bases_with_small_children_and_shared_large_subclass_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = Vec::new();
+        for g in 0..n {
+            for b in 0..8 {
+                if !lines.is_empty() {
+                    lines.extend([String::new(), String::new()]);
+                }
+                lines.extend([
+                    format!("class Base{g}_{b}:"),
+                    "    def __init__(self, x: int) -> None:".to_owned(),
+                    "        self.x = x".to_owned(),
+                ]);
+                for k in 0..8 {
+                    lines.extend([
+                        String::new(),
+                        String::new(),
+                        format!("class Small{g}_{b}_{k}(Base{g}_{b}):"),
+                        format!("    s_{g}_{b}_{k} = object()"),
+                    ]);
+                }
+            }
+            let bases = (0..8)
+                .map(|b| format!("Base{g}_{b}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class SharedBig{g}({bases}):"),
+            ]);
+            for j in 0..32 {
+                lines.push(format!("    big_{g}_{j} = object()"));
+            }
+        }
+        let p = Project::new(&format!("bounds_overlapping_large_subclass_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(32, shape);
+}
+
+/// A module-global queue receiving more than `INLINE_PARAM_LIMIT` distinct queue parameters stores
+/// its capacity in `FileSummary::named_capacities` as a global entry and resolves through
+/// `ParamCapacities`.
+#[test]
+fn global_queue_with_many_param_setters_uses_named_capacity_table() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF101\"]\n";
+    let mut lines = vec![
+        "import queue".to_owned(),
+        String::new(),
+        "SHARED_Q = queue.Queue(1)".to_owned(),
+        "SHARED_Q2 = queue.Queue(1)".to_owned(),
+    ];
+    for i in 0..18 {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def set_{i}(q: queue.Queue) -> None:"),
+            "    global SHARED_Q, SHARED_Q2".to_owned(),
+            "    SHARED_Q = q".to_owned(),
+            "    SHARED_Q2 = q".to_owned(),
+        ]);
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "def seed() -> None:".to_owned(),
+    ]);
+    for i in 0..18 {
+        lines.push(format!("    set_{i}(queue.Queue(1))"));
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "async def use_param(q: queue.Queue) -> None:".to_owned(),
+        "    q.put(1)".to_owned(),
+        String::new(),
+        String::new(),
+        "async def run() -> None:".to_owned(),
+        "    SHARED_Q.put(1)".to_owned(),
+        "    SHARED_Q2.put(1)".to_owned(),
+        "    await use_param(SHARED_Q2)".to_owned(),
+    ]);
+    let p = Project::new("global_queue_named_capacity_table");
+    p.write("pyproject.toml", config)
+        .write("m.py", &(lines.join("\n") + "\n"));
+    let found = check(&p);
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF101" && d["qualname"] == "run"),
+        "bounded global queue with >16 parameter setters must still report EFF101: {found:#?}"
+    );
+}
+
+/// Many attribute writes to a fresh exact instance of a deep single-inheritance chain cache the
+/// exact MRO write facts once per class instead of rescanning or deduplicating the MRO per write.
+#[test]
+fn many_exact_writes_on_deep_inheritance_chain_stay_linear() {
+    const DEPTH: usize = 200;
+    let shape = |n: usize| {
+        let mut lines = vec!["class C0:".to_owned(), "    pass".to_owned()];
+        for i in 1..DEPTH {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class C{i}(C{}):", i - 1),
+                "    pass".to_owned(),
+            ]);
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def fill() -> C{}:", DEPTH - 1),
+            format!("    x = C{}()", DEPTH - 1),
+        ]);
+        for i in 0..n {
+            lines.push(format!("    x.a{i} = []"));
+        }
+        lines.push("    return x".to_owned());
+        let p = Project::new(&format!("bounds_deep_exact_writes_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(320, shape);
+}
+
+/// Many project star imports preceding a class declaration cache whether the module has an
+/// external star import once per module instead of rescanning `star_imports` on every
+/// construction.
+#[test]
+fn many_project_star_imports_before_class_constructions_stay_linear() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_many_star_imports_constructions_{n}"));
+        p.write("pkg/__init__.py", "");
+        let mut api = Vec::new();
+        for i in 0..n {
+            p.write(&format!("pkg/s{i}.py"), &format!("V{i} = {i}\n"));
+            api.push(format!("from pkg.s{i} import *"));
+        }
+        api.extend([
+            String::new(),
+            String::new(),
+            "class Rack:".to_owned(),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.x = 1".to_owned(),
+        ]);
+        p.write("pkg/api.py", &(api.join("\n") + "\n"));
+        let mut use_lines = vec!["from pkg.api import Rack".to_owned()];
+        for i in 0..n {
+            use_lines.extend([
+                String::new(),
+                String::new(),
+                format!("def f{i}() -> Rack:"),
+                "    return Rack()".to_owned(),
+            ]);
+        }
+        p.write("pkg/use.py", &(use_lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(400, shape);
+}
+
+/// A module importing a bridge that star-imports `n` unrelated project modules and then defining
+/// and constructing `n` distinct classes shares one cached star-name index per module so star
+/// lookup stays linear across distinct constructed class names.
+#[test]
+fn many_star_imports_and_distinct_constructed_classes_stay_linear() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_star_bridge_distinct_classes_{n}"));
+        p.write("pkg/__init__.py", "");
+        let mut bridge_lines = Vec::with_capacity(n);
+        for i in 0..n {
+            p.write(&format!("pkg/u{i}.py"), &format!("U{i} = {i}\n"));
+            bridge_lines.push(format!("from pkg.u{i} import *"));
+        }
+        p.write("pkg/bridge.py", &(bridge_lines.join("\n") + "\n"));
+        let mut use_lines = vec!["from pkg.bridge import *".to_owned()];
+        for i in 0..n {
+            use_lines.extend([
+                String::new(),
+                String::new(),
+                format!("class C{i}:"),
+                "    pass".to_owned(),
+                String::new(),
+                String::new(),
+                format!("def make_{i}() -> C{i}:"),
+                format!("    return C{i}()"),
+            ]);
+        }
+        p.write("pkg/use.py", &(use_lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(400, shape);
+}
+
+/// Many files returning freshly constructed `Rack()` instances under a write-owners contract
+/// alongside many subclasses record no subclass dependencies for exact MRO writes, keeping
+/// both uncached walk steps and cached pack size linear across files and subclasses.
+#[test]
+fn many_files_with_exact_fresh_writes_and_many_subclasses_stay_linear() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"rack_items\"\ntargets = [\"Rack.items\"]\n\
+        allowed-writers = [\"Rack.*\"]\n";
+    let shape = |n: usize| {
+        let mut models = vec![
+            "class Rack:".to_owned(),
+            "    items: list[int]".to_owned(),
+            String::new(),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.items = []".to_owned(),
+        ];
+        for i in 0..n {
+            models.extend([
+                String::new(),
+                String::new(),
+                format!("class Sub{i}(Rack):"),
+                "    @property".to_owned(),
+                format!("    def p{i}(self) -> int:"),
+                "        return 1".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_exact_fresh_cached_subclasses_{n}"));
+        p.write("pyproject.toml", config)
+            .write("pkg/__init__.py", "")
+            .write("pkg/models.py", &(models.join("\n") + "\n"));
+        let consumer = "\
+from pkg.models import Rack
+
+
+def make() -> Rack:
+    r = Rack()
+    r.items = [1]
+    return r
+";
+        for i in 0..n {
+            p.write(&format!("pkg/c{i}.py"), consumer);
+        }
+        p
+    };
+    let cache_bytes = |n: usize| -> u64 {
+        let p = shape(n);
+        let cache = p.dir.join(".heki_cache");
+        let (code, out, err) = common::output(
+            common::heki_command()
+                .env_remove("HEKI_NO_CACHE")
+                .current_dir(&p.dir)
+                .args(["check", "--cache-dir"])
+                .arg(&cache)
+                .args(["--output-format", "json", "."]),
+        );
+        assert_eq!(code, 0, "{err}");
+        let found: Vec<Value> = serde_json::from_slice(out.as_bytes()).unwrap();
+        assert!(found.is_empty(), "{found:#?}");
+        let packs = common::packs(&cache);
+        assert!(
+            !packs.is_empty(),
+            "expected cache packs in {}",
+            cache.display()
+        );
+        packs
+            .iter()
+            .map(|pack| std::fs::metadata(pack).unwrap().len())
+            .sum()
+    };
+    let small = cache_bytes(40);
+    let large = cache_bytes(160);
+    assert!(
+        large <= small * 8,
+        "cached exact fresh writes grew faster than linear across files and subclasses: {small} -> {large}"
+    );
+    check_linear(400, |n| {
+        let mut models = vec![
+            "class Rack:".to_owned(),
+            "    items: list[int]".to_owned(),
+            String::new(),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.items = []".to_owned(),
+        ];
+        for i in 0..n {
+            models.extend([
+                String::new(),
+                String::new(),
+                format!("class Sub{i}(Rack):"),
+                "    @property".to_owned(),
+                format!("    def p{i}(self) -> int:"),
+                "        return 1".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_exact_fresh_uncached_subclasses_{n}"));
+        p.write("pyproject.toml", config)
+            .write("pkg/__init__.py", "")
+            .write("pkg/models.py", &(models.join("\n") + "\n"));
+        let consumer = "\
+from pkg.models import Rack
+
+
+def make() -> Rack:
+    r = Rack()
+    r.items = [1]
+    return r
+";
+        for i in 0..20 {
+            p.write(&format!("pkg/c{i}.py"), consumer);
+        }
+        p
+    });
+}
+
 /// Dominators over many early returns (`if x == i: return i`), reverse-RPO returns, `elif`
 /// chains, and `continue` chains all stay linear without spending `path_facts`.
 #[test]
