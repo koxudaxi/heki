@@ -210,14 +210,16 @@ impl NamedCapacityCollector {
                     }
                 }
             }
-            for site in &mut file.call_sites {
-                if let Some(q) = site.queues.as_deref_mut() {
-                    if let Some(w) = &mut q.while_full {
-                        rewrite(&mut w.capacity);
-                    }
-                    for (_, _, c) in &mut q.handed {
-                        rewrite(c);
-                    }
+            for q in file
+                .call_sites
+                .iter_mut()
+                .filter_map(|s| s.queues.as_deref_mut())
+            {
+                if let Some(w) = &mut q.while_full {
+                    rewrite(&mut w.capacity);
+                }
+                for (_, _, c) in &mut q.handed {
+                    rewrite(c);
                 }
             }
         }

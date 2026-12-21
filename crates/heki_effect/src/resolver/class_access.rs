@@ -242,6 +242,7 @@ pub(super) enum AttrReadKey {
     ClassOwnBlocked(String),
     ClassWriteFacts(String),
     ExactWriteFacts(String),
+    ModuleExternalStar(String),
     MergedBlocked(Box<[String]>),
 }
 
@@ -281,8 +282,15 @@ impl ProjectDecls {
     /// Pack blocked-attribute slices for `class` and `classes`: keeps `class`'s own blockers and
     /// every large (`> SMALL_LIMIT`) ancestor, mixin, or subclass shared directly via `Arc::clone`
     /// (never copying large sets into sibling or overlapping base families), and caches merged
-    /// sets only when small ancestors or proper subclasses exceed `MERGE_THRESHOLD`.
-    fn pack_blocked_for(&self, class: &str, classes: &[String]) -> Arc<[Arc<[String]>]> {
+    /// sets only when small ancestors or proper subclasses exceed `MERGE_THRESHOLD`. When `exact`
+    /// is true, `classes` is `class`'s own MRO, so subclass enumeration is skipped to avoid
+    /// recording subclass dependencies on exact instances.
+    fn pack_blocked_for(
+        &self,
+        class: &str,
+        classes: &[String],
+        exact: bool,
+    ) -> Arc<[Arc<[String]>]> {
         const MERGE_THRESHOLD: usize = 8;
         const SMALL_LIMIT: usize = 16;
         let own = self.own_blocked_write_attrs(class);
@@ -290,10 +298,13 @@ impl ProjectDecls {
         if !own.is_empty() {
             packed.push(own);
         }
-        let subs: FxHashSet<String> = self
-            .subclasses_of(class, Asker::Tests)
-            .into_iter()
-            .collect();
+        let subs: FxHashSet<String> = if exact {
+            FxHashSet::default()
+        } else {
+            self.subclasses_of(class, Asker::Tests)
+                .into_iter()
+                .collect()
+        };
         let mut ancestor_small = Vec::new();
         let mut sub_small = Vec::new();
         for c in classes.iter().filter(|c| c.as_str() != class) {
@@ -414,8 +425,14 @@ impl ProjectDecls {
         let nested_in_class = rest
             .rsplit_once('.')
             .is_some_and(|(owner, _)| m.classes.contains_key(owner));
-        let external_read = !bare_global || found.name != fqn;
-        (!nested_in_class && !(external_read && self.getattr_may_serve(m, rest)))
+        let external_read = match read {
+            ClassRead::BareGlobal => found.name != fqn,
+            ClassRead::BareAttr(stop) => found.name != fqn || m.module_name.len() > stop,
+            ClassRead::DirectImport | ClassRead::ImportedAttr => true,
+        };
+        let earlier_star = (self.is_maybe_unbound(m, rest) || self.is_after_hook(m, rest))
+            && self.star_may_serve(m, rest);
+        (!nested_in_class && !earlier_star && !(external_read && self.getattr_may_serve(m, rest)))
             .then_some(found.name)
     }
 
@@ -476,6 +493,25 @@ impl ProjectDecls {
         })
     }
 
+    /// Whether `m` has any star import from a module outside the project, cached per module in
+    /// `self.attr_reads` so repeated constructor checks never rescan `m.star_imports`.
+    fn has_external_star(&self, module: &str, stars: &[String]) -> bool {
+        let key = AttrReadKey::ModuleExternalStar(module.to_owned());
+        self.kept(&self.attr_reads, key, || KeptAttrRead {
+            flag: stars.iter().any(|s| self.module(s).is_none()),
+            ..KeptAttrRead::default()
+        })
+        .flag
+    }
+
+    /// Whether any star import of `m` (external or project) may supply `name`.
+    fn star_may_serve(&self, m: &ModuleDecls, name: &str) -> bool {
+        m.star_imports.as_deref().is_some_and(|stars| {
+            self.has_external_star(&m.module_name, stars)
+                || !matches!(self.stars_binding(m, name), StarBinding::Unbound)
+        })
+    }
+
     /// Whether an external read of `name` on `m` may observe a module-level `__getattr__` (own or
     /// star-imported) or an earlier star import binding: false when `name` is definitely bound
     /// before any hook or star import on every normal path of `m`'s body, or when neither
@@ -483,11 +519,7 @@ impl ProjectDecls {
     /// `name`.
     pub(super) fn getattr_may_serve(&self, m: &ModuleDecls, name: &str) -> bool {
         (self.is_maybe_unbound(m, name) || self.is_after_hook(m, name))
-            && (self.hook_may_serve(m, name)
-                || m.star_imports.as_deref().is_some_and(|stars| {
-                    stars.iter().any(|s| self.module(s).is_none())
-                        || !matches!(self.stars_binding(m, name), StarBinding::Unbound)
-                }))
+            && (self.hook_may_serve(m, name) || self.star_may_serve(m, name))
     }
 
     /// Whether a `StarBinding::Bound` resolution of `name` on `m` cannot be certified exact:
@@ -505,29 +537,37 @@ impl ProjectDecls {
         })
     }
 
-    /// Whether any class along the canonical `class`'s MRO carries a project decorator whose
-    /// static binding cannot be proven to return its first parameter unchanged: rejects
-    /// replacement functions, decorator factories, project methods / `@staticmethod` decorators,
-    /// module aliases, and rebound decorators. External decorators (such as `@dataclass` or
+    /// Whether any class along the canonical `class`'s MRO carries an unresolved decorator or a
+    /// project decorator whose static binding cannot be proven to return its first parameter
+    /// unchanged: rejects unresolved/conditional decorators, replacement functions, decorator
+    /// factories, project methods / `@staticmethod` decorators, shadowed/star-rebound re-exports,
+    /// module aliases, and rebound decorators. Known external decorators (such as `@dataclass` or
     /// `@typing.final`) are allowed under R1.
     pub(super) fn has_unproven_class_decorator(&self, class: &str, asker: Asker) -> bool {
         self.mro(class).iter().any(|c| {
             self.class(c).is_some_and(|decl| {
-                decl.decorators.iter().any(|d| {
-                    let head = self.canonical(&d.head);
-                    let Some((m, q)) = self.split_module(&head) else {
-                        return false;
-                    };
-                    let proven_identity = !d.called
-                        && !m.type_checking_functions.contains(q)
-                        && !m.aliases.contains_key(q)
-                        && !m.alias_paths.contains_key(q)
-                        && self.holds_definition(&head, asker)
-                        && m.functions
-                            .get(q)
-                            .is_some_and(|f| !f.is_method && f.returns_param == Some((0, None)));
-                    !proven_identity
-                })
+                decl.unresolved_decorator
+                    || decl.decorators.iter().any(|d| {
+                        let Some(found) = (!d.head.is_empty())
+                            .then(|| self.follow(&d.head, Chase::Exact(asker, true)))
+                            .flatten()
+                        else {
+                            return true;
+                        };
+                        let Some((m, q)) = self.split_module(&found.name) else {
+                            return false;
+                        };
+                        let proven_identity = !d.called
+                            && !m.type_checking_functions.contains(q)
+                            && !m.aliases.contains_key(q)
+                            && !m.alias_paths.contains_key(q)
+                            && !(found.name != d.head && self.getattr_may_serve(m, q))
+                            && self.holds_definition(&found.name, asker)
+                            && m.functions.get(q).is_some_and(|f| {
+                                !f.is_method && f.returns_param == Some((0, None))
+                            });
+                        !proven_identity
+                    })
             })
         })
     }
@@ -602,6 +642,7 @@ impl ProjectDecls {
         &self,
         key: AttrReadKey,
         class: &str,
+        exact: bool,
         classes: impl FnOnce() -> Vec<String>,
         catalog_stores: impl Fn(&str) -> bool,
     ) -> KeptAttrRead {
@@ -619,7 +660,7 @@ impl ProjectDecls {
                 && (!decls().any(catalog_base)
                     || decls().all(|d| !d.passes_keywords && !d.configures_model()));
             let blocked: Arc<[Arc<[String]>]> = if stores_plainly {
-                self.pack_blocked_for(class, &classes)
+                self.pack_blocked_for(class, &classes, exact)
             } else {
                 Arc::default()
             };
@@ -639,6 +680,7 @@ impl ProjectDecls {
         self.write_facts_for(
             AttrReadKey::ClassWriteFacts(class.to_owned()),
             class,
+            false,
             || self.value_classes(class),
             catalog_stores,
         )
@@ -652,6 +694,7 @@ impl ProjectDecls {
         self.write_facts_for(
             AttrReadKey::ExactWriteFacts(class.to_owned()),
             class,
+            true,
             || {
                 self.mro(class)
                     .iter()
@@ -1052,10 +1095,12 @@ mod tests {
         let mut classes_b = vec!["m.SibB".to_owned(), "m.Mix1".to_owned()];
         classes_b.extend((0..8).map(|b| format!("m.Large{b}")));
         classes_b.extend((0..9).map(|s| format!("m.Small{s}")));
-        let packed_a = project.pack_blocked_for("m.SibA", &classes_a);
-        let packed_b = project.pack_blocked_for("m.SibB", &classes_b);
+        let packed_a = project.pack_blocked_for("m.SibA", &classes_a, false);
+        let packed_b = project.pack_blocked_for("m.SibB", &classes_b, false);
+        let packed_exact = project.pack_blocked_for("m.SibA", &classes_a, true);
         assert_eq!(packed_a.len(), 11);
         assert_eq!(packed_b.len(), 11);
+        assert_eq!(packed_exact.len(), 11);
         assert!(Arc::ptr_eq(&packed_a[2], &packed_b[2]));
         assert!(Arc::ptr_eq(&packed_a[10], &packed_b[10]));
 
@@ -1064,20 +1109,25 @@ mod tests {
         // keeps every shared mixin by `Arc::clone`.
         let mut base_family = vec!["m.Large0".to_owned()];
         base_family.extend((0..9).map(|k| format!("m.Sub{k}")));
-        let base_packed = project.pack_blocked_for("m.Large0", &base_family);
+        let base_packed = project.pack_blocked_for("m.Large0", &base_family, false);
         assert_eq!(base_packed.len(), 2);
         assert_eq!(base_packed[1].len(), 9);
 
         let mut leaf_base = vec!["m.Mix0".to_owned(), "m.SibA".to_owned()];
         leaf_base.extend((0..8).map(|b| format!("m.Large{b}")));
-        let leaf_packed = project.pack_blocked_for("m.Mix0", &leaf_base);
+        let leaf_packed = project.pack_blocked_for("m.Mix0", &leaf_base, false);
         assert_eq!(leaf_packed.len(), 10);
         assert!(Arc::ptr_eq(&leaf_packed[1], &packed_a[2]));
 
         let mut with_big_sub = vec!["m.Mix0".to_owned(), "m.Large1".to_owned()];
         with_big_sub.extend((0..9).map(|k| format!("m.Sub{k}")));
-        let big_sub_packed = project.pack_blocked_for("m.Mix0", &with_big_sub);
+        let big_sub_packed = project.pack_blocked_for("m.Mix0", &with_big_sub, false);
         assert_eq!(big_sub_packed.len(), 3);
         assert!(Arc::ptr_eq(&big_sub_packed[1], &packed_a[3]));
+
+        // Exact write facts stay on the canonical MRO and record no subclass dependencies.
+        let (_, exact_reads) = project.record(|| project.exact_write_facts("m.Large0", |_| false));
+        let (_, open_reads) = project.record(|| project.class_write_facts("m.Large0", |_| false));
+        assert!(exact_reads.hashes.len() < open_reads.hashes.len());
     }
 }

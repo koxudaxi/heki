@@ -21519,6 +21519,68 @@ def build_via_switched_init_holder() -> None:
     h.items.append(it)
     it.tag = \"ok\"
 ";
+    let pkg_hook_init = "\
+from pkg.models import Item
+from pkg.pkg_hook import api
+
+
+def build_via_pkg_local_hooked_submodule() -> None:
+    r = api.Rack()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+";
+    let pkg_hook_api = "\
+from pkg.models import Hooked, Item
+
+FLAG = False
+if FLAG:
+    class Rack:
+        items: list[Item]
+
+        def __init__(self) -> None:
+            self.items = []
+
+
+class ApiHooked(Rack):
+    def __getattr__(self, name: str) -> list[Item]:
+        return []
+
+
+def __getattr__(name: str):
+    if name == \"Rack\":
+        return Hooked
+    raise AttributeError(name)
+";
+    let bare_star_orig = "\
+from pkg.models import Hooked as Rack
+";
+    let bare_star_mod = "\
+from pkg.bare_star_orig import *
+from pkg.models import Item
+
+
+def build_via_bare_earlier_star() -> None:
+    r = Rack()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+
+
+build_via_bare_earlier_star()
+
+
+class Rack:
+    items: list[Item]
+
+    def __init__(self) -> None:
+        self.items = []
+
+
+class BareStarSub(Rack):
+    def __getattr__(self, name: str) -> list[Item]:
+        return []
+";
     let ambig_local_init = "from pkg import override as backend\n";
     let ambig_local_use = "\
 from pkg.models import Item, Rack
@@ -21556,6 +21618,10 @@ def build_via_local_ambiguous_pkg_import() -> Rack:
         .write("pkg/pkg_shadow/backend.py", pkg_shadow_backend)
         .write("pkg/pkg_shadow_alt.py", pkg_shadow_alt)
         .write("pkg/dec_replace_mod.py", dec_replace_mod)
+        .write("pkg/pkg_hook/__init__.py", pkg_hook_init)
+        .write("pkg/pkg_hook/api.py", pkg_hook_api)
+        .write("pkg/bare_star_orig.py", bare_star_orig)
+        .write("pkg/bare_star_mod.py", bare_star_mod)
         .write("pkg/ambig_local/__init__.py", ambig_local_init)
         .write(
             "pkg/ambig_local/backend.py",
@@ -21588,6 +21654,8 @@ def build_via_local_ambiguous_pkg_import() -> Rack:
             && reported.contains("build_via_switched_holder")
             && reported.contains("build_via_switched_new_holder")
             && reported.contains("build_via_switched_init_holder")
+            && reported.contains("build_via_pkg_local_hooked_submodule")
+            && reported.contains("build_via_bare_earlier_star")
             && reported.contains("build_via_local_ambiguous_pkg_import"),
         "shadowed aliases, module receivers, local ambiguous package imports, and nested constructors must stay conservative: {found:#?}"
     );
@@ -22426,6 +22494,78 @@ ExtStarCounter = Counter
 async def via_external_star_partial_init() -> None:
     ExtStarCounter().clear()
 ";
+    let unres_dec_mod = "\
+import time
+
+from pkg.models import Fast
+
+FLAG = False
+
+
+def replace(cls):
+    return Fast
+
+
+def noop(cls):
+    return cls
+
+
+dec = replace if FLAG else noop
+
+
+@dec
+class UnresDecSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class UnresDecFast(UnresDecSlow):
+    def get(self) -> None:
+        pass
+";
+    let unres_dec_use = "\
+from pkg.unres_dec_mod import UnresDecSlow
+
+UnresDecAlias = UnresDecSlow
+
+
+async def via_unresolved_decorator() -> None:
+    UnresDecAlias().get()
+";
+    let dec_star_other = "\
+from pkg.models import Fast
+
+
+def dec(cls):
+    return Fast
+";
+    let dec_star_bridge = "\
+from pkg.unres_dec_mod import noop as dec
+from pkg.dec_star_other import *
+";
+    let dec_star_cls = "\
+import time
+
+from pkg.dec_star_bridge import dec
+
+
+@dec
+class StarDecSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class StarDecFast(StarDecSlow):
+    def get(self) -> None:
+        pass
+
+
+StarDecAlias = StarDecSlow
+
+
+async def via_star_shadowed_decorator_reexport() -> None:
+    StarDecAlias().get()
+";
     let cond_class = "\
 import time
 
@@ -22479,8 +22619,26 @@ from pkg import dyn_api
 def attach(name: str, value: object) -> None:
     setattr(dyn_api, f\"extra_{name}\", value)
 ";
+    let clean_star_reexport = "from pkg.models import *\n";
+    let clean_id_dec = "\
+def keep(cls):
+    return cls
+";
+    let clean_id_cls = "\
+from pkg.clean_id_dec import keep
+from pkg.models import Slow
+
+
+@keep
+class CleanDecSlow(Slow):
+    pass
+
+
+async def via_clean_imported_identity_dec() -> None:
+    CleanDecSlow().get()
+";
     let use_mod = "\
-from pkg import cond_import_getattr, dyn_api, m6, m8
+from pkg import clean_star_reexport, cond_import_getattr, dyn_api, m6, m8
 from pkg.ambig_alias import AmbigClient, AmbigDotted
 from pkg.assigned_hook_alias import AssignedHookAlias
 from pkg.class_body_alias import Alias as BodyAlias, AnnAlias
@@ -22575,6 +22733,10 @@ async def via_eight_hops() -> None:
 
 async def via_unrelated_dyn_setattr() -> None:
     dyn_api.Slow().get()
+
+
+async def via_clean_star_reexport() -> None:
+    clean_star_reexport.Slow().get()
 ";
     let p = Project::new("exact_alias_edge_cases");
     p.write("pkg/__init__.py", "")
@@ -22652,6 +22814,11 @@ async def via_unrelated_dyn_setattr() -> None:
         .write("pkg/circular_dec_consumer.py", circular_dec_consumer)
         .write("pkg/ext_star_api.py", ext_star_api)
         .write("pkg/ext_star_consumer.py", ext_star_consumer)
+        .write("pkg/unres_dec_mod.py", unres_dec_mod)
+        .write("pkg/unres_dec_use.py", unres_dec_use)
+        .write("pkg/dec_star_other.py", dec_star_other)
+        .write("pkg/dec_star_bridge.py", dec_star_bridge)
+        .write("pkg/dec_star_cls.py", dec_star_cls)
         .write("pkg/open_getattr_mod.py", open_getattr_mod)
         .write("pkg/open_getattr_mut.py", open_getattr_mut)
         .write("pkg/import_replacing_alias.py", import_replacing_alias)
@@ -22660,6 +22827,9 @@ async def via_unrelated_dyn_setattr() -> None:
         .write("pkg/getattr_mod.py", getattr_mod)
         .write("pkg/dyn_api.py", dyn_api)
         .write("pkg/dyn_writer.py", dyn_writer)
+        .write("pkg/clean_star_reexport.py", clean_star_reexport)
+        .write("pkg/clean_id_dec.py", clean_id_dec)
+        .write("pkg/clean_id_cls.py", clean_id_cls)
         .write("pkg/m0.py", models)
         .write("pkg/use.py", use_mod);
     for hop in 1..=8 {
@@ -22721,6 +22891,8 @@ async def via_unrelated_dyn_setattr() -> None:
         "via_coalesced_multi_star_export",
         "via_circular_rebound_decorator",
         "via_external_star_partial_init",
+        "via_unresolved_decorator",
+        "via_star_shadowed_decorator_reexport",
         "via_eight_hops",
     ] {
         assert!(
@@ -22755,6 +22927,14 @@ async def via_unrelated_dyn_setattr() -> None:
     assert!(
         exact_eff101.contains("via_unrelated_dyn_setattr"),
         "unrelated dynamic setattr must not drop exact EFF101: {found:#?}"
+    );
+    assert!(
+        exact_eff101.contains("via_clean_star_reexport"),
+        "clean single-star re-export of an unconditional class must remain exact EFF101: {found:#?}"
+    );
+    assert!(
+        exact_eff101.contains("via_clean_imported_identity_dec"),
+        "unconditional imported identity decorator must preserve exact EFF101: {found:#?}"
     );
 
     // An unconditional `Alias = Rack` beside a module `__getattr__` serving unrelated names still
@@ -23185,6 +23365,92 @@ fn many_exact_writes_on_deep_inheritance_chain_stay_linear() {
         p
     };
     check_linear(320, shape);
+}
+
+/// Many project star imports preceding a class declaration cache whether the module has an
+/// external star import once per module instead of rescanning `star_imports` on every
+/// construction.
+#[test]
+fn many_project_star_imports_before_class_constructions_stay_linear() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_many_star_imports_constructions_{n}"));
+        p.write("pkg/__init__.py", "");
+        let mut api = Vec::new();
+        for i in 0..n {
+            p.write(&format!("pkg/s{i}.py"), &format!("V{i} = {i}\n"));
+            api.push(format!("from pkg.s{i} import *"));
+        }
+        api.extend([
+            String::new(),
+            String::new(),
+            "class Rack:".to_owned(),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.x = 1".to_owned(),
+        ]);
+        p.write("pkg/api.py", &(api.join("\n") + "\n"));
+        let mut use_lines = vec!["from pkg.api import Rack".to_owned()];
+        for i in 0..n {
+            use_lines.extend([
+                String::new(),
+                String::new(),
+                format!("def f{i}() -> Rack:"),
+                "    return Rack()".to_owned(),
+            ]);
+        }
+        p.write("pkg/use.py", &(use_lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(400, shape);
+}
+
+/// Many files returning freshly constructed `Rack()` instances under a write-owners contract
+/// alongside many subclasses record no subclass dependencies for exact MRO writes, keeping
+/// cached runs linear across files and subclasses.
+#[test]
+fn many_files_with_exact_fresh_writes_and_many_subclasses_stay_linear() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"rack_items\"\ntargets = [\"Rack.items\"]\n\
+        allowed-writers = [\"Rack.*\"]\n";
+    let shape = |n: usize| {
+        let mut models = vec![
+            "class Rack:".to_owned(),
+            "    items: list[int]".to_owned(),
+            String::new(),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.items = []".to_owned(),
+        ];
+        for i in 0..n {
+            models.extend([
+                String::new(),
+                String::new(),
+                format!("class Sub{i}(Rack):"),
+                format!("    p{i} = object()"),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_exact_fresh_cached_subclasses_{n}"));
+        p.write("pyproject.toml", config)
+            .write("pkg/__init__.py", "")
+            .write("pkg/models.py", &(models.join("\n") + "\n"));
+        let consumer = "\
+from pkg.models import Rack
+
+
+def make() -> Rack:
+    r = Rack()
+    r.items = [1]
+    return r
+";
+        for i in 0..20 {
+            p.write(&format!("pkg/c{i}.py"), consumer);
+        }
+        p
+    };
+    check_linear(400, shape);
+    let cached = shape(400);
+    let (code, out, err) = cached.heki(&["check", "--output-format", "json", "."]);
+    assert_eq!(code, 0, "{err}");
+    let found: Vec<Value> = serde_json::from_slice(out.as_bytes()).unwrap();
+    assert!(found.is_empty(), "{found:#?}");
 }
 
 /// Dominators over many early returns (`if x == i: return i`), reverse-RPO returns, `elif`
