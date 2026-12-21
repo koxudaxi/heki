@@ -188,10 +188,6 @@ struct Folder {
     pending: BTreeSet<PathBuf>,
     /// Files whose checks only are made again on the next save (`EditOutcome::rechecked`).
     rechecked: BTreeSet<PathBuf>,
-    /// Files refreshed in a deferred batch that skipped a debouncing pending caller, mapped from
-    /// that caller to `(batch_id -> consumer set)` so its own timer rechecks only the ones its
-    /// update invalidates.
-    deferred_rechecks: FxHashMap<PathBuf, FxHashMap<u64, Arc<BTreeSet<PathBuf>>>>,
     /// The error the checks of the loaded workspace fail on, as last logged
     /// ([`State::show_failures`]): while they fail, the folder shows no diagnostics.
     failed: Option<heki_env::Problem>,
@@ -213,7 +209,6 @@ impl Folder {
             included: Vec::new(),
             pending: BTreeSet::new(),
             rechecked: BTreeSet::new(),
-            deferred_rechecks: FxHashMap::default(),
             failed: None,
         }
     }
@@ -297,23 +292,13 @@ struct State {
     generation: FxHashMap<PathBuf, u64>,
     /// Documents with a `didChange` edit still waiting for its debounce delay.
     debouncing: BTreeSet<PathBuf>,
-    /// Debouncing documents superseded before a save, watched-file change, or close flushed them,
-    /// whose next debounced analysis also flushes only the dependents it invalidates.
-    flush_after_debounce: FxHashSet<PathBuf>,
-    /// Monotonic counter incremented when a folder loads, a document opens, a file is removed or
-    /// marked unreadable, or an analysis changes dependents or rechecked files.
+    /// Monotonic counter incremented when a folder loads, a file is removed or marked
+    /// unreadable, or an analysis changes dependents, rechecked files, summaries, or
+    /// declarations.
     index_rev: u64,
-    /// Monotonic identifier assigned to each deferred replay batch for O(1) deduplication.
-    next_replay_batch: u64,
     /// Flushed or directly handled documents mapped to `index_rev` when the triggering
     /// operation finished, so their retained debounce timer is a no-op unless `index_rev` moves.
     flushed_rev: FxHashMap<PathBuf, u64>,
-}
-
-struct FolderTargets {
-    folder: usize,
-    pending: BTreeSet<PathBuf>,
-    rechecked: BTreeSet<PathBuf>,
 }
 
 #[derive(Default)]
@@ -322,18 +307,6 @@ struct FlushedDebouncing {
     /// Captured documents analyzed or handed off to the caller's own analysis, ready to record
     /// `index_rev` once the triggering operation finishes.
     flushed: Vec<PathBuf>,
-}
-
-fn insert_replay_batch(
-    map: &mut FxHashMap<PathBuf, FxHashMap<u64, Arc<BTreeSet<PathBuf>>>>,
-    caller: PathBuf,
-    batch_id: u64,
-    batch: &Arc<BTreeSet<PathBuf>>,
-) {
-    map.entry(caller)
-        .or_default()
-        .entry(batch_id)
-        .or_insert_with(|| Arc::clone(batch));
 }
 
 /// The folder whose diagnostics `path` shows: the innermost of `folders` whose project has it.
@@ -429,7 +402,6 @@ impl State {
         folder.included = folder.included_config_files();
         folder.pending.clear();
         folder.rechecked.clear();
-        folder.deferred_rechecks.clear();
         let (workspace, errors, reported) = match loaded {
             Ok((ws, errors)) => {
                 folder.baseline = ws.baseline_path().map(Path::to_path_buf);
@@ -560,23 +532,10 @@ impl State {
     /// [`Self::reanalyze`] in the folders other than `loaded`, which were just loaded with the
     /// text and showed it.
     fn reanalyze_except(&mut self, path: &Path, text: &str, loaded: &[usize]) -> Option<Publish> {
-        self.reanalyze_with_targets(path, text, loaded, false).0
-    }
-
-    /// Analyze `path` in the folders other than `loaded` and return its publication plus, when
-    /// `collect_targets` is set, the dependents and rechecked files each affected folder queued.
-    fn reanalyze_with_targets(
-        &mut self,
-        path: &Path,
-        text: &str,
-        loaded: &[usize],
-        collect_targets: bool,
-    ) -> (Option<Publish>, Vec<FolderTargets>) {
         let read = run_reader(&self.docs, &self.deleted);
         let texts = RunTexts::new(&read);
         let shows = owner(&self.folders, path);
         let mut shown = None;
-        let mut targets = Vec::new();
         for (i, folder) in self.folders.iter_mut().enumerate() {
             let Some(ws) =
                 (folder.workspace.as_mut()).filter(|ws| !loaded.contains(&i) && ws.accepts(path))
@@ -589,20 +548,13 @@ impl State {
             folder.pending.remove(path);
             folder.rechecked.remove(path);
             let stats = ws.stats();
-            let has_targets = !outcome.affected.is_empty() || !outcome.rechecked.is_empty();
-            if has_targets
+            if !outcome.affected.is_empty()
+                || !outcome.rechecked.is_empty()
                 || stats.last_summary_changed
                 || stats.last_decls_changed
                 || stats.last_structure_changed
             {
                 self.index_rev += 1;
-            }
-            if collect_targets && has_targets {
-                targets.push(FolderTargets {
-                    folder: i,
-                    pending: outcome.affected.iter().cloned().collect(),
-                    rechecked: outcome.rechecked.iter().cloned().collect(),
-                });
             }
             folder.pending.extend(outcome.affected);
             folder.rechecked.extend(outcome.rechecked);
@@ -610,79 +562,36 @@ impl State {
                 shown = Some(outcome.diagnostics);
             }
         }
-        let pub_ = match shown {
+        match shown {
             Some(diags) => publish(&mut self.diags, &self.docs, &texts, path, diags),
             // No folder has the file: once one is loaded, it shows nothing.
             None if shows.is_none() && self.folders.iter().any(|f| f.workspace.is_some()) => {
                 publish(&mut self.diags, &self.docs, &texts, path, Vec::new())
             }
             None => None,
-        };
-        (pub_, targets)
+        }
     }
 
     /// Re-analyze every queued file and, in turn, what those re-analyses affect, in each
     /// folder; a queued file that is neither open nor readable has no diagnostics
     /// (`State::source_of`). A file shows what the folder it belongs to found ([`owner`]).
     fn flush_pending(&mut self) -> Vec<Publish> {
-        let targets = (0..self.folders.len())
-            .map(|i| FolderTargets {
-                folder: i,
-                pending: std::mem::take(&mut self.folders[i].pending),
-                rechecked: std::mem::take(&mut self.folders[i].rechecked),
-            })
-            .filter(|t| !t.pending.is_empty() || !t.rechecked.is_empty())
-            .collect();
-        self.flush_targets(targets)
-    }
-
-    /// Re-analyze only the queued `targets` (and transitively what those re-analyses affect),
-    /// leaving unrelated entries in each folder's queues untouched.
-    fn flush_targets(&mut self, targets: Vec<FolderTargets>) -> Vec<Publish> {
         let mut pubs = Vec::new();
         let (docs, deleted) = (&self.docs, &self.deleted);
         let read = run_reader(docs, deleted);
         let texts = RunTexts::new(&read);
         let mut changed = false;
-        for target in targets {
-            let i = target.folder;
-            let folder = &mut self.folders[i];
-            for p in &target.pending {
-                folder.pending.remove(p);
+        for i in 0..self.folders.len() {
+            let pending = std::mem::take(&mut self.folders[i].pending);
+            let rechecked = std::mem::take(&mut self.folders[i].rechecked);
+            if pending.is_empty() && rechecked.is_empty() {
+                continue;
             }
-            for p in &target.rechecked {
-                folder.rechecked.remove(p);
-            }
-            let ws = (folder.workspace.as_mut())
+            let ws = (self.folders[i].workspace.as_mut())
                 .expect("files are queued only by an analysis of the loaded folder");
-            let (results, skipped_debouncing) = ws.refresh_edited_preserving(
-                target.pending,
-                target.rechecked,
-                &folder.pending,
-                &self.debouncing,
-                &|p| source_of(docs, deleted, p),
-                &texts,
-            );
+            let results =
+                ws.refresh_edited(pending, rechecked, &|p| source_of(docs, deleted, p), &texts);
             changed |= !results.is_empty();
-            if !skipped_debouncing.is_empty() && !results.is_empty() {
-                let batch_id = self.next_replay_batch;
-                self.next_replay_batch += 1;
-                let consumers = Arc::new(results.keys().cloned().collect::<BTreeSet<_>>());
-                let folder = &mut self.folders[i];
-                for caller in skipped_debouncing {
-                    insert_replay_batch(
-                        &mut folder.deferred_rechecks,
-                        caller,
-                        batch_id,
-                        &consumers,
-                    );
-                }
-            }
-            let folder = &mut self.folders[i];
-            for path in results.keys() {
-                folder.pending.remove(path);
-                folder.rechecked.remove(path);
-            }
             for (path, outcome) in results {
                 if owner(&self.folders, &path).is_some_and(|o| o != i) {
                     continue;
@@ -707,78 +616,8 @@ impl State {
         pubs
     }
 
-    fn clear_deferred_rechecks(&mut self, caller: &Path) {
-        for folder in &mut self.folders {
-            folder.deferred_rechecks.remove(caller);
-        }
-    }
-
-    fn take_deferred_rechecks(
-        &mut self,
-        caller: &Path,
-        targets: Vec<FolderTargets>,
-    ) -> Vec<FolderTargets> {
-        let mut out = Vec::new();
-        for target in targets {
-            let i = target.folder;
-            if let Some(batches) = self.folders[i].deferred_rechecks.remove(caller) {
-                let mut rechecked = BTreeSet::new();
-                let mut skipped_check_only = Vec::new();
-                for (is_pending, p) in target
-                    .pending
-                    .into_iter()
-                    .map(|p| (true, p))
-                    .chain(target.rechecked.into_iter().map(|p| (false, p)))
-                {
-                    if !batches.values().any(|batch| batch.contains(&p)) {
-                        continue;
-                    }
-                    if self.debouncing.contains(&p) {
-                        if is_pending {
-                            for (&batch_id, batch) in &batches {
-                                insert_replay_batch(
-                                    &mut self.folders[i].deferred_rechecks,
-                                    p.clone(),
-                                    batch_id,
-                                    batch,
-                                );
-                            }
-                        } else if self.folders[i].pending.contains(&p) {
-                            skipped_check_only.push(p);
-                        }
-                        continue;
-                    }
-                    rechecked.insert(p);
-                }
-                if !rechecked.is_empty() {
-                    if !skipped_check_only.is_empty() {
-                        let batch_id = self.next_replay_batch;
-                        self.next_replay_batch += 1;
-                        let batch = Arc::new(rechecked.clone());
-                        for p in skipped_check_only {
-                            insert_replay_batch(
-                                &mut self.folders[i].deferred_rechecks,
-                                p,
-                                batch_id,
-                                &batch,
-                            );
-                        }
-                    }
-                    out.push(FolderTargets {
-                        folder: i,
-                        pending: BTreeSet::new(),
-                        rechecked,
-                    });
-                }
-            }
-        }
-        self.clear_deferred_rechecks(caller);
-        out
-    }
-
     /// Run a debounced edit timer for `path` at `generation`, skipping duplicate work when
-    /// `index_rev` has not moved since a flush and replaying any deferred consumer rechecks
-    /// invalidated by this edit.
+    /// `index_rev` has not moved since a flush.
     fn debounce_tick(&mut self, path: &Path, generation: u64) -> Vec<Publish> {
         let Some(text) = (self.generation.get(path) == Some(&generation))
             .then(|| self.docs.get(path).map(|d| d.text.clone()))
@@ -790,82 +629,45 @@ impl State {
             return Vec::new();
         }
         self.debouncing.remove(path);
-        let deferred = self.flush_after_debounce.remove(path);
-        let has_rechecks = self
-            .folders
-            .iter()
-            .any(|f| f.deferred_rechecks.contains_key(path));
-        let (p, targets) = self.reanalyze_with_targets(path, &text, &[], deferred || has_rechecks);
-        let mut pubs: Vec<Publish> = p.into_iter().collect();
-        if deferred {
-            self.clear_deferred_rechecks(path);
-            pubs.extend(self.flush_targets(targets));
-        } else if has_rechecks {
-            let rechecks = self.take_deferred_rechecks(path, targets);
-            if !rechecks.is_empty() {
-                pubs.extend(self.flush_targets(rechecks));
-            }
-        }
-        pubs
+        self.reanalyze(path, &text).into_iter().collect()
     }
 
     /// Cancel any pending debounced analysis of `path`.
     fn clear_debounce(&mut self, path: &Path) {
         self.debouncing.remove(path);
-        self.flush_after_debounce.remove(path);
-        self.clear_deferred_rechecks(path);
         self.flushed_rev.remove(path);
         if let Some(g) = self.generation.get_mut(path) {
             *g += 1;
         }
     }
 
-    /// Capture every document currently waiting for its debounce delay together with its
-    /// generation, so a triggering notification only flushes edits received before it.
-    fn snapshot_debouncing(&self) -> Vec<(PathBuf, u64)> {
-        self.debouncing
-            .iter()
-            .filter_map(|p| Some((p.clone(), *self.generation.get(p)?)))
-            .collect()
+    /// Capture every document currently waiting for its debounce delay so a triggering
+    /// notification only flushes documents that were already debouncing when it arrived.
+    fn snapshot_debouncing(&self) -> Vec<PathBuf> {
+        self.debouncing.iter().cloned().collect()
     }
 
     /// Analyze every document from `snapshot` whose debounced edit is still pending (other than
     /// those `skip` names) so their summaries enter the index before a save, watched-file change,
-    /// or close runs. Edits to non-skipped documents received after `snapshot` was taken keep
-    /// their own debounce timer (and flush only their own invalidated dependents when they run);
-    /// captured documents handled now (including skipped ones) keep their timer so an
-    /// intervening `didOpen` or index change still rechecks them, while recording `index_rev`
-    /// afterward via [`Self::record_flushed`] avoids redundant rechecks when nothing changed.
+    /// or close runs. Captured documents handled now (including skipped ones) keep their debounce
+    /// timer so an intervening `didOpen` or index change still rechecks them, while recording
+    /// `index_rev` afterward via [`Self::record_flushed`] avoids redundant rechecks when nothing
+    /// changed.
     fn flush_debouncing(
         &mut self,
-        snapshot: &[(PathBuf, u64)],
+        snapshot: &[PathBuf],
         skip: impl Fn(&Path) -> bool,
         loaded: &[usize],
     ) -> FlushedDebouncing {
         let mut out = FlushedDebouncing::default();
-        for (path, expected_gen) in snapshot {
-            if !self.debouncing.contains(path) {
+        for path in snapshot {
+            if !self.debouncing.remove(path) {
                 continue;
             }
             if skip(path) {
-                // The caller analyzes `path` directly and flushes its dependents, so clear any
-                // deferred-flush or consumer-recheck markers even when a newer edit superseded
-                // `expected_gen`.
-                self.flush_after_debounce.remove(path);
-                self.clear_deferred_rechecks(path);
-                if self.generation.get(path) == Some(expected_gen) {
-                    self.debouncing.remove(path);
-                    out.flushed.push(path.clone());
-                }
+                out.flushed.push(path.clone());
                 continue;
             }
-            if self.generation.get(path) != Some(expected_gen) {
-                self.flush_after_debounce.insert(path.clone());
-                continue;
-            }
-            self.debouncing.remove(path);
-            self.flush_after_debounce.remove(path);
-            self.clear_deferred_rechecks(path);
             if let Some(text) = self.docs.get(path).map(|d| d.text.clone()) {
                 out.pubs.extend(self.reanalyze_except(path, &text, loaded));
                 out.flushed.push(path.clone());
@@ -884,7 +686,7 @@ impl State {
 
     /// A document was saved: the folders whose module layout the save switched are loaded
     /// again, the others re-analyze it, then every queued file.
-    fn saved(&mut self, path: &Path, debouncing: &[(PathBuf, u64)]) -> (Vec<Publish>, Vec<Log>) {
+    fn saved(&mut self, path: &Path, debouncing: &[PathBuf]) -> (Vec<Publish>, Vec<Log>) {
         let (mut pubs, mut errors) = (Vec::new(), Vec::new());
         let loaded: Vec<usize> = (0..self.folders.len())
             .filter(|&i| self.folders[i].layout_changed(&self.deleted))
@@ -915,7 +717,7 @@ impl State {
     fn files_changed(
         &mut self,
         changes: Vec<FileEvent>,
-        debouncing: &[(PathBuf, u64)],
+        debouncing: &[PathBuf],
     ) -> (Vec<Publish>, Vec<Log>) {
         let changes: Vec<(PathBuf, FileChangeType)> = changes
             .into_iter()
@@ -1109,7 +911,7 @@ impl State {
         path: &Path,
         uri: Url,
         was_open: bool,
-        debouncing: &[(PathBuf, u64)],
+        debouncing: &[PathBuf],
     ) -> (Vec<Publish>, Vec<Log>) {
         let mut pubs = Vec::new();
         let disk = self.source_of(path);
@@ -1994,169 +1796,7 @@ fn environment_warnings(python: &heki_env::environment::Selection) -> Vec<String
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    fn replay_fixture(name: &str) -> (PathBuf, State, [PathBuf; 5]) {
-        let dir = std::env::temp_dir().join(format!("heki_lsp_{name}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let pkg = dir.join("pkg");
-        std::fs::create_dir_all(&pkg).unwrap();
-        let c_blocking = "import time\n\n\ndef wait():\n    time.sleep(1)\n";
-        let h_disk = "def other():\n    return 1\n";
-        let caller = "from pkg.c import wait\nfrom pkg.h import extra\n\n\ndef helper():\n    wait()\n    extra()\n";
-        let consumer = "from pkg.caller import helper\n\n\nasync def run():\n    helper()\n";
-        let sibling = "from pkg.c import wait\n\n\nasync def other_run():\n    wait()\n";
-        std::fs::write(pkg.join("__init__.py"), "").unwrap();
-        for (n, s) in [
-            ("c.py", c_blocking),
-            ("h.py", h_disk),
-            ("caller.py", caller),
-            ("consumer.py", consumer),
-            ("sibling.py", sibling),
-        ] {
-            std::fs::write(pkg.join(n), s).unwrap();
-        }
-        let paths = [
-            file_path(&pkg.join("c.py")),
-            file_path(&pkg.join("h.py")),
-            file_path(&pkg.join("caller.py")),
-            file_path(&pkg.join("consumer.py")),
-            file_path(&pkg.join("sibling.py")),
-        ];
-        let mut st = State::default();
-        st.folders.push(Folder::new(dir.clone(), None));
-        let _ = st.load(0);
-        for (p, s) in paths
-            .iter()
-            .zip([c_blocking, h_disk, caller, consumer, sibling])
-        {
-            st.docs.insert(
-                p.clone(),
-                Doc {
-                    uri: Url::from_file_path(p).unwrap(),
-                    text: s.to_owned(),
-                    version: 1,
-                },
-            );
-        }
-        (dir, st, paths)
-    }
-
-    #[test]
-    fn deferred_rechecks_replay_only_invalidated_non_debouncing_consumers() {
-        let (dir, mut st, [c, h, caller, consumer, sibling]) = replay_fixture("replay");
-        let h_open = "import time\n\n\ndef extra():\n    time.sleep(1)\n";
-        let c_clean = "import time\n\n\ndef wait():\n    time.time()\n";
-        let caller_commented = format!("# note\n{}", st.docs[&caller].text);
-        st.docs.get_mut(&h).unwrap().text = h_open.to_owned();
-        let _ = st.reanalyze(&h, h_open);
-        assert!(st.folders[0].pending.contains(&caller));
-        st.debouncing.insert(caller.clone());
-
-        let (_, targets) = st.reanalyze_with_targets(&c, c_clean, &[], true);
-        let pubs = st.flush_targets(targets);
-        let consumer_pub = pubs.iter().find(|p| p.path == consumer).unwrap();
-        assert!(
-            consumer_pub.diagnostics.is_empty(),
-            "{:?}",
-            consumer_pub.diagnostics
-        );
-        assert!(st.folders[0].deferred_rechecks.contains_key(&caller));
-
-        // Caller's debounce tick replays only `consumer` (not `sibling`), restoring EFF101 from `h.py`.
-        st.docs.get_mut(&caller).unwrap().text = caller_commented;
-        st.generation.insert(caller.clone(), 1);
-        let pubs = st.debounce_tick(&caller, 1);
-        let restored = pubs.iter().find(|p| p.path == consumer).unwrap();
-        assert_eq!(restored.diagnostics.len(), 1, "{:?}", restored.diagnostics);
-        assert!(format!("{:?}", restored.diagnostics[0]).contains("h.py"));
-        assert!(!pubs.iter().any(|p| p.path == sibling));
-
-        // A debouncing check-only target does not receive unrelated cross-batch replay
-        // obligations even if it is in `folder.pending`; a caller-induced pending target shares
-        // every batch for the skipped caller in O(1) without duplicating the same batch id.
-        let batch = Arc::new(BTreeSet::from([consumer.clone()]));
-        let batch_c = Arc::new(BTreeSet::from([sibling.clone()]));
-        st.folders[0].deferred_rechecks.insert(
-            caller.clone(),
-            FxHashMap::from_iter([(1, Arc::clone(&batch))]),
-        );
-        st.debouncing.insert(consumer.clone());
-        let empty = st.take_deferred_rechecks(
-            &caller,
-            vec![FolderTargets {
-                folder: 0,
-                pending: BTreeSet::new(),
-                rechecked: BTreeSet::from([consumer.clone(), sibling.clone()]),
-            }],
-        );
-        assert!(empty.is_empty());
-        assert!(!st.folders[0].deferred_rechecks.contains_key(&consumer));
-
-        st.folders[0].deferred_rechecks.insert(
-            caller.clone(),
-            FxHashMap::from_iter([(1, Arc::clone(&batch)), (2, Arc::clone(&batch_c))]),
-        );
-        st.folders[0].pending.insert(consumer.clone());
-        let replayed = st.take_deferred_rechecks(
-            &caller,
-            vec![FolderTargets {
-                folder: 0,
-                pending: BTreeSet::new(),
-                rechecked: BTreeSet::from([consumer.clone(), sibling.clone()]),
-            }],
-        );
-        assert_eq!(replayed.len(), 1);
-        assert_eq!(replayed[0].rechecked, BTreeSet::from([sibling.clone()]));
-        let forwarded = &st.folders[0].deferred_rechecks[&consumer];
-        assert_eq!(forwarded.len(), 1);
-        assert_eq!(
-            **forwarded.values().next().unwrap(),
-            BTreeSet::from([sibling.clone()])
-        );
-        st.folders[0].deferred_rechecks.remove(&consumer);
-        st.folders[0].pending.remove(&consumer);
-
-        st.folders[0].deferred_rechecks.insert(
-            caller.clone(),
-            FxHashMap::from_iter([(1, Arc::clone(&batch)), (2, Arc::clone(&batch_c))]),
-        );
-        insert_replay_batch(
-            &mut st.folders[0].deferred_rechecks,
-            consumer.clone(),
-            1,
-            &batch,
-        );
-        let empty = st.take_deferred_rechecks(
-            &caller,
-            vec![FolderTargets {
-                folder: 0,
-                pending: BTreeSet::from([consumer.clone()]),
-                rechecked: BTreeSet::new(),
-            }],
-        );
-        assert!(empty.is_empty());
-        let forwarded = &st.folders[0].deferred_rechecks[&consumer];
-        assert_eq!(forwarded.len(), 2);
-        assert!(Arc::ptr_eq(&forwarded[&1], &batch));
-        assert!(Arc::ptr_eq(&forwarded[&2], &batch_c));
-
-        st.debouncing.remove(&consumer);
-        st.debouncing.insert(caller.clone());
-        st.generation.insert(caller.clone(), 2);
-        st.folders[0].deferred_rechecks.insert(
-            caller.clone(),
-            FxHashMap::from_iter([(1, Arc::clone(&batch))]),
-        );
-        let _ = st.flush_debouncing(&[(caller.clone(), 2)], |p| p == caller, &[]);
-        assert!(!st.folders[0].deferred_rechecks.contains_key(&caller));
-        st.folders[0]
-            .deferred_rechecks
-            .insert(caller.clone(), FxHashMap::from_iter([(1, batch)]));
-        let _ = st.load(0);
-        assert!(st.folders[0].deferred_rechecks.is_empty());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
+    use super::literal_glob_for;
 
     #[test]
     fn literal_glob_keeps_a_backslash_where_it_is_a_name_character() {

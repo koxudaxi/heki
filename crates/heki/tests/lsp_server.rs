@@ -2166,8 +2166,7 @@ fn lsp_save_flushes_debouncing_callee_superseded_by_later_edit() {
 
     // Hold the analysis turn with earlier saves so `didChange(mid v2) -> didSave(top) ->
     // didChange(mid v3)` all arrive before `didSave(top)` runs.
-    let stats_before = lsp.request("heki/stats", Value::Null);
-    lsp.backlog.clear();
+    let pubs_before = lsp.publications.len();
     for i in 1..=24 {
         lsp.notify(
             "textDocument/didSave",
@@ -2181,26 +2180,30 @@ fn lsp_save_flushes_debouncing_callee_superseded_by_later_edit() {
     );
     lsp.change(&mid, 3, &mid_commented);
 
-    // Wait for `didSave(top)` to publish before `mid`'s v3 debounce timer fires, then wait for
-    // the server to settle and check both the intermediate stale EFF101 and the deferred refresh.
-    let published = lsp.wait("publication for top during save", |msg| {
-        msg.get("method").and_then(Value::as_str) == Some("textDocument/publishDiagnostics")
-            && msg["params"]["uri"].as_str() == Some(top.as_str())
-    });
-    assert_eq!(
-        codes(published["params"]["diagnostics"].as_array().unwrap()),
-        ["EFF101"]
-    );
-
     lsp.settle();
-    let stats_after = lsp.request("heki/stats", Value::Null);
-    assert!(
-        stats_after["dependent_reanalyses"].as_u64().unwrap()
-            > stats_before["dependent_reanalyses"].as_u64().unwrap(),
-        "expected superseded edit to flush dependents: before {stats_before}, after {stats_after}"
-    );
     assert_eq!(lsp.latest[&top], Vec::<Value>::new());
     assert_eq!(lsp.latest[&mid], Vec::<Value>::new());
+    let mid_pubs = lsp.publications[pubs_before..]
+        .iter()
+        .filter(|u| *u == &mid)
+        .count();
+    assert_eq!(
+        mid_pubs,
+        1,
+        "publications: {:?}",
+        &lsp.publications[pubs_before..]
+    );
+
+    // A later unsaved edit after the save settled must not flush `top` without another save.
+    let pubs_after = lsp.publications.len();
+    lsp.change(&mid, 4, mid_blocking);
+    lsp.settle();
+    assert!(
+        !lsp.publications[pubs_after..].iter().any(|u| u == &top),
+        "unsaved edit republished caller: {:?}",
+        &lsp.publications[pubs_after..]
+    );
+    assert_eq!(lsp.latest[&top], Vec::<Value>::new());
 
     p.write("pkg/mid.py", &mid_commented);
     let (code, stdout, stderr) = p.check(&[]);
