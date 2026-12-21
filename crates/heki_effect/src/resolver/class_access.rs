@@ -243,6 +243,7 @@ pub(super) enum AttrReadKey {
     ClassOwnBlocked(String),
     ClassWriteFacts(String),
     ExactWriteFacts(String),
+    ModuleStarNames(String),
     StarSourcesNames(Box<[String]>),
     MergedBlocked(Box<[String]>),
 }
@@ -568,12 +569,19 @@ impl ProjectDecls {
         })
     }
 
+    /// Constant-size per-module lookup into [`Self::star_sources_names`] so repeated checks on a
+    /// module with many star imports never clone or hash `stars` on cache hits.
+    fn module_star_names(&self, m: &ModuleDecls, stars: &[String]) -> KeptAttrRead {
+        let key = AttrReadKey::ModuleStarNames(m.module_name.clone());
+        self.kept(&self.attr_reads, key, || self.star_sources_names(stars))
+    }
+
     /// Whether any star import of `m` (external or project) may supply `name`.
     fn star_may_serve(&self, m: &ModuleDecls, name: &str) -> bool {
         let Some(stars) = m.star_imports.as_deref() else {
             return false;
         };
-        let indexed = self.star_sources_names(stars);
+        let indexed = self.module_star_names(m, stars);
         indexed.flag
             || (indexed
                 .names
