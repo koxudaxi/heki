@@ -8,7 +8,7 @@ that need an action from you under "Breaking changes", with the steps. After rai
 version, run `heki baseline upgrade` once
 ([After upgrading heki](docs/adoption.md#after-upgrading-heki)).
 
-## [0.35.0] - Unreleased
+## [0.35.0] - 2026-12-21
 
 ### Changed
 
@@ -6551,6 +6551,7 @@ The first public preview.
 - Wheels for Linux (x86_64 and aarch64 with glibc, x86_64 with musl), macOS (arm64 and x86_64),
   and Windows (x86_64), and a source distribution.
 
+[0.35.0]: https://github.com/koxudaxi/heki/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/koxudaxi/heki/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/koxudaxi/heki/compare/v0.32.1...v0.33.0
 [0.32.1]: https://github.com/koxudaxi/heki/compare/v0.32.0...v0.32.1
