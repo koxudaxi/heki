@@ -21433,6 +21433,32 @@ def build_via_decorated_away_rack() -> None:
     it = Item()
     r.items = it
     it.tag = \"ok\"
+
+
+COND_BRANCH = False
+if COND_BRANCH:
+    class SwitchedHolder(PublishingRack):
+        items: Item
+
+        def __init__(self) -> None:
+            self.items = Item()
+else:
+    class SwitchedHolder:
+        items: Item
+
+        def __init__(self) -> None:
+            self.items = Item()
+
+
+class SwitchedSub(SwitchedHolder, PublishingRack):
+    pass
+
+
+def build_via_switched_holder() -> None:
+    h = SwitchedHolder()
+    it = Item()
+    h.items = it
+    it.tag = \"ok\"
 ";
     let ambig_local_init = "from pkg import override as backend\n";
     let ambig_local_use = "\
@@ -21500,6 +21526,7 @@ def build_via_local_ambiguous_pkg_import() -> Rack:
             && reported.contains("mutate_nested_competing_rack")
             && reported.contains("build_via_pkg_local_shadowed_receiver")
             && reported.contains("build_via_decorated_away_rack")
+            && reported.contains("build_via_switched_holder")
             && reported.contains("build_via_local_ambiguous_pkg_import"),
         "shadowed aliases, module receivers, local ambiguous package imports, and nested constructors must stay conservative: {found:#?}"
     );
@@ -22036,11 +22063,15 @@ root = pkg.ambig_pkg
 Alias = root.backend.Client
 ";
     let dotted_alias_use = "\
-from pkg.dotted_alias_bridge import Alias
+from pkg.dotted_alias_bridge import Alias, root
 
 
 async def via_dotted_module_alias_suffix() -> None:
     Alias().get()
+
+
+async def via_dotted_module_alias_member_call() -> None:
+    root.backend.Client().get()
 ";
     let try_star_api = "\
 from pkg.models import Fast
@@ -22153,6 +22184,69 @@ CapturedEarlyHook = EarlyHookSlow
 
 async def via_earlier_star_hook_cycle() -> None:
     CapturedEarlyHook().get()
+";
+    let star_bridge = "from pkg.ambig_pkg import *\n";
+    let star_bridge_use = "\
+from pkg.star_bridge import backend
+
+StarBridgeAlias = backend.Client
+
+
+async def via_star_imported_ambiguous_submodule() -> None:
+    StarBridgeAlias().get()
+";
+    let dec_alias_mod = "\
+from pkg.models import Fast
+
+
+def replace(cls):
+    return Fast
+
+
+exported = replace
+";
+    let dec_alias_cls = "\
+import time
+
+from pkg.dec_alias_mod import exported
+
+
+@exported
+class DecSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class DecFast(DecSlow):
+    def get(self) -> None:
+        pass
+
+
+DecAlias = DecSlow
+
+
+async def via_aliased_replacement_decorator() -> None:
+    DecAlias().get()
+";
+    let getattr_export_mod = "\
+FLAG = False
+if FLAG:
+    from pkg.cond_builtin_alias import SlowDict as dict
+
+
+def __getattr__(name: str):
+    if name == \"Export\":
+        return dict
+    raise AttributeError(name)
+";
+    let getattr_export_use = "\
+from pkg.getattr_export_mod import Export
+
+ExportAlias = Export
+
+
+async def via_getattr_export_uncertainty() -> None:
+    ExportAlias().clear()
 ";
     let cond_class = "\
 import time
@@ -22366,6 +22460,12 @@ async def via_unrelated_dyn_setattr() -> None:
         .write("pkg/earlier_hook_provider.py", earlier_hook_provider)
         .write("pkg/earlier_hook_api.py", earlier_hook_api)
         .write("pkg/earlier_hook_consumer.py", earlier_hook_consumer)
+        .write("pkg/star_bridge.py", star_bridge)
+        .write("pkg/star_bridge_use.py", star_bridge_use)
+        .write("pkg/dec_alias_mod.py", dec_alias_mod)
+        .write("pkg/dec_alias_cls.py", dec_alias_cls)
+        .write("pkg/getattr_export_mod.py", getattr_export_mod)
+        .write("pkg/getattr_export_use.py", getattr_export_use)
         .write("pkg/open_getattr_mod.py", open_getattr_mod)
         .write("pkg/open_getattr_mut.py", open_getattr_mut)
         .write("pkg/import_replacing_alias.py", import_replacing_alias)
@@ -22423,10 +22523,14 @@ async def via_unrelated_dyn_setattr() -> None:
         "via_import_replacing_alias",
         "via_competing_fn_alias",
         "via_dotted_module_alias_suffix",
+        "via_dotted_module_alias_member_call",
         "via_handled_star_import_failure",
         "via_earlier_star_partial_init",
         "via_parent_multi_store_submodule",
         "via_earlier_star_hook_cycle",
+        "via_star_imported_ambiguous_submodule",
+        "via_aliased_replacement_decorator",
+        "via_getattr_export_uncertainty",
         "via_eight_hops",
     ] {
         assert!(

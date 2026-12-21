@@ -356,6 +356,14 @@ impl ProjectDecls {
         self.ambiguous_submodule_prefix_past(fqn, 0)
     }
 
+    /// [`Self::ambiguous_submodule_prefix`] on `target` expanded with an optional dotted suffix.
+    pub(super) fn ambiguous_expanded(&self, target: &str, tail: Option<&str>) -> bool {
+        match tail {
+            Some(t) => self.ambiguous_submodule_prefix(&super::member_fqn(target, t)),
+            None => self.ambiguous_submodule_prefix(target),
+        }
+    }
+
     /// Whether `name` is recorded in `m`'s [`super::SparseDecls::maybe_unbound`] (sorted).
     pub(super) fn is_maybe_unbound(&self, m: &ModuleDecls, name: &str) -> bool {
         m.sparse.as_deref().is_some_and(|s| {
@@ -500,10 +508,7 @@ impl ProjectDecls {
             && !(check_getattr && self.getattr_may_serve(m, name))
             && !self.alias_rebound(&m.module_name, name, asker)
             && !self.alias_through_param_store(m, name, asker)
-            && !match tail {
-                Some(t) => self.ambiguous_submodule_prefix(&super::member_fqn(target, t)),
-                None => self.ambiguous_submodule_prefix(target),
-            }
+            && !self.ambiguous_expanded(target, tail)
     }
 
     /// Sorted attribute names blocked from plain instance writes on the single canonical class
@@ -752,10 +757,14 @@ impl ProjectDecls {
     ) -> bool {
         let class = self.canonical(class);
         if exact {
-            let classes: Vec<String> = (self.mro(&class).iter())
-                .filter(|c| self.is_project_class(c))
-                .cloned()
-                .collect();
+            let mut classes = Vec::new();
+            for mro in self.mros_on_paths(&class, Chase::Reexports).all() {
+                for c in mro.iter() {
+                    if self.is_project_class(c) && !classes.contains(c) {
+                        classes.push(c.clone());
+                    }
+                }
+            }
             return self.writes_store_values_among(&class, &classes, &[attr], catalog_stores);
         }
         self.family_writes_store_values(&class, &[attr], catalog_stores)
@@ -834,27 +843,33 @@ impl ProjectDecls {
             return false;
         }
         if exact {
-            let mut declared = false;
-            for c in self.mro(&class).iter() {
-                self.read(|k| k.note(KeyKind::ClassFact, c));
-                let Some(d) = self.class(c) else {
-                    if !PLAIN_BASES.contains(&c.as_str()) && !catalog_stores(c) {
-                        return false;
+            return self
+                .mros_on_paths(&class, Chase::Reexports)
+                .all()
+                .iter()
+                .all(|mro| {
+                    let mut declared = false;
+                    for c in mro.iter() {
+                        self.read(|k| k.note(KeyKind::ClassFact, c));
+                        let Some(d) = self.class(c) else {
+                            if !PLAIN_BASES.contains(&c.as_str()) && !catalog_stores(c) {
+                                return false;
+                            }
+                            continue;
+                        };
+                        declared |= d.members.contains(attr);
+                        if d.custom_metaclass
+                            || d.members.contains("__getattribute__")
+                            || d.members.contains("__getattr__")
+                            || d.code_attrs.contains(attr)
+                            || self.bound_on_class(c, "__getattribute__", EVERY_STORE)
+                            || self.bound_on_class(c, "__getattr__", EVERY_STORE)
+                        {
+                            return false;
+                        }
                     }
-                    continue;
-                };
-                declared |= d.members.contains(attr);
-                if d.custom_metaclass
-                    || d.members.contains("__getattribute__")
-                    || d.members.contains("__getattr__")
-                    || d.code_attrs.contains(attr)
-                    || self.bound_on_class(c, "__getattribute__", EVERY_STORE)
-                    || self.bound_on_class(c, "__getattr__", EVERY_STORE)
-                {
-                    return false;
-                }
-            }
-            return declared;
+                    declared
+                });
         }
         let read = self.attr_read(&class, attr);
         if !read.declared || read.runs_hook(true) || !read.code_binders.is_empty() {
@@ -981,7 +996,14 @@ mod tests {
             module.classes.insert(format!("Sub{k}"), Box::new(sub));
         }
         module.classes.insert("Empty".to_owned(), Box::default());
+        let mut ext_decl = ClassDecl {
+            bases: vec!["ext.UnknownBase".to_owned()],
+            ..ClassDecl::default()
+        };
+        ext_decl.members.insert("items".to_owned());
+        module.classes.insert("Ext".to_owned(), Box::new(ext_decl));
         let project = ProjectDecls::new([module]);
+        assert!(!project.attr_read_finds_stored_on("m.Ext", true, "items", |_| false));
 
         // Eight large MRO bases + distinct 129-attr mixins keep every large base shared by
         // `Arc::clone`, while the 9 shared small MRO mixins merge once and share across siblings.

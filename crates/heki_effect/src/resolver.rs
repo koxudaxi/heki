@@ -9293,6 +9293,7 @@ impl ProjectDecls {
                                         || (check_getattr
                                             && self.is_after_hook(m, "*")
                                             && self.hook_may_serve(m, first))
+                                        || self.ambiguous_expanded(&target, tail)
                                         || self.split_module(&target).is_some_and(
                                             |(src, name)| self.is_maybe_unbound(src, name),
                                         )) =>
@@ -9306,6 +9307,12 @@ impl ProjectDecls {
                             }
                             StarBinding::BoundOrUnbound { .. } | StarBinding::Open if values => {
                                 return None;
+                            }
+                            StarBinding::Unbound if exact => {
+                                if !m.binds(first) {
+                                    return None;
+                                }
+                                break;
                             }
                             StarBinding::Unbound => match self.unbound_name(m, first, how) {
                                 Some((target, declared)) => {
@@ -12684,7 +12691,7 @@ impl ProjectDecls {
     /// not follow. Any other decorator keeps the class: one outside the project binds on it only
     /// what the stores heki reads bind (R1).
     pub(crate) fn decorator_result(&self, d: &ClassDecorator) -> Decorated {
-        let head = self.canonical(&d.head);
+        let head = self.object_named(&d.head, Asker::Production);
         let function = (self.split_module(&head))
             .filter(|(m, q)| !m.type_checking_functions.contains(*q))
             .and_then(|(m, q)| m.functions.get(q))
