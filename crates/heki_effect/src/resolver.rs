@@ -3604,12 +3604,15 @@ pub struct GetattrExports {
 }
 
 /// How a module lists the names its own `__getattr__` serves ([`ModuleDecls::lazy_listing`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LazyListing {
     /// The names the hook returns a value for, whatever heki knows of the value (empty for a
     /// hook a factory makes, [`ProjectDecls::lazy_listing`] reads those).
     #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
     pub served: Box<[String]>,
+    /// Names the hook also serves that the module body binds on some path.
+    #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
+    pub may_serve_bound: Box<[String]>,
     /// The hook binds the name it serves in the module before every `return` of a value
     /// (`globals()[name] = value`, `setattr(sys.modules[__name__], name, value)`): a name read
     /// once is then a global of the module.
@@ -9233,11 +9236,7 @@ impl ProjectDecls {
                         {
                             opened |= objects
                                 && (through_rebound()
-                                    || self.alias_through_param_store(m, first, how.asker())
-                                    || !matches!(
-                                        self.late_star_binding(m, first),
-                                        StarBinding::Unbound
-                                    ));
+                                    || self.alias_through_param_store(m, first, how.asker()));
                             aliased_in = Some(m.module_name.clone());
                             target
                         }
@@ -11043,29 +11042,6 @@ impl ProjectDecls {
                             self.is_project_class(&base) || known(&base)
                         })
                 })
-            })
-    }
-
-    /// Whether storing or deleting `attr` on a value of the class `class` changes that
-    /// instance's own attribute, or raises, on every class the value may be under R2: no class
-    /// along their MROs defines `__setattr__` or `__delattr__`, binds `attr` to a property or to
-    /// anything that may be a descriptor (`ClassDecl::code_attrs`), or has a metaclass heki does
-    /// not know, and every class outside the project is a plain base or one whose `__setattr__`
-    /// the ecosystem catalog says stores on the instance (`catalog_stores`: R3,
-    /// `pydantic.BaseModel`); and nothing may bind a hook on one after its body
-    /// ([`Self::bound_after_body`]). A strict form of [`Self::attr_write_runs_code`]'s question,
-    /// for an exact claim.
-    pub fn attr_store_on_instance(
-        &self,
-        class: &str,
-        attr: &str,
-        catalog_stores: impl Fn(&str) -> bool,
-    ) -> bool {
-        self.binds_none_of(class, &["__setattr__", "__delattr__"], &catalog_stores)
-            && !self.value_classes(class).iter().any(|c| {
-                self.read(|k| k.note(KeyKind::ClassFact, c));
-                self.class(c)
-                    .is_some_and(|d| d.properties.contains(attr) || d.code_attrs.contains(attr))
             })
     }
 
@@ -19733,34 +19709,29 @@ fn module_aliases(
     let mut known = FxHashMap::default();
     let mut out = BTreeMap::new();
     let mut through = BTreeMap::new();
-    let has_getattr = stores.binds("__getattr__") || decls.imports.contains_key("__getattr__");
-    for bb in &input.ir.function(input.ir.module_fn).blocks {
-        let always_runs = !has_getattr || bindings.last().always_runs(&bindings.shape, bb.id);
-        for inst in &bb.insts {
-            let InstKind::StoreGlobal { name, value } = &inst.kind else {
-                continue;
-            };
-            // An import's own store is no alias; the store replacing every import is.
-            if imports.contains_key(&inst.span) || !always_runs {
-                continue;
+    for inst in insts() {
+        let InstKind::StoreGlobal { name, value } = &inst.kind else {
+            continue;
+        };
+        // An import's own store is no alias; the store replacing every import is.
+        if imports.contains_key(&inst.span) {
+            continue;
+        }
+        let Some(imports_replaced) = replaced.get(name.as_str()).copied().unwrap_or(Some(0)) else {
+            continue;
+        };
+        if !stores.exactly(name, imports_replaced + 1) {
+            continue;
+        }
+        let Some((target, import)) = named.read(*value, &mut known) else {
+            continue;
+        };
+        // `def f` and `class C` bind their own name.
+        if target != format!("{}.{name}", decls.module_name) {
+            if let Some((_, import)) = import.and_then(|span| imports.get(&span)) {
+                through.insert(name.clone(), vec![(*import).to_owned()]);
             }
-            let Some(imports_replaced) = replaced.get(name.as_str()).copied().unwrap_or(Some(0))
-            else {
-                continue;
-            };
-            if !stores.exactly(name, imports_replaced + 1) {
-                continue;
-            }
-            let Some((target, import)) = named.read(*value, &mut known) else {
-                continue;
-            };
-            // `def f` and `class C` bind their own name.
-            if target != format!("{}.{name}", decls.module_name) {
-                if let Some((_, import)) = import.and_then(|span| imports.get(&span)) {
-                    through.insert(name.clone(), vec![(*import).to_owned()]);
-                }
-                out.insert(name.clone(), target);
-            }
+            out.insert(name.clone(), target);
         }
     }
     let mut paths = BTreeMap::new();
@@ -20323,7 +20294,6 @@ fn late_stars(
         .chain(decls.functions.keys())
         .filter(|q| !q.contains('.'))
         .chain(decls.imports.keys())
-        .chain(decls.aliases.keys())
         .filter_map(|q| {
             let first = bindings
                 .first_binding(q)

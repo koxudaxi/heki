@@ -20963,6 +20963,14 @@ class Hooked(Rack):
 
 Alias = Rack
 ReboundAlias = Rack
+
+
+def build_in_same_module() -> Rack:
+    r = Alias()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
 ";
     let override_mod = "\
 from pkg.models import Hooked
@@ -20983,8 +20991,8 @@ def patch() -> None:
     models.ReboundAlias = models.Hooked
 ";
     let use_mod = "\
-from pkg import models, shadowed
-from pkg.models import Alias, Item, Rack
+from pkg.models import Alias, Item, Rack, ReboundAlias
+from pkg.shadowed import Alias as ShadowedAlias
 
 
 def build_via_alias() -> Rack:
@@ -20995,16 +21003,8 @@ def build_via_alias() -> Rack:
     return r
 
 
-def build_via_module_alias() -> Rack:
-    r = models.Alias()
-    it = Item()
-    r.items.append(it)
-    it.tag = \"ok\"
-    return r
-
-
 def build_via_shadowed_alias() -> Rack:
-    r = shadowed.Alias()
+    r = ShadowedAlias()
     it = Item()
     r.items.append(it)
     it.tag = \"ok\"
@@ -21012,7 +21012,7 @@ def build_via_shadowed_alias() -> Rack:
 
 
 def build_via_rebound_alias() -> Rack:
-    r = models.ReboundAlias()
+    r = ReboundAlias()
     it = Item()
     r.items.append(it)
     it.tag = \"ok\"
@@ -21033,7 +21033,7 @@ def build_via_rebound_alias() -> Rack:
         .filter_map(|d| d["qualname"].as_str())
         .collect();
     assert!(
-        !reported.contains("build_via_alias") && !reported.contains("build_via_module_alias"),
+        !reported.contains("build_in_same_module") && !reported.contains("build_via_alias"),
         "stable alias to Rack should stay exact and fresh: {found:#?}"
     );
     assert!(
@@ -21192,11 +21192,17 @@ from pkg.cond_class import CondSlow
 Alias = CondSlow
 ";
     let getattr_mod = "\
+import time
+
 from pkg.models import Fast, Slow
 
 USE_SLOW = False
 if USE_SLOW:
     Alias = Slow
+    pause = time.sleep
+
+    async def same_module_pause() -> None:
+        pause(1)
 
 
 def __getattr__(name: str):
@@ -21215,24 +21221,28 @@ def attach(name: str, value: object) -> None:
     setattr(dyn_api, f\"extra_{name}\", value)
 ";
     let use_mod = "\
-from pkg import class_body_alias, cond_api, dyn_api, m7, m8, rebound_class, star_mod
+from pkg import dyn_api, m7, m8
+from pkg.class_body_alias import Alias as BodyAlias
+from pkg.cond_api import Alias as CondAlias
 from pkg.getattr_mod import Alias as GetattrAlias
+from pkg.rebound_class import ReplacedSlow
+from pkg.star_mod import Alias as StarAlias
 
 
 async def via_star_shadowed() -> None:
-    star_mod.Alias().get()
+    StarAlias().get()
 
 
 async def via_rebound_class() -> None:
-    rebound_class.ReplacedSlow().get()
+    ReplacedSlow().get()
 
 
 async def via_class_body_alias() -> None:
-    class_body_alias.Alias().get()
+    BodyAlias().get()
 
 
 async def via_cond_class_alias() -> None:
-    cond_api.Alias().get()
+    CondAlias().get()
 
 
 async def via_getattr_alias() -> None:
@@ -21303,6 +21313,10 @@ async def via_unrelated_dyn_setattr() -> None:
         "7-hop re-export below MAX_ALIAS_CHASE should remain exact EFF101: {found:#?}"
     );
     assert!(
+        exact_eff101.contains("same_module_pause"),
+        "same-module conditional alias beside __getattr__ should keep exact EFF101: {found:#?}"
+    );
+    assert!(
         exact_eff101.contains("via_unrelated_dyn_setattr"),
         "unrelated dynamic setattr must not drop exact EFF101: {found:#?}"
     );
@@ -21346,20 +21360,11 @@ def __getattr__(name: str):
     raise AttributeError(name)
 ";
     let mut_use = "\
-from pkg import models
 from pkg.models import Alias, Item, Rack
 
 
 def build_unconditional() -> Rack:
     r = Alias()
-    it = Item()
-    r.items.append(it)
-    it.tag = \"ok\"
-    return r
-
-
-def build_unconditional_attr() -> Rack:
-    r = models.Alias()
     it = Item()
     r.items.append(it)
     it.tag = \"ok\"
@@ -21411,8 +21416,9 @@ fn many_distinct_init_attr_writes_with_many_subclasses_stay_linear() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
-/// Many sibling subclasses inheriting from a base with many class-body `code_attrs` share the
-/// base's blocked-attribute set instead of rescanning or copying it per sibling.
+/// Many sibling subclasses inheriting from a base with many class-body `code_attrs` plus four
+/// small mixins share the base's blocked-attribute set via `Arc` instead of rescanning or
+/// copying it per sibling.
 #[test]
 fn wide_sibling_subclasses_with_many_base_code_attrs_stay_linear() {
     let shape = |n: usize| {
@@ -21420,11 +21426,19 @@ fn wide_sibling_subclasses_with_many_base_code_attrs_stay_linear() {
         for i in 0..n {
             lines.push(format!("    attr_{i} = object()"));
         }
+        for k in 0..4 {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Mixin{k}:"),
+                format!("    m_{k} = object()"),
+            ]);
+        }
         for i in 0..n {
             lines.extend([
                 String::new(),
                 String::new(),
-                format!("class Sub{i}(Base):"),
+                format!("class Sub{i}(Base, Mixin0, Mixin1, Mixin2, Mixin3):"),
                 "    def __init__(self, x: int) -> None:".to_owned(),
                 "        self.x = x".to_owned(),
             ]);

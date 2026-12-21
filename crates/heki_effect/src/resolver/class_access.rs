@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::{
     Asker, AttrRead, Chase, ClassDecl, EVERY_STORE, KeyKind, ModuleDecls, PLAIN_BASES,
-    ProjectDecls, Ty, TypeCtx, unread_base,
+    ProjectDecls, unread_base,
 };
 
 /// Key of [`ProjectDecls::attr_reads`], separating public [`AttrRead`] entries from class-level
@@ -32,17 +32,31 @@ pub(super) struct KeptAttrRead {
     pub(super) blocked: Arc<[Arc<[String]>]>,
 }
 
-impl TypeCtx<'_> {
-    /// The callable type for a module-member call (`m.attr(...)`): follows re-exports, module
-    /// aliases, path choices, and class-body aliases (`object_or_paths`), preserving `Ty::Open`
-    /// when a binding may be shadowed or rebound.
-    pub(crate) fn module_callee(&self, fqn: &str) -> Ty {
-        let named = self.project.object_or_paths(fqn, self.asker());
-        let ty = named
-            .on_paths
-            .unwrap_or_else(|| Ty::Ref(self.outside_object(named.object)));
-        if named.opened { ty.opened() } else { ty }
+/// Merge small blocked-attribute slices into one sorted `Arc<[String]>` when a family collects
+/// more than `MERGE_THRESHOLD` blocker sets, while keeping large shared ancestor sets
+/// (`len > LARGE_SET_LEN`) shared by `Arc::clone` unless there are many large sets too.
+fn pack_blocked_sets(sets: Vec<Arc<[String]>>) -> Arc<[Arc<[String]>]> {
+    const MERGE_THRESHOLD: usize = 4;
+    const LARGE_SET_LEN: usize = 16;
+    if sets.len() <= MERGE_THRESHOLD {
+        return sets.into();
     }
+    let merge = |group: &[Arc<[String]>]| -> Arc<[String]> {
+        let mut merged: Vec<String> = group.iter().flat_map(|s| s.iter().cloned()).collect();
+        merged.sort();
+        merged.dedup();
+        Arc::from(merged)
+    };
+    let (large, small): (Vec<_>, Vec<_>) = sets.into_iter().partition(|s| s.len() > LARGE_SET_LEN);
+    let mut packed: Vec<Arc<[String]>> = if large.len() > MERGE_THRESHOLD {
+        vec![merge(&large)]
+    } else {
+        large
+    };
+    if !small.is_empty() {
+        packed.push(merge(&small));
+    }
+    packed.into()
 }
 
 impl ProjectDecls {
@@ -60,11 +74,18 @@ impl ProjectDecls {
     /// Whether the module-level alias `name` of `m` is guaranteed to hold its single static
     /// target in the code `asker` names.
     pub(super) fn stable_exact_alias(&self, m: &ModuleDecls, name: &str, asker: Asker) -> bool {
+        let getattr_may_serve = m.binds("__getattr__")
+            && !m.lazy_listing.as_deref().is_some_and(|l| {
+                l.closed
+                    && !l.served.iter().any(|s| s == name)
+                    && !l.may_serve_bound.iter().any(|s| s == name)
+            });
         !m.classes.contains_key(name)
             && !m.functions.contains_key(name)
             && m.star_imports.is_none()
             && m.rebound_by_statement.is_none()
             && !m.binds_unnamed
+            && !getattr_may_serve
             && !self.alias_rebound(&m.module_name, name, asker)
             && !self.alias_through_param_store(m, name, asker)
     }
@@ -104,15 +125,13 @@ impl ProjectDecls {
     /// Class-wide store facts across `value_classes` of the canonical `class`: `flag` records
     /// whether every class in the family lacks `__setattr__`/`__delattr__`, custom metaclasses,
     /// unknown external bases, and model config/keywords on a catalog-stored base; `blocked` holds
-    /// sorted slices of blocked attribute names shared via `Arc` for small blocker counts (avoiding
-    /// per-sibling copies of an ancestor's attributes) and merged once into a single sorted slice
-    /// for wide families (keeping lookups O(log B) with zero per-subclass cache probes).
+    /// sorted slices packed by [`pack_blocked_sets`] so large shared ancestor sets stay shared via
+    /// `Arc` while wide families keep lookups O(log B) with zero per-subclass cache probes.
     fn class_write_facts(
         &self,
         class: &str,
         catalog_stores: impl Fn(&str) -> bool,
     ) -> KeptAttrRead {
-        const MERGE_THRESHOLD: usize = 4;
         let key = AttrReadKey::ClassWriteFacts(class.to_owned());
         self.kept(&self.attr_reads, key, || {
             let classes = self.value_classes(class);
@@ -133,15 +152,7 @@ impl ProjectDecls {
                     .map(|c| self.own_blocked_write_attrs(c))
                     .filter(|s| !s.is_empty())
                     .collect();
-                if sets.len() > MERGE_THRESHOLD {
-                    let mut merged: Vec<String> =
-                        sets.iter().flat_map(|s| s.iter().cloned()).collect();
-                    merged.sort();
-                    merged.dedup();
-                    Arc::from([Arc::from(merged)])
-                } else {
-                    sets.into()
-                }
+                pack_blocked_sets(sets)
             } else {
                 Arc::default()
             };
@@ -190,6 +201,29 @@ impl ProjectDecls {
             return self.writes_store_values_among(&class, &classes, stores, catalog_stores);
         }
         self.family_writes_store_values(&class, stores, catalog_stores)
+    }
+
+    /// Whether storing or deleting `attr` on a value of the class `class` changes that
+    /// instance's own attribute, or raises, on every class the value may be under R2: no class
+    /// along their MROs defines `__setattr__` or `__delattr__`, binds `attr` to a property or to
+    /// anything that may be a descriptor (`ClassDecl::code_attrs`), or has a metaclass heki does
+    /// not know, and every class outside the project is a plain base or one whose `__setattr__`
+    /// the ecosystem catalog says stores on the instance (`catalog_stores`: R3,
+    /// `pydantic.BaseModel`); and nothing may bind a hook on one after its body
+    /// ([`Self::bound_after_body`]). A strict form of [`Self::attr_write_runs_code`]'s question,
+    /// for an exact claim.
+    pub fn attr_store_on_instance(
+        &self,
+        class: &str,
+        attr: &str,
+        catalog_stores: impl Fn(&str) -> bool,
+    ) -> bool {
+        self.binds_none_of(class, &["__setattr__", "__delattr__"], &catalog_stores)
+            && !self.value_classes(class).iter().any(|c| {
+                self.read(|k| k.note(KeyKind::ClassFact, c));
+                self.class(c)
+                    .is_some_and(|d| d.properties.contains(attr) || d.code_attrs.contains(attr))
+            })
     }
 
     /// Whether storing or deleting each of `attrs` on a value of the project class `class` runs
@@ -481,5 +515,30 @@ impl ProjectDecls {
             }
         }
         read
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pack_blocked_sets;
+    use std::sync::Arc;
+
+    #[test]
+    fn pack_blocked_sets_shares_large_ancestor_and_merges_small_or_many_large() {
+        let large_base: Arc<[String]> = (0..20).map(|i| format!("a{i}")).collect();
+        let smalls: Vec<Arc<[String]>> = (0..4).map(|i| Arc::from([format!("m{i}")])).collect();
+        let mut mixed = vec![Arc::clone(&large_base)];
+        mixed.extend(smalls);
+        let packed = pack_blocked_sets(mixed);
+        assert_eq!(packed.len(), 2);
+        assert!(Arc::ptr_eq(&packed[0], &large_base));
+        assert_eq!(&*packed[1], ["m0", "m1", "m2", "m3"]);
+
+        let many_large: Vec<Arc<[String]>> = (0..5)
+            .map(|k| (0..20).map(|i| format!("k{k}_{i}")).collect())
+            .collect();
+        let merged = pack_blocked_sets(many_large);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].len(), 100);
     }
 }

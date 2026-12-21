@@ -5553,9 +5553,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             return Ok(Some(result));
         }
         if let Some(member) = self.module_member(r, method) {
-            let callee = self.cx.module_callee(&member);
-            let result = self.call_typed(Some(&callee), call)?;
-            return Ok(Self::opened_by(Some(&callee), result));
+            return self.call_named(&member, CalledThrough::Name, call);
         }
         if let Some(o) = r.and_then(Ty::obj)
             && let Some(item) = self

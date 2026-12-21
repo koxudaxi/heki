@@ -1716,22 +1716,30 @@ fn lazy_listing(
     own: Option<&Result<(&IrFunction, VarId, Decided), MadeBy>>,
 ) -> Option<LazyListing> {
     let ir = input.ir;
-    let (served, binds_served, warns, globals, closed, plain) = match own? {
+    let mut out = match own? {
         Ok((hook, name, decided)) => {
-            let unbound = |key: &&String| !decls.binds_at_end(key);
-            let served: Box<[String]> = decided.names.iter().filter(unbound).cloned().collect();
-            let warns =
-                (std::iter::once(*hook).chain(loaded_functions(functions, hook))).any(calls_warn);
-            let binds = binds_every_served(ir, &served, decls, hook, *name);
+            let (served, may_serve_bound): (Vec<_>, Vec<_>) =
+                (decided.names.iter().cloned()).partition(|k| !decls.binds_at_end(k));
+            let served: Box<[String]> = served.into();
             let mut globals = own_globals(&FnShape::new(hook), decls);
             globals.push(format!("{}.__getattr__", decls.module_name));
-            let plain = decided.plain.clone().filter(|_| defined_first(ir));
-            (served, binds, warns, globals.into(), decided.closed, plain)
+            LazyListing {
+                binds_served: binds_every_served(ir, &served, decls, hook, *name),
+                warns: std::iter::once(*hook)
+                    .chain(loaded_functions(functions, hook))
+                    .any(calls_warn),
+                served,
+                may_serve_bound: may_serve_bound.into(),
+                globals: globals.into(),
+                closed: decided.closed,
+                plain: decided.plain.clone().filter(|_| defined_first(ir)),
+                ..LazyListing::default()
+            }
         }
-        Err(_) => (Box::default(), false, false, Box::default(), false, None),
+        Err(_) => LazyListing::default(),
     };
     let body = ir.function(ir.module_fn);
-    let all = (decls.exports.is_some())
+    out.all = (decls.exports.is_some())
         .then(|| {
             (body.blocks.iter().flat_map(|b| &b.insts)).find_map(|i| match &i.kind {
                 InstKind::StoreGlobal { name, .. } if name == "__all__" => Some(i.span),
@@ -1744,8 +1752,7 @@ fn lazy_listing(
         (ir.functions.iter()).filter(|f| functions.get(&f.qualname).is_some_and(|g| g.id == f.id))
     {
         let shape = FnShape::new(f);
-        let walks = ListingWalks::new(ir, &served, &shape);
-        // Each value is read once however many `return`s give it.
+        let walks = ListingWalks::new(ir, &out.served, &shape);
         let mut answers = FxHashMap::default();
         for b in shape.rpo() {
             let Terminator::Return(Some(v)) = f.block(*b).terminator else {
@@ -1764,16 +1771,8 @@ fn lazy_listing(
             });
         }
     }
-    Some(LazyListing {
-        served,
-        binds_served,
-        warns,
-        all,
-        globals,
-        listings: listings.into(),
-        closed,
-        plain,
-    })
+    out.listings = listings.into();
+    Some(out)
 }
 
 /// Whether the instruction runs no code of the program: [`may_run_code`] says none, or it is a
