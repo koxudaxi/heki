@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
+#[cfg(test)]
+mod ecosystem_mirror;
 pub mod environment_rows;
 pub mod sqlite;
 pub mod stubs;
@@ -1519,6 +1521,9 @@ pub struct ArgFact {
     /// Whether the value is true, when the analysis knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truthy: Option<bool>,
+    /// The value is a SQL DDL or setting statement (`CREATE`, `ALTER`, `DROP`, `PRAGMA`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_ddl: bool,
 }
 
 impl ArgFact {
@@ -4670,7 +4675,8 @@ mod tests {
             unawaited_calls(),
             pydantic_models(),
             container_abcs(),
-            llm_requests(),
+            ecosystem_mirror::llm_requests(),
+            ecosystem_mirror::event_loop_sdks(),
             file_process_and_network_rows(),
             cancellation_rows(),
             generator_wrappers(),
@@ -5627,6 +5633,7 @@ mod tests {
                 s(&["os.path.expandvars"]),
                 EcosystemEntry {
                     environment: Some(EnvironmentAccess::Call),
+                    environment_variables: true,
                     ..entry(&[])
                 },
             ),
@@ -5645,23 +5652,47 @@ mod tests {
                 },
             ),
             (
-                s(&["os.path.abspath", "os.path.expanduser", "os.path.relpath"]),
+                s(&["os.path.abspath", "os.path.relpath"]),
                 EcosystemEntry {
                     environment: Some(EnvironmentAccess::Call),
                     ..with_cases(path_kind(Some(0), Some("path"), STR_PATHS), entry(&[]))
                 },
             ),
             (
-                s(&["pathlib.Path.absolute", "pathlib.Path.expanduser"]),
+                s(&["os.path.expanduser"]),
+                EcosystemEntry {
+                    environment: Some(EnvironmentAccess::Call),
+                    environment_variables: true,
+                    ..with_cases(path_kind(Some(0), Some("path"), STR_PATHS), entry(&[]))
+                },
+            ),
+            (
+                s(&["pathlib.Path.absolute"]),
                 EcosystemEntry {
                     environment: Some(EnvironmentAccess::Call),
                     ..returning(SELF_RETURN_TYPE, entry(&[]))
                 },
             ),
             (
-                s(&["pathlib.Path.cwd", "pathlib.Path.home"]),
+                s(&["pathlib.Path.expanduser"]),
                 EcosystemEntry {
                     environment: Some(EnvironmentAccess::Call),
+                    environment_variables: true,
+                    ..returning(SELF_RETURN_TYPE, entry(&[]))
+                },
+            ),
+            (
+                s(&["pathlib.Path.cwd"]),
+                EcosystemEntry {
+                    environment: Some(EnvironmentAccess::Call),
+                    ..returning("pathlib.Path", entry(&[]))
+                },
+            ),
+            (
+                s(&["pathlib.Path.home"]),
+                EcosystemEntry {
+                    environment: Some(EnvironmentAccess::Call),
+                    environment_variables: true,
                     ..returning("pathlib.Path", entry(&[]))
                 },
             ),
@@ -5776,54 +5807,6 @@ mod tests {
             returning("threading.local", entry(&[])),
         ));
         rows
-    }
-
-    /// The requests of the LLM SDKs, reached through the clients' attributes, and the builders
-    /// returning a client of the receiver's class.
-    fn llm_requests() -> Vec<(Vec<String>, EcosystemEntry)> {
-        const BUILDERS: &[&str] = &["with_options", "copy"];
-        vec![
-            (
-                with_prefix_all(
-                    &["openai.OpenAI", "openai.AzureOpenAI", "anthropic.Anthropic"],
-                    BUILDERS,
-                ),
-                returning(SELF_RETURN_TYPE, entry(&[])),
-            ),
-            (
-                with_prefix_all(
-                    &[
-                        "openai.AsyncOpenAI",
-                        "openai.AsyncAzureOpenAI",
-                        "anthropic.AsyncAnthropic",
-                    ],
-                    BUILDERS,
-                ),
-                async_safe(returning(SELF_RETURN_TYPE, entry(&[]))),
-            ),
-            (
-                s(&[
-                    "openai.resources.chat.Completions.create",
-                    "openai.resources.responses.Responses.create",
-                    "openai.resources.Embeddings.create",
-                    "anthropic.resources.Messages.create",
-                    "google.genai.models.Models.generate_content",
-                    "google.genai.models.Models.embed_content",
-                ]),
-                entry(&[BlockingNet]),
-            ),
-            (
-                s(&[
-                    "openai.resources.chat.AsyncCompletions.create",
-                    "openai.resources.responses.AsyncResponses.create",
-                    "openai.resources.AsyncEmbeddings.create",
-                    "anthropic.resources.AsyncMessages.create",
-                    "google.genai.models.AsyncModels.generate_content",
-                    "google.genai.models.AsyncModels.embed_content",
-                ]),
-                async_safe(entry(&[])),
-            ),
-        ]
     }
 
     /// How an instance of a class deriving from a collection ABC stores its attributes.
@@ -6056,7 +6039,7 @@ mod tests {
         };
         vec![
             (
-                s(&["os.getenv", "os.getenvb"]),
+                s(&["os.getenv", "os.getenvb", "shutil.which"]),
                 variables(EnvironmentAccess::Call),
             ),
             (
@@ -6065,7 +6048,6 @@ mod tests {
                     s(&[
                         "importlib.metadata.version",
                         "importlib.metadata.distribution",
-                        "shutil.which",
                         "sysconfig.get_config_var",
                     ]),
                 ]
@@ -9280,6 +9262,7 @@ mod tests {
         "threading.BoundedSemaphore",
         "threading.Condition",
         "urllib.request.urlopen",
+        "urllib.request.OpenerDirector.open",
         "sqlite3.connect",
         "requests.Session",
         "httpx.Client",
@@ -9319,7 +9302,7 @@ mod tests {
                             if may_avoid_the_file_system(&symbol, &expected) {
                                 Emits::MayAvoidTheFileSystem
                             } else {
-                                Emits::Always
+                                expected.emits
                             }
                         },
                         |(emits, _)| *emits,

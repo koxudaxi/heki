@@ -1390,9 +1390,7 @@ pub enum RuleConfigError {
         /// an attribute's container.
         items: bool,
     },
-    #[error(
-        "unknown `forbid` token `{token}` in effect-boundaries `{boundary}` (expected {expected})"
-    )]
+    #[error("unknown `forbid` token `{token}` in {} (expected {expected})", eff_rules::forbid_table(.boundary))]
     UnknownForbid {
         boundary: String,
         token: String,
@@ -1576,7 +1574,7 @@ impl Explain for RuleConfigError {
                     Some(eff_rules::OldForbid::Renamed(now)) => problem.help(format!("`{token}` is now `{now}`: rename the token, it forbids the same changes")),
                     None => problem.did_you_mean(near(token, values)),
                 },
-                boundary(name, "forbid", Some(token)),
+                if name.is_empty() { in_table("effect-boundaries-defaults", "", Some("forbid"), Some(token)) } else { boundary(name, "forbid", Some(token)) },
             ),
             Self::AllowWritesWithoutForbid(name) => (
                 problem.help("add `forbid-writes`, the attributes whose writes the boundary forbids, of which `allow-writes` lists the ones it allows"),
@@ -1677,42 +1675,28 @@ pub struct CheckExtras<'a> {
     pub soundness_kb: &'a EffectiveSoundnessKb,
     /// `None`: no snapshot was loaded (`MUT103` and `IMP107` report nothing).
     pub snapshot: Option<&'a SummarySnapshot>,
-    /// Whether the paths of a run over part of the project cover the file at a project-relative
-    /// path, one that exists or not (`project::RunScope::covered`); `None` for a run over the
-    /// whole project.
+    /// Whether paths of a partial run cover a project-relative path; `None` for the whole project.
     pub covered: Option<&'a (dyn Fn(&str) -> bool + Sync)>,
-    /// Declarations of every indexed module, when the caller keeps them up to date (the LSP
-    /// engine); otherwise they are built from the index.
+    /// Declarations of every indexed module, or built from the index when `None`.
     pub decls: Option<&'a ProjectDecls>,
-    /// Whether some module of the project patches `builtins` (Assumption A1(b), see
-    /// [`project::ParsedFile::patches_builtins`]), when the caller knows it for files it does
-    /// not check (the LSP engine checks one); otherwise decided from the checked files.
+    /// Whether some module patches `builtins`, or decided from checked files when `None`.
     pub project_patches_builtins: Option<bool>,
-    /// The texts of files that are not checked, for the positions of the call-chain hops in them
-    /// (the LSP engine checks one file).
+    /// Texts of unchecked files for call-chain hop positions.
     pub texts: Option<&'a RunTexts<'a>>,
-    /// Record on each heuristic report of a claim with a premise row which premises it left
-    /// open and why (`Diagnostic::open_records`, [`premises::OpenCause`]), and which conditions
-    /// of the exact tier that are no premise ([`premises::ConditionCause`]). Off, nothing more
-    /// is computed than the tiers need.
+    /// Record open premises and conditions on heuristic reports (`Diagnostic::open_records`).
     pub open_premises: bool,
-    /// Where the project's files are, which decides the kind of code of each module
-    /// ([`heki_effect::code_kind`]).
+    /// Project root and module layout ([`heki_effect::code_kind`]).
     pub layout: ProjectLayout<'a>,
-    /// The Python version the project targets (`target-version`, else `requires-python`): what
-    /// a report's help and fix may use (`MUT118` recommends the builtin `sentinel` from 3.15).
+    /// Target Python version for help and fixes.
     pub runtime: RuntimeProfile,
-    /// Where the rules mark the allowance entries that allow an access (`unused-allowances`);
-    /// `None` when no contract judges its allowances.
+    /// Allowance marks for `unused-allowances`, if any.
     pub allowance_uses: Option<&'a AllowanceUses>,
-    /// What the checks of one state of the index share (the reports of the rules judged over the
-    /// whole index, the parsed contracts), kept by a caller that checks one file at a time
-    /// against the same index (the LSP engine); `None`: computed for this check.
+    /// Shared whole-index judgments across per-file checks against one index.
     pub project_shared: Option<&'a ProjectShared>,
-    /// The call sites of the index by caller, built once for the checks of one state of the
-    /// index by a caller that checks many files against it (the LSP engine's round of checks);
-    /// `None`: each check builds the tables its rules read.
+    /// Call sites of the index by caller, built once for parallel file checks.
     pub sites: Option<&'a SharedSites<'a>>,
+    /// Shared lazy must-fact explainer across files checked against one index.
+    pub must_explainer: Option<&'a heki_effect::MustExplainer<'a>>,
 }
 
 /// The project root and how module names derive from the paths below it.
@@ -1854,9 +1838,9 @@ pub(crate) struct CheckContext<'a> {
     texts: Option<&'a RunTexts<'a>>,
     /// [`CheckExtras::open_premises`].
     pub open_premises: bool,
-    /// Why must-facts do not hold, shared by the rules that record open premises (built only
-    /// when the run records them).
-    pub must_explainer: Option<heki_effect::MustExplainer<'a>>,
+    /// Why must-facts do not hold, shared across checks when given or built lazily per check.
+    shared_explainer: Option<&'a heki_effect::MustExplainer<'a>>,
+    own_explainer: Option<heki_effect::MustExplainer<'a>>,
     /// [`CheckExtras::layout`]; `None` in a context over the declarations alone, which runs no
     /// rule.
     layout: Option<ProjectLayout<'a>>,
@@ -2320,8 +2304,8 @@ fn check_context<'a>(
             .collect(),
         texts: extras.texts,
         open_premises: extras.open_premises,
-        must_explainer: extras
-            .open_premises
+        shared_explainer: extras.must_explainer.filter(|_| extras.open_premises),
+        own_explainer: (extras.open_premises && extras.must_explainer.is_none())
             .then(|| heki_effect::MustExplainer::new(index)),
         layout: Some(extras.layout),
         runtime: extras.runtime,
@@ -2361,6 +2345,7 @@ pub fn check_project(
     };
     let cx = check_context(units, config, kb, index, selection, extras, (decls, shared));
     shared.ambiguity.answer(&cx)?;
+    eff_rules::validate_forbid_tokens(config)?;
     eff_rules::lambda_parameter_classes(&cx)?;
     // A file checked again marks anew: the marks of its check before are forgotten.
     if let Some(uses) = extras.allowance_uses {
@@ -2470,8 +2455,7 @@ pub fn check_project(
     // checks run there, one after another.
     let per_unit = allowance_uses::per_unit(units, cx.decls.recording(), check_unit);
     out.extend(per_unit.into_iter().flatten());
-    // The rules name places: their lines, columns, and source text are rendered from the texts
-    // of this check, as it shows them.
+    // Render line/column and source excerpts from this check's texts.
     let sources = cx.sources();
     for d in &mut out {
         d.render(&sources);
@@ -2484,6 +2468,7 @@ pub fn check_project(
         out.retain(|d| !slowdown_in_test_code(&cx, d, tests));
     }
     gates::add_contract_facts(config, selection, &mut out);
+    out.iter_mut().for_each(Diagnostic::fill_heuristic_reason);
     Ok(out)
 }
 
@@ -2657,7 +2642,8 @@ impl<'a> CheckContext<'a> {
             unit_by_path: FxHashMap::default(),
             texts: None,
             open_premises: false,
-            must_explainer: None,
+            shared_explainer: None,
+            own_explainer: None,
             layout: None,
             // No rule runs over the declarations alone.
             runtime: config.runtime_profile(),
@@ -2667,6 +2653,11 @@ impl<'a> CheckContext<'a> {
             table_selections: Default::default(),
             covered: None,
         }
+    }
+
+    /// Lazy must-fact explainer for open-premise explanations, when enabled for this check.
+    pub(crate) fn must_explainer(&self) -> Option<&heki_effect::MustExplainer<'a>> {
+        self.shared_explainer.or(self.own_explainer.as_ref())
     }
 
     /// The unit's module constants without the displays another project module may change
@@ -2973,6 +2964,7 @@ impl<'a> CheckContext<'a> {
             unresolved_sites: Vec::new(),
             fold_key: None,
             open_records: Vec::new(),
+            heuristic_reason: None,
             contracts: Vec::new(),
             contract_entries: Vec::new(),
             allowed_examples: Vec::new(),

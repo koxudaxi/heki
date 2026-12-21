@@ -120,6 +120,7 @@ fn check_analyzed(
         allowance_uses: None,
         project_shared: None,
         sites: None,
+        must_explainer: None,
     };
     check_project(&units, config, &kb, &index, &selection, &extras).unwrap()
 }
@@ -564,6 +565,7 @@ fn mut201_glob_writers_and_bad_targets() {
         allowance_uses: None,
         project_shared: None,
         sites: None,
+        must_explainer: None,
             }
         ),
         Err(RuleConfigError::InvalidTarget { section: "write-owners", target: t }) if t == "nodot"
@@ -746,7 +748,11 @@ fn eff101_relaxations_and_eff105_opt_in() {
             .iter()
             .map(|d| (d.rule_code.as_str(), d.qualname.as_str()))
             .collect::<Vec<_>>(),
-        vec![("EFF101", "bad"), ("EFF101", "test_something")],
+        vec![
+            ("EFF101", "bad"),
+            ("EFF101", "cli_entry"),
+            ("EFF101", "test_something"),
+        ],
         "{diags:#?}"
     );
     // The same source in a test file: its functions are test code, and the relaxation skips them.
@@ -765,8 +771,9 @@ fn eff101_relaxations_and_eff105_opt_in() {
         got,
         vec![
             ("EFF101", "bad"),
+            ("EFF101", "cli_entry"),
             ("EFF101", "test_something"),
-            ("EFF105", "bad_fs")
+            ("EFF105", "bad_fs"),
         ]
     );
 
@@ -778,7 +785,11 @@ fn eff101_relaxations_and_eff105_opt_in() {
         .collect();
     assert_eq!(
         names,
-        BTreeSet::from(["bad".to_owned(), "test_something".to_owned()])
+        BTreeSet::from([
+            "bad".to_owned(),
+            "cli_entry".to_owned(),
+            "test_something".to_owned(),
+        ])
     );
 }
 
@@ -1070,6 +1081,7 @@ fn check_declared(
         allowance_uses: None,
         project_shared: None,
         sites: None,
+        must_explainer: None,
     };
     check_project(&units, &config, &kb, &index, &selection, &extras).unwrap()
 }

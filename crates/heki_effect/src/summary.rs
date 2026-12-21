@@ -1878,20 +1878,15 @@ struct Extractor<'a> {
     phis: OnceCell<FxHashMap<VarId, (BlockId, &'a PhiNode)>>,
     /// The function's integer constants (`capacity`), built on first use.
     ints: OnceCell<heki_ir::FnIndex<'a>>,
-    /// What the queue capacity walks of the function's values found so far.
+    /// Queue capacity walks of the function's values.
     capacity_walks: RefCell<capacity::Walks>,
+    /// Cached DDL-statement classification per IR variable.
+    ddl_cache: RefCell<FxHashMap<VarId, bool>>,
     named_capacities: Option<&'a RefCell<capacity::NamedCapacityCollector>>,
-    /// The loops around each block.
     around: OnceCell<Vec<Vec<&'a NaturalLoop>>>,
-    /// The positions where the function certainly holds a lock ([`Self::lock_held_at`]).
     lock_held: OnceCell<FxHashSet<Position>>,
-    /// Where the function certainly holds thread locks (`EFF117`, [`Self::thread_lock_points`]).
     thread_locks: OnceCell<guarded::LockPoints>,
-    /// The steps of the reads of the threads the function makes ([`guarded::one_thread`]),
-    /// shared by all of them.
     one_thread_steps: OnceCell<Budget>,
-    /// The values the function's calls making one thread object give (`EFF117`,
-    /// [`guarded::object_starts`]).
     thread_objects: Vec<VarId>,
     /// Where the function runs shielded from cancellation (`EFF118`, [`Self::shield_here`]).
     shields: OnceCell<cancellation::ShieldPoints>,
@@ -2567,6 +2562,7 @@ impl<'a> Extractor<'a> {
             named_capacities: None,
             around: OnceCell::new(),
             lock_blocks: std::collections::BTreeMap::new(),
+            ddl_cache: RefCell::new(FxHashMap::default()),
             takes_on_every_return: FxHashSet::default(),
             lock_held: OnceCell::new(),
             thread_locks: OnceCell::new(),
@@ -3037,7 +3033,7 @@ impl<'a> Extractor<'a> {
             Val::Ref(fqn) => Some(fqn.clone()),
             _ => None,
         };
-        resolver::arg_fact(
+        let mut fact = resolver::arg_fact(
             |d| self.defs.get(&d).copied(),
             |c| self.instance_of(c),
             name_of,
@@ -3049,7 +3045,9 @@ impl<'a> Extractor<'a> {
             &|inst| self.cx.module_constant(inst, &name_of),
             &|inst| self.cx.names_file_constant(inst, &name_of),
             var,
-        )
+        );
+        fact.is_ddl = self.is_ddl_var(var);
+        fact
     }
 
     /// `(callee, parameter, capacity)` of the argument `var` a call binds exactly to parameter
@@ -13130,7 +13128,8 @@ impl<'a> Extractor<'a> {
             // one through an instance of it is.
             (call.constructs.as_deref())
                 .or_else(|| call.recv.as_ref()?.typed_instance.as_deref())
-                .or(protocol.as_deref())?
+                .or(protocol.as_deref())
+                .or_else(|| call.recv_var.and_then(|v| self.project_class_var(v)))?
         };
         // The class of a method among the callees, as `(module, class qualname)`.
         fn class_of<'b>(project: &ProjectDecls, bc: &'b BoundCallee) -> Option<(&'b str, &'b str)> {
@@ -13146,7 +13145,14 @@ impl<'a> Extractor<'a> {
                 .and_then(|r| r.strip_prefix('.'))
                 .is_some_and(|r| r == owner)
         };
-        if members.is_empty() && callees.iter().filter_map(class_of).all(|c| is(c, class)) {
+        let aliased = |bc: &BoundCallee| {
+            call.method
+                .is_some_and(|m| bc.callee.qualname.rsplit('.').next() != Some(m))
+        };
+        if members.is_empty()
+            && callees.iter().filter_map(class_of).all(|c| is(c, class))
+            && !callees.iter().any(aliased)
+        {
             // The protocol's own methods: no definition other than them to judge the call by.
             return protocol.map(|protocol| {
                 Box::new(Dispatch {
@@ -13163,8 +13169,7 @@ impl<'a> Extractor<'a> {
         let in_line = |c: (&str, &str)| line.mro.iter().any(|m| is(c, m));
         let receiver = callees
             .iter()
-            .filter_map(class_of)
-            .any(|c| !is(c, class) && in_line(c))
+            .any(|bc| class_of(bc).is_some_and(|c| !is(c, class) && in_line(c)) || aliased(bc))
             .then(|| Arc::clone(&line));
         let mut providers: Vec<(u16, SharedLine)> = Vec::new();
         let (receiver_param, receiver_field) =
@@ -16198,10 +16203,33 @@ impl<'a> Extractor<'a> {
             .as_ref()
             .and_then(|w| w.capacity.own_param(self.key));
         let guarded = own_param.and(while_full.as_ref()).map(|w| &w.effects);
-        let by_value = match case {
+        let mut by_value = match case {
             Some(_) => Vec::new(),
             None => self.value_guards(&symbol, entry, passed, &effects),
         };
+        let complete = own && self.targets_complete();
+        let one_of = own && self.one_of.is_some();
+        let unconditional = if self.opt_in.must_effects && (complete || one_of) {
+            self.unconditional(entry, case, passed, &effects)
+        } else {
+            0
+        };
+        let mut given = if self.opt_in.must_effects && complete && case.is_none() {
+            self.given_waits(&symbol, entry, passed, &effects, unconditional)
+        } else {
+            Vec::new()
+        };
+        // Keep `unconditional` for direct calls; guard propagated summary with `NotDdl`.
+        let mut summary_unconditional = unconditional;
+        if let Some(param) = self.sql_statement_param(&symbol, args, &effects) {
+            self.apply_sql_param_guards(
+                param,
+                complete,
+                &mut by_value,
+                &mut summary_unconditional,
+                &mut given,
+            );
+        }
         // A target the call leaves out has no effect of the function's: its site alone stays.
         let left_out = self.left_out;
         let may = effects.iter().chain(guarded.into_iter().flatten());
@@ -16245,27 +16273,11 @@ impl<'a> Extractor<'a> {
                 });
             }
         }
-        // The catalog describes the library's class: a project subclass may override the
-        // method, and then the call runs no catalogued implementation.
-        let complete = own && self.targets_complete();
-        // One of the targets of a call running one of several: what it has on every call is
-        // the call's when every other target has it too (`callgraph::site_must_chain`).
-        let one_of = own && self.one_of.is_some();
-        let unconditional = if self.opt_in.must_effects && (complete || one_of) {
-            self.unconditional(entry, case, passed, &effects)
-        } else {
-            0
-        };
         let must: Vec<ExecEffectKind> = effects
             .iter()
             .copied()
-            .filter(|e| complete && unconditional & crate::effect_bit(*e) != 0)
+            .filter(|e| complete && summary_unconditional & crate::effect_bit(*e) != 0)
             .collect();
-        let given = if self.opt_in.must_effects && complete && case.is_none() {
-            self.given_waits(&symbol, entry, passed, &effects, unconditional)
-        } else {
-            Vec::new()
-        };
         let hop =
             (!must.is_empty() || !given.is_empty()).then(|| Arc::new(self.hop(api.clone(), span)));
         let target = CallTarget::Layer2 {
@@ -16487,28 +16499,6 @@ impl<'a> Extractor<'a> {
         }
         self.summary.hide_exec_effects(&hidden);
         self.summary.declared_hidden = hidden;
-    }
-
-    /// A flag of the catalog call that only `False` switches off (`Executor.shutdown(wait=...)`,
-    /// `Lock.acquire(blocking=...)`), passed on from a parameter of this function: the effects
-    /// besides the case's (`.0`) run only when the parameter (`.1`) is true, a guard its callers
-    /// decide (`close(wait=False)`). The flags are read for their truth, as the APIs do.
-    fn forwarded_flag<'e>(
-        &self,
-        entry: &'e heki_kb::EcosystemEntry,
-        passed: Passed<'_>,
-    ) -> Option<(&'e [ExecEffectKind], u8)> {
-        entry.cases.iter().find_map(|c| {
-            if c.equals != Some(heki_kb::ArgLiteral::Bool(false)) {
-                return None;
-            }
-            let at = (c.arg, c.param.as_deref());
-            let v = passed.var(at)?;
-            let (p, None) = self.param_alias.get(&v)? else {
-                return None;
-            };
-            Some((c.effects.as_deref()?, *p))
-        })
     }
 
     /// The tests of a parameter of the function the catalog sets on `effects` of a call of

@@ -29,7 +29,7 @@ opaque_packages = [
     "channels", "asyncpg", "websockets", "yaml", "motor", "duckdb", "celery", "openai",
     "anthropic", "google", "polars", "torch", "psutil", "fsspec", "xinference_client", "supabase",
     "postgrest", "curl_cffi", "playwright", "loguru", "rich", "async_timeout", "pydantic_ai", "mcp", "trio_websocket",
-    "orjson",
+    "orjson", "langchain_core", "litellm", "huggingface_hub", "apscheduler", "telegram", "langgraph",
 ]
 
 # --- Offloads blocking work (argument index of the offloaded callable) ---
@@ -8680,6 +8680,10 @@ distribution = "pytest"
 modules = ["pytest", "_pytest", "py"]
 
 [[provides]]
+distribution = "python-telegram-bot"
+modules = ["telegram"]
+
+[[provides]]
 distribution = "attrs"
 modules = ["attr", "attrs"]
 
@@ -11272,3 +11276,708 @@ parameter = "pattern"
 engine = "pydantic-model"
 model_bases = ["pydantic.BaseModel", "pydantic.main.BaseModel", "pydantic.RootModel", "pydantic.root_model.RootModel"]
 versions = "pydantic 2.5.3, 2.12.5, 2.14.4"
+
+# --- Event-loop SDKs: langchain-core, litellm, huggingface-hub, apscheduler, python-telegram-bot, langgraph ---
+
+[[distributions]]
+name = "langchain-core"
+packages = ["langchain_core"]
+verified = ">=1.0,<2"
+
+[[distributions]]
+name = "litellm"
+packages = ["litellm"]
+verified = ">=1.80,<2"
+
+[[distributions]]
+name = "huggingface-hub"
+packages = ["huggingface_hub"]
+verified = ">=1.0,<3"
+
+[[distributions]]
+name = "apscheduler"
+packages = ["apscheduler"]
+verified = ">=3.10,<4"
+
+[[distributions]]
+name = "python-telegram-bot"
+packages = ["telegram"]
+verified = ">=21.0,<23"
+
+[[distributions]]
+name = "langgraph"
+packages = ["langgraph"]
+verified = ">=1.0,<2"
+
+# langchain-core: synchronous Runnable/model/embedding/vectorstore/retriever base-class calls
+# can wrap remote or local backends, so they carry `unless-configured-otherwise`; their `a*`
+# coroutine counterparts are async-safe.
+
+[[entries]]
+symbol = "langchain_core.runnables.base.Runnable.invoke"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.runnables.Runnable.invoke"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.runnables.base.Runnable.batch"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.runnables.Runnable.batch"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.runnables.base.Runnable.ainvoke"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.runnables.Runnable.ainvoke"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.runnables.base.Runnable.abatch"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.runnables.Runnable.abatch"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.language_models.chat_models.BaseChatModel.invoke"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.language_models.BaseChatModel.invoke"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.language_models.chat_models.BaseChatModel.batch"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.language_models.BaseChatModel.batch"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.language_models.chat_models.BaseChatModel.ainvoke"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.language_models.BaseChatModel.ainvoke"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.language_models.chat_models.BaseChatModel.abatch"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.language_models.BaseChatModel.abatch"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.language_models.llms.BaseLLM.invoke"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.language_models.BaseLLM.invoke"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.language_models.llms.BaseLLM.batch"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.language_models.BaseLLM.batch"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.language_models.llms.BaseLLM.ainvoke"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.language_models.BaseLLM.ainvoke"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.language_models.llms.BaseLLM.abatch"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.language_models.BaseLLM.abatch"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.embeddings.embeddings.Embeddings.embed_documents"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.embeddings.Embeddings.embed_documents"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.embeddings.embeddings.Embeddings.embed_query"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.embeddings.Embeddings.embed_query"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.embeddings.embeddings.Embeddings.aembed_documents"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.embeddings.Embeddings.aembed_documents"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.embeddings.embeddings.Embeddings.aembed_query"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.embeddings.Embeddings.aembed_query"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.vectorstores.base.VectorStore.similarity_search"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.vectorstores.VectorStore.similarity_search"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.vectorstores.base.VectorStore.add_documents"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.vectorstores.VectorStore.add_documents"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.vectorstores.base.VectorStore.asimilarity_search"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.vectorstores.VectorStore.asimilarity_search"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.vectorstores.base.VectorStore.aadd_documents"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.vectorstores.VectorStore.aadd_documents"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.retrievers.BaseRetriever.invoke"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langchain_core.retrievers.BaseRetriever.ainvoke"
+async_safe = true
+opaque_to_layer3 = true
+
+# litellm: synchronous LLM proxy calls perform blocking HTTP requests; `a*` variants are coroutines.
+
+[[entries]]
+symbol = "litellm.completion"
+effects = ["blocking_net"]
+cases = [
+    { param = "mock_response", nonempty = true, effects = [] },
+    { param = "mock_response", passed = true, emits = "unless-configured-otherwise" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "litellm.embedding"
+effects = ["blocking_net"]
+cases = [
+    { param = "mock_response", nonempty = true, effects = [] },
+    { param = "mock_response", passed = true, emits = "unless-configured-otherwise" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "litellm.image_generation"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "litellm.moderation"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "litellm.transcription"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "litellm.text_completion"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "litellm.rerank"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "litellm.Router.completion"
+effects = ["blocking_net"]
+cases = [
+    { param = "mock_response", nonempty = true, effects = [] },
+    { param = "mock_response", passed = true, emits = "unless-configured-otherwise" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "litellm.Router.embedding"
+effects = ["blocking_net"]
+cases = [
+    { param = "mock_response", nonempty = true, effects = [] },
+    { param = "mock_response", passed = true, emits = "unless-configured-otherwise" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "litellm.acompletion"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "litellm.aembedding"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "litellm.aimage_generation"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "litellm.amoderation"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "litellm.atranscription"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "litellm.atext_completion"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "litellm.arerank"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "litellm.Router.acompletion"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "litellm.Router.aembedding"
+async_safe = true
+opaque_to_layer3 = true
+
+# huggingface-hub: synchronous Hub downloads, HfApi HTTP calls, and InferenceClient requests.
+
+[[entries]]
+symbol = "huggingface_hub.hf_hub_download"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.file_download.hf_hub_download"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.snapshot_download"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub._snapshot_download.snapshot_download"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.hf_hub_download"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.snapshot_download"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+cases = [
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.upload_file"
+effects = ["blocking_net"]
+cases = [
+    { param = "run_as_future", equals = true, effects = [] },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.upload_folder"
+effects = ["blocking_net"]
+cases = [
+    { param = "run_as_future", equals = true, effects = [] },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.model_info"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.dataset_info"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.space_info"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.repo_info"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.list_repo_files"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.create_repo"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.delete_repo"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.delete_file"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.whoami"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.file_exists"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.HfApi.repo_exists"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.InferenceClient.chat_completion"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.InferenceClient.text_generation"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.InferenceClient.feature_extraction"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.AsyncInferenceClient.chat_completion"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.AsyncInferenceClient.text_generation"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "huggingface_hub.AsyncInferenceClient.feature_extraction"
+async_safe = true
+opaque_to_layer3 = true
+
+# apscheduler: `BlockingScheduler.start` blocks the calling thread indefinitely until shutdown;
+# `BaseScheduler.shutdown(wait=True)` waits for running jobs to finish.
+
+[[entries]]
+symbol = "apscheduler.schedulers.blocking.BlockingScheduler.start"
+effects = ["blocking_sync"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "apscheduler.schedulers.blocking.BlockingScheduler.shutdown"
+effects = ["blocking_sync"]
+cases = [
+    { arg = 0, param = "wait", equals = false, effects = [] },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "apscheduler.schedulers.base.BaseScheduler.shutdown"
+effects = ["blocking_sync"]
+cases = [
+    { arg = 0, param = "wait", equals = false, effects = [] },
+]
+opaque_to_layer3 = true
+
+# python-telegram-bot: `Application.run_polling` / `run_webhook` block by running an event loop;
+# `Bot` API methods are coroutines (`async_safe`).
+
+[[entries]]
+symbol = "telegram.ext.Application.run_polling"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "telegram.ext.Application.run_webhook"
+effects = ["blocking_net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "telegram.Bot.send_message"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "telegram.Bot.get_me"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "telegram.Bot.get_updates"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "telegram.Bot.edit_message_text"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "telegram.Bot.delete_message"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "telegram.Bot.send_photo"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "telegram.Bot.send_document"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "telegram.Bot.answer_callback_query"
+async_safe = true
+opaque_to_layer3 = true
+
+# langgraph: `StateGraph.compile()` returns a `CompiledStateGraph` (`Pregel` subclass) whose
+# synchronous `invoke` / `stream` / `batch` / state methods block when the graph performs I/O.
+
+[[entries]]
+symbol = "langgraph.graph.StateGraph.compile"
+return_type = "langgraph.graph.state.CompiledStateGraph"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langgraph.pregel.Pregel.invoke"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langgraph.graph.state.CompiledStateGraph.invoke"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langgraph.pregel.Pregel.batch"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langgraph.graph.state.CompiledStateGraph.batch"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langgraph.pregel.Pregel.get_state"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langgraph.graph.state.CompiledStateGraph.get_state"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langgraph.pregel.Pregel.update_state"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langgraph.graph.state.CompiledStateGraph.update_state"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langgraph.pregel.Pregel.ainvoke"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langgraph.graph.state.CompiledStateGraph.ainvoke"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langgraph.pregel.Pregel.abatch"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langgraph.graph.state.CompiledStateGraph.abatch"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langgraph.pregel.Pregel.aget_state"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langgraph.graph.state.CompiledStateGraph.aget_state"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langgraph.pregel.Pregel.aupdate_state"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langgraph.graph.state.CompiledStateGraph.aupdate_state"
+async_safe = true
+opaque_to_layer3 = true

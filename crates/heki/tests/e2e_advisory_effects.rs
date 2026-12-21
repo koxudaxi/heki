@@ -401,17 +401,19 @@ fn eff101_resolves_pipe_and_optional_annotations_super_returns_and_overrides() {
     );
 }
 
-/// A command decorator relaxes `EFF101` in a conditional decorator only when every branch is a
-/// command: a branch of another kind may run the function on the event loop.
+/// Async `@*.command` handlers (`discord.py`, `slack-bolt`) share an event loop and are never
+/// relaxed by name; a conditional `@asynccontextmanager` lifespan relaxes only when every branch
+/// applies `asynccontextmanager`.
 #[test]
-fn eff101_relaxes_a_conditional_command_decorator_on_every_branch() {
+fn eff101_reports_async_command_handlers_and_relaxes_conditional_lifespan_on_every_branch() {
     let p = Project::new("effects_conditional_command");
     p.write(
         "pkg/bot.py",
-        r#"import time
+        r#"import contextlib
+import time
 
 
-def install(bot, use_slash):
+def install(bot, use_slash, wrapped):
     @bot.hybrid_command() if use_slash else bot.command()
     async def refresh(ctx):
         time.sleep(1)
@@ -419,12 +421,26 @@ def install(bot, use_slash):
     @bot.command(name="r") if use_slash else bot.command()
     async def reload(ctx):
         time.sleep(1)
+
+    @contextlib.asynccontextmanager if wrapped else contextlib.asynccontextmanager
+    async def lifespan(app):
+        time.sleep(1)
+        yield
+
+    @contextlib.asynccontextmanager if wrapped else bot.command()
+    async def maybe_lifespan(app):
+        time.sleep(1)
+        yield
 "#,
     );
     let diags = diagnostics(&p, &["--select", "EFF101"]);
     assert_eq!(
         found(&diags),
-        [d("pkg/bot.py", 7, "EFF101", "time.sleep")],
+        [
+            d("pkg/bot.py", 8, "EFF101", "time.sleep"),
+            d("pkg/bot.py", 12, "EFF101", "time.sleep"),
+            d("pkg/bot.py", 21, "EFF101", "time.sleep"),
+        ],
         "{diags:#?}"
     );
 }

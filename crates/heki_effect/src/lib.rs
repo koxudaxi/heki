@@ -24,9 +24,9 @@ pub mod cache_flow;
 mod callgraph;
 pub mod cancellation;
 pub mod exc_classes;
-pub use callgraph::{
-    HopGap, MustExplainer, MustGap, SiteMust, call_cycle_parts, hands_instance, param_change_at,
-};
+mod explainer;
+pub use callgraph::{HopGap, MustGap, SiteMust, call_cycle_parts, hands_instance, param_change_at};
+pub use explainer::MustExplainer;
 pub mod capacity;
 pub mod cli_boundary;
 pub mod code_kind;
@@ -2354,11 +2354,10 @@ pub enum ValueTest {
         cases: Vec<(heki_kb::ArgCase, heki_kb::sqlite::UriFlag, bool)>,
         otherwise: bool,
     },
-    /// The value is the call's receiver, or the object the receiver was returned from by calls
-    /// of catalog methods: an instance of one of these catalog classes (the states of the
-    /// library class the call names, `heki_kb::EffectiveEcosystemKb::states_of`) gives the
-    /// outcome beside it. Of any other class the outcome is not known.
+    /// Receiver state outcomes (`EffectiveEcosystemKb::states_of`).
     States(Vec<(String, bool)>),
+    /// SQL statement passed to a DB-API executor: DDL fails so `DbQuery` is dropped.
+    NotDdl,
 }
 
 /// A test of an input, and the outcome (`holds`) an effect needs to run.
