@@ -531,11 +531,39 @@ impl ProjectIndex {
         self.reaching_any(unresolved)
     }
 
-    /// The functions whose calls reach, transitively, any function defined in one of `modules`,
-    /// those functions among them.
-    pub fn reaching_modules(&self, modules: &FxHashSet<&str>) -> Vec<FuncKey> {
-        let starts = (self.func_files.keys()).filter(|func| modules.contains(func.module.as_str()));
-        self.reaching_any(starts).into_iter().cloned().collect()
+    /// The functions outside `modules` whose calls or module-scope imports reach, transitively,
+    /// any module in `modules` (including re-exports imported from one of those modules).
+    pub fn callers_reaching_modules(
+        &self,
+        modules: &FxHashSet<&str>,
+        decls: &crate::ProjectDecls,
+    ) -> Vec<FuncKey> {
+        let imports_target = |module: &str| {
+            let Some(decl) = decls.module(module) else {
+                return false;
+            };
+            decl.imports.values().any(|fqn| {
+                modules.contains(fqn.as_str())
+                    || fqn
+                        .rsplit_once('.')
+                        .is_some_and(|(owner, _)| modules.contains(owner))
+            })
+        };
+        let importing_modules: FxHashSet<&str> = self
+            .func_files
+            .keys()
+            .map(|func| func.module.as_str())
+            .filter(|module| imports_target(module))
+            .collect();
+        let starts = self.func_files.keys().filter(|func| {
+            modules.contains(func.module.as_str())
+                || importing_modules.contains(func.module.as_str())
+        });
+        self.reaching_any(starts)
+            .into_iter()
+            .filter(|func| !modules.contains(func.module.as_str()))
+            .cloned()
+            .collect()
     }
 
     /// The functions whose calls reach one of `starts`, transitively, `starts` among them.

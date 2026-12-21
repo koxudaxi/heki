@@ -509,7 +509,13 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     }
     let project = any_slots::trial(project, selection, &mut discovered.unresolved, slot_edits)?;
     let left_out_files = (!left_out.truncated).then_some(&left_out_files[..]);
-    let mut roots = blind_spots::source_roots(&project, left_out_files, baseline.as_ref(), shown);
+    let mut roots = blind_spots::source_roots(
+        &project,
+        decls.decls(),
+        left_out_files,
+        baseline.as_ref(),
+        shown,
+    );
     if !roots.candidates.is_empty() {
         runs.push(Run {
             label: RunLabel::SourceRoots,
@@ -556,7 +562,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         let mut generated = generated;
         let read = |index: &ProjectIndex, kb: &EffectiveEcosystemKb| {
             if !renamed_then.is_empty() {
-                reaching_renamed = index.reaching_modules(&renamed_then);
+                reaching_renamed = index.callers_reaching_modules(&renamed_then, decls.decls());
             }
             generated.read_members(index, kb)
         };
@@ -631,10 +637,10 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         });
     }
     let needs_src = |cfg: &HekiConfig| {
-        renamed.changes_names_of(cfg)
+        renamed.changes_names_of(cfg, decls.decls())
             || (!reaching_renamed.is_empty()
                 && !cfg.effect_boundaries.is_empty()
-                && crate::contracts::boundary_reaches(cfg, &reaching_renamed))
+                && crate::contracts::boundary_reaches(cfg, decls.decls(), &reaching_renamed))
     };
     let additions = block::Additions {
         src,

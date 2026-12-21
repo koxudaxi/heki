@@ -1178,62 +1178,85 @@ pub(crate) struct ConfiguredName<'c> {
     /// The name without its item key or argument list, then the part of that before its last
     /// dot: the class or module holding a member ([`FunctionMatcher`], `parse_targets`).
     pub patterns: Vec<DottedPattern>,
-    /// The whole selector table, evaluated as a combined predicate instead of flattened entries.
-    pub table: Option<&'c heki_env::FunctionTable>,
-}
-
-fn whole_matches_any(patterns: &[String], value: &str) -> bool {
-    patterns
-        .iter()
-        .any(|pat| DottedPattern::new(pat, "scopes").is_ok_and(|p| p.matches_whole(value)))
-}
-
-fn table_matches(table: &heki_env::FunctionTable, module: &str, qualname: &str) -> bool {
-    if !table.modules.is_empty() && !whole_matches_any(&table.modules, module) {
-        return false;
-    }
-    if !table.names.is_empty() && !whole_matches_any(&table.names, qualname) {
-        return false;
-    }
-    if let Some(method) = &table.methods {
-        let name = qualname.rsplit('.').next().unwrap_or(qualname);
-        if !DottedPattern::new(method, "scopes").is_ok_and(|p| p.matches_whole(name)) {
-            return false;
-        }
-    }
-    !table
-        .exclude
-        .iter()
-        .any(|excluded| function_entry_matches(excluded, module, qualname))
-}
-
-fn function_entry_matches(entry: &FunctionEntry, module: &str, qualname: &str) -> bool {
-    match entry {
-        FunctionEntry::Pattern(pat) => {
-            let fqn = format!("{module}.{qualname}");
-            DottedPattern::new(pat, "scopes")
-                .is_ok_and(|p| p.matches_def(&fqn, qualname) || p.names_within(&fqn, qualname))
-        }
-        FunctionEntry::Table(table) => table_matches(table, module, qualname),
-    }
+    /// Precompiled whole selector table, evaluated with declaration facts instead of flattening.
+    pub selector: Option<crate::selector::FunctionSelector>,
 }
 
 /// Whether any `effect-boundaries` contract in `cfg` selects a function in `funcs`.
-pub(crate) fn boundary_reaches(cfg: &HekiConfig, funcs: &[FuncKey]) -> bool {
+pub(crate) fn boundary_reaches(cfg: &HekiConfig, decls: &ProjectDecls, funcs: &[FuncKey]) -> bool {
+    let compile = |entry: &FunctionEntry, context: &'static str| match entry {
+        FunctionEntry::Pattern(pat) => FunctionMatcher::place(pat, context)
+            .ok()
+            .map(FunctionMatcherOrSelector::Pattern),
+        FunctionEntry::Table(table) => crate::selector::FunctionSelector::new(table, context)
+            .ok()
+            .map(|s| FunctionMatcherOrSelector::Table(s.covering_nested())),
+    };
+    let applies = |item: &FunctionMatcherOrSelector, func: &FuncKey| match item {
+        FunctionMatcherOrSelector::Pattern(matcher) => matcher.encloses(func),
+        FunctionMatcherOrSelector::Table(selector) => selector.selects(decls, func),
+    };
     cfg.effect_boundaries.iter().any(|boundary| {
+        let included: Vec<_> = boundary
+            .scopes
+            .iter()
+            .filter_map(|scope| compile(scope.code()?, "scopes"))
+            .collect();
+        let excluded: Vec<_> = boundary
+            .exclude
+            .iter()
+            .filter_map(|entry| compile(entry, "exclude"))
+            .collect();
         funcs.iter().any(|func| {
-            let included = boundary.scopes.iter().any(|scope| {
-                scope
-                    .code()
-                    .is_some_and(|code| function_entry_matches(code, &func.module, &func.qualname))
-            });
-            included
-                && !boundary
-                    .exclude
-                    .iter()
-                    .any(|excluded| function_entry_matches(excluded, &func.module, &func.qualname))
+            included.iter().any(|item| applies(item, func))
+                && !excluded.iter().any(|item| applies(item, func))
         })
     })
+}
+
+enum FunctionMatcherOrSelector {
+    Pattern(FunctionMatcher),
+    Table(crate::selector::FunctionSelector),
+}
+
+/// A name a contract gives definitions by that names a definition of a renamed file otherwise
+/// under its new name.
+pub(crate) struct NameChange<'a> {
+    pub name: &'a ConfiguredName<'a>,
+    pub now: &'a str,
+    pub then: &'a str,
+    pub definition: &'a str,
+    /// It names the definition now, and would not then: else it would name one it does not name
+    /// now.
+    pub named_now: bool,
+}
+
+/// First configured name whose selection changes when files are renamed from `now` to `then`.
+pub(crate) fn first_name_change<'a, S: AsRef<str>>(
+    configured: &'a [ConfiguredName<'a>],
+    renamed: &'a [(&str, &str, &[S])],
+    decls: &ProjectDecls,
+    read: fn(&DottedPattern, &str, &str) -> (bool, bool),
+) -> Option<NameChange<'a>> {
+    for c in configured {
+        for p in &c.patterns {
+            for (now, then, definitions) in renamed {
+                let Some((definition, named_now)) =
+                    c.name_change(p, now, then, definitions, decls, read)
+                else {
+                    continue;
+                };
+                return Some(NameChange {
+                    name: c,
+                    now,
+                    then,
+                    definition,
+                    named_now,
+                });
+            }
+        }
+    }
+    None
 }
 
 impl ConfiguredName<'_> {
@@ -1245,13 +1268,18 @@ impl ConfiguredName<'_> {
         now: &str,
         then: &str,
         definitions: &'a [S],
+        decls: &ProjectDecls,
         read: fn(&DottedPattern, &str, &str) -> (bool, bool),
     ) -> Option<(&'a str, bool)> {
-        if let Some(table) = self.table {
+        if let Some(selector) = &self.selector {
             return definitions.iter().find_map(|q| {
                 let q = q.as_ref();
-                let was = table_matches(table, now, q);
-                let will = table_matches(table, then, q);
+                let key = FuncKey {
+                    module: now.to_owned(),
+                    qualname: q.to_owned(),
+                };
+                let was = selector.selects(decls, &key);
+                let will = selector.selects_as(decls, &key, then);
                 (was != will).then_some((q, was))
             });
         }
@@ -1294,17 +1322,20 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
                             key,
                             text,
                             patterns,
-                            table: None,
+                            selector: None,
                         });
                     }
-                    if let Ok(placeholder) = DottedPattern::new("*", key) {
+                    if let (Ok(selector), Ok(placeholder)) = (
+                        crate::selector::FunctionSelector::new(table, key),
+                        DottedPattern::new("*", key),
+                    ) {
                         out.push(ConfiguredName {
                             kind,
                             contract,
                             key,
                             text,
                             patterns: vec![placeholder],
-                            table: Some(table),
+                            selector: Some(selector),
                         });
                     }
                     continue;
@@ -1322,7 +1353,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
                     key,
                     text,
                     patterns,
-                    table: None,
+                    selector: None,
                 });
             }
         }

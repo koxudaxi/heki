@@ -2514,6 +2514,75 @@ fn boundary_calling_into_src_keeps_required_src_on_contracts_high() {
 }
 
 #[test]
+fn boundary_reexport_call_keeps_required_src_on_contracts_high() {
+    let p = Project::new("init_boundary_reexport_src");
+    p.write("shared.py", "def count() -> int:\n    return 0\n");
+    p.write("backend/app/__init__.py", "");
+    p.write("backend/app/store.py", "from shared import count\n");
+    p.write(
+        "pricing.py",
+        "from app.store import count\n\n\ndef price_0() -> int:\n    return count()\n\n\n\
+         def price_1() -> int:\n    return 1\n\n\ndef price_2() -> int:\n    return 2\n\n\n\
+         async def serve() -> int:\n    return count()\n",
+    );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(config.contains("\nsrc = [\"backend\"]\n"), "{config}");
+    p.write(
+        "shared.py",
+        "import time\n\n\ndef count() -> int:\n    time.sleep(1)\n    return 0\n",
+    );
+    let (code, stdout) = concise(&p);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("EFF201"), "{stdout}");
+}
+
+#[test]
+fn method_selector_ignores_free_functions_for_source_roots() {
+    let p = Project::new("init_method_selector_src");
+    p.write(
+        "app.py",
+        "class C:\n    def run(self) -> int:\n        return 1\n",
+    );
+    p.write("backend/helper.py", "def run() -> int:\n    return 1\n");
+    p.write(
+        "backend/main.py",
+        "from helper import run\n\n\ndef use() -> int:\n    return run()\n",
+    );
+    p.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"methods\"\nscopes = [{ modules = [\"app\", \"backend.helper\"], methods = \"run\" }]\nforbid = [\"blocking\"]\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let src = rec["config"]["src"]
+        .as_array()
+        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
+    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
+}
+
+#[test]
+fn unrelated_same_name_function_in_backend_does_not_enable_src() {
+    let p = backend_project("init_zero_hop_unrelated_name");
+    let pricing = p.read("backend/pricing.py");
+    std::fs::remove_file(p.dir.join("backend/pricing.py")).unwrap();
+    p.write("pricing.py", &pricing);
+    p.write(
+        "backend/main.py",
+        &format!(
+            "{}\n\ndef pricing() -> int:\n    return 0\n",
+            p.read("backend/main.py")
+        ),
+    );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-baseline", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    let text = p.read("heki.toml");
+    assert!(text.contains("\n# src = [\"backend\"]\n"), "{text}");
+}
+
+#[test]
 fn table_selector_is_compared_as_a_whole_for_source_roots() {
     let p = Project::new("init_table_selector_whole_compare");
     p.write("backend/helper.py", "def other() -> int:\n    return 1\n");

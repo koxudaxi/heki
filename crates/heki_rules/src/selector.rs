@@ -498,7 +498,9 @@ enum FunctionSelects {
 struct FunctionKeys {
     /// The table `<tests>` stands for ([`FunctionTable::tests`]): the code of the test modules.
     tests: bool,
-    modules: Vec<NamePart>,
+    module_texts: Vec<String>,
+    literal_modules: FxHashSet<String>,
+    glob_modules: Vec<NamePart>,
     names: Vec<NamePart>,
     subclasses_of: Vec<String>,
     decorated_with: Vec<String>,
@@ -594,9 +596,20 @@ fn function_excluded(
 impl FunctionKeys {
     /// The keys of `table`.
     fn new(table: &FunctionTable, context: &'static str) -> Result<Self, RuleConfigError> {
+        let mut literal_modules = FxHashSet::default();
+        let mut glob_modules = Vec::new();
+        for module in &table.modules {
+            if module.contains(['*', '?', '[', '{']) {
+                glob_modules.push(NamePart::new(module, module, context)?);
+            } else {
+                literal_modules.insert(module.clone());
+            }
+        }
         Ok(Self {
             tests: table.tests,
-            modules: name_parts(&table.modules, context)?,
+            module_texts: table.modules.clone(),
+            literal_modules,
+            glob_modules,
             names: name_parts(&table.names, context)?,
             subclasses_of: table.subclasses_of.clone(),
             decorated_with: table.decorated_with.clone(),
@@ -610,7 +623,7 @@ impl FunctionKeys {
     fn given(&self) -> impl Iterator<Item = FunctionKey> {
         [
             self.tests.then_some(FunctionKey::Tests),
-            (!self.modules.is_empty()).then_some(FunctionKey::Modules),
+            (!self.module_texts.is_empty()).then_some(FunctionKey::Modules),
             (!self.names.is_empty()).then_some(FunctionKey::Names),
             (!self.subclasses_of.is_empty()).then_some(FunctionKey::SubclassesOf),
             (!self.decorated_with.is_empty()).then_some(FunctionKey::DecoratedWith),
@@ -627,7 +640,10 @@ impl FunctionKeys {
         }
         match key {
             FunctionKey::Tests => (TESTS, String::new()),
-            FunctionKey::Modules => ("modules", joined(self.modules.iter().map(NamePart::text))),
+            FunctionKey::Modules => (
+                "modules",
+                joined(self.module_texts.iter().map(String::as_str)),
+            ),
             FunctionKey::Names => ("names", joined(self.names.iter().map(NamePart::text))),
             FunctionKey::SubclassesOf => (
                 "subclasses-of",
@@ -643,9 +659,22 @@ impl FunctionKeys {
 
     /// Whether `key` of the table holds for the project function `func`.
     fn holds(&self, key: FunctionKey, project: &ProjectDecls, func: &FuncKey) -> bool {
+        self.holds_as(key, project, func, &func.module)
+    }
+
+    fn holds_as(
+        &self,
+        key: FunctionKey,
+        project: &ProjectDecls,
+        func: &FuncKey,
+        module: &str,
+    ) -> bool {
         match key {
             FunctionKey::Tests => (project.module(&func.module)).is_some_and(|m| m.test_module),
-            FunctionKey::Modules => self.modules.iter().any(|g| g.is_match(&func.module)),
+            FunctionKey::Modules => {
+                self.literal_modules.contains(module)
+                    || self.glob_modules.iter().any(|g| g.is_match(module))
+            }
             FunctionKey::Names => self.names.iter().any(|g| g.is_match(&func.qualname)),
             FunctionKey::SubclassesOf => (owner_class(project, func))
                 .is_some_and(|c| derives_from(project, &c, &self.subclasses_of)),
@@ -660,6 +689,11 @@ impl FunctionKeys {
 
     fn hold(&self, project: &ProjectDecls, func: &FuncKey) -> bool {
         self.given().all(|key| self.holds(key, project, func))
+    }
+
+    fn hold_as(&self, project: &ProjectDecls, func: &FuncKey, module: &str) -> bool {
+        self.given()
+            .all(|key| self.holds_as(key, project, func, module))
     }
 }
 
@@ -758,8 +792,41 @@ impl FunctionSelector {
 
     /// Whether the table selects the project function `key`.
     pub(crate) fn selects(&self, project: &ProjectDecls, key: &FuncKey) -> bool {
-        self.keys_hold_within(&self.keys, project, key)
-            && !self.excluded(&self.judged(project, key))
+        self.selects_as(project, key, &key.module)
+    }
+
+    /// Whether the table selects `key` (whose declarations are recorded under `key.module`) when
+    /// its module is named `module`.
+    pub(crate) fn selects_as(&self, project: &ProjectDecls, key: &FuncKey, module: &str) -> bool {
+        if !self.within(key, |k| self.keys.hold_as(project, k, module)) {
+            return false;
+        }
+        let pattern_key = if module == key.module {
+            None
+        } else {
+            Some(FuncKey {
+                module: module.to_owned(),
+                qualname: key.qualname.clone(),
+            })
+        };
+        let mut judged: Vec<bool> = Vec::with_capacity(self.nodes.len());
+        for node in &self.nodes {
+            let named = match &node.selects {
+                FunctionSelects::Pattern(m) => {
+                    let k = pattern_key.as_ref().unwrap_or(key);
+                    if self.nested {
+                        m.encloses(k)
+                    } else {
+                        m.matches(k)
+                    }
+                }
+                FunctionSelects::Table(keys) => {
+                    self.within(key, |k| keys.hold_as(project, k, module))
+                }
+            };
+            judged.push(named && !node.exclude.iter().any(|(_, e)| judged[*e]));
+        }
+        !self.excluded(&judged)
     }
 
     /// Whether an `exclude` entry of the table selects the function `judged` is of.

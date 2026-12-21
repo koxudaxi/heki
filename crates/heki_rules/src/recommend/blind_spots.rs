@@ -11,7 +11,7 @@ use super::any_slots::{self, AnySlot, short};
 use super::{ISSUES_URL, MAX_EXAMPLES, MAX_LISTED, RecommendError, analyze, printed};
 use crate::DottedPattern;
 use crate::blind_spots::{BlindSite, BlindSpots, CallCounts};
-use crate::contracts::{ConfiguredName, configured_names};
+use crate::contracts::{ConfiguredName, configured_names, first_name_change};
 use crate::project::{ParsedFile, Project, display_path, module_of, parse_source, rel_posix};
 use heki_ast::LineIndex;
 use heki_diagnostics::{Certainty, RatchetBaseline, Stylesheet};
@@ -722,10 +722,20 @@ impl Renamed {
     /// they need it.
     /// The names are the full names `heki recommend` writes, read as Python imports them: a
     /// name written under the source roots does not name the module without them.
-    pub(super) fn changes_names_of(&self, cfg: &HekiConfig) -> bool {
-        name_change(
+    pub(super) fn changes_names_of(
+        &self,
+        cfg: &HekiConfig,
+        decls: &heki_effect::ProjectDecls,
+    ) -> bool {
+        let rows: Vec<_> = self
+            .0
+            .iter()
+            .map(|f| (f.now.as_str(), f.then.as_str(), f.definitions.as_slice()))
+            .collect();
+        first_name_change(
             &configured_names(cfg),
-            &self.0,
+            &rows,
+            decls,
             DottedPattern::names_as_imported,
         )
         .is_some()
@@ -757,49 +767,6 @@ fn renamed_files<'n>(
             definitions: f.definitions(),
         })
         .collect()
-}
-
-/// A name a contract gives definitions by that names a definition of a renamed file otherwise
-/// under its new name.
-struct NameChange<'a> {
-    name: &'a ConfiguredName<'a>,
-    now: &'a str,
-    then: &'a str,
-    definition: &'a str,
-    /// It names the definition now, and would not then: else it would name one it does not name
-    /// now.
-    named_now: bool,
-}
-
-/// The first name of `configured` whose rule would name a definition of a file of `renamed`
-/// otherwise once the file is named as it is then: `read` judges, by the rules' matchers
-/// ([`DottedPattern`]), its name now and its name then, the whole name and the name before what
-/// holds its last part.
-fn name_change<'a, S: AsRef<str>>(
-    configured: &'a [ConfiguredName<'a>],
-    renamed: &'a [RenamedFile<S>],
-    read: fn(&DottedPattern, &str, &str) -> (bool, bool),
-) -> Option<NameChange<'a>> {
-    for c in configured {
-        for p in &c.patterns {
-            for file in renamed {
-                let (now, then) = (file.now.as_ref(), file.then.as_ref());
-                let Some((definition, named_now)) =
-                    c.name_change(p, now, then, &file.definitions, read)
-                else {
-                    continue;
-                };
-                return Some(NameChange {
-                    name: c,
-                    now,
-                    then,
-                    definition,
-                    named_now,
-                });
-            }
-        }
-    }
-    None
 }
 
 /// A Python file below the project root, as the source-root trial reads it.
@@ -1055,6 +1022,7 @@ struct Unresolved {
 /// another root than the importing file's stays out, and the others are tried again.
 pub(super) fn source_roots(
     project: &Project,
+    decls: &heki_effect::ProjectDecls,
     left_out: Option<&[LeftOutFile]>,
     baseline: Option<&RatchetBaseline>,
     shown: &dyn Fn(&Path) -> String,
@@ -1145,6 +1113,7 @@ pub(super) fn source_roots(
     ranked.truncate(MAX_LISTED);
     let trial = SourceRootTrial {
         project,
+        decls,
         tree: &tree,
         current: &current,
         ranked: &ranked,
@@ -1218,6 +1187,7 @@ pub(super) fn source_roots(
 /// and the names the configuration and the baseline use.
 struct SourceRootTrial<'t> {
     project: &'t Project,
+    decls: &'t heki_effect::ProjectDecls,
     tree: &'t [TreeFile<'t>],
     current: &'t Names,
     ranked: &'t [(String, Vec<Unresolved>)],
@@ -1357,7 +1327,11 @@ impl SourceRootTrial<'_> {
             return None;
         }
         let renamed = renamed_files(self.tree, self.current, prev, next);
-        let change = name_change(self.configured, &renamed, |p, fqn, q| {
+        let rows: Vec<_> = renamed
+            .iter()
+            .map(|f| (f.now, f.then, f.definitions.as_slice()))
+            .collect();
+        let change = first_name_change(self.configured, &rows, self.decls, |p, fqn, q| {
             (p.matches_def(fqn, q), p.names_within(fqn, q))
         })?;
         let (c, q) = (change.name, change.definition);
