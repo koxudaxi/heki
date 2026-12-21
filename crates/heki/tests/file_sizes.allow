@@ -9,7 +9,7 @@ crates/heki_diagnostics/src/lib.rs 4290
 crates/heki_diagnostics/src/suppression/directives.rs 2042
 crates/heki_effect/src/attempts.rs 2039
 crates/heki_effect/src/cache_flow.rs 3152
-crates/heki_effect/src/callgraph.rs 4697
+crates/heki_effect/src/callgraph.rs 4695
 crates/heki_effect/src/dispatch.rs 2255
 crates/heki_effect/src/guards.rs 4777
 crates/heki_effect/src/imports.rs 2191
@@ -31,11 +31,11 @@ crates/heki_ir/src/facts.rs 5855
 crates/heki_ir/src/lib.rs 2313
 crates/heki_kb/src/lib.rs 11146
 crates/heki_lsp/src/engine.rs 3649
-crates/heki_rules/src/eff_rules.rs 6981
+crates/heki_rules/src/eff_rules.rs 6967
 crates/heki_rules/src/imp_rules.rs 2400
 crates/heki_rules/src/inspect.rs 2889
 crates/heki_rules/src/lib.rs 3857
-crates/heki_rules/src/mut_rules.rs 8984
+crates/heki_rules/src/mut_rules.rs 8992
 crates/heki_rules/src/mut_rules/conditional_ownership.rs 2135
 crates/heki_rules/src/opt_rules.rs 2613
 crates/heki_rules/src/premises.rs 2214

@@ -3248,9 +3248,7 @@ fn apply_edge(
     target.join_removes_kept(facts.removes_kept());
     if index.typed_writes == crate::TypedWrites::Propagated
         && !site.passes_copies()
-        && (!facts.typed_field_write_sites.is_empty()
-            || !facts.typed_field_writes.is_empty()
-            || !facts.mutated_param_paths.is_empty())
+        && (!facts.typed_field_write_sites.is_empty() || !facts.mutated_param_paths.is_empty())
     {
         // The functions the chains gain at this call: the callee, and the one iterating it.
         let contexts = index.contracts.as_deref().map_or(0, |c| {

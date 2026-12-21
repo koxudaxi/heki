@@ -482,7 +482,7 @@ struct UnguardedKey<'c> {
     fresh: bool,
     contexts: u64,
     obj: ObjectTarget,
-    origins_ptr: usize,
+    origins: &'c [OriginSite],
 }
 
 struct JudgeState<'c> {
@@ -586,7 +586,7 @@ impl<'c> JudgeState<'c> {
                         fresh: site.fresh,
                         contexts: site.contexts,
                         obj: site.obj,
-                        origins_ptr: Arc::as_ptr(&site.origins) as usize,
+                        origins: site.origins.as_slice(),
                     })
                 {
                     continue;
@@ -784,7 +784,6 @@ pub(crate) fn mut201(
         })
         .collect();
     let names_protocols = rules.iter().any(|r| r.allowance.names_protocols());
-    let has_call_graph = rules.iter().any(|r| !r.allowance.is_lexical());
     let has_guarded = rules.iter().any(|r| r.allowance.guarded_by().is_some());
     let mut state = JudgeState {
         keys_by_fqn,
@@ -825,7 +824,7 @@ pub(crate) fn mut201(
                     },
                 );
             }
-            if has_call_graph && !s.typed_field_write_sites.delegated.is_empty() {
+            if !s.typed_field_write_sites.delegated.is_empty() {
                 state.seen_unguarded.clear();
                 let del_protocols = if names_protocols {
                     protocols_written_through_delegated(cx, &s.typed_field_write_sites.delegated)

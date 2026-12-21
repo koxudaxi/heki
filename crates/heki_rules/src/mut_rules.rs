@@ -8981,4 +8981,12 @@ mod matcher_index_tests {
             }
         }
     }
+
+    #[test]
+    fn object_target_all_maps_through_param_masks() {
+        assert_eq!(
+            ObjectTarget::All(0b11).map(|b| if b == 0b1 { 0b1 } else { 0b10 }),
+            ObjectTarget::All(0b11)
+        );
+    }
 }

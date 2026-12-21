@@ -25043,8 +25043,19 @@ def _via_protocols(a: AllowedProto, b: DeniedProto) -> None:
     b.x = 2
 
 
+GLOBAL_MODEL = Model()
+
+
+def _via_shared_protocol_target() -> None:
+    a: AllowedProto = GLOBAL_MODEL
+    a.x = 1
+    b: DeniedProto = GLOBAL_MODEL
+    b.x = 2
+
+
 def call_protocols(m: Model) -> None:
     _via_protocols(m, m)
+    _via_shared_protocol_target()
 "#;
     let p = Project::new("bounds_own_ignore_and_mixed_protocols");
     p.write("pyproject.toml", config).write("m.py", src);
@@ -25066,7 +25077,8 @@ def call_protocols(m: Model) -> None:
             ("_uncalled", 23, 1),
             ("_task_worker", 28, 1),
             ("public_writer", 37, 1),
-            ("call_protocols", 46, 1),
+            ("call_protocols", 56, 1),
+            ("call_protocols", 57, 1),
         ],
         "{found:#?}"
     );
@@ -25816,4 +25828,161 @@ def caller(m: Model) -> None:
         .write("pyproject.toml", &with_guard_cfg)
         .write("m.py", unguarded_src);
     assert_eq!(check(&p_base), check(&p_with));
+
+    // Warm-cache check after editing an unrelated file must match cold check (value-based dedup).
+    let p_warm = Project::new("bounds_unrelated_guard_warm");
+    p_warm
+        .write("pyproject.toml", &with_guard_cfg)
+        .write("m.py", unguarded_src)
+        .write("other.py", "X = 1\n");
+    let run_cached = |no_cache: bool| {
+        let mut cmd = common::heki_command();
+        cmd.arg("check")
+            .args(["--output-format", "json", "."])
+            .current_dir(&p_warm.dir);
+        if no_cache {
+            cmd.arg("--no-cache");
+        } else {
+            cmd.env_remove("HEKI_NO_CACHE");
+        }
+        let out = cmd.output().expect("heki check");
+        serde_json::from_slice::<Value>(&out.stdout).expect("json")
+    };
+    let cold_first = run_cached(false);
+    p_warm.write("other.py", "X = 2\n");
+    let warm_after = run_cached(false);
+    let cold_after = run_cached(true);
+    assert_eq!(cold_first, warm_after);
+    assert_eq!(warm_after, cold_after);
+
+    // Transitive public wrapper writes never mask an unrelated untyped `setattr`, rewritten
+    // one-hop generators are judged in lexical-only configs, container-method mutations retain
+    // call-site locks, and receiver condition contracts match held global locks.
+    let extra_cfg = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"EFF201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"pub_mask\"\ntargets = [\"Obj.x\"]\n\
+        allowed-writers = [\"ok_obj\"]\n\n\
+        [[tool.heki.effect-boundaries]]\nname = \"pure_obj\"\nscopes = [\"run_obj\"]\n\
+        forbid-writes = [\"Obj.x\"]\nallow-calls = [\"ok_obj\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"dict_sub\"\ntargets = [\"Holder.items\"]\n\
+        guarded-by = \"m.LOCK\"\n\n\
+        [[tool.heki.write-owners]]\nname = \"cond_global\"\ntargets = [\"CondHolder.y\"]\n\
+        guarded-by = \"m.CondHolder.cond\"\n";
+    let extra_src = r#"import threading
+
+LOCK = threading.Lock()
+
+
+class Obj:
+    def __init__(self) -> None:
+        self.x = 0
+
+
+ONE = Obj()
+TWO = Obj()
+
+
+def ok_obj() -> None:
+    ONE.x = 1
+
+
+def plain() -> None:
+    ok_obj()
+
+
+def bad_obj(m) -> None:
+    plain()
+    setattr(m, "x", 2)
+
+
+def run_obj() -> None:
+    bad_obj(TWO)
+
+
+class Store(dict):
+    def put(self, k: str, v: int) -> None:
+        self[k] = v
+
+
+class Holder:
+    def __init__(self) -> None:
+        self.items = Store()
+
+
+def _put_locked(h: Holder) -> None:
+    with LOCK:
+        h.items.put("a", 1)
+
+
+def call_put_locked(h: Holder) -> None:
+    _put_locked(h)
+
+
+class CondHolder:
+    def __init__(self) -> None:
+        self.cond = threading.Condition(LOCK)
+        self.y = 0
+
+    def _set_y(self) -> None:
+        with LOCK:
+            self.y = 1
+
+    def call_set_y(self) -> None:
+        self._set_y()
+"#;
+    let p_extra = Project::new("bounds_public_mask_dict_sub_and_cond_global");
+    p_extra
+        .write("pyproject.toml", extra_cfg)
+        .write("m.py", extra_src);
+    let found_extra = check(&p_extra);
+    let codes_extra: Vec<(&str, &str)> = found_extra
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201" || d["rule_code"] == "EFF201")
+        .map(|d| {
+            (
+                d["rule_code"].as_str().unwrap(),
+                d["qualname"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        codes_extra,
+        vec![("EFF201", "run_obj"), ("MUT201", "run_obj")],
+        "{found_extra:#?}"
+    );
+
+    let lex_cfg = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"lex\"\ntargets = [\"Bag.xs\"]\n\
+        allowed-writers = [\"Bag.ok\"]\nattribution = \"lexical\"\n";
+    let lex_src = r#"class Bag:
+    def __init__(self) -> None:
+        self.xs: list[int] = []
+
+    def ok(self) -> None:
+        self.xs.clear()
+
+
+def _gen(xs):
+    xs.clear()
+    yield 1
+
+
+def stream(b: Bag):
+    return _gen(b.xs)
+
+
+def run_lex(b: Bag) -> None:
+    for _ in stream(b):
+        pass
+"#;
+    let p_lex = Project::new("bounds_lexical_rewritten_generator");
+    p_lex
+        .write("pyproject.toml", lex_cfg)
+        .write("m.py", lex_src);
+    let found_lex = check(&p_lex);
+    let lex_hits: Vec<&str> = found_lex
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(lex_hits, vec!["run_lex"], "{found_lex:#?}");
 }

@@ -280,7 +280,11 @@ impl<'k> HeldLocks<'k> {
                     let actual =
                         self.conditions
                             .lock_of(cx.decls, None, &LockKey::Global(fqn.clone()));
-                    if self.keys(cx, lock, None, false).any(|w| w == actual) {
+                    let class = guarded::defining_class(key);
+                    if self
+                        .keys(cx, lock, class.as_deref(), site.obj.may_be_own_self())
+                        .any(|w| w == actual)
+                    {
                         return true;
                     }
                 }

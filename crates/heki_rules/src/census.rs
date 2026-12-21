@@ -470,10 +470,8 @@ fn gather<'i>(
     for site in summary
         .iter()
         .flat_map(|s| &s.typed_field_write_sites.delegated)
+        .filter(|s| !s.passed && !s.kind.through_helper())
     {
-        if site.passed || site.kind.through_helper() {
-            continue;
-        }
         let place_span = site
             .origins
             .first()
