@@ -80,6 +80,46 @@ impl ProjectDecls {
         self.attr_read_finds_stored_on(class, false, attr, catalog_stores)
     }
 
+    /// Whether any project store binds `__getattribute__` or `__getattr__` through a receiver
+    /// that may be a class object ([`Self::bound_on_classes`]). Cached once per `asker` under a
+    /// sentinel key in `self.attr_reads` so `on_classes_built` is scanned at most once across all
+    /// classes and attributes.
+    fn read_hooks_bound_on_classes(&self, asker: Asker) -> bool {
+        let key = ("\0hooks".to_owned(), String::new(), asker);
+        self.kept(&self.attr_reads, key, || AttrRead {
+            read_hooks_after_body: self.bound_on_classes("__getattribute__", asker)
+                || self.bound_on_classes("__getattr__", asker),
+            ..AttrRead::default()
+        })
+        .read_hooks_after_body
+    }
+
+    /// Class-level post-body read hooks and non-plain external bases across `value_classes` of
+    /// the canonical `class`, cached once per class independently of the attribute name.
+    fn class_read_hooks(&self, class: &str, asker: Asker) -> AttrRead {
+        let key = (format!("\0{class}"), String::new(), asker);
+        self.kept(&self.attr_reads, key, || {
+            let mut out = AttrRead::default();
+            for c in self.value_classes_for(class, asker) {
+                self.read(|k| k.note(KeyKind::ClassFact, &c));
+                let Some(d) = self.class(&c) else { continue };
+                if !out.read_hooks_after_body {
+                    out.read_hooks_after_body = self.bound_on_class(&c, "__getattribute__", asker)
+                        || self.bound_on_class(&c, "__getattr__", asker);
+                }
+                for b in d.bases.iter().map(|b| self.canonical(b)) {
+                    if !self.is_project_class(&b)
+                        && !PLAIN_BASES.contains(&b.as_str())
+                        && !out.external_bases.contains(&b)
+                    {
+                        out.external_bases.push(b);
+                    }
+                }
+            }
+            out
+        })
+    }
+
     /// [`Self::attr_read_finds_stored`] for an instance of `class`: when `exact` is true, the
     /// value is an instance of `class` itself (never a subclass), so only its MRO is checked
     /// without reading subclasses.
@@ -91,15 +131,10 @@ impl ProjectDecls {
         catalog_stores: impl Fn(&str) -> bool,
     ) -> bool {
         let class = self.canonical(class);
-        if !self.is_project_class(&class) {
+        if !self.is_project_class(&class) || self.read_hooks_bound_on_classes(EVERY_STORE) {
             return false;
         }
         if exact {
-            if self.bound_on_classes("__getattribute__", EVERY_STORE)
-                || self.bound_on_classes("__getattr__", EVERY_STORE)
-            {
-                return false;
-            }
             let mut declared = false;
             for c in self.mro(&class).iter() {
                 self.read(|k| k.note(KeyKind::ClassFact, c));
@@ -131,11 +166,11 @@ impl ProjectDecls {
             return declared;
         }
         let read = self.attr_read(&class, attr);
-        read.declared
-            && !read.runs_hook(true)
-            && !read.read_hooks_after_body
-            && read.code_binders.is_empty()
-            && read.external_bases.iter().all(|b| catalog_stores(b))
+        if !read.declared || read.runs_hook(true) || !read.code_binders.is_empty() {
+            return false;
+        }
+        let hooks = self.class_read_hooks(&class, EVERY_STORE);
+        !hooks.read_hooks_after_body && hooks.external_bases.iter().all(|b| catalog_stores(b))
     }
 
     /// [`Self::attr_read`] of the canonical `class`.
@@ -151,27 +186,17 @@ impl ProjectDecls {
                 None => read.bases_known &= PLAIN_BASES.contains(&c.as_str()),
             }
         }
-        let classes = self.value_classes_for(class, asker);
-        if !classes.is_empty() {
-            read.read_hooks_after_body = self.bound_on_classes("__getattribute__", asker)
-                || self.bound_on_classes("__getattr__", asker);
-        }
-        for c in classes {
+        for c in self.value_classes_for(class, asker) {
             self.read(|k| k.note(KeyKind::ClassFact, &c));
             let Some(d) = self.class(&c) else { continue };
             read.custom_metaclass |= d.custom_metaclass;
-            if !read.read_hooks_after_body {
-                read.read_hooks_after_body = self.bound_on_class(&c, "__getattribute__", asker)
-                    || self.bound_on_class(&c, "__getattr__", asker);
-            }
             for b in d.bases.iter().map(|b| self.canonical(b)) {
-                if !self.is_project_class(&b) {
-                    if b != class && unread_base(&b) && !read.unread_bases.contains(&b) {
-                        read.unread_bases.push(b.clone());
-                    }
-                    if !PLAIN_BASES.contains(&b.as_str()) && !read.external_bases.contains(&b) {
-                        read.external_bases.push(b);
-                    }
+                if b != class
+                    && !self.is_project_class(&b)
+                    && unread_base(&b)
+                    && !read.unread_bases.contains(&b)
+                {
+                    read.unread_bases.push(b);
                 }
             }
             read.getattribute |= d.members.contains("__getattribute__");

@@ -25,7 +25,7 @@ use crate::{
     BoundCallee, CallHop, CallSite, ConstClass, EffectGuards, EffectSummary, FuncKey, ModuleInput,
     ProjectIndex, SiteRole, guards,
 };
-use heki_ir::walk::Answer;
+use heki_ir::walk::{Answer, Budget};
 use heki_ir::{BlockId, ConstLiteral, FnIndex, Inst, InstKind, IrFunction, PhiNode, VarId};
 use heki_kb::{ArgSlot, EffectiveEcosystemKb, ExecEffectKind};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -519,17 +519,17 @@ impl<'c, 'a> ValueCapacity<'c, 'a> {
         }
     }
 
-    /// Return `resolved` directly when constant or depending solely on a parameter of the current
-    /// function; otherwise record `resolved` once per file and return a size-1 reference.
+    /// Return `resolved` directly when it depends on at most one parameter; otherwise record
+    /// `resolved` once per file and return a size-1 reference. Keeping singleton parameter
+    /// capacities inline prevents distinct attributes backed by the same parameter from
+    /// accumulating quadratic phi sets, and preserves per-call `bounded_queue` guards.
     fn named_or_inline(
         &self,
         resolved: Arc<CapacityOf>,
         name: impl FnOnce() -> CapacityName,
         reference: impl FnOnce() -> CapacityOf,
     ) -> CapacityOf {
-        let sole_own = resolved.params.len() == 1
-            && (resolved.params.iter().next()).is_some_and(|(f, _)| f == self.key);
-        if resolved.params.is_empty() || sole_own {
+        if resolved.params.len() <= 1 {
             return (*resolved).clone();
         }
         if let Some(named) = self.named {
@@ -722,18 +722,23 @@ impl ParamCapacities {
     /// [`CapacityOf`] and propagates monotonically over a height-3 lattice, taking work linear in
     /// the keys and their dependency edges.
     pub(crate) fn of(index: &ProjectIndex) -> Self {
+        let budget = Budget::unmetered("heki_effect::capacity::ParamCapacities::of");
         let mut keys: FxHashSet<CapacityKey> = FxHashSet::default();
         let mut sources: FxHashMap<CapacityKey, CapacityOf> = FxHashMap::default();
         for file in index.files.values() {
             for s in file.local_functions.values() {
                 for w in &s.capacity_waits {
-                    collect_keys(&w.wait.capacity, &mut keys);
+                    let c = &w.wait.capacity;
+                    budget.take(1 + c.params.len() + c.attrs.len() + c.globals.len());
+                    collect_keys(c, &mut keys);
                 }
             }
             for c in file.call_sites.iter().flat_map(site_capacities) {
+                budget.take(1 + c.params.len() + c.attrs.len() + c.globals.len());
                 collect_keys(c, &mut keys);
             }
             for (name, cap) in &file.named_capacities {
+                budget.take(1 + cap.params.len() + cap.attrs.len() + cap.globals.len());
                 let key = CapacityKey::from_name(name);
                 keys.insert(key.clone());
                 collect_keys(cap, &mut keys);
@@ -756,6 +761,7 @@ impl ParamCapacities {
             for bc in site.project_callees() {
                 for &i in wanted.get(&bc.callee).into_iter().flatten() {
                     let c = bound_capacity(site, bc, usize::from(i));
+                    budget.take(1 + c.params.len() + c.attrs.len() + c.globals.len());
                     sources
                         .entry(CapacityKey::Param(bc.callee.clone(), i))
                         .and_modify(|e| e.join(&c))
@@ -810,6 +816,7 @@ impl ParamCapacities {
         while let Some(id) = queue.pop_front() {
             in_queue[id] = false;
             let val = values[id];
+            budget.take(1 + dependents[id].len());
             for &target in &dependents[id] {
                 let next = join(values[target], val);
                 if next != values[target] {

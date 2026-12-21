@@ -20591,9 +20591,9 @@ fn classes_over_a_value_are_walked_once_for_every_name() {
 }
 
 /// Many subclasses of a worker base each storing a parameter queue into `self.queue`, beside as
-/// many async functions putting on a base-typed worker's queue: the attribute's resolved capacity
-/// is recorded once per file and propagated monotonically across the dependency graph in linear
-/// time.
+/// many async functions forwarding a base-typed worker's queue into a helper that calls `put`:
+/// the attribute's resolved capacity is recorded once per file and propagated monotonically
+/// across the dependency graph in linear time.
 #[test]
 fn queue_capacities_across_many_subclasses_resolve_in_linear_time() {
     let shape = |n: usize| {
@@ -20617,6 +20617,10 @@ fn queue_capacities_across_many_subclasses_resolve_in_linear_time() {
         lines.extend([
             String::new(),
             String::new(),
+            "def enqueue(q: queue.Queue, item: int) -> None:".to_owned(),
+            "    q.put(item)".to_owned(),
+            String::new(),
+            String::new(),
             "def wire() -> None:".to_owned(),
         ]);
         for i in 0..n {
@@ -20632,21 +20636,187 @@ fn queue_capacities_across_many_subclasses_resolve_in_linear_time() {
                 String::new(),
                 String::new(),
                 format!("async def submit{i}(w: Worker) -> None:"),
-                "    w.queue.put(1)".to_owned(),
+                "    enqueue(w.queue, 1)".to_owned(),
             ]);
         }
         let p = Project::new(&format!("bounds_subclass_queue_capacities_{n}"));
         p.write("m.py", &(lines.join("\n") + "\n"));
         p
     };
-    let found = check_linear(200, shape);
+    let found = check_linear(600, shape);
     let blocking: Vec<&Value> = found
         .iter()
         .filter(|d| d["rule_code"] == "EFF101")
         .collect();
     assert_eq!(blocking.len(), 1, "{found:#?}");
     let message = blocking[0]["message"].as_str().unwrap();
-    assert!(message.contains("(+199 more async call sites"), "{message}");
+    assert!(message.contains("(+599 more async call sites"), "{message}");
+}
+
+/// Many attributes of one class all initialized from the same constructor parameter and
+/// conditionally rebound into one local before `put`: keeping singleton parameter capacities
+/// inline prevents per-attribute references from growing quadratically across phis.
+#[test]
+fn many_attributes_sharing_one_queue_param_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "import queue".to_owned(),
+            String::new(),
+            String::new(),
+            "class Holder:".to_owned(),
+            "    def __init__(self, q: queue.Queue) -> None:".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("        self.a{i} = q"));
+        }
+        lines.extend([
+            String::new(),
+            "    async def drain(self, flags: list[bool]) -> None:".to_owned(),
+            "        q = self.a0".to_owned(),
+        ]);
+        for i in 1..n {
+            lines.push(format!("        if flags[{i}]:"));
+            lines.push(format!("            q = self.a{i}"));
+        }
+        lines.extend([
+            "        q.put(1)".to_owned(),
+            String::new(),
+            String::new(),
+            "def wire() -> None:".to_owned(),
+            "    Holder(queue.Queue(maxsize=1))".to_owned(),
+        ]);
+        let p = Project::new(&format!("bounds_shared_param_queue_attrs_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(2048, shape);
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF101" && d["qualname"] == "Holder.drain"),
+        "{found:#?}"
+    );
+}
+
+/// Many computed `setattr` stores on class objects alongside reads of many distinct attributes on
+/// an instance: `attr_read` does not scan `on_classes_built` per distinct attribute name, so the
+/// analysis stays linear.
+#[test]
+fn many_computed_class_setattrs_and_distinct_attr_reads_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "class Target:".to_owned(),
+            "    def __init__(self) -> None:".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("        self.a{i} = {i}"));
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def install(cls: type, suffix: str) -> None:".to_owned(),
+        ]);
+        for i in 0..n {
+            lines.push(format!("    setattr(cls, f\"k{i}_{{suffix}}\", {i})"));
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def read_all(t: Target) -> int:".to_owned(),
+            "    total = 0".to_owned(),
+        ]);
+        for i in 0..n {
+            lines.push(format!("    total += t.a{i}"));
+        }
+        lines.push("    return total".to_owned());
+        let p = Project::new(&format!("bounds_computed_setattrs_distinct_reads_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(800, shape);
+}
+
+/// A star import shadowing a re-exported class binding with a subclass whose `__getattribute__`
+/// returns a shared list must not be treated as an exact construction of the base class.
+#[test]
+fn star_import_shadowing_blocks_exact_fresh_tracking() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"rack_items\"\ntargets = [\"Rack.items\", \"Item.tag\"]\n\
+        allowed-writers = [\"Rack.*\", \"Item.*\"]\n";
+    let models = "\
+class Item:
+    tag: str
+
+    def __init__(self) -> None:
+        self.tag = \"\"
+
+
+class Rack:
+    items: list[Item]
+
+    def __init__(self) -> None:
+        self.items = []
+";
+    let override_mod = "\
+from pkg.models import Item, Rack as BaseRack
+
+SHARED: list[Item] = []
+
+
+class Hooked(BaseRack):
+    def __getattribute__(self, name: str):
+        if name == \"items\":
+            return SHARED
+        return super().__getattribute__(name)
+
+
+Rack = Hooked
+";
+    let api = "\
+from pkg.models import Rack
+from pkg.override import *
+";
+    let use_mod = "\
+from pkg import api
+from pkg.models import Item, Rack
+
+
+def build_shadowed() -> Rack:
+    r = api.Rack()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+
+
+def build_direct() -> Rack:
+    r = Rack()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+";
+    let p = Project::new("star_import_shadowing_exact_rack");
+    p.write("pyproject.toml", config)
+        .write("pkg/__init__.py", "")
+        .write("pkg/models.py", models)
+        .write("pkg/override.py", override_mod)
+        .write("pkg/api.py", api)
+        .write("pkg/use.py", use_mod);
+    let found = check(&p);
+    let reported: BTreeSet<&str> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .filter_map(|d| d["qualname"].as_str())
+        .collect();
+    assert!(
+        reported.contains("build_shadowed"),
+        "star-imported shadowed binding must not skip subclass hooks: {found:#?}"
+    );
+    assert!(
+        !reported.contains("build_direct"),
+        "direct unshadowed Rack() should stay fresh: {found:#?}"
+    );
 }
 
 /// Many subclasses of a base class whose methods construct an exact instance of the base, mutate

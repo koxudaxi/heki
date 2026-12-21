@@ -8610,16 +8610,13 @@ impl<'a> Extractor<'a> {
         found
     }
 
-    /// Whether the call `call` constructs exactly the class it names: the value called is the
-    /// class named by its name (`Model(...)`), or a member of a module or class named by its name
-    /// (`models.Model(...)`), not a class object that may be a subclass (`cls(...)`, a
-    /// `type[Model]`).
+    /// Whether the call `call` constructs an instance of exactly the class it names: its inferred
+    /// result carries `InstReach::Exact`, which verifies both the class binding (not `cls(...)`,
+    /// a star-import shadow, or a rebound module binding) and `ProjectDecls::constructs_exactly`.
     fn constructs_exactly(&self, call: &Call<'_>) -> bool {
-        let named = |v: VarId| matches!(self.val(v), Some(Val::Ref(_)));
-        match call.value {
-            Some(v) => named(v),
-            None => call.recv_var.is_some_and(named),
-        }
+        call.dst.is_some_and(
+            |dst| matches!(self.types.get(&dst), Some(Val::Inst(_, reach)) if reach.is_exact()),
+        )
     }
 
     /// Whether the catalog says storing an attribute on an instance of the library class `base`
