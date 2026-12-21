@@ -17,7 +17,7 @@ crates/heki_effect/src/infer.rs 6188
 crates/heki_effect/src/lib.rs 6452
 crates/heki_effect/src/order_flow.rs 3227
 crates/heki_effect/src/readonly.rs 2584
-crates/heki_effect/src/resolver.rs 26605
+crates/heki_effect/src/resolver.rs 26542
 crates/heki_effect/src/resolver/fields.rs 3017
 crates/heki_effect/src/resolver/fixtures.rs 2861
 crates/heki_effect/src/resolver/getattr_exports.rs 2551

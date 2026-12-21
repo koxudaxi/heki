@@ -7518,7 +7518,7 @@ impl<'a> Extractor<'a> {
                         // descriptor (`__set__` may store a copy) takes it.
                         && (self.cx.project).attr_write_stores_value(
                             &class,
-                            &[attr.as_str()],
+                            attr.as_str(),
                             |base| self.catalog_stores(base),
                         ))
                 });
@@ -8634,12 +8634,12 @@ impl<'a> Extractor<'a> {
             return None;
         };
         (self.may_be_new(obj)
-            && self.cx.project.attr_write_stores_value_on(
-                class,
-                reach.is_exact(),
-                &[attr],
-                |base| self.catalog_stores(base),
-            ))
+            && self
+                .cx
+                .project
+                .attr_write_stores_value_on(class, reach.is_exact(), attr, |base| {
+                    self.catalog_stores(base)
+                }))
         .then_some(obj)
     }
 

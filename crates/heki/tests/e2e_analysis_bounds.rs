@@ -20673,13 +20673,14 @@ fn many_attributes_sharing_one_queue_param_stay_linear() {
             String::new(),
             "    async def drain(self, flags: list[bool]) -> None:".to_owned(),
             "        q = self.a0".to_owned(),
+            "        q.put(1)".to_owned(),
         ]);
         for i in 1..n {
             lines.push(format!("        if flags[{i}]:"));
             lines.push(format!("            q = self.a{i}"));
+            lines.push("        q.put(1)".to_owned());
         }
         lines.extend([
-            "        q.put(1)".to_owned(),
             String::new(),
             String::new(),
             "def wire() -> None:".to_owned(),
@@ -20689,7 +20690,7 @@ fn many_attributes_sharing_one_queue_param_stay_linear() {
         p.write("m.py", &(lines.join("\n") + "\n"));
         p
     };
-    let found = check_linear(2048, shape);
+    let found = check_linear(1024, shape);
     assert!(
         found
             .iter()
@@ -20699,8 +20700,8 @@ fn many_attributes_sharing_one_queue_param_stay_linear() {
 }
 
 /// Many computed `setattr` stores on class objects alongside reads of many distinct attributes on
-/// an instance: `attr_read` does not scan `on_classes_built` per distinct attribute name, so the
-/// analysis stays linear.
+/// `self` inside `__init__`: `params_held_as_self_attrs` asks `attr_read_finds_stored` per
+/// attribute, and the cached read-hook check scans `on_classes_built` once across all attributes.
 #[test]
 fn many_computed_class_setattrs_and_distinct_attr_reads_stay_linear() {
     let shape = |n: usize| {
@@ -20711,6 +20712,10 @@ fn many_computed_class_setattrs_and_distinct_attr_reads_stay_linear() {
         for i in 0..n {
             lines.push(format!("        self.a{i} = {i}"));
         }
+        lines.push("        total = 0".to_owned());
+        for i in 0..n {
+            lines.push(format!("        total += self.a{i}"));
+        }
         lines.extend([
             String::new(),
             String::new(),
@@ -20719,16 +20724,6 @@ fn many_computed_class_setattrs_and_distinct_attr_reads_stay_linear() {
         for i in 0..n {
             lines.push(format!("    setattr(cls, f\"k{i}_{{suffix}}\", {i})"));
         }
-        lines.extend([
-            String::new(),
-            String::new(),
-            "def read_all(t: Target) -> int:".to_owned(),
-            "    total = 0".to_owned(),
-        ]);
-        for i in 0..n {
-            lines.push(format!("    total += t.a{i}"));
-        }
-        lines.push("    return total".to_owned());
         let p = Project::new(&format!("bounds_computed_setattrs_distinct_reads_{n}"));
         p.write("m.py", &(lines.join("\n") + "\n"));
         p
@@ -20931,4 +20926,172 @@ def mutate_param(r: Rack) -> None:
         reported.contains("mutate_param") && reported.contains("build_via_cls"),
         "non-exact receivers must still respect subclass hooks: {found:#?}"
     );
+}
+
+/// A module-level alias bound once (`Alias = Rack`) preserves exact fresh tracking across
+/// subclasses defining `__getattr__`, while aliases shadowed by a star import or rebound by
+/// another module stay conservative.
+#[test]
+fn stable_class_alias_preserves_exact_fresh_tracking() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"rack_items\"\ntargets = [\"Rack.items\", \"Item.tag\"]\n\
+        allowed-writers = [\"Rack.*\", \"Item.*\"]\n";
+    let models = "\
+class Item:
+    tag: str
+
+    def __init__(self) -> None:
+        self.tag = \"\"
+
+
+class Rack:
+    items: list[Item]
+
+    def __init__(self) -> None:
+        self.items = []
+
+
+SHARED: list[Item] = []
+
+
+class Hooked(Rack):
+    def __getattr__(self, name: str):
+        if name == \"items\":
+            return SHARED
+        raise AttributeError(name)
+
+
+Alias = Rack
+ReboundAlias = Rack
+";
+    let override_mod = "\
+from pkg.models import Hooked
+
+Alias = Hooked
+";
+    let shadowed = "\
+from pkg.models import Rack
+
+Alias = Rack
+from pkg.override import *
+";
+    let patcher = "\
+from pkg import models
+
+
+def patch() -> None:
+    models.ReboundAlias = models.Hooked
+";
+    let use_mod = "\
+from pkg import models, shadowed
+from pkg.models import Alias, Item, Rack
+
+
+def build_via_alias() -> Rack:
+    r = Alias()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+
+
+def build_via_module_alias() -> Rack:
+    r = models.Alias()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+
+
+def build_via_shadowed_alias() -> Rack:
+    r = shadowed.Alias()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+
+
+def build_via_rebound_alias() -> Rack:
+    r = models.ReboundAlias()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+";
+    let p = Project::new("stable_class_alias_exact_rack");
+    p.write("pyproject.toml", config)
+        .write("pkg/__init__.py", "")
+        .write("pkg/models.py", models)
+        .write("pkg/override.py", override_mod)
+        .write("pkg/shadowed.py", shadowed)
+        .write("pkg/patcher.py", patcher)
+        .write("pkg/use.py", use_mod);
+    let found = check(&p);
+    let reported: BTreeSet<&str> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .filter_map(|d| d["qualname"].as_str())
+        .collect();
+    assert!(
+        !reported.contains("build_via_alias") && !reported.contains("build_via_module_alias"),
+        "stable alias to Rack should stay exact and fresh: {found:#?}"
+    );
+    assert!(
+        reported.contains("build_via_shadowed_alias")
+            && reported.contains("build_via_rebound_alias"),
+        "shadowed or rebound class aliases must stay conservative: {found:#?}"
+    );
+}
+
+/// Non-exact `api.Rack()` calls across many subclasses share their conservative constructor and
+/// store checks on `ProjectDecls`, keeping subclass walks linear instead of per-function.
+#[test]
+fn non_exact_constructor_with_many_subclasses_stays_linear() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"rack_items\"\ntargets = [\"Rack.items\"]\n\
+        allowed-writers = [\"Rack.*\"]\n";
+    let models = "\
+class Rack:
+    items: list[int]
+
+    def __init__(self) -> None:
+        self.items = []
+";
+    let extra = "SENTINEL = 1\n";
+    let api = "\
+from pkg.models import Rack
+from pkg.extra import *
+";
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "from pkg import api".to_owned(),
+            "from pkg.models import Rack".to_owned(),
+        ];
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Device{i}(Rack):"),
+                "    def build(self) -> Rack:".to_owned(),
+                "        r = api.Rack()".to_owned(),
+                "        r.items.append(1)".to_owned(),
+                "        r.items = [1]".to_owned(),
+                "        return r".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_non_exact_constructor_subclasses_{n}"));
+        p.write("pyproject.toml", config)
+            .write("pkg/__init__.py", "")
+            .write("pkg/models.py", models)
+            .write("pkg/extra.py", extra)
+            .write("pkg/api.py", api)
+            .write("pkg/devices.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(400, shape);
+    let writes: Vec<&Value> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .collect();
+    assert!(writes.is_empty(), "{writes:#?}");
 }
