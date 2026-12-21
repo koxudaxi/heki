@@ -2014,3 +2014,162 @@ fn many_reached_named_cuts_cover_cross_group_cache_dead_pruning_and_two_importer
     assert_eq!(code4, 0, "{stdout4}{stderr4}");
     assert!(unused(&stderr4).is_empty(), "{stderr4}");
 }
+
+#[test]
+fn reverse_reaching_cache_keeps_per_node_provenance_order_independent() {
+    // Importer `c` reaches `s` but not `r`, while `r` imports `s` and takes `a.X`. Searching
+    // backwards from `s` must never cache `c` as reaching `r`, regardless of import order.
+    for (suffix, a_src, b_src) in [
+        (
+            "s_then_r",
+            "import b\nimport s\nimport r\n\nX = 1\nY = 2\n",
+            "import s\nimport r\n",
+        ),
+        (
+            "r_then_s",
+            "import b\nimport r\nimport s\n\nX = 1\nY = 2\n",
+            "import r\nimport s\n",
+        ),
+    ] {
+        let p = contract_project(
+            &format!("unused_allowances_rev_provenance_{suffix}"),
+            "importers = [\"a\", \"b\", \"c\"]\nforbid-imports = [\"b\"]\n\
+             allow-imports = [\"b\", \"*.Y\", \"a.X\"]\nreach = \"all\"\n",
+            &[
+                ("a.py", a_src),
+                ("b.py", b_src),
+                ("c.py", "from a import Y\nimport s\n\nY = 1\n"),
+                ("s.py", "from c import Y\n"),
+                ("r.py", "import s\nfrom a import X\n"),
+            ],
+        );
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        assert_eq!(code, 1, "{suffix}: {stdout}{stderr}");
+        let entries = unused(&stderr);
+        assert_eq!(entries.len(), 1, "{suffix}: {entries:#?}");
+        assert!(entries[0].contains("`a.X`"), "{suffix}: {entries:#?}");
+    }
+
+    // When `r` and `s` form a mutual cycle (`r <-> s`), `c` reaching `s` DOES reach `r` through
+    // the SCC `{r, s}`, so `a.X` is used.
+    let p_cycle = contract_project(
+        "unused_allowances_rev_provenance_scc",
+        "importers = [\"a\", \"b\", \"c\"]\nforbid-imports = [\"b\"]\n\
+         allow-imports = [\"b\", \"a.X\"]\nreach = \"all\"\n",
+        &[
+            ("a.py", "import b\nimport r\n\nX = 1\n"),
+            ("b.py", "import r\n"),
+            ("c.py", "import s\n"),
+            ("r.py", "import s\nfrom a import X\n"),
+            ("s.py", "import r\n"),
+        ],
+    );
+    let (code_c, stdout_c, stderr_c) = p_cycle.heki(&["check"]);
+    assert_eq!(code_c, 0, "{stdout_c}{stderr_c}");
+    assert!(unused(&stderr_c).is_empty(), "{stderr_c}");
+}
+
+#[test]
+fn many_reaching_importers_fallback_covers_sample_exact_and_cached_rev_bfs() {
+    // Six importers (`m0..m3`, `z4`, `z5`) reach `hub_many` (> REACHING_CAP = 4), feeding `s1`
+    // and `s2`. Naming `m0..m3` first ensures the `Many` sample is `[m0, m1, m2, m3]`, while
+    // `z_hub_dead` (`Exact([m0, m1])`), `z_hub_ok` (`Exact([m0, z4])`), `h_only_m0` (`One(m0)`),
+    // and `z5` sit after the sample.
+    let common = [
+        (
+            "m0.py",
+            "import m1\nimport h_only_m0\nimport hub_many\nimport y_hub_dead\nimport y_hub_ok\n",
+        ),
+        ("m1.py", "import hub_many\nimport y_hub_dead\n"),
+        ("m2.py", "import m0\nimport hub_many\n"),
+        ("m3.py", "import m2\nimport hub_many\n"),
+        ("z4.py", "import m3\nimport y_hub_ok\n"),
+        ("z5.py", "import z4\nimport hub_many\n"),
+        ("h_only_m0.py", "import hub_many\n"),
+        ("y_hub_dead.py", "import hub_many\n"),
+        ("y_hub_ok.py", "import hub_many\n"),
+        ("hub_many.py", "import s1\nimport s2\n"),
+    ];
+    let contract_base = "importers = [\"m0\", \"m1\", \"m2\", \"m3\", \"z4\", \"z5\"]\n\
+                         forbid-imports = [\"m1\"]\nreach = \"all\"\n";
+
+    // 1. `w_sample.X`: resolved directly from `ReachingSet::Many` sample (`m2` viable).
+    let mut files1 = common.to_vec();
+    files1.extend([
+        ("w_sample.py", "import m0\n\nX = 1\n"),
+        ("s1.py", "from w_sample import X\n"),
+        ("s2.py", "x = 1\n"),
+    ]);
+    let p_sample = contract_project(
+        "unused_allowances_many_reaching_sample",
+        &format!("{contract_base}allow-imports = [\"m1\", \"w_sample.X\"]\n"),
+        &files1,
+    );
+    let (code, stdout, stderr) = p_sample.heki(&["check"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(unused(&stderr).is_empty(), "{stderr}");
+
+    // 2. `w_exact.X`: `m0..m3` blocked -> enters reverse BFS (with `z4` and `z5` reaching
+    //    `hub_many` only through `y_hub_ok`, so `y_hub_ok` is `Exact([z4, z5])`), skips
+    //    `y_hub_dead`, finds `z4` via `y_hub_ok`, and reuses `rev_for_w[w_exact][hub_many]` on `s2`.
+    let mut files2: Vec<(&str, &str)> = common
+        .iter()
+        .map(|&(name, src)| match name {
+            "m0.py" => (
+                name,
+                "import m1\nimport h_only_m0\nimport hub_many\nimport y_hub_dead\n",
+            ),
+            "z4.py" | "z5.py" => (name, "import y_hub_ok\n"),
+            _ => (name, src),
+        })
+        .collect();
+    files2.extend([
+        ("w_exact.py", "import m3\n\nX = 1\n"),
+        ("s1.py", "from w_exact import X\n"),
+        ("s2.py", "from w_exact import X\n"),
+    ]);
+    let p_exact = contract_project(
+        "unused_allowances_many_reaching_exact",
+        &format!("{contract_base}allow-imports = [\"m1\", \"w_exact.X\"]\n"),
+        &files2,
+    );
+    let (code2, stdout2, stderr2) = p_exact.heki(&["check"]);
+    assert_eq!(code2, 0, "{stdout2}{stderr2}");
+    assert!(unused(&stderr2).is_empty(), "{stderr2}");
+
+    // 3. `w_direct.X`: `m0..m3, z4` blocked -> enters reverse BFS, skips `z_hub_dead` and
+    //    `z_hub_ok`, and finds `z5` directly in `rev[hub_many]`.
+    let mut files3 = common.to_vec();
+    files3.extend([
+        ("w_direct.py", "import z4\n\nX = 1\n"),
+        ("s1.py", "from w_direct import X\n"),
+        ("s2.py", "from w_direct import X\n"),
+    ]);
+    let p_direct = contract_project(
+        "unused_allowances_many_reaching_direct",
+        &format!("{contract_base}allow-imports = [\"m1\", \"w_direct.X\"]\n"),
+        &files3,
+    );
+    let (code3, stdout3, stderr3) = p_direct.heki(&["check"]);
+    assert_eq!(code3, 0, "{stdout3}{stderr3}");
+    assert!(unused(&stderr3).is_empty(), "{stderr3}");
+
+    // 4. `w_dead.X`: all six importers blocked -> exhausts reverse BFS on `s1`, caches `None` on
+    //    `hub_many` for `s2`, and reports `w_dead.X` unused.
+    let mut files4 = common.to_vec();
+    files4.extend([
+        ("w_dead.py", "import z5\n\nX = 1\n"),
+        ("s1.py", "from w_dead import X\n"),
+        ("s2.py", "from w_dead import X\n"),
+    ]);
+    let p_dead = contract_project(
+        "unused_allowances_many_reaching_dead",
+        &format!("{contract_base}allow-imports = [\"m1\", \"w_dead.X\"]\n"),
+        &files4,
+    );
+    let (code4, stdout4, stderr4) = p_dead.heki(&["check"]);
+    assert_eq!(code4, 1, "{stdout4}{stderr4}");
+    let entries4 = unused(&stderr4);
+    assert_eq!(entries4.len(), 1, "{entries4:#?}");
+    assert!(entries4[0].contains("`w_dead.X`"), "{entries4:#?}");
+}

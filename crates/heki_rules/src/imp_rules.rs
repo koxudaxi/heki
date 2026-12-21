@@ -29,7 +29,7 @@ use crate::{
     CheckContext, GLOB_CHARACTERS, NamePart, RuleConfigError, RuleSelection, SummarySnapshot,
     has_glob_syntax,
 };
-use allowances::mark_walked_allowances;
+use allowances::{NamedSteps, mark_walked_allowances};
 use heki_diagnostics::{ContractEntry, Diagnostic, Reached, RelatedLocation};
 use heki_effect::code_kind::CodeKind;
 use heki_effect::imports::{
@@ -961,23 +961,24 @@ impl<'c> ImportContracts<'c> {
     /// them, whatever lies there. `Some` holds the `allow-imports` entries naming the name: one
     /// is used only where the walk past the step reaches an import that breaks the contract with
     /// its allowing keys empty ([`Run::mark_named`]), as at a statement.
-    fn cuts(
+    fn cuts<'r>(
         &self,
         c: usize,
         importer: &str,
-        module: Imported<'_>,
-        collect: bool,
-    ) -> Option<Vec<usize>> {
+        t: ModuleRef,
+        module: Imported<'r>,
+        named: Option<&mut NamedSteps<'r>>,
+    ) -> Option<Option<u32>> {
         let pairs = self.ignoring(c, importer, |p| p.matches(module) || p.names(module));
         let marks = &self.contracts[c].marks;
         pairs.iter().for_each(|&p| marks.excluded.set(p));
         // The entries are listed only for a caller that judges them; the others ask whether
         // one names the import.
-        if collect {
-            let named: Vec<usize> = self.naming(c, module).collect();
-            (!pairs.is_empty() || !named.is_empty()).then_some(named)
+        if let Some(named) = named {
+            let idx = named.intern(t, module.taken, || self.naming(c, module).collect());
+            (!pairs.is_empty() || idx.is_some()).then_some(idx)
         } else {
-            (!pairs.is_empty() || self.naming(c, module).next().is_some()).then(Vec::new)
+            (!pairs.is_empty() || self.naming(c, module).next().is_some()).then_some(None)
         }
     }
 
@@ -1202,10 +1203,6 @@ struct Hop {
     parent: bool,
 }
 
-/// A step of a walk that `allow-imports` entries stop by the name its import takes: the
-/// module whose site it is, the module the site loads, and the places of the entries.
-type NamedStep = (u32, ModuleRef, Vec<usize>);
-
 /// The hops of the chain a walk found from its importer to a module, each with the module it
 /// enters.
 type HopsTo<'h> = dyn Fn(ModuleRef) -> Vec<(Hop, ModuleRef)> + 'h;
@@ -1429,7 +1426,13 @@ pub(crate) fn imp201_imp202(
         out,
     };
     for (c, contract) in contracts.contracts.iter().enumerate() {
-        if contract.reach == Reach::Statement {
+        if contract.reach == Reach::Statement
+            || !ids.iter().any(|&m| {
+                contracts
+                    .judging(graph.name(ModuleRef::Project(m)))
+                    .contains(&c)
+            })
+        {
             continue;
         }
         if contract.marks.allowed.is_on() || contracts.judges_pairs(c) {
@@ -1439,13 +1442,7 @@ pub(crate) fn imp201_imp202(
                 .expect("marking builds unmarked contracts");
             mark_walked_allowances(cx, (&contracts, probe, bare.as_ref()), &graph, c, &ids);
         }
-        if ids.iter().any(|&m| {
-            contracts
-                .judging(graph.name(ModuleRef::Project(m)))
-                .contains(&c)
-        }) {
-            reporting.judge_walks(c, last + 1, &|m| ids.binary_search(&m).is_ok(), true);
-        }
+        reporting.judge_walks(c, last + 1, &|m| ids.binary_search(&m).is_ok(), true);
     }
     if let Some(bare) = &bare {
         mark_exempt_importers(cx, &contracts, bare, &graph, &ids);
@@ -2032,7 +2029,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         k: ModuleRef,
         enters: impl Fn(ModuleRef) -> bool,
         out: &mut Vec<(Hop, ModuleRef)>,
-        mut named: Option<&mut Vec<NamedStep>>,
+        mut named: Option<&mut NamedSteps<'r>>,
     ) {
         let (contracts, graph) = (self.contracts, self.graph);
         let contract = &contracts.contracts[c];
@@ -2045,11 +2042,12 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 continue;
             };
             let imported = Imported::of(graph, t).at(site);
-            if let Some(entries) = contracts.cuts(c, from_name, imported, named.is_some()) {
+            if let Some(entry_idx) = contracts.cuts(c, from_name, t, imported, named.as_deref_mut())
+            {
                 if let Some(named) = named.as_deref_mut()
-                    && !entries.is_empty()
+                    && let Some(idx) = entry_idx
                 {
-                    named.push((from, t, entries));
+                    named.push(from, t, idx);
                 }
                 continue;
             }

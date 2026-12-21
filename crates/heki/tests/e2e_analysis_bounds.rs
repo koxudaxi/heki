@@ -21362,3 +21362,137 @@ fn import_time_single_file_check_skips_cut_tables_for_non_importer() {
         "expected `import_reach_tables` once for `app.py`, got {reach_builds}"
     );
 }
+
+/// Many downstream nodes `s_i` each reached by a distinct witness pair `(a, c_i)` via a shared
+/// fan-in hub (`a` reaching `hub` through `N` helpers alongside `b`): exact pair-independent
+/// reaching sets cache `hub` once so `import_named_cuts` stays linear and still reports `c*.X`
+/// unused.
+#[test]
+fn shared_fan_in_hub_stays_linear_across_distinct_witness_pairs() {
+    let shape = |n: usize| -> Project {
+        let p = Project::new(&format!("bounds_shared_fan_in_pairs_{n}"));
+        let mut excludes = String::new();
+        for i in 0..n {
+            excludes.push_str(&format!("{{ importer = \"c{i}\", imported = \"a\" }},\n"));
+        }
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-b\"\n\
+                 importers = [\"a\", \"b\", \"c*\"]\nforbid-imports = [\"b\"]\n\
+                 allow-imports = [\"b\", \"c*.X\"]\n\
+                 exclude = [\n{excludes}]\n\
+                 reach = \"all\"\nunused-allowances = \"error\"\n"
+            ),
+        );
+        let mut a_lines = vec!["import b".to_owned(), "import hub".to_owned()];
+        let mut hub_lines = Vec::with_capacity(n);
+        for i in 0..n {
+            a_lines.push(format!("import h{i}"));
+            p.write(&format!("h{i}.py"), "import hub\n");
+            hub_lines.push(format!("import s{i}"));
+            p.write(
+                &format!("c{i}.py"),
+                &format!("import a\nimport s{i}\n\nX = 1\n"),
+            );
+            p.write(&format!("s{i}.py"), &format!("from c{i} import X\n"));
+        }
+        p.write("a.py", &(a_lines.join("\n") + "\n"));
+        p.write("b.py", "import hub\n");
+        p.write("hub.py", &(hub_lines.join("\n") + "\n"));
+        p
+    };
+    let p = shape(240);
+    let (code, stdout, stderr) = p.heki(&["check", "--no-cache"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("`allow-imports` entry `c*.X`"),
+        "expected unused allowance error for `c*.X`, got:\n{stderr}"
+    );
+    let _ = check_linear(240, shape);
+}
+
+/// Editing an unrelated file that sorts before all importers on a warm cached check with
+/// `unused-allowances = "error"` skips allowance walks for contracts with no checked importer
+/// while preserving all cached unused-allowance reports.
+#[test]
+fn warm_check_skips_allowance_walks_for_unrelated_file_edit() {
+    let p = Project::new("bounds_warm_check_skips_allowance_walks");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\n\
+         importers = [\"entry\", \"p*.m\"]\nforbid-imports = [\"json\"]\n\
+         allow-imports = [\"unused.Y\"]\nreach = \"all\"\nunused-allowances = \"error\"\n",
+    );
+    p.write("aaa.py", "x = 1\n");
+    p.write("unused.py", "Y = 1\n");
+    let mut entry = String::new();
+    let mut hub = String::new();
+    for i in 0..120 {
+        entry.push_str(&format!("import p{i}\n"));
+        p.write(&format!("p{i}/__init__.py"), "");
+        p.write(&format!("p{i}/m.py"), &format!("import p{i}\nimport hub\n"));
+        p.write(&format!("leaf{i}.py"), "v = 1\n");
+        hub.push_str(&format!("import leaf{i}\n"));
+    }
+    p.write("entry.py", &entry);
+    p.write("hub.py", &hub);
+
+    // Cold run populates the project cache and reports `unused.Y`.
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("`allow-imports` entry `unused.Y`"),
+        "{stderr}"
+    );
+
+    // Edit unrelated `aaa.py` and re-run warm check: no importer of `no-json` is rechecked, so
+    // `mark_walked_allowances` is skipped completely while `unused.Y` stays reported from cache.
+    p.write("aaa.py", "x = 2\n");
+    let (code2, stdout2, stderr2) = p.heki(&["check"]);
+    assert_eq!(code2, 1, "{stdout2}{stderr2}");
+    assert!(
+        stderr2.contains("`allow-imports` entry `unused.Y`"),
+        "{stderr2}"
+    );
+}
+
+/// Many importers taking the same `sharedfeature.X` with many overlapping `allow-imports` globs
+/// matching that name intern the matching entry list once instead of allocating and scanning per
+/// site.
+#[test]
+fn repeated_named_imports_with_overlapping_allow_globs_intern_entry_lists() {
+    let shape = |n: usize| -> Project {
+        let p = Project::new(&format!("bounds_intern_named_allow_globs_{n}"));
+        let mut allows = Vec::with_capacity(n);
+        for i in 0..n {
+            let prefix = "sharedfeature"
+                .chars()
+                .take(1 + (i % 13))
+                .collect::<String>();
+            allows.push(format!("\"{prefix}*.X\""));
+        }
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\n\
+                 importers = [\"imp*\"]\nforbid-imports = [\"json\"]\n\
+                 allow-imports = [{}]\nreach = \"all\"\nunused-allowances = \"error\"\n",
+                allows.join(", ")
+            ),
+        );
+        p.write("sharedfeature.py", "X = 1\n");
+        for i in 0..n {
+            p.write(&format!("imp{i}.py"), "from sharedfeature import X\n");
+        }
+        p
+    };
+    let p = shape(300);
+    let (code, stdout, stderr) = p.heki(&["check", "--no-cache"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("allowed no access"),
+        "expected unused allowance reports when no breach exists, got:\n{stderr}"
+    );
+    let _ = check_linear(300, shape);
+}

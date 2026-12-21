@@ -8,7 +8,7 @@
 //! while preserving per-file `Judging::file(...)` cache attribution and `heki check == LSP`
 //! parity.
 
-use super::{Holders, ImportContracts, Imported, NamedStep, Run};
+use super::{Holders, ImportContracts, Imported, Run};
 use crate::CheckContext;
 use crate::allowance_uses::Judging;
 use heki_effect::imports::{ImportGraph, ModuleRef, Target};
@@ -153,6 +153,53 @@ impl GroupChains {
     }
 }
 
+/// Contract-wide interner and per-group step list for imports cut by `allow-imports` name
+/// entries: matching entry positions are interned by `(target, taken_name)` so repeated imports
+/// of the same name share one `Vec<usize>` and scan `allow-imports` patterns only once.
+#[derive(Default)]
+pub(super) struct NamedSteps<'r> {
+    entry_lists: Vec<Vec<usize>>,
+    intern: FxHashMap<(ModuleRef, &'r str), Option<u32>>,
+    steps: Vec<(u32, ModuleRef, u32)>,
+}
+
+impl<'r> NamedSteps<'r> {
+    pub(super) fn intern(
+        &mut self,
+        target: ModuleRef,
+        taken: Option<&'r str>,
+        collect: impl FnOnce() -> Vec<usize>,
+    ) -> Option<u32> {
+        let taken = taken?;
+        *self.intern.entry((target, taken)).or_insert_with(|| {
+            let entries = collect();
+            (!entries.is_empty()).then(|| {
+                let idx = self.entry_lists.len() as u32;
+                self.entry_lists.push(entries);
+                idx
+            })
+        })
+    }
+
+    pub(super) fn push(&mut self, from: u32, target: ModuleRef, idx: u32) {
+        self.steps.push((from, target, idx));
+    }
+
+    fn clear_steps(&mut self) {
+        self.steps.clear();
+    }
+
+    fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (u32, ModuleRef, &[usize])> {
+        self.steps
+            .iter()
+            .map(|&(from, target, idx)| (from, target, self.entry_lists[idx as usize].as_slice()))
+    }
+}
+
 /// Three-state reachability in a shared multi-source BFS over one importer group `P`.
 ///
 /// Absent from the map means unvisited. Every node enters the queue at most twice: once on
@@ -215,9 +262,6 @@ pub(super) fn mark_walked_allowances(
                 .contains(&c)
         })
         .collect();
-    if importers.is_empty() {
-        return;
-    }
 
     let holders = run.holders(c);
     let contract = &contracts.contracts[c];
@@ -259,14 +303,16 @@ pub(super) fn mark_walked_allowances(
             chains: RefCell::default(),
         });
 
+    let mut named = NamedSteps::default();
     for (g_idx, (blocked, group_importers)) in groups.iter().enumerate() {
+        named.clear_steps();
         let Some(walk) = group_walk(
             &run,
             c,
             group_importers,
             &holders,
             blocked,
-            want_named,
+            want_named.then_some(&mut named),
             &budget,
         ) else {
             for (_, remaining) in &groups[g_idx..] {
@@ -276,7 +322,16 @@ pub(super) fn mark_walked_allowances(
         };
 
         if let Some(past) = past.as_ref() {
-            mark_group_named(&run, c, &holders, blocked, group_importers, &walk, past);
+            mark_group_named(
+                &run,
+                c,
+                &holders,
+                blocked,
+                group_importers,
+                &walk,
+                &named,
+                past,
+            );
         }
 
         let checked_in_group: Vec<u32> = group_importers
@@ -381,8 +436,6 @@ struct GroupWalk {
     state: FxHashMap<ModuleRef, ReachedBy>,
     /// Outgoing neighbors of each expanded module (already filtered by `!is_blocked(w)`).
     out_edges: FxHashMap<ModuleRef, Vec<ModuleRef>>,
-    /// Steps stopped by `allow-imports` entries naming a name, collected once per reached node.
-    named: Vec<NamedStep>,
 }
 
 /// Bounded multi-source BFS for one importer group `P` (`Unvisited -> One(m) -> Many(m1, m2)`).
@@ -390,20 +443,19 @@ struct GroupWalk {
 /// Each reached node enters the queue at most twice, so total work is `O(V + E)` per group.
 /// Calling `run.steps` on a node's first expansion also marks `exclude` import pairs under the
 /// first witness importer's file judgment.
-fn group_walk(
-    run: &Run<'_, '_, '_>,
+fn group_walk<'r>(
+    run: &Run<'r, '_, '_>,
     c: usize,
     group_importers: &[u32],
     holders: &Holders,
     blocked: &[ModuleRef],
-    want_named: bool,
+    mut named: Option<&mut NamedSteps<'r>>,
     budget: &Budget,
 ) -> Option<GroupWalk> {
     let graph = run.graph;
     let is_blocked = |w: ModuleRef| holders.of_every(w) || blocked.contains(&w);
     let mut state: FxHashMap<ModuleRef, ReachedBy> = FxHashMap::default();
     let mut out_edges: FxHashMap<ModuleRef, Vec<ModuleRef>> = FxHashMap::default();
-    let mut named: Vec<NamedStep> = Vec::new();
     let mut queue: VecDeque<ModuleRef> = VecDeque::with_capacity(group_importers.len());
 
     for &m in group_importers {
@@ -421,13 +473,7 @@ fn group_walk(
         let neighbors = out_edges.entry(u).or_insert_with(|| {
             let _judging = Judging::file(graph.path(cur.first()));
             steps.clear();
-            run.steps(
-                c,
-                u,
-                |w| !is_blocked(w),
-                &mut steps,
-                want_named.then_some(&mut named),
-            );
+            run.steps(c, u, |w| !is_blocked(w), &mut steps, named.as_deref_mut());
             let mut seen = FxHashSet::default();
             steps
                 .iter()
@@ -443,16 +489,12 @@ fn group_walk(
         }
     }
 
-    Some(GroupWalk {
-        state,
-        out_edges,
-        named,
-    })
+    Some(GroupWalk { state, out_edges })
 }
 
-/// Mark `allow-imports` entries naming the steps in `walk.named` where the `bare` walk past the
-/// step reaches a breach, sharing `dead` sets and `Arc`-shared witness chains across all
-/// importers in group `P`.
+/// Mark `allow-imports` entries naming the steps in `named` where the `bare` walk past the step
+/// reaches a breach, sharing `dead` sets and witness chains across all importers in group `P`.
+#[allow(clippy::too_many_arguments)]
 fn mark_group_named(
     run: &Run<'_, '_, '_>,
     c: usize,
@@ -460,9 +502,10 @@ fn mark_group_named(
     blocked: &[ModuleRef],
     group_importers: &[u32],
     walk: &GroupWalk,
+    named: &NamedSteps<'_>,
     past: &PastCuts<'_>,
 ) {
-    if walk.named.is_empty() {
+    if named.is_empty() {
         return;
     }
     let graph = run.graph;
@@ -609,21 +652,15 @@ fn mark_group_named(
         res
     };
 
-    // Per-target reverse-reachability verdicts for nodes in `walk.out_edges`:
+    // Per-target reverse-reachability verdicts for `ReachingSet::Many` fallback searches:
     // `Some(m)` means importer `m` reaches the node and is valid for `w`; `None` means no
     // importer in `group_importers` reaching the node is valid for `w`.
     let mut rev_for_w: FxHashMap<ModuleRef, FxHashMap<ModuleRef, Option<u32>>> =
         FxHashMap::default();
-    // Exhaustive list of third importers outside `(m1.min(m2), m1.max(m2))` reaching a node
-    // (independent of target `w`), populated whenever a complete reverse search finishes without
-    // pruning on target-specific dead state. Subsumes both absent and blocked third-importer cases
-    // across distinct targets without rescanning high fan-in predecessors.
-    type WitnessPair = (u32, u32);
-    let mut complete_others_at: FxHashMap<(WitnessPair, ModuleRef), Arc<[u32]>> =
-        FxHashMap::default();
-    // Third importers already discovered to reach a node (independent of `w`), checked in O(1)
-    // across distinct targets at the same high-fan-in node before touching `rev`.
-    let mut known_third_at: FxHashMap<ModuleRef, Vec<u32>> = FxHashMap::default();
+    // Pair- and target-independent exact reaching-importer sets (up to `REACHING_CAP`), computed
+    // lazily by SCC on `rev` so shared fan-in hubs are never rescanned across witness pairs or
+    // targets and each node caches only importers proven to reach it.
+    let mut reaching_cache: FxHashMap<ModuleRef, ReachingSet> = FxHashMap::default();
     let mut rev_queue: VecDeque<ModuleRef> = VecDeque::new();
     let mut rev_seen: FxHashSet<ModuleRef> = FxHashSet::default();
     let mut rev_parent: FxHashMap<ModuleRef, ModuleRef> = FxHashMap::default();
@@ -632,26 +669,26 @@ fn mark_group_named(
     // same named import (`from a import X as x_i`) never re-run the reverse BFS or self search.
     let mut named_verdict: FxHashMap<(u32, ModuleRef), Option<u32>> = FxHashMap::default();
 
-    for (from, to, entries) in &walk.named {
-        let marked_by = if let Some(&cached) = named_verdict.get(&(*from, *to)) {
+    for (from, to, entries) in named.iter() {
+        let marked_by = if let Some(&cached) = named_verdict.get(&(from, to)) {
             cached
         } else {
-            let reached_from = walk.state[&ModuleRef::Project(*from)];
-            // First check whether `*from` is itself an importer in this group whose own direct
+            let reached_from = walk.state[&ModuleRef::Project(from)];
+            // First check whether `from` is itself an importer in this group whose own direct
             // import of `to` breaks `bare` (e.g. `<private>` or `entry-packages`).
             let mut marked_by: Option<u32> = None;
-            if group_importers.binary_search(from).is_ok() {
-                let importer = run.importer(*from);
-                let own_breaks = (graph.parents(*to).into_iter().chain([*to]))
-                    .filter(|&w| !graph.holds(w, *from))
+            if group_importers.binary_search(&from).is_ok() {
+                let importer = run.importer(from);
+                let own_breaks = (graph.parents(to).into_iter().chain([to]))
+                    .filter(|&w| !graph.holds(w, from))
                     .any(|w| bare.disallows(c, w, Some(importer)));
                 if own_breaks {
-                    marked_by = Some(*from);
+                    marked_by = Some(from);
                 }
             }
 
             if marked_by.is_none() {
-                'targets: for w in graph.parents(*to).into_iter().chain([*to]) {
+                'targets: for w in graph.parents(to).into_iter().chain([to]) {
                     if is_blocked(w) {
                         continue;
                     }
@@ -762,29 +799,17 @@ fn mark_group_named(
                                 return Some(m);
                             }
                             // Both recorded witnesses lie on `chain` and failed `search_avoiding_self`:
-                            // when the group has more than these two importers, search backwards for
-                            // any other viable importer in group `P` reaching `from`, caching both
-                            // positive and negative verdicts per target `w`, caching the complete set
-                            // of reaching third importers per `(m1, m2)` pair on exhausted searches,
-                            // and reusing discovered third importers across targets at high-fan-in
-                            // nodes.
+                            // when the group has more than these two importers, consult the exact
+                            // pair- and target-independent reaching-importer set of `from`, falling
+                            // back to a per-target reverse BFS only when more than `REACHING_CAP`
+                            // importers reach `from` and every sampled importer is blocked.
                             if group_importers.len() <= 2 {
                                 return None;
                             }
                             let rev = rev_edges.get_or_init(|| reverse_graph(&walk.out_edges));
                             let gset =
                                 group_set.get_or_init(|| group_importers.iter().copied().collect());
-                            let from_ref = ModuleRef::Project(*from);
-                            let pair = (m1.min(m2), m1.max(m2));
-                            rev_queue.clear();
-                            rev_seen.clear();
-                            rev_parent.clear();
-                            rev_seen.insert(from_ref);
-                            rev_queue.push_back(from_ref);
-
-                            let mut hit_w_dead = false;
-                            let mut seen_others: Vec<u32> = Vec::new();
-                            let mut rev_found: Option<(u32, ModuleRef)> = None;
+                            let from_ref = ModuleRef::Project(from);
                             let mut third_viable = |m: u32,
                                                     group_dead: &mut FxHashSet<ModuleRef>,
                                                     group_chains: &mut GroupChains|
@@ -796,97 +821,110 @@ fn mark_group_named(
                                     && (!past.chain_forest.borrow().contains(chain_id, mr)
                                         || search_avoiding_self(w, m, group_dead, group_chains))
                             };
-                            'rev_bfs: while !past.budget.spent()
-                                && let Some(k) = rev_queue.pop_front()
-                            {
-                                if let Some(&cached) = rev_for_w.get(&w).and_then(|map| map.get(&k))
-                                {
-                                    if let Some(m) = cached {
-                                        rev_found = Some((m, k));
-                                        break 'rev_bfs;
-                                    }
-                                    hit_w_dead = true;
-                                    continue;
-                                }
-                                if let Some(others) = complete_others_at.get(&(pair, k)) {
-                                    for &m in others.iter().take_while(|_| past.budget.take(1)) {
-                                        if third_viable(m, &mut group_dead, &mut group_chains) {
-                                            rev_found = Some((m, k));
-                                            break 'rev_bfs;
-                                        }
-                                        if !seen_others.contains(&m) {
-                                            seen_others.push(m);
-                                        }
-                                    }
-                                    continue;
-                                }
-                                if let Some(known) = known_third_at.get(&k)
-                                    && let Some(&m) = known.iter().find(|&&m| {
+                            compute_reaching(
+                                from_ref,
+                                rev,
+                                walk,
+                                gset,
+                                &mut reaching_cache,
+                                &past.budget,
+                            )
+                            .map(|reaching| match reaching {
+                                ReachingSet::Exact(imps) => imps
+                                    .iter()
+                                    .copied()
+                                    .find(|&m| third_viable(m, &mut group_dead, &mut group_chains)),
+                                ReachingSet::Many(sample) => {
+                                    if let Some(&m) = sample.iter().find(|&&m| {
                                         third_viable(m, &mut group_dead, &mut group_chains)
-                                    })
-                                {
-                                    rev_found = Some((m, k));
-                                    break 'rev_bfs;
-                                }
-                                let Some(preds) = rev.get(&k) else {
-                                    continue;
-                                };
-                                for &pred in preds.iter().take_while(|_| past.budget.take(1)) {
-                                    if !rev_seen.insert(pred) {
-                                        continue;
+                                    }) {
+                                        return Some(m);
                                     }
-                                    if matches!(
-                                        walk.state.get(&pred),
-                                        Some(ReachedBy::One(m)) if *m == m1 || *m == m2
-                                    ) {
-                                        continue;
-                                    }
-                                    if let ModuleRef::Project(m) = pred
-                                        && m != m1
-                                        && m != m2
-                                        && gset.contains(&m)
+                                    rev_queue.clear();
+                                    rev_seen.clear();
+                                    rev_parent.clear();
+                                    rev_seen.insert(from_ref);
+                                    rev_queue.push_back(from_ref);
+                                    let mut rev_found: Option<(u32, ModuleRef)> = None;
+                                    'rev_bfs: while !past.budget.spent()
+                                        && let Some(k) = rev_queue.pop_front()
                                     {
-                                        if third_viable(m, &mut group_dead, &mut group_chains) {
-                                            rev_parent.insert(pred, k);
-                                            rev_found = Some((m, pred));
-                                            break 'rev_bfs;
+                                        if let Some(&cached) =
+                                            rev_for_w.get(&w).and_then(|map| map.get(&k))
+                                        {
+                                            if let Some(m) = cached {
+                                                rev_found = Some((m, k));
+                                                break 'rev_bfs;
+                                            }
+                                            continue;
                                         }
-                                        if !seen_others.contains(&m) {
-                                            seen_others.push(m);
+                                        if let Some(ReachingSet::Exact(imps)) =
+                                            reaching_cache.get(&k)
+                                        {
+                                            if let Some(&m) = imps.iter().find(|&&m| {
+                                                third_viable(m, &mut group_dead, &mut group_chains)
+                                            }) {
+                                                rev_found = Some((m, k));
+                                                break 'rev_bfs;
+                                            }
+                                            continue;
+                                        }
+                                        for &pred in rev
+                                            .get(&k)
+                                            .into_iter()
+                                            .flatten()
+                                            .take_while(|_| past.budget.take(1))
+                                        {
+                                            if !rev_seen.insert(pred) {
+                                                continue;
+                                            }
+                                            let is_one = matches!(
+                                                walk.state.get(&pred),
+                                                Some(ReachedBy::One(_))
+                                            );
+                                            let direct_m = match walk.state.get(&pred) {
+                                                Some(ReachedBy::One(m)) => Some(*m),
+                                                _ => pred.project().filter(|m| gset.contains(m)),
+                                            };
+                                            if let Some(m) = direct_m
+                                                && third_viable(
+                                                    m,
+                                                    &mut group_dead,
+                                                    &mut group_chains,
+                                                )
+                                            {
+                                                rev_parent.insert(pred, k);
+                                                rev_found = Some((m, pred));
+                                                break 'rev_bfs;
+                                            }
+                                            if !is_one {
+                                                rev_parent.insert(pred, k);
+                                                rev_queue.push_back(pred);
+                                            }
                                         }
                                     }
-                                    rev_parent.insert(pred, k);
-                                    rev_queue.push_back(pred);
-                                }
-                            }
-
-                            if let Some((m, at_start)) = rev_found {
-                                let w_cache = rev_for_w.entry(w).or_default();
-                                let mut at = at_start;
-                                loop {
-                                    w_cache.insert(at, Some(m));
-                                    let known = known_third_at.entry(at).or_default();
-                                    if known.len() < 4 && !known.contains(&m) {
-                                        known.push(m);
+                                    if let Some((m, at_start)) = rev_found {
+                                        let w_cache = rev_for_w.entry(w).or_default();
+                                        let mut at = at_start;
+                                        loop {
+                                            w_cache.insert(at, Some(m));
+                                            if at == from_ref {
+                                                break;
+                                            }
+                                            at = rev_parent[&at];
+                                        }
+                                        return Some(m);
                                     }
-                                    if at == from_ref {
-                                        break;
+                                    let w_cache = rev_for_w.entry(w).or_default();
+                                    for node in
+                                        rev_seen.drain().take_while(|_| !past.budget.spent())
+                                    {
+                                        w_cache.insert(node, None);
                                     }
-                                    at = rev_parent[&at];
+                                    past.budget.spent().then_some(witness_m)
                                 }
-                                return Some(m);
-                            }
-                            let w_cache = rev_for_w.entry(w).or_default();
-                            let others_arc: Option<Arc<[u32]>> = (!hit_w_dead
-                                && !past.budget.spent())
-                            .then(|| Arc::from(seen_others.as_slice()));
-                            for node in rev_seen.drain().take_while(|_| !past.budget.spent()) {
-                                w_cache.insert(node, None);
-                                if let Some(others) = &others_arc {
-                                    complete_others_at.insert((pair, node), Arc::clone(others));
-                                }
-                            }
-                            past.budget.spent().then_some(witness_m)
+                            })
+                            .open_means(Some(witness_m))
                         })
                         .open_means(Some(witness_m));
                     if let Some(m) = found_m {
@@ -896,7 +934,7 @@ fn mark_group_named(
                 }
             }
 
-            named_verdict.insert((*from, *to), marked_by);
+            named_verdict.insert((from, to), marked_by);
             marked_by
         };
 
@@ -905,6 +943,157 @@ fn mark_group_named(
             entries.iter().for_each(|&p| marks.set(p));
         }
     }
+}
+
+/// Cap on exact per-node reaching-importer sets cached across witness pairs and targets.
+const REACHING_CAP: usize = 4;
+
+/// Pair- and target-independent summary of importers in `group_importers` reaching a node in
+/// `walk.out_edges`.
+#[derive(Clone)]
+enum ReachingSet {
+    /// Complete set of reaching importers (length `<= REACHING_CAP`).
+    Exact(Arc<[u32]>),
+    /// Strictly more than `REACHING_CAP` importers reach this node; holds the first `REACHING_CAP`.
+    Many(Arc<[u32]>),
+}
+
+fn merge_importers(dst: &mut Vec<u32>, overflow: &mut bool, src: &[u32]) {
+    for &m in src {
+        if dst.contains(&m) {
+            continue;
+        }
+        if dst.len() < REACHING_CAP {
+            dst.push(m);
+        } else {
+            *overflow = true;
+            return;
+        }
+    }
+}
+
+/// Compute the exact (up to `REACHING_CAP`) [`ReachingSet`] for `start` and every reverse-reachable
+/// `Many` SCC in `rev`, treating `ReachedBy::One(m)` nodes and already-cached nodes as leaves.
+/// Returns `None` if `budget` runs out before `start`'s SCC finishes; any child SCC that finished
+/// before exhaustion remains exact in `cache`.
+fn compute_reaching(
+    start: ModuleRef,
+    rev: &FxHashMap<ModuleRef, Vec<ModuleRef>>,
+    walk: &GroupWalk,
+    gset: &FxHashSet<u32>,
+    cache: &mut FxHashMap<ModuleRef, ReachingSet>,
+    budget: &Budget,
+) -> Answer<ReachingSet> {
+    if let Some(found) = cache.get(&start) {
+        return Answer::Known(found.clone());
+    }
+    let mut index_of: FxHashMap<ModuleRef, u32> = FxHashMap::default();
+    let mut lowlink: FxHashMap<ModuleRef, u32> = FxHashMap::default();
+    let mut tarjan_stack: Vec<ModuleRef> = Vec::new();
+    let mut next_index: u32 = 0;
+    let mut dfs: Vec<(ModuleRef, usize)> = Vec::new();
+    let push_node = |u: ModuleRef,
+                     index_of: &mut FxHashMap<ModuleRef, u32>,
+                     lowlink: &mut FxHashMap<ModuleRef, u32>,
+                     tarjan_stack: &mut Vec<ModuleRef>,
+                     next_index: &mut u32,
+                     dfs: &mut Vec<(ModuleRef, usize)>| {
+        let idx = *next_index;
+        *next_index += 1;
+        index_of.insert(u, idx);
+        lowlink.insert(u, idx);
+        tarjan_stack.push(u);
+        dfs.push((u, 0));
+    };
+
+    push_node(
+        start,
+        &mut index_of,
+        &mut lowlink,
+        &mut tarjan_stack,
+        &mut next_index,
+        &mut dfs,
+    );
+
+    while !budget.spent()
+        && let Some((u, edge_i)) = dfs.last_mut()
+    {
+        let u = *u;
+        let preds = rev.get(&u).map(Vec::as_slice).unwrap_or(&[]);
+        if *edge_i < preds.len() {
+            let p = preds[*edge_i];
+            *edge_i += 1;
+            if !budget.take(1)
+                || cache.contains_key(&p)
+                || matches!(walk.state.get(&p), Some(ReachedBy::One(_)))
+            {
+                continue;
+            }
+            if let Some(&p_idx) = index_of.get(&p) {
+                let u_low = lowlink.get_mut(&u).expect("visited");
+                *u_low = (*u_low).min(p_idx);
+            } else {
+                push_node(
+                    p,
+                    &mut index_of,
+                    &mut lowlink,
+                    &mut tarjan_stack,
+                    &mut next_index,
+                    &mut dfs,
+                );
+            }
+            continue;
+        }
+        dfs.pop();
+        let u_low = lowlink[&u];
+        if let Some(&(parent, _)) = dfs.last() {
+            let p_low = lowlink.get_mut(&parent).expect("visited");
+            *p_low = (*p_low).min(u_low);
+        }
+        if u_low == index_of[&u] {
+            let mut scc = Vec::new();
+            while let Some(v) = tarjan_stack.pop() {
+                scc.push(v);
+                if v == u {
+                    break;
+                }
+            }
+            let mut imps: Vec<u32> = Vec::new();
+            let mut overflow = false;
+            for &v in &scc {
+                if let ModuleRef::Project(m) = v
+                    && gset.contains(&m)
+                {
+                    merge_importers(&mut imps, &mut overflow, &[m]);
+                }
+                for &p in rev.get(&v).into_iter().flatten() {
+                    if let Some(ReachedBy::One(m)) = walk.state.get(&p) {
+                        merge_importers(&mut imps, &mut overflow, &[*m]);
+                    } else if let Some(cached) = cache.get(&p) {
+                        match cached {
+                            ReachingSet::Exact(s) => merge_importers(&mut imps, &mut overflow, s),
+                            ReachingSet::Many(s) => {
+                                overflow = true;
+                                merge_importers(&mut imps, &mut overflow, s);
+                            }
+                        }
+                    }
+                }
+            }
+            let arc: Arc<[u32]> = Arc::from(imps.as_slice());
+            let set = if overflow {
+                ReachingSet::Many(arc)
+            } else {
+                ReachingSet::Exact(arc)
+            };
+            for v in scc {
+                cache.insert(v, set.clone());
+            }
+        }
+    }
+    (!budget.spent())
+        .then(|| cache[&start].clone())
+        .map_or(Answer::Open, Answer::Known)
 }
 
 /// Deterministic reverse adjacency map of `out_edges`, built lazily only when a `Many` witness
