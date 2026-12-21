@@ -3,23 +3,35 @@
 //! receiver checks share cached class-wide facts across functions, siblings, and attributes on
 //! `ProjectDecls`.
 
+use std::cell::OnceCell;
 use std::sync::Arc;
 
-use heki_ir::{InstKind, VarId};
-use rustc_hash::FxHashSet;
+use heki_ast::Span;
+use heki_ir::walk::{Budget, Visit, reach};
+use heki_ir::{BlockId, InstKind, Terminator, VarId};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
-    Asker, AttrRead, Chase, ClassDecl, EVERY_STORE, FnShape, FromImport, KeyKind, ModuleDecls,
-    PLAIN_BASES, ProjectDecls, StarBinding, TypeCtx, unread_base,
+    Asker, AttrRead, BodyBindings, Chase, ClassDecl, EVERY_STORE, FnShape, FromImport, KeyKind,
+    ModuleDecls, ModuleInput, PLAIN_BASES, ProjectDecls, StarBinding, TypeCtx, unread_base,
 };
 
-/// The unchased name a module receiver variable is read under, plus whether hop 0 is a bare
-/// global lookup inside the reader's own module.
+/// How a class or module receiver reference was read at a construction site, separating bare
+/// global/local lookups inside the reader's module from direct `from mod import cls` imports and
+/// attribute reads off a locally imported module receiver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClassRead {
+    BareGlobal,
+    DirectImport,
+    ImportedAttr,
+}
+
+/// The unchased name a module receiver variable is read under, plus how its root was read.
 pub(crate) fn module_receiver_read(
     cx: &TypeCtx<'_>,
     shape: &FnShape<'_>,
     recv: VarId,
-) -> Option<(String, bool)> {
+) -> Option<(String, ClassRead)> {
     let mut attrs: Vec<&str> = Vec::new();
     let mut cur = recv;
     for _ in 0..8 {
@@ -31,7 +43,7 @@ pub(crate) fn module_receiver_read(
                     fqn.push('.');
                     fqn.push_str(a);
                 }
-                return Some((fqn, true));
+                return Some((fqn, ClassRead::BareGlobal));
             }
             InstKind::Import { .. } => {
                 let mut fqn = cx.import_target(inst.span)?.to_owned();
@@ -39,7 +51,7 @@ pub(crate) fn module_receiver_read(
                     fqn.push('.');
                     fqn.push_str(a);
                 }
-                return Some((fqn, false));
+                return Some((fqn, ClassRead::ImportedAttr));
             }
             InstKind::AttrLoad { obj, attr, .. } => {
                 attrs.push(attr.as_str());
@@ -51,26 +63,169 @@ pub(crate) fn module_receiver_read(
     None
 }
 
-/// The name the class object `callee` is read under, plus whether it is a bare global/local
-/// lookup inside the reader's own module (which never triggers module `__getattr__`).
+/// The name the class object `callee` is read under, plus how it was read (bare global/local in
+/// the current module, direct `from mod import cls`, or attribute read on an imported module).
 pub(crate) fn class_read<'n>(
     cx: &TypeCtx<'_>,
     shape: &FnShape<'_>,
     callee: VarId,
     named: impl Fn(VarId) -> Option<&'n str>,
-) -> Option<(String, bool)> {
+) -> Option<(String, ClassRead)> {
     let inst = shape.inst(shape.copy_root(callee))?;
     match &inst.kind {
-        InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => {
-            Some((format!("{}.{name}", cx.module_name()), true))
+        InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => Some((
+            format!("{}.{name}", cx.module_name()),
+            ClassRead::BareGlobal,
+        )),
+        InstKind::Import { .. } => cx
+            .import_target(inst.span)
+            .map(|t| (t.to_owned(), ClassRead::DirectImport)),
+        InstKind::MakeClosure { .. } => {
+            named(callee).map(|n| (n.to_owned(), ClassRead::BareGlobal))
         }
-        InstKind::Import { .. } => cx.import_target(inst.span).map(|t| (t.to_owned(), false)),
-        InstKind::MakeClosure { .. } => named(callee).map(|n| (n.to_owned(), true)),
         InstKind::AttrLoad { obj, attr, .. } => named(*obj)
             .filter(|m| cx.project.module(m).is_some())
             .and_then(|_| module_receiver_read(cx, shape, *obj))
-            .map(|(base, bare)| (format!("{base}.{attr}"), bare)),
+            .map(|(base, form)| (format!("{base}.{attr}"), form)),
         _ => None,
+    }
+}
+
+/// Record module-body exactness flags (`maybe_unbound` and `after_hook`) on `decls`: bindings or
+/// star imports whose block does not dominate module completion, or whose exception handler may
+/// still allow the module body to return normally, enter `maybe_unbound`; unconditional bindings
+/// that only run after the module's first `__getattr__` or star import enter `after_hook`.
+pub(super) fn record_exact_binding_flags(
+    input: &ModuleInput<'_>,
+    bindings: &BodyBindings<'_>,
+    stars: &[(Span, String)],
+    decls: &mut ModuleDecls,
+) {
+    let body = input.ir.function(input.ir.module_fn);
+    let reaches_return = OnceCell::new();
+    let exc_may_complete = |bb: BlockId| {
+        let Some(handler) = body.block(bb).exc_target else {
+            return false;
+        };
+        reaches_return
+            .get_or_init(|| {
+                let budget = Budget::of_function("class_access::exc_may_complete", body);
+                let starts = body
+                    .blocks
+                    .iter()
+                    .filter(|b| matches!(b.terminator, Terminator::Return(_)))
+                    .map(|b| b.id);
+                let mut reached = FxHashSet::default();
+                let outcome = reach(
+                    &budget,
+                    starts,
+                    |b, next| next.extend(bindings.shape.preds(b).iter().copied()),
+                    |b| {
+                        reached.insert(b);
+                        Visit::<()>::Expand
+                    },
+                );
+                (!outcome.is_open()).then_some(reached)
+            })
+            .as_ref()
+            .is_none_or(|reached| reached.contains(&handler))
+    };
+    let always_completes =
+        |bb: BlockId| bindings.last().always_runs(&bindings.shape, bb) && !exc_may_complete(bb);
+    let getattr_start = decls
+        .binds("__getattr__")
+        .then(|| {
+            body.blocks
+                .iter()
+                .flat_map(|bb| &bb.insts)
+                .filter_map(|i| match &i.kind {
+                    InstKind::StoreGlobal { name, .. } if name == "__getattr__" => {
+                        Some(i.span.start)
+                    }
+                    _ => None,
+                })
+                .chain(bindings.first_binding("__getattr__"))
+                .min()
+        })
+        .flatten();
+    let first_hook = getattr_start
+        .into_iter()
+        .chain(stars.first().map(|(span, _)| span.start))
+        .min();
+    let always_before = |name: &str, before: Option<u32>| {
+        bindings.by_name.get(name).is_some_and(|binds| {
+            binds
+                .at
+                .iter()
+                .any(|&(bb, at)| before.is_none_or(|h| at < h) && always_completes(bb))
+        })
+    };
+    let mut maybe: Vec<Box<str>> = Vec::new();
+    let mut after: Vec<Box<str>> = Vec::new();
+    for n in decls
+        .classes
+        .keys()
+        .filter(|q| !q.contains('.'))
+        .chain(decls.imports.keys())
+    {
+        if !always_before(n, None) || decls.deleted_names.contains(n) {
+            maybe.push(n.as_str().into());
+        } else if first_hook.is_some() && !always_before(n, first_hook) {
+            after.push(n.as_str().into());
+        }
+    }
+    if !stars.is_empty() {
+        let mut cond_star = false;
+        let mut post_hook_star = false;
+        for &(bb, span) in &input.ir.star_imports {
+            if input.semantic.in_type_checking(span.start) {
+                continue;
+            }
+            if !always_completes(bb) {
+                cond_star = true;
+            } else if first_hook.is_some_and(|h| span.start > h) {
+                post_hook_star = true;
+            }
+        }
+        if cond_star {
+            maybe.push("*".into());
+        }
+        if post_hook_star {
+            after.push("*".into());
+        }
+    }
+    if !decls.aliases.is_empty() {
+        let alias_stores: FxHashMap<&str, (BlockId, u32)> = body
+            .blocks
+            .iter()
+            .flat_map(|bb| bb.insts.iter().map(move |i| (bb.id, i)))
+            .filter_map(|(bb, i)| match &i.kind {
+                InstKind::StoreGlobal { name, .. } if decls.aliases.contains_key(name) => {
+                    Some((name.as_str(), (bb, i.span.start)))
+                }
+                _ => None,
+            })
+            .collect();
+        for name in decls.aliases.keys() {
+            match alias_stores.get(name.as_str()) {
+                Some(&(bb, at)) if always_completes(bb) && !decls.deleted_names.contains(name) => {
+                    if first_hook.is_some_and(|hook_at| at > hook_at) {
+                        after.push(name.as_str().into());
+                    }
+                }
+                _ => maybe.push(name.as_str().into()),
+            }
+        }
+    }
+    maybe.sort();
+    maybe.dedup();
+    after.sort();
+    after.dedup();
+    if !maybe.is_empty() {
+        decls.sparse.get_or_insert_with(Box::default).maybe_unbound = maybe.into();
+    }
+    if !after.is_empty() {
+        decls.sparse.get_or_insert_with(Box::default).after_hook = after.into();
     }
 }
 
@@ -121,8 +276,8 @@ impl ProjectDecls {
     }
 
     /// Pack blocked-attribute slices for `class` and `classes`: keeps `class`'s own blockers and
-    /// every large (`> SMALL_LIMIT`) non-subclass ancestor/mixin shared directly via `Arc::clone`
-    /// (never copying shared bases or mixins into sibling or per-base families), and caches merged
+    /// every large (`> SMALL_LIMIT`) ancestor, mixin, or subclass shared directly via `Arc::clone`
+    /// (never copying large sets into sibling or overlapping base families), and caches merged
     /// sets only when small ancestors or proper subclasses exceed `MERGE_THRESHOLD`.
     fn pack_blocked_for(&self, class: &str, classes: &[String]) -> Arc<[Arc<[String]>]> {
         const MERGE_THRESHOLD: usize = 8;
@@ -137,21 +292,21 @@ impl ProjectDecls {
             .into_iter()
             .collect();
         let mut ancestor_small = Vec::new();
-        let mut sub_blocked = Vec::new();
+        let mut sub_small = Vec::new();
         for c in classes.iter().filter(|c| c.as_str() != class) {
             let s = self.own_blocked_write_attrs(c);
             if s.is_empty() {
                 continue;
             }
-            if subs.contains(c.as_str()) {
-                sub_blocked.push((c, s));
-            } else if s.len() <= SMALL_LIMIT {
-                ancestor_small.push((c, s));
-            } else {
+            if s.len() > SMALL_LIMIT {
                 packed.push(s);
+            } else if subs.contains(c.as_str()) {
+                sub_small.push((c, s));
+            } else {
+                ancestor_small.push((c, s));
             }
         }
-        for group in [ancestor_small, sub_blocked] {
+        for group in [ancestor_small, sub_small] {
             if group.len() > MERGE_THRESHOLD {
                 packed.push(
                     self.merged_blocked_attrs(group.into_iter().map(|(c, _)| c.clone()).collect()),
@@ -214,15 +369,17 @@ impl ProjectDecls {
     }
 
     /// [`Self::canonical_value`] for a class construction read under `fqn` in the code `asker`
-    /// names (`bare_global` is true only for a bare global/local lookup inside the reader's own
-    /// module, where Python never invokes module `__getattr__`): also follows unambiguous static
-    /// module aliases bound once when the module has no star import or dynamic globals, nothing
-    /// statically rebinds the alias or what it reads through, the terminal target is not nested
-    /// inside a class body, and no module `__getattr__` may supply an externally read binding.
-    pub(crate) fn exact_value(&self, fqn: &str, bare_global: bool, asker: Asker) -> Option<String> {
-        if !bare_global && self.ambiguous_submodule_prefix(fqn) {
+    /// names (`read` records whether the read is a bare global/local lookup inside the reader's
+    /// own module, a direct `from mod import cls` import, or an attribute lookup on an imported
+    /// module receiver): follows unambiguous static module aliases bound once when the module has
+    /// no star import or dynamic globals, nothing statically rebinds the alias or what it reads
+    /// through, the terminal target is not nested inside a class body, and no module `__getattr__`
+    /// or earlier star import may supply an externally read binding.
+    pub(crate) fn exact_value(&self, fqn: &str, read: ClassRead, asker: Asker) -> Option<String> {
+        if read == ClassRead::ImportedAttr && self.ambiguous_submodule_prefix(fqn) {
             return None;
         }
+        let bare_global = read == ClassRead::BareGlobal;
         let found = self.follow(fqn, Chase::Exact(asker, bare_global))?;
         let (m, rest) = self.split_module(&found.name)?;
         let nested_in_class = rest
@@ -238,11 +395,11 @@ impl ProjectDecls {
     pub(crate) fn names_class_exactly(
         &self,
         read: &str,
-        bare_global: bool,
+        form: ClassRead,
         made: &str,
         asker: Asker,
     ) -> bool {
-        self.exact_value(read, bare_global, asker).as_deref() == Some(made)
+        self.exact_value(read, form, asker).as_deref() == Some(made)
             && self.holds_class_alone(made, asker)
             && self.constructs_exactly(made, asker)
     }
@@ -255,7 +412,7 @@ impl ProjectDecls {
         read: &str,
         asker: Asker,
     ) -> Option<(Box<str>, bool)> {
-        let class = self.exact_value(read, true, asker)?;
+        let class = self.exact_value(read, ClassRead::BareGlobal, asker)?;
         if !self.is_project_class(&class) || !self.holds_class_alone(&class, asker) {
             return None;
         }
@@ -292,23 +449,26 @@ impl ProjectDecls {
         })
     }
 
-    /// Whether `m`'s module-level `__getattr__` (own or star-imported) may serve `name`: false
-    /// when `name` is definitely bound before any hook on every path of `m`'s body (Python never
-    /// invokes `__getattr__` for an existing module attribute), or when [`Self::hook_may_serve`]
-    /// is false.
+    /// Whether an external read of `name` on `m` may observe a module-level `__getattr__` (own or
+    /// star-imported) or an earlier star import binding: false when `name` is definitely bound
+    /// before any hook or star import on every normal path of `m`'s body, or when neither
+    /// `__getattr__` nor any star import on `m` can supply `name`.
     pub(super) fn getattr_may_serve(&self, m: &ModuleDecls, name: &str) -> bool {
         (self.is_maybe_unbound(m, name) || self.is_after_hook(m, name))
-            && self.hook_may_serve(m, name)
+            && (self.hook_may_serve(m, name)
+                || (m.star_imports.is_some()
+                    && !matches!(self.stars_binding(m, name), StarBinding::Unbound)))
     }
 
-    /// Whether the module-level alias `name` -> `target` of `m` is guaranteed to hold its single
-    /// static target in the code `asker` names; `check_getattr` is false for a bare global lookup
-    /// inside `m`, where Python never calls `m.__getattr__`.
+    /// Whether the module-level alias `name` -> `target` (expanded with `tail`, if any) of `m` is
+    /// guaranteed to hold its single static target in the code `asker` names; `check_getattr` is
+    /// false for a bare global lookup inside `m`, where Python never calls `m.__getattr__`.
     pub(super) fn stable_exact_alias(
         &self,
         m: &ModuleDecls,
         name: &str,
         target: &str,
+        tail: Option<&str>,
         check_getattr: bool,
         asker: Asker,
     ) -> bool {
@@ -322,7 +482,10 @@ impl ProjectDecls {
             && !(check_getattr && self.getattr_may_serve(m, name))
             && !self.alias_rebound(&m.module_name, name, asker)
             && !self.alias_through_param_store(m, name, asker)
-            && !self.ambiguous_submodule_prefix(target)
+            && !match tail {
+                Some(t) => self.ambiguous_submodule_prefix(&super::member_fqn(target, t)),
+                None => self.ambiguous_submodule_prefix(target),
+            }
     }
 
     /// Sorted attribute names blocked from plain instance writes on the single canonical class
@@ -332,23 +495,27 @@ impl ProjectDecls {
         let key = AttrReadKey::ClassOwnBlocked(class.to_owned());
         self.kept(&self.attr_reads, key, || {
             self.read(|k| k.note(KeyKind::ClassFact, class));
-            let mut blocked = Vec::new();
-            if let Some(d) = self.class(class) {
-                let plain_function = |attr: &str| {
-                    self.own_method(class, attr)
-                        .and_then(|k| self.function_decl(&k))
-                        .is_some_and(|f| f.called_as_defined || f.is_property)
-                };
-                blocked.extend(d.properties.iter().cloned());
-                blocked.extend(
-                    d.code_attrs
+            let mut blocked: Vec<String> = self
+                .class(class)
+                .into_iter()
+                .flat_map(|d| {
+                    let plain_function = |attr: &str| {
+                        self.own_method(class, attr)
+                            .and_then(|k| self.function_decl(&k))
+                            .is_some_and(|f| f.called_as_defined || f.is_property)
+                    };
+                    d.properties
                         .iter()
-                        .filter(|attr| !plain_function(attr))
-                        .cloned(),
-                );
-                blocked.sort();
-                blocked.dedup();
-            }
+                        .chain(
+                            d.code_attrs
+                                .iter()
+                                .filter(move |attr| !plain_function(attr)),
+                        )
+                        .cloned()
+                })
+                .collect();
+            blocked.sort();
+            blocked.dedup();
             KeptAttrRead {
                 names: blocked.into(),
                 ..KeptAttrRead::default()
@@ -522,18 +689,12 @@ impl ProjectDecls {
         !decls().any(catalog_base) || decls().all(|d| !d.passes_keywords && !d.configures_model())
     }
 
-    /// Whether storing or deleting `attr` on a value of the project class `class` raises instead
-    /// of writing, on the class and on each project subclass the code `asker` names
-    /// ([`Self::instance_refuses`]). A base of the class that is one candidate
-    /// ([`ClassDecl::candidate_bases`]) proves nothing; a subclass read through one derives from
-    /// the class where a value of it is meant. `object.__setattr__` gets past the class's own
-    /// refusal, so this is the answer for a plain store, `setattr` and `delattr` only.
-    pub fn store_raises(&self, class: &str, attr: &str, asker: Asker) -> bool {
-        self.store_raises_on(class, false, attr, asker)
-    }
-
-    /// [`Self::store_raises`] for an instance of `class`: when `exact` is true, the value is an
-    /// instance of `class` itself (never a subclass), so only `class`'s own MRO is checked.
+    /// Whether storing or deleting `attr` on an instance of the project class `class` raises
+    /// instead of writing ([`Self::instance_refuses`]): when `exact` is true, only `class`'s own
+    /// MRO is checked; otherwise every project subclass the code `asker` names is checked too. A
+    /// base of the class that is one candidate ([`ClassDecl::candidate_bases`]) proves nothing;
+    /// `object.__setattr__` gets past the class's own refusal, so this is the answer for a plain
+    /// store, `setattr` and `delattr` only.
     pub fn store_raises_on(&self, class: &str, exact: bool, attr: &str, asker: Asker) -> bool {
         let class = self.canonical(class);
         self.is_project_class(&class)
@@ -620,10 +781,9 @@ impl ProjectDecls {
             for c in self.value_classes_for(class, asker) {
                 self.read(|k| k.note(KeyKind::ClassFact, &c));
                 let Some(d) = self.class(&c) else { continue };
-                if !flag {
-                    flag = self.bound_on_class(&c, "__getattribute__", asker)
-                        || self.bound_on_class(&c, "__getattr__", asker);
-                }
+                flag = flag
+                    || self.bound_on_class(&c, "__getattribute__", asker)
+                    || self.bound_on_class(&c, "__getattr__", asker);
                 for b in d.bases.iter().map(|b| self.canonical(b)) {
                     if !self.is_project_class(&b)
                         && !PLAIN_BASES.contains(&b.as_str())
@@ -674,14 +834,6 @@ impl ProjectDecls {
                     || self.bound_on_class(c, "__getattr__", EVERY_STORE)
                 {
                     return false;
-                }
-                for b in d.bases.iter().map(|b| self.canonical(b)) {
-                    if !self.is_project_class(&b)
-                        && !PLAIN_BASES.contains(&b.as_str())
-                        && !catalog_stores(&b)
-                    {
-                        return false;
-                    }
                 }
             }
             return declared;
@@ -832,8 +984,9 @@ mod tests {
         assert!(Arc::ptr_eq(&packed_a[2], &packed_b[2]));
         assert!(Arc::ptr_eq(&packed_a[10], &packed_b[10]));
 
-        // Proper subclasses (> 8) of `Large0` merge into one cached sorted slice, while a leaf
-        // subclass with 8 shared large mixins keeps every shared mixin by `Arc::clone`.
+        // Proper subclasses (> 8) of `Large0` merge into one cached sorted slice, a shared large
+        // subclass stays shared via `Arc::clone`, and a leaf subclass with 8 shared large mixins
+        // keeps every shared mixin by `Arc::clone`.
         let mut base_family = vec!["m.Large0".to_owned()];
         base_family.extend((0..9).map(|k| format!("m.Sub{k}")));
         let base_packed = project.pack_blocked_for("m.Large0", &base_family);
@@ -845,5 +998,11 @@ mod tests {
         let leaf_packed = project.pack_blocked_for("m.Mix0", &leaf_base);
         assert_eq!(leaf_packed.len(), 10);
         assert!(Arc::ptr_eq(&leaf_packed[1], &packed_a[2]));
+
+        let mut with_big_sub = vec!["m.Mix0".to_owned(), "m.Large1".to_owned()];
+        with_big_sub.extend((0..9).map(|k| format!("m.Sub{k}")));
+        let big_sub_packed = project.pack_blocked_for("m.Mix0", &with_big_sub);
+        assert_eq!(big_sub_packed.len(), 3);
+        assert!(Arc::ptr_eq(&big_sub_packed[1], &packed_a[3]));
     }
 }

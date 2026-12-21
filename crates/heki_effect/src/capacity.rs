@@ -152,7 +152,27 @@ impl NamedCapacityCollector {
         }
     }
 
-    pub(crate) fn into_entries(self) -> NamedCapacities {
+    /// Return only the named capacities still referenced by `file`'s surviving waits or queue
+    /// hand-offs, dropping entries whose values were widened to unknown or discarded.
+    pub(crate) fn into_referenced_entries(mut self, file: &crate::FileSummary) -> NamedCapacities {
+        if self.entries.is_empty() {
+            return self.entries;
+        }
+        let mut attrs: FxHashSet<(&str, &str)> = FxHashSet::default();
+        let mut globals: FxHashSet<&str> = FxHashSet::default();
+        let waits = file
+            .local_functions
+            .values()
+            .flat_map(|s| s.capacity_waits.iter().map(|w| &w.wait.capacity));
+        let sites = file.call_sites.iter().flat_map(site_capacities);
+        for c in waits.chain(sites) {
+            attrs.extend(c.attrs.iter().map(|(c, a)| (c.as_str(), a.as_str())));
+            globals.extend(c.globals.iter().map(String::as_str));
+        }
+        self.entries.retain(|name, _| match name {
+            CapacityName::Attr(c, a) => attrs.contains(&(c.as_str(), a.as_str())),
+            CapacityName::Global(g) => globals.contains(g.as_str()),
+        });
         self.entries
     }
 }
@@ -1055,32 +1075,14 @@ pub(crate) fn recapacitate(
         .collect()
 }
 
-/// What `start` gives a queue through the declarations, in terms of parameters only: what it
-/// fixes, joined with the answer of each attribute and global it names ([`NameWalk`]).
+/// What `start` (a single attribute or global) gives a queue through the declarations, in terms
+/// of parameters only ([`NameWalk`]).
 pub(crate) fn resolve_in_decls(project: &ProjectDecls, start: CapacityOf) -> Arc<CapacityOf> {
-    if start.fixed.is_none()
-        && start.params.is_empty()
-        && start.attrs.len() + start.globals.len() == 1
-    {
-        let (value, reads) = NameWalk { project }.answer(start);
-        if let Some(reads) = reads {
-            project.replay(reads);
-        }
-        return value;
+    let (value, reads) = NameWalk { project }.answer(start);
+    if let Some(reads) = reads {
+        project.replay(reads);
     }
-    let mut out = CapacityOf {
-        fixed: start.fixed,
-        params: start.params,
-        ..CapacityOf::default()
-    };
-    for name in names(start.attrs, start.globals) {
-        let (value, reads) = NameWalk { project }.answer(name);
-        if let Some(reads) = reads {
-            project.replay(reads);
-        }
-        out.join(&value);
-    }
-    Arc::new(out)
+    value
 }
 
 /// Each attribute and global of `attrs` and `globals` as the `CapacityOf` naming only it, the
@@ -1551,6 +1553,11 @@ mod tests {
         assert!(union_cap.attrs.is_empty() && union_cap.globals.is_empty());
         assert_eq!(union_cap.params.len(), 24);
 
-        assert_eq!(collector.into_entries().len(), 34);
+        assert_eq!(collector.entries.len(), 34);
+        assert!(
+            collector
+                .into_referenced_entries(&crate::FileSummary::default())
+                .is_empty()
+        );
     }
 }

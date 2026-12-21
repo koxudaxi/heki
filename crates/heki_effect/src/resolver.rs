@@ -7830,7 +7830,10 @@ impl ProjectDecls {
             && self
                 .split_module(&self.canonical(class))
                 .is_some_and(|(m, rest)| {
-                    !m.aliases.contains_key(rest) && !m.alias_paths.contains_key(rest)
+                    !m.aliases.contains_key(rest)
+                        && !m.alias_paths.contains_key(rest)
+                        && !(m.functions.contains_key(rest)
+                            && !m.type_checking_functions.contains(rest))
                 })
     }
 
@@ -9261,6 +9264,7 @@ impl ProjectDecls {
                                     m,
                                     first,
                                     target,
+                                    tail,
                                     check_getattr,
                                     how.asker(),
                                 ) =>
@@ -16856,104 +16860,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     decls.rebound_definitions = definitions;
     decls.rebound_by_statement = again.map(Box::new);
     let stars = runtime_star_imports(input);
-    let body = input.ir.function(input.ir.module_fn);
-    let getattr_start = decls
-        .binds("__getattr__")
-        .then(|| {
-            body.blocks
-                .iter()
-                .flat_map(|bb| &bb.insts)
-                .filter_map(|i| match &i.kind {
-                    InstKind::StoreGlobal { name, .. } if name == "__getattr__" => {
-                        Some(i.span.start)
-                    }
-                    _ => None,
-                })
-                .chain(bindings.first_binding("__getattr__"))
-                .min()
-        })
-        .flatten();
-    let first_hook = getattr_start
-        .into_iter()
-        .chain(stars.first().map(|(span, _)| span.start))
-        .min();
-    let always_before = |name: &str, before: Option<u32>| {
-        bindings.by_name.get(name).is_some_and(|binds| {
-            binds.at.iter().any(|&(bb, at)| {
-                before.is_none_or(|h| at < h) && bindings.last().always_runs(&bindings.shape, bb)
-            })
-        })
-    };
-    let mut maybe: Vec<Box<str>> = Vec::new();
-    let mut after: Vec<Box<str>> = Vec::new();
-    for n in decls
-        .classes
-        .keys()
-        .filter(|q| !q.contains('.'))
-        .chain(decls.imports.keys())
-    {
-        if !bindings.always_binds(n) || decls.deleted_names.contains(n) {
-            maybe.push(n.as_str().into());
-        } else if first_hook.is_some() && !always_before(n, first_hook) {
-            after.push(n.as_str().into());
-        }
-    }
-    if !stars.is_empty() {
-        let mut cond_star = false;
-        let mut post_hook_star = false;
-        for &(bb, span) in &input.ir.star_imports {
-            if input.semantic.in_type_checking(span.start) {
-                continue;
-            }
-            if !bindings.last().always_runs(&bindings.shape, bb) {
-                cond_star = true;
-            } else if first_hook.is_some_and(|h| span.start > h) {
-                post_hook_star = true;
-            }
-        }
-        if cond_star {
-            maybe.push("*".into());
-        }
-        if post_hook_star {
-            after.push("*".into());
-        }
-    }
-    if !decls.aliases.is_empty() {
-        let alias_stores: FxHashMap<&str, (BlockId, u32)> = body
-            .blocks
-            .iter()
-            .flat_map(|bb| bb.insts.iter().map(move |i| (bb.id, i)))
-            .filter_map(|(bb, i)| match &i.kind {
-                InstKind::StoreGlobal { name, .. } if decls.aliases.contains_key(name) => {
-                    Some((name.as_str(), (bb, i.span.start)))
-                }
-                _ => None,
-            })
-            .collect();
-        for name in decls.aliases.keys() {
-            match alias_stores.get(name.as_str()) {
-                Some(&(bb, at))
-                    if bindings.last().always_runs(&bindings.shape, bb)
-                        && !decls.deleted_names.contains(name) =>
-                {
-                    if first_hook.is_some_and(|hook_at| at > hook_at) {
-                        after.push(name.as_str().into());
-                    }
-                }
-                _ => maybe.push(name.as_str().into()),
-            }
-        }
-    }
-    maybe.sort();
-    maybe.dedup();
-    after.sort();
-    after.dedup();
-    if !maybe.is_empty() {
-        decls.sparse.get_or_insert_with(Box::default).maybe_unbound = maybe.into();
-    }
-    if !after.is_empty() {
-        decls.sparse.get_or_insert_with(Box::default).after_hook = after.into();
-    }
+    class_access::record_exact_binding_flags(input, &bindings, &stars, &mut decls);
     let late = late_stars(&decls, &bindings, &stars);
     decls.late_stars = (!late.is_empty()).then(|| Box::new(late));
     decls.pytest = fixtures::PytestDecls::of(input, &decls, &stores).map(Box::new);

@@ -21097,6 +21097,9 @@ fn subclass_hooks_do_not_suppress_fresh_tracking_on_exact_base() {
         [[tool.heki.write-owners]]\nname = \"rack_items\"\ntargets = [\"Rack.items\", \"Item.tag\"]\n\
         allowed-writers = [\"Rack.*\", \"Item.*\"]\n";
     let source = "\
+from external_pkg import UnknownBase
+
+
 class Item:
     tag: str
 
@@ -21116,6 +21119,13 @@ class Hooked(Rack):
         return []
 
 
+class ExtRack(UnknownBase):
+    items: list[Item]
+
+    def __init__(self) -> None:
+        self.items = []
+
+
 class Computed(Rack):
     @property
     def items(self) -> list[Item]:
@@ -21128,6 +21138,22 @@ def build_exact() -> Rack:
     r.items.append(it)
     it.tag = \"ok\"
     r.items = [it]
+    return r
+
+
+def build_exact_hooked() -> Hooked:
+    r = Hooked()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
+    return r
+
+
+def build_exact_ext() -> ExtRack:
+    r = ExtRack()
+    it = Item()
+    r.items.append(it)
+    it.tag = \"ok\"
     return r
 
 
@@ -21155,8 +21181,11 @@ def mutate_param(r: Rack) -> None:
         "exact Rack() should not be reported: {found:#?}"
     );
     assert!(
-        reported.contains("mutate_param") && reported.contains("build_via_cls"),
-        "non-exact receivers must still respect subclass hooks: {found:#?}"
+        reported.contains("mutate_param")
+            && reported.contains("build_via_cls")
+            && reported.contains("build_exact_hooked")
+            && reported.contains("build_exact_ext"),
+        "non-exact receivers, hooked exact classes, and unknown-base classes must respect hooks: {found:#?}"
     );
 }
 
@@ -21354,6 +21383,32 @@ def mutate_nested_factory_shadowed_rack() -> None:
     h = FactoryHolder()
     h.rack.items.append(Item())
 ";
+    let competing_holder = "\
+from pkg.models import Item, Rack
+
+FLAG = False
+
+
+class CompetingRack(Rack):
+    pass
+
+
+if FLAG:
+    def CompetingRack() -> Rack:
+        return Rack()
+
+
+class CompetingHolder:
+    rack: Rack
+
+    def __init__(self) -> None:
+        self.rack = CompetingRack()
+
+
+def mutate_nested_competing_rack() -> None:
+    h = CompetingHolder()
+    h.rack.items.append(Item())
+";
     let ambig_local_init = "from pkg import override as backend\n";
     let ambig_local_use = "\
 from pkg.models import Item, Rack
@@ -21386,6 +21441,7 @@ def build_via_local_ambiguous_pkg_import() -> Rack:
         .write("pkg/factory_override.py", factory_override)
         .write("pkg/factory_api.py", factory_api)
         .write("pkg/factory_holder.py", factory_holder)
+        .write("pkg/competing_holder.py", competing_holder)
         .write("pkg/ambig_local/__init__.py", ambig_local_init)
         .write(
             "pkg/ambig_local/backend.py",
@@ -21412,6 +21468,7 @@ def build_via_local_ambiguous_pkg_import() -> Rack:
             && reported.contains("build_via_shadowed_module_attr")
             && reported.contains("mutate_nested_shadowed_rack")
             && reported.contains("mutate_nested_factory_shadowed_rack")
+            && reported.contains("mutate_nested_competing_rack")
             && reported.contains("build_via_local_ambiguous_pkg_import"),
         "shadowed aliases, module receivers, local ambiguous package imports, and nested constructors must stay conservative: {found:#?}"
     );
@@ -21569,12 +21626,12 @@ def __getattr__(name: str):
     raise AttributeError(name)
 ";
     let open_getattr_mod = "\
-from pkg.models import Fast, Slow
+from pkg.models import Fast
 
 _LAZY = {\"OTHER\": Fast}
 USE_SLOW = False
 if USE_SLOW:
-    Alias = Slow
+    from pkg.models import Slow as Alias
 
 
 def __getattr__(name: str):
@@ -21912,6 +21969,105 @@ from pkg.models import Slow
 async def bare_import_after_module_hook() -> None:
     Slow().get()
 ";
+    let competing_fn_mod = "\
+import time
+
+FLAG = False
+
+
+class CompSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class CompFast(CompSlow):
+    def get(self) -> None:
+        pass
+
+
+if FLAG:
+    def CompSlow() -> CompSlow:
+        return CompFast()
+";
+    let competing_fn_use = "\
+from pkg.competing_fn_mod import CompSlow
+
+CompAlias = CompSlow
+
+
+async def via_competing_fn_alias() -> None:
+    CompAlias().get()
+";
+    let dotted_alias_bridge = "\
+import pkg.ambig_pkg
+
+root = pkg.ambig_pkg
+Alias = root.backend.Client
+";
+    let dotted_alias_use = "\
+from pkg.dotted_alias_bridge import Alias
+
+
+async def via_dotted_module_alias_suffix() -> None:
+    Alias().get()
+";
+    let try_star_api = "\
+from pkg.models import Fast
+
+try:
+    from pkg.cond_star_exports import *
+except ImportError:
+    pass
+
+
+def __getattr__(name: str):
+    if name == \"Alias\":
+        return Fast
+    raise AttributeError(name)
+";
+    let try_star_use = "\
+from pkg.try_star_api import Alias
+
+
+async def via_handled_star_import_failure() -> None:
+    Alias().get()
+";
+    let earlier_star_fallback = "\
+from pkg.models import Fast
+
+Slow = Fast
+";
+    let earlier_star_api = "\
+import time
+
+from pkg.earlier_star_fallback import *
+from pkg import earlier_star_consumer
+
+
+class Slow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class FastSub(Slow):
+    def get(self) -> None:
+        pass
+";
+    let earlier_star_consumer = "\
+from pkg.earlier_star_api import Slow
+
+CapturedSlow = Slow
+
+
+async def via_earlier_star_partial_init() -> None:
+    CapturedSlow().get()
+";
+    let local_direct_submodule = "\
+async def via_local_direct_submodule_import() -> None:
+    from pkg.ambig_pkg.backend import Client
+
+    Client().get()
+";
     let cond_class = "\
 import time
 
@@ -22107,6 +22263,16 @@ async def via_unrelated_dyn_setattr() -> None:
         .write("pkg/post_hook_star_api.py", post_hook_star_api)
         .write("pkg/post_hook_star_consumer.py", post_hook_star_consumer)
         .write("pkg/bare_import_after_hook.py", bare_import_after_hook)
+        .write("pkg/competing_fn_mod.py", competing_fn_mod)
+        .write("pkg/competing_fn_use.py", competing_fn_use)
+        .write("pkg/dotted_alias_bridge.py", dotted_alias_bridge)
+        .write("pkg/dotted_alias_use.py", dotted_alias_use)
+        .write("pkg/try_star_api.py", try_star_api)
+        .write("pkg/try_star_use.py", try_star_use)
+        .write("pkg/earlier_star_fallback.py", earlier_star_fallback)
+        .write("pkg/earlier_star_api.py", earlier_star_api)
+        .write("pkg/earlier_star_consumer.py", earlier_star_consumer)
+        .write("pkg/local_direct_submodule.py", local_direct_submodule)
         .write("pkg/open_getattr_mod.py", open_getattr_mod)
         .write("pkg/open_getattr_mut.py", open_getattr_mut)
         .write("pkg/import_replacing_alias.py", import_replacing_alias)
@@ -22162,6 +22328,10 @@ async def via_unrelated_dyn_setattr() -> None:
         "via_post_hook_star_import",
         "via_open_getattr_table",
         "via_import_replacing_alias",
+        "via_competing_fn_alias",
+        "via_dotted_module_alias_suffix",
+        "via_handled_star_import_failure",
+        "via_earlier_star_partial_init",
         "via_eight_hops",
     ] {
         assert!(
@@ -22169,6 +22339,10 @@ async def via_unrelated_dyn_setattr() -> None:
             "{uncertain} must not produce exact EFF101: {found:#?}"
         );
     }
+    assert!(
+        exact_eff101.contains("via_local_direct_submodule_import"),
+        "direct local submodule import must keep exact EFF101 even when parent shadows submodule: {found:#?}"
+    );
     assert!(
         exact_eff101.contains("same_module_bare_global_import"),
         "bare global read of an unconditionally imported class must not trigger module __getattr__: {found:#?}"
@@ -22446,4 +22620,145 @@ fn closed_getattr_with_many_exports_and_alias_constructions_stay_linear() {
         p
     };
     check_linear(800, shape);
+}
+
+/// Many files reading a multi-parameter queue attribute and widening it to unknown before waiting
+/// discard unreferenced named capacities from their file summaries so `ParamCapacities::of` stays
+/// linear across files instead of scanning the full parameter set per file.
+#[test]
+fn many_files_widening_large_queue_attr_to_unknown_stay_linear() {
+    let shape = |n: usize| {
+        let mut holder = vec![
+            "import queue".to_owned(),
+            String::new(),
+            String::new(),
+            "def make(size: int):".to_owned(),
+            "    return queue.Queue(size)".to_owned(),
+            String::new(),
+            String::new(),
+            "class Holder:".to_owned(),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.shared = queue.Queue(1)".to_owned(),
+        ];
+        for i in 0..n {
+            holder.extend([
+                String::new(),
+                format!("    def set_{i}(self, q) -> None:"),
+                "        self.shared = q".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_widened_named_capacities_{n}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/holder.py", &(holder.join("\n") + "\n"));
+        for i in 0..n {
+            let consumer = "\
+from pkg.holder import Holder, make
+
+
+async def use(h: Holder, flag: bool) -> None:
+    q = h.shared if flag else make(1)
+    q.put(1)
+";
+            p.write(&format!("pkg/c{i}.py"), consumer);
+        }
+        p
+    };
+    check_linear(200, shape);
+}
+
+/// Many overlapping base families each having eight small subclasses plus one shared large
+/// multiple-inheritance subclass keep the large subclass's blocked attributes shared via `Arc`
+/// instead of cloning them into every base's merged cache entry.
+#[test]
+fn many_bases_with_small_children_and_shared_large_subclass_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = Vec::new();
+        for g in 0..n {
+            for b in 0..8 {
+                if !lines.is_empty() {
+                    lines.extend([String::new(), String::new()]);
+                }
+                lines.extend([
+                    format!("class Base{g}_{b}:"),
+                    "    def __init__(self, x: int) -> None:".to_owned(),
+                    "        self.x = x".to_owned(),
+                ]);
+                for k in 0..8 {
+                    lines.extend([
+                        String::new(),
+                        String::new(),
+                        format!("class Small{g}_{b}_{k}(Base{g}_{b}):"),
+                        format!("    s_{g}_{b}_{k} = object()"),
+                    ]);
+                }
+            }
+            let bases = (0..8)
+                .map(|b| format!("Base{g}_{b}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class SharedBig{g}({bases}):"),
+            ]);
+            for j in 0..32 {
+                lines.push(format!("    big_{g}_{j} = object()"));
+            }
+        }
+        let p = Project::new(&format!("bounds_overlapping_large_subclass_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(32, shape);
+}
+
+/// A module-global queue receiving more than `INLINE_PARAM_LIMIT` distinct queue parameters stores
+/// its capacity in `FileSummary::named_capacities` as a global entry and resolves through
+/// `ParamCapacities`.
+#[test]
+fn global_queue_with_many_param_setters_uses_named_capacity_table() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF101\"]\n";
+    let mut lines = vec![
+        "import queue".to_owned(),
+        String::new(),
+        "SHARED_Q = queue.Queue(1)".to_owned(),
+    ];
+    for i in 0..18 {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def set_{i}(q: queue.Queue) -> None:"),
+            "    global SHARED_Q".to_owned(),
+            "    SHARED_Q = q".to_owned(),
+        ]);
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "def seed() -> None:".to_owned(),
+    ]);
+    for i in 0..18 {
+        lines.push(format!("    set_{i}(queue.Queue(1))"));
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "async def use_param(q: queue.Queue) -> None:".to_owned(),
+        "    q.put(1)".to_owned(),
+        String::new(),
+        String::new(),
+        "async def run() -> None:".to_owned(),
+        "    SHARED_Q.put(1)".to_owned(),
+        "    await use_param(SHARED_Q)".to_owned(),
+    ]);
+    let p = Project::new("global_queue_named_capacity_table");
+    p.write("pyproject.toml", config)
+        .write("m.py", &(lines.join("\n") + "\n"));
+    let found = check(&p);
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF101" && d["qualname"] == "run"),
+        "bounded global queue with >16 parameter setters must still report EFF101: {found:#?}"
+    );
 }

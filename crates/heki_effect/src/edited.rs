@@ -634,4 +634,22 @@ mod tests {
         assert!(!same(&Refused, &Refused, &map));
         assert_eq!(differing_fields(&Refused, &Refused, &map), ["fields"]);
     }
+
+    #[test]
+    fn edit_changes_reports_named_capacity_differences() {
+        let before = FileSummary::default();
+        let mut after = before.clone();
+        after.named_capacities.insert(
+            crate::CapacityName::Global("m.Q".to_owned()),
+            crate::CapacityOf::unknown(),
+        );
+        let changes = before.edit_changes(&after, &Restated::default(), &OffsetMap::default());
+        assert_eq!(
+            changes,
+            vec![FactChange {
+                function: None,
+                what: vec!["named_capacities".to_owned()],
+            }]
+        );
+    }
 }

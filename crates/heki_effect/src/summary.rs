@@ -643,7 +643,7 @@ fn extract_module(
     {
         file.opt_in_tables_mut().imports = Some(Box::new(imports));
     }
-    file.named_capacities = named_capacities.into_inner().into_entries();
+    file.named_capacities = named_capacities.into_inner().into_referenced_entries(&file);
     release_spare_capacity(&mut file);
     file
 }

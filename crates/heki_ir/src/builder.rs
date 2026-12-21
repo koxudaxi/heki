@@ -1801,15 +1801,12 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 for alias in &imp.names {
                     if alias.name.as_str() == "*" {
                         self.module.has_star_import = true;
+                        self.raise_edge(self.cur_bb);
                         (self.module.star_imports).push((self.cur_bb, Span::from(imp.range)));
                         continue;
                     }
                     let span = Span::from(alias.range);
-                    let bound = alias
-                        .asname
-                        .as_ref()
-                        .map(|n| n.to_string())
-                        .unwrap_or_else(|| alias.name.to_string());
+                    let bound = alias.asname.as_ref().unwrap_or(&alias.name).to_string();
                     if !self.is_module_body
                         && let Some(kind) = module
                             .as_ref()
