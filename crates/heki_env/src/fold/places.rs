@@ -20,6 +20,7 @@ type TableIndex = HashMap<(PathBuf, u32, u32), FieldPlaces>;
 /// Values inside requested selector tables of a configuration, indexed once per run.
 pub struct TablePlaces {
     tables: TableIndex,
+    canon_paths: HashMap<PathBuf, PathBuf>,
 }
 
 impl TablePlaces {
@@ -61,30 +62,35 @@ impl TablePlaces {
             wanted_values,
         };
         let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        let canon_wanted: HashMap<PathBuf, Vec<(u32, u32)>> = wanted
-            .iter()
-            .map(|(p, pos)| (canon(p), pos.clone()))
-            .collect();
+        let mut canon_wanted: HashMap<PathBuf, HashSet<(u32, u32)>> = HashMap::new();
+        for (p, positions) in wanted {
+            canon_wanted
+                .entry(canon(p))
+                .or_default()
+                .extend(positions.iter().copied());
+        }
         let mut tables = TableIndex::new();
+        let mut canon_paths = HashMap::with_capacity(parsed.len());
         for (_, file, doc, starts) in &parsed {
-            let Some(positions) = wanted
-                .get(&file.path)
-                .or_else(|| canon_wanted.get(&canon(&file.path)))
-            else {
+            let key = canon(&file.path);
+            let Some(wanted_set) = canon_wanted.get(&key) else {
                 continue;
             };
-            let wanted_set: HashSet<(u32, u32)> = positions.iter().copied().collect();
+            canon_paths.entry(key).or_insert_with(|| file.path.clone());
             index_tables(
                 doc.as_table(),
                 &file.path,
                 starts,
                 &file.text,
-                &wanted_set,
+                wanted_set,
                 &ctx,
                 &mut tables,
             );
         }
-        Some(Self { tables })
+        Some(Self {
+            tables,
+            canon_paths,
+        })
     }
 
     /// Every defining place of `value` at dotted `field` inside the table starting at
@@ -100,19 +106,8 @@ impl TablePlaces {
         self.tables
             .get(&(path.to_path_buf(), line, column))
             .or_else(|| {
-                let canon = std::fs::canonicalize(path).ok()?;
-                self.tables.get(&(canon, line, column))
-            })
-            .or_else(|| {
-                let target = std::fs::canonicalize(path).ok()?;
-                self.tables
-                    .iter()
-                    .find(|((p, l, c), _)| {
-                        *l == line
-                            && *c == column
-                            && std::fs::canonicalize(p).ok() == Some(target.clone())
-                    })
-                    .map(|(_, m)| m)
+                let loaded = self.canon_paths.get(&std::fs::canonicalize(path).ok()?)?;
+                self.tables.get(&(loaded.clone(), line, column))
             })
             .and_then(|m| m.get(&(field.to_owned(), value.to_owned())))
             .map_or(&[], |(list, _)| list.as_slice())
@@ -678,16 +673,26 @@ exclude = [\"@a\", \"@outer\", \"@tbl\"]
         #[cfg(unix)]
         {
             let link = dir.join("link.toml");
+            let link2 = dir.join("link2.toml");
             let _ = std::fs::remove_file(&link);
-            std::os::unix::fs::symlink(&cfg, &link).unwrap();
+            let _ = std::fs::remove_file(&link2);
+            std::os::unix::fs::symlink("heki.toml", &link).unwrap();
+            std::os::unix::fs::symlink("heki.toml", &link2).unwrap();
             let linked = places.resolve(&link, 19, 1, "exclude", "pkg.x:Store");
             assert_eq!(linked.len(), 2);
-            let mut link_wanted = HashMap::new();
-            link_wanted.insert(link.clone(), vec![(19, 1)]);
-            let via_canon = TablePlaces::open(&cfg, &dir, &link_wanted, &wanted_values).unwrap();
+            let mut merged = HashMap::new();
+            merged.insert(link.clone(), vec![(19, 1)]);
+            merged.insert(link2.clone(), vec![(2, 5)]);
+            let via_canon = TablePlaces::open(&cfg, &dir, &merged, &wanted_values).unwrap();
             assert_eq!(
                 via_canon
                     .resolve(&link, 19, 1, "exclude", "pkg.x:Store")
+                    .len(),
+                2
+            );
+            assert_eq!(
+                via_canon
+                    .resolve(&cfg, 19, 1, "exclude", "pkg.x:Store")
                     .len(),
                 2
             );
