@@ -190,6 +190,8 @@ struct Folder {
     pending: BTreeSet<PathBuf>,
     /// Files whose checks only are made again on the next save (`EditOutcome::rechecked`).
     rechecked: BTreeSet<PathBuf>,
+    /// Files whose edits queued entries in `pending` or `rechecked` since the last flush.
+    dirty_sources: FxHashSet<PathBuf>,
     /// The error the checks of the loaded workspace fail on, as last logged
     /// ([`State::show_failures`]): while they fail, the folder shows no diagnostics.
     failed: Option<heki_env::Problem>,
@@ -211,6 +213,7 @@ impl Folder {
             included: Vec::new(),
             pending: BTreeSet::new(),
             rechecked: BTreeSet::new(),
+            dirty_sources: FxHashSet::default(),
             failed: None,
         }
     }
@@ -301,6 +304,9 @@ struct State {
     debouncing: BTreeSet<PathBuf>,
     /// Latest debounce generation already analyzed for each document.
     flushed_gen: FxHashMap<PathBuf, u64>,
+    /// Files invalidated by a `didOpen` since the last flush, eligible for a retained debounce
+    /// timer recheck.
+    recheck_flushed: FxHashSet<PathBuf>,
 }
 
 struct PendingFlush {
@@ -402,6 +408,7 @@ impl State {
         folder.included = folder.included_config_files();
         folder.pending.clear();
         folder.rechecked.clear();
+        folder.dirty_sources.clear();
         let (workspace, errors, reported) = match loaded {
             Ok((ws, errors)) => {
                 folder.baseline = ws.baseline_path().map(Path::to_path_buf);
@@ -440,6 +447,7 @@ impl State {
             _ => Vec::new(),
         };
         self.folders[i].workspace = workspace;
+        self.recheck_flushed.retain(|p| !self.folders[i].accepts(p));
         // A reload logs the error its checks fail on again, as a failed load logs its own.
         self.folders[i].failed = None;
         let mut files = shown_before;
@@ -533,16 +541,27 @@ impl State {
     /// Re-analyze one document (or saved file) in every folder whose project has it, and queue
     /// the files it affects there.
     fn reanalyze(&mut self, path: &Path, text: &str) -> Option<Publish> {
-        self.reanalyze_except(path, text, &[])
+        self.reanalyze_with(path, text, &[], false)
     }
 
     /// [`Self::reanalyze`] in the folders other than `loaded`, which were just loaded with the
     /// text and showed it.
     fn reanalyze_except(&mut self, path: &Path, text: &str, loaded: &[usize]) -> Option<Publish> {
+        self.reanalyze_with(path, text, loaded, false)
+    }
+
+    fn reanalyze_with(
+        &mut self,
+        path: &Path,
+        text: &str,
+        loaded: &[usize],
+        record_recheck: bool,
+    ) -> Option<Publish> {
         let read = run_reader(&self.analyzed_docs, &self.deleted);
         let texts = RunTexts::new(&read);
         let shows = owner(&self.folders, path);
         let mut shown = None;
+        self.recheck_flushed.remove(path);
         for (i, folder) in self.folders.iter_mut().enumerate() {
             let Some(ws) =
                 (folder.workspace.as_mut()).filter(|ws| !loaded.contains(&i) && ws.accepts(path))
@@ -554,6 +573,13 @@ impl State {
             // Analyzed against the current index: no queued re-analysis of it is left to do.
             folder.pending.remove(path);
             folder.rechecked.remove(path);
+            if !outcome.affected.is_empty() || !outcome.rechecked.is_empty() {
+                folder.dirty_sources.insert(path.to_path_buf());
+                if record_recheck {
+                    self.recheck_flushed
+                        .extend(outcome.affected.iter().chain(&outcome.rechecked).cloned());
+                }
+            }
             folder.pending.extend(outcome.affected);
             folder.rechecked.extend(outcome.rechecked);
             if shows == Some(i) {
@@ -584,9 +610,11 @@ impl State {
         let (docs, deleted) = (&self.analyzed_docs, &self.deleted);
         let read = run_reader(docs, deleted);
         let texts = RunTexts::new(&read);
+        self.recheck_flushed.clear();
         for i in 0..self.folders.len() {
             let pending = std::mem::take(&mut self.folders[i].pending);
             let rechecked = std::mem::take(&mut self.folders[i].rechecked);
+            self.folders[i].dirty_sources.clear();
             if pending.is_empty() && rechecked.is_empty() {
                 continue;
             }
@@ -616,29 +644,29 @@ impl State {
     }
 
     /// Run a debounced edit timer for `path` at `generation`, skipping duplicate work when an
-    /// earlier flush already analyzed it and no folder queued `path` for re-analysis since.
-    fn debounce_tick(&mut self, path: &Path, generation: u64, doc: Doc) -> Vec<Publish> {
+    /// earlier flush already analyzed it and no later `didOpen` invalidated `path`.
+    fn debounce_tick(&mut self, path: &Path, generation: u64) -> Vec<Publish> {
         if self.generation.get(path) != Some(&generation) {
             return Vec::new();
         }
         let already_flushed = self.flushed_gen.get(path) == Some(&generation);
-        if already_flushed
-            && !self
-                .folders
-                .iter()
-                .any(|f| f.pending.contains(path) || f.rechecked.contains(path))
-        {
+        if already_flushed && !self.recheck_flushed.remove(path) {
             return Vec::new();
         }
         self.debouncing.remove(path);
         self.flushed_gen.insert(path.to_path_buf(), generation);
-        if !already_flushed {
-            self.analyzed_docs.insert(path.to_path_buf(), doc);
-        }
-        let Some(text) = self.analyzed_docs.get(path).map(|d| Arc::clone(&d.text)) else {
-            return Vec::new();
+        let text = if already_flushed {
+            self.analyzed_docs.get(path).map(|d| Arc::clone(&d.text))
+        } else {
+            self.docs.get(path).cloned().map(|doc| {
+                let text = Arc::clone(&doc.text);
+                self.analyzed_docs.insert(path.to_path_buf(), doc);
+                text
+            })
         };
-        self.reanalyze(path, &text).into_iter().collect()
+        text.and_then(|text| self.reanalyze(path, &text))
+            .into_iter()
+            .collect()
     }
 
     /// Cancel any pending debounced analysis of `path`. `flushed_gen` stays until the close's
@@ -664,12 +692,24 @@ impl State {
             .collect()
     }
 
+    /// Install unflushed debouncing documents into `analyzed_docs` before a workspace reload so
+    /// [`Self::load`] validates and indexes the captured open buffers.
+    fn stage_debouncing(&mut self, debouncing: &[PendingFlush]) {
+        for entry in debouncing {
+            if self.flushed_gen.get(&entry.path) != Some(&entry.generation) {
+                self.analyzed_docs
+                    .insert(entry.path.clone(), entry.doc.clone());
+            }
+        }
+    }
+
     /// Analyze debouncing documents whose captured generation has not been analyzed yet (other
     /// than `skip`) before a save, watched-file change, or close runs.
     fn flush_debouncing(
         &mut self,
         debouncing: &[PendingFlush],
         skip: impl Fn(&Path) -> bool,
+        loaded: &[usize],
     ) -> Vec<Publish> {
         let mut pubs = Vec::new();
         for entry in debouncing {
@@ -686,7 +726,7 @@ impl State {
             if skip(&entry.path) {
                 continue;
             }
-            pubs.extend(self.reanalyze(&entry.path, &entry.doc.text));
+            pubs.extend(self.reanalyze_except(&entry.path, &entry.doc.text, loaded));
         }
         pubs
     }
@@ -706,6 +746,9 @@ impl State {
         let loaded: Vec<usize> = (0..self.folders.len())
             .filter(|&i| self.folders[i].layout_changed(&self.deleted))
             .collect();
+        if !loaded.is_empty() {
+            self.stage_debouncing(&debouncing);
+        }
         for &i in &loaded {
             let (p, e, _) = self.load(i);
             pubs.extend(p);
@@ -714,7 +757,7 @@ impl State {
         let Some(text) = self.text_of(path) else {
             return (pubs, errors);
         };
-        pubs.extend(self.flush_debouncing(&debouncing, |p| p == path));
+        pubs.extend(self.flush_debouncing(&debouncing, |p| p == path, &loaded));
         pubs.extend(self.reanalyze_except(path, &text, &loaded));
         self.note_data_directories();
         pubs.extend(self.flush_pending());
@@ -753,6 +796,9 @@ impl State {
                     || folder.layout_changed(&self.deleted)
             })
             .collect();
+        if !loaded.is_empty() {
+            self.stage_debouncing(&debouncing);
+        }
         let (mut pubs, mut errors) = (Vec::new(), Vec::new());
         for &i in &loaded {
             let (p, e, _) = self.load(i);
@@ -776,7 +822,7 @@ impl State {
             })
             .collect();
         let changing: FxHashSet<&Path> = active.iter().map(|(p, _)| p.as_path()).collect();
-        pubs.extend(self.flush_debouncing(&debouncing, |p| changing.contains(p)));
+        pubs.extend(self.flush_debouncing(&debouncing, |p| changing.contains(p), &loaded));
         for (path, folders) in active {
             match self.source_of(&path) {
                 Source::Text(text) => pubs.extend(self.reanalyze_except(&path, &text, &loaded)),
@@ -931,6 +977,12 @@ impl State {
             .map(|ws| file_report(ws, path, &disk))
             .unwrap_or_default();
         let was_open = closed_doc.is_some();
+        let accepted = self.folders.iter().any(|f| f.accepts(path));
+        let had_pending = self
+            .folders
+            .iter_mut()
+            .fold(false, |acc, f| acc | f.dirty_sources.remove(path));
+        let mut reverted = false;
         {
             let read = run_reader(&self.analyzed_docs, &self.deleted);
             let texts = RunTexts::new(&read);
@@ -945,15 +997,18 @@ impl State {
                 match &disk {
                     Source::Text(on_disk) => {
                         let outcome = ws.edit(path, on_disk, &texts);
+                        reverted |= !outcome.affected.is_empty() || !outcome.rechecked.is_empty();
                         folder.pending.remove(path);
                         folder.rechecked.remove(path);
                         folder.pending.extend(outcome.affected);
                         folder.rechecked.extend(outcome.rechecked);
                     }
                     Source::Unreadable(_) => {
+                        reverted = true;
                         folder.pending.extend(ws.unreadable(path, &texts));
                     }
                     Source::Gone => {
+                        reverted = true;
                         folder.pending.extend(ws.remove(path, &texts));
                         folder.pending.remove(path);
                         folder.rechecked.remove(path);
@@ -963,15 +1018,16 @@ impl State {
         }
         let differs_from_disk =
             |doc: &Doc| !matches!(&disk, Source::Text(on_disk) if *doc.text == *on_disk);
-        let dirty = self.folders.iter().any(|f| f.accepts(path))
+        let dirty = accepted
             && (closed_doc.as_ref().is_some_and(differs_from_disk)
                 || prev_analyzed.as_ref().is_some_and(differs_from_disk));
-        if dirty {
-            pubs.extend(self.flush_debouncing(&debouncing, |_| false));
+        if dirty || had_pending || reverted {
+            pubs.extend(self.flush_debouncing(&debouncing, |_| false, &[]));
             self.note_data_directories();
             pubs.extend(self.flush_pending());
         }
         self.flushed_gen.remove(path);
+        self.recheck_flushed.remove(path);
         self.diags.remove(path);
         if report.is_empty() {
             pubs.push(Publish {
@@ -1463,7 +1519,7 @@ impl LanguageServer for Backend {
         let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
             let text = Arc::clone(&doc.text);
             st.analyzed_docs.insert(path.clone(), doc);
-            let p = st.reanalyze(&path, &text);
+            let p = st.reanalyze_with(&path, &text, &[], true);
             (p.into_iter().collect(), Vec::new())
         })
         .await;
@@ -1475,7 +1531,7 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return;
         };
-        let (generation, doc) = {
+        let generation = {
             let mut st = lock(&self.state);
             let Some(doc) = st.docs.get_mut(&path) else {
                 return;
@@ -1487,18 +1543,17 @@ impl LanguageServer for Backend {
                 doc.text = Arc::new(change.text);
             }
             doc.version = params.text_document.version;
-            let updated = doc.clone();
             st.debouncing.insert(path.clone());
             let g = st.generation.entry(path.clone()).or_default();
             *g += 1;
-            (*g, updated)
+            *g
         };
         let state = Arc::clone(&self.state);
         let client = self.client.clone();
         tokio::spawn(async move {
             tokio::time::sleep(DEBOUNCE).await;
             let ((pubs, errors), gate) = Self::publishing(&work, &state, move |st| {
-                (st.debounce_tick(&path, generation, doc), Vec::new())
+                (st.debounce_tick(&path, generation), Vec::new())
             })
             .await;
             Self::send(&work, &client, gate, pubs, errors).await;
@@ -1607,7 +1662,7 @@ impl LanguageServer for Backend {
                 let related = d.related.iter().map(|r| &r.path);
                 related.chain(d.contract_locations.iter().map(|c| &c.path))
             }) {
-                match st.docs.get(p) {
+                match st.analyzed_docs.get(p) {
                     Some(d) => {
                         texts.insert(p.clone(), Some(Arc::clone(&d.text)));
                     }

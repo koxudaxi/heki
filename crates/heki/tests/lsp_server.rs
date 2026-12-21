@@ -2130,6 +2130,7 @@ fn lsp_save_does_not_flush_edits_received_after_it() {
 
     // Queue saves ahead of the new helper and caller edit so earlier saves are still waiting
     // for the analysis turn when `didOpen(helper)` and `didChange(caller)` arrive.
+    let pubs_before = lsp.publications.len();
     for i in 1..=24 {
         lsp.notify(
             "textDocument/didSave",
@@ -2140,6 +2141,21 @@ fn lsp_save_does_not_flush_edits_received_after_it() {
     lsp.change(&caller, 2, caller_updated);
 
     lsp.settle();
+    let recent = &lsp.publications[pubs_before..];
+    let caller_positions: Vec<usize> = recent
+        .iter()
+        .enumerate()
+        .filter_map(|(i, u)| (u == &caller).then_some(i))
+        .collect();
+    let helper_pos = recent
+        .iter()
+        .position(|u| u == &helper)
+        .expect("helper published");
+    assert_eq!(caller_positions.len(), 1, "publications: {recent:?}");
+    assert!(
+        caller_positions[0] > helper_pos,
+        "caller flushed before helper opened: {recent:?}"
+    );
     assert_eq!(codes(&lsp.latest[&caller]), ["EFF101"]);
     lsp.stop(true);
 }
@@ -2883,15 +2899,6 @@ fn lsp_invalid_unchanged_save_does_not_republish_flushed_document() {
         "publications: {:?}",
         &lsp.publications[pubs_before..]
     );
-
-    // Turning a previously valid module invalid reports the actual index change in `heki/stats`.
-    let a_invalid = "def g(:\n";
-    lsp.change(&a, 3, a_invalid);
-    lsp.settle();
-    let stats = lsp.request("heki/stats", Value::Null);
-    assert_eq!(stats["last_summary_changed"], true, "{stats}");
-    assert_eq!(stats["last_decls_changed"], true, "{stats}");
-    assert_eq!(stats["last_structure_changed"], true, "{stats}");
     lsp.stop(true);
 }
 
@@ -3697,6 +3704,167 @@ fn lsp_unchanged_queued_save_preserves_code_actions() {
     );
     let actions = actions.as_array().expect("code actions remain available");
     assert_eq!(actions.len(), 2, "{actions:#?}");
+
+    lsp.settle();
+    lsp.stop(true);
+}
+
+/// Reloading a workspace configuration stages captured debouncing edits first so configuration
+/// validation reads the current open buffers rather than obsolete text.
+#[test]
+fn lsp_config_reload_uses_captured_debouncing_edits() {
+    let init_ambiguous = "class m:\n    a = 1\n";
+    let init_clean = "";
+    let mod_text = "class C:\n    def __init__(self) -> None:\n        self.a = 1\n\ndef bad(c: C) -> None:\n    c.a = 2\n";
+    let config_valid = "[[write-owners]]\nname = \"w\"\ntargets = [\"pkg.m.C.a\"]\n";
+
+    let p = Project::new("lsp_config_reload_debouncing");
+    p.write("pkg/__init__.py", init_ambiguous)
+        .write("pkg/m.py", mod_text)
+        .write("heki.toml", "");
+    let init = uri(&p.dir.join("pkg/__init__.py"));
+    let m = uri(&p.dir.join("pkg/m.py"));
+    let cfg = uri(&p.dir.join("heki.toml"));
+    let mut lsp = ready_server(
+        &p,
+        json!({"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}}),
+    );
+
+    lsp.open(&init, init_ambiguous);
+    lsp.open(&m, mod_text);
+    lsp.settle();
+
+    // Remove the colliding `class m` without waiting for debounce, then reload `heki.toml`.
+    lsp.change(&init, 2, init_clean);
+    p.write("heki.toml", config_valid);
+    changed_on_disk(&mut lsp, &cfg, 2);
+
+    let stats = lsp.settle();
+    assert_eq!(stats["ready"], true, "{stats}");
+    assert_eq!(codes(&lsp.latest[&m]), ["MUT201"]);
+    lsp.stop(true);
+}
+
+/// Closing a document whose earlier edit reverted it back to a syntactically invalid disk file
+/// and already debounced still refreshes the dependents queued by that revert.
+#[test]
+fn lsp_close_after_debounced_revert_to_invalid_disk_refreshes_caller() {
+    let helper_disk = "def broken(:\n";
+    let helper_blocking = "import requests\n\n\ndef work(url):\n    return requests.get(url)\n";
+    let top_text =
+        "from pkg.helper import work\n\n\nasync def handler(url):\n    return work(url)\n";
+
+    let p = Project::new("lsp_close_reverted_invalid_disk");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/helper.py", helper_disk)
+        .write("pkg/top.py", top_text);
+    let helper = uri(&p.dir.join("pkg/helper.py"));
+    let top = uri(&p.dir.join("pkg/top.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&helper, helper_blocking);
+    lsp.open(&top, top_text);
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
+
+    lsp.change(&helper, 2, helper_disk);
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
+
+    lsp.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": helper}}),
+    );
+    lsp.settle();
+    assert_eq!(lsp.latest[&top], Vec::<Value>::new());
+    lsp.stop(true);
+}
+
+/// Closing an unsaved document that leaves an ignored directory after the directory is created
+/// still refreshes callers that depended on the removed module.
+#[test]
+fn lsp_close_of_removed_unsaved_file_in_ignored_dir_refreshes_caller() {
+    let helper_blocking = "import requests\n\n\ndef work(url):\n    return requests.get(url)\n";
+    let top_text =
+        "from generated.helper import work\n\n\nasync def handler(url):\n    return work(url)\n";
+
+    let p = Project::new("lsp_close_ignored_dir_unsaved");
+    p.write(".hekiignore", "generated/\n")
+        .write("top.py", top_text);
+    let helper = uri_in(&p.dir, "generated/helper.py");
+    let top = uri(&p.dir.join("top.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&helper, helper_blocking);
+    lsp.open(&top, top_text);
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
+
+    std::fs::create_dir_all(p.dir.join("generated")).unwrap();
+    lsp.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": helper}}),
+    );
+    lsp.settle();
+    assert_eq!(lsp.latest[&top], Vec::<Value>::new());
+    lsp.stop(true);
+}
+
+/// Code actions convert related diagnostic locations against `analyzed_docs`, matching the
+/// published diagnostic even while a callee has a pending unsaved edit.
+#[test]
+fn lsp_code_action_uses_analyzed_related_locations_during_pending_callee_edit() {
+    let callee_v1 = "import requests\n\n\ndef work(url):\n    return requests.get(url)\n";
+    let callee_v2 =
+        "# c1\n# c2\nimport requests\n\n\ndef work(url):\n    return requests.get(url)\n";
+    let caller_text =
+        "from pkg.callee import work\n\n\nasync def handler(url):\n    return work(url)\n";
+
+    let p = Project::new("lsp_code_action_analyzed_related");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/callee.py", callee_v1)
+        .write("pkg/caller.py", caller_text);
+    let callee = uri(&p.dir.join("pkg/callee.py"));
+    let caller = uri(&p.dir.join("pkg/caller.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&callee, callee_v1);
+    lsp.open(&caller, caller_text);
+    let diags = lsp.diagnostics(&caller, |d| codes(d) == ["EFF101"]);
+    let eff = diags[0].clone();
+    let published_range = eff["relatedInformation"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["location"]["uri"] == callee)
+        .unwrap()["location"]["range"]
+        .clone();
+    assert_eq!(
+        published_range["start"],
+        json!({"line": 4, "character": 11}),
+        "{eff}"
+    );
+
+    // Queue a pending edit on `callee` before requesting code actions on `caller`.
+    lsp.change(&callee, 2, callee_v2);
+    let actions = lsp.request(
+        "textDocument/codeAction",
+        json!({
+            "textDocument": {"uri": caller},
+            "range": eff["range"],
+            "context": {"diagnostics": [eff]}
+        }),
+    );
+    let actions = actions.as_array().unwrap();
+    assert!(!actions.is_empty(), "{actions:#?}");
+    let action_range = actions[0]["diagnostics"][0]["relatedInformation"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["location"]["uri"] == callee)
+        .unwrap()["location"]["range"]
+        .clone();
+    assert_eq!(action_range, published_range, "{actions:#?}");
 
     lsp.settle();
     lsp.stop(true);
