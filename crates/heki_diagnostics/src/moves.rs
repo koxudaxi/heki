@@ -295,6 +295,8 @@ fn pass_one(
         cand_pool: Vec::new(),
         seen_caps: HashSet::new(),
         batch_heap: BinaryHeap::with_capacity(FRAME_BATCH_CAP),
+        #[cfg(test)]
+        refills: 0,
     };
     search
         .run(&mut caps, rem_exact, &mut assignment)
@@ -373,6 +375,8 @@ struct Search<'a, 'b> {
     seen_caps: HashSet<Cap>,
     /// Reusable bounded max-heap selecting the next [`FRAME_BATCH_CAP`] candidates in scan order.
     batch_heap: BinaryHeap<(u64, usize)>,
+    #[cfg(test)]
+    refills: usize,
 }
 
 /// Total upper bound on how many copies of `need` fit simultaneously across `caps`.
@@ -558,6 +562,10 @@ impl Search<'_, '_> {
                 let Some(after) = frame.refill_after else {
                     break;
                 };
+                #[cfg(test)]
+                {
+                    self.refills += 1;
+                }
                 self.cand_pool.truncate(frame.cand_start);
                 frame.cand_cursor = frame.cand_start;
                 frame.refill_after = self.fill_batch(depth, frame.rem_exact, caps, Some(after));
@@ -1268,50 +1276,64 @@ mod tests {
 
     #[test]
     fn refills_candidates_past_first_batch_on_backtrack() {
-        let mut counts = BTreeMap::new();
-        let mut groups = BaselineGroups::default();
-        let mut idx = 0usize;
-        let mut add_pool = |count: u32, exact: u32| {
-            let group = format!("g{idx:03}");
-            let key = k("old.py", &format!("p{idx:03}"));
-            counts.insert(key.clone(), tally(count, count - exact));
-            groups
-                .reasons
-                .insert(group.clone(), format!("reason for {group}"));
-            groups.of.insert(key, group);
-            idx += 1;
+        let mut caps: Vec<Cap> = (19..=26u64).map(|count| Cap { count, exact: 3 }).collect();
+        caps.push(Cap {
+            count: 27,
+            exact: 2,
+        });
+        caps.push(Cap {
+            count: 28,
+            exact: 2,
+        });
+        let mut keys: Vec<BaselineKey> = (0..2usize)
+            .map(|i| k("new.py", &format!("b{i:03}")))
+            .collect();
+        keys.extend((0..8usize).map(|i| k("new.py", &format!("c{i:03}"))));
+        let regs: Vec<Reg<'_>> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, key)| Reg {
+                key,
+                need: if i < 2 {
+                    Need {
+                        count: 17,
+                        exact: 1,
+                    }
+                } else {
+                    Need {
+                        count: 16,
+                        exact: 3,
+                    }
+                },
+                fixed: None,
+            })
+            .collect();
+        let multi: Vec<usize> = (0..regs.len()).collect();
+        let mut suffix_exact = vec![0u64; multi.len() + 1];
+        for d in (0..multi.len()).rev() {
+            suffix_exact[d] = suffix_exact[d + 1] + u64::from(regs[multi[d]].need.exact);
+        }
+        let rem_exact: u64 = caps.iter().map(|c| c.exact).sum();
+        let run_len = compute_run_lengths(&multi, &regs);
+        let mut assignment = vec![None; regs.len()];
+        let mut search = Search {
+            regs: &regs,
+            multi: &multi,
+            units: &[],
+            suffix_exact,
+            run_len,
+            steps: 0,
+            scratch: vec![Cap { count: 0, exact: 0 }; caps.len()],
+            failed: HashSet::new(),
+            cand_pool: Vec::new(),
+            seen_caps: HashSet::new(),
+            batch_heap: BinaryHeap::with_capacity(FRAME_BATCH_CAP),
+            refills: 0,
         };
 
-        for c in 27..=42u32 {
-            for e in 1..=16u32 {
-                add_pool(c, e);
-            }
-        }
-        for c in 19..=26u32 {
-            add_pool(c, 3);
-        }
-        add_pool(17, 2);
-
-        let mut current = BTreeMap::new();
-        for i in 0..256usize {
-            current.insert(k("new.py", &format!("a{i:03}")), tally(27, 26));
-        }
-        current.insert(k("new.py", "b000"), tally(17, 16));
-        for i in 0..8usize {
-            current.insert(k("new.py", &format!("c{i:03}")), tally(16, 13));
-        }
-
-        let base = RatchetBaseline {
-            counts,
-            version: BaselineVersion::V8,
-            written_by: None,
-            groups,
-            contracts: BTreeMap::new(),
-            families: Default::default(),
-        };
-        let cmp = base.compare(&current);
-        let moves = base.moves(&cmp, &current, &|_| true, &|_| true);
-        assert_all_satisfied(&base, &cmp, &moves);
+        assert!(search.run(&mut caps, rem_exact, &mut assignment));
+        assert!(search.refills > 0);
+        assert!(assignment.iter().all(Option::is_some));
     }
 
     #[test]
@@ -1403,6 +1425,7 @@ mod tests {
             cand_pool: Vec::new(),
             seen_caps: HashSet::new(),
             batch_heap: BinaryHeap::with_capacity(FRAME_BATCH_CAP),
+            refills: 0,
         };
 
         assert!(!search.run(&mut caps, rem_exact, &mut assignment));
@@ -1412,36 +1435,60 @@ mod tests {
 
     #[test]
     fn distinct_group_run_filtering_avoids_cubic_probe_cost() {
-        let mut counts = BTreeMap::new();
-        let mut groups = BaselineGroups::default();
-        let mut idx = 0usize;
-        for c in 34..=65u32 {
-            for e in 1..=32u32 {
-                let group = format!("g{idx:04}");
-                let key = k("old.py", &format!("p{idx:04}"));
-                counts.insert(key.clone(), tally(c, c - e));
-                groups
-                    .reasons
-                    .insert(group.clone(), format!("reason for {group}"));
-                groups.of.insert(key, group);
-                idx += 1;
+        let mut caps = Vec::new();
+        for c in 34..=65u64 {
+            for e in 1..=32u64 {
+                caps.push(Cap { count: c, exact: e });
             }
         }
-        let mut current = BTreeMap::new();
-        for i in 0..2usize {
-            current.insert(k("new.py", &format!("a{i}")), tally(34, 33));
-            current.insert(k("new.py", &format!("b{i}")), tally(33, 0));
+        let keys: Vec<BaselineKey> = (0..4usize).map(|i| k("new.py", &format!("r{i}"))).collect();
+        let regs: Vec<Reg<'_>> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, key)| Reg {
+                key,
+                need: if i < 2 {
+                    Need {
+                        count: 34,
+                        exact: 1,
+                    }
+                } else {
+                    Need {
+                        count: 33,
+                        exact: 33,
+                    }
+                },
+                fixed: None,
+            })
+            .collect();
+        let multi: Vec<usize> = (0..regs.len()).collect();
+        let mut suffix_exact = vec![0u64; multi.len() + 1];
+        for d in (0..multi.len()).rev() {
+            suffix_exact[d] = suffix_exact[d + 1] + u64::from(regs[multi[d]].need.exact);
         }
-        let base = RatchetBaseline {
-            counts,
-            version: BaselineVersion::V8,
-            written_by: None,
-            groups,
-            contracts: BTreeMap::new(),
-            families: Default::default(),
+        let rem_exact: u64 = caps.iter().map(|c| c.exact).sum();
+        let run_len = compute_run_lengths(&multi, &regs);
+        let mut assignment = vec![None; regs.len()];
+        let mut search = Search {
+            regs: &regs,
+            multi: &multi,
+            units: &[],
+            suffix_exact,
+            run_len,
+            steps: 0,
+            scratch: vec![Cap { count: 0, exact: 0 }; caps.len()],
+            failed: HashSet::new(),
+            cand_pool: Vec::new(),
+            seen_caps: HashSet::new(),
+            batch_heap: BinaryHeap::with_capacity(FRAME_BATCH_CAP),
+            refills: 0,
         };
-        let cmp = base.compare(&current);
-        let moves = base.moves(&cmp, &current, &|_| true, &|_| true);
-        assert_eq!(moves.len(), 2);
+
+        assert!(!search.run(&mut caps, rem_exact, &mut assignment));
+        assert!(
+            search.refills <= 256,
+            "unexpectedly high refill count: {}",
+            search.refills
+        );
     }
 }
