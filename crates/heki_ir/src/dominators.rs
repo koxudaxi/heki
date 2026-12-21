@@ -4,49 +4,29 @@
 
 use crate::BlockId;
 use crate::walk::FnShape;
+use crate::walk::dominators::{UNREACHED, immediate_dominators_unmetered, preorder_intervals};
+use smallvec::SmallVec;
 
 /// The immediate dominator of each block the entry reaches over the edges `takes` admits
-/// (`None` for the other blocks, the entry for itself), from one pass in reverse postorder. One
-/// pass is exact: in the reducible graphs Python's statements make, an edge to an earlier block
-/// goes back to a loop header that dominates the edge's source, and leaving such an edge out
-/// changes no dominator.
+/// (`None` for the other blocks, the entry for itself).
 pub fn immediate_dominators(
     shape: &FnShape<'_>,
     takes: impl Fn(BlockId, BlockId) -> bool,
 ) -> Vec<Option<BlockId>> {
-    let rpo = shape.rpo();
-    // Only blocks with a dominator are compared, and the entry reaches each of them.
-    let order = |b: BlockId| shape.rpo_index(b);
-    let mut idom: Vec<Option<BlockId>> = vec![None; shape.f.blocks.len()];
-    idom[rpo[0].0 as usize] = Some(rpo[0]);
-    let up = |b: BlockId, idom: &[Option<BlockId>]| {
-        idom[b.0 as usize].expect("a block before in reverse postorder has a dominator")
-    };
-    for &b in &rpo[1..] {
-        let mut found: Option<BlockId> = None;
+    let n = shape.f.blocks.len();
+    let mut preds: Vec<SmallVec<[u32; 2]>> = vec![SmallVec::new(); n];
+    for &b in shape.rpo() {
+        let dst = &mut preds[b.0 as usize];
         for &p in shape.preds(b) {
-            if idom[p.0 as usize].is_none() || !takes(p, b) {
-                continue;
+            if takes(p, b) {
+                dst.push(p.0);
             }
-            found = Some(match found {
-                None => p,
-                Some(mut d) => {
-                    let mut q = p;
-                    while d != q {
-                        while order(d) > order(q) {
-                            d = up(d, &idom);
-                        }
-                        while order(q) > order(d) {
-                            q = up(q, &idom);
-                        }
-                    }
-                    d
-                }
-            });
         }
-        idom[b.0 as usize] = found;
     }
-    idom
+    immediate_dominators_unmetered(&preds)
+        .into_iter()
+        .map(|d| (d != UNREACHED).then_some(BlockId(d)))
+        .collect()
 }
 
 /// The dominator tree of a function over all its edges, normal and exception ones, numbered
@@ -70,29 +50,14 @@ impl DominatorTree {
     /// [`Self::of`] over the edges `takes` admits: a block only the other edges lead to
     /// dominates nothing and has no dominator.
     pub fn over(shape: &FnShape<'_>, takes: impl Fn(BlockId, BlockId) -> bool) -> Self {
-        let f = shape.f;
         let idom = immediate_dominators(shape, takes);
-        let mut children = vec![Vec::new(); f.blocks.len()];
-        for (b, d) in idom.iter().enumerate() {
-            if let Some(d) = d.filter(|d| d.0 as usize != b) {
-                children[d.0 as usize].push(BlockId(b as u32));
-            }
-        }
-        let mut subtree = vec![None; f.blocks.len()];
-        let mut next = 0u32;
-        // (block, whether its subtree is numbered)
-        let mut stack = vec![(f.blocks[0].id, false)];
-        while let Some((b, done)) = stack.pop() {
-            let slot = &mut subtree[b.0 as usize];
-            if done {
-                *slot = slot.map(|(start, _)| (start, next));
-                continue;
-            }
-            *slot = Some((next, next));
-            next += 1;
-            stack.push((b, true));
-            stack.extend(children[b.0 as usize].iter().map(|c| (*c, false)));
-        }
+        let raw: Vec<u32> = idom.iter().map(|d| d.map_or(UNREACHED, |b| b.0)).collect();
+        let (preorder, size) = preorder_intervals(&raw);
+        let subtree = preorder
+            .into_iter()
+            .zip(size)
+            .map(|(start, len)| (start != UNREACHED).then_some((start, start + len)))
+            .collect();
         Self { idom, subtree }
     }
 

@@ -159,11 +159,6 @@ KNOWN_OVER: dict[tuple[str, str], str] = {
 # (family, placement). The list only shrinks: a listed shape that does neither fails the gate.
 KNOWN_STEPS: dict[tuple[str, str], str] = {
     **{
-        ("isinstance_continue", p): "the path facts of a loop header with many `continue`s "
-        "(`Extractor::path_facts`, module bindings) grow quadratically and spend their budget"
-        for p in PLACED
-    },
-    **{
         ("returned_merge_chain", p): "each argument may be the result of every call before it: "
         "the roots of the merged values (`consumption::IterFlow`) grow quadratically and spend "
         "their budget"

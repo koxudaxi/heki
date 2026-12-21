@@ -115,7 +115,6 @@ heki_ir::builder::ModuleLowerer::lower_function_body  W1  AST lowering, bounded 
 heki_ir::builder::accumulating_updates  W2  worklist: reach, Closure, or fixpoint
 heki_ir::builder::collect_expr_bindings  W1  AST lowering, bounded by the IR unit budget
 heki_ir::builder::reaches_var  W2  worklist: reach, Closure, or fixpoint
-heki_ir::dominators::DominatorTree::over  W2  numbers the tree FnShape keeps, each block once
 heki_ir::facts::FnIndex::caps_on_the_way  W1  recursion (through FnIndex::implied_caps): Memo or Closure
 heki_ir::facts::FnIndex::const_int_depth  W1  recursion (calls itself): Memo or Closure
 heki_ir::facts::FnIndex::constructed  W1  recursion (through FnIndex::container_bound_nested, FnIndex::decide_bound, FnIndex::display_at and 13 more): Memo or Closure

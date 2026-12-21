@@ -9,18 +9,53 @@
 //! to the target takes, from each module on, the first step one nearer. Each module is reached
 //! once per target instead of once per importer.
 //!
+//! When the reach-table budget runs out partway through the targets, the completed targets are
+//! kept and a single backwards BFS from the remaining targets marks which nodes can reach any
+//! incomplete target (`reaches_incomplete`); only importers that can reach an incomplete target
+//! fall back to a per-importer walk.
+//!
+//! For `reach = "import-time"`, each completed target also builds a split-site reversed graph
+//! over the nodes reaching that target and computes its post-dominator tree once via
+//! [`heki_ir::walk::dominators::immediate_dominators`], giving the cut site nearest the target
+//! in O(1) for every importer none of whose strict parent packages can reach the target.
+//!
 //! A walk never enters a module holding its importer: the importer's packages run before it. The
 //! distances here are of the chains through no module holding every importer. A chain read off
 //! them that enters a package of the importer (or the importer itself) is no chain of the
 //! importer's walk, which may then find a longer one: that importer walks on its own.
 
-use super::{Findings, Hop, ImportContracts, Reach, Run, walks_imports};
+use super::{
+    CutChanges, Findings, Hop, ImportContracts, Reach, Run, cut_changes, cut_help, walks_imports,
+};
 use crate::{CheckContext, RuleConfigError};
-use heki_effect::imports::{ImportGraph, ModuleRef};
+use heki_effect::imports::{ImportGraph, ModuleRef, Timing};
 use heki_env::{EntryPlace, contract_label};
-use heki_ir::walk::{Budget, Visit, reach_breadth_first};
+use heki_ir::walk::dominators::{UNREACHED, immediate_dominators};
+use heki_ir::walk::{Answer, Budget, Visit, reach_breadth_first};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+
+/// A modifiable cut site (`(module_id, site_index)`) together with how it can change.
+type ChosenCut = ((u32, usize), CutChanges);
+
+/// Precomputed best modifiable cut site for every module reaching one completed target `t`
+/// under `reach = "import-time"`.
+struct TargetCuts {
+    /// For every node `k` in `R(t)`, the cut site nearest the target that can change (if any).
+    /// Key presence also answers `k ∈ R(t)` in O(1).
+    best: FxHashMap<u32, Option<ChosenCut>>,
+}
+
+impl TargetCuts {
+    fn contains(&self, node: u32) -> bool {
+        self.best.contains_key(&node)
+    }
+
+    fn best_cut(&self, node: u32) -> Option<ChosenCut> {
+        self.best.get(&node).copied().flatten()
+    }
+}
 
 /// What the walks from the importers of one contract share ([`Run::judge_walks`]).
 pub(super) struct SharedWalk {
@@ -29,10 +64,14 @@ pub(super) struct SharedWalk {
     node_of: FxHashMap<ModuleRef, u32>,
     /// By node, the steps out of it ([`Run::steps`]), into no module holding every importer.
     steps: Vec<Vec<(Hop, u32)>>,
-    /// The nodes the walk past an importer's own imports reports ([`Run::breaks_past`]).
+    /// The completed target nodes ([`Run::breaks_past`]), ascending by node id.
     targets: Vec<u32>,
-    /// By node, each target it leads to, by target.
+    /// By node, each completed target it leads to, ascending by target index.
     toward: Vec<Vec<Toward>>,
+    /// By node, whether any path leads to a target whose backwards walk did not complete.
+    reaches_incomplete: Vec<bool>,
+    /// For `reach = "import-time"`, per completed target, its precomputed post-dominator cuts.
+    target_cuts: Vec<Option<TargetCuts>>,
 }
 
 /// A target a node leads to ([`SharedWalk::toward`]).
@@ -49,8 +88,12 @@ struct Toward {
 impl SharedWalk {
     /// The walks of contract `c` in `run` from every module the contract judges, whatever modules
     /// a check reports on, so that `heki check` and the language server read the same answers.
-    /// `None` when they take more than `budget`: then each importer walks on its own.
-    pub(super) fn of(run: &Run<'_, '_, '_>, c: usize, budget: &Budget) -> Option<Self> {
+    pub(super) fn of(
+        run: &Run<'_, '_, '_>,
+        c: usize,
+        budget: &Budget,
+        cut_budget: Option<&Budget>,
+    ) -> Self {
         let graph = run.graph;
         let holders = run.holders(c);
         let importers = (0..graph.module_count())
@@ -58,7 +101,7 @@ impl SharedWalk {
             .filter(|&m| run.contracts.judging(graph.name(m)).contains(&c));
         let mut nodes = Vec::new();
         let mut listed: Vec<Vec<(Hop, ModuleRef)>> = Vec::new();
-        let forward = reach_breadth_first::<_, ()>(
+        let _ = reach_breadth_first::<_, ()>(
             budget,
             importers,
             |k, next| {
@@ -75,7 +118,6 @@ impl SharedWalk {
         let node_of: FxHashMap<ModuleRef, u32> = (nodes.iter().enumerate())
             .map(|(i, &k)| (k, i as u32))
             .collect();
-        // Every module a step enters is a node, unless the walk ran past its budget.
         let steps: Vec<Vec<(Hop, u32)>> = (listed.into_iter())
             .map(|steps| {
                 (steps.into_iter())
@@ -86,51 +128,69 @@ impl SharedWalk {
         // By node, the nodes with a step into it, each with the place of its first such step: a
         // module importing another in many places lists it once.
         let mut listing: Vec<Vec<(u32, u32)>> = vec![Vec::new(); nodes.len()];
+        let want_cuts =
+            cut_budget.is_some() && run.contracts.contracts[c].reach == Reach::ImportTime;
+        // For `reach = "import-time"`, every distinct `(from_node, site_index)` entering each
+        // node, so split-site post-dominator graphs only visit edges inside `R(t)`.
+        let mut listing_sites: Vec<Vec<(u32, usize)>> = if want_cuts {
+            vec![Vec::new(); nodes.len()]
+        } else {
+            Vec::new()
+        };
         for (k, steps) in steps.iter().enumerate() {
-            for (i, &(_, w)) in steps.iter().enumerate() {
+            for (i, &(hop, w)) in steps.iter().enumerate() {
                 let before = &mut listing[w as usize];
                 if before.last().is_none_or(|&(p, _)| p as usize != k) {
                     before.push((k as u32, i as u32));
                 }
+                if want_cuts {
+                    let sites = &mut listing_sites[w as usize];
+                    let entry = (k as u32, hop.site);
+                    if sites.last() != Some(&entry) {
+                        sites.push(entry);
+                    }
+                }
             }
         }
-        let targets: Vec<u32> = (0..nodes.len() as u32)
+        let mut targets: Vec<u32> = (0..nodes.len() as u32)
             .filter(|&k| {
                 let k = nodes[k as usize];
                 !holders.of_every(k) && run.breaks_past(c, k)
             })
             .collect();
         let mut toward: Vec<Vec<Toward>> = vec![Vec::new(); nodes.len()];
+        let mut target_cuts: Vec<Option<TargetCuts>> = Vec::new();
         // By node, its distance to the target walked from and the place of its first step one
-        // nearer, until the next target. Every node one step farther is found from the nodes
-        // before it, all of which the walk takes first.
+        // nearer, until the next target.
         let mut distance: Vec<(u32, u32)> = vec![(u32::MAX, u32::MAX); nodes.len()];
         let mut touched: Vec<u32> = Vec::new();
-        // A walk past the budget leaves some module without its distances: each importer then
-        // walks on its own.
-        let mut open = forward.is_open();
+        let mut pending: Vec<(u32, Toward)> = Vec::new();
+        let mut local_of: Vec<u32> = if want_cuts {
+            vec![UNREACHED; nodes.len()]
+        } else {
+            Vec::new()
+        };
+        let mut completed = 0usize;
         for (t, &target) in targets.iter().enumerate() {
-            if open {
-                break;
-            }
             touched
                 .drain(..)
                 .for_each(|k| distance[k as usize] = (u32::MAX, u32::MAX));
+            pending.clear();
             distance[target as usize] = (0, u32::MAX);
             touched.push(target);
-            open = reach_breadth_first::<_, ()>(
+            let open = reach_breadth_first::<_, ()>(
                 budget,
                 [target],
                 |k, next| {
                     let (at, step) = distance[k as usize];
-                    let target = t as u32;
-                    toward[k as usize].push(Toward {
-                        target,
-                        distance: at,
-                        step,
-                    });
-                    // The walk back takes a step for each module listing this one, too, and
-                    // stops past its budget.
+                    pending.push((
+                        k,
+                        Toward {
+                            target: t as u32,
+                            distance: at,
+                            step,
+                        },
+                    ));
                     for &(p, i) in (listing[k as usize].iter()).take_while(|_| budget.take(1)) {
                         let (d, first) = &mut distance[p as usize];
                         if *d == u32::MAX {
@@ -146,17 +206,58 @@ impl SharedWalk {
             )
             .is_open()
                 || budget.spent();
+            if open {
+                pending.clear();
+                break;
+            }
+            for (k, entry) in pending.drain(..) {
+                toward[k as usize].push(entry);
+            }
+            if want_cuts {
+                let cut_budget = cut_budget.expect("want_cuts requires cut_budget");
+                target_cuts.push(build_target_cuts(
+                    run,
+                    &nodes,
+                    &listing_sites,
+                    target,
+                    &touched,
+                    &mut local_of,
+                    cut_budget,
+                ));
+            }
+            completed = t + 1;
         }
-        if open {
-            return None;
+        // One multi-source backwards BFS from any incomplete targets identifies which importers
+        // must fall back to per-importer walks; all other importers still use the completed
+        // reach tables.
+        let mut reaches_incomplete = vec![false; nodes.len()];
+        if completed < targets.len() {
+            let mut queue: VecDeque<u32> = VecDeque::new();
+            for &t in &targets[completed..] {
+                if !reaches_incomplete[t as usize] {
+                    reaches_incomplete[t as usize] = true;
+                    queue.push_back(t);
+                }
+            }
+            while let Some(k) = queue.pop_front() {
+                for &(p, _) in &listing[k as usize] {
+                    if !reaches_incomplete[p as usize] {
+                        reaches_incomplete[p as usize] = true;
+                        queue.push_back(p);
+                    }
+                }
+            }
         }
-        Some(Self {
+        targets.truncate(completed);
+        Self {
             nodes,
             node_of,
             steps,
             targets,
             toward,
-        })
+            reaches_incomplete,
+            target_cuts,
+        }
     }
 
     /// What node `k` knows of target `t`, when it leads there.
@@ -166,6 +267,47 @@ impl SharedWalk {
             .binary_search_by_key(&t, |toward| toward.target)
             .ok()?;
         Some(found[at])
+    }
+
+    /// Precomputed cut help for importer `m` reaching `module` along `hops` under
+    /// `reach = "import-time"`.
+    ///
+    /// Returns `Some(help)` when the shared post-dominator table decides the cut (including
+    /// `Some(None)` when no modifiable cut exists), or `None` when the caller must fall back
+    /// to `run.cut` (a strict parent package of `m` is in `R(t)`, the target has no cut table,
+    /// or `module` is not a shared target).
+    pub(super) fn cut_for(
+        &self,
+        run: &Run<'_, '_, '_>,
+        c: usize,
+        m: u32,
+        module: ModuleRef,
+        hops: &[(Hop, ModuleRef)],
+    ) -> Option<Option<String>> {
+        if run.contracts.contracts[c].reach != Reach::ImportTime {
+            return Some(None);
+        }
+        let target_node = *self.node_of.get(&module)?;
+        let t = self.targets.binary_search(&target_node).ok()?;
+        let tc = self.target_cuts.get(t)?.as_ref()?;
+        let graph = run.graph;
+        let importer_ref = ModuleRef::Project(m);
+        // If any strict parent package of `m` can reach `target`, removing it for `m`'s own walk
+        // could expose a cut that is not a cut in `R(t)`: fall back to `run.cut`.
+        for h in graph.parents(importer_ref) {
+            if self.node_of.get(&h).is_some_and(|&hn| tc.contains(hn)) {
+                return None;
+            }
+        }
+        let start = *self.node_of.get(&importer_ref)?;
+        let Some(chosen) = tc.best_cut(start) else {
+            return Some(None);
+        };
+        let reported = (m, hops.first()?.0.site);
+        let importer = graph.name(importer_ref);
+        let reached = graph.name(module);
+        let what = format!("chain of imports from `{importer}` to `{reached}`");
+        Some(Some(cut_help(graph, chosen, reported, &what)))
     }
 
     /// Judge contract `c` in `run` on the importer `m` as its walk ([`Run::walk`]) does, its
@@ -186,6 +328,9 @@ impl SharedWalk {
         let importer = ModuleRef::Project(m);
         let held = |k: u32| graph.holds(self.nodes[k as usize], m);
         let start = self.node_of[&importer];
+        if self.reaches_incomplete[start as usize] {
+            return run.walk(c, m, budget, findings);
+        }
         // The importer's first step into each module, with its place in the list: what its own
         // walk takes first.
         let mut listed: FxHashSet<u32> = FxHashSet::default();
@@ -226,7 +371,7 @@ impl SharedWalk {
                 continue;
             }
             let Some(chain) = self.chain(own[o], (t, distance), &held, &mut passed) else {
-                return run.walk(c, m, budget, None, findings);
+                return run.walk(c, m, budget, findings);
             };
             reached.push(chain);
         }
@@ -235,9 +380,9 @@ impl SharedWalk {
         if !budget.take(1 + passed.len()) {
             return false;
         }
-        if matches!(findings, Findings::Skipped) {
+        let Findings::Reported(cut_budget) = findings else {
             return true;
-        }
+        };
         // In the order the walk reaches them.
         reached.sort_by(|a, b| (a.distance, &a.places).cmp(&(b.distance, &b.places)));
         let order: Vec<ModuleRef> = std::iter::once(importer)
@@ -249,7 +394,14 @@ impl SharedWalk {
         let hops_to = |module: ModuleRef| hops.get(&module).map_or(Vec::new(), |h| h.to_vec());
         let listed_by_m =
             |module: ModuleRef| (self.node_of.get(&module)).is_some_and(|k| listed.contains(k));
-        run.report_reached(c, m, &order, (&listed_by_m, &hops_to), findings);
+        run.report_reached(
+            c,
+            m,
+            &order,
+            (&listed_by_m, &hops_to),
+            cut_budget,
+            Some(self),
+        );
         true
     }
 
@@ -289,6 +441,107 @@ impl SharedWalk {
             hops,
         })
     }
+}
+
+/// Build the split-site reversed graph `R_rev(target)` over `touched` (`R(target)`) and compute
+/// `best_cut[node]` in one top-down pass over its post-dominator tree.
+fn build_target_cuts(
+    run: &Run<'_, '_, '_>,
+    nodes: &[ModuleRef],
+    listing_sites: &[Vec<(u32, usize)>],
+    target: u32,
+    touched: &[u32],
+    local_of: &mut [u32],
+    cut_budget: &Budget,
+) -> Option<TargetCuts> {
+    if cut_budget.spent() {
+        return None;
+    }
+    let num_mods = touched.len();
+    debug_assert_eq!(touched.first().copied(), Some(target));
+    for (idx, &k) in touched.iter().enumerate() {
+        local_of[k as usize] = idx as u32;
+    }
+
+    let mut preds: Vec<Vec<u32>> = vec![Vec::new(); num_mods];
+    let mut site_map: FxHashMap<(u32, usize), u32> = FxHashMap::default();
+    let mut site_nodes: Vec<(u32, usize)> = Vec::new();
+
+    for (w_local, &w_global) in touched.iter().enumerate() {
+        for &(u_global, site_idx) in &listing_sites[w_global as usize] {
+            if u_global == target {
+                continue;
+            }
+            let u_local = local_of[u_global as usize];
+            debug_assert_ne!(u_local, UNREACHED);
+            let s_id = *site_map.entry((u_local, site_idx)).or_insert_with(|| {
+                let id = preds.len() as u32;
+                preds.push(Vec::new());
+                site_nodes.push((u_global, site_idx));
+                // Forward `u -> s(u, j)` reverses to `s(u, j) -> u`.
+                preds[u_local as usize].push(id);
+                id
+            });
+            // Forward `s(u, j) -> w` reverses to `w -> s(u, j)`.
+            preds[s_id as usize].push(w_local as u32);
+        }
+    }
+
+    for &k in touched {
+        local_of[k as usize] = UNREACHED;
+    }
+
+    // `Answer::Open` means the cut budget ran out: omit precomputed cuts for this target so the
+    // caller falls back to reporting without a cut suggestion.
+    let Answer::Known(idom) = immediate_dominators(&preds, cut_budget) else {
+        return None;
+    };
+    let total = idom.len();
+    let mut first_child = vec![UNREACHED; total];
+    let mut next_sibling = vec![UNREACHED; total];
+    for (x, &parent) in idom.iter().enumerate().skip(1) {
+        if parent != UNREACHED && parent as usize != x {
+            next_sibling[x] = first_child[parent as usize];
+            first_child[parent as usize] = x as u32;
+        }
+    }
+
+    // Top-down pass over the post-dominator tree rooted at `0` (`target`): the first modifiable
+    // site node on the path from `target` down to `node` is the cut nearest the target.
+    let graph = run.graph;
+    let mut best_local: Vec<Option<ChosenCut>> = vec![None; total];
+    let mut stack: Vec<u32> = Vec::with_capacity(total.min(64));
+    stack.push(0);
+    while let Some(parent) = stack.pop() {
+        let inherited = best_local[parent as usize];
+        let mut child = first_child[parent as usize];
+        while child != UNREACHED {
+            let c_idx = child as usize;
+            best_local[c_idx] = inherited.or_else(|| {
+                if c_idx >= num_mods {
+                    let (u_global, site_idx) = site_nodes[c_idx - num_mods];
+                    let u_proj = nodes[u_global as usize]
+                        .project()
+                        .expect("only project modules have import sites");
+                    let (site, _) = &graph.sites(u_proj).expect("a cut is at a site")[site_idx];
+                    let elsewhere =
+                        (site.binds.as_deref()).and_then(|name| graph.read_elsewhere(u_proj, name));
+                    cut_changes(run.cx, site, elsewhere, |t| t == Timing::Body)
+                        .map(|changes| ((u_proj, site_idx), changes))
+                } else {
+                    None
+                }
+            });
+            stack.push(child);
+            child = next_sibling[c_idx];
+        }
+    }
+
+    let mut best = FxHashMap::with_capacity_and_hasher(num_mods, Default::default());
+    for (idx, &k) in touched.iter().enumerate() {
+        best.insert(k, best_local[idx]);
+    }
+    Some(TargetCuts { best })
 }
 
 /// A module the walk from an importer reaches that it judges ([`SharedWalk::judge`]).
@@ -360,7 +613,7 @@ pub(crate) fn unjudged_importers(
         if contract.reach == Reach::Statement {
             continue;
         }
-        let (judged, left) = run.judge_walks(c, end, &|_| false);
+        let (judged, left) = run.judge_walks(c, end, &|_| false, false);
         if left.is_empty() {
             continue;
         }
