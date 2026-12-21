@@ -244,8 +244,18 @@ impl ProjectIndex {
         follow_unstarted_workers: bool,
         own: impl Fn(&FuncKey) -> bool,
     ) -> FxHashSet<FuncKey> {
+        let (out, _) = self.reaching_closure(owner, follow_unstarted_workers, own);
+        out
+    }
+
+    fn reaching_closure<'i>(
+        &'i self,
+        owner: &'static str,
+        follow_unstarted_workers: bool,
+        own: impl Fn(&FuncKey) -> bool,
+    ) -> (FxHashSet<FuncKey>, Closure<(&'i FuncKey, Facts), bool>) {
         let mut calls = self.calls_by_caller();
-        let closure: Closure<(&FuncKey, Facts), bool> = Closure::new();
+        let closure: Closure<(&'i FuncKey, Facts), bool> = Closure::new();
         let budget = Budget::unmetered(owner);
         let holds = |(func, facts): (&FuncKey, Facts)| facts == self.own_facts(func) && own(func);
         let mut out = FxHashSet::default();
@@ -265,7 +275,7 @@ impl ProjectIndex {
                 }
             }
         }
-        out
+        (out, closure)
     }
 
     /// The facts the calls of `func`'s own body run in: its body, or, for a generator
@@ -667,10 +677,17 @@ impl ProjectIndex {
                 record(&key.0, &key.1);
             }
         }
-        let reached = self.functions_reaching_with("boundary source root reach", false, |func| {
-            starts.contains(func)
-        });
-        // Preserve class-body owners of module-level calls that transitively reach changed callees.
+        let (reached, closure) =
+            self.reaching_closure("boundary source root reach", false, |func| {
+                starts.contains(func)
+            });
+        // Preserve class-body owners of module-level calls whose delivered `(callee, facts)`
+        // state reaches a changed site (using cached answers from the walk above).
+        let mut calls = self.calls_by_caller();
+        let budget = Budget::unmetered("boundary source root class owners");
+        let holds = |(func, facts): (&FuncKey, Facts)| {
+            facts == self.own_facts(func) && starts.contains(func)
+        };
         for func in &reached {
             if func.qualname != "<module>" {
                 continue;
@@ -688,9 +705,15 @@ impl ProjectIndex {
                 }
                 let owner = class_spans.owner_at(&site.caller, site.span);
                 if owner != &site.caller
-                    && self
-                        .handed_on(site, Facts::Body)
-                        .any(|(callee, _)| reached.contains(callee))
+                    && self.handed_on(site, Facts::Body).any(|state| {
+                        closure.ask(&budget, state, holds, |(f, facts), next| {
+                            for s in calls.of(f) {
+                                if !s.worker_unstarted {
+                                    next.extend(self.handed_on(s, facts));
+                                }
+                            }
+                        }) == Answer::Known(Rc::new(true))
+                    })
                 {
                     changed_owners.push(owner.clone());
                 }

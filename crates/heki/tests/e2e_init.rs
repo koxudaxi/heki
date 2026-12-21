@@ -3235,3 +3235,28 @@ fn direct_unstarted_worker_does_not_force_src_on_contracts_high() {
     assert!(config.contains("# src = [\"backend\"]"), "{config}");
     assert_eq!(concise(&p).0, 0);
 }
+
+#[test]
+fn class_body_generator_factory_keeps_required_src_on_contracts_high() {
+    let p = Project::new("init_class_body_gen_factory_src");
+    p.write("backend/models.py", "VALUE = 1\n");
+    p.write(
+        "backend/main.py",
+        "from models import VALUE\n\n\ndef read() -> int:\n    return VALUE\n",
+    );
+    p.write(
+        "helper.py",
+        "import importlib\n\n\ndef gen():\n    yield importlib.import_module(\"models\")\n\n\n\
+         def fetch():\n    return gen()\n",
+    );
+    p.write(
+        "pricing.py",
+        "import os\nfrom helper import fetch\n\nX = os.getenv(\"MODE\", \"\")\n\n\n\
+         class A:\n    model = list(fetch())\n\n\n\
+         def price_0() -> int:\n    return 0\n\n\ndef price_1() -> int:\n    return 1\n\n\n\
+         def price_2() -> int:\n    return 2\n\n\nasync def serve() -> int:\n    return price_0()\n",
+    );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high", "--no-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(concise(&p).0, 0, "{}", p.read("heki.toml"));
+}

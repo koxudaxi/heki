@@ -640,11 +640,8 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
             decls_before.as_ref().unwrap_or(&decls).decls(),
             decls.decls(),
         ) || (!reaching_renamed.is_empty()
-            && ((!cfg.effect_boundaries.is_empty()
-                && crate::contracts::boundary_reaches(cfg, decls.decls(), &reaching_renamed))
-                || !cfg.write_owners.is_empty()
-                || !cfg.read_owners.is_empty()
-                || !cfg.call_owners.is_empty()))
+            && !cfg.effect_boundaries.is_empty()
+            && crate::contracts::boundary_reaches(cfg, decls.decls(), &reaching_renamed))
     };
     let additions = block::Additions {
         src,

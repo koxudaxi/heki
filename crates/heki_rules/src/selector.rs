@@ -475,6 +475,7 @@ pub(crate) struct FunctionSelector {
     literal_excludes: FxHashSet<String>,
     /// Top-level `exclude` node indices not covered by `literal_excludes`.
     other_excludes: Vec<usize>,
+    literal_nodes: FxHashSet<usize>,
     nodes: Vec<FunctionNode>,
     /// The table is an entry of `scopes` or of a list of code ([`Self::covering_nested`]): it
     /// and its `exclude` entries select the code nested in what they select, as a scope pattern
@@ -799,6 +800,7 @@ impl FunctionSelector {
         let exclude = function_excluded(table, context, &mut nodes)?;
         let mut literal_excludes = FxHashSet::default();
         let mut other_excludes = Vec::new();
+        let mut literal_nodes = FxHashSet::default();
         for (text, idx) in &exclude {
             if matches!(
                 &nodes[*idx],
@@ -809,6 +811,7 @@ impl FunctionSelector {
             ) && crate::names_module_literally(text)
             {
                 literal_excludes.insert(text.clone());
+                literal_nodes.insert(*idx);
             } else {
                 other_excludes.push(*idx);
             }
@@ -818,6 +821,7 @@ impl FunctionSelector {
             exclude,
             literal_excludes,
             other_excludes,
+            literal_nodes,
             nodes,
             nested: false,
         })
@@ -924,8 +928,11 @@ impl FunctionSelector {
             module: module.to_owned(),
             qualname: key.qualname.clone(),
         });
-        let mut judged: Vec<bool> = Vec::with_capacity(self.nodes.len());
+        let mut judged: Vec<bool> = vec![false; self.nodes.len()];
         for (i, node) in self.nodes.iter().enumerate() {
+            if self.literal_nodes.contains(&i) {
+                continue;
+            }
             let named = match &node.selects {
                 FunctionSelects::Pattern(m) => {
                     let k = pattern_key.as_ref().unwrap_or(key);
@@ -940,7 +947,7 @@ impl FunctionSelector {
                     self.within(key, |k| keys.hold_as(project, k, module, node_refs))
                 }
             };
-            judged.push(named && !node.exclude.iter().any(|(_, e)| judged[*e]));
+            judged[i] = named && !node.exclude.iter().any(|(_, e)| judged[*e]);
         }
         !self.other_excludes.iter().any(|&e| judged[e])
     }
