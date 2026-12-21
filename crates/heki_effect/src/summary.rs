@@ -1878,20 +1878,15 @@ struct Extractor<'a> {
     phis: OnceCell<FxHashMap<VarId, (BlockId, &'a PhiNode)>>,
     /// The function's integer constants (`capacity`), built on first use.
     ints: OnceCell<heki_ir::FnIndex<'a>>,
-    /// What the queue capacity walks of the function's values found so far.
+    /// Queue capacity walks of the function's values.
     capacity_walks: RefCell<capacity::Walks>,
+    /// Cached DDL-statement classification per IR variable.
+    ddl_cache: RefCell<FxHashMap<VarId, bool>>,
     named_capacities: Option<&'a RefCell<capacity::NamedCapacityCollector>>,
-    /// The loops around each block.
     around: OnceCell<Vec<Vec<&'a NaturalLoop>>>,
-    /// The positions where the function certainly holds a lock ([`Self::lock_held_at`]).
     lock_held: OnceCell<FxHashSet<Position>>,
-    /// Where the function certainly holds thread locks (`EFF117`, [`Self::thread_lock_points`]).
     thread_locks: OnceCell<guarded::LockPoints>,
-    /// The steps of the reads of the threads the function makes ([`guarded::one_thread`]),
-    /// shared by all of them.
     one_thread_steps: OnceCell<Budget>,
-    /// The values the function's calls making one thread object give (`EFF117`,
-    /// [`guarded::object_starts`]).
     thread_objects: Vec<VarId>,
     /// Where the function runs shielded from cancellation (`EFF118`, [`Self::shield_here`]).
     shields: OnceCell<cancellation::ShieldPoints>,
@@ -2567,6 +2562,7 @@ impl<'a> Extractor<'a> {
             named_capacities: None,
             around: OnceCell::new(),
             lock_blocks: std::collections::BTreeMap::new(),
+            ddl_cache: RefCell::new(FxHashMap::default()),
             takes_on_every_return: FxHashSet::default(),
             lock_held: OnceCell::new(),
             thread_locks: OnceCell::new(),
@@ -13135,8 +13131,8 @@ impl<'a> Extractor<'a> {
             // one through an instance of it is.
             (call.constructs.as_deref())
                 .or_else(|| call.recv.as_ref()?.typed_instance.as_deref())
-                .or_else(|| call.recv_var.and_then(|v| self.project_class_var(v)))
-                .or(protocol.as_deref())?
+                .or(protocol.as_deref())
+                .or_else(|| call.recv_var.and_then(|v| self.project_class_var(v)))?
         };
         // The class of a method among the callees, as `(module, class qualname)`.
         fn class_of<'b>(project: &ProjectDecls, bc: &'b BoundCallee) -> Option<(&'b str, &'b str)> {
@@ -16216,7 +16212,7 @@ impl<'a> Extractor<'a> {
         };
         let complete = own && self.targets_complete();
         let one_of = own && self.one_of.is_some();
-        let mut unconditional = if self.opt_in.must_effects && (complete || one_of) {
+        let unconditional = if self.opt_in.must_effects && (complete || one_of) {
             self.unconditional(entry, case, passed, &effects)
         } else {
             0
@@ -16226,12 +16222,14 @@ impl<'a> Extractor<'a> {
         } else {
             Vec::new()
         };
+        // Keep `unconditional` for direct calls; guard propagated summary with `NotDdl`.
+        let mut summary_unconditional = unconditional;
         if let Some(param) = self.sql_statement_param(&symbol, args, &effects) {
             self.apply_sql_param_guards(
                 param,
                 complete,
                 &mut by_value,
-                &mut unconditional,
+                &mut summary_unconditional,
                 &mut given,
             );
         }
@@ -16281,7 +16279,7 @@ impl<'a> Extractor<'a> {
         let must: Vec<ExecEffectKind> = effects
             .iter()
             .copied()
-            .filter(|e| complete && unconditional & crate::effect_bit(*e) != 0)
+            .filter(|e| complete && summary_unconditional & crate::effect_bit(*e) != 0)
             .collect();
         let hop =
             (!must.is_empty() || !given.is_empty()).then(|| Arc::new(self.hop(api.clone(), span)));

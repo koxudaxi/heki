@@ -962,8 +962,7 @@ impl Workspace {
             }
         }
         // The options of the rules (contract targets and patterns) are read by every check, and
-        // an invalid one fails them all: the workspace fails to load, as `heki check` fails
-        // before it reports anything.
+        // Validate contracts over the whole index up front, as `heki check` does.
         let project_shared = ProjectShared::default();
         let extras = CheckExtras {
             soundness_kb: &env.soundness_kb,
@@ -972,7 +971,7 @@ impl Workspace {
             decls: Some(decls.completed()),
             project_patches_builtins: Some(false),
             texts: Some(texts),
-            open_premises: true,
+            open_premises: false,
             layout: ProjectLayout {
                 root: &env.root,
                 modules: &env.layout,
@@ -981,9 +980,8 @@ impl Workspace {
             allowance_uses: None,
             project_shared: Some(&project_shared),
             sites: None,
+            must_explainer: None,
         };
-        // The check over no file judges the rules over the whole index, which the first checks
-        // of files take.
         check_project(&[], &env.cfg, &env.kb, &index, &selection, &extras)
             .map_err(EngineError::Rules)?;
         let completed = decls.completed();
@@ -1458,27 +1456,27 @@ impl Workspace {
         )
     }
 
-    /// Diagnostics of one parsed file against the current index and, as `heki check` reports
-    /// them, against the Ratchet baseline; records which other files they point into and what
-    /// the check read of the declarations.
+    /// Diagnostics of one parsed file against the current index and baseline.
     fn check(&mut self, parsed: &ParsedFile, texts: &RunTexts<'_>) -> Vec<Diagnostic> {
-        let checked = self.checked(parsed, texts, None);
+        let checked = self.checked(parsed, texts, (None, None));
         self.take_check(&parsed.path, checked).0
     }
 
-    /// What [`Self::check`] finds against the current state, without changing it: files are
-    /// checked side by side, sharing the site tables of the state when given
-    /// ([`Self::shared_sites`]).
+    /// Parallel-safe check of `parsed` against the current state, sharing `sites` / `explainer`.
     fn checked(
         &self,
         parsed: &ParsedFile,
         texts: &RunTexts<'_>,
-        sites: Option<&SharedSites<'_>>,
+        (sites, must_explainer): (
+            Option<&SharedSites<'_>>,
+            Option<&heki_effect::MustExplainer<'_>>,
+        ),
     ) -> Checked {
         let unit = parsed.unit();
         self.judge_shared(std::slice::from_ref(&unit), texts);
         let extras = CheckExtras {
             sites,
+            must_explainer,
             ..self.check_extras(texts)
         };
         let (checked, reads) = self.decls.completed().record(|| {
@@ -1526,50 +1524,40 @@ impl Workspace {
         }
     }
 
-    /// Keep what a check of the file at `path` found, and give its diagnostics as
-    /// [`Self::check`] does, and the heuristic reports it withheld.
+    /// Keep what a check of `path` found and return its shown and withheld diagnostics.
     fn take_check(&mut self, path: &Path, checked: Checked) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
-        let Checked {
-            diags,
-            reads,
-            chains,
-            examples,
-            withheld,
-            shown,
-            failure,
-        } = checked;
-        if chains {
-            self.chain_reports.insert(path.to_path_buf());
-        } else {
-            self.chain_reports.remove(path);
-        }
-        if examples {
-            self.example_reports.insert(path.to_path_buf());
-        } else {
-            self.example_reports.remove(path);
+        for (set, flag) in [
+            (&mut self.chain_reports, checked.chains),
+            (&mut self.example_reports, checked.examples),
+        ] {
+            if flag {
+                set.insert(path.to_path_buf());
+            } else {
+                set.remove(path);
+            }
         }
         // Most files withhold nothing: they keep no entry.
-        if withheld.is_empty() {
+        if checked.withheld.is_empty() {
             self.withheld.remove(path);
         } else {
             self.withheld
-                .insert(path.to_path_buf(), FoldedCount::of(&withheld));
+                .insert(path.to_path_buf(), FoldedCount::of(&checked.withheld));
         }
         if let Some(kept) = &mut self.baseline_withheld {
-            if withheld.is_empty() {
+            if checked.withheld.is_empty() {
                 kept.remove(path);
             } else {
-                kept.insert(path.to_path_buf(), withheld.clone());
+                kept.insert(path.to_path_buf(), checked.withheld.clone());
             }
         }
-        self.shown.insert(path.to_path_buf(), shown);
-        self.check_reads.insert(path.to_path_buf(), reads);
-        if let Some(e) = failure {
+        self.shown.insert(path.to_path_buf(), checked.shown);
+        self.check_reads.insert(path.to_path_buf(), checked.reads);
+        if let Some(e) = checked.failure {
             self.check_failures.insert(path.to_path_buf(), e);
         } else {
             self.check_failures.remove(path);
         }
-        (diags, withheld)
+        (checked.diags, checked.withheld)
     }
 
     /// What the checks of files against the current index are given besides it.
@@ -1581,7 +1569,7 @@ impl Workspace {
             decls: Some(self.decls.completed()),
             project_patches_builtins: Some(!self.patching_builtins.is_empty()),
             texts: Some(texts),
-            open_premises: true,
+            open_premises: self.selection.heuristic_enabled(),
             layout: ProjectLayout {
                 root: &self.env.root,
                 modules: &self.env.layout,
@@ -1590,6 +1578,7 @@ impl Workspace {
             allowance_uses: self.allowance_uses.as_ref(),
             project_shared: Some(&self.project_shared),
             sites: None,
+            must_explainer: None,
         }
     }
 
@@ -2680,17 +2669,22 @@ impl Workspace {
         // about) has its syntax error for a report, as when a re-analysis finds it so.
         let this = &*self;
         let sites = this.shared_sites();
+        let explainer = heki_effect::MustExplainer::new(&this.index);
         let check = |(path, text): (PathBuf, String)| {
             let checked = this.parse(&path, &text).map(|parsed| {
                 let unit = UnitFacts {
                     functions: parsed.analysis.ir.functions.len(),
                     imported: heki_rules::project::imported_modules(&parsed).collect(),
                 };
-                (this.checked(&parsed, texts, sites.as_ref()), unit)
+                (
+                    this.checked(&parsed, texts, (sites.as_ref(), Some(&explainer))),
+                    unit,
+                )
             });
             (path, checked)
         };
         let checked: Vec<_> = unchecked.into_par_iter().map(check).collect();
+        drop((explainer, sites));
         for (path, checked) in checked {
             let (diagnostics, withheld, unit) = match checked {
                 Ok((checked, unit)) => {
@@ -2870,24 +2864,24 @@ impl Workspace {
         let mut out = BTreeMap::new();
         let mut errors = Vec::new();
         let paths: Vec<PathBuf> = self.files.keys().cloned().collect();
-        // The first check judges the rules over the whole index if nothing did since it
-        // changed (with the places its file shows, as before). The checks change only what
-        // they keep of their own file, so they all read one state: they run side by side and
-        // are kept in path order, twice as many files as threads at a time, since a check holds
-        // what it found (`Checked`) until it is kept.
+        // First check judges whole-index rules; remaining files run in parallel batches.
         let batch = 2 * rayon::current_num_threads();
         let (first, rest) = paths.split_at(paths.len().min(1));
         for files in std::iter::once(first).chain(rest.chunks(batch)) {
             let sites = self.shared_sites();
+            let explainer = heki_effect::MustExplainer::new(&self.index);
             let checked: Vec<_> = (files.par_iter())
                 .map(|path| {
                     let text =
                         heki_ast::read_source(path).map_err(|e| FileError::unreadable(path, &e))?;
                     let f = self.parse(path, &text)?;
-                    Ok::<_, FileError>((self.checked(&f, texts, sites.as_ref()), f.path))
+                    Ok::<_, FileError>((
+                        self.checked(&f, texts, (sites.as_ref(), Some(&explainer))),
+                        f.path,
+                    ))
                 })
                 .collect();
-            drop(sites);
+            drop((explainer, sites));
             for checked in checked {
                 match checked {
                     Ok((checked, path)) => {

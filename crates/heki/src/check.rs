@@ -460,7 +460,7 @@ fn find(
 ) -> Result<(Findings, Vec<Hidden>)> {
     let env = &indexed.project.env;
     let (diags, withheld, hidden) = if args.report_suppressed.is_some() {
-        let f = indexed.diagnose_recording_hidden(true)?;
+        let f = indexed.diagnose_recording_hidden(indexed.selection.heuristic_enabled())?;
         (f.diags, f.withheld, f.hidden)
     } else {
         let (d, w) = indexed.diagnose()?;

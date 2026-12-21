@@ -221,7 +221,7 @@ pub(crate) fn eff101_105(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     let reports = boundary_reports_in(
         cx.index,
         cx.units.iter().map(|u| u.input.path.as_path()),
-        cx.must_explainer.as_ref(),
+        cx.must_explainer(),
     );
     for r in reports {
         let code = boundary_code(&r);
@@ -666,6 +666,7 @@ pub(crate) fn eff102_103(
         }
         let origins = item_origins.get_or_init(|| ItemOrigins::new(unit.input.ir));
         let verdicts = established_loop_calls(cx, unit, &tcx, f, origins, &calls);
+        let mut query_help_state = QueryHelpState::new(f, shape);
         for (q, verdict) in calls.iter().zip(verdicts) {
             let code = q.claim.code;
             let tier = premises::tier(code, verdict.exact.is_some());
@@ -689,7 +690,7 @@ pub(crate) fn eff102_103(
             let help = if code == "EFF102" {
                 client_help(&q.repeats, &chain)
             } else {
-                query_help(&q.repeats, f, shape, q.at)
+                query_help_state.query_help(&q.repeats, &chain, q.at)
             };
             let d = cx
                 .emit(
@@ -994,12 +995,9 @@ fn loop_chain_open_premises(
     path: &Path,
     q: &LoopCall<'_>,
 ) -> Vec<OpenPremise> {
-    let gaps = cx
-        .must_explainer
-        .as_ref()
-        .map_or_else(Vec::new, |explainer| {
-            explainer.gaps_along(path, q.chain_site, q.claim.effect, &q.chain)
-        });
+    let gaps = cx.must_explainer().map_or_else(Vec::new, |explainer| {
+        explainer.gaps_along(path, q.chain_site, q.claim.effect, &q.chain)
+    });
     chain_open_premises(cx, q.claim.conditional, &q.chain, &gaps)
 }
 
@@ -1123,7 +1121,7 @@ fn passed_origins(
     Ok(())
 }
 
-use loop_help::{Repeats, client_help, query_help};
+use loop_help::{QueryHelpState, Repeats, client_help};
 
 mod escaping_input;
 mod fanout_exclusive;
@@ -4898,7 +4896,7 @@ impl<'a> Reach<'a> {
         let caller = self.name_of(i, func).clone();
         for group in b.forbid_calls.called(cx.decls, site) {
             let nodes = &self.nodes;
-            let called = called_members(&b.forbid_calls, &group, site);
+            let called = called_members(cx.decls, &b.forbid_calls, &group, site);
             let id = (func.fqn(), site.span);
             let found = note(&mut self.calls, group, id.clone(), || {
                 let mut chain = chain_to(nodes, i);
@@ -6798,7 +6796,7 @@ impl<'a> Reach<'a> {
             );
         }
         for (group, found) in &self.calls {
-            let (target, called) = group_texts(&b.forbid_calls, group, None);
+            let (target, called) = group_texts(cx.decls, &b.forbid_calls, group, None);
             let via = match found.chain.as_slice() {
                 [first, _, ..] => format!(" (via `{}`)", first.callee),
                 _ => String::new(),

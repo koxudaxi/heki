@@ -110,17 +110,47 @@ pub(super) fn event_loop_sdks() -> Vec<(Vec<String>, EcosystemEntry)> {
         effects: Some(Vec::new()),
         ..ArgCase::default()
     }];
+    let mock_response = vec![
+        ArgCase {
+            param: Some("mock_response".into()),
+            nonempty: true,
+            effects: Some(Vec::new()),
+            ..ArgCase::default()
+        },
+        ArgCase {
+            param: Some("mock_response".into()),
+            passed: true,
+            emits: Some(Emits::UnlessConfiguredOtherwise),
+            ..ArgCase::default()
+        },
+    ];
+    let wait_false = vec![ArgCase {
+        arg: Some(0),
+        param: Some("wait".into()),
+        equals: Some(ArgLiteral::Bool(false)),
+        effects: Some(Vec::new()),
+        ..ArgCase::default()
+    }];
     vec![
         (
             s(&["urllib.request.OpenerDirector.open"]),
             with_cases(
-                vec![ArgCase {
-                    arg: Some(0),
-                    param: Some("fullurl".into()),
-                    prefix: s(&["data:"]),
-                    effects: Some(Vec::new()),
-                    ..ArgCase::default()
-                }],
+                vec![
+                    ArgCase {
+                        arg: Some(0),
+                        param: Some("fullurl".into()),
+                        prefix: s(&["data:"]),
+                        effects: Some(Vec::new()),
+                        ..ArgCase::default()
+                    },
+                    ArgCase {
+                        arg: Some(0),
+                        param: Some("fullurl".into()),
+                        prefix: s(&["file:"]),
+                        effects: Some(vec![BlockingFs]),
+                        ..ArgCase::default()
+                    },
+                ],
                 entry(&[BlockingNet, UnpooledClientAlloc]),
             ),
         ),
@@ -130,32 +160,14 @@ pub(super) fn event_loop_sdks() -> Vec<(Vec<String>, EcosystemEntry)> {
                 "langchain_core.runnables.Runnable.invoke",
                 "langchain_core.runnables.base.Runnable.batch",
                 "langchain_core.runnables.Runnable.batch",
-                "langchain_core.runnables.base.Runnable.stream",
-                "langchain_core.runnables.Runnable.stream",
-                "langgraph.pregel.Pregel.invoke",
-                "langgraph.graph.state.CompiledStateGraph.invoke",
-                "langgraph.pregel.Pregel.stream",
-                "langgraph.graph.state.CompiledStateGraph.stream",
-                "langgraph.pregel.Pregel.batch",
-                "langgraph.pregel.Pregel.get_state",
-                "langgraph.pregel.Pregel.update_state",
-            ]),
-            conditional(&[BlockingNet]),
-        ),
-        (
-            s(&[
                 "langchain_core.language_models.chat_models.BaseChatModel.invoke",
                 "langchain_core.language_models.BaseChatModel.invoke",
                 "langchain_core.language_models.chat_models.BaseChatModel.batch",
                 "langchain_core.language_models.BaseChatModel.batch",
-                "langchain_core.language_models.chat_models.BaseChatModel.stream",
-                "langchain_core.language_models.BaseChatModel.stream",
                 "langchain_core.language_models.llms.BaseLLM.invoke",
                 "langchain_core.language_models.BaseLLM.invoke",
                 "langchain_core.language_models.llms.BaseLLM.batch",
                 "langchain_core.language_models.BaseLLM.batch",
-                "langchain_core.language_models.llms.BaseLLM.stream",
-                "langchain_core.language_models.BaseLLM.stream",
                 "langchain_core.embeddings.embeddings.Embeddings.embed_documents",
                 "langchain_core.embeddings.Embeddings.embed_documents",
                 "langchain_core.embeddings.embeddings.Embeddings.embed_query",
@@ -165,8 +177,23 @@ pub(super) fn event_loop_sdks() -> Vec<(Vec<String>, EcosystemEntry)> {
                 "langchain_core.vectorstores.base.VectorStore.add_documents",
                 "langchain_core.vectorstores.VectorStore.add_documents",
                 "langchain_core.retrievers.BaseRetriever.invoke",
-                "litellm.completion",
-                "litellm.embedding",
+                "langgraph.pregel.Pregel.invoke",
+                "langgraph.graph.state.CompiledStateGraph.invoke",
+                "langgraph.pregel.Pregel.batch",
+                "langgraph.graph.state.CompiledStateGraph.batch",
+                "langgraph.pregel.Pregel.get_state",
+                "langgraph.graph.state.CompiledStateGraph.get_state",
+                "langgraph.pregel.Pregel.update_state",
+                "langgraph.graph.state.CompiledStateGraph.update_state",
+            ]),
+            conditional(&[BlockingNet]),
+        ),
+        (
+            s(&["litellm.completion", "litellm.embedding"]),
+            with_cases(mock_response, entry(&[BlockingNet])),
+        ),
+        (
+            s(&[
                 "litellm.image_generation",
                 "litellm.moderation",
                 "litellm.transcription",
@@ -202,7 +229,7 @@ pub(super) fn event_loop_sdks() -> Vec<(Vec<String>, EcosystemEntry)> {
                 "huggingface_hub.HfApi.hf_hub_download",
                 "huggingface_hub.HfApi.snapshot_download",
             ]),
-            with_cases(local_files_only, entry(&[BlockingNet])),
+            with_cases(local_files_only, conditional(&[BlockingNet])),
         ),
         (
             s(&[
@@ -216,17 +243,11 @@ pub(super) fn event_loop_sdks() -> Vec<(Vec<String>, EcosystemEntry)> {
             entry(&[BlockingSync]),
         ),
         (
-            s(&["apscheduler.schedulers.base.BaseScheduler.shutdown"]),
-            with_cases(
-                vec![ArgCase {
-                    arg: Some(0),
-                    param: Some("wait".into()),
-                    equals: Some(ArgLiteral::Bool(false)),
-                    effects: Some(Vec::new()),
-                    ..ArgCase::default()
-                }],
-                entry(&[BlockingSync]),
-            ),
+            s(&[
+                "apscheduler.schedulers.blocking.BlockingScheduler.shutdown",
+                "apscheduler.schedulers.base.BaseScheduler.shutdown",
+            ]),
+            with_cases(wait_false, entry(&[BlockingSync])),
         ),
         (
             s(&["langgraph.graph.StateGraph.compile"]),
@@ -278,8 +299,11 @@ pub(super) fn event_loop_sdks() -> Vec<(Vec<String>, EcosystemEntry)> {
                 "langgraph.pregel.Pregel.ainvoke",
                 "langgraph.graph.state.CompiledStateGraph.ainvoke",
                 "langgraph.pregel.Pregel.abatch",
+                "langgraph.graph.state.CompiledStateGraph.abatch",
                 "langgraph.pregel.Pregel.aget_state",
+                "langgraph.graph.state.CompiledStateGraph.aget_state",
                 "langgraph.pregel.Pregel.aupdate_state",
+                "langgraph.graph.state.CompiledStateGraph.aupdate_state",
             ]),
             async_safe(entry(&[])),
         ),

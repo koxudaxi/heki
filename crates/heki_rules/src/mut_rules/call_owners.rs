@@ -126,7 +126,7 @@ impl CallTargets {
     /// ([`CallSite::declared`]), the name it loads from a module object that the target names
     /// ([`CallSite::module_member`]), the class it constructs, or every candidate the target
     /// names.
-    pub(crate) fn called_at(&self, i: usize, site: &CallSite) -> Vec<String> {
+    pub(crate) fn called_at(&self, decls: &ProjectDecls, i: usize, site: &CallSite) -> Vec<String> {
         if !site.declared().is_empty() {
             return site.declared().iter().map(FuncKey::fqn).collect();
         }
@@ -146,7 +146,10 @@ impl CallTargets {
                     .map(|l| l.class());
                 let calls = |bc: &BoundCallee| {
                     matcher.matches(&bc.callee)
-                        || receiver_classes(bc)
+                        || instance_method(decls, &bc.callee)
+                            .then(|| receiver_classes(bc))
+                            .into_iter()
+                            .flatten()
                             .chain(dispatched)
                             .any(|c| matcher.looks_up(c, &bc.callee))
                 };
@@ -467,16 +470,20 @@ impl FunctionMatchers {
 
     /// The matchers a call of the candidate `bc` satisfies, ascending: those naming the
     /// function ([`Self::matching`]), and the `Class.method` matchers whose name the class of
-    /// the receiver (instance or dispatched class for inherited class/static methods) finds on
-    /// it ([`FunctionMatcher::looks_up`]).
-    fn calling(&self, site: &CallSite, bc: &BoundCallee) -> Vec<usize> {
+    /// the receiver (instance for instance methods, or dispatched class for inherited
+    /// class/static methods) finds on it ([`FunctionMatcher::looks_up`]).
+    fn calling(&self, decls: &ProjectDecls, site: &CallSite, bc: &BoundCallee) -> Vec<usize> {
         let mut found = self.matching(&bc.callee);
         let dispatched = site
             .dispatch
             .as_ref()
             .and_then(|d| d.receiver.as_ref())
             .map(|l| l.class());
-        for class in receiver_classes(bc).chain(dispatched) {
+        let recv = instance_method(decls, &bc.callee)
+            .then(|| receiver_classes(bc))
+            .into_iter()
+            .flatten();
+        for class in recv.chain(dispatched) {
             let family = self.methods.get(class).into_iter().flatten();
             found.extend(family.filter(|&&i| self.matchers[i].looks_up(class, &bc.callee)));
         }
@@ -491,7 +498,7 @@ impl FunctionMatchers {
     fn judging(&self, decls: &ProjectDecls, site: &CallSite) -> Vec<Vec<usize>> {
         if site.declared().is_empty() {
             let callees = site.project_callees().iter();
-            return callees.map(|bc| self.calling(site, bc)).collect();
+            return callees.map(|bc| self.calling(decls, site, bc)).collect();
         }
         let naming = |declared: &FuncKey| {
             let mut found = self.matching(declared);
@@ -586,6 +593,7 @@ impl FunctionMatchers {
 /// it ([`super::names_members`]); an `EFF201` report stands for every site of its target and
 /// names the target.
 pub(crate) fn group_texts(
+    decls: &ProjectDecls,
     targets: &CallTargets,
     group: &[usize],
     site: Option<&CallSite>,
@@ -598,7 +606,7 @@ pub(crate) fn group_texts(
     for &i in group {
         let pattern = &targets.patterns[i];
         let names = match site {
-            Some(site) if super::names_members(&pattern.text) => targets.called_at(i, site),
+            Some(site) if super::names_members(&pattern.text) => targets.called_at(decls, i, site),
             _ => vec![text(i).to_owned()],
         };
         for name in names {
@@ -736,13 +744,26 @@ pub(crate) fn parse_call_targets(
 /// function or class the targets name that it may call ([`CallTargets::called_at`], which the
 /// report's message names too), in name order and joined by `|` (a method of either class of a
 /// union-typed receiver).
-pub(crate) fn called_members(targets: &CallTargets, group: &[usize], site: &CallSite) -> String {
+pub(crate) fn called_members(
+    decls: &ProjectDecls,
+    targets: &CallTargets,
+    group: &[usize],
+    site: &CallSite,
+) -> String {
     let mut names: Vec<String> = (group.iter())
-        .flat_map(|&i| targets.called_at(i, site))
+        .flat_map(|&i| targets.called_at(decls, i, site))
         .collect();
     names.sort_unstable();
     names.dedup();
     names.join("|")
+}
+
+/// Whether `key` takes an instance receiver (`self`) as its first parameter (not a `@staticmethod`
+/// or `@classmethod`).
+fn instance_method(decls: &ProjectDecls, key: &FuncKey) -> bool {
+    decls
+        .function_decl(key)
+        .is_none_or(|d| !d.is_staticmethod && !d.is_classmethod)
 }
 
 /// The callee shown for `site` in a call chain: the constructed class or the first candidate.
@@ -1029,7 +1050,7 @@ pub(crate) fn mut204<'c>(
                     continue;
                 }
                 for group in groups {
-                    let (target, called) = group_texts(&rule.targets, &group, Some(site));
+                    let (target, called) = group_texts(cx.decls, &rule.targets, &group, Some(site));
                     let (family_id, family, inside) =
                         families[c].at(cx, &rule.targets, &group, site);
                     let obj = receiver_params(site);
@@ -1046,7 +1067,7 @@ pub(crate) fn mut204<'c>(
                         )
                     };
                     let callee = || site_callee(site);
-                    let reached = called_members(&rule.targets, &group, site);
+                    let reached = called_members(cx.decls, &rule.targets, &group, site);
                     let call = CallMade {
                         caller: key,
                         at: (path, site.span),
@@ -1163,7 +1184,8 @@ pub(crate) fn mut204<'c>(
                         continue;
                     }
                     for group in groups {
-                        let (target, called) = group_texts(&rule.targets, &group, Some(site));
+                        let (target, called) =
+                            group_texts(cx.decls, &rule.targets, &group, Some(site));
                         let name = Named {
                             target: &target,
                             named: &called,

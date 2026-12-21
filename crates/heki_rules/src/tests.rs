@@ -120,6 +120,7 @@ fn check_analyzed(
         allowance_uses: None,
         project_shared: None,
         sites: None,
+        must_explainer: None,
     };
     check_project(&units, config, &kb, &index, &selection, &extras).unwrap()
 }
@@ -564,6 +565,7 @@ fn mut201_glob_writers_and_bad_targets() {
         allowance_uses: None,
         project_shared: None,
         sites: None,
+        must_explainer: None,
             }
         ),
         Err(RuleConfigError::InvalidTarget { section: "write-owners", target: t }) if t == "nodot"
@@ -1076,6 +1078,7 @@ fn check_declared(
         allowance_uses: None,
         project_shared: None,
         sites: None,
+        must_explainer: None,
     };
     check_project(&units, &config, &kb, &index, &selection, &extras).unwrap()
 }

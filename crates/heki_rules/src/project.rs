@@ -2330,7 +2330,7 @@ impl Indexed {
 
     /// The diagnostics of every enabled rule in the project's files.
     pub fn diagnose(&self) -> Result<(Vec<Diagnostic>, Vec<Diagnostic>), RuleConfigError> {
-        self.diagnose_units(&self.project.units(), true)
+        self.diagnose_units(&self.project.units(), self.selection.heuristic_enabled())
     }
 
     pub fn diagnose_recording_hidden(
@@ -2412,10 +2412,7 @@ impl Indexed {
         self.reports_with(&env.cfg, &self.index, (uses, shared), units, open_premises)
     }
 
-    /// [`Self::reports`] with the contracts of `cfg` over `index` (built with them), marking
-    /// the allowances in `allowance_uses`, and with the judgments of `index` kept in
-    /// `project_shared` when given. The declarations are [`Self::decls`]: an index of the same
-    /// files under the same catalog has the same ones, whatever its contracts.
+    /// [`Self::reports`] with the contracts of `cfg` over `index` and shared judgments.
     fn reports_with(
         &self,
         cfg: &HekiConfig,
@@ -2454,6 +2451,7 @@ impl Indexed {
             allowance_uses,
             project_shared,
             sites: None,
+            must_explainer: None,
         };
         check_project(units, cfg, &env.kb, index, &self.selection, &extras)
     }

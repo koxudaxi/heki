@@ -505,6 +505,11 @@ impl RuleSelection {
         self.exact_reports_only.contains(code)
     }
 
+    /// Whether `--heuristic` / `lint.heuristic = true` is active for this run.
+    pub fn heuristic_enabled(&self) -> bool {
+        self.heuristic
+    }
+
     /// Remove the heuristic reports of the rules that show only their exact ones, and count
     /// them as output would show them, folded ([`crate::FoldedCount`]). Callers apply it after
     /// inline suppressions and before baselines, fixes, and folding, so that those see what is

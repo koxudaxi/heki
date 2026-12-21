@@ -106,13 +106,11 @@ def fetch_users(conn: sqlite3.Connection, ids: list[int]) -> list[object]:
     return out
 
 
-def load_setting(conn: sqlite3.Connection, name: str):
-    return conn.execute("SELECT val FROM settings WHERE name = ?", (name,)).fetchone()
-
-
-def invariant_helper(conn: sqlite3.Connection, items: list[int], name: str) -> None:
-    for _ in items:
-        load_setting(conn, name)
+def mutated_params_read(conn: sqlite3.Connection, ids: list[int]) -> None:
+    params = [0]
+    for uid in ids:
+        params[0] = uid
+        conn.execute("SELECT name FROM users WHERE id = ?", params)
 
 
 def loop_carried_read(conn: sqlite3.Connection, ids: list[int]) -> None:
@@ -139,11 +137,6 @@ def loop_carried_read(conn: sqlite3.Connection, ids: list[int]) -> None:
         help_of("announce")
     );
     assert!(
-        help_of("invariant_helper").contains("run the query once before the loop"),
-        "{}",
-        help_of("invariant_helper")
-    );
-    assert!(
         help_of("insert_rows").contains("executemany"),
         "{}",
         help_of("insert_rows")
@@ -157,6 +150,11 @@ def loop_carried_read(conn: sqlite3.Connection, ids: list[int]) -> None:
         help_of("fetch_users").contains("fetch only the keys"),
         "{}",
         help_of("fetch_users")
+    );
+    assert!(
+        help_of("mutated_params_read").contains("fetch only the keys"),
+        "{}",
+        help_of("mutated_params_read")
     );
     assert!(
         help_of("loop_carried_read").contains("fetch only the keys"),
@@ -195,6 +193,15 @@ def fetch_data_opener(items: list[int]) -> list[bytes]:
     out = []
     for _ in items:
         with opener.open("data:text/plain,hello") as response:
+            out.append(response.read())
+    return out
+
+
+def fetch_file_opener(items: list[int]) -> list[bytes]:
+    opener = urllib.request.build_opener()
+    out = []
+    for _ in items:
+        with opener.open("file:///tmp/data.txt") as response:
             out.append(response.read())
     return out
 "#,
@@ -489,8 +496,8 @@ fn call_owners_matches_inherited_classmethods_and_staticmethods_without_unmatche
         return cls()
 
     @staticmethod
-    def helper():
-        return 1
+    def helper(x=None):
+        return x
 
 
 class Child(Base):
@@ -506,6 +513,7 @@ def make():
     Child.helper()
     Child().helper()
     Base.build()
+    Base.helper(Child())
 "#,
     )
     .write(
@@ -608,26 +616,34 @@ async def sync_litellm():
 
 
 async def sync_hf(api: HfApi, client: InferenceClient):
-    huggingface_hub.hf_hub_download("org/model", "weights.bin")
     api.model_info("org/model")
     client.chat_completion(messages=[])
-
-
-async def sync_langchain(llm: BaseChatModel, emb: Embeddings, vs: VectorStore):
-    llm.invoke("hi")
-    emb.embed_query("hi")
-    vs.similarity_search("hi")
 
 
 async def sync_telegram(app: Application):
     app.run_polling()
 
 
-async def heuristic_sdks(chain: Runnable, graph: StateGraph, sched: BlockingScheduler):
+async def heuristic_sdks(
+    llm: BaseChatModel,
+    emb: Embeddings,
+    vs: VectorStore,
+    chain: Runnable,
+    graph: StateGraph,
+    sched: BlockingScheduler,
+):
+    huggingface_hub.hf_hub_download("org/model", "weights.bin")
+    llm.invoke("hi")
+    emb.embed_query("hi")
+    vs.similarity_search("hi")
     chain.invoke("hi")
     compiled = graph.compile()
     compiled.invoke({"x": 1})
+    compiled.batch([{"x": 1}])
+    compiled.get_state({"configurable": {"thread_id": "1"}})
+    compiled.update_state({"configurable": {"thread_id": "1"}}, {"x": 2})
     sched.start()
+    sched.shutdown()
 
 
 async def safe_async(
@@ -639,11 +655,15 @@ async def safe_async(
     async_client: AsyncInferenceClient,
     sched: BlockingScheduler,
 ):
+    litellm.completion(model="gpt-4o", messages=[], mock_response="Hi")
     await litellm.acompletion(model="gpt-4o", messages=[])
     await llm.ainvoke("hi")
     await chain.ainvoke("hi")
     compiled = graph.compile()
     await compiled.ainvoke({"x": 1})
+    await compiled.abatch([{"x": 1}])
+    await compiled.aget_state({"configurable": {"thread_id": "1"}})
+    await compiled.aupdate_state({"configurable": {"thread_id": "1"}}, {"x": 2})
     await bot.send_message(chat_id=1, text="ok")
     await async_client.chat_completion(messages=[])
     huggingface_hub.hf_hub_download("org/model", "weights.bin", local_files_only=True)
@@ -662,12 +682,7 @@ async def safe_async(
         .collect();
     assert_eq!(
         exact_fns,
-        std::collections::BTreeSet::from([
-            "sync_hf",
-            "sync_langchain",
-            "sync_litellm",
-            "sync_telegram",
-        ]),
+        std::collections::BTreeSet::from(["sync_hf", "sync_litellm", "sync_telegram"]),
         "{exact:#?}"
     );
 
@@ -686,24 +701,43 @@ async def safe_async(
             )
         })
         .collect();
-    assert!(
-        heur_targets.contains(&("heuristic_sdks", "langchain_core.runnables.Runnable.invoke")),
-        "{heur_targets:#?}"
-    );
-    assert!(
-        heur_targets.contains(&(
+    for expected in [
+        ("heuristic_sdks", "huggingface_hub.hf_hub_download"),
+        (
             "heuristic_sdks",
-            "langgraph.graph.state.CompiledStateGraph.invoke"
-        )),
-        "{heur_targets:#?}"
-    );
-    assert!(
-        heur_targets.contains(&(
+            "langchain_core.language_models.BaseChatModel.invoke",
+        ),
+        ("heuristic_sdks", "langchain_core.runnables.Runnable.invoke"),
+        (
             "heuristic_sdks",
-            "apscheduler.schedulers.blocking.BlockingScheduler.start"
-        )),
-        "{heur_targets:#?}"
-    );
+            "langgraph.graph.state.CompiledStateGraph.invoke",
+        ),
+        (
+            "heuristic_sdks",
+            "langgraph.graph.state.CompiledStateGraph.batch",
+        ),
+        (
+            "heuristic_sdks",
+            "langgraph.graph.state.CompiledStateGraph.get_state",
+        ),
+        (
+            "heuristic_sdks",
+            "langgraph.graph.state.CompiledStateGraph.update_state",
+        ),
+        (
+            "heuristic_sdks",
+            "apscheduler.schedulers.blocking.BlockingScheduler.start",
+        ),
+        (
+            "heuristic_sdks",
+            "apscheduler.schedulers.blocking.BlockingScheduler.shutdown",
+        ),
+    ] {
+        assert!(
+            heur_targets.contains(&expected),
+            "missing {expected:?} in {heur_targets:#?}"
+        );
+    }
     assert!(
         !heur_targets.iter().any(|(f, _)| *f == "safe_async"),
         "safe_async must produce no EFF101: {heur_targets:#?}"

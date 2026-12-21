@@ -163,12 +163,27 @@ impl Walk {
     }
 }
 
+/// Whether `symbol` is a SQL statement executor whose first positional argument is SQL text
+/// (excluding non-SQL `execute` methods such as Redis pipelines or PostgREST builders).
+fn is_sql_executor(symbol: &str) -> bool {
+    let method = symbol.rsplit('.').next().unwrap_or(symbol);
+    SQL_EXECUTORS.contains(&method)
+        && !symbol.starts_with("redis.")
+        && !symbol.starts_with("postgrest.")
+}
+
 impl Extractor<'_> {
     /// Whether `v` is known to hold only DDL or setting statements (`CREATE`, `ALTER`, `DROP`,
-    /// `PRAGMA`).
+    /// `PRAGMA`), memoized per IR variable.
     pub(super) fn is_ddl_var(&self, v: VarId) -> bool {
-        self.statement_texts(v, &mut Walk::default())
-            .is_some_and(|texts| texts.iter().all(Text::is_ddl))
+        if let Some(&cached) = self.ddl_cache.borrow().get(&v) {
+            return cached;
+        }
+        let is_ddl = self
+            .statement_texts(v, &mut Walk::default())
+            .is_some_and(|texts| texts.iter().all(Text::is_ddl));
+        self.ddl_cache.borrow_mut().insert(v, is_ddl);
+        is_ddl
     }
 
     /// The parameter of the current function passed directly as the SQL statement to a DB-API
@@ -179,14 +194,10 @@ impl Extractor<'_> {
         args: &[VarId],
         effects: &std::collections::BTreeSet<heki_kb::ExecEffectKind>,
     ) -> Option<u8> {
-        if !effects.contains(&heki_kb::ExecEffectKind::DbQuery) {
+        if !effects.contains(&heki_kb::ExecEffectKind::DbQuery) || !is_sql_executor(symbol) {
             return None;
         }
-        let executes = SQL_EXECUTORS.contains(&symbol.rsplit('.').next().unwrap_or(symbol));
-        executes
-            .then(|| args.first().copied())
-            .flatten()
-            .and_then(|v| self.own_param(v))
+        args.first().copied().and_then(|v| self.own_param(v))
     }
 
     /// Add `ValueTest::NotDdl` input/given guards and clear unconditional `DbQuery` when a
@@ -253,8 +264,7 @@ impl Extractor<'_> {
     /// text the code lets the statement be is DDL. Other calls' first arguments are no
     /// statements (a Redis key named `created_at`).
     pub(super) fn runs_ddl(&self, symbol: &str, statement: Option<VarId>) -> bool {
-        let executes = SQL_EXECUTORS.contains(&symbol.rsplit('.').next().unwrap_or(symbol));
-        executes && statement.is_some_and(|v| self.is_ddl_var(v))
+        is_sql_executor(symbol) && statement.is_some_and(|v| self.is_ddl_var(v))
     }
 
     /// Whether the call of `symbol`, given `statement` first, only reads or sets an option of its

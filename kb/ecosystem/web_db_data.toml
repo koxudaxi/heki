@@ -11309,9 +11309,9 @@ name = "langgraph"
 packages = ["langgraph"]
 verified = ">=1.0,<2"
 
-# langchain-core: synchronous Runnable/model/embedding/vectorstore/retriever calls block the
-# event loop; their `a*` coroutine counterparts are async-safe. Generic `Runnable` methods can
-# wrap pure in-memory runnables, so they carry `unless-configured-otherwise`.
+# langchain-core: synchronous Runnable/model/embedding/vectorstore/retriever base-class calls
+# can wrap remote or local backends, so they carry `unless-configured-otherwise`; their `a*`
+# coroutine counterparts are async-safe.
 
 [[entries]]
 symbol = "langchain_core.runnables.base.Runnable.invoke"
@@ -11333,18 +11333,6 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.runnables.Runnable.batch"
-effects = ["blocking_net"]
-emits = "unless-configured-otherwise"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "langchain_core.runnables.base.Runnable.stream"
-effects = ["blocking_net"]
-emits = "unless-configured-otherwise"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "langchain_core.runnables.Runnable.stream"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
@@ -11372,31 +11360,25 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "langchain_core.language_models.chat_models.BaseChatModel.invoke"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.language_models.BaseChatModel.invoke"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.language_models.chat_models.BaseChatModel.batch"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.language_models.BaseChatModel.batch"
 effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "langchain_core.language_models.chat_models.BaseChatModel.stream"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "langchain_core.language_models.BaseChatModel.stream"
-effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -11422,31 +11404,25 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "langchain_core.language_models.llms.BaseLLM.invoke"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.language_models.BaseLLM.invoke"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.language_models.llms.BaseLLM.batch"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.language_models.BaseLLM.batch"
 effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "langchain_core.language_models.llms.BaseLLM.stream"
-effects = ["blocking_net"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "langchain_core.language_models.BaseLLM.stream"
-effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -11472,21 +11448,25 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "langchain_core.embeddings.embeddings.Embeddings.embed_documents"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.embeddings.Embeddings.embed_documents"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.embeddings.embeddings.Embeddings.embed_query"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.embeddings.Embeddings.embed_query"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -11512,21 +11492,25 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "langchain_core.vectorstores.base.VectorStore.similarity_search"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.vectorstores.VectorStore.similarity_search"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.vectorstores.base.VectorStore.add_documents"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.vectorstores.VectorStore.add_documents"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -11552,6 +11536,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "langchain_core.retrievers.BaseRetriever.invoke"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -11564,11 +11549,19 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "litellm.completion"
 effects = ["blocking_net"]
+cases = [
+    { param = "mock_response", nonempty = true, effects = [] },
+    { param = "mock_response", passed = true, emits = "unless-configured-otherwise" },
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "litellm.embedding"
 effects = ["blocking_net"]
+cases = [
+    { param = "mock_response", nonempty = true, effects = [] },
+    { param = "mock_response", passed = true, emits = "unless-configured-otherwise" },
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -11656,6 +11649,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "huggingface_hub.hf_hub_download"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
 ]
@@ -11664,6 +11658,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "huggingface_hub.file_download.hf_hub_download"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
 ]
@@ -11672,6 +11667,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "huggingface_hub.snapshot_download"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
 ]
@@ -11680,6 +11676,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "huggingface_hub._snapshot_download.snapshot_download"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
 ]
@@ -11688,6 +11685,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "huggingface_hub.HfApi.hf_hub_download"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
 ]
@@ -11696,6 +11694,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "huggingface_hub.HfApi.snapshot_download"
 effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 cases = [
     { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
 ]
@@ -11811,6 +11810,14 @@ effects = ["blocking_sync"]
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "apscheduler.schedulers.blocking.BlockingScheduler.shutdown"
+effects = ["blocking_sync"]
+cases = [
+    { arg = 0, param = "wait", equals = false, effects = [] },
+]
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "apscheduler.schedulers.base.BaseScheduler.shutdown"
 effects = ["blocking_sync"]
 cases = [
@@ -11892,19 +11899,13 @@ emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "langgraph.pregel.Pregel.stream"
-effects = ["blocking_net"]
-emits = "unless-configured-otherwise"
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "langgraph.graph.state.CompiledStateGraph.stream"
-effects = ["blocking_net"]
-emits = "unless-configured-otherwise"
-opaque_to_layer3 = true
-
-[[entries]]
 symbol = "langgraph.pregel.Pregel.batch"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langgraph.graph.state.CompiledStateGraph.batch"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
@@ -11916,7 +11917,19 @@ emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "langgraph.graph.state.CompiledStateGraph.get_state"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "langgraph.pregel.Pregel.update_state"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langgraph.graph.state.CompiledStateGraph.update_state"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
@@ -11937,11 +11950,26 @@ async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "langgraph.graph.state.CompiledStateGraph.abatch"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "langgraph.pregel.Pregel.aget_state"
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "langgraph.graph.state.CompiledStateGraph.aget_state"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "langgraph.pregel.Pregel.aupdate_state"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "langgraph.graph.state.CompiledStateGraph.aupdate_state"
 async_safe = true
 opaque_to_layer3 = true

@@ -3252,9 +3252,11 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "urllib.request.OpenerDirector.open"
 effects = ["blocking_net", "unpooled_client_alloc"]
-# A `data:` URL is decoded in memory; otherwise `urllib` sends `Connection: close` per request.
+# `data:` is decoded in memory, `file:` reads locally through `FileHandler`; otherwise `urllib`
+# sends `Connection: close` per request.
 cases = [
     { arg = 0, param = "fullurl", prefix = ["data:"], effects = [] },
+    { arg = 0, param = "fullurl", prefix = ["file:"], effects = ["blocking_fs"] },
 ]
 exit_suppresses = false
 opaque_to_layer3 = true

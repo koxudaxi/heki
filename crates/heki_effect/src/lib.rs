@@ -24,9 +24,9 @@ pub mod cache_flow;
 mod callgraph;
 pub mod cancellation;
 pub mod exc_classes;
-pub use callgraph::{
-    HopGap, MustExplainer, MustGap, SiteMust, call_cycle_parts, hands_instance, param_change_at,
-};
+mod explainer;
+pub use callgraph::{HopGap, MustGap, SiteMust, call_cycle_parts, hands_instance, param_change_at};
+pub use explainer::MustExplainer;
 pub mod capacity;
 pub mod cli_boundary;
 pub mod code_kind;

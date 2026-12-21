@@ -7203,7 +7203,7 @@ impl<'a> Mut202Fn<'a> {
             });
             return callees.get(&r.producer).copied();
         };
-        let site = self.cx.must_explainer.as_ref()?.site_of(hop)?;
+        let site = self.cx.must_explainer()?.site_of(hop)?;
         site.project_callees()
             .iter()
             .map(|bc| &bc.callee)
