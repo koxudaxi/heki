@@ -392,7 +392,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   project.
 - A prefix or `ALL` never enables the opt-in rules (`DATA102`, `DATA103`, `DATA104`, `DATA105`, `EFF105`, `EFF106`,
   `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `EFF125`, `IMP101`, `IMP102`,
-  `IMP104`, `IMP105`, `IMP106`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
+  `IMP104`, `IMP105`, `IMP106`, `IMP107`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
   `MUT111`, `MUT112`, `MUT113`, `MUT115`, `MUT118`, `MUT120`, `MUT121`, `OPT103`, `OPT110`, `OPT111`, `OPT112`, `OPT120`,
   `OPT121`, `OPT130`): they need their exact code or name. In `ignore`, a prefix covers every rule it matches.
 - The command line wins: `--select` replaces `select`, `--extend-select` and `--ignore` add to the
@@ -772,8 +772,8 @@ a.py:4:30: inline-suppression [error] `# noqa` suppresses heki rules inline
   the note after the codes (`# noqa: E501 see OPT121`) suppresses nothing and is not reported.
 - Each directive of a comment is a report of its own: `# heki: ignore[OPT121]  # noqa` is two.
 - The comment still suppresses the reports it names: the setting reports the comment and changes
-  nothing else. Its help says to move the exception to the baseline: remove the comment and run
-  `heki check --update-baseline`.
+  nothing else. Its help says to fix what heki reports, or ask a maintainer to allow this comment
+  in `lint.inline-suppressions`.
 - A baseline records these reports as it records other reports, so a project that adopts the
   setting can record its comments and fail only on new ones. With
   [`report-unused-suppressions`](#unused-suppressions), an entry of a comment that is gone is an
@@ -941,8 +941,9 @@ since `scopes` names the function and not the module.
 - Its target is the directive in one spelling (`# type: ignore[attr-defined, misc]`,
   `# pylint: disable=unused-import`), so reformatting the comment does not change its baseline
   entry.
-- The help says what to do: fix what the linter reports, fix the type error, or test the code, or
-  ask a maintainer to allow the comment. `message` replaces it. When an allow table holds the
+- The help says what to do: fix what heki or the linter reports, fix the type error, or test the
+  code, or ask a maintainer to allow the comment in `lint.inline-suppressions`. `message` replaces
+  it. When an allow table holds the
   place and the tool but not the comment's codes, the help names what is allowed there, each
   code written as its tool reads it (Ruff's codes in upper case):
   ``here only `import-untyped` is allowed: `# type: ignore[import-untyped]` ``.

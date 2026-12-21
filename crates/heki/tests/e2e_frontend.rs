@@ -2178,7 +2178,7 @@ fn rule_and_explain_commands() {
         ("EFF124", "heuristic error opt-in no"),
         ("EFF125", "heuristic error opt-in no"),
         ("MUT111", "exact error opt-in, experimental"),
-        ("IMP107", "exact error default no"),
+        ("IMP107", "exact error opt-in, experimental"),
     ] {
         assert!(
             lines.iter().any(|l| {

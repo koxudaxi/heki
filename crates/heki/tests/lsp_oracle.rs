@@ -19904,7 +19904,12 @@ impl Session {
                 "def slugify(text):\n    return text\n".to_owned(),
             ),
         ];
-        Self::start_with(name, "[project]\nname = \"lib\"\n", files, true)
+        Self::start_with(
+            name,
+            "[project]\nname = \"lib\"\n\n[tool.heki.lint]\nextend-select = [\"IMP107\"]\n",
+            files,
+            true,
+        )
     }
 
     /// A session over `files` with the configuration `config`; `snapshot`: the effect summaries

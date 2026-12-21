@@ -805,7 +805,10 @@ fn rules_worth_enabling_follow_the_policy() {
     assert_eq!(listed[1], snapshot);
     let (code, _, err) = p.heki(&["snapshot", "--write"]);
     assert_eq!(code, 0, "{err}");
-    assert_eq!(quiet_lines(&[])[1], snapshot);
+    let saved_mut103 = "  MUT103: a snapshot file exists at the project root: select `MUT103` \
+                        (`extend-select = [\"MUT103\"]` or `--select MUT103`) to compare if it \
+                        records effects, or preserve it before refreshing with `MUT103` enabled.";
+    assert_eq!(quiet_lines(&[])[1], saved_mut103);
     std::fs::remove_file(p.dir.join(".heki-summary-snapshot.json")).unwrap();
     let (_, report, _) = recommend_json(&p, &[]);
     assert_eq!(

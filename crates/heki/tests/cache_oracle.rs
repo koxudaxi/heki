@@ -625,7 +625,9 @@ fn a_cached_run_sees_the_last_data_file_of_a_gone_package_come_and_go() {
     let p = project("cache_oracle_data_directory");
     p.write(
         "pyproject.toml",
-        &CONFIG.replace("name = \"t\"", "name = \"pkg\""),
+        &CONFIG
+            .replace("name = \"t\"", "name = \"pkg\"")
+            .replace("\"MUT204\"]", "\"MUT204\", \"IMP107\"]"),
     )
     .write("pkg/data/__init__.py", "")
     .write("pkg/data/words.csv", "");

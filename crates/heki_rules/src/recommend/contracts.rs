@@ -21,6 +21,9 @@
 //! judges each block as one table ([`Section::judge_verified`]).
 
 use super::block::{ProposedContract, set_keys};
+use super::scopes::{
+    self, body_reaches_no_blocking_call, body_reads_no_environment, is_module_body,
+};
 use super::{LeftOut, MAX_EXAMPLES, MAX_LISTED, RunLabel};
 use crate::census::{Accesses, AttributeUse, Census, Chain, ModuleUse};
 use crate::contracts::{Declared, Wall};
@@ -35,8 +38,8 @@ use heki_effect::Asker;
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex, delegates_to_callers};
 use heki_env::modes::{self, UNRESOLVED_OWNERS};
 use heki_env::{
-    AttributeEntry, CallOwnerRule, CallOwnerTarget, EffectBoundaryRule, FunctionEntry,
-    FunctionTable, HekiConfig, ReadOwnerRule, ScopeEntry, WriteOwnerRule, with_defaults,
+    AttributeEntry, CallOwnerRule, CallOwnerTarget, EffectBoundaryRule, FunctionEntry, HekiConfig,
+    ReadOwnerRule, ScopeEntry, WriteOwnerRule, with_defaults,
 };
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -412,6 +415,21 @@ impl Entry {
         }
     }
 
+    fn is_ambiguous(&self, filter: &mut scopes::AmbiguityFilter<'_>) -> bool {
+        let empty = match self {
+            Self::Write(e) => e.allowed_writers.is_empty(),
+            Self::Read(e) => e.allowed_readers.is_empty(),
+            Self::Call(e) => e.allowed_callers.is_empty(),
+            Self::Boundary(_) => false,
+        };
+        if filter.defaults_ambiguous(self.kind(), empty) {
+            return true;
+        }
+        let mut only = HekiConfig::default();
+        self.push_raw(&mut only);
+        filter.own_ambiguous(&only)
+    }
+
     fn set_name(&mut self, name: String) {
         match self {
             Self::Write(e) => e.name = name,
@@ -542,6 +560,15 @@ impl Entry {
             Self::Read(e) => report(&e.unresolved),
             Self::Call(e) => report(&e.unresolved),
             Self::Boundary(_) => false,
+        }
+    }
+
+    fn push_raw(&self, cfg: &mut HekiConfig) {
+        match self {
+            Self::Write(e) => cfg.write_owners.push(e.clone()),
+            Self::Read(e) => cfg.read_owners.push(e.clone()),
+            Self::Call(e) => cfg.call_owners.push(e.clone()),
+            Self::Boundary(e) => cfg.effect_boundaries.push(e.clone()),
         }
     }
 
@@ -1039,7 +1066,9 @@ pub(super) fn generate(
         ..Generated::default()
     };
     let mut taken_of: FxHashMap<ContractKind, FxHashSet<String>> = FxHashMap::default();
+    let mut ambiguity = scopes::AmbiguityFilter::new(cfg, &decls);
     for ((kind, wall), mut candidates) in by_kind {
+        candidates.retain(|c| !c.entry.is_ambiguous(&mut ambiguity));
         candidates.sort_by(|a, b| (a.rank, &a.shown).cmp(&(b.rank, &b.shown)));
         let cap = match kind {
             ContractKind::WriteOwners => MAX_CANDIDATES.saturating_sub(cfg.write_owners.len()),
@@ -1601,23 +1630,6 @@ impl Wall {
     }
 }
 
-/// Whether `function` is a module body (`<module>`), which a scope names only by that name.
-fn is_module_body(function: &FuncKey) -> bool {
-    function.qualname == "<module>"
-}
-
-/// Whether the body of module `m` reaches no read of the environment as the module is imported:
-/// a wall against reading it holds the body too ([`scope_patterns`]).
-fn body_reads_no_environment(m: &&ModuleUse<'_>) -> bool {
-    !m.environment.iter().any(|f| is_module_body(f))
-}
-
-/// Whether the body of module `m` reaches no blocking call as the module is imported: a wall
-/// against blocking calls holds the body too ([`scope_patterns`]).
-fn body_reaches_no_blocking_call(m: &&ModuleUse<'_>) -> bool {
-    !m.body_blocking
-}
-
 impl<'a> Walls<'a> {
     /// The candidates forbidding every blocking effect ([`Self::scopes`]), none for a scope no
     /// function of which runs on an event loop (`on_event_loop`): a wall against blocking calls
@@ -1751,7 +1763,7 @@ impl<'a> Walls<'a> {
                     Wall::Environment => body_reads_no_environment,
                     Wall::Blocking => body_reaches_no_blocking_call,
                 };
-                let patterns = scope_patterns(scope, &members, holding, bodies);
+                let patterns = scopes::scope_patterns(scope, &members, holding, bodies);
                 let functions = defined_functions(&members);
                 Candidate {
                     entry: Entry::Boundary(EffectBoundaryRule {
@@ -1935,41 +1947,6 @@ fn attribute_reports<'d>(
         }
     }
     out
-}
-
-/// The `scopes` of a boundary around `members`, the modules at or below `scope`: `scope.*`, the
-/// package with every module below it and their bodies, also those added later, or, when test
-/// code lives below the package, the package and each member by its name, which names its own
-/// code and not its submodules. `bodies` says whether a member's body keeps the wall: a body that
-/// does what the wall forbids (reads the environment, or blocks as the module is imported) is
-/// left out by the `exclude` of a function table (`{ modules = ["pkg.*"], exclude =
-/// ["pkg.settings.<module>"] }`), which keeps the functions added to its module later inside.
-fn scope_patterns(
-    scope: &str,
-    members: &[&ModuleUse<'_>],
-    holding_tests: bool,
-    bodies: fn(&&ModuleUse<'_>) -> bool,
-) -> Vec<FunctionEntry> {
-    let modules: Vec<String> = if holding_tests {
-        let below = (members.iter().map(|m| m.module)).filter(|&module| module != scope);
-        std::iter::once(scope)
-            .chain(below)
-            .map(str::to_owned)
-            .collect()
-    } else if members.iter().any(|m| m.module != scope) {
-        vec![format!("{scope}.*")]
-    } else {
-        vec![scope.to_owned()]
-    };
-    let bodies_out: Vec<String> = (members.iter())
-        .filter(|m| !bodies(m))
-        .map(|m| format!("{}.<module>", m.module))
-        .collect();
-    if bodies_out.is_empty() {
-        return modules.into_iter().map(FunctionEntry::from).collect();
-    }
-    let table = FunctionTable::of_modules(&modules, &bodies_out);
-    vec![FunctionEntry::Table(Box::new(table))]
 }
 
 /// The trial of a candidate of `kind` from the reports a run attributes to it.

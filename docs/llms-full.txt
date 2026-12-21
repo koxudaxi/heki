@@ -77,7 +77,7 @@ it with no install, and it checks a 100,000-line project in a few seconds. Later
 [cache](https://heki.koxudaxi.dev/configuration/#the-cache) and analyze again only the changed files
 and the files they reach.
 
-1. `uvx heki check` finds bugs that cross files, with no configuration. Its default rules report only [what heki proves](https://heki.koxudaxi.dev/precision/#certifications). Every report they gave on 378 packages and a holdout of 100 more was checked by hand, and none was false. So a report can fail CI, a commit, or a coding agent's turn.
+1. `uvx heki check` finds bugs that cross files, with no configuration. Its default rules report only [what heki establishes](https://heki.koxudaxi.dev/precision/#certifications) under its static Python model. Every report they gave on 378 packages and a holdout of 100 more was checked by hand, and none was false. So a report can fail CI, a commit, or a coding agent's turn.
 2. `uvx heki init --contracts high` writes `heki.toml` with the [walls](https://heki.koxudaxi.dev/#walls-from-the-code) the code already keeps that are ready to turn on, and a Ratchet baseline of today's reports, so that only new ones fail. Look over `heki.toml` before you commit it. Each wall is a decision once you keep it.
 
 A first run on mature code often reports nothing. `heki recommend` (experimental) then lists the rules, types, and contracts that fit the project, with the evidence for each. [Getting started](https://heki.koxudaxi.dev/getting-started/) reads a diagnostic and applies a fix, and `heki check --fix` rewrites code only when it proves that the results, the calls into other code, and the changes to shared objects stay the same ([Fixes](https://heki.koxudaxi.dev/fixes/)).
@@ -308,7 +308,6 @@ false ([Rule Precision](https://heki.koxudaxi.dev/precision/#certifications)). W
 - [`EFF109` (lock-reacquired-while-held)](https://heki.koxudaxi.dev/rules/lock-reacquired-while-held/)
 - [`EFF116` (generator-never-iterated)](https://heki.koxudaxi.dev/rules/generator-never-iterated/)
 - [`DATA101` (loop-carried-concat)](https://heki.koxudaxi.dev/rules/loop-carried-concat/)
-- [`IMP107` (public-api-removed)](https://heki.koxudaxi.dev/rules/public-api-removed/)
 - [`OPT101` (list-quadratic-concat)](https://heki.koxudaxi.dev/rules/list-quadratic-concat/)
 - [`OPT102` (set-dict-quadratic-merge)](https://heki.koxudaxi.dev/rules/set-dict-quadratic-merge/)
 - [`OPT113` (nested-loop-equijoin)](https://heki.koxudaxi.dev/rules/nested-loop-equijoin/)
@@ -1560,6 +1559,13 @@ to any `--output-format`:
   "schema_version": 1,
   "suppressed": [
     {
+      "key": {
+        "path": "app/handlers.py",
+        "qualname": "fetch",
+        "rule_code": "EFF101",
+        "target": "time.sleep"
+      },
+      "sites": 1,
       "code": "EFF101",
       "file": "app/handlers.py",
       "function": "fetch",
@@ -1572,11 +1578,14 @@ to any `--output-format`:
 }
 ```
 
-- `file`, `function`, `code`, and `target` are the key of the report in a
-  [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines), so a change of line numbers does not change what a CI job
-  compares. Compare the entries as a multiset of those four fields: one removed entry does not
-  offset an added one. A contract report that reaches several members has an entry for each, as
-  the baseline counts it.
+- `key` (`path`, `qualname`, `rule_code`, and `target`) is the shared
+  [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) key of the report, and `sites` is how many violation sites
+  the hidden report counts under that key, so a change of line numbers does not change what a CI job
+  compares. For a group rule such as `IMP101`, `key.path` and `key.qualname` are empty while `file`,
+  `line`, and `column` still give the display position of the hidden report. Compare the entries as
+  a multiset of `key` weighted by `sites`: one removed entry does not offset an added one, and a
+  hidden report whose site count grows shows up as an addition. A contract report that reaches
+  several members has an entry for each member it counts sites under, as the baseline counts it.
 - `directive.kind` is `heki-ignore`, `heki-ignore-bare`, `noqa-code`, or `noqa-bare`. When
   several suppressions on a line hide the same report, the first one in
   the source is named.
@@ -1592,12 +1601,24 @@ adds. Check the base out from its protected ref, so that the change cannot alter
 
 ```yaml
 - run: |
-    keys() { jq -r '.suppressed[] | [.file, .function, .code, .target] | @tsv' "$1" | sort; }
+    set -euo pipefail
+    keys() {
+      jq -r '
+        .suppressed[]
+        | (.key // {path: .file, qualname: (.function // ""), rule_code: .code, target: .target}) as $k
+        | range(.sites // 1)
+        | [$k.path, $k.qualname, $k.rule_code, $k.target]
+        | @tsv
+      ' "$1" | sort
+    }
     uvx heki check --report-suppressed head.json || test "$?" -eq 1
     git worktree add ../base "origin/$BASE"
     (cd ../base && uvx heki check --report-suppressed "$GITHUB_WORKSPACE/base.json" || test "$?" -eq 1)
-    # Sorted lines keep a repeated key apart, so one removed entry offsets no added one.
-    new=$(diff <(keys base.json) <(keys head.json) | grep '^>' || true)
+    # Write sorted keys to files before diff so a jq failure fails the step, and keep repeated keys
+    # apart so one removed entry offsets no added one.
+    keys base.json > base.keys
+    keys head.json > head.keys
+    new=$(diff base.keys head.keys | grep '^>' || true)
     test -z "$new" || { echo "New inline suppressions:"; echo "$new"; exit 1; }
   shell: bash
   env:
@@ -1767,16 +1788,17 @@ extend-select = ["MUT103"]   # also record and compare the effects
 
 ```console
 $ heki snapshot --write                        # writes .heki-summary-snapshot.json
-$ heki check                                   # IMP107: what code outside the project can no longer use
+$ heki check --select IMP107                   # IMP107: what code outside the project can no longer use
 $ heki check --select MUT103 --fail-on warning # fails the build on functions that gained effects
 ```
 
-[`IMP107`](https://heki.koxudaxi.dev/rules/public-api-removed/) is a default rule, which runs once the project has a
-snapshot: it reports a public module that is gone, a name a module no longer exports, a public
-member a class no longer has, and a public function whose parameters no longer take every call
-they took. A name that left `__all__` while the module still binds it is a heuristic report,
-since `from pkg import name` still works: `heki check` counts it, and `heki check --heuristic`
-lists it. The snapshot records the modules of the packages the project distributes (see
+[`IMP107`](https://heki.koxudaxi.dev/rules/public-api-removed/) is an experimental, opt-in rule, which runs when selected
+and once the project has a snapshot: it reports a public module that is gone, a name a module no
+longer exports, a public member a class no longer has, and a public function whose parameters no
+longer take every call they took. A name that left `__all__` while the module still binds it is a
+heuristic report, since `from pkg import name` still works: selecting `IMP107` shows it alongside
+exact reports, and `heki check --heuristic --extend-select IMP107` includes it with the default
+rules. The snapshot records the modules of the packages the project distributes (see
 [`IMP104`](https://heki.koxudaxi.dev/rules/development-code-import/) for how heki tells them from tests and scripts),
 each class and function under the public paths that reach it, and the parameters as Python
 writes them, so its diff reads like the code.
@@ -2646,17 +2668,28 @@ against them. Replace `app` with your package.
               BASE: ${{ github.base_ref }}
               TARGET: py312   # your project's target version
             run: |
+              set -euo pipefail
               git worktree add ../base "origin/$BASE"
-              keys() { jq -r '.suppressed[] | [.file, .function, .code, .target] | @tsv' "$1" | sort; }
+              keys() {
+                jq -r '
+                  .suppressed[]
+                  | (.key // {path: .file, qualname: (.function // ""), rule_code: .code, target: .target}) as $k
+                  | range(.sites // 1)
+                  | [$k.path, $k.qualname, $k.rule_code, $k.target]
+                  | @tsv
+                ' "$1" | sort
+              }
               uvx heki==0.35.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
               (cd ../base && uvx heki==0.35.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
-              new=$(diff <(keys "$RUNNER_TEMP/base.json") <(keys "$RUNNER_TEMP/head.json") | grep '^>' || true)
+              keys "$RUNNER_TEMP/base.json" > "$RUNNER_TEMP/base.keys"
+              keys "$RUNNER_TEMP/head.json" > "$RUNNER_TEMP/head.keys"
+              new=$(diff "$RUNNER_TEMP/base.keys" "$RUNNER_TEMP/head.keys" | grep '^>' || true)
               test -z "$new" || { echo "New inline suppressions:"; echo "$new"; exit 1; }
               (cd ../base && uvx heki==0.35.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
               uvx heki==0.35.0 check --select MUT103 --fail-on warning --no-baseline --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
                 --report-suppressed "$RUNNER_TEMP/mut103.json"
-              hidden=$(keys "$RUNNER_TEMP/mut103.json")
-              test -z "$hidden" || { echo "Effect changes hidden by inline suppressions:"; echo "$hidden"; exit 1; }
+              keys "$RUNNER_TEMP/mut103.json" > "$RUNNER_TEMP/mut103.keys"
+              test ! -s "$RUNNER_TEMP/mut103.keys" || { echo "Effect changes hidden by inline suppressions:"; cat "$RUNNER_TEMP/mut103.keys"; exit 1; }
     ```
 
     The suppression audit runs the base branch with its own `heki.toml` and baseline, so the pull
@@ -4141,7 +4174,7 @@ An import is not an effect: a function that only imports stays `pure`. The [fiel
 | [`IMP101`](https://heki.koxudaxi.dev/rules/import-cycle/) | project modules that import each other while they load, once per group | heuristic, experimental, opt-in |
 | [`IMP102`](https://heki.koxudaxi.dev/rules/circular-import-failure/) | a `from M import name` that raises `ImportError` when a module of its cycle is imported first | heuristic, experimental, opt-in |
 | [`IMP104`](https://heki.koxudaxi.dev/rules/development-code-import/) | a module of the distributed package that imports test code, or a module outside the source roots of a `src` layout | heuristic, experimental, opt-in |
-| [`IMP107`](https://heki.koxudaxi.dev/rules/public-api-removed/) | a public module, an exported name, a public member, or a call of a public function that the summary snapshot records and the package no longer gives or takes | exact, default (once a snapshot is written) |
+| [`IMP107`](https://heki.koxudaxi.dev/rules/public-api-removed/) | a public module, an exported name, a public member, or a call of a public function that the summary snapshot records and the package no longer gives or takes | exact, experimental, opt-in (once a snapshot is written) |
 | [`IMP302`](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) | an import of a top-level package or a script's module that loads a module provided only by an extra | heuristic, experimental, opt-in |
 | [`IMP201`](https://heki.koxudaxi.dev/rules/import-boundary-violation/) | an import that an `import-boundaries` contract forbids or does not allow | heuristic, experimental, contract |
 | [`IMP202`](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/) | strict mode of `import-boundaries`: an import whose module heki cannot name | heuristic, experimental, contract |
@@ -8265,7 +8298,8 @@ are dotted names, as in contracts. For a configuration that heki 0.33 reads:
 2. If the project commits a summary snapshot (`.heki-summary-snapshot.json`), run
    `heki snapshot --write` over the whole project and commit the file. heki 0.33 wrote version 1,
    and 0.34.0 reads version 2. Until then `heki check` and `heki baseline upgrade` stop with exit
-   code 2 when `IMP107` (on by default) or `MUT103` is enabled, the two rules that read the file.
+   code 2 when `IMP107` (default in 0.34.0, now experimental opt-in) or `MUT103` is enabled, the
+   two rules that read the file.
    With neither enabled the run does not stop, but write the file again all the same: it is read
    once one of them is enabled. A project that uses `MUT103` enables it in the configuration
    before writing, as the file holds the effect summaries only then
@@ -8890,8 +8924,9 @@ every exact group, and `--focus types --diff` prints them as a patch
   that shows the reports they count (with the paths given; a rule the configuration ignores is
   left out of it, since `ignore` wins). The rules without reports here are on one line: how
   many, the exact ones by code, the experimental exact ones apart, and the number of heuristic
-  ones, which `--all` names. `--all`, or a saved summary snapshot, also shows how to run
-  `MUT103`.
+  ones, which `--all` names. `--all`, a saved summary snapshot, or `--snapshot PATH` (when
+  `IMP107` or `MUT103` is selected, e.g. `heki recommend --select IMP107 --snapshot base.json`)
+  also shows how to run `IMP107` and `MUT103`.
 - **Rules the code already follows (contract candidates)**: the `write-owners`, `read-owners`,
   `call-owners`, and `effect-boundaries` contracts the code already keeps, as blocks: the
   candidates whose entries differ only in their targets or scopes are one entry. Each block has its confidence, evidence, and the trial run of
@@ -9087,8 +9122,9 @@ other rules are listed with the reason they stay out:
   published measurement covers only its heuristic reports;
 - experimental rules are listed apart, under "Optional", and never enabled;
 - a rule the configuration ignores stays ignored;
-- `MUT103` compares with a summary snapshot you save with `heki snapshot --write` while the
-  configuration enables `MUT103`;
+- `IMP107` (experimental, opt-in) and `MUT103` compare with a summary snapshot you save with
+  `heki snapshot --write` (for `MUT103`, while the configuration enables `MUT103`), and run in
+  `heki recommend` only when the current selection enables them;
 - contract rules run when their contract is declared, so they are not listed here.
 
 ## Which contracts the block declares
@@ -9169,7 +9205,10 @@ included, below `testpaths` when it is set), nor from examples and documentation
 cannot see" finds them): none of them is the program's code. Its classes get no ownership
 contract and its functions no boundary. Nor
 is one drawn from a module whose name, taken from its path, has a character a pattern cannot
-spell literally: a `:`, or glob syntax (`routes/[id].py`).
+spell literally: a `:`, or glob syntax (`routes/[id].py`). Nor is a candidate proposed when any
+entry of its contract (including entries inherited from a `*-defaults` table) would be rejected
+as ambiguous because the project reads its dotted name both as a module and as a name bound by
+its package; it is left out before ranking rather than listed as rejected or untried.
 
 What the configuration already declares is not proposed: an attribute a `write-owners` or
 `read-owners` target names, a method a `call-owners` target names, and a module an effect boundary
@@ -9947,7 +9986,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   project.
 - A prefix or `ALL` never enables the opt-in rules (`DATA102`, `DATA103`, `DATA104`, `DATA105`, `EFF105`, `EFF106`,
   `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `EFF125`, `IMP101`, `IMP102`,
-  `IMP104`, `IMP105`, `IMP106`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
+  `IMP104`, `IMP105`, `IMP106`, `IMP107`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
   `MUT111`, `MUT112`, `MUT113`, `MUT115`, `MUT118`, `MUT120`, `MUT121`, `OPT103`, `OPT110`, `OPT111`, `OPT112`, `OPT120`,
   `OPT121`, `OPT130`): they need their exact code or name. In `ignore`, a prefix covers every rule it matches.
 - The command line wins: `--select` replaces `select`, `--extend-select` and `--ignore` add to the
@@ -10327,8 +10366,8 @@ a.py:4:30: inline-suppression [error] `# noqa` suppresses heki rules inline
   the note after the codes (`# noqa: E501 see OPT121`) suppresses nothing and is not reported.
 - Each directive of a comment is a report of its own: `# heki: ignore[OPT121]  # noqa` is two.
 - The comment still suppresses the reports it names: the setting reports the comment and changes
-  nothing else. Its help says to move the exception to the baseline: remove the comment and run
-  `heki check --update-baseline`.
+  nothing else. Its help says to fix what heki reports, or ask a maintainer to allow this comment
+  in `lint.inline-suppressions`.
 - A baseline records these reports as it records other reports, so a project that adopts the
   setting can record its comments and fail only on new ones. With
   [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), an entry of a comment that is gone is an
@@ -10496,8 +10535,9 @@ since `scopes` names the function and not the module.
 - Its target is the directive in one spelling (`# type: ignore[attr-defined, misc]`,
   `# pylint: disable=unused-import`), so reformatting the comment does not change its baseline
   entry.
-- The help says what to do: fix what the linter reports, fix the type error, or test the code, or
-  ask a maintainer to allow the comment. `message` replaces it. When an allow table holds the
+- The help says what to do: fix what heki or the linter reports, fix the type error, or test the
+  code, or ask a maintainer to allow the comment in `lint.inline-suppressions`. `message` replaces
+  it. When an allow table holds the
   place and the tool but not the comment's codes, the help names what is allowed there, each
   code written as its tool reads it (Ruff's codes in upper case):
   ``here only `import-untyped` is allowed: `# type: ignore[import-untyped]` ``.
@@ -10640,7 +10680,7 @@ Imports a contract does not allow, modules importing each other, and code or dep
 | IMP104 | [development-code-import](https://heki.koxudaxi.dev/rules/development-code-import/) | A module of the package the project distributes imports test code, or a module outside the source roots of a src layout, by an import that runs. | ≈ 🔌 🧪 |
 | IMP105 | [lazy-name-listed-twice](https://heki.koxudaxi.dev/rules/lazy-name-listed-twice/) | A module with a `__getattr__` (PEP 562) whose `__dir__`, or another module function, returns its namespace and the table of lazy names joined as a list, while the hook or a submodule import binds a lazy name in the module: once read, the name is listed twice. | ≈ 🔌 |
 | IMP106 | [lazy-name-missing-from-dir](https://heki.koxudaxi.dev/rules/lazy-name-missing-from-dir/) | A literal `__all__` listing a name that only the module's `__getattr__` (PEP 562) serves, in a module with no `__dir__`: `dir()` of the module leaves the name out. | ≈ 🔌 |
-| IMP107 | [public-api-removed](https://heki.koxudaxi.dev/rules/public-api-removed/) | A public module, a name a module exports, a public member of an exported class, or a call of a public function that the summary snapshot records and the project no longer gives or takes: code outside the project that uses it fails. |  |
+| IMP107 | [public-api-removed](https://heki.koxudaxi.dev/rules/public-api-removed/) | A public module, a name a module exports, a public member of an exported class, or a call of a public function that the summary snapshot records and the project no longer gives or takes: code outside the project that uses it fails. | 🔌 🧪 |
 | IMP201 | [import-boundary-violation](https://heki.koxudaxi.dev/rules/import-boundary-violation/) | An import that an `import-boundaries` contract does not allow: a forbidden module, or one outside the allowed imports. | ≈ 📜 🧪 |
 | IMP202 | [unresolved-guarded-import](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/) | Strict mode of an `import-boundaries` contract (`unresolved = "report"`): an import whose module heki cannot name, which may be one the contract does not allow. | ≈ 📜 🧪 |
 | IMP302 | [optional-dependency-at-import-time](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) | Importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only in extras, so the import fails without them. | ≈ 🔌 🧪 |
@@ -11796,6 +11836,7 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 | `rule.IMP101` | rule | [`IMP101`](https://heki.koxudaxi.dev/rules/import-cycle/) | 0.2.7 | - |
 | `rule.IMP102` | rule | [`IMP102`](https://heki.koxudaxi.dev/rules/circular-import-failure/) | 0.3.0 | - |
 | `rule.IMP104` | rule | [`IMP104`](https://heki.koxudaxi.dev/rules/development-code-import/) | 0.3.0 | - |
+| `rule.IMP107` | rule | [`IMP107`](https://heki.koxudaxi.dev/rules/public-api-removed/) | 0.36.0 | - |
 | `rule.IMP201` | rule | [`IMP201`](https://heki.koxudaxi.dev/rules/import-boundary-violation/) | 0.2.7 | - |
 | `rule.IMP202` | rule | [`IMP202`](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/) | 0.2.7 | - |
 | `rule.IMP302` | rule | [`IMP302`](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) | 0.3.0 | - |
@@ -11915,6 +11956,14 @@ It is new: every report rests on established premises only, but its reports are 
 - **Since:** 0.3.0
 
 It is new: every report rests on established premises only, but its reports are heuristic until a review of its reports on real code bases certifies its claim, and which modules count as package and development code can still change.
+
+## `rule.IMP107`
+
+- **Kind:** rule
+- **Target:** [`IMP107`](https://heki.koxudaxi.dev/rules/public-api-removed/)
+- **Since:** 0.36.0
+
+Public-interface diffing depends on packaging layouts, build scripts, compiled extensions, and dynamic exports outside heki's core call-graph and contract scope, so it is opt-in and its exact boundaries can still change.
 
 ## `rule.IMP201`
 
@@ -12262,11 +12311,12 @@ and every violation of a declared contract, the heuristic ones included.
   text, JSON, SARIF, GitHub annotations and editors show, and an `error` fails the run.
 
 See [Rule selection](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint). `EFF101`, `EFF102`,
-`EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `MUT101`, `MUT110`, `MUT111`, `MUT114`, `MUT119`, the proven tier of the eight `OPT`
+`EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `IMP107`, `MUT101`, `MUT110`, `MUT111`, `MUT114`, `MUT119`, the proven tier of the eight `OPT`
 rewrite rules, and the exact tier of `OPT113` are exact (certified below); the other rules are
 heuristic. `MUT101`, `MUT111`, and the six size-dependent `OPT` rules (`OPT103`, `OPT110`,
 `OPT111`, `OPT120`, `OPT121`, `OPT130`) are exact and opt-in, for their share of real harm
-(below); `EFF105` is exact and opt-in, as local file I/O is usually fast.
+(below); `EFF105` is exact and opt-in, as local file I/O is usually fast; `IMP107` is exact,
+experimental, and opt-in.
 
 ## What a report states
 
@@ -12332,50 +12382,28 @@ cost estimate such as "(N+1)", and no advice (that goes into the help).
 
 Exact claims hold in every run consistent with ten assumptions:
 
--  **R1**: the functions and classes on a call chain are not replaced at run time. A special method
-  bound on a class after its body (`__setattr__`, `__delattr__`, `__getattribute__`, `__getattr__`,
-  a copy hook) is bound under its own name: a store under a constant name (a string literal, or a
-  module or class name bound once to one), or under a name the storing function builds with constant
-  text that can still spell it, may bind it, and a store under a name of unknown value (a parameter,
-  a loop variable over `dir()`, `vars()`, or a mapping's keys, a value read from data, a module name
-  bound to a built string) is taken to bind none. So is a store of any other name under a name of
-  unknown value through a receiver heki cannot tie to a class (`setattr(obj, name, hook)` in a loop
-  over a mapping's items): it binds no method and no attribute a call chain reads. This gives up
-  `setattr(cls, name, hook)` binding `__setattr__`, and `setattr(obj, name, fake)` binding a method
-  or an attribute, through such a `name`. Code heki does not read is taken to bind none either: a
-  class decorator outside the project, and a call or a closure the class is handed to, bind on it
-  only what the stores heki reads bind, and a base class or a metaclass outside the project binds no
-  attribute that the project stores into the instances of a subclass. A store of a name the catalog
-  says a library class's methods look up (R3) binds it on that class and its instances, also into
-  the class of the same name in the library's package that no catalog row names, which may be the
-  same class under another import path, and a value stored under such a name through a receiver of no
-  project class (no annotation, `Any`, a protocol) may bind it on any of them, and through an
-  instance of a library class on those that may be objects of that class: any
-  value under a name the library reads (a dict of adapters, a connection pool), and one that may be a
-  callable under the name of a method it calls or of the constructor. A class decorator in the
-  project binds the class's name to what it returns, which is the class only where every return of
-  the decorator returns its parameter, and a project `__new__` along the class's MRO may return an
-  object of another class or one an earlier call made: a method, property or `__call__` run on an
-  instance of such a class, however it is typed, makes no exact claim, nor does a method read on a
-  class such a decorator replaces, on a class deriving from it, or through `super()` in a class
-  deriving from it. A class statement or an annotation that reads a class through an import name its
-  module binds again, or through one a helper stores through its parameter, names one candidate, and
-  so does one that reads it off a submodule another module replaces on its package
-  (`pkg.model.Backend` after `pkg.model = remote`; `from pkg.model import Backend` reads the
-  submodule itself): a lookup that goes past such a base, and one on a value so annotated (a
-  parameter, a local, a result, an attribute, an item), makes no exact claim.
-- **R2**: a value annotated `C` is an instance of `C` or of a project subclass. For code outside
-  test modules the subclass is one in a module that is no test module, as production code runs
-  without the tests, and for test code it is any subclass. A premise that goes through a method
-  call holds only when every implementation in such a subclass has it. The `self` of a method is
-  such a value unless code takes the method for another class or any object (`flush =
-  Defines.flush` in another class body, `Live.export = Store.export`, `Store.export(live)` for a
-  `Live`, also through a local name, `functools.partial`, `types.MethodType` or `__get__`,
-  `staticmethod(Store.export)`, the namespace of a `type()` call), also by a second name a class
-  body gives it, or takes so a method that hands its own `self` on to it: then it may be another
-  object, and a call through it has no exact claim. A method the code only keeps or passes on
-  (`EXPORT = Store.export` in a module, `HANDLERS = [Store.export]`, `map(Store.export, stores)`)
-  is taken to run on instances of its class.
+- **R1 (Static binding model)**: module bindings, imports, class definitions, MROs, methods,
+  module-level lookup tables, and library internals are assumed to be static as declared in source,
+  matching the static assumptions of Python type checkers (mypy, Pyright, and ty). Runtime
+  monkeypatching and dynamic metaprogramming are outside the static model: replacing functions,
+  methods, attributes, or module names via `setattr`, `delattr`, or `__dict__`; mutating
+  `sys.modules`, `__bases__`, `__class__`, or `__code__`; creating overriding subclasses dynamically
+  with `type()`; mutating module-level tables through aliases or escaping references; replacing
+  internal methods or adapters on library clients (`requests.Session.send`, `httpx` transports);
+  or borrowing unbound methods onto unrelated classes. Where code intentionally relies on such
+  runtime patching, suppress the diagnostic with `# heki: ignore[...]`.
+  Within the static model, heki models ordinary source-level shapes: conditional definitions in
+  the same module, declared subclass overrides along the MRO, and `isinstance` narrowing.
+  R1 governs predicting runtime replacement for Advisory resolution; contracts (`MUT201`–`MUT208`,
+  `EFF201`) still report prohibited writes made through `setattr`, `delattr`, or `__dict__` on
+  guarded targets. Rewrites (`heki check --fix`) use the separate local soundness analysis, which
+  does not trust type annotations and states its own assumptions in
+  [Fixes and Safety](https://heki.koxudaxi.dev/fixes/#what-a-fix-must-prove).
+- **R2**: a value annotated `C` is an instance of `C` or of a project subclass, and `self` of a
+  method on `C` is an instance of `C` or of a project subclass. For code outside test modules the
+  subclass is one in a module that is no test module, as production code runs without the tests,
+  and for test code it is any subclass. A premise that goes through a method call holds only when
+  every implementation in such a subclass has it.
   A value annotated with a nominal container ABC (`Sequence`, `Mapping`, `Set`, and their mutable
   ABCs) is one of its family's builtins or another library class implementing it, taken to run
   what the builtin runs, or a project class implementing it (deriving from it or from a class of
@@ -12586,7 +12614,7 @@ releases.
 | `EFF116` | 0.10.0 | 10 / 0 | 0 / 0 | - |
 | `EFF105` | 0.12.0 | 1289 / 0 | 1514 / 0 | - |
 | `EFF102` | 0.12.0 | 54 / 0 | 30 / 0 | - |
-| `IMP107` | 0.34.0 | 61 / 0 | 14 / 0 | - |
+| `IMP107` | 0.34.0 (experimental) | 61 / 0 | 14 / 0 | - |
 
 The exact tier of the size-dependent rewrites has since asked that the data decide the loop's trip
 count, which keeps a subset of the reports their census and holdout run checked.

@@ -7,10 +7,13 @@ mod common;
 use common::{Project, heki_command, run_python};
 use serde_json::Value;
 
-/// A project distributing the package `pkg` (its `[project]` name).
+/// A project distributing the package `pkg` (its `[project]` name) with `IMP107` selected.
 fn package(name: &str) -> Project {
     let p = Project::new(name);
-    p.write("pyproject.toml", "[project]\nname = \"pkg\"\n");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\n\n[tool.heki.lint]\nextend-select = [\"IMP107\"]\n",
+    );
     p
 }
 
@@ -1393,7 +1396,9 @@ fn a_namespace_all_lists_the_imports_of_the_module() {
         let p = Project::new(&format!("public_api_namespace_{}", python.replace('.', "")));
         p.write(
             "pyproject.toml",
-            &format!("[project]\nname = \"pkg\"\nrequires-python = \">={python}\"\n"),
+            &format!(
+                "[project]\nname = \"pkg\"\nrequires-python = \">={python}\"\n\n[tool.heki.lint]\nextend-select = [\"IMP107\"]\n"
+            ),
         );
         let module = "\
 from pkg._parsers import JsonParser, YamlParser
@@ -1421,7 +1426,9 @@ fn an_all_a_module_getattr_answers_from_its_namespace_lists_the_imports_of_the_m
         let p = Project::new(&format!("public_api_hook_all_{}", python.replace('.', "")));
         p.write(
             "pyproject.toml",
-            &format!("[project]\nname = \"pkg\"\nrequires-python = \">={python}\"\n"),
+            &format!(
+                "[project]\nname = \"pkg\"\nrequires-python = \">={python}\"\n\n[tool.heki.lint]\nextend-select = [\"IMP107\"]\n"
+            ),
         );
         let module = "\
 from pkg._formats import Formatter, PythonVersion
@@ -2319,8 +2326,9 @@ fn a_name_out_of_all_is_exact_only_where_its_import_fails() {
         };
         let report = ["pkg.close", certainty, message].map(str::to_owned);
         assert_eq!(tiers(&p), [report.into()], "{row}");
-        // Only what fails now is listed by default, and fails the run.
-        assert_eq!(imp107(&p, &[]).len(), usize::from(!works), "{row}");
+        // Selecting an opt-in rule shows heuristic warnings too, while only exact reports fail it.
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        assert_eq!(code, i32::from(!works), "{row}: {stdout}{stderr}");
         assert_eq!(imports(&p, "from pkg import close"), *works, "{row}");
     }
 }
@@ -2676,7 +2684,7 @@ fn a_directory_left_without_its_init_is_gone_only_when_it_holds_no_file_of_the_p
         let p = package(&format!("public_api_directory_{row}"));
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"pkg\"\n\n[tool.heki]\nextend-exclude = [\"*.svg\"]\n",
+            "[project]\nname = \"pkg\"\n\n[tool.heki]\nextend-exclude = [\"*.svg\"]\n\n[tool.heki.lint]\nextend-select = [\"IMP107\"]\n",
         )
         .write("pkg/__init__.py", "")
         .write("pkg/data/__init__.py", init);
@@ -2699,7 +2707,8 @@ fn a_directory_left_without_its_init_is_gone_only_when_it_holds_no_file_of_the_p
 #[test]
 fn a_module_an_extension_module_replaces_is_not_certainly_gone() {
     const RUN: &str = "def run():\n    return 1\n";
-    const PROJECT: &str = "[project]\nname = \"pkg\"\n";
+    const PROJECT: &str =
+        "[project]\nname = \"pkg\"\n\n[tool.heki.lint]\nextend-select = [\"IMP107\"]\n";
     const HEURISTIC: Option<&str> = Some("heuristic");
     const EXACT: Option<&str> = Some("exact");
     let report = |row: &str, code: &str, left: Files<'_>| {
@@ -2817,10 +2826,13 @@ fn the_build_configuration_of_a_gone_module_is_that_of_its_project() {
     ] {
         let outer = Project::new(&format!("public_api_build_above_{row}"));
         (outer.write("pyproject.toml", BUILD)).write("side/pyproject.toml", BUILD);
-        (outer.write("in/p/pyproject.toml", "[project]\nname = \"pkg\"\n"))
-            .write("in/p/setup.py", setup)
-            .write("in/p/pkg/__init__.py", "")
-            .write("in/p/pkg/fast.py", "def run():\n    return 1\n");
+        (outer.write(
+            "in/p/pyproject.toml",
+            "[project]\nname = \"pkg\"\n\n[tool.heki.lint]\nextend-select = [\"IMP107\"]\n",
+        ))
+        .write("in/p/setup.py", setup)
+        .write("in/p/pkg/__init__.py", "")
+        .write("in/p/pkg/fast.py", "def run():\n    return 1\n");
         let root = outer.dir.join("in/p");
         let run = |from: &str, args: &[&str]| {
             let mut command = heki_command();
@@ -2861,7 +2873,7 @@ fn the_build_configuration_of_a_gone_module_of_a_second_project_is_its_own() {
         outer
             .write(
                 &format!("{name}/pyproject.toml"),
-                "[project]\nname = \"pkg\"\n",
+                "[project]\nname = \"pkg\"\n\n[tool.heki.lint]\nextend-select = [\"IMP107\"]\n",
             )
             .write(&format!("{name}/setup.py"), setup)
             .write(&format!("{name}/pkg/__init__.py"), "")
@@ -2948,7 +2960,7 @@ fn a_module_whose_file_the_configuration_leaves_out_is_not_gone() {
         write_snapshot(&p);
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"pkg\"\n\n[tool.heki]\nextend-exclude = [\"**/b.py\"]\n",
+            "[project]\nname = \"pkg\"\n\n[tool.heki]\nextend-exclude = [\"**/b.py\"]\n\n[tool.heki.lint]\nextend-select = [\"IMP107\"]\n",
         );
         for gone in init.into_iter().chain(["pkg/data/a.py"]) {
             std::fs::remove_file(p.dir.join(gone)).unwrap();
@@ -2981,7 +2993,7 @@ fn a_module_below_one_the_configuration_leaves_out_may_come_from_it() {
     )
     .write(
         "pyproject.toml",
-        "[project]\nname = \"pkg\"\n\n[tool.heki]\nextend-exclude = [\"**/vendor.py\"]\n",
+        "[project]\nname = \"pkg\"\n\n[tool.heki]\nextend-exclude = [\"**/vendor.py\"]\n\n[tool.heki.lint]\nextend-select = [\"IMP107\"]\n",
     );
     assert_eq!(tiers(&p), vec![]);
     assert!(imports(&p, "import pkg.vendor.lib"));
@@ -3160,8 +3172,7 @@ fn a_snapshot_that_records_more_than_all_lists_fails_no_run() {
     let (code, stdout, stderr) = p.heki(&["check"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(
-        stdout.contains("Not shown: 1 heuristic report(s)")
-            || stderr.contains("Not shown: 1 heuristic report(s)"),
+        stdout.contains("IMP107 (public-api-removed) [warning, heuristic]"),
         "{stdout}{stderr}"
     );
 }
@@ -3413,4 +3424,225 @@ fn a_hook_table_code_changes_through_another_name_leaves_its_names_open() {
         assert_eq!(exact, !served, "{row}");
         assert_eq!(imports(&p, "from pkg import close"), served, "{row}");
     }
+}
+
+#[test]
+fn an_existing_snapshot_does_not_enable_imp107_without_selection() {
+    let p = Project::new("public_api_opt_in_only");
+    p.write("pyproject.toml", "[project]\nname = \"pkg\"\n")
+        .write(
+            "pkg/__init__.py",
+            "def fetch():\n    return 1\n\ndef close():\n    return 2\n",
+        );
+    write_snapshot(&p);
+    p.write("pkg/__init__.py", "def fetch():\n    return 1\n");
+
+    // Plain `check`, `--select ALL`, and `--select IMP` stay silent when `IMP107` is not selected.
+    for args in [&[][..], &["--select", "ALL"], &["--select", "IMP"]] {
+        let mut cmd = vec!["check", "--output-format", "json"];
+        cmd.extend_from_slice(args);
+        let (code, stdout, stderr) = p.heki(&cmd);
+        assert_eq!(code, 0, "{args:?}: {stdout}{stderr}");
+        assert_eq!(stdout.trim(), "[]", "{args:?}: {stdout}");
+    }
+
+    // Passing `--snapshot` without selecting `IMP107` or `MUT103` exits with code 2.
+    let (code, _, stderr) = p.heki(&["check", "--snapshot", ".heki-summary-snapshot.json"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("neither `MUT103` nor `IMP107` is enabled"),
+        "{stderr}"
+    );
+
+    // Explicit selection runs `IMP107` and reports the removed export.
+    let (code, stdout, stderr) =
+        p.heki(&["check", "--select", "IMP107", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(diags.len(), 1, "{stdout}");
+    assert_eq!(diags[0]["rule_code"], "IMP107");
+    assert_eq!(diags[0]["target"], "pkg.close");
+
+    // `heki recommend` advises selecting `IMP107` directly without overwriting the existing
+    // snapshot, and handles unread root snapshots cleanly for `MUT103`.
+    let (code, stdout, stderr) = p.heki(&["recommend"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("IMP107: a snapshot file exists at the project root"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("without overwriting it"), "{stdout}");
+    assert!(
+        stdout.contains("MUT103: a snapshot file exists at the project root: select `MUT103`"),
+        "{stdout}"
+    );
+
+    // Selecting `IMP107` loads the API-only root snapshot, so `MUT103` reports that it holds no
+    // effect summaries rather than claiming it can compare immediately.
+    let (code, stdout, stderr) = p.heki(&["recommend", "--extend-select", "IMP107"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("MUT103: the root snapshot holds no effect summaries"),
+        "{stdout}"
+    );
+
+    // Colored output paints the backticked selection instructions in snapshot advice with the
+    // shared stylesheet.
+    let (code, colored, stderr) = p.heki(&["recommend", "--color", "always"]);
+    assert_eq!(code, 0, "{colored}{stderr}");
+    assert!(
+        colored.contains("\x1b[96m`IMP107`\x1b[0m"),
+        "expected colored code span in snapshot advice: {colored:?}"
+    );
+
+    // An explicit `--snapshot PATH` (including one with spaces or a leading hyphen) carries a
+    // shell-safe option in the advice, reports missing effect summaries for `MUT103`, and respects
+    // `ignore`.
+    let snap_name = "base revision.json";
+    std::fs::rename(
+        p.dir.join(".heki-summary-snapshot.json"),
+        p.dir.join(snap_name),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = p.heki(&[
+        "recommend",
+        "--extend-select",
+        "MUT103",
+        "--snapshot",
+        snap_name,
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("--select IMP107 --snapshot 'base revision.json'"),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("run `heki snapshot --write`, then select it"),
+        "{stdout}"
+    );
+    let (code, stdout, stderr) = p.heki(&[
+        "recommend",
+        "--extend-select",
+        "IMP107",
+        "--snapshot",
+        snap_name,
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("MUT103: the supplied snapshot holds no effect summaries"),
+        "{stdout}"
+    );
+    let (code, stdout, stderr) = p.heki(&[
+        "recommend",
+        "--select",
+        "MUT103",
+        "--ignore",
+        "IMP",
+        "--snapshot",
+        snap_name,
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("IMP107: the configuration ignores it."),
+        "{stdout}"
+    );
+    let hyphen_snap = "-old.json";
+    std::fs::rename(p.dir.join(snap_name), p.dir.join(hyphen_snap)).unwrap();
+    let (code, stdout, stderr) =
+        p.heki(&["recommend", "--select", "MUT103", "--snapshot=-old.json"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("--select IMP107 --snapshot=-old.json"),
+        "{stdout}"
+    );
+    // A config file literally named `--snapshot` is not mistaken for the `--snapshot` flag.
+    p.write("--snapshot", "");
+    let (code, stdout, stderr) = p.heki(&[
+        "recommend",
+        "--select",
+        "MUT103",
+        "--config=--snapshot",
+        "--snapshot=-old.json",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("--select IMP107 --snapshot=-old.json"),
+        "{stdout}"
+    );
+    std::fs::remove_file(p.dir.join("--snapshot")).unwrap();
+
+    // With a snapshot that records effect summaries (`MUT103` enabled when written), both root and
+    // explicit snapshot advice recommend selecting `MUT103` directly.
+    let with_fx = Project::new("public_api_recommend_with_effects_snapshot");
+    with_fx
+        .write(
+            "pyproject.toml",
+            "[project]\nname = \"pkg\"\n\n[tool.heki.lint]\nextend-select = [\"MUT103\"]\n",
+        )
+        .write("pkg/__init__.py", "def add(xs):\n    xs.append(1)\n");
+    write_snapshot(&with_fx);
+    with_fx.write("pyproject.toml", "[project]\nname = \"pkg\"\n");
+    let (code, stdout, stderr) = with_fx.heki(&["recommend", "--select", "IMP107"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("MUT103: a snapshot file exists at the project root: select `MUT103`"),
+        "{stdout}"
+    );
+    let fx_name = "effects base.json";
+    std::fs::rename(
+        with_fx.dir.join(".heki-summary-snapshot.json"),
+        with_fx.dir.join(fx_name),
+    )
+    .unwrap();
+    let (code, stdout, stderr) =
+        with_fx.heki(&["recommend", "--select", "IMP107", "--snapshot", fx_name]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("--select MUT103 --snapshot 'effects base.json'"),
+        "{stdout}"
+    );
+
+    // When `IMP107` is explicitly enabled, annotation trials preserve saved API facts: importing
+    // `collections.abc.Sequence` would turn a removed public `Sequence` from exact to heuristic,
+    // so `heki recommend --extend-select IMP107 --focus types --diff` withholds the edit.
+    // Conversely, when only `MUT103` is enabled, the snapshot is loaded while `IMP107` stays
+    // excluded from discovery, so the `Sequence` edit is offered.
+    let trial = Project::new("public_api_recommend_trial_preserves_imp107");
+    trial
+        .write("pyproject.toml", "[project]\nname = \"pkg\"\n")
+        .write(
+            "pkg/__init__.py",
+            "class Sequence:\n    pass\n\n\ndef total(xs: list[int]) -> int:\n    return len(xs)\n",
+        );
+    write_snapshot(&trial);
+    trial.write(
+        "pkg/__init__.py",
+        "def total(xs: list[int]) -> int:\n    return len(xs)\n",
+    );
+    let (code, diff, stderr) = trial.heki(&[
+        "recommend",
+        "--extend-select",
+        "IMP107",
+        "--focus",
+        "types",
+        "--diff",
+    ]);
+    assert_eq!(code, 0, "{diff}{stderr}");
+    assert!(
+        !diff.contains("Sequence"),
+        "expected recommend trial with IMP107 enabled to withhold Sequence import: {diff}"
+    );
+    let (code, diff, stderr) = trial.heki(&[
+        "recommend",
+        "--extend-select",
+        "MUT103",
+        "--focus",
+        "types",
+        "--diff",
+    ]);
+    assert_eq!(code, 0, "{diff}{stderr}");
+    assert!(
+        diff.contains("Sequence"),
+        "expected recommend trial without IMP107 to offer Sequence import: {diff}"
+    );
 }

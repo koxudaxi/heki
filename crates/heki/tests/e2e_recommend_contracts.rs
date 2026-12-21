@@ -3123,6 +3123,225 @@ fn a_method_a_call_owners_target_names_is_not_proposed() {
     assert!(call_blocks(&report).is_empty(), "{report:#}");
 }
 
+fn contracts_of<'a>(report: &'a Value, kind: &str) -> Vec<&'a Value> {
+    (report["contracts"].as_array().unwrap().iter())
+        .filter(|c| c["kind"] == kind)
+        .collect()
+}
+
+#[test]
+fn a_scope_whose_package_imports_the_submodule_ambiguously_is_left_out() {
+    let p = Project::new("recommend_ambiguous_submodule_scope");
+    p.write(
+        "grpcio_tests/setup.py",
+        "import os\nsys.path.insert(0, os.path.abspath(\".\"))\nimport python_version\n\
+         INSTALL_REQUIRES = ()\nCOMMAND_CLASS = {}\n",
+    )
+    .write("grpcio_tests/python_version.py", "")
+    .write("grpcio_testing/python_version.py", "")
+    .write(
+        "grpcio_testing/grpc_testing/_server/__init__.py",
+        "from grpc_testing._server import _server\n\n\n\
+         def server_from_dictionary(descriptors_to_servicers, time):\n    \
+         return _server.server_from_descriptor_to_servicers()\n",
+    )
+    .write(
+        "grpcio_testing/grpc_testing/_server/_server.py",
+        "def _unary_unary_service(request):\n    \
+         def service(implementation, rpc, servicer_context):\n        \
+         _service.unary_unary(implementation, rpc, request, servicer_context)\n        \
+         self._invoke()\n\n    \
+         def invoke_unary_stream():\n        self._invoke()\n\n\n\
+         def _deadline_and_handler(requests_closed, time, timeout):\n    \
+         return None, _handler.handler_without_deadline(requests_closed)\n",
+    );
+    let report = recommend_json(&p, &[]);
+    assert!(
+        contracts_of(&report, "effect-boundaries").is_empty(),
+        "{report:#}"
+    );
+    // Removing the colliding module lets recommend infer `grpcio_testing` as a source root, where
+    // the import resolves to the submodule itself and the scope is unambiguous.
+    std::fs::remove_file(p.dir.join("grpcio_tests/python_version.py")).unwrap();
+    let report = recommend_json(&p, &[]);
+    let blocks = contracts_of(&report, "effect-boundaries");
+    assert_eq!(blocks.len(), 1, "{report:#}");
+    assert_eq!(blocks[0]["entry"]["scopes"], json!(["grpc_testing.*"]));
+}
+
+#[test]
+fn a_scope_made_ambiguous_by_a_star_import_is_left_out_and_other_output_stays() {
+    let p = Project::new("recommend_ambiguous_star_import_scope");
+    p.write(
+        "pkg/__init__.py",
+        "from . import util as util\nfrom .helpers import *\n",
+    )
+    .write(
+        "pkg/util.py",
+        "def add(a, b):\n    return a + b\n\n\n\
+         def mul(a, b):\n    return a * b\n\n\n\
+         def neg(a):\n    return -a\n",
+    )
+    .write(
+        "pkg/safe.py",
+        "def inc(a):\n    return a + 1\n\n\n\
+         def dec(a):\n    return a - 1\n\n\n\
+         def sq(a):\n    return a * a\n",
+    )
+    .write("pkg/helpers.py", "def double(x):\n    return 2 * x\n");
+    for name in ["a", "b", "c"] {
+        p.write(
+            &format!("pkg/{name}.py"),
+            "import time\nfrom . import safe, util\n\n\n\
+             async def f():\n    time.sleep(1)\n    \
+             return util.add(1, 2) + util.mul(2, 3) + util.neg(1) + \
+             safe.inc(1) + safe.dec(1) + safe.sq(2)\n",
+        );
+    }
+    let report = recommend_json(&p, &[]);
+    assert_eq!(report["reports_now"]["exact"], json!(3), "{report:#}");
+    let scopes: Vec<&Value> = (contracts_of(&report, "effect-boundaries").into_iter())
+        .flat_map(|b| b["entry"]["scopes"].as_array().unwrap())
+        .collect();
+    assert_eq!(scopes, vec![&json!("pkg.safe")], "{report:#}");
+}
+
+#[test]
+fn a_package_class_shadowing_a_submodule_omits_ambiguous_candidates() {
+    let p = Project::new("recommend_ambiguous_class_shadow");
+    p.write("pkg/__init__.py", "class util:\n    pass\n")
+        .write(
+            "pkg/util.py",
+            "import os\n\nFLAG = os.environ.get(\"FLAG\")\n\n\n\
+             class Store:\n    def __init__(self):\n        self.items = []\n        self._n = 0\n\n    \
+             def bump(self):\n        self._n += 1\n\n\n\
+             def add(store: Store, x):\n    store.items.append(x)\n\n\n\
+             def peek(store: Store):\n    return store._n\n\n\n\
+             def touch(store: Store):\n    store.bump()\n",
+        )
+        .write(
+            "pkg/reader.py",
+            "import os\nfrom pkg.util import Store\n\n\n\
+             def show(s: Store):\n    return os.environ.get(\"X\"), s.items\n",
+        )
+        .write(
+            "pkg/other.py",
+            "from pkg.util import Store\n\n\n\
+             def show(s: Store):\n    return s.items\n",
+        );
+    let report = recommend_json(&p, &[]);
+    assert!(
+        contracts_of(&report, "effect-boundaries").is_empty(),
+        "{report:#}"
+    );
+    assert!(
+        contracts_of(&report, "write-owners").is_empty(),
+        "{report:#}"
+    );
+    assert!(
+        contracts_of(&report, "read-owners").is_empty(),
+        "{report:#}"
+    );
+    assert!(
+        contracts_of(&report, "call-owners").is_empty(),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_candidate_inheriting_an_ambiguous_default_is_left_out() {
+    let p = Project::new("recommend_ambiguous_default");
+    p.write(
+        "heki.toml",
+        "[effect-boundaries-defaults]\nexclude = [\"pkg.util\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/util.py", "def helper():\n    return 1\n")
+    .write(
+        "pkg/pure.py",
+        "async def a():\n    return 1\n\n\ndef b():\n    return 2\n\n\ndef c():\n    return 3\n",
+    )
+    .write(
+        "pkg/caller.py",
+        "import time\n\n\nasync def run():\n    time.sleep(1)\n",
+    );
+    let report = recommend_json(&p, &[]);
+    assert_eq!(
+        contracts_of(&report, "effect-boundaries").len(),
+        1,
+        "{report:#}"
+    );
+    p.write("pkg/__init__.py", "util = None\n");
+    let report = recommend_json(&p, &[]);
+    assert!(
+        contracts_of(&report, "effect-boundaries").is_empty(),
+        "{report:#}"
+    );
+    // An ambiguous default `scopes` is always overridden by generated boundaries.
+    p.write(
+        "heki.toml",
+        "[effect-boundaries-defaults]\nscopes = [\"pkg.util\"]\n",
+    );
+    let report = recommend_json(&p, &[]);
+    let boundaries = contracts_of(&report, "effect-boundaries");
+    assert_eq!(boundaries.len(), 1, "{report:#}");
+    assert_eq!(boundaries[0]["entry"]["scopes"], json!(["pkg.pure"]));
+    // An ambiguous default `allowed-writers` drops only a candidate that leaves it empty.
+    p.write(
+        "heki.toml",
+        "[write-owners-defaults]\nallowed-writers = [\"pkg.util\"]\n",
+    )
+    .write(
+        "pkg/models.py",
+        "class Box:\n    def __init__(self):\n        self.fixed = 1\n        self.items = []\n\n\n\
+         def push(b: Box, x):\n    b.items.append(x)\n",
+    )
+    .write(
+        "pkg/r1.py",
+        "from pkg.models import Box\n\n\ndef read(b: Box):\n    return b.fixed, b.items\n",
+    )
+    .write(
+        "pkg/r2.py",
+        "from pkg.models import Box\n\n\ndef read(b: Box):\n    return b.fixed, b.items\n",
+    );
+    let report = recommend_json(&p, &[]);
+    let writes = contracts_of(&report, "write-owners");
+    assert_eq!(writes.len(), 1, "{report:#}");
+    assert_eq!(writes[0]["candidates"], json!(1), "{report:#}");
+    assert_eq!(
+        writes[0]["entry"]["allowed-writers"],
+        json!(["pkg.models"]),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_setattr_subscript_target_with_an_ambiguous_prefix_is_left_out() {
+    let p = Project::new("recommend_ambiguous_setattr_subscript");
+    p.write(
+        "pkg/__init__.py",
+        "class C:\n    def fill(self):\n        setattr(self, \"data.x['key']\", 10)\n",
+    )
+    .write("pkg/C/data/__init__.py", "")
+    .write("pkg/C/data/x.py", "")
+    .write(
+        "pkg/a.py",
+        "from pkg import C\n\n\ndef read_a(c: C):\n    return getattr(c, \"data.x['key']\")\n",
+    )
+    .write(
+        "pkg/b.py",
+        "from pkg import C\n\n\ndef read_b(c: C):\n    return getattr(c, \"data.x['key']\")\n",
+    );
+    let report = recommend_json(&p, &[]);
+    assert_eq!(contracts_of(&report, "write-owners").len(), 1, "{report:#}");
+    p.write("pkg/C/data/__init__.py", "x = None\n");
+    let report = recommend_json(&p, &[]);
+    assert!(
+        contracts_of(&report, "write-owners").is_empty(),
+        "{report:#}"
+    );
+}
+
 /// `existing` with `block` added as a user would: the block's tables after the file's own.
 fn applied(existing: &str, block: &str) -> String {
     format!("{existing}\n{block}")

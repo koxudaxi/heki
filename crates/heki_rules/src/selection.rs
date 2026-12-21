@@ -927,7 +927,7 @@ mod tests {
                    opt-in rule by its code or name to run it (`heki rule --all` lists them)";
         // `IMP3` matches opt-in rules only; `ALL` selects the default set.
         let imp = sel(&plain, &["IMP3"], &["ALL"], &[]);
-        assert!(!imp.is_enabled("IMP302") && imp.is_enabled("IMP107"));
+        assert!(!imp.is_enabled("IMP302") && !imp.is_enabled("IMP107") && imp.is_enabled("EFF101"));
         assert_eq!(imp.warnings(), [hint("IMP3"), all.to_owned()]);
         assert_eq!(sel(&plain, &[], &["all"], &[]).warnings().len(), 1);
         // A prefix that selects a default rule, one that matches no opt-in rule (`MUT2`, the

@@ -24,6 +24,7 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 | `rule.IMP101` | rule | [`IMP101`](rules/import-cycle.md) | 0.2.7 | - |
 | `rule.IMP102` | rule | [`IMP102`](rules/circular-import-failure.md) | 0.3.0 | - |
 | `rule.IMP104` | rule | [`IMP104`](rules/development-code-import.md) | 0.3.0 | - |
+| `rule.IMP107` | rule | [`IMP107`](rules/public-api-removed.md) | 0.36.0 | - |
 | `rule.IMP201` | rule | [`IMP201`](rules/import-boundary-violation.md) | 0.2.7 | - |
 | `rule.IMP202` | rule | [`IMP202`](rules/unresolved-guarded-import.md) | 0.2.7 | - |
 | `rule.IMP302` | rule | [`IMP302`](rules/optional-dependency-at-import-time.md) | 0.3.0 | - |
@@ -143,6 +144,14 @@ It is new: every report rests on established premises only, but its reports are 
 - **Since:** 0.3.0
 
 It is new: every report rests on established premises only, but its reports are heuristic until a review of its reports on real code bases certifies its claim, and which modules count as package and development code can still change.
+
+## `rule.IMP107`
+
+- **Kind:** rule
+- **Target:** [`IMP107`](rules/public-api-removed.md)
+- **Since:** 0.36.0
+
+Public-interface diffing depends on packaging layouts, build scripts, compiled extensions, and dynamic exports outside heki's core call-graph and contract scope, so it is opt-in and its exact boundaries can still change.
 
 ## `rule.IMP201`
 

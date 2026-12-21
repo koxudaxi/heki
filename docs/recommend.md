@@ -55,8 +55,9 @@ every exact group, and `--focus types --diff` prints them as a patch
   that shows the reports they count (with the paths given; a rule the configuration ignores is
   left out of it, since `ignore` wins). The rules without reports here are on one line: how
   many, the exact ones by code, the experimental exact ones apart, and the number of heuristic
-  ones, which `--all` names. `--all`, or a saved summary snapshot, also shows how to run
-  `MUT103`.
+  ones, which `--all` names. `--all`, a saved summary snapshot, or `--snapshot PATH` (when
+  `IMP107` or `MUT103` is selected, e.g. `heki recommend --select IMP107 --snapshot base.json`)
+  also shows how to run `IMP107` and `MUT103`.
 - **Rules the code already follows (contract candidates)**: the `write-owners`, `read-owners`,
   `call-owners`, and `effect-boundaries` contracts the code already keeps, as blocks: the
   candidates whose entries differ only in their targets or scopes are one entry. Each block has its confidence, evidence, and the trial run of
@@ -252,8 +253,9 @@ other rules are listed with the reason they stay out:
   published measurement covers only its heuristic reports;
 - experimental rules are listed apart, under "Optional", and never enabled;
 - a rule the configuration ignores stays ignored;
-- `MUT103` compares with a summary snapshot you save with `heki snapshot --write` while the
-  configuration enables `MUT103`;
+- `IMP107` (experimental, opt-in) and `MUT103` compare with a summary snapshot you save with
+  `heki snapshot --write` (for `MUT103`, while the configuration enables `MUT103`), and run in
+  `heki recommend` only when the current selection enables them;
 - contract rules run when their contract is declared, so they are not listed here.
 
 ## Which contracts the block declares
@@ -334,7 +336,10 @@ included, below `testpaths` when it is set), nor from examples and documentation
 cannot see" finds them): none of them is the program's code. Its classes get no ownership
 contract and its functions no boundary. Nor
 is one drawn from a module whose name, taken from its path, has a character a pattern cannot
-spell literally: a `:`, or glob syntax (`routes/[id].py`).
+spell literally: a `:`, or glob syntax (`routes/[id].py`). Nor is a candidate proposed when any
+entry of its contract (including entries inherited from a `*-defaults` table) would be rejected
+as ambiguous because the project reads its dotted name both as a module and as a name bound by
+its package; it is left out before ranking rather than listed as rejected or untried.
 
 What the configuration already declares is not proposed: an attribute a `write-owners` or
 `read-owners` target names, a method a `call-owners` target names, and a module an effect boundary

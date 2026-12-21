@@ -889,6 +889,13 @@ to any `--output-format`:
   "schema_version": 1,
   "suppressed": [
     {
+      "key": {
+        "path": "app/handlers.py",
+        "qualname": "fetch",
+        "rule_code": "EFF101",
+        "target": "time.sleep"
+      },
+      "sites": 1,
       "code": "EFF101",
       "file": "app/handlers.py",
       "function": "fetch",
@@ -901,11 +908,14 @@ to any `--output-format`:
 }
 ```
 
-- `file`, `function`, `code`, and `target` are the key of the report in a
-  [baseline](#ratchet-baselines), so a change of line numbers does not change what a CI job
-  compares. Compare the entries as a multiset of those four fields: one removed entry does not
-  offset an added one. A contract report that reaches several members has an entry for each, as
-  the baseline counts it.
+- `key` (`path`, `qualname`, `rule_code`, and `target`) is the shared
+  [Ratchet baseline](#ratchet-baselines) key of the report, and `sites` is how many violation sites
+  the hidden report counts under that key, so a change of line numbers does not change what a CI job
+  compares. For a group rule such as `IMP101`, `key.path` and `key.qualname` are empty while `file`,
+  `line`, and `column` still give the display position of the hidden report. Compare the entries as
+  a multiset of `key` weighted by `sites`: one removed entry does not offset an added one, and a
+  hidden report whose site count grows shows up as an addition. A contract report that reaches
+  several members has an entry for each member it counts sites under, as the baseline counts it.
 - `directive.kind` is `heki-ignore`, `heki-ignore-bare`, `noqa-code`, or `noqa-bare`. When
   several suppressions on a line hide the same report, the first one in
   the source is named.
@@ -921,12 +931,24 @@ adds. Check the base out from its protected ref, so that the change cannot alter
 
 ```yaml
 - run: |
-    keys() { jq -r '.suppressed[] | [.file, .function, .code, .target] | @tsv' "$1" | sort; }
+    set -euo pipefail
+    keys() {
+      jq -r '
+        .suppressed[]
+        | (.key // {path: .file, qualname: (.function // ""), rule_code: .code, target: .target}) as $k
+        | range(.sites // 1)
+        | [$k.path, $k.qualname, $k.rule_code, $k.target]
+        | @tsv
+      ' "$1" | sort
+    }
     uvx heki check --report-suppressed head.json || test "$?" -eq 1
     git worktree add ../base "origin/$BASE"
     (cd ../base && uvx heki check --report-suppressed "$GITHUB_WORKSPACE/base.json" || test "$?" -eq 1)
-    # Sorted lines keep a repeated key apart, so one removed entry offsets no added one.
-    new=$(diff <(keys base.json) <(keys head.json) | grep '^>' || true)
+    # Write sorted keys to files before diff so a jq failure fails the step, and keep repeated keys
+    # apart so one removed entry offsets no added one.
+    keys base.json > base.keys
+    keys head.json > head.keys
+    new=$(diff base.keys head.keys | grep '^>' || true)
     test -z "$new" || { echo "New inline suppressions:"; echo "$new"; exit 1; }
   shell: bash
   env:
@@ -1096,16 +1118,17 @@ extend-select = ["MUT103"]   # also record and compare the effects
 
 ```console
 $ heki snapshot --write                        # writes .heki-summary-snapshot.json
-$ heki check                                   # IMP107: what code outside the project can no longer use
+$ heki check --select IMP107                   # IMP107: what code outside the project can no longer use
 $ heki check --select MUT103 --fail-on warning # fails the build on functions that gained effects
 ```
 
-[`IMP107`](rules/public-api-removed.md) is a default rule, which runs once the project has a
-snapshot: it reports a public module that is gone, a name a module no longer exports, a public
-member a class no longer has, and a public function whose parameters no longer take every call
-they took. A name that left `__all__` while the module still binds it is a heuristic report,
-since `from pkg import name` still works: `heki check` counts it, and `heki check --heuristic`
-lists it. The snapshot records the modules of the packages the project distributes (see
+[`IMP107`](rules/public-api-removed.md) is an experimental, opt-in rule, which runs when selected
+and once the project has a snapshot: it reports a public module that is gone, a name a module no
+longer exports, a public member a class no longer has, and a public function whose parameters no
+longer take every call they took. A name that left `__all__` while the module still binds it is a
+heuristic report, since `from pkg import name` still works: selecting `IMP107` shows it alongside
+exact reports, and `heki check --heuristic --extend-select IMP107` includes it with the default
+rules. The snapshot records the modules of the packages the project distributes (see
 [`IMP104`](rules/development-code-import.md) for how heki tells them from tests and scripts),
 each class and function under the public paths that reach it, and the parameters as Python
 writes them, so its diff reads like the code.
