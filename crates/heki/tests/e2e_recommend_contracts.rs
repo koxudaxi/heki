@@ -3891,4 +3891,111 @@ fn recommend_audits_unused_default_allowances_effective_excludes_imp202_selectio
         contracts_of(&r6, "import-boundaries").is_empty(),
         "Target::AnyOf and test_helper target must not create definite layer edges: {r6:#}"
     );
+
+    // 6. Empty `__init__.pyi` stub package is skipped in explicit positive scopes, and evidence
+    // counts only actually guarded modules (`app.core.m`, not empty `app.core`).
+    let p7 = Project::new("recommend_empty_stub_init_pyi_and_guarded_evidence");
+    p7.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("app/__init__.py", "")
+        .write("app/core/__init__.pyi", "")
+        .write("app/core/m.py", "X = 1\n")
+        .write(
+            "app/core/test_m.py",
+            "def test_ok() -> None:\n    assert True\n",
+        )
+        .write("app/web/__init__.py", "")
+        .write("app/web/v.py", "from app.core.m import X\n");
+    let r7 = recommend_json(&p7, &["--all"]);
+    let imports7 = contracts_of(&r7, "import-boundaries");
+    assert_eq!(imports7.len(), 1, "{imports7:#?}");
+    assert_eq!(imports7[0]["entry"]["importers"], json!(["app.core.m"]));
+    assert_eq!(imports7[0]["evidence"]["modules"]["count"], json!(1));
+    let block7 = r7["config_toml"].as_str().unwrap();
+    p7.write(
+        "pyproject.toml",
+        &applied("[project]\nname = \"t\"\n", block7),
+    );
+    let (code, out, err) = p7.heki(&["check", "--output-format", "concise"]);
+    assert_eq!(code, 0, "{out}\n{err}\n{block7}");
+
+    // 7. `unmatched-contract-entries = "error"` + `[import-boundaries-defaults] exclude = ["app.missing"]`
+    // rejects newly failing tables instead of advertising a ready wall that breaks `heki check`.
+    let p8 = Project::new("recommend_unmatched_default_entry_rejected");
+    p8.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunmatched-contract-entries = \"error\"\n\n\
+         [tool.heki.import-boundaries-defaults]\nexclude = [\"app.missing\"]\n",
+    )
+    .write("app/__init__.py", "")
+    .write("app/core/__init__.py", "")
+    .write("app/core/m.py", "X = 1\n")
+    .write("app/web/__init__.py", "")
+    .write("app/web/v.py", "from app.core.m import X\n");
+    let r8 = recommend_json(&p8, &["--all"]);
+    assert!(
+        contracts_of(&r8, "import-boundaries").is_empty(),
+        "unmatched default exclude under error policy must reject boundary: {r8:#}"
+    );
+
+    // 8. Effective-policy comparison on re-run with `[import-boundaries-defaults] allow-imports = ["app.web.b"]`
+    // does NOT propose a duplicate `(2)` boundary, and `relative-imports = ["app.web.*"]` does NOT
+    // count as a full import ban.
+    let p9 = Project::new("recommend_effective_policy_no_dup_and_relative_not_ban");
+    let cfg9 = "[project]\nname = \"t\"\n\n[tool.heki.import-boundaries-defaults]\nallow-imports = [\"app.web.b\"]\n";
+    p9.write("pyproject.toml", cfg9)
+        .write("app/__init__.py", "")
+        .write("app/core/__init__.py", "")
+        .write("app/core/a.py", "X = 1\n")
+        .write("app/web/__init__.py", "")
+        .write("app/web/a.py", "from app.core.a import X\n")
+        .write("app/web/b.py", "from app.core.a import X\n");
+    let r9 = recommend_json(&p9, &["--all"]);
+    assert_eq!(contracts_of(&r9, "import-boundaries").len(), 1, "{r9:#}");
+    let block9 = r9["config_toml"].as_str().unwrap();
+    p9.write("pyproject.toml", &applied(cfg9, block9));
+    let r9_again = recommend_json(&p9, &["--all"]);
+    assert!(
+        contracts_of(&r9_again, "import-boundaries").is_empty(),
+        "re-running with default allow-imports must not duplicate boundary: {r9_again:#}"
+    );
+    // Relative-only restriction in existing contract does not cover a full layer ban.
+    let p10 = Project::new("recommend_relative_imports_does_not_cover_full_ban");
+    p10.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"rel\"\n\
+         importers = [\"app.core.*\"]\nrelative-imports = [\"app.web.*\"]\n",
+    )
+    .write("app/__init__.py", "")
+    .write("app/core/__init__.py", "")
+    .write("app/core/a.py", "X = 1\n")
+    .write("app/web/__init__.py", "")
+    .write("app/web/b.py", "from app.core.a import X\n");
+    let r10 = recommend_json(&p10, &["--all"]);
+    assert!(
+        contracts_of(&r10, "import-boundaries")
+            .iter()
+            .any(|c| c["entry"]["forbid-imports"] == json!(["app.web.*"])),
+        "relative-imports alone must not suppress full layer ban: {r10:#}"
+    );
+
+    // 9. When `[lint] ignore = ["IMP202"]` and `[import-boundaries-defaults] unresolved = "report"`
+    // coexist, proposed import boundaries explicitly set `unresolved = "ignore"` so `heki check`
+    // emits no warning about IMP202 being ignored.
+    let p11 = Project::new("recommend_import_overrides_unresolved_when_imp202_ignored");
+    let cfg11 = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nignore = [\"IMP202\"]\n\n\
+                 [tool.heki.import-boundaries-defaults]\nunresolved = \"report\"\n";
+    p11.write("pyproject.toml", cfg11)
+        .write("app/__init__.py", "")
+        .write("app/core/__init__.py", "")
+        .write("app/core/a.py", "X = 1\n")
+        .write("app/web/__init__.py", "")
+        .write("app/web/b.py", "from app.core.a import X\n");
+    let r11 = recommend_json(&p11, &["--all"]);
+    let imports11 = contracts_of(&r11, "import-boundaries");
+    assert_eq!(imports11.len(), 1, "{imports11:#?}");
+    assert_eq!(
+        imports11[0]["entry"]["unresolved"],
+        json!("ignore"),
+        "{imports11:#?}"
+    );
 }

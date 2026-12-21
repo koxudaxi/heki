@@ -2270,7 +2270,7 @@ impl Kept<'_> {
             .entry
             .set_unresolved(self.confidence == Confidence::High && !strict_ignored);
         if let Entry::Import(e) = &mut self.candidate.entry
-            && self.trial.reports_of(Some("IMP202")) > 0
+            && (self.trial.reports_of(Some("IMP202")) > 0 || strict_ignored)
         {
             e.unresolved = Some("ignore".to_owned());
         }

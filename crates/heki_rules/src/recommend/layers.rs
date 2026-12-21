@@ -7,7 +7,7 @@
 //! are proposed at medium confidence with those edges explicitly excluded and surfaced.
 
 use super::contracts::{Candidate, Entry, Seen, is_synthetic};
-use crate::imp_rules::ImportPolicy;
+use crate::imp_rules::{ImportPolicy, MAX_POLICY_PAIR_CHECKS};
 use crate::names_module_literally;
 use heki_effect::imports::{ImportGraph, ModuleRef, Target, Timing};
 use heki_effect::{ProjectDecls, ProjectIndex};
@@ -381,7 +381,10 @@ fn build_candidate(
             .filter_map(|&m| {
                 let name = graph.name(ModuleRef::Project(m));
                 if unsafe_wildcard_prefixes.contains(&subpkgs[s])
-                    && graph.path(m).file_name().and_then(|f| f.to_str()) == Some("__init__.py")
+                    && matches!(
+                        graph.path(m).file_name().and_then(|f| f.to_str()),
+                        Some("__init__.py" | "__init__.pyi")
+                    )
                     && index
                         .files
                         .get(graph.path(m))
@@ -439,46 +442,69 @@ fn build_candidate(
     };
 
     // Filter out upper subpackages neutralized by inherited `import-boundaries-defaults`
-    // (e.g., `allow-imports = ["<project>"]`).
+    // (e.g., `allow-imports = ["<project>"]` or `relative-imports`) under a deterministic budget.
     let probe_rule = with_defaults(
         &candidate_rule(upper_subs),
         cfg.import_boundaries_defaults.as_ref(),
     );
     let effective_policy = ImportPolicy::new(std::slice::from_ref(&probe_rule), decls)?;
-    let effective_uppers: Vec<usize> = upper_subs
-        .iter()
-        .copied()
-        .filter(|&u| {
-            let targets = upper_mods(u);
-            lower_mod_names.iter().any(|&imp| {
-                targets.iter().any(|&target| {
-                    !reverse_pairs.contains(&(imp.to_owned(), target.to_owned()))
-                        && effective_policy.forbids(imp, target)
-                })
-            })
-        })
+    let guarded_lower_names: Vec<&str> = lower_mod_names
+        .into_iter()
+        .filter(|&imp| effective_policy.judges(imp))
         .collect();
+    if guarded_lower_names.is_empty() {
+        return None;
+    }
+    let mut probe_checks = 0usize;
+    let mut effective_uppers: Vec<usize> = Vec::new();
+    for &u in upper_subs {
+        let targets = upper_mods(u);
+        let mut enforced = false;
+        'check: for &imp in &guarded_lower_names {
+            for &target in &targets {
+                probe_checks += 1;
+                if probe_checks > MAX_POLICY_PAIR_CHECKS {
+                    break 'check;
+                }
+                if effective_policy.forbids(imp, target) {
+                    enforced = true;
+                    break 'check;
+                }
+            }
+        }
+        if enforced {
+            effective_uppers.push(u);
+        }
+    }
     if effective_uppers.is_empty() {
         return None;
     }
 
-    // Check actual allow/forbid/exclude coverage across ALL upper modules (not just the first
-    // module) while ignoring pairs the candidate itself excludes.
+    // Rebuild the effective policy over `effective_uppers` and check existing coverage only over
+    // pairs the effective candidate actually forbids (respecting inherited defaults and exclusions).
+    let final_rule = candidate_rule(&effective_uppers);
+    let final_probe = with_defaults(&final_rule, cfg.import_boundaries_defaults.as_ref());
+    let final_effective = ImportPolicy::new(std::slice::from_ref(&final_probe), decls)?;
     if let Some(existing) = existing {
         let upper_all_mods: Vec<&str> = effective_uppers
             .iter()
             .flat_map(|&u| upper_mods(u))
             .collect();
-        if existing.already_covers(&lower_mod_names, &upper_all_mods, reverse_pairs) {
+        if existing.already_covers(&guarded_lower_names, &upper_all_mods, &final_effective) {
             return None;
         }
     }
 
+    let guarded_lower_set: FxHashSet<&str> = guarded_lower_names.iter().copied().collect();
     let mut guarded_modules = BTreeSet::new();
     let mut guarded_functions = BTreeSet::new();
     for &s in lower_subs {
         for &m in &sub_modules[s] {
-            guarded_modules.insert(graph.name(ModuleRef::Project(m)).to_owned());
+            let name = graph.name(ModuleRef::Project(m));
+            if !guarded_lower_set.contains(name) {
+                continue;
+            }
+            guarded_modules.insert(name.to_owned());
             if let Some(file) = index.files.get(graph.path(m)) {
                 for func in file.local_functions.keys() {
                     if !is_synthetic(func) {
@@ -506,7 +532,7 @@ fn build_candidate(
     let name = format!("{shown} layer boundary");
     let impact = audience.len().max(1) * guarded_modules.len().max(1);
     Some(Candidate {
-        entry: Entry::Import(candidate_rule(&effective_uppers)),
+        entry: Entry::Import(final_rule),
         shown,
         name: name.clone(),
         full_name: name,

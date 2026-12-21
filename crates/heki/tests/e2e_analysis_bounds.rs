@@ -24952,3 +24952,40 @@ fn recommend_import_layers_bound_sparse_cycle_and_wide_near_clean_scc() {
         );
     }
 }
+
+/// Two wide subpackages with N modules each (and an existing wildcard contract covering the layer)
+/// keep layer coverage policy probes within their deterministic pair budget instead of O(N^2).
+#[test]
+fn recommend_import_layers_bound_wide_subpackages_coverage_probe() {
+    let p = Project::new("bounds_recommend_wide_subpackages_80");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"existing\"\n\
+         importers = [\"app.core.*\"]\nforbid-imports = [\"app.web.*\"]\n",
+    );
+    p.write("app/__init__.py", "");
+    p.write("app/core/__init__.py", "");
+    p.write("app/web/__init__.py", "");
+    for i in 0..80 {
+        p.write(&format!("app/core/c{i}.py"), &format!("V = {i}\n"));
+        let web_src = if i == 0 {
+            "from app.core.c0 import V\n".to_owned()
+        } else {
+            format!("W = {i}\n")
+        };
+        p.write(&format!("app/web/w{i}.py"), &web_src);
+    }
+    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: Value = serde_json::from_str(&stdout).unwrap();
+    let imports: Vec<&Value> = rec["contracts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["kind"] == "import-boundaries")
+        .collect();
+    assert!(
+        imports.is_empty(),
+        "existing wildcard contract must cover layer: {imports:#?}"
+    );
+}

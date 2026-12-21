@@ -906,15 +906,19 @@ impl Extractor<'_> {
             open = true;
         }
         let project = self.cx.project;
-        // A package `__getattr__` hook may intercept `pkg.sub` and return a value without loading
-        // the submodule `pkg.sub`, so attribute/getattr reads of a submodule under a hooked
-        // package stay heuristic rather than exact.
+        // Any ancestor package binding `__getattr__` (locally defined, aliased, or star-imported)
+        // may intercept `pkg.sub` (or an intermediate step of `pkg.sub.deep`) and return an
+        // ordinary object without loading the submodule, so such reads stay heuristic.
         if matches!(
             inst,
             InstKind::AttrLoad { .. } | InstKind::Call { .. } | InstKind::MethodCall { .. }
-        ) && let Some((parent, _)) = module.rsplit_once('.')
-            && project.module(parent).is_some_and(|m| {
-                m.functions.contains_key("__getattr__") || m.lazy_listing.is_some()
+        ) && module
+            .match_indices('.')
+            .map(|(dot, _)| &module[..dot])
+            .any(|anc| {
+                project
+                    .module(anc)
+                    .is_some_and(|m| m.may_bind("__getattr__"))
             })
         {
             open = true;
@@ -985,12 +989,23 @@ impl Extractor<'_> {
                 out.push((named, spelled_relative));
             }
         }
-        // An absolute text sorts first among those naming one module, and is the one kept: the
-        // module is named relatively only when no absolute text names it.
+        // Group by resolved module name while preserving whether both absolute and relative
+        // spellings exist for the same module so `relative-imports` does not claim exactness when
+        // a relative alternative exists.
         out.sort();
-        out.dedup_by(|later, kept| later.0 == kept.0);
-        let (named, relative): (Vec<Named>, Vec<bool>) = out.into_iter().unzip();
-        Some((named, Spelling::of_each(relative)))
+        let mut named: Vec<Named> = Vec::new();
+        let mut spellings: Vec<(bool, bool)> = Vec::new();
+        for (item, is_rel) in out {
+            if named.last() == Some(&item) {
+                let last = spellings.last_mut().expect("aligned with named");
+                last.0 |= !is_rel;
+                last.1 |= is_rel;
+            } else {
+                named.push(item);
+                spellings.push((!is_rel, is_rel));
+            }
+        }
+        Some((named, Spelling::of_spellings(spellings)))
     }
 
     /// Every text the `package` argument of an import, a name it imports, or a key of

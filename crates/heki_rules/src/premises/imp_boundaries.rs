@@ -33,3 +33,10 @@ pub const AMBIGUOUS_PACKAGE_OR_SUBMODULE: OpenCause = OpenCause {
     states: "the `from` import may resolve to an allowed submodule rather than the forbidden package alone",
     closer: Closer::Code,
 };
+
+pub const AMBIGUOUS_SPELLING: OpenCause = OpenCause {
+    id: "ambiguous-spelling",
+    premise: &BREAKS_THE_CONTRACT,
+    states: "the by-name import has both an absolute spelling and an allowed relative spelling for that module",
+    closer: Closer::Code,
+};

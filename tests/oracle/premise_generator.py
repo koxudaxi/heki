@@ -1368,12 +1368,21 @@ class ImportProgram:
         self.builds = builds
 
     def run(self):
+        prefix = f"{self.source_root}/" if self.source_root else ""
+        modules = sorted(
+            {
+                path.removeprefix(prefix).removesuffix(".py").replace("/", ".").removesuffix(".__init__")
+                for path in self.files
+                if path.endswith(".py")
+            }
+        )
         return {
             "entry": self.entry,
             "roots": self.roots,
             "fails_at": self.fails_at,
             "source_root": self.source_root,
             "builds": self.builds,
+            "project_modules": modules,
         }
 
 

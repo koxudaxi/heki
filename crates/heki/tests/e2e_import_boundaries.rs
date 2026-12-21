@@ -3284,3 +3284,104 @@ forbid-imports = ["rootpkg"]
     assert!(has_cause("ambiguous-module-read"), "{open:#?}");
     assert!(has_cause("ambiguous-package-or-submodule"), "{open:#?}");
 }
+
+#[test]
+fn ambiguous_dynamic_spelling_unresolved_hook_chained_read_and_reach_spelling_stay_heuristic() {
+    let p = project(
+        "imp201_spelling_hook_chained_reach",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "rel-only"
+importers = ["relpkg.*"]
+relative-imports = ["relpkg.sub"]
+
+[[tool.heki.import-boundaries]]
+name = "no-unres-sub"
+importers = ["use_unres"]
+forbid-imports = ["unres.sub"]
+
+[[tool.heki.import-boundaries]]
+name = "no-chained-deep"
+importers = ["use_chained"]
+forbid-imports = ["chain.sub.deep"]
+module-reads = "report"
+
+[[tool.heki.import-boundaries]]
+name = "no-aliased-sub"
+importers = ["use_alias"]
+forbid-imports = ["aliased.sub"]
+module-reads = "report"
+
+[[tool.heki.import-boundaries]]
+name = "reach-rel"
+importers = ["rpkg.use"]
+relative-imports = ["rpkg"]
+reach = "import-time"
+"#,
+    );
+    // 1. Ambiguous dynamic spelling (`"relpkg.sub" if TYPE_CHECKING else ".sub"`).
+    p.write("relpkg/__init__.py", "")
+        .write("relpkg/sub.py", "X = 1\n")
+        .write(
+            "relpkg/a.py",
+            "import importlib\nfrom typing import TYPE_CHECKING\n\n\n\
+             def load() -> object:\n    return importlib.import_module(\"relpkg.sub\" if TYPE_CHECKING else \".sub\", __package__)\n",
+        )
+        // 2. Unresolved `__getattr__` hook returning `{"sub": 3}[name]`.
+        .write(
+            "unres/__init__.py",
+            "def __getattr__(name: str) -> int:\n    return {\"sub\": 3}[name]\n",
+        )
+        .write("unres/sub.py", "Y = 2\n")
+        .write("use_unres.py", "from unres import sub\n")
+        // 3. Chained read `chain.sub.deep` where `chain.__getattr__` exists.
+        .write(
+            "chain/__init__.py",
+            "class Dummy:\n    deep = 42\n\n\ndef __getattr__(name: str) -> Dummy:\n    return Dummy()\n",
+        )
+        .write("chain/sub/__init__.py", "")
+        .write("chain/sub/deep.py", "Z = 3\n")
+        .write("use_chained.py", "import chain\n\nVAL = chain.sub.deep\n")
+        // 4. Statically aliased hook `from .helper import lookup as __getattr__`.
+        .write("aliased/helper.py", "def lookup(name: str) -> int:\n    return 3\n")
+        .write("aliased/__init__.py", "from .helper import lookup as __getattr__\n")
+        .write("aliased/sub.py", "W = 4\n")
+        .write("use_alias.py", "import aliased\n\nVAL = aliased.sub\n")
+        // 5. Reach walk with `TYPE_CHECKING` attr binding + `relative-imports = ["rpkg"]`.
+        .write(
+            "rpkg/__init__.py",
+            "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    sub = 1\n",
+        )
+        .write("rpkg/sub.py", "S = 5\n")
+        .write("rpkg/use.py", "from rpkg import sub\n");
+
+    let (_, out, err) = p.heki(&["check", "--output-format", "json"]);
+    assert!(!out.is_empty(), "{err}");
+    let diags: Vec<Value> = serde_json::from_str(&out).unwrap();
+    assert!(
+        diags
+            .iter()
+            .all(|d| !(d["rule_code"] == "IMP201" && d["certainty"] == "exact")),
+        "none of these 5 ambiguous cases may claim exact IMP201: {diags:#?}"
+    );
+    for path in [
+        "relpkg/a.py",
+        "use_chained.py",
+        "use_alias.py",
+        "rpkg/use.py",
+    ] {
+        assert!(
+            diags.iter().any(|d| d["path"] == path
+                && d["rule_code"] == "IMP201"
+                && d["certainty"] == "heuristic"),
+            "expected heuristic IMP201 for {path} in {diags:#?}"
+        );
+    }
+    // Unresolved `__getattr__` produces no IMP201 on `use_unres.py` (`PackageOrSubmodule`).
+    assert!(
+        diags
+            .iter()
+            .all(|d| !(d["path"] == "use_unres.py" && d["rule_code"] == "IMP201")),
+        "{diags:#?}"
+    );
+}

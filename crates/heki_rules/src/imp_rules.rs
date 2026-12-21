@@ -13,8 +13,8 @@ mod lazy_listing;
 mod policy;
 mod shared_walk;
 
-pub(crate) use policy::ImportPolicy;
-use policy::{outside, outside_owner, private_owner, without_allowances};
+pub(crate) use policy::{ImportPolicy, MAX_POLICY_PAIR_CHECKS};
+use policy::{OpenImport, outside, outside_owner, private_owner, quoted, without_allowances};
 
 pub use circular::circular_failure_files;
 pub(crate) use circular::imp102;
@@ -1093,68 +1093,16 @@ impl<'c> ImportContracts<'c> {
     }
 }
 
-/// What a site whose module heki cannot name may import.
-#[derive(Debug, Clone)]
-enum OpenImport {
-    /// A name the code does not fix.
-    Unknown,
-    /// Some module whose name starts with this text.
-    Under(String),
-    /// One of these names.
-    AnyOf(Vec<String>),
-    /// `from package import name`: the submodule, or only the package.
-    Submodule { package: String, submodule: String },
-    /// A relative import that climbs past the top-level package.
-    BeyondTop,
-    /// A call that may be `importlib.import_module` or `__import__` ([`ImportForm::MaybeByName`]).
-    MaybeByName,
-}
-
-impl OpenImport {
-    /// The report's target: what a baseline entry counts it by.
-    fn target(&self) -> String {
-        match self {
-            Self::Unknown => "*".to_owned(),
-            Self::Under(head) => format!("{head}*"),
-            Self::AnyOf(names) => names.join("|"),
-            Self::Submodule { submodule, .. } => submodule.clone(),
-            Self::BeyondTop | Self::MaybeByName => "*".to_owned(),
-        }
-    }
-
-    fn text(&self) -> String {
-        match self {
-            Self::Unknown => "a module heki cannot name".to_owned(),
-            Self::Under(head) => format!("a module whose name starts with `{head}`"),
-            Self::AnyOf(names) => quoted(names, "or"),
-            Self::Submodule { package, submodule } => {
-                format!("`{submodule}`, or only `{package}`")
-            }
-            Self::BeyondTop => "a module above the top-level package".to_owned(),
-            Self::MaybeByName => {
-                "a module through a call that may be `importlib.import_module` or `__import__`"
-                    .to_owned()
-            }
-        }
-    }
-}
-
-/// `` `a`, `b` <word> `c` ``.
-fn quoted(names: &[String], word: &str) -> String {
-    let quoted: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
-    match quoted.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} {word} {last}", rest.join(", ")),
-        _ => quoted.concat(),
-    }
-}
-
 /// What a contract says about one import site.
 enum Verdict {
     Fine,
     /// The site imports these modules (several for a by-name import of one of them), each
-    /// breaking the contract for its reason; `exact` is `false` when an ambiguous `from` import
-    /// only breaks on the package and not on the possible submodule in statement mode.
-    Breaks(Vec<(String, Breach)>, bool),
+    /// breaking the contract for its reason; `Some(cause)` keeps the report heuristic with that
+    /// open-premise cause (ambiguous package-only breach or ambiguous dynamic spelling).
+    Breaks(
+        Vec<(String, Breach)>,
+        Option<&'static crate::premises::OpenCause>,
+    ),
     /// The site may import a module that breaks the contract, for one of these reasons.
     Open(OpenImport, Vec<Why>),
 }
@@ -1619,7 +1567,12 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         };
         match target {
             Target::Module(module) => match one(*module, 0, !walked) {
-                Some(why) => Verdict::Breaks(vec![(graph.name(*module).to_owned(), why)], true),
+                Some(why) => {
+                    let open =
+                        (why.why == Why::Absolute && own && site.spelling.may_be_relative(0))
+                            .then_some(&crate::premises::AMBIGUOUS_SPELLING);
+                    Verdict::Breaks(vec![(graph.name(*module).to_owned(), why)], open)
+                }
                 None => Verdict::Fine,
             },
             Target::PackageOrSubmodule { package, submodule } => {
@@ -1642,10 +1595,19 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 };
                 let submodule_breach = judge(imported, 0, true);
                 if let Some(breach) = pkg_breach {
-                    // When only the package breaks a statement contract and the possible submodule
-                    // is allowed, keep the report heuristic rather than exact.
-                    let exact = walked || submodule_breach.is_some();
-                    return Verdict::Breaks(vec![(graph.name(*package).to_owned(), breach)], exact);
+                    // Only exact when both alternatives break, or on a `reach` walk for a load
+                    // breach (not a spelling breach) since `package` loads either way.
+                    let open =
+                        if breach.why == Why::Absolute && own && site.spelling.may_be_relative(0) {
+                            Some(&crate::premises::AMBIGUOUS_SPELLING)
+                        } else if (walked && breach.why != Why::Absolute)
+                            || submodule_breach.is_some()
+                        {
+                            None
+                        } else {
+                            Some(&crate::premises::AMBIGUOUS_PACKAGE_OR_SUBMODULE)
+                        };
+                    return Verdict::Breaks(vec![(graph.name(*package).to_owned(), breach)], open);
                 }
                 // Judging a package the contract accepts or allows marks every entry clearing it,
                 // a name entry too. The submodule is asked again with the allowing keys empty, as
@@ -1710,7 +1672,13 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     })
                     .collect();
                 if !broken.is_empty() && broken.len() == parts.len() {
-                    return Verdict::Breaks(broken, true);
+                    let ambiguous_spelling = parts.iter().enumerate().any(|(i, p)| {
+                        matches!(p, Part::Breaks(_, b) if b.why == Why::Absolute)
+                            && own
+                            && site.spelling.may_be_relative(i)
+                    });
+                    let open = ambiguous_spelling.then_some(&crate::premises::AMBIGUOUS_SPELLING);
+                    return Verdict::Breaks(broken, open);
                 }
                 // Each reason once, in the order of the parts giving it.
                 let mut whys: Vec<Why> = Vec::new();
@@ -1908,7 +1876,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 Some(found) => found,
                 None => self.cut(c, m, imported.name, &hops, cut_budget),
             };
-            let verdict = Verdict::Breaks(vec![(imported.name.to_owned(), breach)], true);
+            let verdict = Verdict::Breaks(vec![(imported.name.to_owned(), breach)], None);
             self.emit(c, m, site, &chain[1..], verdict, cut);
         }
         // The sites whose module a walk cannot take: judged where the chain to them ends. The
@@ -2106,11 +2074,11 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         // The entry of the first module the report names that an entry breaks the contract by.
         let mut entry = None;
         let mut help = contract.note.map(str::to_owned);
-        let mut exact_verdict = true;
+        let mut open_cause = None;
         let (code, (target, reached), message) = match verdict {
             Verdict::Fine => return,
-            Verdict::Breaks(mut broken, exact) => {
-                exact_verdict = exact;
+            Verdict::Breaks(mut broken, cause) => {
+                open_cause = cause;
                 entry = broken.iter().find_map(|(_, breach)| breach.entry);
                 // `from m import n` imports the name `n` of `m`: the report names it.
                 if let ([(module, _)], None) = (&mut broken[..], first)
@@ -2177,12 +2145,11 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             d.related = related;
             d.contracts = contract_places([c]);
             d.contract_entries = entries;
-            if !exact_verdict {
+            if let Some(cause) = open_cause {
                 d.certainty = Certainty::Heuristic;
                 if cx.open_premises {
-                    d.open_records.push(OpenRecord::from(
-                        crate::premises::AMBIGUOUS_PACKAGE_OR_SUBMODULE.open_at(None, None),
-                    ));
+                    d.open_records
+                        .push(OpenRecord::from(cause.open_at(None, None)));
                 }
             }
             d.key_module = module_key;

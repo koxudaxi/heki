@@ -19678,6 +19678,28 @@ fn steps_module_reads() -> Vec<Step> {
         )
         .reported("pkg/mr_user.py", &[(5, "IMP201")]),
         Step::new(
+            "the package aliases a __getattr__ hook without touching the importer",
+            vec![
+                Action::Create(
+                    "pkg/mr_pkg/hook.py",
+                    "def lookup(name):\n    return 3\n".to_owned(),
+                ),
+                Action::Edit(
+                    "pkg/mr_pkg/__init__.py",
+                    "from .hook import lookup as __getattr__\n".to_owned(),
+                ),
+            ],
+        )
+        .reported("pkg/mr_user.py", &[(5, "IMP201")]),
+        Step::new(
+            "the aliased __getattr__ hook is removed again",
+            vec![
+                Action::Edit("pkg/mr_pkg/__init__.py", String::new()),
+                Action::Delete("pkg/mr_pkg/hook.py"),
+            ],
+        )
+        .reported("pkg/mr_user.py", &[(5, "IMP201")]),
+        Step::new(
             "the submodule is gone again",
             vec![Action::Delete("pkg/mr_pkg/private.py")],
         )

@@ -337,12 +337,14 @@ impl<'a> Walls<'a> {
                     positive.push(format!("{bucket}.*"));
                 } else {
                     for m in mods {
-                        if m.path.file_name().and_then(|f| f.to_str()) == Some("__init__.py")
-                            && self
-                                .index
-                                .files
-                                .get(m.path)
-                                .is_some_and(crate::unmatched::holds_no_code)
+                        if matches!(
+                            m.path.file_name().and_then(|f| f.to_str()),
+                            Some("__init__.py" | "__init__.pyi")
+                        ) && self
+                            .index
+                            .files
+                            .get(m.path)
+                            .is_some_and(crate::unmatched::holds_no_code)
                         {
                             continue;
                         }

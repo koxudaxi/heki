@@ -136,8 +136,11 @@ def _claim(rule, report, spec):
         return claim
     if rule == "IMP201":
         module = report["path"].removesuffix(".py").replace("/", ".").removesuffix(".__init__")
-        is_name = " from `" in (report.get("message") or "")
-        claim.update(target=report["target"], module=module, is_name=is_name, modules=[module])
+        target = report["target"]
+        project_modules = set(spec.get("project_modules") or ())
+        parent = target.rsplit(".", 1)[0] if "." in target else None
+        is_name = bool(parent and target not in project_modules and parent in project_modules)
+        claim.update(target=target, module=module, is_name=is_name, modules=[module])
         return claim
     installed = report["path"].removeprefix(spec["source_root"] + "/") if spec["source_root"] else report["path"]
     module = installed.removesuffix(".py").replace("/", ".").removesuffix(".__init__")

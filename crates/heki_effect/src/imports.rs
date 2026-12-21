@@ -95,45 +95,8 @@ impl ImportForm {
     }
 }
 
-/// How an import site writes the names of the modules it imports.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Spelling {
-    /// By the full name: `import a.b`, `from a import b`, `importlib.import_module("a.b")`, and
-    /// a relative name anchored at a package the code spells (`import_module(".b", "a")`).
-    #[default]
-    Absolute,
-    /// Relative to the site's own module, which stays right in a copy of its package under
-    /// another name: `from . import b`, `from ..a import b`, and a relative name anchored at the
-    /// module's own `__package__` or `__name__` (`import_module(".b", __package__)`).
-    Relative,
-    /// A by-name call giving both kinds of names: per module of [`ImportSite::modules`],
-    /// whether only relative names give it.
-    Mixed(Vec<bool>),
-}
-
-impl Spelling {
-    /// The spelling of a by-name call, from whether only relative names give each of its
-    /// modules.
-    pub(crate) fn of_each(relative: Vec<bool>) -> Self {
-        if !relative.contains(&true) {
-            Self::Absolute
-        } else if !relative.contains(&false) {
-            Self::Relative
-        } else {
-            Self::Mixed(relative)
-        }
-    }
-
-    /// Whether the site names module `i` of its [`ImportSite::modules`] only relatively.
-    pub fn relative(&self, i: usize) -> bool {
-        match self {
-            Self::Absolute => false,
-            Self::Relative => true,
-            Self::Mixed(each) => each[i],
-        }
-    }
-}
+mod spelling;
+pub use spelling::Spelling;
 
 /// A module name an import site gives, made absolute. The empty name is the project root where
 /// that is a package, which heki names no module: only a `from` import gives it.
@@ -1544,6 +1507,11 @@ impl<'i> ImportGraph<'i> {
                     {
                         package
                     }
+                    FromImport::Submodule
+                        if held && self.hook_may_serve(&package_name, name, decls) =>
+                    {
+                        either()
+                    }
                     FromImport::Submodule if held => self.module_target(&full, decls),
                     // A name the package binds nowhere is the submodule, which the project's
                     // files lack: Python finds it elsewhere (a compiled extension module) or
@@ -1589,6 +1557,24 @@ impl<'i> ImportGraph<'i> {
                     })
                 })
             })
+    }
+
+    /// Whether `package` binds `__getattr__` and is not proven to reject `name`, so `from package
+    /// import name` may return a hook value instead of loading the submodule.
+    fn hook_may_serve(&self, package: &str, name: &str, decls: &ProjectDecls) -> bool {
+        let Some(m) = decls.module(package) else {
+            return false;
+        };
+        if !m.may_bind("__getattr__") {
+            return false;
+        }
+        let proven_rejects = m
+            .lazy_listing
+            .as_deref()
+            .and_then(|l| l.plain.as_ref())
+            .is_some_and(|plain| !plain.serves(name))
+            && decls.lazy_listing(m).is_some();
+        !proven_rejects
     }
 
     /// Whether the site may load a module of the project other than `package`, which the hook

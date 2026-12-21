@@ -1305,15 +1305,41 @@ class ImportPrograms(unittest.TestCase):
             self.assertEqual((result["checked"], [f["kind"] for f in result["refutations"]]), (1, [kind]))
 
     def test_imp201_confirmed_when_importer_loads_forbidden_module(self):
-        claim = {"id": "c", "rule": "IMP201", "module": "app.core.models", "target": "app.web.views", "is_name": False}
+        import import_runs
+
+        spec = {"project_modules": ["app", "app.core", "app.core.models", "app.web", "app.web.views"]}
+        # `_claim` distinguishes a concrete submodule claim from an imported-name claim even when
+        # both messages use `imports <dotted>` (no `from`).
+        mod_claim = import_runs._claim(
+            "IMP201",
+            {
+                "path": "app/core/models.py",
+                "line": 1,
+                "target": "app.web.views",
+                "message": "`<module>` imports `app.web.views` while `app.core.models` loads",
+            },
+            spec,
+        )
+        self.assertFalse(mod_claim["is_name"])
         loaded_run = {"entry": "app.core.models", "error": None, "loaded": ["app.core.models", "app.web", "app.web.views"]}
-        self.assertEqual(checkers.check(claim, [loaded_run])["refutations"], [])
+        self.assertEqual(checkers.check(mod_claim, [loaded_run])["refutations"], [])
         # A parent module alone must NOT confirm a concrete submodule claim.
         parent_only = {"entry": "app.core.models", "error": None, "loaded": ["app.core.models", "app.web", "app.web.other"]}
-        self.assertEqual([f["kind"] for f in checkers.check(claim, [parent_only])["refutations"]], ["module-not-loaded"])
-        # A `from app.web import VALUE` name claim is confirmed when `app.web` loads.
-        name_claim = {"id": "c", "rule": "IMP201", "module": "app.core.models", "target": "app.web.VALUE", "is_name": True}
-        self.assertEqual(checkers.check(name_claim, [parent_only])["refutations"], [])
+        self.assertEqual([f["kind"] for f in checkers.check(mod_claim, [parent_only])["refutations"]], ["module-not-loaded"])
+        # A `from app.web.views import VALUE` name claim is recognized by `_claim` and confirmed
+        # when `app.web.views` loads.
+        name_claim = import_runs._claim(
+            "IMP201",
+            {
+                "path": "app/core/models.py",
+                "line": 1,
+                "target": "app.web.views.VALUE",
+                "message": "`<module>` imports `app.web.views.VALUE` while `app.core.models` loads",
+            },
+            spec,
+        )
+        self.assertTrue(name_claim["is_name"])
+        self.assertEqual(checkers.check(name_claim, [loaded_run])["refutations"], [])
 
     def test_every_report_of_an_import_rule_records_the_stripped_premise(self):
         import driver

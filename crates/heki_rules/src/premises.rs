@@ -30,8 +30,8 @@
 
 mod imp_boundaries;
 pub use imp_boundaries::{
-    AMBIGUOUS_MODULE_READ, AMBIGUOUS_PACKAGE_OR_SUBMODULE, BREAKS_THE_CONTRACT, JUDGED_IMPORTER,
-    MODULE_LOADED,
+    AMBIGUOUS_MODULE_READ, AMBIGUOUS_PACKAGE_OR_SUBMODULE, AMBIGUOUS_SPELLING, BREAKS_THE_CONTRACT,
+    JUDGED_IMPORTER, MODULE_LOADED,
 };
 
 use heki_diagnostics::{Axis, Certainty, OpenCondition, OpenPremise, OpenRecord, RelatedLocation};
@@ -1783,6 +1783,7 @@ pub const CAUSES: &[&OpenCause] = &[
     &NO_LOCK,
     &AMBIGUOUS_MODULE_READ,
     &AMBIGUOUS_PACKAGE_OR_SUBMODULE,
+    &AMBIGUOUS_SPELLING,
 ];
 
 /// The cause `id` of the premise named `premise`.

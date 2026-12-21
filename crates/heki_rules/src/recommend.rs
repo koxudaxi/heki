@@ -798,11 +798,66 @@ fn analyze_reading_unused(
     let selection = selection_of(&project.env.cfg.lint, codes)?;
     let indexed = Indexed::build_declared(project, selection, None, Facts::Check, declarations)?;
     let (kept, suppressed) = indexed.diagnose_with_suppressed()?;
-    let unused_errors = indexed
+    let mut unused_errors = indexed
         .allowance_uses
         .as_ref()
         .map(|u| u.unused_error_contracts(&indexed.project.env.cfg))
         .unwrap_or_default();
+    let unmatched_mode = indexed.project.env.cfg.lint.unmatched_contract_entries;
+    if !matches!(
+        unmatched_mode,
+        Some(heki_env::UnmatchedEntries::Ignore | heki_env::UnmatchedEntries::Warning)
+    ) && let Ok(unmatched) = crate::unmatched_entries(
+        &indexed.project.env,
+        &indexed.index,
+        &indexed.decls,
+        &indexed.selection,
+    ) {
+        let cfg_ref = &indexed.project.env.cfg;
+        for u in unmatched {
+            let fails = match unmatched_mode {
+                Some(heki_env::UnmatchedEntries::Error) => true,
+                None => u.fails_by_default(),
+                _ => false,
+            };
+            if !fails {
+                continue;
+            }
+            for name in &u.contracts {
+                let found: Option<(&'static str, usize)> = match u.kind.as_str() {
+                    "write-owners" => cfg_ref
+                        .write_owners
+                        .iter()
+                        .position(|c| c.name == *name)
+                        .map(|i| ("write-owners", i)),
+                    "read-owners" => cfg_ref
+                        .read_owners
+                        .iter()
+                        .position(|c| c.name == *name)
+                        .map(|i| ("read-owners", i)),
+                    "call-owners" => cfg_ref
+                        .call_owners
+                        .iter()
+                        .position(|c| c.name == *name)
+                        .map(|i| ("call-owners", i)),
+                    "effect-boundaries" => cfg_ref
+                        .effect_boundaries
+                        .iter()
+                        .position(|c| c.name == *name)
+                        .map(|i| ("effect-boundaries", i)),
+                    "import-boundaries" => cfg_ref
+                        .import_boundaries
+                        .iter()
+                        .position(|c| c.name == *name)
+                        .map(|i| ("import-boundaries", i)),
+                    _ => None,
+                };
+                if let Some(key) = found {
+                    unused_errors.insert(key);
+                }
+            }
+        }
+    }
     let Indexed {
         mut project, index, ..
     } = indexed;
