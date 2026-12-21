@@ -341,6 +341,24 @@ const SHRINKING_METHODS: &[&str] = &[
     "sort",
 ];
 
+/// Methods of the builtin containers that may add an item to their receiver.
+const GROWING_METHODS: &[&str] = &[
+    "__iadd__",
+    "__init__",
+    "__ior__",
+    "__ixor__",
+    "__setitem__",
+    "add",
+    "append",
+    "appendleft",
+    "extend",
+    "extendleft",
+    "insert",
+    "setdefault",
+    "symmetric_difference_update",
+    "update",
+];
+
 /// `method` of a builtin container never adds an item to its receiver.
 fn non_growing(method: &str) -> bool {
     READING_METHODS.contains(&method) || SHRINKING_METHODS.contains(&method)
@@ -824,15 +842,16 @@ pub enum Change {
     /// Any change of the items, one that removes or reorders them too: what the rows of a
     /// table ([`ModuleConstants::tables`]) must survive.
     Contents,
-    /// The object gets to code heki does not follow, which may change it: every use
-    /// [`Self::Growth`] looks for but the change an instruction makes itself
-    /// ([`in_place_receiver`]), which heki reads ([`FnIndex::changes_in_place`]).
+    /// The object, a builtin container, gets to code heki does not follow, which may add items
+    /// to it: every use [`Self::Growth`] looks for but the change an instruction makes itself
+    /// ([`in_place_receiver`]), which heki reads ([`FnIndex::changes_in_place`]), and the read of
+    /// an attribute that is no method adding items (`table.__class__`).
     HandedOn,
 }
 
 /// The variable whose object `inst` changes in place itself, by a change that may add items: an
 /// item store, a method that may grow its receiver, an in-place operator.
-fn in_place_receiver(inst: &Inst) -> Option<VarId> {
+pub fn in_place_receiver(inst: &Inst) -> Option<VarId> {
     match &inst.kind {
         InstKind::SubscriptStore { obj, .. } => Some(*obj),
         InstKind::MethodCall { recv, method, .. } if !non_growing(method) => Some(*recv),
@@ -843,6 +862,11 @@ fn in_place_receiver(inst: &Inst) -> Option<VarId> {
         } => Some(*lhs),
         _ => None,
     }
+}
+
+/// `inst` reads an attribute that is no method adding an item to the object.
+fn reads_attribute(inst: &Inst) -> bool {
+    matches!(&inst.kind, InstKind::AttrLoad { attr, .. } if !GROWING_METHODS.contains(&attr.as_str()))
 }
 
 /// The operand a change that adds no item changes: the container of a deleted item
@@ -1844,6 +1868,7 @@ impl<'a> FnIndex<'a> {
         match change {
             Change::Growth => {}
             Change::Contents => out.extend(shrunk_operand(inst)),
+            Change::HandedOn if reads_attribute(inst) => out.truncate(start),
             // Once: `xs.append(xs)` hands the list on too.
             Change::HandedOn => {
                 let at = in_place_receiver(inst)
@@ -1939,7 +1964,8 @@ impl<'a> FnIndex<'a> {
 
     /// The values this function changes or hands to code that may change them as `change` says
     /// ([`Self::changed_operands`]), what it returns when `returned_grows`, what it raises, and
-    /// its captured variables. A store binding one of the names `bound` is left out.
+    /// its captured variables. A store binding one of the names `bound` is left out, and one
+    /// giving an attribute its own object back hands nothing on ([`Self::stored_elsewhere`]).
     fn escaping_operands(
         &self,
         returned_grows: bool,
@@ -1948,10 +1974,16 @@ impl<'a> FnIndex<'a> {
     ) -> Vec<VarId> {
         let f = self.f;
         let mut ops = Vec::new();
+        let budget = OnceCell::new();
+        let budget =
+            || budget.get_or_init(|| Budget::of_function("heki_ir::facts::stored_elsewhere", f));
         for bb in &f.blocks {
             for inst in &bb.insts {
                 match &inst.kind {
                     InstKind::StoreGlobal { name, .. } if bound.contains(name.as_str()) => {}
+                    InstKind::AttrStore { obj, attr, value } if change == Change::HandedOn => {
+                        self.stored_elsewhere(budget(), (*obj, attr, *value), &mut ops);
+                    }
                     _ => self.changed_operands(inst, change, &mut ops),
                 }
             }
@@ -2040,30 +2072,35 @@ impl<'a> FnIndex<'a> {
         }
     }
 
-    /// Adds to `out` the objects `value` may be, by the instructions making or loading them: one
-    /// for a name (`_d`), those of every path for a choice (`_d if ready else {}`), without what
-    /// no code changes (a constant, an import, a function). `false` when the choice has more
-    /// than [`Self::MAX_CHOICE`] steps: `out` then has the objects of the first ones.
+    /// [`Self::choices`], without what no code changes (a constant, an import, a function).
     fn objects(&self, budget: &Budget, value: VarId, out: &mut Vec<VarId>) -> bool {
-        let fixed = |v: VarId| {
-            let kind = self.shape.inst(v).map(|i| &i.kind);
-            matches!(
-                kind,
+        let all = self.choices(budget, value, out);
+        out.retain(|v| {
+            !matches!(
+                self.shape.inst(*v).map(|i| &i.kind),
                 Some(
                     InstKind::Const { .. } | InstKind::Import { .. } | InstKind::MakeClosure { .. }
                 )
             )
-        };
+        });
+        all
+    }
+
+    /// Adds to `out` the objects `value` may be, by the instructions making or loading them: one
+    /// for a name (`_d`), those of every path for a choice (`_d if ready else {}`). `false` when
+    /// the choice has more than [`Self::MAX_CHOICE`] steps: `out` then has the objects of the
+    /// first ones.
+    fn choices(&self, budget: &Budget, value: VarId, out: &mut Vec<VarId>) -> bool {
         let root = self.shape.copy_root(value);
         let mut first = Vec::new();
         self.object_sources_of(root, Change::HandedOn, &mut first);
         if first.is_empty() {
-            out.extend((!fixed(root)).then_some(root));
+            out.push(root);
             return true;
         }
         let sources = |v: VarId, next: &mut Vec<VarId>| {
             self.object_sources_of(v, Change::HandedOn, next);
-            out.extend((next.is_empty() && !fixed(v)).then_some(v));
+            out.extend(next.is_empty().then_some(v));
         };
         let mut steps = 0;
         let walked = reach(budget, first, sources, |_| {
@@ -2076,7 +2113,30 @@ impl<'a> FnIndex<'a> {
         matches!(walked, Answer::Known(None))
     }
 
-    /// The most steps [`Self::objects`] follows a choice: a chain of merges, each adding an
+    /// What storing `value` in the attribute `attr` of `obj` hands on: not the object loaded
+    /// from there, which only goes back (`self.rows += xs`, `self.rows = self.rows or []`).
+    fn stored_elsewhere(
+        &self,
+        budget: &Budget,
+        (obj, attr, value): (VarId, &str, VarId),
+        out: &mut Vec<VarId>,
+    ) {
+        let holder = self.shape.copy_root(obj);
+        let back = |v: &VarId| {
+            matches!(
+                self.shape.inst(*v).map(|i| &i.kind),
+                Some(InstKind::AttrLoad { obj, attr: a, .. })
+                    if a == attr && self.shape.copy_root(*obj) == holder
+            )
+        };
+        let mut choices = Vec::new();
+        match self.choices(budget, value, &mut choices) && choices.iter().any(back) {
+            true => out.extend(choices.into_iter().filter(|v| !back(v))),
+            false => out.push(value),
+        }
+    }
+
+    /// The most steps [`Self::choices`] follows a choice: a chain of merges, each adding an
     /// object to those of the merge before it, would list every object for every merge.
     const MAX_CHOICE: usize = 32;
 

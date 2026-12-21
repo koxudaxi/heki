@@ -7,7 +7,7 @@
 //! [`Mut202Fn`] holds the function's values and calls. A report is exact when every premise of
 //! the rule page holds ([`Mut202Fn::exact_below_copy`]), heuristic otherwise.
 
-use super::{CallParts, Mut202Fn, attr_writes, mutable_builtin, site_call};
+use super::{CallParts, Mut202Fn, attr_writes, changed_by_operator, site_call};
 use crate::CallHop;
 use heki_ast::text;
 use heki_diagnostics::{Diagnostic, RelatedLocation};
@@ -1343,10 +1343,7 @@ impl<'a> Mut202Fn<'a> {
             return false;
         };
         let loaded = shape.inst(*lhs).and_then(|i| self.load_of(&i.kind));
-        let builtin = self
-            .class_of(*lhs)
-            .is_some_and(|t| mutable_builtin(self.cx.decls, t));
-        builtin
+        changed_by_operator(self.cx.decls, self.types.get(lhs))
             && *level != Level::Key(None)
             && loaded.is_some_and(|(obj, loaded)| shape.copy_root(obj) == root && loaded == *level)
     }
@@ -1397,10 +1394,7 @@ impl<'a> Mut202Fn<'a> {
                 lhs,
                 in_place: true,
                 ..
-            } => Some(*lhs).filter(|lhs| {
-                self.class_of(*lhs)
-                    .is_some_and(|t| mutable_builtin(self.cx.decls, t))
-            }),
+            } => Some(*lhs).filter(|lhs| changed_by_operator(self.cx.decls, self.types.get(lhs))),
             _ => self.container_method_receiver(inst),
         };
         if let Some(v) = changed {

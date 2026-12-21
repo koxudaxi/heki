@@ -6491,14 +6491,13 @@ const MUTABLE_BUILTINS: &[&str] = &[
     "builtins.bytearray",
 ];
 
-/// Whether an instance of `class` is a builtin container of [`MUTABLE_BUILTINS`], also as an
-/// instance of a project subclass of one (a return fact types a value by the subclass its returns
-/// build). An in-place operator changes it unless a subclass overrides the operator, which an
-/// exact claim reads apart ([`ProjectDecls::method_not_overridden`]).
-fn mutable_builtin(decls: &ProjectDecls, class: &str) -> bool {
-    MUTABLE_BUILTINS
-        .iter()
-        .any(|b| decls.derives_from(class, b))
+/// Whether an in-place operator changes `value`: an instance of a builtin container of
+/// [`MUTABLE_BUILTINS`], also of a project subclass of one (a return fact types a value by the
+/// subclass its returns build), or one candidate for it ([`Val::tied`]). A subclass may override
+/// the operator, which an exact claim reads apart ([`ProjectDecls::method_not_overridden`]).
+fn changed_by_operator(decls: &ProjectDecls, value: Option<&Val>) -> bool {
+    matches!(value.map(Val::tied), Some(Val::Inst(class, _))
+        if MUTABLE_BUILTINS.iter().any(|b| decls.derives_from(class, b)))
 }
 
 pub(crate) fn mut202(
@@ -7971,9 +7970,7 @@ impl<'a> Mut202Fn<'a> {
                 lhs,
                 in_place: true,
                 ..
-            } if matches!(self.types.get(lhs), Some(Val::Inst(t, _)) if mutable_builtin(self.cx.decls, t)) => {
-                Some(*lhs)
-            }
+            } if changed_by_operator(self.cx.decls, self.types.get(lhs)) => Some(*lhs),
             _ => self.container_method_receiver(inst),
         };
         if let Some((v, r)) = changed.and_then(|v| Some((v, self.guarded(v, at)?))) {

@@ -305,12 +305,6 @@ const KNOWN_READS: &[(&str, usize, &[&str], &str)] = &[
         "per call, `instance_targets_complete` reaches every subclass of the receiver's class and asks each whether it runs a target",
     ),
     (
-        "the_attributes_a_module_reads_off_its_imports_are_followed_within_a_budget",
-        4_000,
-        &["index ProjectDecls::modules"],
-        "`split_module` tries each dotted prefix of a name, and each attribute read off the imports is one part longer",
-    ),
-    (
         "the_family_of_a_class_swap_is_walked_once",
         SCALE,
         &["index ProjectDecls::subclasses"],
@@ -9083,6 +9077,59 @@ fn imported_table_handed_on(n: usize) -> Project {
 #[test]
 fn an_imported_table_handed_on_thousands_of_times_takes_linear_steps() {
     check_linear(2_000, imported_table_handed_on);
+}
+
+/// `n` tables held by attributes of one class, each passed on by its own method, given back to its
+/// attribute by one method and called by one function.
+fn attribute_tables_handed_on(n: usize) -> Project {
+    let mut lines = vec!["def run():".to_owned(), "    pass".to_owned()];
+    lines.push("class Hub:".to_owned());
+    lines.push("    def __init__(self):".to_owned());
+    lines.extend((0..n).map(|i| format!("        self.t{i} = {{\"run\": run}}")));
+    lines.extend((0..n).flat_map(|i| {
+        [
+            format!("    def put{i}(self, put):"),
+            format!("        put(self.t{i})"),
+        ]
+    }));
+    lines.push("    def keep(self):".to_owned());
+    lines.extend((0..n).map(|i| format!("        self.t{i} = self.t{i} or {{}}")));
+    lines.push("hub = Hub()".to_owned());
+    lines.push("def call():".to_owned());
+    lines.extend((0..n).map(|i| format!("    hub.t{i}[\"run\"]()")));
+    let p = Project::new(&format!("bounds_attribute_tables_handed_on_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// A table an attribute holds is filed once where a method hands it on, and read once per call.
+#[test]
+fn attribute_tables_handed_on_take_linear_steps() {
+    check_linear(1_000, attribute_tables_handed_on);
+}
+
+/// `n` tables of a function, changed through one name that holds each of them or what it held
+/// before.
+fn tables_changed_through_joins(n: usize) -> Project {
+    let mut lines = vec!["def run():".to_owned(), "    pass".to_owned()];
+    lines.push("def call():".to_owned());
+    lines.push("    h = {}".to_owned());
+    for i in 0..n {
+        lines.push(format!("    t{i} = {{\"run\": run}}"));
+        lines.push(format!("    h = h or t{i}"));
+        lines.push("    h[\"run\"] = run".to_owned());
+    }
+    lines.extend((0..n).map(|i| format!("    t{i}[\"run\"]()")));
+    let p = Project::new(&format!("bounds_tables_changed_through_joins_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// One walk back from all the changes of a function finds the tables they may reach, not one
+/// walk per change.
+#[test]
+fn tables_changed_through_joins_take_linear_steps() {
+    check_linear(1_000, tables_changed_through_joins);
 }
 
 /// `n` tables of a module, each with two names, read by one function and handed on by another.

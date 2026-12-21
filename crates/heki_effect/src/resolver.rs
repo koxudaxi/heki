@@ -22795,7 +22795,7 @@ impl Val {
     /// The value as the contracts tie it to its classes, and to the object a call of it or a copy
     /// makes: the one an open value holds where it is open for its class alone
     /// ([`Opening::Candidate`]), any other as it is.
-    pub(crate) fn tied(&self) -> &Val {
+    pub fn tied(&self) -> &Val {
         match self {
             Val::Open(open) if open.1 == Opening::Candidate => &open.0,
             _ => self,

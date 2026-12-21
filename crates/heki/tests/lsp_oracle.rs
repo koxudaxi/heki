@@ -8274,6 +8274,71 @@ fn steps_table_handed_on() -> Vec<Step> {
     ]
 }
 
+const HO_REG: &str = "import time\n\n\ndef slow():\n    time.sleep(0.3)\n\n\nclass HoHub:\n    def __init__(self):\n        self.handlers = {\"run\": slow}\n\n\nhub = HoHub()\n";
+const HO_RUN: &str =
+    "from pkg.ho_reg import hub\n\n\nasync def main():\n    hub.handlers[\"run\"]()\n";
+const HO_PUT: &str = "from pkg.ho_reg import HoHub\n\n\ndef put(table):\n    table[\"run\"] = print\n\n\ndef wire(h: HoHub):\n    put(h.handlers)\n";
+
+/// A table an attribute holds makes the report of a module calling an item of it heuristic while
+/// the class's own module returns it, or a third module passes it on from a typed parameter.
+fn steps_attribute_handed_on() -> Vec<Step> {
+    let exact = &[("pkg/ho_run.py", "EFF101")];
+    let heuristic = &[("pkg/ho_run.py", "EFF101 [heuristic]")];
+    let returning = HO_REG.replace(
+        "\n\n\nhub =",
+        "\n\n    def table(self):\n        return self.handlers\n\n\nhub =",
+    );
+    vec![
+        Step::new(
+            "the class and the module calling an item of its table",
+            vec![
+                Action::Create("pkg/ho_reg.py", HO_REG.to_owned()),
+                Action::Create("pkg/ho_run.py", HO_RUN.to_owned()),
+            ],
+        )
+        .present(exact)
+        .absent(heuristic),
+        Step::new(
+            "a method of the class returns the table",
+            vec![save("pkg/ho_reg.py", &returning)],
+        )
+        .present(heuristic)
+        .absent(exact),
+        Step::new(
+            "it returns a copy",
+            vec![save(
+                "pkg/ho_reg.py",
+                &returning.replace("return self.handlers", "return dict(self.handlers)"),
+            )],
+        )
+        .present(exact)
+        .absent(heuristic),
+        Step::new(
+            "another module passes on the table of a parameter",
+            vec![Action::Create("pkg/ho_put.py", HO_PUT.to_owned())],
+        )
+        .present(heuristic)
+        .absent(exact),
+        Step::new(
+            "it only reads the table",
+            vec![save(
+                "pkg/ho_put.py",
+                &HO_PUT.replace("put(h.handlers)", "len(h.handlers)"),
+            )],
+        )
+        .present(exact)
+        .absent(heuristic),
+        Step::new(
+            "the modules are removed",
+            vec![
+                Action::Delete("pkg/ho_put.py"),
+                Action::Delete("pkg/ho_run.py"),
+                Action::Delete("pkg/ho_reg.py"),
+            ],
+        ),
+    ]
+}
+
 const RS_MODEL: &str = "from dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass Point:\n    x: int = 0\n";
 const RS_USE: &str =
     "from pkg.rs_model import Point\n\n\ndef move(p: Point) -> None:\n    p.x = 1\n";
@@ -20705,6 +20770,7 @@ sessions!(editing, Session::start, {
     shared_boundary: steps_shared_boundary,
     table_through_name: steps_table_through_name,
     table_handed_on: steps_table_handed_on,
+    attribute_handed_on: steps_attribute_handed_on,
     refused_stores: steps_refused_stores,
     attribute_tables: steps_attribute_tables,
     contracts: steps_contracts,

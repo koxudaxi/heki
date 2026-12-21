@@ -824,18 +824,15 @@ struct ChangedLoad<'f> {
     /// every path before it, to a value no load of the name gave (`global ROWS`, `ROWS = []`,
     /// then `ROWS.append(row)`): it gives the replacement, never what an import bound.
     replaced: bool,
-    /// Whether the function changes nothing of the load's object itself but hands it to code
-    /// that may change it ([`heki_ir::FnIndex::changed_vars`]: a call, a store into another
-    /// name, container or attribute, a return), for a load of a name or an attribute an import
-    /// binds. What it hands on counts only for another module's global
-    /// ([`Classifier::handed_on`]).
+    /// Whether the entry is not for what the function changes of the load's object itself, but
+    /// for its handing the object to code that may change it ([`heki_ir::Change::HandedOn`]: a
+    /// call, a store into another name, container or attribute, a return), for a load of a name
+    /// an import binds or of an attribute. What it hands on counts for another module's global
+    /// and for an attribute of any class ([`Classifier::handed_on`]).
     handed_on: bool,
     /// What the function changes or hands on is a container inside the load's object
     /// ([`heki_ir::FnIndex::holding`]): `handed_on` is set too.
     inner: bool,
-    /// No import binds what the function hands on: it is listed only as the container a library
-    /// object may keep its delegates in ([`Classifier::changes_delegates`]).
-    delegates_only: bool,
 }
 
 /// What a [`ChangedLoad`] reads.
@@ -1172,6 +1169,13 @@ fn record_stores(
             &input.ir.constants,
             &containers.iter().map(String::as_str).collect(),
         );
+        // What a function adds through one name of an object is typed for that name alone: under
+        // the others the table holds it too.
+        let shared = &input.ir.constants.copied_tables;
+        let changed_of_many = changed
+            .iter()
+            .filter(|n| shared.aliases(n).next().is_some());
+        handed_on.extend(changed_of_many.map(|name| (*name).to_owned()));
         // A name only a later round types as a container was not asked about: one candidate.
         let read_as = |name: &str, t: Ty| {
             let handed_on = |part: &str| {
@@ -2639,11 +2643,11 @@ fn insts(f: &IrFunction) -> impl Iterator<Item = &Inst> {
 /// ROWS`, then `ROWS.append(x)`): what it binds counts as a load of it ([`LoadOf::Import`]).
 /// One under `if TYPE_CHECKING:` binds nothing at run time and has no target.
 ///
-/// A load of a name the module binds by an import (`imported`), or of an attribute of one
-/// (`rows.ITEMS`), or what an import in the function binds, whose object the function hands to
-/// code that may change it
-/// (`register(ITEMS)`, `holder.items = ITEMS`, the same test the module of a table uses on
-/// its own loads, [`heki_ir::FnIndex::changed_vars`]) is listed too, as
+/// A load of a name the module binds by an import (`imported`), or of an attribute
+/// (`rows.ITEMS`, `self.items`), or what an import in the function binds, whose object the
+/// function hands to code that may change it
+/// (`register(ITEMS)`, `return self.items`, the same test the module of a table uses on
+/// its own loads, [`heki_ir::Change::HandedOn`]) is listed too, as
 /// [`ChangedLoad::handed_on`], and so is a model's configuration
 /// ([`Classifier::thaws_config`]) and the container a library object may keep its delegates in
 /// ([`Classifier::changes_delegates`]).
@@ -2672,24 +2676,13 @@ fn changed_loads<'f>(
         let aliased = changes.as_ref().map(|c| c.aliased_by.contains_key(dst));
         aliased.open_means(true)
     };
-    // The names the function's own imports bind (`import pkg.rows`, then `pkg.rows.ITEMS`).
-    let local_imports: FxHashSet<&str> = (insts(f).filter(|_| !f.is_module_body))
-        .filter_map(|inst| match inst.kind {
-            InstKind::Import { dst, .. } => f.var_name(dst),
-            _ => None,
-        })
-        .collect();
-    // Another module's object, by the name of an import or an attribute of one.
-    let from_import = |of: &LoadOf<'_>| match of {
+    // Another module's object, by the name of an import, or what an attribute holds, but for a
+    // namespace ([`Classifier::hands_namespaces`]). The module decides its own names itself
+    // ([`heki_ir::handed_on`]), and whose list a `__dir__` or a string gives takes the types
+    // ([`Classifier::handed_on`]).
+    let followed = |of: &LoadOf<'_>| match of {
         LoadOf::Name(name) => imported.contains(name),
-        LoadOf::Attr(obj, attr) => {
-            *attr == MODEL_CONFIG
-                || (crate::lambdas::dotted_name(shape, true, *obj)).is_some_and(|dotted| {
-                    let root = dotted.split('.').next().unwrap_or("");
-                    imported.contains(root) || local_imports.contains(root)
-                })
-        }
-        // Whose list it is takes the types ([`Classifier::handed_on`]).
+        LoadOf::Attr(_, attr) => *attr != "__dict__",
         LoadOf::Import(_) | LoadOf::Dir(_) | LoadOf::Listing(_) => true,
     };
     // A class body binds its names as attributes of the class, which any code may change
@@ -2706,21 +2699,14 @@ fn changed_loads<'f>(
         })
         .collect();
     let handed = std::cell::OnceCell::new();
-    let handed_on = |dst: &VarId| {
-        class_bound.contains(dst)
-            || (handed.get_or_init(|| index.changed_vars(true, heki_ir::Change::Contents)))
-                .contains(dst)
-    };
+    let handed = || handed.get_or_init(|| index.changed_vars(true, heki_ir::Change::HandedOn));
+    let handed_on = |dst: &VarId| class_bound.contains(dst) || handed().contains(dst);
     let holds_changed = changes
         .as_ref()
         .map(|c| index.holding(c.aliased_by.keys().copied()));
     let holds_handed = std::cell::OnceCell::new();
     let holds_handed = |dst: &VarId| {
-        (holds_handed.get_or_init(|| {
-            let all = index.changed_vars(true, heki_ir::Change::Contents);
-            index.holding(all)
-        }))
-        .contains(dst)
+        (holds_handed.get_or_init(|| index.holding(handed().iter().copied()))).contains(dst)
     };
     let imports: FxHashSet<VarId> = (insts(f).filter(|_| f.is_module_body))
         .filter_map(|inst| match inst.kind {
@@ -2762,19 +2748,14 @@ fn changed_loads<'f>(
                 }
                 _ => return None,
             };
-            let from_import = std::cell::LazyCell::new(|| from_import(&of));
-            let delegates =
-                matches!(of, LoadOf::Attr(_, attr) if keeping_delegates_in(attr).next().is_some());
-            let only = delegates && !*from_import;
-            let whole = match changed(&dst) {
-                true => Some((false, false, false)),
-                false => ((only || *from_import) && handed_on(&dst)).then_some((true, false, only)),
-            };
+            let own = changed(&dst).then_some((false, false));
+            let whole = (followed(&of) && handed_on(&dst)).then_some((true, false));
             let holds_changed = holds_changed.as_ref().map(|held| held.contains(&dst));
-            let inner = holds_changed.open_means(true) || *from_import && holds_handed(&dst);
-            let inner = inner.then_some((true, true, false));
+            let inner = holds_changed.open_means(true) || followed(&of) && holds_handed(&dst);
+            let inner = inner.then_some((true, true));
             let load = name.map(|name| (name, block, i));
-            Some((whole.into_iter().chain(inner)).map(move |how| (dst, of, load, how)))
+            let how = own.into_iter().chain(whole).chain(inner);
+            Some(how.map(move |how| (dst, of, load, how)))
         })
         .flatten()
         .collect();
@@ -2783,21 +2764,19 @@ fn changed_loads<'f>(
         &imports,
         loads.iter().filter_map(|(_, _, load, _)| *load),
     );
-    let loads =
-        loads.into_iter().map(
-            |(dst, of, load, (handed_on, inner, delegates_only))| ChangedLoad {
-                dst,
-                of,
-                handed_on,
-                inner,
-                delegates_only,
-                replaced: load.is_some_and(|(name, block, i)| {
-                    replacing
-                        .get(name)
-                        .is_some_and(|stores| stores.replace(shape, block, i))
-                }),
-            },
-        );
+    let loads = loads
+        .into_iter()
+        .map(|(dst, of, load, (handed_on, inner))| ChangedLoad {
+            dst,
+            of,
+            handed_on,
+            inner,
+            replaced: load.is_some_and(|(name, block, i)| {
+                replacing
+                    .get(name)
+                    .is_some_and(|stores| stores.replace(shape, block, i))
+            }),
+        });
     (loads.collect(), changes)
 }
 
@@ -4884,9 +4863,6 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     self.changes_delegates(out.foreign, obj, attr);
                 }
             }
-            if load.delegates_only {
-                continue;
-            }
             if load.handed_on {
                 if self.container_waits(load.dst) {
                     waiting = true;
@@ -4952,7 +4928,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             {
                 self.changes_delegates(out.foreign, obj, attr);
             }
-            if load.handed_on && !load.delegates_only && self.container_waits(load.dst) {
+            if load.handed_on && self.container_waits(load.dst) {
                 self.handed_on(&mut out, load);
             }
         }
@@ -5283,7 +5259,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// ([`ChangedLoad::handed_on`]): another module's global it reads, by the name of an
     /// import or through the module's object, is one whose object may change
     /// ([`StoresElsewhere::handed_on`]), also one of this module read through its own object
-    /// (`import reg as me`, then `me.ROWS`). The module's own names are not followed here: the
+    /// (`import reg as me`, then `me.ROWS`), and so is an attribute of a class, of this module
+    /// too (`return self.rows`), or of any class through a receiver of none
+    /// ([`Self::places`]). The module's own names are not followed here: the
     /// module decides them ([`heki_ir::handed_on`], [`heki_ir::ModuleConstants::tables`]). Only
     /// a project module's global can hold a table, so a name of another package (`Mapping` from
     /// `collections.abc`) is left out.
@@ -5310,7 +5288,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     _ => "__dir__",
                 };
                 let mut places = self.places(obj, attr);
-                if load.inner && self.of_no_class(obj) {
+                if places.is_empty() && self.of_no_class(obj) {
                     places.push(format!(".{attr}"));
                 }
                 (out.foreign.handed_on).extend(places.into_iter().map(|place| place + part));
@@ -5345,9 +5323,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
             .collect()
     }
 
-    /// Whether the function hands `v`, the object of a load it changes nothing of, to code that
-    /// may change it, also where the types tell the container a call only copies the items of `v`
-    /// into (`names.extend(pkg.__all__)` with `names: list[str]`).
+    /// Whether the function hands `v`, the object of a load, to code that may change it, also
+    /// where the types tell the container a call only copies the items of `v` into
+    /// (`names.extend(pkg.__all__)` with `names: list[str]`).
     fn hands_on(&self, v: VarId) -> bool {
         let f = self.s.f;
         let handed = self.handed_vars.get_or_init(|| {
@@ -5365,7 +5343,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             (!containers.is_empty() && !f.is_class_body).then(|| {
                 heki_ir::FnIndex::new(f, &self.cx.ir.constants)
                     .with_containers(containers)
-                    .changed_vars(true, heki_ir::Change::Contents)
+                    .changed_vars(true, heki_ir::Change::HandedOn)
             })
         });
         handed.as_ref().is_none_or(|handed| handed.contains(&v))

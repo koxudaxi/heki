@@ -2567,6 +2567,9 @@ struct Engine<'e, 'a> {
     /// The augmented assignments that give a display back (`xs += ys`), each operator of the
     /// chain from the display changing it in place, with the display and its kind.
     kept_displays: FxHashMap<VarId, (VarId, BuiltinKind)>,
+    /// The displays the function changes through a variable that may hold another object
+    /// ([`Self::collect_joined`]).
+    joined_displays: FxHashSet<VarId>,
     /// The items (or keys) and values added to each display after it is built.
     added: FxHashMap<VarId, (Elem, Elem)>,
     /// The facts of the closure cells of enclosing functions the function can read, by name.
@@ -2813,6 +2816,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             unpacked: FxHashMap::default(),
             displays: FxHashMap::default(),
             kept_displays: FxHashMap::default(),
+            joined_displays: FxHashSet::default(),
             added: FxHashMap::default(),
             cells: seed.cells,
             open_cells: seed.open_cells,
@@ -3192,6 +3196,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 }
             }
         }
+        self.collect_joined();
         // An unpacking target loads its position with a constant spanning the target itself.
         for inst in f.blocks.iter().flat_map(|b| &b.insts) {
             if let InstKind::SubscriptLoad { obj, index, .. } = &inst.kind
@@ -4254,8 +4259,12 @@ impl<'e, 'a> Engine<'e, 'a> {
             InstKind::Const { dst, literal } => literal
                 .builtin_kind()
                 .map(|kind| self.display(*dst, kind, &[])),
-            InstKind::AllocBuiltin { dst, kind, elems } => Some(self.display(*dst, *kind, elems)),
-            InstKind::DictLiteral { dst, entries } => Some(self.dict_display(*dst, entries)),
+            InstKind::AllocBuiltin { dst, kind, elems } => {
+                Some(self.changed_through_join(*dst, self.display(*dst, *kind, elems)))
+            }
+            InstKind::DictLiteral { dst, entries } => {
+                Some(self.changed_through_join(*dst, self.dict_display(*dst, entries)))
+            }
             InstKind::Convert { dst, .. }
             | InstKind::Format { dst, .. }
             | InstKind::BuildString { dst, .. } => Some(self.display(*dst, BuiltinKind::Str, &[])),
@@ -4522,7 +4531,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// Items added to a display after it is built ([`Container::added`]): `append` / `insert` /
     /// `extend` / `+=` of a list, `add` / `update` / `|=` / `^=` of a set, `xs[i] = v`, and
     /// `d[k] = v` / `setdefault` / `update` / `|=` of a dict (also through copies of the
-    /// variable holding it, and through what an in-place operator gives).
+    /// variable holding it, and through what an in-place operator gives). A change where paths
+    /// join adds no type: [`Self::collect_joined`].
     fn add_contents(&mut self, inst: &Inst) {
         let Some((recv, change)) = Change::of(&inst.kind) else {
             return;
@@ -4545,6 +4555,59 @@ impl<'e, 'a> Engine<'e, 'a> {
             self.changed = true;
             self.added_changed = true;
         }
+    }
+
+    /// The displays the function adds items to through a variable that holds one of them on some
+    /// path only (`h = HANDLERS or {}`, then `h["run"] = f`): their items are candidates. One
+    /// walk back from every such variable; past the budget, every display.
+    fn collect_joined(&mut self) {
+        let insts = self.f.blocks.iter().flat_map(|b| &b.insts);
+        let changed = insts.filter_map(heki_ir::in_place_receiver);
+        let joins: Vec<VarId> = changed
+            .map(|v| self.shape.copy_root(v))
+            .filter(|v| self.display_of(*v).is_none() && self.joined_from(*v).next().is_some())
+            .collect();
+        if joins.is_empty() || self.displays.is_empty() {
+            return;
+        }
+        let budget = Budget::of_function("heki_effect::infer::Engine::collect_joined", self.f);
+        let mut held = FxHashSet::default();
+        let from = |v, out: &mut Vec<VarId>| out.extend(self.joined_from(v));
+        let walked = reach(&budget, joins, from, |v| {
+            held.extend(self.display_of(v).map(|(display, _)| display));
+            Visit::<()>::Expand
+        });
+        let displays = self.displays.keys().copied();
+        self.joined_displays = displays
+            .filter(|display| walked.is_open() || held.contains(display))
+            .collect();
+    }
+
+    /// The type `t` of the display `dst`, with its items as candidates where the function adds
+    /// others through a variable that may hold another object ([`Self::collect_joined`]).
+    fn changed_through_join(&self, dst: VarId, t: Ty) -> Ty {
+        match self.joined_displays.contains(&dst) {
+            true => t.container_handed_on(None),
+            false => t,
+        }
+    }
+
+    /// The values `v` is one of, without their copies: those a phi joins, and the one an
+    /// in-place operator may give back.
+    fn joined_from(&self, v: VarId) -> impl Iterator<Item = VarId> {
+        let incoming = match self.shape.def(v) {
+            Def::Phi(b, k) => &*self.f.block(b).phis[k as usize].incoming,
+            _ => &[],
+        };
+        let operand = match self.shape.inst(v).map(|i| &i.kind) {
+            Some(InstKind::BinOp {
+                lhs,
+                in_place: true,
+                ..
+            }) => Some(*lhs),
+            _ => None,
+        };
+        (incoming.iter().map(|(_, x)| *x).chain(operand)).map(|x| self.shape.copy_root(x))
     }
 
     /// The display a variable holds (through copies, and the in-place operators that give it
