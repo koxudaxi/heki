@@ -1890,12 +1890,6 @@ pub struct ClassDecl {
     /// of the class body or its bases fixes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub class_stores: BTreeMap<String, ClassStore>,
-    /// The names bound by the namespaces of the stores in its methods that give the receiver a
-    /// new subclass of its own class (`self.__class__ = type(name, (type(self),), {})`,
-    /// [`own_class_swap`]), `__class__` included: empty when there is none. Such a subclass
-    /// binds nothing else ([`ProjectDecls::swap_rebinds`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub own_class_swaps: BTreeSet<String>,
     /// The methods of its body named in some catalog class's `effect_methods`, and its
     /// `__call__`, that call the next definition along the MRO (`super().save(...)`) on every
     /// path to a return, each the only binding of its name in the body (`chained_methods`).
@@ -7892,7 +7886,6 @@ impl ProjectDecls {
     fn global_bound_again(&self, m: &ModuleDecls, fqn: &str, name: &str, asker: Asker) -> bool {
         m.rebound_definitions.contains(name)
             || self.rebound_elsewhere_canonical(fqn, asker)
-            || self.rebound_elsewhere_canonical(&format!("{fqn}.__code__"), asker)
             || self.global_rebound_by_store(m, fqn, asker)
     }
 
@@ -7900,16 +7893,14 @@ impl ProjectDecls {
     /// object than the class bodies bind (R1): a project class before the first whose body
     /// binds the name, or that one, binds it again: its module stores it on the class object or
     /// on `self` outside the body (`ClassDecl::rebound_attrs`), its class body binds it again
-    /// or replaces the method's code ([`ModuleDecls::rebound_definitions`]), or another module
-    /// stores into it, deletes it, or replaces its code ([`Self::rebound_elsewhere`]), or a
-    /// module stores a function or another named object under the name through a receiver of no
-    /// class, which may be that class or an instance of it ([`Self::callable_stored_untyped`]);
-    /// or its body binds the name to an object it read through an import name that may hold
-    /// another object ([`Self::body_read_through_rebound_import`]);
-    /// or the project gives a project class of `mro` other bases (`__bases__`), or its instances
-    /// another class (`__class__`); or the lookup reaches a base that names only the class a
-    /// type checker reads ([`Self::declared_only_base`]), or a class whose statement read a base
+    /// ([`ModuleDecls::rebound_definitions`]), or another module stores into it or deletes it
+    /// ([`Self::rebound_elsewhere`]), or a module stores a function or another named object under
+    /// the name through a receiver of no class, which may be that class or an instance of it
+    /// ([`Self::callable_stored_untyped`]); or its body binds the name to an object it read
     /// through an import name that may hold another object
+    /// ([`Self::body_read_through_rebound_import`]); or the lookup reaches a base that names only
+    /// the class a type checker reads ([`Self::declared_only_base`]), or a class whose statement
+    /// read a base through an import name that may hold another object
     /// ([`Self::read_through_rebound_import`]), before a class binding the name. For a read or a
     /// call in the code `asker` names.
     pub(crate) fn lookup_rebound(&self, mro: &[String], name: &str, asker: Asker) -> bool {
@@ -7959,14 +7950,8 @@ impl ProjectDecls {
                     || (!m.rebound_definitions.is_empty()
                         && m.rebound_definitions
                             .contains(format!("{qualname}.{name}").as_str()))
-                    || (self.rebound_owner(c)
-                        && self.rebound_elsewhere_canonical(&format!("{c}.{name}.__code__"), asker))
             };
-            if (!found && rebinds_name())
-                || stored("__bases__")
-                || stored("__class__")
-                || self.swap_rebinds(c, decl, name, asker)
-            {
+            if !found && rebinds_name() {
                 return Some(Opening::Other);
             }
             // What the body binds the name to, read through an import name that may hold another
@@ -8083,62 +8068,6 @@ impl ProjectDecls {
         let (m, qualname) = self.split_module(owner)?;
         let decl = m.classes.get(qualname).filter(|_| !m.unread)?;
         self.passes_rebound_base(decl, name, None, asker)
-    }
-
-    /// Whether a store in a method of the project class `class` (canonical, `decl`) giving the
-    /// receiver a new subclass of its own class ([`ClassDecl::own_class_swaps`]) may bind `name`
-    /// for a lookup on the receiver, for a read in the code `asker` names. The new class
-    /// derives from the receiver's class alone, so its MRO is that class's MRO behind it: it
-    /// binds only the names its namespace binds, and `__class__`, unless creating it may run
-    /// code that binds more. Creating it runs the `__init_subclass__` found along the
-    /// receiver's MRO and the receiver's metaclass, so every name stays bound when a class the
-    /// receiver may be (`class`, a subclass, or a class along the MRO of one) defines
-    /// `__init_subclass__` in its body or code binds it after the body, has a metaclass heki
-    /// does not know, or has a base outside the project other than a plain one. So does one
-    /// defining or binding `__setattr__` or `__class__`, which run on the store instead of
-    /// setting the class, and a family past [`DISPATCH_CLASS_LIMIT`].
-    fn swap_rebinds(&self, class: &str, decl: &ClassDecl, name: &str, asker: Asker) -> bool {
-        if decl.own_class_swaps.is_empty() {
-            return false;
-        }
-        if decl.own_class_swaps.contains(name) {
-            return true;
-        }
-        self.swap_runs_code(class, asker)
-    }
-
-    /// Whether giving an instance of the project class `class` (canonical) a new subclass of its
-    /// own class may run code that binds names on the new class, as [`Self::swap_rebinds`]
-    /// lists, for a read in the code `asker` names: a walk over `class` and its subclasses that
-    /// reads the MRO of each, and stops at the first class past [`DISPATCH_CLASS_LIMIT`], so each
-    /// lookup asking it costs at most that many classes.
-    fn swap_runs_code(&self, class: &str, asker: Asker) -> bool {
-        let hooks = ["__init_subclass__", "__setattr__", "__class__"];
-        let runs_code = |c: &String| {
-            if !self.is_project_class(c) {
-                return !PLAIN_BASES.contains(&c.as_str());
-            }
-            self.class(c).is_none_or(|d| {
-                d.custom_metaclass
-                    || (hooks.iter())
-                        .any(|h| d.code_attrs.contains(*h) || self.bound_on_class(c, h, asker))
-            })
-        };
-        let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::swap_runs_code");
-        let mut visited = 0;
-        let found = reach(
-            &budget,
-            [class],
-            |c, out| out.extend(self.direct_subclasses(c, asker).iter().map(String::as_str)),
-            |c| {
-                visited += 1;
-                match visited > DISPATCH_CLASS_LIMIT || self.mro(c).iter().any(runs_code) {
-                    true => Visit::Stop(()),
-                    false => Visit::Expand,
-                }
-            },
-        );
-        found != Answer::Known(None)
     }
 
     /// Whether a call of `method` looked up `on` an instance or a class object of `class` may
@@ -9476,16 +9405,14 @@ impl ProjectDecls {
                 || (self.split_module(fqn))
                     .is_some_and(|(m, _)| self.global_stored_elsewhere(m, fqn, Asker::Production))
         };
-        // The hook's own name and the factories it calls are among its globals (another module
-        // may replace their code), and a store under a name heki cannot read touches every
-        // global of the module.
+        // The hook's own name and the factories it calls are among its globals, and a store under
+        // a name heki cannot read touches every global of the module.
         // A hook whose names only a listing reads ([`ModuleDecls::lazy_listing`]) counts too.
         // There the hook's own module binding a name behind the IR is the listing's to decide
         // (a hook caching what it serves binds only names missing from the module): only
         // another module's binding or store counts.
         let touched_elsewhere = |fqn: &str| {
             self.rebound_elsewhere.contains(fqn)
-                || self.rebound_elsewhere.contains(&format!("{fqn}.__code__"))
                 || self.rebound_by_getattr(fqn)
                 || (self.split_module(fqn))
                     .is_some_and(|(m, _)| self.global_stored_elsewhere(m, fqn, Asker::Production))
@@ -17532,11 +17459,6 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             c.class_stores.insert(attr, store);
         }
     }
-    for (class, names) in rebinding.swaps {
-        if let Some(c) = decls.classes.get_mut(&class) {
-            c.own_class_swaps = names;
-        }
-    }
     decls.str_constants = str_constants(input, &decls, &stores);
     decls.literal_constants = literal_constants(input, &decls);
     decls.file_constants = file_constants(input, &decls, &stores);
@@ -20444,7 +20366,6 @@ fn rebound_definitions(
                 _ => {}
             }
         }
-        out.extend(code_replaced(input, f, decls));
     }
     // A name the module body binds again to named objects only holds them
     // (`ModuleDecls::aliases`, `ModuleDecls::alias_paths`): a call through the name runs them,
@@ -20473,47 +20394,6 @@ fn rebound_definitions(
         out.extend(own().cloned());
     }
     (out, again)
-}
-
-/// The functions of the module whose `__code__` `f` stores or deletes, by qualname: a
-/// module-level function read by name (`f.__code__ = g.__code__`), or a method read on its
-/// class (`C.m.__code__ = ...`); in the module body, the name is the object its statement
-/// made. Calling either runs that code from then on.
-fn code_replaced(input: &ModuleInput<'_>, f: &IrFunction, decls: &ModuleDecls) -> Vec<String> {
-    let insts = || f.blocks.iter().flat_map(|b| &b.insts);
-    let replaces_code = |kind: &InstKind| matches!(kind, InstKind::AttrStore { attr, .. } | InstKind::AttrDelete { attr, .. } if attr == "__code__");
-    if !insts().any(|i| replaces_code(&i.kind)) {
-        return Vec::new();
-    }
-    let defs: FxHashMap<VarId, &InstKind> = insts()
-        .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
-        .collect();
-    let shape = FnShape::new(f);
-    let global = |v: VarId| match defs.get(&shape.copy_root(v)) {
-        Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => {
-            Some(name.as_str())
-        }
-        Some(InstKind::MakeClosure {
-            func_id: Some(id), ..
-        }) => Some(input.ir.function(*id).qualname.as_str()),
-        _ => None,
-    };
-    insts()
-        .filter_map(|inst| match &inst.kind {
-            InstKind::AttrStore { obj, attr, .. } | InstKind::AttrDelete { obj, attr }
-                if attr == "__code__" =>
-            {
-                let qualname = match defs.get(&shape.copy_root(*obj)) {
-                    Some(InstKind::AttrLoad { obj, attr, .. }) => {
-                        format!("{}.{attr}", global(*obj)?)
-                    }
-                    _ => global(*obj)?.to_owned(),
-                };
-                decls.functions.contains_key(&qualname).then_some(qualname)
-            }
-            _ => None,
-        })
-        .collect()
 }
 
 /// The stores and deletions of one name on one class object in a function, beside the block and
@@ -20556,7 +20436,6 @@ fn class_attrs_rebound(
     let mut on_class: FxHashMap<(String, String), Vec<ClassStore>> = FxHashMap::default();
     let constants = &input.ir.constants;
     let builtin = |name: &str| !constants.dynamic && !constants.shadowed.contains(name);
-    let mut swaps: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
     let mut base_runs: FxHashMap<String, bool> = FxHashMap::default();
     for f in &input.ir.functions {
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
@@ -20678,6 +20557,9 @@ fn class_attrs_rebound(
                 Some(((*owner).to_owned(), through))
             }
         };
+        let is_runtime_replacement = |through: Through, attr: &str| {
+            attr == "__class__" || (through != Through::Instance && attr == "__bases__")
+        };
         for bb in &f.blocks {
             for inst in &bb.insts {
                 let (InstKind::AttrStore { obj, attr, .. } | InstKind::AttrDelete { obj, attr }) =
@@ -20688,25 +20570,18 @@ fn class_attrs_rebound(
                 let Some((class, through)) = class_of(*obj) else {
                     continue;
                 };
-                let (value, swap) = match &inst.kind {
-                    InstKind::AttrStore { obj, value, .. } => {
-                        let swap = (through == Through::Instance)
-                            .then(|| own_class_swap(decls, shape, *obj, attr, *value))
-                            .flatten();
-                        (Some(*value), swap)
-                    }
-                    _ => (None, None),
+                if is_runtime_replacement(through, attr) {
+                    continue;
+                }
+                let value = match &inst.kind {
+                    InstKind::AttrStore { value, .. } => Some(*value),
+                    _ => None,
                 };
-                match (through, swap) {
-                    (_, Some(keys)) => {
-                        let names = swaps.entry(class).or_default();
-                        names.insert("__class__".to_owned());
-                        names.extend(keys);
-                    }
-                    (Through::Instance, None) => {
+                match through {
+                    Through::Instance => {
                         *rebound.entry((class, attr.clone())).or_default() |= f.name != "__init__";
                     }
-                    (_, None) => {
+                    _ => {
                         let wrapped = |descriptor: &str| {
                             value.and_then(|v| {
                                 sentinels::wrapped_in(shape, v, descriptor, builtin(descriptor))
@@ -20783,6 +20658,9 @@ fn class_attrs_rebound(
             if let CallHolder::Var(obj) = holder
                 && let Some((class, through)) = class_of(obj)
             {
+                if is_runtime_replacement(through, &attr) {
+                    continue;
+                }
                 match through {
                     Through::Instance => {
                         *rebound.entry((class, attr)).or_default() |= f.name != "__init__";
@@ -20815,7 +20693,6 @@ fn class_attrs_rebound(
     RebindingStores {
         rebound,
         class_stores,
-        swaps,
     }
 }
 
@@ -21081,90 +20958,6 @@ fn called_object(
     fixed.then_some(object)
 }
 
-/// The names the namespace binds when `value`, stored in the attribute `attr` of the receiver
-/// `obj` (through copies) as its `__class__`, gives it a new subclass of its own class: a call
-/// of the builtin `type` with a name, the one base `type(obj)` or `obj.__class__`, and a dict
-/// display whose keys are string constants and whose values are constants, strings built from
-/// parts, or displays (`type(name, (type(self),), {"__doc__": text})`), which nothing changes
-/// after it is built and which binds no special name but [`INERT_CLASS_NAMES`]. Such a value
-/// has no `__set_name__` the new class would run. `None` for any other store.
-pub(crate) fn own_class_swap(
-    decls: &ModuleDecls,
-    shape: &FnShape<'_>,
-    obj: VarId,
-    attr: &str,
-    value: VarId,
-) -> Option<Vec<String>> {
-    if attr != "__class__" {
-        return None;
-    }
-    let def = |v: VarId| shape.inst(shape.copy_root(v)).map(|i| &i.kind);
-    let is_obj = |v: VarId| shape.copy_root(v) == shape.copy_root(obj);
-    let calls_type = |f: Option<VarId>| {
-        matches!(
-            f.and_then(def),
-            Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. })
-                if name == "type"
-        ) && !decls.binds("type")
-    };
-    let Some(InstKind::Call {
-        callee_var,
-        args,
-        kwargs,
-        star_from: None,
-        ..
-    }) = def(value)
-    else {
-        return None;
-    };
-    let [_, bases, namespace] = args[..] else {
-        return None;
-    };
-    let own_class = |v: VarId| match def(v) {
-        Some(InstKind::Call {
-            callee_var,
-            args,
-            kwargs,
-            star_from: None,
-            ..
-        }) => calls_type(*callee_var) && kwargs.is_empty() && matches!(args[..], [a] if is_obj(a)),
-        Some(InstKind::AttrLoad { obj, attr, .. }) => attr == "__class__" && is_obj(*obj),
-        _ => false,
-    };
-    let one_own_base = matches!(
-        def(bases),
-        Some(InstKind::AllocBuiltin { kind: BuiltinKind::Tuple, elems, .. }) if matches!(elems[..], [b] if own_class(b))
-    );
-    if !calls_type(*callee_var) || !kwargs.is_empty() || !one_own_base {
-        return None;
-    }
-    let plain_value = |v: VarId| {
-        matches!(
-            def(v),
-            Some(
-                InstKind::Const { .. }
-                    | InstKind::BuildString { .. }
-                    | InstKind::Format { .. }
-                    | InstKind::AllocBuiltin { .. }
-                    | InstKind::DictLiteral { .. }
-            )
-        )
-    };
-    let call = shape.inst(shape.copy_root(value))?;
-    let keys = display_keys(shape, namespace, call, plain_value, false)?;
-    // A special name changes more than its own lookup (`__getattribute__`, `__getattr__` and
-    // the descriptor methods change every lookup, `__eq__` unbinds `__hash__`), apart from the
-    // ones the class only keeps.
-    let special = |k: &String| k.starts_with("__") && k.ends_with("__") && k.len() > 4;
-    if keys
-        .iter()
-        .any(|k| special(k) && !INERT_CLASS_NAMES.contains(&k.as_str()))
-    {
-        return None;
-    }
-    Some(keys)
-}
-
 /// The names the namespace `namespace` of the class `call` makes binds: the keys of a dict display
 /// whose values `binds` takes, with `calls` the keywords of a `dict(...)`. `None` for any other.
 fn display_keys(
@@ -21200,9 +20993,6 @@ fn display_keys(
         _ => None,
     }
 }
-
-/// The special names a class namespace may bind that change no lookup but their own.
-const INERT_CLASS_NAMES: [&str; 4] = ["__doc__", "__module__", "__qualname__", "__annotations__"];
 
 /// Whether every read of `root` and of the copies of it is a copy or the instruction `call`:
 /// a walk over the copies, each value read once.
@@ -21242,13 +21032,11 @@ fn read_only_by(shape: &FnShape<'_>, root: VarId, call: &Inst) -> bool {
 }
 
 /// What [`class_attrs_rebound`] finds: the attributes a module's code binds on the instances of
-/// its classes through `self` ([`ClassDecl::rebound_attrs`]), those it binds on their class objects with what the stores tell,
-/// and the stores giving an instance a new subclass of its own class
-/// ([`own_class_swap`]), with the names their namespaces bind, `__class__` included.
+/// its classes through `self` ([`ClassDecl::rebound_attrs`]), and those it binds on their class
+/// objects with what the stores tell.
 struct RebindingStores {
     rebound: FxHashMap<(String, String), bool>,
     class_stores: FxHashMap<(String, String), ClassStore>,
-    swaps: FxHashMap<String, BTreeSet<String>>,
 }
 
 /// What a module-level constant is bound to, behind `var` (through copies): a string literal

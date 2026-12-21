@@ -3,11 +3,11 @@
 //! so `EFF101` does not claim the chain and reports it as heuristic, with "Every implementation"
 //! open. The stores are those of the module defining the name (a `del` of the global, a
 //! decorator applied by hand, a `del` in the class body, a store on the class object, also
-//! through `setattr`, `__code__`, also in a function, `__bases__`, `__class__` through `self`,
-//! and `globals()`) and those of another module (by name, through `setattr` with a string
-//! literal, `del` and `delattr`, `__code__`, `__bases__`, on a class a subclass reaches through
-//! `super()`, on a property, and `setattr` under a name heki cannot read on a module), for a
-//! call by name, on an instance, on the class object, and through `super()`. The names nothing
+//! through `setattr`, and `globals()`) and those of another module (by name, through `setattr`
+//! with a string literal, `del` and `delattr`, on a class a subclass reaches through `super()`,
+//! on a property, and `setattr` under a name heki cannot read on a module), for a call by name,
+//! on an instance, on the class object, and through `super()`. Runtime mutations of `__code__`,
+//! `__bases__`, and `__class__` are outside R1 and leave static bindings exact. The names nothing
 //! binds again keep the exact report. A name the module body or the class body binds last to
 //! one named object on every path is that object (`assigned = fast`, `body = fast`,
 //! `Made = Other`, none of which waits), and one bound so on a branch is either object, a
@@ -218,6 +218,9 @@ class Morph:
     def morph(self):
         self.__class__ = Other
 
+    def reset_class(self):
+        del self.__class__
+
 
 class C:
     def body(self):
@@ -264,6 +267,8 @@ C.stored = fast
 setattr(C, "set_by_name", fast)
 C.recoded.__code__ = fast.__code__
 Rebased.__bases__ = (Other,)
+setattr(Rebased, "__bases__", (Other,))
+delattr(Rebased, "__bases__")
 Made = Other
 Built.__init__ = fast
 "#;
@@ -295,7 +300,7 @@ async def deleted():
 
 
 async def recoded():
-    lib.recoded()  # EFF101 [heuristic]
+    lib.recoded()  # EFF101
 
 
 async def cached():
@@ -307,7 +312,7 @@ async def kept():
 
 
 async def late():
-    lib.late()  # EFF101 [heuristic]
+    lib.late()  # EFF101
 
 
 async def body():
@@ -327,7 +332,7 @@ async def set_by_name():
 
 
 async def method_recoded():
-    lib.C().recoded()  # EFF101 [heuristic]
+    lib.C().recoded()  # EFF101
 
 
 async def method_kept():
@@ -335,7 +340,7 @@ async def method_kept():
 
 
 async def rebased():
-    lib.Rebased().run()  # EFF101 [heuristic]
+    lib.Rebased().run()  # EFF101
 
 
 async def plain():
@@ -343,7 +348,7 @@ async def plain():
 
 
 async def morph(m: lib.Morph):
-    m.run()  # EFF101 [heuristic]
+    m.run()  # EFF101
 
 
 async def made():
@@ -542,7 +547,7 @@ async def deleted_by_call():
 
 
 async def recoded():
-    lib.recoded()  # EFF101 [heuristic]
+    lib.recoded()  # EFF101
 
 
 async def kept():
@@ -558,7 +563,7 @@ async def method_set_by_name():
 
 
 async def method_recoded():
-    lib.C().recoded()  # EFF101 [heuristic]
+    lib.C().recoded()  # EFF101
 
 
 async def method_kept():
@@ -582,7 +587,7 @@ async def kept_prop():
 
 
 async def rebased():
-    lib.Rebased().run()  # EFF101 [heuristic]
+    lib.Rebased().run()  # EFF101
 
 
 async def through_super():
@@ -3502,7 +3507,7 @@ def write_of_a_stored_method(holder: holders.Stored):
 
 
 def write_of_assigned_bases(holder: holders.Based):
-    holder.get().total = 1
+    holder.get().total = 1  # MUT201
 
 
 def read_and_call_of_two_statements(holder: holders.Two):
@@ -3600,4 +3605,44 @@ fn contracts_judge_a_value_of_one_candidate() {
             .collect();
         assert_eq!(found, marked, "{name}");
     }
+}
+
+/// Ordinary instance fields named `__code__` or `__bases__` retain field typing for write-owners
+/// contracts and ordinary rebinding tracking.
+#[test]
+fn ordinary_instance_fields_named_code_or_bases_keep_typing_and_contracts() {
+    let p = Project::new("ordinary_code_bases_fields");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"EFF101\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"state\"\ntargets = [\"pkg.app.State.flag\"]\n\
+         allowed-writers = [\"pkg.owner.*\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/owner.py", "")
+    .write(
+        "pkg/app.py",
+        "import time\n\n\n\
+         class State:\n    def __init__(self) -> None:\n        self.flag = False\n\n\n\
+         class Wrapper:\n    def __init__(self) -> None:\n        self.__code__ = State()\n        self.__bases__ = State()\n\n    \
+         def mutate(self) -> None:\n        setattr(self.__code__, \"flag\", True)\n        setattr(self.__bases__, \"flag\", True)\n\n\n\
+         class CallbackHolder:\n    def __init__(self) -> None:\n        self.__code__ = self._slow\n\n    \
+         def _slow(self) -> None:\n        time.sleep(1)\n\n    \
+         def swap(self) -> None:\n        self.__code__ = lambda: None\n\n    \
+         async def run(self) -> None:\n        self.__code__()\n",
+    );
+    let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let found: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let mut mut201_lines: Vec<u64> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    mut201_lines.sort_unstable();
+    assert_eq!(mut201_lines, vec![15, 16], "{stdout}");
+    assert!(
+        found.iter().all(|d| d["rule_code"] != "EFF101"),
+        "rebound instance field `__code__` must not produce an exact EFF101: {stdout}"
+    );
 }

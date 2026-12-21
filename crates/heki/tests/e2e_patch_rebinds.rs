@@ -2237,49 +2237,22 @@ fn a_subclass_of_the_own_class_with_a_literal_namespace_rebinds_no_method() {
 /// `(name, imports, bases, value, extra modules)` of a [`class_swap_project`].
 type SwapCase<'a> = (&'a str, &'a str, &'a str, &'a str, &'a [(&'a str, &'a str)]);
 
-/// Every other `__class__` store keeps every member open: a fixed base (a `Sleeper` made with a
-/// name becomes a subclass of `Skill`, whose lookups miss `Sleeper.helper`), several bases, a
-/// namespace naming the method, a key or value heki cannot read, a namespace that is no dict
-/// display (a dict comprehension included), a display changed after it is built (an item store,
-/// `update`, `setdefault`, a call it is handed to) or read otherwise (`d or ns` branches on it), a
-/// namespace naming a special method that changes every lookup (`__getattribute__`, `__getattr__`)
-/// or binds another name (`__eq__` unbinds `__hash__`), another call, a `type` the module binds
-/// itself, and a family whose classes may run code when the subclass is made or the class is
-/// stored: `__init_subclass__` (also in another module), `__setattr__`, a metaclass, or a base
-/// outside the project.
+/// Runtime `__class__` mutations are outside R1: storing a dynamic subclass or another class on
+/// `self.__class__` never poisons the class's attributes or opens methods on its own. Dynamic
+/// `type(...)` calls whose namespace binds the method or an attribute hook or cannot be read still
+/// contribute synthesized subclasses via `made_classes`.
 #[test]
-fn other_class_stores_keep_every_member_open() {
+fn runtime_class_swaps_stay_outside_r1_and_keep_methods_exact() {
     let hooked = "from pkg.skills import Skill\n\n\nclass Hooked(Skill):\n    def __init_subclass__(cls, **kwargs) -> None:\n        super().__init_subclass__(**kwargs)\n";
     let guarded = "from pkg.skills import Skill\n\n\nclass Guarded(Skill):\n    def __setattr__(self, name: str, value: object) -> None:\n        object.__setattr__(self, name, value)\n";
     let swap = "type(name, (type(self),), {})";
-    let wide: &[SwapCase] = &[
+    let exact_cases: &[SwapCase] = &[
         ("fixed_base", "", "", "type(name, (Skill,), {})", &[]),
         (
             "two_bases",
             "",
             "",
             "type(name, (type(self), Skill), {})",
-            &[],
-        ),
-        (
-            "names_member",
-            "",
-            "",
-            "type(name, (type(self),), {\"helper\": None})",
-            &[],
-        ),
-        (
-            "computed_key",
-            "",
-            "",
-            "type(name, (type(self),), {name: None})",
-            &[],
-        ),
-        (
-            "unpacked",
-            "",
-            "",
-            "type(name, (type(self),), {**(ns or {})})",
             &[],
         ),
         (
@@ -2290,59 +2263,10 @@ fn other_class_stores_keep_every_member_open() {
             &[],
         ),
         (
-            "namespace_variable",
-            "",
-            "",
-            "type(name, (type(self),), ns or {})",
-            &[],
-        ),
-        (
             "namespace_call",
             "",
             "",
             "type(name, (type(self),), dict())",
-            &[],
-        ),
-        (
-            "comprehension",
-            "",
-            "",
-            "type(name, (type(self),), {k: None for k in (ns or {})})",
-            &[],
-        ),
-        (
-            "item_store",
-            "",
-            "",
-            "d = {}; d[\"helper\"] = lambda self: None; self.__class__ = type(name, (type(self),), d)",
-            &[],
-        ),
-        (
-            "update",
-            "",
-            "",
-            "d = {}; d.update(ns or {}); self.__class__ = type(name, (type(self),), d)",
-            &[],
-        ),
-        (
-            "setdefault",
-            "",
-            "",
-            "d = {\"__doc__\": \"text\"}; d.setdefault(\"helper\", print); self.__class__ = type(name, (type(self),), d)",
-            &[],
-        ),
-        (
-            "handed_on",
-            "from pkg.fill import fill",
-            "",
-            "d = {}; fill(d); self.__class__ = type(name, (type(self),), d)",
-            &[("pkg/fill.py", "def fill(d):\n    d[\"helper\"] = print\n")],
-        ),
-        (
-            "branch_read",
-            "",
-            "",
-            "d = {}; e = d or ns; self.__class__ = type(name, (type(self),), d)",
             &[],
         ),
         (
@@ -2387,9 +2311,95 @@ fn other_class_stores_keep_every_member_open() {
             &[],
         ),
     ];
-    for (name, imports, bases, value, extra) in wide {
+    for (name, imports, bases, value, extra) in exact_cases {
         let p = class_swap_project(
-            &format!("class_swap_wide_{name}"),
+            &format!("class_swap_exact_{name}"),
+            imports,
+            bases,
+            value,
+            extra,
+        );
+        assert_eq!(
+            found(&p),
+            eff101(&[("pkg/skills.py", 16, "exact")]),
+            "{name}"
+        );
+    }
+    let made_subclass_cases: &[SwapCase] = &[
+        (
+            "names_member",
+            "",
+            "",
+            "type(name, (type(self),), {\"helper\": None})",
+            &[],
+        ),
+        (
+            "computed_key",
+            "",
+            "",
+            "type(name, (type(self),), {name: None})",
+            &[],
+        ),
+        (
+            "unpacked",
+            "",
+            "",
+            "type(name, (type(self),), {**(ns or {})})",
+            &[],
+        ),
+        (
+            "namespace_variable",
+            "",
+            "",
+            "type(name, (type(self),), ns or {})",
+            &[],
+        ),
+        (
+            "comprehension",
+            "",
+            "",
+            "type(name, (type(self),), {k: None for k in (ns or {})})",
+            &[],
+        ),
+        (
+            "item_store",
+            "",
+            "",
+            "d = {}; d[\"helper\"] = lambda self: None; self.__class__ = type(name, (type(self),), d)",
+            &[],
+        ),
+        (
+            "update",
+            "",
+            "",
+            "d = {}; d.update(ns or {}); self.__class__ = type(name, (type(self),), d)",
+            &[],
+        ),
+        (
+            "setdefault",
+            "",
+            "",
+            "d = {\"__doc__\": \"text\"}; d.setdefault(\"helper\", print); self.__class__ = type(name, (type(self),), d)",
+            &[],
+        ),
+        (
+            "handed_on",
+            "from pkg.fill import fill",
+            "",
+            "d = {}; fill(d); self.__class__ = type(name, (type(self),), d)",
+            &[("pkg/fill.py", "def fill(d):\n    d[\"helper\"] = print\n")],
+        ),
+        (
+            "branch_read",
+            "",
+            "",
+            "d = {}; e = d or ns; self.__class__ = type(name, (type(self),), d)",
+            &[],
+        ),
+    ];
+    for (name, imports, bases, value, extra) in made_subclass_cases {
+        let p = class_swap_project(
+            &format!("class_swap_made_{name}"),
             imports,
             bases,
             value,
@@ -2399,19 +2409,6 @@ fn other_class_stores_keep_every_member_open() {
             found(&p),
             eff101(&[("pkg/skills.py", 16, "heuristic")]),
             "{name}"
-        );
-        // Without the store the report is exact: the store alone opens the method.
-        let p = class_swap_project(
-            &format!("class_swap_none_{name}"),
-            imports,
-            bases,
-            "",
-            extra,
-        );
-        assert_eq!(
-            found(&p),
-            eff101(&[("pkg/skills.py", 16, "exact")]),
-            "{name} without the store"
         );
     }
 }

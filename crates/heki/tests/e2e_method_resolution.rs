@@ -14808,11 +14808,12 @@ fn another_module_stores_into_a_global_through_any_receiver_of_its_module() {
 }
 
 /// Stores into an instance the inference can type: `self.__dict__ = state` stores any
-/// attribute, and so does replacing the namespace or the class through `object.__setattr__` or
-/// `setattr`; `super().__setattr__`, an alias of `object.__setattr__`, a `Final` name, and a
-/// keyword of the namespace's `update` are named stores; deletions store nothing; a class
-/// method's new instance and an annotated parameter are instances of the class.
-const RECEIVERS: &str = r#"from typing import Final
+/// attribute, and so does replacing the namespace through `object.__setattr__`, while runtime
+/// `__class__` mutation via `setattr` is outside R1; `super().__setattr__`, an alias of
+/// `object.__setattr__`, a `Final` name, and a keyword of the namespace's `update` are named
+/// stores; deletions store nothing; a class method's new instance and an annotated parameter are
+/// instances of the class.
+const RECEIVERS: &str = r#"from typing import Final, Literal
 
 import httpx
 
@@ -14850,7 +14851,29 @@ class ClassSwap:
         setattr(self, "__class__", cls)
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101
+
+
+class ClassSwapLiteral:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def become(self, name: Literal["__class__"], cls) -> None:
+        setattr(self, name, cls)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class ClassSwapMixedLiteral:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def become(self, name: Literal["__class__", "other"], value) -> None:
+        setattr(self, name, value)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
 
 
 class SuperSetattr:

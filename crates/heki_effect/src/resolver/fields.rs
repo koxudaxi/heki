@@ -9,7 +9,7 @@
 
 use super::binding::{self, Arguments, Bound};
 use super::sentinels::{init_left_on, module_read, named_value};
-use super::stores::{AttrName, AttrOp, attr_op};
+use super::stores::{AttrName, AttrOp, advisory_attr_op};
 use super::{
     Asker, CHA_CANDIDATE_LIMIT, CallableAnnotation, CallableSite, ClassBinding, FunctionDecl,
     KeyKind, ModuleDecls, NAMED_TUPLE_BASES, PLAIN_BASES, ProjectDecls, ReadOnlyKind, Symbol,
@@ -1823,15 +1823,15 @@ impl Values<'_, '_> {
             }
             let key_name =
                 |v: VarId| super::stores::key_name(self.cx, f, v, &|x| shape.inst(x), &vals);
-            let (obj, names, value, deletes) = match attr_op(&inst.kind, |v| vals.get(&v), key_name)
-            {
-                Some(AttrOp::Store {
-                    obj, name, value, ..
-                }) => (obj, name, Some(value), false),
-                Some(AttrOp::Delete { obj, name }) => (obj, name, None, true),
-                Some(AttrOp::Namespace { obj, .. }) => (obj, AttrName::Unknown, None, false),
-                None => continue,
-            };
+            let (obj, names, value, deletes) =
+                match advisory_attr_op(&inst.kind, |v| vals.get(&v), key_name, |_| false) {
+                    Some(AttrOp::Store {
+                        obj, name, value, ..
+                    }) => (obj, name, Some(value), false),
+                    Some(AttrOp::Delete { obj, name }) => (obj, name, None, true),
+                    Some(AttrOp::Namespace { obj, .. }) => (obj, AttrName::Unknown, None, false),
+                    None => continue,
+                };
             let named: Vec<&str> = match &names {
                 AttrName::Named(n) => vec![n.as_ref()],
                 AttrName::OneOf(ns) => ns.iter().map(String::as_str).collect(),

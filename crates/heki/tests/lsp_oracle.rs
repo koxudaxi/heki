@@ -22335,9 +22335,8 @@ const SW_SUB: &str = "import time\n\nfrom pkg.sw_base import Skill\n\n\nclass Sl
 const SW_HOOKED: &str = "from pkg.sw_base import Skill\n\n\nclass Hooked(Skill):\n    def __init_subclass__(cls, **kwargs) -> None:\n        super().__init_subclass__(**kwargs)\n";
 const SW_HOOKED_PLAIN: &str = "from pkg.sw_base import Skill\n\n\nclass Hooked(Skill):\n    pass\n";
 
-/// A store in a base's `__init__` giving `self` a new subclass of its own class keeps a
-/// subclass's call in another file exact, while a store of a fixed base opens it, and so does a
-/// class of the family in a third file defining `__init_subclass__`.
+/// Runtime `__class__` swaps and `__init_subclass__` additions in other files stay outside R1,
+/// keeping a subclass's call exact while LSP single-file checks continue to match `heki check`.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_as_a_class_swap_changes_in_another_file() {
     let files = vec![
@@ -22361,8 +22360,8 @@ fn lsp_diagnostics_equal_a_full_check_as_a_class_swap_changes_in_another_file() 
             "the store takes a fixed base",
             vec![save("pkg/sw_base.py", SW_BASE_FIXED)],
         )
-        .present(heuristic)
-        .absent(exact),
+        .present(exact)
+        .absent(heuristic),
         Step::new(
             "the store takes the own class again",
             vec![save("pkg/sw_base.py", SW_BASE)],
@@ -22373,8 +22372,8 @@ fn lsp_diagnostics_equal_a_full_check_as_a_class_swap_changes_in_another_file() 
             "a subclass in a third file defines __init_subclass__",
             vec![Action::Create("pkg/sw_hooked.py", SW_HOOKED.to_owned())],
         )
-        .present(heuristic)
-        .absent(exact),
+        .present(exact)
+        .absent(heuristic),
         Step::new(
             "the subclass drops __init_subclass__",
             vec![save("pkg/sw_hooked.py", SW_HOOKED_PLAIN)],

@@ -1616,10 +1616,17 @@ def replacement():
 pkg.lazy_served._declared.__code__ = replacement.__code__
 "#;
 
-/// Another module replacing the code of the hook, or of a factory the hook calls, leaves what
-/// the module serves open: no exact report through the served name.
+/// Runtime `__code__` replacement of a module's `__getattr__` hook or its factory is outside R1
+/// and leaves the exact reports through the served names intact.
 #[test]
-fn replacing_the_code_of_a_getattr_hook_or_its_factory_leaves_its_names_open() {
+fn replacing_the_code_of_a_getattr_hook_or_its_factory_stays_outside_r1() {
+    let expected = BTreeSet::from([
+        (6, "EFF101".to_owned()),
+        (14, "EFF101".to_owned()),
+        (18, "EFF101".to_owned()),
+        (22, "EFF101".to_owned()),
+        (26, "EFF101 [heuristic]".to_owned()),
+    ]);
     let hook = project(
         "getattr_code_hook",
         &[
@@ -1628,11 +1635,7 @@ fn replacing_the_code_of_a_getattr_hook_or_its_factory_leaves_its_names_open() {
             ("replace.py", REPLACE_HOOK_CODE),
         ],
     );
-    assert!(
-        eff101_reports(&hook)
-            .iter()
-            .all(|(_, kind)| kind.contains("[heuristic]"))
-    );
+    assert_eq!(eff101_reports(&hook), expected);
     let factory = project(
         "getattr_code_factory",
         &[
@@ -1641,7 +1644,7 @@ fn replacing_the_code_of_a_getattr_hook_or_its_factory_leaves_its_names_open() {
             ("replace.py", REPLACE_FACTORY_CODE),
         ],
     );
-    assert!(!eff101_reports(&factory).contains(&(22, "EFF101".to_owned())));
+    assert_eq!(eff101_reports(&factory), expected);
 }
 
 const LAZY_TESTS: &str = r#"import os
