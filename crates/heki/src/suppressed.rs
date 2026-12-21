@@ -102,9 +102,7 @@ fn document(
     let mut covered: FxHashSet<(BaselineKey, &Path, u32)> = FxHashSet::default();
     for h in hidden.iter().filter(|h| Touched::shows(touched, &h.report)) {
         let d = &h.report;
-        let Some((file, lines)) = files.get(d.path.as_path()) else {
-            continue;
-        };
+        let (file, lines) = &files[d.path.as_path()];
         let keys = baseline_keys(d, file.rel.clone(), BaselineVersion::default());
         for (key, sites) in &keys {
             if *sites > 0 {
@@ -140,9 +138,7 @@ fn document(
             if !missing_places.contains(&(d.path.as_path(), d.span.start)) {
                 continue;
             }
-            let Some((file, _)) = files.get(d.path.as_path()) else {
-                continue;
-            };
+            let (file, _) = &files[d.path.as_path()];
             for (key, sites) in baseline_keys(d, file.rel.clone(), BaselineVersion::default()) {
                 if sites > 0 {
                     let place = (key, d.path.as_path(), d.span.start);

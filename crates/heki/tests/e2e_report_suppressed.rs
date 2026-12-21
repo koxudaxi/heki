@@ -350,7 +350,8 @@ fn touched_keeps_suppressed_member_when_overlapping_sibling_is_filtered_out() {
         "pkg/app.py",
         "from pkg.items_helper import _write_items\nfrom pkg.store import Store\n\n\n\
          def _reset(store: Store) -> None:\n    store._count = 0\n    _write_items(store)\n\n\n\
-         def clear(store: Store) -> None:\n    _reset(store)  # heki: ignore[MUT201]\n",
+         def clear(store: Store) -> None:\n    _reset(store)  # heki: ignore[MUT201]\n\n\n\
+         def clear_count(store: Store) -> None:\n    store._count = 1  # heki: ignore[MUT201]\n",
     );
     // Without `--touched`, both members are listed once each with their true site counts.
     let (code, all) = report(&p, &[]);
@@ -368,7 +369,11 @@ fn touched_keeps_suppressed_member_when_overlapping_sibling_is_filtered_out() {
         .collect();
     assert_eq!(
         all_targets,
-        [("pkg.store.Store._count", 1), ("pkg.store.Store._items", 2)],
+        [
+            ("pkg.store.Store._count", 1),
+            ("pkg.store.Store._items", 2),
+            ("pkg.store.Store._count", 1),
+        ],
         "{all}"
     );
     // With `--touched pkg/items_helper.py`, the wider `store-private` report whose chain ends in

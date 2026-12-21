@@ -245,9 +245,6 @@ fn pass_one(
 
     if groups.len() == 1 {
         for &i in &multi {
-            if !caps[0].fits(regs[i].need) {
-                return None;
-            }
             caps[0] = caps[0].consume(regs[i].need);
             assignment[i] = Some(0);
         }
@@ -513,9 +510,6 @@ impl Search<'_, '_> {
             if let Some((prev_g, prev_cap)) = frame.chosen.take() {
                 assignment[idx] = None;
                 caps[prev_g] = prev_cap;
-                if self.steps >= MAX_SEARCH_STEPS {
-                    return false;
-                }
             }
 
             let need = self.regs[idx].need;
@@ -822,11 +816,11 @@ mod tests {
                 .get(&r.key)
                 .unwrap_or_else(|| panic!("regression {} was not covered: {moves:?}", r.key));
             assert_eq!(got.count, need_count, "count mismatch for {}", r.key);
+            let got_exact = got.exact();
             assert!(
-                got.exact() >= need_exact,
-                "exact mismatch for {}: got {}, need {need_exact}",
+                got_exact >= need_exact,
+                "exact mismatch for {}: got {got_exact}, need {need_exact}",
                 r.key,
-                got.exact()
             );
             if baseline.counts.contains_key(&r.key) {
                 assert_eq!(*group, baseline.groups.of.get(&r.key));
@@ -1490,5 +1484,148 @@ mod tests {
             "unexpectedly high refill count: {}",
             search.refills
         );
+    }
+
+    #[test]
+    fn fixed_regression_exceeding_group_falls_back_to_pass_two() {
+        let base = baseline_with(&[
+            ("a.py", "old_a", tally(2, 2), None),
+            ("b.py", "ok_fixed", tally(1, 1), Some("g1")),
+            ("b.py", "old_g1", tally(1, 1), Some("g1")),
+            ("c.py", "over_fixed", tally(1, 1), Some("g2")),
+            ("c.py", "old_g2", tally(1, 1), Some("g2")),
+        ]);
+        let (_, moves) = run_moves(
+            &base,
+            &[
+                ("b.py", "ok_fixed", tally(2, 2)),
+                ("c.py", "over_fixed", tally(4, 4)),
+            ],
+        );
+        assert_eq!(moves.len(), 1);
+        assert_eq!(moves[0].key.qualname, "ok_fixed");
+    }
+
+    #[test]
+    fn exact_first_and_descending_orders_cover_fragmented_partitions() {
+        let exact_base = baseline_with(&[
+            ("a.py", "p0", tally(3, 1), Some("g0")),
+            ("b.py", "p1", tally(2, 1), Some("g1")),
+        ]);
+        let (cmp, moves) = run_moves(
+            &exact_base,
+            &[("n.py", "a", tally(2, 2)), ("n.py", "b", tally(2, 0))],
+        );
+        assert_all_satisfied(&exact_base, &cmp, &moves);
+
+        let desc_base = baseline_with(&[
+            ("a.py", "p0", tally(6, 6), Some("g0")),
+            ("b.py", "p1", tally(4, 4), Some("g1")),
+        ]);
+        let (cmp, moves) = run_moves(
+            &desc_base,
+            &[
+                ("n.py", "a", tally(2, 2)),
+                ("n.py", "b", tally(3, 3)),
+                ("n.py", "c", tally(3, 3)),
+                ("n.py", "d", tally(2, 2)),
+            ],
+        );
+        assert_all_satisfied(&desc_base, &cmp, &moves);
+    }
+
+    #[test]
+    fn assign_units_and_materialize_advance_past_exhausted_slots() {
+        let k0 = k("a.py", "u0");
+        let k1 = k("a.py", "u1");
+        let exact_regs = [
+            Reg {
+                key: &k0,
+                need: Need { count: 1, exact: 1 },
+                fixed: None,
+            },
+            Reg {
+                key: &k1,
+                need: Need { count: 1, exact: 1 },
+                fixed: None,
+            },
+        ];
+        let mut caps = [Cap { count: 1, exact: 0 }, Cap { count: 1, exact: 1 }];
+        let mut assignment = [None; 2];
+        assert!(!assign_units(
+            &mut caps,
+            &[0, 1],
+            &exact_regs,
+            &mut assignment
+        ));
+
+        let heur_regs = [
+            Reg {
+                key: &k0,
+                need: Need { count: 1, exact: 0 },
+                fixed: None,
+            },
+            Reg {
+                key: &k1,
+                need: Need { count: 1, exact: 0 },
+                fixed: None,
+            },
+        ];
+        let mut caps = [Cap { count: 0, exact: 0 }, Cap { count: 1, exact: 1 }];
+        let mut assignment = [None; 2];
+        assert!(!assign_units(
+            &mut caps,
+            &[0, 1],
+            &heur_regs,
+            &mut assignment
+        ));
+
+        let spill_base = baseline_with(&[
+            ("a.py", "old_h", tally(1, 1), Some("g0")),
+            ("b.py", "old_e", tally(1, 0), Some("g0")),
+        ]);
+        let (cmp, moves) = run_moves(&spill_base, &[("n.py", "r", tally(2, 2))]);
+        assert_all_satisfied(&spill_base, &cmp, &moves);
+    }
+
+    #[test]
+    fn fill_batch_skips_candidate_that_leaves_insufficient_exact_sites() {
+        let keys: Vec<BaselineKey> = (0..2usize).map(|i| k("n.py", &format!("r{i}"))).collect();
+        let unit_key = k("n.py", "u");
+        let regs = [
+            Reg {
+                key: &keys[0],
+                need: Need { count: 2, exact: 0 },
+                fixed: None,
+            },
+            Reg {
+                key: &keys[1],
+                need: Need { count: 2, exact: 2 },
+                fixed: None,
+            },
+            Reg {
+                key: &unit_key,
+                need: Need { count: 1, exact: 1 },
+                fixed: None,
+            },
+        ];
+        let multi = [0usize, 1usize];
+        let caps = [Cap { count: 2, exact: 2 }, Cap { count: 3, exact: 2 }];
+        let mut search = Search {
+            regs: &regs,
+            multi: &multi,
+            units: &[2],
+            suffix_exact: vec![3, 3, 1],
+            run_len: vec![1, 1],
+            steps: 0,
+            scratch: vec![Cap { count: 0, exact: 0 }; caps.len()],
+            failed: HashSet::new(),
+            cand_pool: Vec::new(),
+            seen_caps: HashSet::new(),
+            batch_heap: BinaryHeap::with_capacity(FRAME_BATCH_CAP),
+            refills: 0,
+        };
+        assert_eq!(search.fill_batch(0, 4, &caps, None), None);
+        assert_eq!(search.cand_pool, [1]);
     }
 }
