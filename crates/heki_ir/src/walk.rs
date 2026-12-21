@@ -35,6 +35,7 @@
 //! `Memo`, `Recursion`, `Closure`, and `Budget` are `!Sync`: they live in their owner for one
 //! analysis, never in the shared project index, which must be `Sync`.
 
+pub mod dominators;
 mod join;
 mod metered;
 mod shape;

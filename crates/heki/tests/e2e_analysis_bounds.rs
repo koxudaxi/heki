@@ -3469,12 +3469,10 @@ fn what_the_functions_of_a_module_do_with_a_cache_is_walked_once() {
 /// all inside one test of a flag, and a value it keeps otherwise: a return under more than
 /// `heki_effect::MAX_GIVEN_TESTS` tests is grouped by the tests of the outermost branches around
 /// it, found once per block. A call leaving the flag false takes only the kept value, and a call
-/// passing an open flag takes the new lists too. Each `if` returning leaves the next one nested
-/// in its fall-through, and the path facts of so deep a nest spend their budget.
+/// passing an open flag takes the new lists too.
 #[test]
 fn returns_past_the_given_tests_keep_the_outermost_down_a_long_chain() {
-    let path_facts = "heki_effect::summary::Extractor::path_facts";
-    let found = check_past_budgets(1_000, &[path_facts], |n| {
+    let found = check_linear(1_000, |n| {
         let mut lines = vec![
             "CACHE = {}".to_owned(),
             String::new(),
@@ -6582,8 +6580,7 @@ fn strict_writes_of_one_name_in_a_helper_walk_its_callers_once() {
 /// budget, past which a test is no guard and the effect it guards is kept.
 #[test]
 fn tests_of_a_wide_merge_keep_their_edges_within_a_budget() {
-    let path_facts = "heki_effect::summary::Extractor::path_facts";
-    let found = check_past_budgets(2000, &[path_facts], |n| {
+    let found = check_linear(2000, |n| {
         let mut lines = vec![
             "import io".to_owned(),
             "from urllib.request import urlopen".to_owned(),
@@ -8207,9 +8204,9 @@ fn path_facts_decide_each_region_once() {
     assert_eq!(each["called"], json!({"known": "every"}));
 }
 
-/// Past the budget of the path facts (a loop dispatching on hundreds of `isinstance` tests, each
-/// ending in `continue`), whether a length test is on every path to a later loop (past a branch
-/// between them) is decided by the dominator tree of every edge: the cap still holds.
+/// A loop dispatching on hundreds of `isinstance` tests, each ending in `continue`, before a
+/// length cap and a later loop: dominators stay linear, so both path facts and the length cap
+/// are decided within budget.
 #[test]
 fn length_caps_past_the_path_facts_budget_read_the_dominator_tree() {
     let shape = |tests: usize| {
@@ -8238,11 +8235,7 @@ fn length_caps_past_the_path_facts_budget_read_the_dominator_tree() {
         p.write("m.py", &(lines.join("\n") + "\n"));
         p
     };
-    let owners = [
-        "heki_effect::summary::Extractor::path_facts",
-        "heki_ir::facts::FnIndex::every_path_passes",
-    ];
-    check_past_budgets(600, &owners, shape);
+    check_linear(600, shape);
     let facts = dump_facts(&shape(600));
     let spent = &facts["functions"][0];
     let call = spent["calls"]
@@ -8251,7 +8244,10 @@ fn length_caps_past_the_path_facts_budget_read_the_dominator_tree() {
         .iter()
         .find(|c| c["text"] == "db.one(row)")
         .unwrap();
-    assert_eq!(call["on_every_return"]["called"], json!("open"));
+    assert_eq!(
+        call["on_every_return"]["called"],
+        json!({"known": "not_every"})
+    );
     assert_eq!(
         spent["loops"][1]["fixed_trips"],
         json!({"known": {"capped": 8}})
@@ -8558,9 +8554,7 @@ fn locked_class(name: &str, count: usize, body: Vec<String>) -> Project {
 #[test]
 fn state_tests_before_many_acquisitions_and_calls_take_one_pass() {
     let n = 2_000;
-    // The path facts of thousands of early returns pass their budget; the tests do not need them.
-    let path_facts = "heki_effect::summary::Extractor::path_facts";
-    let found = check_past_budgets(n, &[path_facts], |n| {
+    let found = check_linear(n, |n| {
         let mut body = vec!["    def run(self):".to_owned()];
         for i in 0..n {
             body.push(format!("        if self.f{i}:"));
@@ -12777,11 +12771,7 @@ fn import_handlers_with_many_nonmatching_clauses_are_followed_once() {
         );
         p
     };
-    let owners = [
-        "heki_effect::summary::Extractor::path_facts",
-        "module bindings",
-    ];
-    let report = past_budgets(n, &owners, shape, |p| imports_counted(p, "m"));
+    let report = past_budgets(n, &[], shape, |p| imports_counted(p, "m"));
     let imports = report["modules"][0]["imports"].as_array().unwrap();
     assert_eq!(imports.len(), 1);
 }
@@ -13384,21 +13374,20 @@ fn forbid_imports_of_one_module(modules: usize) -> Project {
     p
 }
 
-/// The searches for the import a report's chains go through share one budget per walk: each
-/// visits the importer's sites, so one per report would grow with the square of them. The
-/// reports past it keep the contract's help alone.
+/// Thousands of forbidden imports of one module under `reach = "import-time"`: shared
+/// post-dominator cut tables build each target's reversed graph over only the nodes reaching it,
+/// so every report names its cut in linear time without spending `import_cuts`.
 #[test]
 fn the_import_searches_of_one_walk_share_one_budget() {
     let modules = 2_000;
-    let diags = check_past_budgets(modules, &["import_cuts"], forbid_imports_of_one_module);
+    let diags = check_linear(modules, forbid_imports_of_one_module);
     let helps: Vec<&Value> = (diags.iter())
         .filter(|d| d["rule_code"] == "IMP201")
         .map(|d| &d["help"])
         .collect();
     assert_eq!(helps.len(), modules);
     let named = |help: &&Value| help.as_str().is_some_and(|h| h.contains("goes through"));
-    assert!(helps.iter().any(named), "{:#?}", helps[0]);
-    assert!(!helps.iter().all(named), "{:#?}", helps[modules - 1]);
+    assert!(helps.iter().all(named), "{:#?}", helps[modules - 1]);
 }
 
 /// The walk of an `import-boundaries` contract with `reach` from the head of a long chain of
@@ -13476,16 +13465,14 @@ fn the_importers_of_an_import_contract_share_their_walks() {
     assert!(reported.values().all(|&n| n == 1), "{reported:?}");
 }
 
-/// The walks that judge which allowance entries of a contract its importers use go from each
-/// importer on its own, as the entries an importer uses are its own, and share one budget, past
-/// which every entry counts as used. The reports still come from the shared walks.
+/// The walks that judge which allowance entries of a contract its importers use share one
+/// bounded multi-source walk per blocked parent-package group, staying linear on thousands of
+/// importers in a shared lattice.
 #[test]
 fn the_walks_judging_the_allowances_of_an_import_contract_share_one_budget() {
     let modules = 2_000;
     let extra = "allow-imports = [\"c.m0\"]\nunused-allowances = \"warning\"\n";
-    let diags = check_past_budgets(modules, &["import_allowance_walks"], |n| {
-        import_lattice(n, extra)
-    });
+    let diags = check_linear(modules, |n| import_lattice(n, extra));
     assert_eq!(import_reports_by_file(&diags).len(), modules);
 }
 
@@ -13612,14 +13599,12 @@ fn the_steps_one_walk_stops_by_names_are_judged_past_them_once() {
     assert!(judged.taken >= 2 * n as u64, "{judged:?}");
 }
 
-/// The judgments past the steps the walks of one contract stop by names share one budget:
-/// thousands of importers taking a name of one module that leads into a long chain would each
-/// search the chain. Past the budget, the entries of the steps left are used.
+/// The judgments past the steps the walks of one contract stop by names share dead-sets per
+/// blocked parent-package group: thousands of importers in one package taking a name that leads
+/// into a long chain search the chain once.
 #[test]
 fn the_steps_the_walks_of_a_contract_stop_by_names_share_one_budget() {
-    check_past_budgets(2_000, &["import_named_cuts"], |n| {
-        name_steps_into_a_chain(n, 1, n)
-    });
+    check_linear(2_000, |n| name_steps_into_a_chain(n, 1, n));
 }
 
 /// `levels` levels of two modules each, every module star-importing both modules of the next
@@ -14955,18 +14940,11 @@ fn forwarding_fan_out(branches: usize) -> String {
 /// What the callees call of the parameter stays fixed since `identity` only returns it.
 #[test]
 fn a_fan_out_of_forwarding_calls_is_charged_for_each_visit() {
-    check_past_budgets(
-        3000,
-        &[
-            "heki_effect::resolver::forwarded",
-            "heki_effect::summary::Extractor::path_facts",
-        ],
-        |n| {
-            let p = Project::new(&format!("bounds_forwarding_fan_out_{n}"));
-            p.write("m.py", &forwarding_fan_out(n));
-            p
-        },
-    );
+    check_past_budgets(3000, &["heki_effect::resolver::forwarded"], |n| {
+        let p = Project::new(&format!("bounds_forwarding_fan_out_{n}"));
+        p.write("m.py", &forwarding_fan_out(n));
+        p
+    });
 }
 
 /// `h{k}(fn)` handing `fn` to `h{k-1}`, and `h0` calling it: `use` hands `h{n-1}` a function
@@ -16211,7 +16189,6 @@ fn a_module_reading_calls_past_its_budget_stops_reading_them() {
         &[
             "heki_effect::resolver::forwarded",
             "heki_effect::resolver::handed",
-            "heki_effect::summary::Extractor::path_facts",
         ],
         forwarding_fan_outs,
     );
@@ -16242,19 +16219,14 @@ fn returns_of_one_read(n: usize) -> String {
 }
 
 /// Whether a call may rebind the attribute between its read and each return is one walk of the
-/// blocks between them, whatever the number of returns. (The paths of so many branches spend
-/// the summary's path budget.)
+/// blocks between them, whatever the number of returns.
 #[test]
 fn many_returns_of_one_attribute_read_share_one_walk() {
-    check_past_budgets(
-        3000,
-        &["heki_effect::summary::Extractor::path_facts"],
-        |n| {
-            let p = Project::new(&format!("bounds_returns_of_one_read_{n}"));
-            p.write("m.py", &returns_of_one_read(n));
-            p
-        },
-    );
+    check_linear(3000, |n| {
+        let p = Project::new(&format!("bounds_returns_of_one_read_{n}"));
+        p.write("m.py", &returns_of_one_read(n));
+        p
+    });
 }
 
 /// A chain of modules, each function returning what the one of the module before returns, and
@@ -17502,14 +17474,12 @@ fn a_wide_tuple_read_by_a_computed_index_takes_a_step_per_element() {
 
 /// A function with `n` exits returning a cached value, each behind a test of a parameter after a
 /// chain of branches, called `n` times with constant arguments (`MUT114`): the tests at each exit
-/// are read once per function, past the budget of the walk to an exit (`path_facts`) none is
-/// known, and a call decides at most `ExitTests::MAX_EXITS` exits. Every call through `True` is
-/// reported. `pick(key, False, i)` and `few(key, False)` are not: each call of the cached function
-/// is behind `flag`.
+/// are read once per function, and a call decides at most `ExitTests::MAX_EXITS` exits. Every
+/// call through `True` is reported. `pick(key, False, i)` and `few(key, False)` are not: each
+/// call of the cached function is behind `flag`.
 #[test]
 fn the_tests_at_many_exits_are_read_once_per_function() {
-    let owners = ["heki_effect::summary::Extractor::path_facts"];
-    let found = check_past_budgets(1_000, &owners, |n| {
+    let found = check_linear(1_000, |n| {
         let exits: String = (0..n)
             .map(|i| format!("    if i == {i}:\n        if flag:\n            return table(key)\n"))
             .collect();
@@ -18771,11 +18741,7 @@ fn a_module_past_its_reference_budget_leaves_every_generator_handed_on() {
     let lint = "extend-select = [\"EFF119\"]\n";
     let shape = |n| references_past_their_budget(n, "eff119", lint);
     let n = 400;
-    // The path facts `EFF119` reads walk the same branches.
-    let owners = [
-        "heki_effect::summary::Extractor::path_facts",
-        "summary::reference_sites",
-    ];
+    let owners = ["summary::reference_sites"];
     check_past_budgets(n, &owners, shape);
     let open = |p: &Project| -> Vec<String> {
         let out = heki_json(p, &["dump-open-premises", "--select", "EFF119", "."]);
@@ -20588,4 +20554,382 @@ fn classes_over_a_value_are_walked_once_for_every_name() {
     let found = check_linear(SCALE, shape);
     let exact = found.iter().filter(|d| d["certainty"] == "exact");
     assert_eq!(exact.count(), 5 * SCALE * 10);
+}
+
+/// Dominators over many early returns (`if x == i: return i`), reverse-RPO returns, `elif`
+/// chains, and `continue` chains all stay linear without spending `path_facts`.
+#[test]
+fn path_facts_dominators_stay_linear_on_deep_branch_and_loop_chains() {
+    // 1. Many early returns (`if x == i: return i`).
+    check_linear(1_600, |n| {
+        let mut lines = vec!["def early_returns(x):".to_owned()];
+        for i in 0..n {
+            lines.push(format!("    if x == {i}:"));
+            lines.push(format!("        return {i}"));
+        }
+        lines.push("    return -1".to_owned());
+        let p = Project::new(&format!("bounds_dom_early_returns_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+
+    // 2. Reverse-RPO returns: each `if` puts the fall-through in the `else` branch.
+    check_linear(1_600, |n| {
+        let mut lines = vec!["def reverse_rpo_returns(x):".to_owned()];
+        for i in 0..n {
+            lines.push(format!("    if x != {i}:"));
+            lines.push("        pass".to_owned());
+            lines.push("    else:".to_owned());
+            lines.push(format!("        return {i}"));
+        }
+        lines.push("    return -1".to_owned());
+        let p = Project::new(&format!("bounds_dom_reverse_rpo_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+
+    // 3. Long `elif` chain merging at a single return.
+    check_linear(1_600, |n| {
+        let mut lines = vec![
+            "def elif_chain(x):".to_owned(),
+            "    out = 0".to_owned(),
+            "    if x == 0:".to_owned(),
+            "        out = 1".to_owned(),
+        ];
+        for i in 1..n {
+            lines.push(format!("    elif x == {i}:"));
+            lines.push(format!("        out = {}", i + 1));
+        }
+        lines.push("    return out".to_owned());
+        let p = Project::new(&format!("bounds_dom_elif_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+
+    // 4. Long `continue` chain inside a loop.
+    check_linear(1_200, |n| {
+        let mut lines = vec![
+            "def continue_chain(items):".to_owned(),
+            "    total = 0".to_owned(),
+            "    for x in items:".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("        if x == {i}:"));
+            lines.push("            continue".to_owned());
+        }
+        lines.push("        total += x".to_owned());
+        lines.push("    return total".to_owned());
+        let p = Project::new(&format!("bounds_dom_continue_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+}
+
+/// Thousands of importers in a shared lattice under `reach = "import-time"` (with and without
+/// `unused-allowances`): shared post-dominator cut tables and shared allowance walks stay linear
+/// and every report names the cut in `c.m0`.
+#[test]
+fn import_lattice_with_import_time_cuts_and_unused_allowances_stays_linear() {
+    let lattice_import_time = |modules: usize, extra: &str| -> Project {
+        let p = Project::new("bounds_import_lattice_cuts");
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\n\
+                 importers = [\"c.*\"]\nforbid-imports = [\"json\"]\nreach = \"import-time\"\n{extra}"
+            ),
+        );
+        p.write("c/__init__.py", "");
+        p.write("c/m0.py", "import json\n");
+        for i in 1..modules {
+            let imports: String = ([1, 7, 31, 97, 199].into_iter())
+                .filter(|&back| back <= i)
+                .map(|back| format!("import c.m{}\n", i - back))
+                .collect();
+            p.write(&format!("c/m{i}.py"), &imports);
+        }
+        p
+    };
+
+    let modules = 2_000;
+    let diags = check_linear(modules, |n| lattice_import_time(n, ""));
+    let reports: Vec<&Value> = diags
+        .iter()
+        .filter(|d| d["rule_code"] == "IMP201")
+        .collect();
+    assert_eq!(reports.len(), modules);
+    assert!(
+        reports.iter().all(|d| d["help"]
+            .as_str()
+            .is_some_and(|h| h.contains("goes through"))),
+        "{:#?}",
+        reports.first()
+    );
+
+    let extra = "allow-imports = [\"c.m0\"]\nunused-allowances = \"warning\"\n";
+    let with_allowances = check_linear(modules, |n| lattice_import_time(n, extra));
+    assert_eq!(import_reports_by_file(&with_allowances).len(), modules);
+}
+
+/// Partial reach tables: when one component (`z.m0..z.m599`, all forbidden) exhausts
+/// `import_reach_tables`, completed targets (`json` in `a.*`) are retained and only importers
+/// that can reach an incomplete target (`z.m0`) fall back to per-importer walks, so the large
+/// `a.*` lattice still completes without spending `import_boundaries`.
+#[test]
+fn partial_reach_tables_keep_completed_targets_when_other_targets_exhaust_budget() {
+    let shape = |n: usize| -> Project {
+        let p = Project::new("bounds_partial_reach_tables");
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"split\"\n\
+             importers = [\"a.*\", \"z.m0\"]\nforbid-imports = [\"json\", \"z.m*\"]\n\
+             reach = \"all\"\n",
+        );
+        // Component A: lattice of `n` importers reaching `json` (visited first in forward BFS).
+        p.write("a/__init__.py", "");
+        p.write("a/m0.py", "import json\n");
+        for i in 1..n {
+            let imports: String = ([1, 7, 31, 97, 199].into_iter())
+                .filter(|&back| back <= i)
+                .map(|back| format!("import a.m{}\n", i - back))
+                .collect();
+            p.write(&format!("a/m{i}.py"), &imports);
+        }
+        // Component Z: chain of `n` forbidden modules whose backwards walks spend `import_reach_tables`.
+        p.write("z/__init__.py", "");
+        for i in 0..n {
+            let next = if i + 1 < n {
+                format!("import z.m{}\n", i + 1)
+            } else {
+                String::new()
+            };
+            p.write(&format!("z/m{i}.py"), &next);
+        }
+        p
+    };
+
+    let n = 600;
+    let reports = past_budgets(n, &["import_reach_tables"], shape, |p| {
+        let path = p.dir.join(".walk-steps.json");
+        let steps = ["--walk-steps", path.to_str().unwrap(), "."];
+        let args = [
+            &["check"][..],
+            &EVERY_RULE,
+            &["--output-format", "concise"],
+            &steps,
+        ]
+        .concat();
+        let out = String::from_utf8(run(p, &args, &[0, 1])).unwrap();
+        let a_reports = out
+            .lines()
+            .filter(|l| l.starts_with("a/m") && l.contains(" IMP201 "))
+            .count();
+        let z_reports = out
+            .lines()
+            .filter(|l| l.starts_with("z/m0.py") && l.contains(" IMP201 "))
+            .count();
+        ((a_reports, z_reports), walk_steps(&path))
+    });
+    assert_eq!(reports, (n, n - 1));
+}
+
+/// Many distinct parent-package groups importing the same allowed name leading through a long
+/// chain of package holders to a forbidden import: cached witness chains are shared via `Arc`
+/// across groups rather than deep-cloned per group.
+#[test]
+fn named_cut_witness_chains_are_shared_without_cloning_across_groups() {
+    let shape = |n: usize| -> Project {
+        let p = Project::new(&format!("bounds_shared_witness_chain_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\n\
+             importers = [\"entry\", \"p*.m\", \"h*.m\"]\nforbid-imports = [\"json\"]\n\
+             allow-imports = [\"shared.X\"]\nreach = \"all\"\nunused-allowances = \"error\"\n",
+        );
+        // `shared` leads through `n` distinct package holders `h0..h{n-1}` to `json`.
+        p.write("shared.py", "import h0\n\nX = 1\n");
+        for i in 0..n {
+            let next = if i + 1 < n {
+                format!("import h{}\n", i + 1)
+            } else {
+                "import json\n".to_owned()
+            };
+            p.write(&format!("h{i}/__init__.py"), &next);
+            p.write(&format!("h{i}/m.py"), "x = 1\n");
+        }
+        // `entry` touches every `p{i}` so each `p{i}.m` forms its own parent-package group
+        // `P = {p{i}}`, and every group reuses `shared`'s `n`-node witness chain via `Arc`.
+        let mut entry = String::new();
+        for i in 0..n {
+            entry.push_str(&format!("import p{i}\n"));
+            p.write(&format!("p{i}/__init__.py"), "");
+            p.write(&format!("p{i}/m.py"), "from shared import X\n");
+        }
+        p.write("entry.py", &entry);
+        p
+    };
+    let diags = check_linear(400, shape);
+    assert!(
+        diags.iter().all(|d| d["rule_code"] != "IMP201"),
+        "{diags:#?}"
+    );
+}
+
+/// Repeated aliased named cuts from an importer whose only witness chain returns through itself
+/// must memoize importer-specific dead subgraphs so `import_named_cuts` stays linear and still
+/// detects the unused allowance.
+#[test]
+fn repeated_self_avoiding_named_cuts_memoize_dead_subgraphs() {
+    let shape = |n: usize| -> Project {
+        let p = Project::new(&format!("bounds_self_avoiding_named_cuts_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\n\
+             importers = [\"a\", \"b\"]\nforbid-imports = [\"json\"]\n\
+             allow-imports = [\"common.X\"]\nreach = \"all\"\nunused-allowances = \"error\"\n",
+        );
+        let mut a_lines = vec!["import json".to_owned()];
+        for i in 0..n {
+            a_lines.push(format!("from common import X as x_{i}"));
+        }
+        p.write("a.py", &(a_lines.join("\n") + "\n"));
+        p.write("b.py", "x = 1\n");
+        p.write("common.py", "import c0\n\nX = 1\n");
+        for i in 0..n {
+            let next = if i + 1 < n {
+                format!("import c{}\n", i + 1)
+            } else {
+                "import a\n".to_owned()
+            };
+            p.write(&format!("c{i}.py"), &next);
+        }
+        p
+    };
+    let p = shape(300);
+    let (code, stdout, stderr) = p.heki(&["check", "--no-cache"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("`allow-imports` entry `common.X`"),
+        "expected unused allowance error, got:\n{stderr}"
+    );
+    let _ = check_linear(300, shape);
+}
+
+/// Repeated aliased named cuts when both `Many` witnesses lie on the breach chain must memoize
+/// `(from, to)` verdicts per group so the reverse BFS runs once rather than once per alias.
+#[test]
+fn repeated_aliased_named_cuts_memoize_reverse_witness_search() {
+    let shape = |n: usize| -> Project {
+        let p = Project::new(&format!("bounds_repeated_reverse_named_cuts_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-b\"\n\
+             importers = [\"a\", \"b\"]\nforbid-imports = [\"b\"]\n\
+             allow-imports = [\"a.X\", \"b\"]\nreach = \"all\"\nunused-allowances = \"error\"\n",
+        );
+        p.write("a.py", "import b\nimport c0\n\nX = 1\n");
+        p.write("b.py", "import c0\n");
+        for i in 0..n {
+            let next = if i + 1 < n {
+                format!("import c{}\n", i + 1)
+            } else {
+                "import sink\n".to_owned()
+            };
+            p.write(&format!("c{i}.py"), &next);
+        }
+        let mut sink_lines = Vec::with_capacity(n);
+        for i in 0..n {
+            sink_lines.push(format!("from a import X as x_{i}"));
+        }
+        p.write("sink.py", &(sink_lines.join("\n") + "\n"));
+        p
+    };
+    let p = shape(320);
+    let (code, stdout, stderr) = p.heki(&["check", "--no-cache"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("`allow-imports` entry `a.X`"),
+        "expected unused allowance error, got:\n{stderr}"
+    );
+    let _ = check_linear(320, shape);
+}
+
+/// Distinct importing modules along a chain when all importers (including an extra third
+/// importer `z` on the breach chain) reach the chain must memoize dead reverse regions per target
+/// `w` so `import_named_cuts` stays linear and still reports `a.X` unused.
+#[test]
+fn distinct_modules_on_chain_keep_reverse_witness_search_linear() {
+    let shape = |n: usize| -> Project {
+        let p = Project::new(&format!("bounds_distinct_reverse_named_cuts_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-b\"\n\
+             importers = [\"a\", \"b\", \"z\"]\nforbid-imports = [\"b\"]\n\
+             allow-imports = [\"a.X\", \"b\"]\nreach = \"all\"\nunused-allowances = \"error\"\n",
+        );
+        p.write("a.py", "import z\nimport c0\n\nX = 1\n");
+        p.write("b.py", "import c0\n");
+        p.write("z.py", "import b\nimport c0\n");
+        for i in 0..n {
+            let next = if i + 1 < n {
+                format!("import c{}\nfrom a import X\n", i + 1)
+            } else {
+                "from a import X\n".to_owned()
+            };
+            p.write(&format!("c{i}.py"), &next);
+        }
+        p
+    };
+    let p = shape(600);
+    let (code, stdout, stderr) = p.heki(&["check", "--no-cache"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("`allow-imports` entry `a.X`"),
+        "expected unused allowance error, got:\n{stderr}"
+    );
+    let _ = check_linear(600, shape);
+}
+
+/// Positive `search_avoiding_self` verdicts must be memoized by `(m, w)` so many distinct modules
+/// importing the same allowed name `w.X` do not repeat the alternate breach search and exhaust
+/// `import_named_cuts`.
+#[test]
+fn positive_self_avoiding_named_cuts_memoize_across_distinct_modules() {
+    let shape = |n: usize| -> Project {
+        let p = Project::new(&format!("bounds_positive_self_avoiding_cuts_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-ab\"\n\
+             importers = [\"a\", \"b\"]\nforbid-imports = [\"a\", \"b\"]\n\
+             allow-imports = [\"w.X\", \"unused.U\"]\nreach = \"all\"\n\
+             unused-allowances = \"error\"\n",
+        );
+        p.write("a.py", "import c0\n");
+        p.write("b.py", "x = 1\n");
+        p.write("unused.py", "U = 2\n");
+        p.write("w.py", "import a\nimport p0\n\nX = 1\n");
+        for i in 0..n {
+            let c_body = if i + 1 < n {
+                format!("import c{}\nfrom w import X\n", i + 1)
+            } else {
+                "from w import X\nfrom unused import U\n".to_owned()
+            };
+            p.write(&format!("c{i}.py"), &c_body);
+            let p_body = if i + 1 < n {
+                format!("import p{}\n", i + 1)
+            } else {
+                "import b\n".to_owned()
+            };
+            p.write(&format!("p{i}.py"), &p_body);
+        }
+        p
+    };
+    let p = shape(520);
+    let (code, stdout, stderr) = p.heki(&["check", "--no-cache"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("`allow-imports` entry `unused.U`"),
+        "expected unused allowance error for `unused.U`, got:\n{stderr}"
+    );
+    let _ = check_linear(520, shape);
 }

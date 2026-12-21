@@ -499,10 +499,6 @@ impl PathReader<'_> {
 
 // --------------------------------------------------------------------------------- the graph
 
-/// Passes over a graph before its dominators count as not decided (two suffice in the
-/// reducible graphs Python's statements make: one to find them, one to see nothing changes).
-const MAX_PASSES: u32 = 4;
-
 /// A region's graph, two nodes per block in reverse postorder (the head of the `k`-th block is
 /// `2k`, its tail `2k + 1`) and a sink last, and the nodes that dominate the sink.
 struct Dominance {
@@ -549,27 +545,9 @@ pub struct BlockDominators {
 }
 
 impl BlockDominators {
-    /// The intervals of the dominator tree `idom`. A node comes after its immediate dominator in
-    /// reverse postorder, as [`Paths::immediate_dominators`] already relies on: sizes are summed
-    /// from the last node back, and each child takes the next free numbers of its parent's
-    /// interval from the first node on.
+    /// The preorder intervals of the dominator tree `idom`.
     fn of(local: FxHashMap<BlockId, u32>, idom: &[u32]) -> Self {
-        let reached = |x: usize| idom[x] != UNREACHED;
-        debug_assert!((1..idom.len()).all(|x| !reached(x) || (idom[x] as usize) < x));
-        let mut subtree = vec![1u32; idom.len()];
-        for x in (1..idom.len()).rev().filter(|&x| reached(x)) {
-            subtree[idom[x] as usize] += subtree[x];
-        }
-        let mut preorder = vec![UNREACHED; idom.len()];
-        let mut next_free = vec![0u32; idom.len()];
-        preorder[0] = 0;
-        next_free[0] = 1;
-        for x in (1..idom.len()).filter(|&x| reached(x)) {
-            let parent = idom[x] as usize;
-            preorder[x] = next_free[parent];
-            next_free[parent] += subtree[x];
-            next_free[x] = preorder[x] + 1;
-        }
+        let (preorder, subtree) = crate::walk::dominators::preorder_intervals(idom);
         Self {
             local,
             preorder,
@@ -900,7 +878,9 @@ impl<'p, 'a> Paths<'p, 'a> {
         let Some(RegionGraph { local, preds, sink }) = self.region_graph(region) else {
             return Answer::Open;
         };
-        let Some(idom) = self.immediate_dominators(&preds) else {
+        let crate::walk::Answer::Known(idom) =
+            crate::walk::dominators::immediate_dominators(&preds, self.budget)
+        else {
             return Answer::Open;
         };
         let reached: Vec<bool> = idom.iter().map(|d| *d != UNREACHED).collect();
@@ -923,68 +903,9 @@ impl<'p, 'a> Paths<'p, 'a> {
             sink,
         })
     }
-
-    /// The immediate dominator of each node of the graph of `preds` from node 0, numbered in
-    /// reverse postorder ([`UNREACHED`] for a node 0 does not reach); `None` past the steps
-    /// left or the pass limit.
-    fn immediate_dominators(&self, preds: &[SmallVec<[u32; 2]>]) -> Option<Vec<u32>> {
-        let mut idom = vec![UNREACHED; preds.len()];
-        idom[0] = 0;
-        let nodes = preds.len();
-        let mut reducible = true;
-        let mut settled = false;
-        for _ in 0..MAX_PASSES {
-            let mut changed = false;
-            let mut steps = 0usize;
-            for x in 1..preds.len() {
-                let mut found = UNREACHED;
-                // The later predecessors first: along a chain of them the walk up is short.
-                for &p in preds[x].iter().rev() {
-                    if idom[p as usize] == UNREACHED {
-                        continue;
-                    }
-                    if found == UNREACHED {
-                        found = p;
-                        continue;
-                    }
-                    // A dominator comes before what it dominates, so each walk up ends within
-                    // the nodes; one that would not (a graph that is not reducible) leaves the
-                    // dominators undecided.
-                    let (mut a, mut b) = (p, found);
-                    let mut walked = 0;
-                    while a != b && walked <= nodes {
-                        while a > b && walked <= nodes {
-                            a = idom[a as usize];
-                            walked += 1;
-                        }
-                        while b > a && walked <= nodes {
-                            b = idom[b as usize];
-                            walked += 1;
-                        }
-                    }
-                    steps += walked;
-                    reducible &= a == b;
-                    found = a;
-                }
-                steps += preds[x].len();
-                if idom[x] != found {
-                    idom[x] = found;
-                    changed = true;
-                }
-            }
-            if !self.budget.take(steps) {
-                return None;
-            }
-            settled = !changed;
-            if settled {
-                break;
-            }
-        }
-        (settled && reducible).then_some(idom)
-    }
 }
 
-const UNREACHED: u32 = u32::MAX;
+const UNREACHED: u32 = crate::walk::dominators::UNREACHED;
 
 /// Where an exception raised in a block with the handler `target` goes: past a `with` exit
 /// whose managers none suppress, to the handler around that `with`.

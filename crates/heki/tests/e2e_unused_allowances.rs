@@ -1179,31 +1179,36 @@ fn an_exempt_importer_reading_a_forbidden_module_by_value_is_used_with_module_re
     }
 }
 
-/// A chain of `modules` project modules, each importing the next, the last one `json`, under
-/// a contract judging every module of it.
-fn long_chain(name: &str, modules: usize, contract: &str) -> Project {
-    let p = contract_project(name, contract, &[("c/__init__.py", "")]);
-    for i in 0..modules {
-        let next = if i + 1 < modules {
-            format!("import c.m{}\n", i + 1)
+#[test]
+fn a_walk_past_its_budget_marks_every_allowance_of_its_contract() {
+    // Importers in many distinct packages whose `__init__` modules are all reached by a shared
+    // chain form distinct parent-package groups; their allowance walks share one budget, past
+    // which the remaining importers cannot tell which entries they need.
+    let packages = 300usize;
+    let chain = 500usize;
+    let p = contract_project(
+        "unused_allowances_walk_budget",
+        "importers = [\"p*.m\"]\nforbid-imports = [\"json\"]\nreach = \"all\"\n\
+         allow-imports = [\"pkg.rel\"]\nexclude = [{ importer = \"c.m0\", imported = \"p0\" }]\n",
+        &[("c/__init__.py", "")],
+    );
+    for i in 0..packages {
+        let next = if i + 1 < packages {
+            format!("import p{}\n", i + 1)
         } else {
             "import json\n".to_owned()
         };
+        p.write(&format!("p{i}/__init__.py"), &next);
+        p.write(&format!("p{i}/m.py"), "import c.m0\n");
+    }
+    for i in 0..chain {
+        let next = if i + 1 < chain {
+            format!("import c.m{}\n", i + 1)
+        } else {
+            "import p0\n".to_owned()
+        };
         p.write(&format!("c/m{i}.py"), &next);
     }
-    p
-}
-
-#[test]
-fn a_walk_past_its_budget_marks_every_allowance_of_its_contract() {
-    // Each of the 2,000 modules walks the rest of the chain: the walks share one budget, so
-    // the later ones cannot tell which entries they need.
-    let p = long_chain(
-        "unused_allowances_walk_budget",
-        2_000,
-        "importers = [\"c.*\"]\nforbid-imports = [\"json\"]\nreach = \"all\"\n\
-         allow-imports = [\"pkg.rel\"]\nexclude = [{ importer = \"c.m1\", imported = \"c.m2\" }]\n",
-    );
     let (_, _, stderr) = p.heki(&["check"]);
     assert!(unused(&stderr).is_empty(), "{stderr}");
 }
@@ -1682,4 +1687,167 @@ fn an_allowed_callee_changing_a_parameter_is_used_where_the_scope_hands_it_its_o
         .filter_map(|l| l.split('`').nth(1))
         .collect();
     assert_eq!(reported, ["other", "deep", "via"], "{stdout}");
+}
+
+#[test]
+fn reach_contract_with_only_pair_exclusions_does_not_mark_unreachable_parent_exclusion() {
+    // Only `p.m` imports `p`, which holds `p.m`, so no real importer walk enters `p`: the
+    // package-holder probe must not mark `{ importer = "p", imported = "json" }` used (nor mark
+    // outside a file judgment when the cache is enabled).
+    let p = contract_project(
+        "unused_allowances_pair_only_probe",
+        "importers = [\"p.m\", \"q\"]\nforbid-imports = [\"json\"]\nreach = \"all\"\n\
+         exclude = [{ importer = \"p\", imported = \"json\" }]\n",
+        &[
+            ("p/__init__.py", "import json\n"),
+            ("p/m.py", "import p\n"),
+            ("q.py", "x = 1\n"),
+        ],
+    );
+    let expected = [
+        "error: `exclude` entry `{ importer = \"p\", imported = \"json\" }` of import-boundaries `no-db` allowed no access",
+    ];
+    let (code, _, stderr) = p.heki(&["check", "--no-cache"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(unused(&stderr), expected, "{stderr}");
+
+    // Cached runs exercise `AllowanceUses::attributed` (`Judging::file` assertions).
+    let (code1, _, stderr1) = p.heki(&["check"]);
+    assert_eq!(code1, 1, "{stderr1}");
+    assert_eq!(unused(&stderr1), expected, "{stderr1}");
+    let (code2, _, stderr2) = p.heki(&["check"]);
+    assert_eq!(code2, 1, "{stderr2}");
+    assert_eq!(unused(&stderr2), expected, "{stderr2}");
+}
+
+#[test]
+fn named_cut_used_only_by_third_importer_beyond_two_cycle_witnesses() {
+    // `a`, `b`, and `c` all import `s`, which takes `X` from `a`, while `a` imports forbidden `b`.
+    // Neither `a` (holds `a`) nor `b` (holds `b`) can traverse `s -> a -> b`, so only `c` makes
+    // `allow-imports = ["a.X"]` needed.
+    let p = contract_project(
+        "unused_allowances_third_importer_witness",
+        "importers = [\"a\", \"b\", \"c\"]\nforbid-imports = [\"b\"]\n\
+         allow-imports = [\"a.X\"]\nreach = \"all\"\n",
+        &[
+            ("a.py", "import b\nimport s\n\nX = 1\n"),
+            ("b.py", "import s\n"),
+            ("c.py", "import s\n"),
+            ("s.py", "from a import X\n"),
+        ],
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(unused(&stderr).is_empty(), "{stderr}");
+}
+
+#[test]
+fn named_cut_third_importer_on_witness_chain_avoids_itself_via_alternate_path() {
+    // `a`, `b`, and `c` all import `s`, which takes `X` from `a`. The shortest breach chain from
+    // `a` passes through `c` to forbidden `b`, so `a`, `b`, and `c` all lie on `chain`; only `c`
+    // has an alternate breach path `a -> d -> json` avoiding `c`, making `a.X` used.
+    let p = contract_project(
+        "unused_allowances_third_importer_on_chain_alt",
+        "importers = [\"a\", \"b\", \"c\"]\nforbid-imports = [\"b\", \"json\"]\n\
+         allow-imports = [\"a.X\"]\nreach = \"all\"\n",
+        &[
+            ("a.py", "import c\nimport d\nimport s\n\nX = 1\n"),
+            ("b.py", "import s\n"),
+            ("c.py", "import b\nimport s\n"),
+            ("d.py", "import b\nimport json\n"),
+            ("s.py", "from a import X\n"),
+        ],
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(unused(&stderr).is_empty(), "{stderr}");
+}
+
+#[test]
+fn named_allowance_attribution_stays_stable_across_warm_comment_edit_with_test_importer() {
+    // `z` imports `test_a`, `test_a` imports `pkg.impl.X`, and `pkg.impl` imports `test_a`.
+    // Editing only a comment in `z` must still classify unchecked `test_a` as a test module so
+    // `pkg.impl.X` remains attributed to `z` and is not falsely reported unused on warm checks.
+    let p = contract_project(
+        "unused_allowances_warm_test_importer_attribution",
+        "importers = [\"test_a\", \"z\"]\nforbid-imports = [\"test_a\"]\n\
+         entry-packages = [\"pkg\"]\nallow-imports = [\"pkg.impl.X\", \"test_a\"]\n\
+         reach = \"all\"\n",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/impl.py", "import test_a\n\nX = 1\n"),
+            ("test_a.py", "from pkg.impl import X\n"),
+            ("z.py", "import test_a\n"),
+        ],
+    );
+    let cache = p.dir.join(".heki_cache");
+    let args = ["check"];
+    let ((code_cold, stdout_cold, stderr_cold), _) = p.heki_incrementally(&cache, &args);
+    assert_eq!(code_cold, 0, "{stdout_cold}{stderr_cold}");
+    assert!(unused(&stderr_cold).is_empty(), "{stderr_cold}");
+
+    p.write("z.py", "# comment edit\nimport test_a\n");
+    let ((code_warm, stdout_warm, stderr_warm), way) = p.heki_incrementally(&cache, &args);
+    assert!(
+        way.starts_with("warm"),
+        "expected warm cache run, got `{way}`"
+    );
+    assert_eq!(code_warm, 0, "{stdout_warm}{stderr_warm}");
+    assert!(unused(&stderr_warm).is_empty(), "{stderr_warm}");
+}
+
+#[test]
+fn named_allowance_attribution_stays_stable_on_warm_edit_of_earlier_importer() {
+    // Importers `a, b, c, z` all reach `s -> a.X` where `a -> z -> json` is the witness chain.
+    // A comment-only edit to `c.py` must compute the same group witnesses as a full run (not
+    // truncated at `c`), so `a.X` stays attributed consistently and is never reported unused.
+    let p = contract_project(
+        "unused_allowances_warm_prefix_stability",
+        "importers = [\"a\", \"b\", \"c\", \"z\"]\nforbid-imports = [\"json\"]\n\
+         allow-imports = [\"a.X\", \"json\"]\nreach = \"all\"\n",
+        &[
+            ("a.py", "import z\nimport s\n\nX = 1\n"),
+            ("b.py", "import y\n"),
+            ("c.py", "import x\n"),
+            ("x.py", "import s\n"),
+            ("y.py", "import s\n"),
+            ("z.py", "import s\nimport json\n"),
+            ("s.py", "from a import X\n"),
+        ],
+    );
+    let cache = p.dir.join(".heki_cache");
+    let args = ["check"];
+    let ((code_cold, stdout_cold, stderr_cold), _) = p.heki_incrementally(&cache, &args);
+    assert_eq!(code_cold, 0, "{stdout_cold}{stderr_cold}");
+    assert!(unused(&stderr_cold).is_empty(), "{stderr_cold}");
+
+    p.write("c.py", "# comment edit\nimport x\n");
+    let ((code_warm, stdout_warm, stderr_warm), way) = p.heki_incrementally(&cache, &args);
+    assert!(
+        way.starts_with("warm"),
+        "expected warm cache run, got `{way}`"
+    );
+    assert_eq!(code_warm, 0, "{stdout_warm}{stderr_warm}");
+    assert!(unused(&stderr_warm).is_empty(), "{stderr_warm}");
+}
+
+#[test]
+fn reverse_witness_cache_does_not_poison_later_cut_after_skipping_excluded_target() {
+    // `a`, `b`, and `c` all import `s`; `a` imports forbidden `b`; `s` imports `c.X` then `a.X`
+    // under `allow-imports = ["*.X", "b"]`. Searching `s -> c.X` skips `c == w` and must not
+    // cache `s` as dead for `(a, b)`, so `s -> a.X` still discovers `c -> s -> a -> b`.
+    let p = contract_project(
+        "unused_allowances_reverse_cache_excluded_target",
+        "importers = [\"a\", \"b\", \"c\"]\nforbid-imports = [\"b\"]\n\
+         allow-imports = [\"*.X\", \"b\"]\nreach = \"all\"\n",
+        &[
+            ("a.py", "import b\nimport s\n\nX = 1\n"),
+            ("b.py", "import s\n"),
+            ("c.py", "import s\n\nX = 1\n"),
+            ("s.py", "from c import X as cx\nfrom a import X as ax\n"),
+        ],
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(unused(&stderr).is_empty(), "{stderr}");
 }
