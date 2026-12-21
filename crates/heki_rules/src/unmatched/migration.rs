@@ -190,16 +190,33 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
     for mut form in forms {
         let orig_place = form.entry.place.clone();
         let removed = &mut form.entry;
-        if let Some(source) = form.source.as_ref()
+        if let Some(source) = form.source.as_mut()
             && let Some(field) = source.field.as_deref()
         {
             let matched = if let (Some(Some(lookup)), Some(place)) =
                 (lookups.get(&source.path), removed.place.as_mut())
-                && let Some(line) =
-                    lookup.line_of_value(source.line, source.column, field, &removed.entry)
             {
-                place.line = line;
-                true
+                if let Some(line) =
+                    lookup.line_of_value(source.line, source.column, field, &removed.entry)
+                {
+                    place.line = line;
+                    true
+                } else if let Some(main) = config_file
+                    && let Some((group_path, group_name, line)) =
+                        heki_env::problem::find_group_value(
+                            main,
+                            lookup.groups_at(source.line, source.column, field),
+                            &removed.entry,
+                        )
+                {
+                    place.file = heki_env::shown_path(&group_path, root);
+                    place.line = line;
+                    place.group = Some(group_name);
+                    source.path = group_path;
+                    true
+                } else {
+                    false
+                }
             } else {
                 false
             };
@@ -383,6 +400,14 @@ pub(super) fn class_body_note(module: &str, name: &str) -> String {
     format!(
         "also names the methods when `{name}` is a class: `{{ modules = [\"{module}\"], names = [\"{name}\"], exclude = [\"{module}.{name}.?*\"] }}` keeps the class body only"
     )
+}
+
+/// The dotted name of an entry of `lint.exceptions.entries` written `module:object`, which
+/// named the function `module.object` whatever its object (`pkg.cli:main.<locals>.run`).
+pub(super) fn exception_entry_form(entry: &str) -> Option<NewForm> {
+    let (module, object) = entry.split_once(':')?;
+    let dotted = format!("{}.{}", module.trim(), object.trim());
+    Some(NewForm::same(OldFormKind::ModulePart, vec![dotted]))
 }
 
 /// The dotted field path from a top-level entry of `entries` to `entries[index]`, or `None`.

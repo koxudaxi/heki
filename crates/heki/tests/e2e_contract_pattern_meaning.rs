@@ -1997,8 +1997,13 @@ exclude = [\"@legacy\"]
     assert_eq!(code, 2, "{stdout}{stderr}");
     assert!(
         stderr.contains(
-            "error: heki.toml:9:1: 1 configuration entry is written in a form heki no longer reads"
+            "error: heki.toml:2:1: 2 configuration entries are written in a form heki no longer reads"
         ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("heki.toml:2 `pkg.x:Store` -> `pkg.x.Store`")
+            && stderr.contains("heki.toml:9 `pkg.x:Store` -> `pkg.x.Store`"),
         "{stderr}"
     );
 }
@@ -2023,9 +2028,14 @@ classes = \"pkg.x:*\"
 attributes = \"*\"
 exclude = [\"@legacy\"]
 
+[[write-owners]]
+name = \"other\"
+allowed-writers = [\"app\"]
+targets = [\"@legacy\"]
+
 [lint.inline-suppressions]
 deny = [\"all\"]
-allow = [{ tools = [\"all\"], scopes = [\"pkg.x:*\"] }, { tools = [\"ruff\"], scopes = [\"pkg.x:*\"] }]
+allow = [{ tools = [\"all\"], scopes = [\"pkg.x:*\", \"pkg.x:*\"] }, { tools = [\"ruff\"], scopes = [\"pkg.x:*\"] }]
 ",
         );
     let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
@@ -2040,12 +2050,15 @@ allow = [{ tools = [\"all\"], scopes = [\"pkg.x:*\"] }, { tools = [\"ruff\"], sc
         })
         .unwrap_or_else(|| panic!("{stdout}"));
     assert_eq!(class_entry["place"]["line"], 9);
-    assert!(
-        entries.iter().any(|e| {
+    let group_entries: Vec<&Value> = entries
+        .iter()
+        .filter(|e| {
             e["key"] == "write-owners.targets" && e["instead"] == serde_json::json!(["pkg.x.?*"])
-        }),
-        "{stdout}"
-    );
+        })
+        .collect();
+    assert_eq!(group_entries.len(), 1, "{stdout}");
+    assert_eq!(group_entries[0]["place"]["line"], 2, "{stdout}");
+    assert_eq!(group_entries[0]["place"]["group"], "legacy", "{stdout}");
     let inline_count = entries
         .iter()
         .filter(|e| e["key"] == "lint.inline-suppressions.allow.scopes")

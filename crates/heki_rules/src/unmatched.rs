@@ -22,8 +22,8 @@
 mod migration;
 pub(crate) use migration::ambiguous_setting;
 use migration::{
-    FormSource, NewForm, class_body_note, field_path, lambda_form, passed_to_table,
-    with_class_bodies,
+    FormSource, NewForm, class_body_note, exception_entry_form, field_path, lambda_form,
+    passed_to_table, with_class_bodies,
 };
 pub use migration::{OldForm, OldFormKind, removed_forms};
 
@@ -2805,8 +2805,13 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     }
     let tables = config.lint.inline_suppression_table();
     let mut scopes: Vec<&str> = Vec::new();
-    for entry in (tables.iter().flat_map(|t| &t.allow)).flat_map(|a| a.scopes.iter().flatten()) {
-        function_patterns(entry, &mut scopes);
+    for allow in tables.iter().flat_map(|t| &t.allow) {
+        let mut table_scopes: Vec<&str> = Vec::new();
+        for entry in allow.scopes.iter().flatten() {
+            function_patterns(entry, &mut table_scopes);
+        }
+        let mut seen_scope = FxHashSet::default();
+        scopes.extend(table_scopes.into_iter().filter(|s| seen_scope.insert(*s)));
     }
     // The scopes are read as a list of code, which takes function tables. The configuration
     // keeps no place of them or of the entries of `lint.exceptions`: the error finds them in the
@@ -2834,14 +2839,6 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
         }
     }
     out
-}
-
-/// The dotted name of an entry of `lint.exceptions.entries` written `module:object`, which
-/// named the function `module.object` whatever its object (`pkg.cli:main.<locals>.run`).
-fn exception_entry_form(entry: &str) -> Option<NewForm> {
-    let (module, object) = entry.split_once(':')?;
-    let dotted = format!("{}.{}", module.trim(), object.trim());
-    Some(NewForm::same(OldFormKind::ModulePart, vec![dotted]))
 }
 
 /// How `written`, a name written in an entry of the key `context`, is written now, when it is

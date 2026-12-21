@@ -476,6 +476,20 @@ forbid-imports = ["pkg.parse", "pkg.lex"]
             ),
         "{stderr}"
     );
+    // An invalid direct default entry is not shadowed by a valid nested pair field in an included file.
+    p.write(
+        "heki.toml",
+        "include = [\"contracts.toml\"]\n\n[import-boundaries-defaults]\nexclude = [\"<stdlib>\"]\n\n[[import-boundaries]]\nname = \"inherits\"\nimporters = [\"app\"]\nforbid-imports = [\"pkg.lex\"]\n",
+    )
+    .write(
+        "contracts.toml",
+        "[[import-boundaries]]\nname = \"override\"\nimporters = [\"app\"]\nforbid-imports = [\"pkg.lex\"]\nexclude = [{ importer = \"other\", imported = \"<stdlib>\" }]\n",
+    );
+    let (code, _, stderr) = p.check(&["--config", "heki.toml"]);
+    assert!(
+        code == 2 && stderr.starts_with("error: heki.toml:4:12: "),
+        "{stderr}"
+    );
 }
 
 /// A `from` import of a name the package's `__getattr__` returns imports no submodule: the
