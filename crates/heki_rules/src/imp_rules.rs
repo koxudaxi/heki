@@ -10,7 +10,11 @@ mod cycles;
 mod dependencies;
 mod development;
 mod lazy_listing;
+mod policy;
 mod shared_walk;
+
+pub(crate) use policy::ImportPolicy;
+use policy::{outside, outside_owner, private_owner, without_allowances};
 
 pub use circular::circular_failure_files;
 pub(crate) use circular::imp102;
@@ -30,7 +34,9 @@ use crate::{
     has_glob_syntax,
 };
 use allowances::{NamedSteps, mark_walked_allowances};
-use heki_diagnostics::{ContractEntry, Diagnostic, Reached, RelatedLocation};
+use heki_diagnostics::{
+    Certainty, ContractEntry, Diagnostic, OpenRecord, Reached, RelatedLocation,
+};
 use heki_effect::code_kind::CodeKind;
 use heki_effect::imports::{
     ChainStep, ImportForm, ImportGraph, ImportSite, ImportTargets, ModuleRef, Named, ReadTime,
@@ -97,41 +103,6 @@ struct Importer<'n> {
     /// A test module ([`heki_effect::code_kind::is_test_module`]): it reaches into the packages
     /// it tests by design.
     test: bool,
-}
-
-/// The package owning a module by its first private segment: the package above it
-/// (`pkg.model` for `pkg.model._impl` and `pkg.model._impl.base._x`). A segment is private when
-/// it starts with an underscore and is no dunder name (`__main__`). `None` for a module with no
-/// private segment, and for a top-level private module, which belongs to no package.
-fn private_owner(module: &str) -> Option<&str> {
-    let mut end = 0;
-    for segment in module.split('.') {
-        let dunder = segment.len() > 4 && segment.starts_with("__") && segment.ends_with("__");
-        if segment.starts_with('_') && !dunder {
-            return (end > 0).then(|| &module[..end - 1]);
-        }
-        end += segment.len() + 1;
-    }
-    None
-}
-
-/// Whether `importer` takes a module of the package `owner` from outside it: from another
-/// package of the same top-level package, and not from test code. The test of `<private>`,
-/// which names an import by the imported module's owner and gives only the owner.
-fn outside_owner(importer: Option<Importer<'_>>, owner: Option<&str>) -> bool {
-    let (Some(importer), Some(owner)) = (importer, owner) else {
-        return false;
-    };
-    let top = |name: &'_ str| name.split_once('.').map_or(name, |(top, _)| top).len();
-    outside(importer, owner) && importer.name[..top(importer.name)] == owner[..top(owner)]
-}
-
-/// Whether `importer` is outside the package `package` and no test module: test code reaches
-/// into the packages it tests by design.
-fn outside(importer: Importer<'_>, package: &str) -> bool {
-    let inside = (importer.name.strip_prefix(package))
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
-    !importer.test && !inside
 }
 
 /// The `entry-packages` entry `part` as it judges the import of `module`: the outermost package
@@ -1451,17 +1422,6 @@ pub(crate) fn imp201_imp202(
     Ok(())
 }
 
-/// The `import-boundaries` contracts `rules` with their allowing keys empty.
-fn without_allowances(rules: &[ImportBoundaryRule]) -> Vec<ImportBoundaryRule> {
-    (rules.iter())
-        .map(|r| ImportBoundaryRule {
-            allow_imports: Vec::new(),
-            exclude: Vec::new(),
-            ..r.clone()
-        })
-        .collect()
-}
-
 /// Mark the importer patterns of the `exclude` of each contract that judges its allowances whose
 /// checked importers the contract would report something of with its allowing keys empty
 /// (`bare`): each is judged by that contract once, with the same statements, walk, and module
@@ -1619,6 +1579,14 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 d.contracts = contract_places([c]);
                 d.contract_entries = entries;
                 d.reached = reached_modules([read.name.clone()]);
+                if read.open {
+                    d.certainty = Certainty::Heuristic;
+                    if self.cx.open_premises {
+                        d.open_records.push(OpenRecord::from(
+                            crate::premises::AMBIGUOUS_MODULE_READ.open_at(None, None),
+                        ));
+                    }
+                }
             }
         }
     }

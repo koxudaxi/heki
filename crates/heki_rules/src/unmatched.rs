@@ -2192,7 +2192,7 @@ fn judge_producer<'a>(
 /// Whether the module of `file` holds no code: it binds no name and imports none (under
 /// `if TYPE_CHECKING:` either), calls nothing, and has no effect, as an empty `__init__.py`, or
 /// one holding a docstring or comments, does. A module heki could not read may hold any.
-fn holds_no_code(file: &FileSummary) -> bool {
+pub(crate) fn holds_no_code(file: &FileSummary) -> bool {
     let d = &file.decls;
     !d.unread
         && d.imports.is_empty()

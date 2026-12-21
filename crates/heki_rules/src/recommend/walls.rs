@@ -175,24 +175,68 @@ impl<'a> Walls<'a> {
         effect: ExecEffectKind,
         blocking_covered: &FxHashSet<&'a FuncKey>,
     ) -> Vec<Candidate> {
+        let mut unsafe_prefixes: FxHashSet<&'a str> = FxHashSet::default();
+        let mut mark_unsafe = |name: &'a str| {
+            unsafe_prefixes.insert(name);
+            for (dot, _) in name.match_indices('.') {
+                unsafe_prefixes.insert(&name[..dot]);
+            }
+        };
+        for &t in self.test_modules {
+            mark_unsafe(t);
+        }
         let mut by_root: BTreeMap<&'a str, Vec<&'a ModuleUse<'a>>> = BTreeMap::new();
         for &m in self.modules {
             if names_module_literally(m.module) {
                 by_root.entry(top_package(m.module)).or_default().push(m);
+            } else {
+                mark_unsafe(m.module);
             }
         }
-        let mut out = Vec::new();
+        let mut built: Vec<(Candidate, Vec<&'a FuncKey>)> = Vec::new();
         for (root, members) in by_root {
             if members.len() < 2 {
                 continue;
             }
-            if let Some(candidate) =
-                self.concentrated_package(wall, effect, root, &members, blocking_covered)
-            {
-                out.push(candidate);
+            if let Some(pair) = self.concentrated_package(
+                wall,
+                effect,
+                root,
+                &members,
+                blocking_covered,
+                &unsafe_prefixes,
+            ) {
+                built.push(pair);
             }
         }
-        out
+        if built.is_empty() {
+            return Vec::new();
+        }
+        // Populate `audience` across all concentrated candidates in a single pass over project
+        // call sites, avoiding quadratic rescanning on monorepos with many packages.
+        let mut scope_of: FxHashMap<&FuncKey, usize> = FxHashMap::default();
+        for (idx, (_, fns)) in built.iter().enumerate() {
+            for &f in fns {
+                scope_of.insert(f, idx);
+            }
+        }
+        for file in self.index.files.values() {
+            for site in &file.call_sites {
+                let from = scope_of.get(&site.caller).copied();
+                for callee in site.project_callees() {
+                    if let Some(&idx) = scope_of.get(&callee.callee)
+                        && from != Some(idx)
+                    {
+                        built[idx]
+                            .0
+                            .seen
+                            .audience
+                            .insert(site.caller.module.clone());
+                    }
+                }
+            }
+        }
+        built.into_iter().map(|(c, _)| c).collect()
     }
 
     fn concentrated_package(
@@ -202,7 +246,8 @@ impl<'a> Walls<'a> {
         root: &'a str,
         members: &[&'a ModuleUse<'a>],
         blocking_covered: &FxHashSet<&'a FuncKey>,
-    ) -> Option<Candidate> {
+        unsafe_prefixes: &FxHashSet<&'a str>,
+    ) -> Option<(Candidate, Vec<&'a FuncKey>)> {
         let mut buckets: BTreeMap<&'a str, Vec<&'a ModuleUse<'a>>> = BTreeMap::new();
         for &m in members {
             buckets.entry(second_level(m.module)).or_default().push(m);
@@ -277,90 +322,98 @@ impl<'a> Walls<'a> {
         if !any_seen {
             return None;
         }
-        let mut exclude: Vec<String> = Vec::new();
-        for &owner in &owners {
-            let has_sub = buckets[owner].iter().any(|m| m.module != owner);
-            if owner != root && has_sub {
-                exclude.push(format!("{owner}.*"));
-            } else {
-                exclude.push(owner.to_owned());
+        // Use a package wildcard only when no test/apart or unspellable module sits below `root`;
+        // otherwise emit positive scopes per non-owner bucket so test modules neither trigger
+        // unused-allowance failures nor leak into a wildcard when unspellable.
+        let (scopes, mut exclude): (Vec<String>, Vec<String>) = if unsafe_prefixes.contains(root) {
+            let mut positive = Vec::new();
+            for (&bucket, mods) in &buckets {
+                if owners.contains(bucket) {
+                    continue;
+                }
+                let has_sub = mods.iter().any(|m| m.module != bucket);
+                if bucket != root && has_sub && !unsafe_prefixes.contains(bucket) {
+                    positive.push(format!("{bucket}.*"));
+                } else {
+                    for m in mods {
+                        if m.path.file_name().and_then(|f| f.to_str()) == Some("__init__.py")
+                            && self
+                                .index
+                                .files
+                                .get(m.path)
+                                .is_some_and(crate::unmatched::holds_no_code)
+                        {
+                            continue;
+                        }
+                        positive.push(m.module.to_owned());
+                    }
+                }
             }
-        }
-        let prefix = format!("{root}.");
-        let mut test_excludes: Vec<&str> = self
-            .test_modules
-            .iter()
-            .copied()
-            .filter(|t| t.starts_with(&prefix) && names_module_literally(t))
-            .collect();
-        test_excludes.sort_unstable();
-        for test_mod in test_excludes {
-            exclude.push(test_mod.to_owned());
-        }
+            (positive, Vec::new())
+        } else {
+            let mut excl = Vec::new();
+            for &owner in &owners {
+                let has_sub = buckets[owner].iter().any(|m| m.module != owner);
+                if owner != root && has_sub {
+                    excl.push(format!("{owner}.*"));
+                } else {
+                    excl.push(owner.to_owned());
+                }
+            }
+            (vec![format!("{root}.*")], excl)
+        };
         let mut outliers: Vec<String> = Vec::new();
         for f in &outlier_keys {
             let fqn = f.fqn();
             exclude.push(fqn.clone());
             outliers.push(fqn);
         }
-        let scope_fns: FxHashSet<&FuncKey> = guarded_fns.iter().copied().collect();
-        let mut audience = BTreeSet::new();
-        for file in self.index.files.values() {
-            for site in &file.call_sites {
-                if scope_fns.contains(&site.caller) {
-                    continue;
-                }
-                if site
-                    .project_callees()
-                    .iter()
-                    .any(|callee| scope_fns.contains(&callee.callee))
-                {
-                    audience.insert(site.caller.module.clone());
-                }
-            }
-        }
+        // Include guarded module bodies in `unseen` so uncatalogued calls at module top level are
+        // disclosed alongside function calls.
         let unseen: BTreeSet<String> = guarded_modules
             .iter()
-            .flat_map(|m| {
-                m.unseen
-                    .iter()
-                    .filter(|f| !is_module_body(f) && !outlier_set.contains(*f))
-            })
+            .flat_map(|m| m.unseen.iter().filter(|f| !outlier_set.contains(*f)))
             .map(|f| f.fqn())
             .collect();
         let label = format!("{root} without {}", wall.without());
-        Some(Candidate {
-            entry: Entry::Boundary(EffectBoundaryRule {
-                scopes: vec![ScopeEntry::Code(FunctionEntry::from(format!("{root}.*")))],
-                exclude: exclude.into_iter().map(FunctionEntry::from).collect(),
-                forbid: vec![wall.forbid().to_owned()],
-                ..EffectBoundaryRule::default()
-            }),
-            name: label.clone(),
-            full_name: label,
-            module: root.to_owned(),
-            seen: Seen {
-                functions: guarded_fns.iter().map(|f| f.fqn()).collect(),
-                modules: guarded_modules
-                    .iter()
-                    .map(|m| m.module.to_owned())
-                    .collect(),
-                audience,
-                in_place: false,
-                unseen,
-                through_self: BTreeSet::new(),
+        Some((
+            Candidate {
+                entry: Entry::Boundary(EffectBoundaryRule {
+                    scopes: scopes
+                        .into_iter()
+                        .map(|s| ScopeEntry::Code(FunctionEntry::from(s)))
+                        .collect(),
+                    exclude: exclude.into_iter().map(FunctionEntry::from).collect(),
+                    forbid: vec![wall.forbid().to_owned()],
+                    ..EffectBoundaryRule::default()
+                }),
+                name: label.clone(),
+                full_name: label,
+                module: root.to_owned(),
+                seen: Seen {
+                    functions: guarded_fns.iter().map(|f| f.fqn()).collect(),
+                    modules: guarded_modules
+                        .iter()
+                        .map(|m| m.module.to_owned())
+                        .collect(),
+                    audience: BTreeSet::new(),
+                    in_place: false,
+                    unseen,
+                    through_self: BTreeSet::new(),
+                },
+                attribute: None,
+                method: None,
+                shared: None,
+                outliers,
+                rank: (
+                    !outlier_keys.is_empty(),
+                    Reverse(guarded_fns.len() * (newly_guarded.max(1))),
+                    Reverse(guarded_fns.len()),
+                ),
+                shown: root.to_owned(),
             },
-            attribute: None,
-            method: None,
-            shared: None,
-            outliers,
-            rank: (
-                !outlier_keys.is_empty(),
-                Reverse(guarded_fns.len() * (newly_guarded.max(1))),
-                Reverse(guarded_fns.len()),
-            ),
-            shown: root.to_owned(),
-        })
+            guarded_fns,
+        ))
     }
 
     /// The scopes of `wall`'s candidates: each module whose functions are `clear` of its

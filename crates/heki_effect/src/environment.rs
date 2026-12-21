@@ -96,6 +96,10 @@ pub struct ExternalAccess {
     /// The constant key of the entry an [`AccessKind::Write`] binds or deletes under `name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// Whether the target object of a [`AccessKind::ModuleRead`] was open (e.g., conditionally
+    /// rebound to another value), so the read is heuristic rather than exact.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
 }
 
 impl ExternalAccess {
@@ -107,6 +111,7 @@ impl ExternalAccess {
             span,
             imports_project_module: false,
             key: None,
+            open: false,
         }
     }
 

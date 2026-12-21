@@ -41,6 +41,7 @@ sys.path[:0] = paths
 outcome = {"error": None}
 try:
     importlib.import_module(module)
+    outcome["loaded"] = sorted(sys.modules)
 except BaseException as error:
     tb, where = error.__traceback__, None
     while tb is not None:
@@ -132,6 +133,10 @@ def _claim(rule, report, spec):
     if rule == "IMP102":
         claim["entries"] = named_entries(report["message"])
         claim["modules"] = claim["entries"]
+        return claim
+    if rule == "IMP201":
+        module = report["path"].removesuffix(".py").replace("/", ".").removesuffix(".__init__")
+        claim.update(target=report["target"], module=module, modules=[module])
         return claim
     installed = report["path"].removeprefix(spec["source_root"] + "/") if spec["source_root"] else report["path"]
     module = installed.removesuffix(".py").replace("/", ".").removesuffix(".__init__")

@@ -1,6 +1,6 @@
 //! Premises of `IMP201` (`import-boundary-violation`).
 
-use super::Premise;
+use super::{Closer, OpenCause, Premise};
 
 pub const JUDGED_IMPORTER: Premise = Premise {
     name: "Judged importer",
@@ -18,4 +18,11 @@ pub const BREAKS_THE_CONTRACT: Premise = Premise {
     name: "Breaks the contract",
     states: "the module breaks `forbid-imports`, `allow-imports`, `entry-packages`, or `relative-imports` with no `exclude` import pair accepting it, and every resolved target of a by-name import breaks the contract",
     decided_in: &["heki_rules::imp_rules::ImportContracts::judge"],
+};
+
+pub const AMBIGUOUS_MODULE_READ: OpenCause = OpenCause {
+    id: "ambiguous-module-read",
+    premise: &MODULE_LOADED,
+    states: "the expression read with `module-reads` may hold a value other than that module",
+    closer: Closer::Code,
 };

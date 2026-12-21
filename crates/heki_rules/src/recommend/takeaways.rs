@@ -163,14 +163,27 @@ fn wall(contracts: &[ContractAdvice]) -> Option<String> {
             }
             (scopes, format!("an edit that makes one reach {one}"))
         }
-        ContractKind::ImportBoundaries => (
-            format!(
-                "{} module(s) of {target} keep a clean downward import boundary from {audience} \
-                 upper-layer module(s)",
-                block.evidence.modules.count
-            ),
-            "an upward import crossing that layer".to_owned(),
-        ),
+        ContractKind::ImportBoundaries => {
+            let excluded_pairs = block
+                .entry
+                .get("exclude")
+                .and_then(|v| v.as_array())
+                .map_or(0, |arr| arr.iter().filter(|e| e.is_object()).count());
+            let boundary = if excluded_pairs > 0 {
+                format!(
+                    "{} module(s) of {target} keep a downward import boundary from {audience} \
+                     upper-layer module(s) ({excluded_pairs} excluded reverse-edge import(s))",
+                    block.evidence.modules.count
+                )
+            } else {
+                format!(
+                    "{} module(s) of {target} keep a clean downward import boundary from \
+                     {audience} upper-layer module(s)",
+                    block.evidence.modules.count
+                )
+            };
+            (boundary, "an upward import crossing that layer".to_owned())
+        }
     };
     let name = (block.entry.get("name").and_then(|v| v.as_str())).unwrap_or_default();
     let confidence = match block.confidence {

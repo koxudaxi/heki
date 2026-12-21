@@ -1040,6 +1040,25 @@ def check_imp104(claim, runs, sources=None):
     return result
 
 
+def check_imp201(claim, runs, sources=None):
+    """Importing the reported importer module loads the claimed forbidden module (or the module
+    owning the claimed `module.name`) into `sys.modules`."""
+    result = Result(claim)
+    target = claim["target"]
+    parent = target.rsplit(".", 1)[0] if "." in target else target
+    for run in runs:
+        if run.get("entry") != claim["module"]:
+            continue
+        result.checked += 1
+        loaded = set(run.get("loaded") or ())
+        if run.get("error") is None and (target in loaded or parent in loaded):
+            continue
+        kind = "import-failed" if run.get("error") is not None else "module-not-loaded"
+        premise = f"Claim: importing `{run['entry']}` did not load `{target}` ({_import_outcome(run)})"
+        result.refute(kind, premise, run, {"target": target, "outcome": _import_outcome(run)})
+    return result
+
+
 CHECKERS = {
     "EFF101": check_eff101,
     "EFF105": check_eff105,
@@ -1066,6 +1085,7 @@ CHECKERS = {
     "OPT113": check_opt113,
     "IMP102": check_imp102,
     "IMP104": check_imp104,
+    "IMP201": check_imp201,
 }
 
 

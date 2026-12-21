@@ -964,34 +964,45 @@ impl<'a> Proposed<'a> {
 }
 
 /// Select up to [`MAX_COARSE_BOUNDARIES`] coarse contracts (`effect-boundaries` and
-/// `import-boundaries`), interleaving kinds so both appear when both have candidates, and
-/// preferring ready entries first.
-fn select_coarse(advice: &Advice, ready_only: bool) -> Vec<(ContractKind, &ContractTable)> {
-    let mut effects: Vec<&ContractTable> = Vec::new();
-    let mut imports: Vec<&ContractTable> = Vec::new();
+/// `import-boundaries`), interleaving ready entries across both kinds first and filling any
+/// remaining slots with non-ready entries when `!ready_only`. This guarantees that
+/// `select_coarse(advice, true)` is always the exact ready prefix of `select_coarse(advice, false)`.
+fn select_coarse<'a>(
+    advice: &'a Advice,
+    ready_only: bool,
+) -> Vec<(ContractKind, &'a ContractTable)> {
+    let mut ready_effects: Vec<&ContractTable> = Vec::new();
+    let mut ready_imports: Vec<&ContractTable> = Vec::new();
+    let mut other_effects: Vec<&ContractTable> = Vec::new();
+    let mut other_imports: Vec<&ContractTable> = Vec::new();
     for (kind, table) in contract_tables(advice) {
-        if ready_only && !table.ready {
-            continue;
-        }
-        match kind {
-            ContractKind::EffectBoundaries => effects.push(table),
-            ContractKind::ImportBoundaries => imports.push(table),
-            ContractKind::WriteOwners | ContractKind::ReadOwners | ContractKind::CallOwners => {}
+        match (kind, table.ready) {
+            (ContractKind::EffectBoundaries, true) => ready_effects.push(table),
+            (ContractKind::ImportBoundaries, true) => ready_imports.push(table),
+            (ContractKind::EffectBoundaries, false) if !ready_only => other_effects.push(table),
+            (ContractKind::ImportBoundaries, false) if !ready_only => other_imports.push(table),
+            _ => {}
         }
     }
-    effects.sort_by_key(|t| !t.ready);
-    imports.sort_by_key(|t| !t.ready);
     let mut picked = Vec::new();
-    let (mut ei, mut ii) = (0usize, 0usize);
-    while picked.len() < MAX_COARSE_BOUNDARIES && (ei < effects.len() || ii < imports.len()) {
-        if ei < effects.len() {
-            picked.push((ContractKind::EffectBoundaries, effects[ei]));
-            ei += 1;
+    let interleave = |picked: &mut Vec<(ContractKind, &'a ContractTable)>,
+                      effects: &[&'a ContractTable],
+                      imports: &[&'a ContractTable]| {
+        let (mut ei, mut ii) = (0usize, 0usize);
+        while picked.len() < MAX_COARSE_BOUNDARIES && (ei < effects.len() || ii < imports.len()) {
+            if ei < effects.len() {
+                picked.push((ContractKind::EffectBoundaries, effects[ei]));
+                ei += 1;
+            }
+            if picked.len() < MAX_COARSE_BOUNDARIES && ii < imports.len() {
+                picked.push((ContractKind::ImportBoundaries, imports[ii]));
+                ii += 1;
+            }
         }
-        if picked.len() < MAX_COARSE_BOUNDARIES && ii < imports.len() {
-            picked.push((ContractKind::ImportBoundaries, imports[ii]));
-            ii += 1;
-        }
+    };
+    interleave(&mut picked, &ready_effects, &ready_imports);
+    if !ready_only {
+        interleave(&mut picked, &other_effects, &other_imports);
     }
     picked
 }

@@ -617,6 +617,15 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         for rule in section.rules() {
             rules_run.push(rule);
         }
+        if applied
+            .import_boundaries_defaults
+            .as_ref()
+            .and_then(|d| d.unresolved.as_deref())
+            == Some("report")
+            && !applied.import_boundaries.is_empty()
+        {
+            rules_run.push("IMP202");
+        }
         let (analyzed, kept, _) = analyze(project, applied, &rules_run, &decls)?;
         project = analyzed;
         section.judge_verified(&tried, &kept, shown);

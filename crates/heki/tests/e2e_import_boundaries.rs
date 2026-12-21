@@ -3144,3 +3144,75 @@ unresolved = "report"
     assert_eq!(d201["certainty"], json!("exact"), "{d201:#}");
     assert_eq!(d202["certainty"], json!("heuristic"), "{d202:#}");
 }
+
+#[test]
+fn ambiguous_module_read_and_unpacked_import_level_do_not_claim_exact_imp201() {
+    let p = project(
+        "imp201_ambiguous_read_and_unpacked_level",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "no-core-read"
+importers = ["app.web.*"]
+forbid-imports = ["app.core", "core"]
+module-reads = "report"
+unresolved = "report"
+"#,
+    );
+    p.write("core.py", "TOP = 1\n")
+        .write("app/__init__.py", "")
+        .write("app/core.py", "CORE = 2\n")
+        .write("app/web/__init__.py", "")
+        .write("app/web/core.py", "LOCAL = 3\n")
+        .write(
+            "app/web/views.py",
+            "from typing import TYPE_CHECKING\nimport app as obj\n\n\n\
+             class Other:\n    core = 42\n\n\n\
+             if not TYPE_CHECKING:\n    obj = Other()\n\n\n\
+             def read_maybe() -> object:\n    return obj.core\n\n\n\
+             def load_relative() -> object:\n    return __import__(\"core\", globals(), **{\"level\": 1})\n",
+        );
+
+    // Neither the conditionally rebound `obj.core` read nor the unpacked-level `__import__` may
+    // produce an exact IMP201 report.
+    let (_, exact_out, err) = p.heki(&["check", "--output-format", "json"]);
+    assert!(!exact_out.is_empty(), "{err}");
+    let diags: Vec<Value> = serde_json::from_str(&exact_out).unwrap();
+    assert!(
+        diags
+            .iter()
+            .all(|d| !(d["rule_code"] == "IMP201" && d["certainty"] == "exact")),
+        "neither ambiguous module read nor unpacked level may claim exact IMP201: {diags:#?}"
+    );
+    let read_diags: Vec<&Value> = diags
+        .iter()
+        .filter(|d| d["rule_code"] == "IMP201" && d["qualname"] == "read_maybe")
+        .collect();
+    assert_eq!(read_diags.len(), 1, "{diags:#?}");
+    assert_eq!(read_diags[0]["certainty"], json!("heuristic"), "{diags:#?}");
+    assert!(
+        diags
+            .iter()
+            .all(|d| !(d["rule_code"] == "IMP201" && d["qualname"] == "load_relative")),
+        "{diags:#?}"
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| d["rule_code"] == "IMP202" && d["qualname"] == "load_relative"),
+        "{diags:#?}"
+    );
+
+    // `dump-open-premises` records the `ambiguous-module-read` cause under `Module loaded`.
+    let (code, dumped, err) = p.heki(&["dump-open-premises"]);
+    assert_eq!(code, 0, "{err}");
+    let open: Value = serde_json::from_str(&dumped).unwrap();
+    assert!(
+        open["reports"].as_array().into_iter().flatten().any(|r| {
+            r["rule"] == "IMP201"
+                && r["open_premises"]
+                    .as_array()
+                    .is_some_and(|ps| ps.iter().any(|p| p["cause"] == "ambiguous-module-read"))
+        }),
+        "{open:#?}"
+    );
+}

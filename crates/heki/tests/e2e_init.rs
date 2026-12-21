@@ -3324,3 +3324,73 @@ fn init_contracts_high_enables_ready_effect_and_import_boundaries_with_third_par
     assert!(out.contains("IMP201 [error]"), "{out}\n{err}");
     assert!(!out.contains("IMP201 [error, heuristic]"), "{out}\n{err}");
 }
+
+#[test]
+fn init_coarse_ready_selection_matches_announced_count_when_medium_import_boundary_exists() {
+    let p = Project::new("init_coarse_ready_count_parity");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("app/__init__.py", "")
+        // Three clean concentrated effect walls (db, net, fs) -> 3 ready effect-boundaries.
+        .write("app/db/__init__.py", "")
+        .write(
+            "app/db/repo.py",
+            "import sqlite3\n\n\ndef q(c: sqlite3.Connection) -> None:\n    c.execute(\"SELECT 1\")\n",
+        )
+        .write("app/net/__init__.py", "")
+        .write(
+            "app/net/client.py",
+            "import requests\n\n\ndef fetch() -> None:\n    requests.get(\"https://example.com\", timeout=1)\n",
+        )
+        .write("app/fs/__init__.py", "")
+        .write(
+            "app/fs/io.py",
+            "from pathlib import Path\n\n\ndef read() -> str:\n    return Path(\"x\").read_text()\n",
+        )
+        // Near-clean import cycle (4 forward web->core, 1 reverse core.legacy->web.a) -> 1 MEDIUM
+        // import-boundaries candidate.
+        .write("app/core/__init__.py", "")
+        .write(
+            "app/core/models.py",
+            "def a(x: int) -> int:\n    return x + 1\n\n\n\
+             def b(x: int) -> int:\n    return x + 2\n\n\n\
+             def c(x: int) -> int:\n    return x + 3\n",
+        )
+        .write(
+            "app/core/legacy.py",
+            "from app.web.a import helper\n\n\ndef old() -> int:\n    return helper()\n",
+        )
+        .write("app/web/__init__.py", "")
+        .write(
+            "app/web/a.py",
+            "from app.core.models import a\n\n\ndef helper() -> int:\n    return a(1)\n",
+        )
+        .write(
+            "app/web/b.py",
+            "from app.core.models import b\n\n\ndef run_b() -> int:\n    return b(2)\n",
+        )
+        .write(
+            "app/web/c.py",
+            "from app.core.models import c\n\n\ndef run_c() -> int:\n    return c(3)\n",
+        )
+        .write(
+            "app/web/d.py",
+            "from app.core.models import a\n\n\ndef run_d() -> int:\n    return a(4)\n",
+        );
+
+    let (code, _stdout, stderr) =
+        p.heki(&["init", "--yes", "--contracts", "high", "--no-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    let enabled_effects = config.matches("\n[[effect-boundaries]]\n").count();
+    let enabled_imports = config.matches("\n[[import-boundaries]]\n").count();
+    assert!(
+        stderr.contains("enables the 3 contract(s)"),
+        "expected 3 enabled contracts in summary:\n{stderr}\n{config}"
+    );
+    assert_eq!(
+        enabled_effects + enabled_imports,
+        3,
+        "enabled tables in heki.toml must match summary count:\n{stderr}\n{config}"
+    );
+    assert_eq!(concise(&p), (0, String::new()), "{config}");
+}

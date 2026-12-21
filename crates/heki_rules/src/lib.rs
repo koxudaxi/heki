@@ -242,8 +242,8 @@ impl RuleMeta {
             return Severity::Error;
         }
         self.configured_severity(config).unwrap_or(match certainty {
-            Certainty::Exact => self.default_severity(),
-            Certainty::Heuristic => Severity::Warning,
+            Certainty::Exact if self.activation != Activation::Contract => self.default_severity(),
+            Certainty::Exact | Certainty::Heuristic => Severity::Warning,
         })
     }
 }

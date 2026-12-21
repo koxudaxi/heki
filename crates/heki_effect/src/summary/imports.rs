@@ -5,11 +5,11 @@
 
 use super::statements::{Text, Walk};
 use super::{Call, Extractor, Passed, Val, is_dotted_name};
-use crate::environment::absolute_module_name;
+use crate::environment::{AccessKind, ExternalAccess, absolute_module_name};
 use crate::imports::{
     ImportForm, ImportHandlers, ImportSite, ImportedName, Named, STATEMENT, Spelling, Timing,
 };
-use crate::patches;
+use crate::{patches, resolver};
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Use, Visit, reach};
 use heki_ir::{
@@ -809,8 +809,11 @@ impl Extractor<'_> {
             // A name the call imports relative to a package (`level` past 0) is no module a
             // caller's constant names by itself.
             None => {
-                let absolute = (loads.level.as_ref().and_then(|l| passed.var(slot(l))))
-                    .is_none_or(|level| self.shape.int_const(level) == Some(0));
+                let absolute = match loads.level.as_ref().map(|l| passed.bound(slot(l))) {
+                    None | Some(resolver::BoundArg::Unbound) => true,
+                    Some(resolver::BoundArg::Var(level)) => self.shape.int_const(level) == Some(0),
+                    Some(resolver::BoundArg::Unpacked) => false,
+                };
                 let param = (passed.var(slot(&loads.name)))
                     .and_then(|v| self.own_param(v))
                     .filter(|_| absolute);
@@ -882,6 +885,54 @@ impl Extractor<'_> {
     /// texts anchored at the module's own name give it. `None` when a text is unknown, a
     /// relative name has no package to be anchored at or climbs past its top-level package, or
     /// the call passes a `level` other than `0`.
+    /// Record `inst` when its value is a project module it reaches without importing it
+    /// ([`AccessKind::ModuleRead`]): an attribute (`pkg._impl`, `pkg.helpers.impl` holding
+    /// it), a subscript, or a call giving the module (`getattr(pkg, "_impl")`), and an import
+    /// of a name holding another module than the one it names (`from pkg.helpers import
+    /// impl`). `sys.modules["m"]` reaches any module heki can name. Preserves openness so an
+    /// ambiguous conditional binding is never promoted to an exact report.
+    pub(super) fn module_read(&mut self, inst: &InstKind, span: Span) {
+        let Some(val) = inst.dst().and_then(|v| self.val(v)) else {
+            return;
+        };
+        let mut open = matches!(val, Val::Open(_));
+        let Val::Ref(module) = val.closed() else {
+            return;
+        };
+        let held = |v: VarId| self.val(v).map(Val::closed);
+        if let InstKind::AttrLoad { obj, .. } | InstKind::SubscriptLoad { obj, .. } = inst
+            && matches!(self.val(*obj), Some(Val::Open(_)))
+        {
+            open = true;
+        }
+        let project = self.cx.project;
+        let of_project = || matches!(project.symbol(module), resolver::Symbol::Module);
+        let reached = match inst {
+            InstKind::SubscriptLoad { obj, .. } if matches!(held(*obj), Some(Val::Ref(h)) if h == "sys.modules") => {
+                true
+            }
+            InstKind::Import { .. } => {
+                self.cx
+                    .import_target(span)
+                    .is_some_and(|named| named != module)
+                    && of_project()
+            }
+            InstKind::AttrLoad { .. } | InstKind::SubscriptLoad { .. } => of_project(),
+            // A call that recorded an import site of its own (`Self::import_by_name`) is that
+            // import, which its report already counts.
+            InstKind::Call { .. } | InstKind::MethodCall { .. } => {
+                !self.imports.last().is_some_and(|site| site.span == span) && of_project()
+            }
+            _ => false,
+        };
+        if reached {
+            let timing = AccessKind::ModuleRead(self.timing_at(span));
+            let mut read = ExternalAccess::new(timing, module.clone(), span);
+            read.open = open;
+            self.external.push(read);
+        }
+    }
+
     fn imported_texts(
         &self,
         passed: &Passed<'_>,
@@ -890,10 +941,12 @@ impl Extractor<'_> {
         level: Option<Slot<'_>>,
     ) -> Option<(Vec<Named>, Spelling)> {
         let at = |slot| passed.var(slot);
-        if let Some(level) = level.and_then(at)
-            && self.shape.int_const(level) != Some(0)
-        {
-            return None;
+        if let Some(level_slot) = level {
+            match passed.bound(level_slot) {
+                resolver::BoundArg::Unbound => {}
+                resolver::BoundArg::Var(v) if self.shape.int_const(v) == Some(0) => {}
+                resolver::BoundArg::Var(_) | resolver::BoundArg::Unpacked => return None,
+            }
         }
         let names = self.package_texts(at(name)?)?;
         let relative = names.iter().any(|t| t.text().starts_with('.'));

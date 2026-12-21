@@ -3423,38 +3423,32 @@ fn concentrated_effect_boundaries_propose_clean_and_outlier_walls() {
             .unwrap_or_else(|| panic!("missing {token} boundary in {boundaries:#?}"))
     };
 
-    // Clean 100%-concentrated network wall stays high-confidence & ready despite uncatalogued `stripe`.
+    // Clean 100%-concentrated network wall stays high-confidence & ready despite uncatalogued
+    // `stripe`. Because `app.domain.test_orders` lives inside `app`, positive scopes are emitted
+    // without test exclusions so `unused-allowances = "error"` passes cleanly.
     let net = by_forbid("blocking-net");
     assert_eq!(net["confidence"], json!("high"), "{net:#}");
     assert_eq!(net["ready"], json!(true), "{net:#}");
-    assert_eq!(net["entry"]["scopes"], json!(["app.*"]));
-    assert_eq!(
-        net["entry"]["exclude"],
-        json!(["app.net.*", "app.domain.test_orders"])
+    let net_scopes = net["entry"]["scopes"].as_array().unwrap();
+    assert!(net_scopes.contains(&json!("app.domain.orders")), "{net:#}");
+    assert!(
+        !net_scopes.contains(&json!("app.domain.test_orders")),
+        "{net:#}"
     );
+    assert!(net["entry"].get("exclude").is_none(), "{net:#}");
 
     // Clean 100%-concentrated filesystem wall (single-file owner `app.fs`) is high & ready.
     let fs = by_forbid("blocking-fs");
     assert_eq!(fs["confidence"], json!("high"), "{fs:#}");
     assert_eq!(fs["ready"], json!(true), "{fs:#}");
-    assert_eq!(
-        fs["entry"]["exclude"],
-        json!(["app.fs", "app.domain.test_orders"])
-    );
+    assert!(fs["entry"].get("exclude").is_none(), "{fs:#}");
 
     // Concentrated DB wall with 10/11 (90.9%) in `app.db` and 1 outlier in `app.legacy.export.dump`
-    // is surfaced at medium confidence (`ready = false`) with the outlier excluded and noted.
+    // is surfaced at medium confidence (`ready = false`) with only the real outlier excluded.
     let db = by_forbid("blocking-db");
     assert_eq!(db["confidence"], json!("medium"), "{db:#}");
     assert_eq!(db["ready"], json!(false), "{db:#}");
-    assert_eq!(
-        db["entry"]["exclude"],
-        json!([
-            "app.db.*",
-            "app.domain.test_orders",
-            "app.legacy.export.dump"
-        ])
-    );
+    assert_eq!(db["entry"]["exclude"], json!(["app.legacy.export.dump"]));
     assert!(
         db["caveats"]
             .as_array()
@@ -3541,7 +3535,7 @@ fn import_boundaries_propose_clean_acyclic_layers_and_surface_reverse_outliers()
             c["entry"]["importers"]
                 .as_array()
                 .unwrap()
-                .contains(&json!("svc.domain.*"))
+                .contains(&json!("svc.domain.models"))
         })
         .unwrap_or_else(|| panic!("missing svc.domain layer in {imports:#?}"));
     assert_eq!(svc_domain["confidence"], json!("high"), "{svc_domain:#}");
@@ -3550,9 +3544,9 @@ fn import_boundaries_propose_clean_acyclic_layers_and_surface_reverse_outliers()
         svc_domain["entry"]["forbid-imports"],
         json!(["svc.service.*", "svc.web.*"])
     );
-    assert_eq!(
-        svc_domain["entry"]["exclude"],
-        json!(["svc.domain.test_models"])
+    assert!(
+        svc_domain["entry"].get("exclude").is_none(),
+        "test modules must stay outside positive importers rather than adding unused exclusions: {svc_domain:#}"
     );
 
     let cyc_core = imports
@@ -3576,11 +3570,14 @@ fn import_boundaries_propose_clean_acyclic_layers_and_surface_reverse_outliers()
         "{cyc_core:#}"
     );
 
-    // Text output renders the import-boundaries section and takeaway cleanly.
+    // Text output renders the import-boundaries section and takeaway cleanly, qualifying the
+    // excluded reverse-edge outlier rather than calling a cycle clean.
     let (code, text, err) = p.heki(&["recommend"]);
     assert_eq!(code, 0, "{err}");
     assert!(
-        text.contains("import-boundaries") && text.contains("upper layer(s)"),
+        text.contains("import-boundaries")
+            && text.contains("upper layer(s)")
+            && text.contains("1 excluded reverse-edge import(s)"),
         "{text}"
     );
 
@@ -3620,4 +3617,137 @@ fn import_boundaries_propose_clean_acyclic_layers_and_surface_reverse_outliers()
         .find(|d| d["rule_code"] == "IMP201")
         .unwrap_or_else(|| panic!("expected IMP201 in {violated:#?}"));
     assert_eq!(imp["certainty"], json!("exact"), "{imp:#}");
+}
+
+#[test]
+fn import_boundaries_respect_inherited_defaults_unused_allowances_existing_coverage_and_unspellable_tests()
+ {
+    // 1. Inherited `unresolved = "report"` + `unused-allowances = "error"` with a clean test file
+    // and an unresolved dynamic import in `app.core`: candidate downgrades to medium, sets
+    // `unresolved = "ignore"`, omits test exclusions, and passes `heki check` cleanly once applied.
+    let p1 = Project::new("recommend_import_defaults_unresolved_and_unused");
+    let cfg1 = "[project]\nname = \"t\"\n\n[tool.heki.import-boundaries-defaults]\nunresolved = \"report\"\nunused-allowances = \"error\"\n";
+    p1.write("pyproject.toml", cfg1)
+        .write("app/__init__.py", "")
+        .write("app/core/__init__.py", "")
+        .write(
+            "app/core/models.py",
+            "import importlib\n\n\ndef load(name: str) -> object:\n    return importlib.import_module(name)\n",
+        )
+        .write("app/core/test_models.py", "def test_ok() -> None:\n    assert True\n")
+        .write("app/core/test_[id].py", "from app.web.views import home\n\n\ndef test_br() -> None:\n    assert home() == 1\n")
+        .write("app/web/__init__.py", "")
+        .write(
+            "app/web/views.py",
+            "from app.core.models import load\n\n\ndef home() -> int:\n    _ = load\n    return 1\n",
+        );
+    let r1 = recommend_json(&p1, &["--all"]);
+    let imports1 = contracts_of(&r1, "import-boundaries");
+    assert_eq!(imports1.len(), 1, "{imports1:#?}");
+    assert_eq!(imports1[0]["confidence"], json!("medium"), "{imports1:#?}");
+    assert_eq!(imports1[0]["ready"], json!(false), "{imports1:#?}");
+    assert_eq!(
+        imports1[0]["entry"]["unresolved"],
+        json!("ignore"),
+        "{imports1:#?}"
+    );
+    let block1 = r1["config_toml"].as_str().unwrap();
+    p1.write("pyproject.toml", &applied(cfg1, block1));
+    let (code, out, err) = p1.heki(&["check", "--output-format", "concise"]);
+    assert_eq!(code, 0, "{out}\n{err}\n{block1}");
+
+    // 2. Inherited `allow-imports = ["<project>"]` neutralizes the proposed layer boundary so
+    // `recommend` does not advertise an unenforceable wall.
+    let p2 = Project::new("recommend_import_neutralized_by_defaults");
+    p2.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.import-boundaries-defaults]\nallow-imports = [\"<project>\"]\n",
+    )
+    .write("app/__init__.py", "")
+    .write("app/core/__init__.py", "")
+    .write("app/core/models.py", "class Item:\n    pass\n")
+    .write("app/web/__init__.py", "")
+    .write("app/web/views.py", "from app.core.models import Item\n");
+    let r2 = recommend_json(&p2, &["--all"]);
+    assert!(
+        contracts_of(&r2, "import-boundaries").is_empty(),
+        "neutralized boundary must not be proposed: {r2:#}"
+    );
+
+    // 3. Existing `forbid-imports = ["app.db.*"]` + `allow-imports = ["<stdlib>"]` does NOT forbid
+    // `app.web.*`, so `app.core -> app.web` is still proposed; meanwhile `from app import core`
+    // where `app/__init__.py` binds `core = 42` does NOT invent a definite `app.web -> app.core` edge.
+    let p3 = Project::new("recommend_import_existing_partial_and_ambiguous_submod");
+    p3.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-db\"\n\
+         importers = [\"app.core.*\"]\nforbid-imports = [\"app.db.*\"]\nallow-imports = [\"<stdlib>\"]\n",
+    )
+    .write("app/__init__.py", "core = 42\n")
+    .write("app/core/__init__.py", "")
+    .write("app/core/models.py", "class Item:\n    pass\n")
+    .write("app/db/__init__.py", "")
+    .write("app/db/repo.py", "X = 1\n")
+    .write("app/web/__init__.py", "")
+    .write("app/web/views.py", "from app import core\n\n\ndef show() -> int:\n    return core\n");
+    // Ambiguous `from app import core` alone produces no layer proposal.
+    let r3_ambig = recommend_json(&p3, &["--all"]);
+    assert!(
+        contracts_of(&r3_ambig, "import-boundaries").is_empty(),
+        "ambiguous PackageOrSubmodule must not invent a layer edge: {r3_ambig:#}"
+    );
+    // Adding a definite `from app.core.models import Item` DOES propose `app.core -> app.web`
+    // even though the existing contract on `app.core.*` has `allow-imports = ["<stdlib>"]`.
+    p3.write(
+        "app/web/views.py",
+        "from app.core.models import Item\n\n\ndef show() -> Item:\n    return Item()\n",
+    );
+    let r3_real = recommend_json(&p3, &["--all"]);
+    assert!(
+        contracts_of(&r3_real, "import-boundaries")
+            .iter()
+            .any(|c| c["entry"]["forbid-imports"] == json!(["app.web.*"])),
+        "partial existing contract must not suppress app.core -> app.web: {r3_real:#}"
+    );
+
+    // 4. Concentrated effect wall discloses uncatalogued calls in a guarded module body (`<module>`)
+    // and keeps unspellable test files outside wildcard scopes.
+    let p4 = Project::new("recommend_concentrated_body_unseen_and_unspellable_test");
+    p4.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("app/__init__.py", "import stripe\n\nstripe.Charge.create(amount=1)\n")
+        .write("app/fs/__init__.py", "")
+        .write(
+            "app/fs/io.py",
+            "from pathlib import Path\n\n\ndef read() -> str:\n    return Path(\"x\").read_text()\n",
+        )
+        .write("app/core/__init__.py", "")
+        .write(
+            "app/core/m.py",
+            "def f1(x: int) -> int:\n    return x + 1\n\n\n\
+             def f2(x: int) -> int:\n    return x + 2\n\n\n\
+             def f3(x: int) -> int:\n    return x + 3\n",
+        )
+        .write(
+            "app/test_[id].py",
+            "from pathlib import Path\n\n\ndef test_io() -> str:\n    return Path(\"y\").read_text()\n",
+        );
+    let r4 = recommend_json(&p4, &["--all"]);
+    let fs = contracts_of(&r4, "effect-boundaries")
+        .into_iter()
+        .find(|c| c["entry"]["forbid"] == json!(["blocking-fs"]))
+        .unwrap_or_else(|| panic!("missing blocking-fs wall in {r4:#}"));
+    assert!(
+        fs["evidence"]["unseen"]["count"].as_u64().unwrap() >= 1,
+        "unseen call in guarded app.<module> must be disclosed: {fs:#}"
+    );
+    let block4 = r4["config_toml"].as_str().unwrap();
+    p4.write(
+        "pyproject.toml",
+        &applied("[project]\nname = \"t\"\n", block4),
+    );
+    let (code, out, err) = p4.heki(&["check", "--output-format", "concise"]);
+    assert_eq!(
+        code, 0,
+        "unspellable test file must not trip EFF201:\n{out}\n{err}\n{block4}"
+    );
 }

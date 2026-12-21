@@ -24823,3 +24823,77 @@ fn overflow_reaching_hub_avoids_rescanning_helpers_across_targets() {
     );
     let _ = check_linear(300, shape);
 }
+
+/// A long chain of subpackages (`p0 -> p1 -> ... -> p_{n-1}`) keeps `recommend` layer ancestry
+/// expansion bounded instead of materializing O(n^2) ancestor sets across all candidates.
+#[test]
+fn recommend_import_layers_bound_long_subpackage_chain() {
+    let shape = |n: usize| -> Project {
+        let p = Project::new(&format!("bounds_recommend_layer_chain_{n}"));
+        p.write("pyproject.toml", "[project]\nname = \"t\"\n");
+        p.write("app/__init__.py", "");
+        for i in 0..n {
+            p.write(&format!("app/p{i}/__init__.py"), "");
+            let body = if i + 1 < n {
+                format!(
+                    "from app.p{}.m import f\n\n\ndef f() -> int:\n    return 1\n",
+                    i + 1
+                )
+            } else {
+                "def f() -> int:\n    return 1\n".to_owned()
+            };
+            p.write(&format!("app/p{i}/m.py"), &body);
+        }
+        p
+    };
+    let p = shape(80);
+    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: Value = serde_json::from_str(&stdout).unwrap();
+    let imports: Vec<&Value> = rec["contracts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["kind"] == "import-boundaries")
+        .collect();
+    assert!(!imports.is_empty(), "{stdout}");
+    for c in &imports {
+        let forbidden = c["entry"]["forbid-imports"].as_array().unwrap().len();
+        assert!(forbidden <= 32, "forbid-imports must stay bounded: {c:#}");
+    }
+}
+
+/// Many independent packages each with a concentrated DB owner and clean sibling modules keep
+/// `recommend` audience collection linear (single pass over project call sites).
+#[test]
+fn recommend_concentrated_effect_walls_collect_audience_in_single_pass() {
+    let p = Project::new("bounds_recommend_concentrated_many_packages");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    for i in 0..40 {
+        p.write(&format!("pkg{i}/__init__.py"), "");
+        p.write(&format!("pkg{i}/db/__init__.py"), "");
+        p.write(
+            &format!("pkg{i}/db/repo.py"),
+            "import sqlite3\n\n\ndef q(c: sqlite3.Connection) -> None:\n    c.execute(\"SELECT 1\")\n",
+        );
+        p.write(&format!("pkg{i}/core/__init__.py"), "");
+        p.write(
+            &format!("pkg{i}/core/m.py"),
+            "def f1(x: int) -> int:\n    return x + 1\n\n\n\
+             def f2(x: int) -> int:\n    return x + 2\n\n\n\
+             def f3(x: int) -> int:\n    return x + 3\n",
+        );
+    }
+    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(
+        rec["contracts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["kind"] == "effect-boundaries"
+                && c["entry"]["forbid"] == serde_json::json!(["blocking-db"])),
+        "{stdout}"
+    );
+}

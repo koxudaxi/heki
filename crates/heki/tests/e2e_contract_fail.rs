@@ -220,13 +220,14 @@ fn fail_true_changes_only_the_severity_of_the_reports() {
             assert!(!plain.is_empty(), "{} {format}", kind.key);
             if format == "concise" {
                 // The label is the report's final severity: only that differs.
-                assert!(
-                    plain.contains("[warning, heuristic]"),
-                    "{} {plain}",
-                    kind.key
-                );
+                let (warn_tag, err_tag) = if kind.rule == "IMP201" {
+                    ("[warning]", "[error]")
+                } else {
+                    ("[warning, heuristic]", "[error, heuristic]")
+                };
+                assert!(plain.contains(warn_tag), "{} {plain}", kind.key);
                 assert_eq!(
-                    plain.replace("[warning, heuristic]", "[error, heuristic]"),
+                    plain.replace(warn_tag, err_tag),
                     failing,
                     "{} {format}",
                     kind.key
@@ -248,10 +249,15 @@ fn fail_true_changes_only_the_severity_of_the_reports() {
                 kind.key
             );
         }
+        let expected_tier = if kind.rule == "IMP201" {
+            "exact"
+        } else {
+            "heuristic"
+        };
         let with = project("fail_tier", kind, "fail = true\n");
         let (_, out, _) = check(&with, &["--output-format", "json"]);
         for d in reports(&out) {
-            assert_eq!(d["certainty"], "heuristic", "{} {d:#}", kind.key);
+            assert_eq!(d["certainty"], expected_tier, "{} {d:#}", kind.key);
         }
     }
 }

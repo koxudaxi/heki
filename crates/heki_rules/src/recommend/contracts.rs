@@ -579,6 +579,12 @@ impl Entry {
             }
             Self::Import(e) => {
                 let defaults = cfg.import_boundaries_defaults.as_ref();
+                let default_reports = defaults
+                    .and_then(|d| d.unresolved.as_deref())
+                    .is_some_and(|m| m == "report");
+                if e.unresolved.as_deref() == Some("ignore") && !default_reports {
+                    e.unresolved = None;
+                }
                 e.fail = fail(defaults.and_then(|d| d.fail));
             }
         }
@@ -1669,7 +1675,12 @@ pub(super) fn trial_rules(generated: &Generated) -> Vec<&'static str> {
         .collect();
     kinds
         .into_iter()
-        .flat_map(|k| std::iter::once(k.rule()).chain(k.strict_rule()))
+        .flat_map(|k| {
+            let strict = k
+                .strict_rule()
+                .or((k == ContractKind::ImportBoundaries).then_some("IMP202"));
+            std::iter::once(k.rule()).chain(strict)
+        })
         .collect()
 }
 
@@ -1852,6 +1863,22 @@ fn doubts(
             ),
             note: unknown_class_note(kind, unresolved, first),
         });
+    }
+    if kind == ContractKind::ImportBoundaries {
+        let imp202 = trial.reports_of(Some("IMP202"));
+        if imp202 > 0 {
+            let first = (trial.examples.iter())
+                .find(|e| e.rule == "IMP202")
+                .map(|e| format!(", first at {}:{}", e.path, e.line))
+                .unwrap_or_default();
+            doubts.push(Doubt {
+                caveat: format!(
+                    "IMP202 reports {imp202} unresolved import(s) under \
+                     import-boundaries-defaults: the entry sets unresolved = \"ignore\""
+                ),
+                note: format!("{imp202} unresolved import(s) (IMP202){first}"),
+            });
+        }
     }
     if suppressed > 0 {
         doubts.push(Doubt {
@@ -2219,6 +2246,11 @@ impl Kept<'_> {
         self.candidate
             .entry
             .set_unresolved(self.confidence == Confidence::High && !strict_ignored);
+        if let Entry::Import(e) = &mut self.candidate.entry
+            && self.trial.reports_of(Some("IMP202")) > 0
+        {
+            e.unresolved = Some("ignore".to_owned());
+        }
     }
 }
 
@@ -2239,6 +2271,13 @@ impl Block {
                 .iter()
                 .all(|m| m.candidate.entry.reports_unresolved()),
         );
+        if let Entry::Import(e) = &mut entry
+            && members.iter().any(|m| {
+                matches!(&m.candidate.entry, Entry::Import(ie) if ie.unresolved.as_deref() == Some("ignore"))
+            })
+        {
+            e.unresolved = Some("ignore".to_owned());
+        }
         let mut subjects: Vec<String> = Vec::new();
         let mut seen = Seen::default();
         let mut classes: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -2292,6 +2331,12 @@ impl Block {
                     || format!("the configuration ignores {strict}"),
                     |d| d.note.clone(),
                 )
+            })
+            .or_else(|| {
+                (kind == ContractKind::ImportBoundaries && trial.reports_of(Some("IMP202")) > 0)
+                    .then(|| doubts.first().map(|d| d.note.clone()))
+                    .flatten()
+                    .filter(|n| !n.is_empty())
             });
         let mut caveats: Vec<String> = doubts.into_iter().map(|d| d.caveat).collect();
         let shared: BTreeSet<&str> = (members.iter())
@@ -2630,7 +2675,10 @@ impl Section {
             reports.sort_by(|(a, _), (b, _)| {
                 (&a.path, a.line, a.column).cmp(&(&b.path, b.line, b.column))
             });
-            let Some(strict) = kind.strict_rule() else {
+            let strict = kind
+                .strict_rule()
+                .or((kind == ContractKind::ImportBoundaries).then_some("IMP202"));
+            let Some(strict) = strict else {
                 continue;
             };
             let trial = tally(kind, &reports, shown);
@@ -2642,6 +2690,22 @@ impl Section {
             let first = example
                 .map(|e| format!(", first at {}:{}", e.path, e.line))
                 .unwrap_or_default();
+            if kind == ContractKind::ImportBoundaries {
+                block.caveats.insert(
+                    0,
+                    format!(
+                        "IMP202 reports {unresolved} unresolved import(s){first}: the entry sets \
+                         unresolved = \"ignore\""
+                    ),
+                );
+                block.confidence = Confidence::Medium;
+                if let Entry::Import(e) = &mut block.entry {
+                    e.unresolved = Some("ignore".to_owned());
+                }
+                block.unresolved_note =
+                    Some(format!("{unresolved} unresolved import(s) (IMP202){first}"));
+                continue;
+            }
             block.caveats.insert(
                 0,
                 format!(
@@ -3107,11 +3171,24 @@ fn evidence_line(c: &ContractAdvice) -> String {
                 .get("forbid-imports")
                 .and_then(|v| v.as_array())
                 .map_or(0, Vec::len);
-            format!(
-                "{} module(s) do not import {forbidden} upper layer(s); imported by {} \
-                 upper-layer module(s)",
-                e.modules.count, e.audience.count
-            )
+            let excluded_pairs = c
+                .entry
+                .get("exclude")
+                .and_then(|v| v.as_array())
+                .map_or(0, |arr| arr.iter().filter(|e| e.is_object()).count());
+            if excluded_pairs > 0 {
+                format!(
+                    "{} module(s) do not import {forbidden} upper layer(s) ({excluded_pairs} \
+                     excluded reverse-edge import(s)); imported by {} upper-layer module(s)",
+                    e.modules.count, e.audience.count
+                )
+            } else {
+                format!(
+                    "{} module(s) do not import {forbidden} upper layer(s); imported by {} \
+                     upper-layer module(s)",
+                    e.modules.count, e.audience.count
+                )
+            }
         }
     }
 }

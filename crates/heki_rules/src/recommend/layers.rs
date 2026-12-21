@@ -7,14 +7,15 @@
 //! are proposed at medium confidence with those edges explicitly excluded and surfaced.
 
 use super::contracts::{Candidate, Entry, Seen, is_synthetic};
+use crate::imp_rules::ImportPolicy;
 use crate::names_module_literally;
 use heki_effect::imports::{ImportGraph, ModuleRef, Target, Timing};
 use heki_effect::{ProjectDecls, ProjectIndex};
-use heki_env::{HekiConfig, ImportBoundaryRule, ImportExclusion};
+use heki_env::{HekiConfig, ImportBoundaryRule, ImportExclusion, with_defaults};
 use heki_ir::walk::Answer;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
 /// Maximum subpackages in one condensed SCC lower-layer boundary.
@@ -22,6 +23,19 @@ const MAX_SCC_LAYER: usize = 3;
 
 /// Maximum reverse-edge import pairs surfaced as outliers for a near-clean layer boundary.
 pub(super) const MAX_REVERSE_OUTLIERS: usize = 3;
+
+/// Maximum candidates expanded per package per pass before truncation, keeping ancestry expansion
+/// bounded on very large subpackage chains.
+const MAX_LAYER_CANDIDATES: usize = 64;
+
+/// Maximum upper-layer subpackages materialized in one `forbid-imports` list.
+const MAX_FORBID_LAYERS: usize = 32;
+
+/// Maximum SCC nodes visited per bounded reverse-BFS ancestor expansion.
+const MAX_ANCESTOR_VISITS: usize = 64;
+
+/// Maximum nodes visited while verifying that removing direct reverse edges breaks an SCC cycle.
+const MAX_CYCLE_VISITS: usize = 256;
 
 /// Propose `[[import-boundaries]]` candidates from the project's static subpackage import graph.
 pub(super) fn propose(
@@ -32,14 +46,27 @@ pub(super) fn propose(
     test_modules: &FxHashSet<&str>,
 ) -> Vec<Candidate> {
     let graph = ImportGraph::build(index.files.values(), decls);
-    // Group non-apart project modules by top-level package.
+    let existing = (!cfg.import_boundaries.is_empty())
+        .then(|| ImportPolicy::new(&cfg.import_boundaries, decls))
+        .flatten();
+    // Collect prefixes holding test/apart or unspellable modules so a wildcard `subpkg.*` never
+    // accidentally captures them (avoiding both unused `exclude` entries and unspellable leaks).
+    let mut unsafe_wildcard_prefixes: FxHashSet<String> = FxHashSet::default();
+    let mut mark_unsafe = |name: &str| {
+        unsafe_wildcard_prefixes.insert(name.to_owned());
+        for (dot, _) in name.match_indices('.') {
+            unsafe_wildcard_prefixes.insert(name[..dot].to_owned());
+        }
+    };
+    for &t in test_modules {
+        mark_unsafe(t);
+    }
+    // Group non-apart spellable project modules by top-level package.
     let mut by_root: BTreeMap<String, Vec<u32>> = BTreeMap::new();
     for id in 0..graph.module_count() {
-        if apart.contains(graph.path(id)) {
-            continue;
-        }
         let name = graph.name(ModuleRef::Project(id));
-        if !names_module_literally(name) {
+        if apart.contains(graph.path(id)) || !names_module_literally(name) {
+            mark_unsafe(name);
             continue;
         }
         let root = name.split('.').next().unwrap_or(name);
@@ -47,18 +74,31 @@ pub(super) fn propose(
     }
     let mut out = Vec::new();
     for (root, mod_ids) in by_root {
-        propose_for_package(&root, &mod_ids, &graph, index, cfg, test_modules, &mut out);
+        propose_for_package(
+            &root,
+            &mod_ids,
+            &graph,
+            index,
+            decls,
+            cfg,
+            existing.as_ref(),
+            &unsafe_wildcard_prefixes,
+            &mut out,
+        );
     }
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn propose_for_package(
     root: &str,
     mod_ids: &[u32],
     graph: &ImportGraph<'_>,
     index: &ProjectIndex,
+    decls: &ProjectDecls,
     cfg: &HekiConfig,
-    test_modules: &FxHashSet<&str>,
+    existing: Option<&ImportPolicy<'_>>,
+    unsafe_wildcard_prefixes: &FxHashSet<String>,
     out: &mut Vec<Candidate>,
 ) {
     // Identify real subpackages `root.sub` (those with at least one strict submodule `root.sub.*`).
@@ -89,7 +129,8 @@ fn propose_for_package(
             sub_modules[idx].push(id);
         }
     }
-    // Build directed subpackage edges from static runtime imports (default excludes TYPE_CHECKING).
+    // Build directed subpackage edges from definite static runtime imports (default excludes
+    // `TYPE_CHECKING`).
     let mut edge_pairs: BTreeMap<(usize, usize), BTreeSet<(String, String)>> = BTreeMap::new();
     let mut adj_sets: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); subpkgs.len()];
     for (&m, &from_sub) in &mod_to_sub {
@@ -121,37 +162,45 @@ fn propose_for_package(
             scc_of[node] = cid;
         }
     }
-    let mut scc_adj: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); sccs.len()];
-    for (u, nbrs) in adj.iter().enumerate() {
-        let cu = scc_of[u];
-        for &v in nbrs {
-            let cv = scc_of[v];
-            if cu != cv {
-                scc_adj[cu].insert(cv);
-            }
+    // Build reverse SCC edges (callee SCC -> direct caller SCCs) in O(V + E) so ancestry
+    // expansion runs only for top-ranked candidates under a deterministic budget.
+    let mut scc_rev_sets: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); sccs.len()];
+    let mut direct_in_edges: Vec<usize> = vec![0usize; sccs.len()];
+    for (&(u, v), pairs) in &edge_pairs {
+        let (cu, cv) = (scc_of[u], scc_of[v]);
+        if cu != cv {
+            scc_rev_sets[cv].insert(cu);
+            direct_in_edges[cv] += pairs.len();
         }
     }
-    // `tarjan_scc` yields reverse topological order (callees first), so reversing gives callers first.
-    let mut ancestors: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); sccs.len()];
-    for c in (0..sccs.len()).rev() {
-        let mine: Vec<usize> = ancestors[c].iter().copied().collect();
-        for &next in &scc_adj[c] {
-            ancestors[next].insert(c);
-            ancestors[next].extend(mine.iter().copied());
-        }
-    }
-    // Step A: clean acyclic layer boundaries (0 reverse edges).
-    for (cid, comp) in sccs.iter().enumerate() {
-        if ancestors[cid].is_empty() || comp.len() > MAX_SCC_LAYER || comp.len() >= subpkgs.len() {
+    let scc_rev: Vec<Vec<usize>> = scc_rev_sets
+        .into_iter()
+        .map(|s| s.into_iter().collect())
+        .collect();
+
+    // Step A: rank clean acyclic SCC candidates by direct-edge evidence before expanding ancestors.
+    let mut clean_ranked: Vec<(Reverse<usize>, Reverse<usize>, usize)> = sccs
+        .iter()
+        .enumerate()
+        .filter(|&(cid, comp)| {
+            !scc_rev[cid].is_empty() && comp.len() <= MAX_SCC_LAYER && comp.len() < subpkgs.len()
+        })
+        .map(|(cid, comp)| {
+            let guarded: usize = comp.iter().map(|&s| sub_modules[s].len()).sum();
+            let impact = direct_in_edges[cid].max(1) * guarded.max(1);
+            (Reverse(impact), Reverse(guarded), cid)
+        })
+        .collect();
+    clean_ranked.sort_unstable();
+    clean_ranked.truncate(MAX_LAYER_CANDIDATES);
+
+    for (_, _, cid) in clean_ranked {
+        let mut lower_subs: Vec<usize> = sccs[cid].clone();
+        lower_subs.sort_unstable();
+        let upper_subs = bounded_ancestors(cid, &scc_rev, &sccs);
+        if upper_subs.is_empty() {
             continue;
         }
-        let mut lower_subs: Vec<usize> = comp.clone();
-        lower_subs.sort_unstable();
-        let mut upper_subs: Vec<usize> = ancestors[cid]
-            .iter()
-            .flat_map(|&a| sccs[a].iter().copied())
-            .collect();
-        upper_subs.sort_unstable();
         if let Some(candidate) = build_candidate(
             &subpkgs,
             &sub_modules,
@@ -161,20 +210,32 @@ fn propose_for_package(
             &BTreeSet::new(),
             graph,
             index,
+            decls,
             cfg,
-            test_modules,
+            existing,
+            unsafe_wildcard_prefixes,
         ) {
             out.push(candidate);
         }
     }
+
     // Step B: near-clean layer boundaries inside multi-node SCCs (1–3 reverse-edge outliers).
+    // Pre-rank candidates by forward dominance before checking indirect reachability or expanding
+    // ancestors.
+    struct NearClean {
+        cid: usize,
+        node: usize,
+        upper_in_scc: Vec<usize>,
+        reverse_pairs: BTreeSet<(String, String)>,
+        rank: (Reverse<usize>, Reverse<usize>, usize),
+    }
+    let mut near_ranked: Vec<NearClean> = Vec::new();
     for (cid, comp) in sccs.iter().enumerate() {
         if comp.len() < 2 {
             continue;
         }
         let mut sorted_comp = comp.clone();
         sorted_comp.sort_unstable();
-        let comp_set: FxHashSet<usize> = sorted_comp.iter().copied().collect();
         for &v in &sorted_comp {
             let mut upper_in_scc: Vec<usize> = Vec::new();
             let mut forward_count = 0usize;
@@ -199,30 +260,88 @@ fn propose_for_package(
             {
                 continue;
             }
-            let upper_set: FxHashSet<usize> = upper_in_scc.iter().copied().collect();
-            if can_reach_without_direct_edges(v, &upper_set, &comp_set, &adj) {
-                continue;
+            let guarded = sub_modules[v].len();
+            near_ranked.push(NearClean {
+                cid,
+                node: v,
+                upper_in_scc,
+                reverse_pairs,
+                rank: (Reverse(forward_count * guarded.max(1)), Reverse(guarded), v),
+            });
+        }
+    }
+    near_ranked.sort_by_key(|n| n.rank);
+    near_ranked.truncate(MAX_LAYER_CANDIDATES);
+
+    for item in near_ranked {
+        let comp_set: FxHashSet<usize> = sccs[item.cid].iter().copied().collect();
+        let upper_set: FxHashSet<usize> = item.upper_in_scc.iter().copied().collect();
+        if can_reach_without_direct_edges(item.node, &upper_set, &comp_set, &adj) {
+            continue;
+        }
+        let mut upper_all: Vec<usize> = item.upper_in_scc;
+        for u in bounded_ancestors(item.cid, &scc_rev, &sccs) {
+            if upper_all.len() >= MAX_FORBID_LAYERS {
+                break;
             }
-            let mut upper_all: Vec<usize> = upper_in_scc;
-            upper_all.extend(ancestors[cid].iter().flat_map(|&a| sccs[a].iter().copied()));
-            upper_all.sort_unstable();
-            upper_all.dedup();
-            if let Some(candidate) = build_candidate(
-                &subpkgs,
-                &sub_modules,
-                &[v],
-                &upper_all,
-                &edge_pairs,
-                &reverse_pairs,
-                graph,
-                index,
-                cfg,
-                test_modules,
-            ) {
-                out.push(candidate);
+            if !upper_all.contains(&u) {
+                upper_all.push(u);
+            }
+        }
+        upper_all.sort_unstable();
+        if let Some(candidate) = build_candidate(
+            &subpkgs,
+            &sub_modules,
+            &[item.node],
+            &upper_all,
+            &edge_pairs,
+            &item.reverse_pairs,
+            graph,
+            index,
+            decls,
+            cfg,
+            existing,
+            unsafe_wildcard_prefixes,
+        ) {
+            out.push(candidate);
+        }
+    }
+}
+
+/// Bounded reverse BFS over `scc_rev` starting from `start_cid`, collecting at most
+/// [`MAX_FORBID_LAYERS`] upper-layer subpackage ids while visiting at most
+/// [`MAX_ANCESTOR_VISITS`] SCC nodes.
+fn bounded_ancestors(start_cid: usize, scc_rev: &[Vec<usize>], sccs: &[Vec<usize>]) -> Vec<usize> {
+    let mut visited: FxHashSet<usize> = FxHashSet::default();
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    visited.insert(start_cid);
+    for &caller in &scc_rev[start_cid] {
+        if visited.insert(caller) {
+            queue.push_back(caller);
+        }
+    }
+    let mut upper: Vec<usize> = Vec::new();
+    let mut visits = 0usize;
+    while let Some(cid) = queue.pop_front() {
+        visits += 1;
+        for &sub in &sccs[cid] {
+            if upper.len() >= MAX_FORBID_LAYERS {
+                break;
+            }
+            upper.push(sub);
+        }
+        if upper.len() >= MAX_FORBID_LAYERS || visits >= MAX_ANCESTOR_VISITS {
+            break;
+        }
+        for &caller in &scc_rev[cid] {
+            if visited.insert(caller) {
+                queue.push_back(caller);
             }
         }
     }
+    upper.sort_unstable();
+    upper.dedup();
+    upper
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -235,40 +354,104 @@ fn build_candidate(
     reverse_pairs: &BTreeSet<(String, String)>,
     graph: &ImportGraph<'_>,
     index: &ProjectIndex,
+    decls: &ProjectDecls,
     cfg: &HekiConfig,
-    test_modules: &FxHashSet<&str>,
+    existing: Option<&ImportPolicy<'_>>,
+    unsafe_wildcard_prefixes: &FxHashSet<String>,
 ) -> Option<Candidate> {
-    let importers: Vec<String> = lower_subs
-        .iter()
-        .map(|&s| format!("{}.*", subpkgs[s]))
-        .collect();
-    let forbid_imports: Vec<String> = upper_subs
-        .iter()
-        .map(|&s| format!("{}.*", subpkgs[s]))
-        .collect();
-    if already_declared(cfg, &importers, &forbid_imports) {
-        return None;
-    }
-    let mut exclude: Vec<ImportExclusion> = Vec::new();
-    let mut test_excludes: Vec<&str> = Vec::new();
+    // Emit `subpkg.*` when no test/apart or unspellable module sits under `subpkg`; otherwise
+    // list the positive production modules explicitly so no test `exclude` entries are needed
+    // (satisfying `unused-allowances = "error"`) and unspellable test files never leak in.
+    let mut importers: Vec<String> = Vec::new();
+    let mut lower_mod_names: Vec<&str> = Vec::new();
     for &s in lower_subs {
-        let prefix = format!("{}.", subpkgs[s]);
-        for &t in test_modules {
-            if (t == subpkgs[s] || t.starts_with(&prefix)) && names_module_literally(t) {
-                test_excludes.push(t);
-            }
+        let mut names: Vec<&str> = sub_modules[s]
+            .iter()
+            .filter_map(|&m| {
+                let name = graph.name(ModuleRef::Project(m));
+                if unsafe_wildcard_prefixes.contains(&subpkgs[s])
+                    && graph.path(m).file_name().and_then(|f| f.to_str()) == Some("__init__.py")
+                    && index
+                        .files
+                        .get(graph.path(m))
+                        .is_some_and(crate::unmatched::holds_no_code)
+                {
+                    return None;
+                }
+                Some(name)
+            })
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        if names.is_empty() {
+            continue;
+        }
+        lower_mod_names.extend(names.iter().copied());
+        if unsafe_wildcard_prefixes.contains(&subpkgs[s]) {
+            importers.extend(names.into_iter().map(str::to_owned));
+        } else {
+            importers.push(format!("{}.*", subpkgs[s]));
         }
     }
-    test_excludes.sort_unstable();
-    test_excludes.dedup();
-    for t in test_excludes {
-        exclude.push(ImportExclusion::Importers(t.to_owned()));
+    if importers.is_empty() || lower_mod_names.is_empty() {
+        return None;
     }
+
+    let mut exclude: Vec<ImportExclusion> = Vec::new();
     let mut outliers = Vec::new();
     for (imp_from, imp_to) in reverse_pairs {
         exclude.push(pair_exclusion(imp_from, imp_to));
         outliers.push(format!("{imp_from} -> {imp_to}"));
     }
+
+    // Representative module name for each upper subpackage, for evaluating real policy semantics.
+    let upper_rep = |u: usize| -> &str {
+        sub_modules[u]
+            .first()
+            .map_or(subpkgs[u].as_str(), |&m| graph.name(ModuleRef::Project(m)))
+    };
+    let candidate_rule = |uppers: &[usize]| ImportBoundaryRule {
+        importers: Some(importers.clone()),
+        exclude: exclude.clone(),
+        forbid_imports: uppers
+            .iter()
+            .map(|&s| format!("{}.*", subpkgs[s]))
+            .collect(),
+        ..ImportBoundaryRule::default()
+    };
+
+    // Filter out upper subpackages neutralized by inherited `import-boundaries-defaults`
+    // (e.g., `allow-imports = ["<project>"]`).
+    let probe_rule = with_defaults(
+        &candidate_rule(upper_subs),
+        cfg.import_boundaries_defaults.as_ref(),
+    );
+    let effective_policy = ImportPolicy::new(std::slice::from_ref(&probe_rule), decls)?;
+    let effective_uppers: Vec<usize> = upper_subs
+        .iter()
+        .copied()
+        .filter(|&u| {
+            let target = upper_rep(u);
+            lower_mod_names.iter().any(|&imp| {
+                !reverse_pairs
+                    .iter()
+                    .any(|(f, t)| f == imp && (t == target || t.starts_with(&subpkgs[u])))
+                    && effective_policy.forbids(imp, target)
+            })
+        })
+        .collect();
+    if effective_uppers.is_empty() {
+        return None;
+    }
+
+    // Check actual allow/forbid/exclude coverage against existing `[[import-boundaries]]`.
+    if let Some(existing) = existing {
+        let upper_reps: Vec<&str> = effective_uppers.iter().map(|&u| upper_rep(u)).collect();
+        if existing.already_covers(&lower_mod_names, &upper_reps) {
+            return None;
+        }
+    }
+
     let mut guarded_modules = BTreeSet::new();
     let mut guarded_functions = BTreeSet::new();
     for &s in lower_subs {
@@ -284,7 +467,7 @@ fn build_candidate(
         }
     }
     let mut audience = BTreeSet::new();
-    for &u in upper_subs {
+    for &u in &effective_uppers {
         for &l in lower_subs {
             if let Some(pairs) = edge_pairs.get(&(u, l)) {
                 for (from_mod, _) in pairs {
@@ -301,12 +484,7 @@ fn build_candidate(
     let name = format!("{shown} layer boundary");
     let impact = audience.len().max(1) * guarded_modules.len().max(1);
     Some(Candidate {
-        entry: Entry::Import(ImportBoundaryRule {
-            importers: Some(importers),
-            exclude,
-            forbid_imports,
-            ..ImportBoundaryRule::default()
-        }),
+        entry: Entry::Import(candidate_rule(&effective_uppers)),
         shown,
         name: name.clone(),
         full_name: name,
@@ -331,7 +509,9 @@ fn build_candidate(
     })
 }
 
-/// Record directed subpackage edges from `from_sub` to any other subpackage referenced by `target`.
+/// Record directed subpackage edges from `from_sub` to any other subpackage definitely loaded by
+/// `target`. Ambiguous submodules of `Target::PackageOrSubmodule` are not treated as definite
+/// edges because `from pkg import attr` may bind a module attribute rather than loading `pkg.attr`.
 #[allow(clippy::too_many_arguments)]
 fn record_target_edges(
     graph: &ImportGraph<'_>,
@@ -359,10 +539,9 @@ fn record_target_edges(
         Target::Module(ModuleRef::Project(t)) => add_module(graph.name(ModuleRef::Project(*t))),
         Target::PackageOrSubmodule {
             package: ModuleRef::Project(p),
-            submodule,
+            ..
         } => {
             add_module(graph.name(ModuleRef::Project(*p)));
-            add_module(submodule);
         }
         Target::AnyOf(parts) => {
             for part in parts {
@@ -376,17 +555,22 @@ fn record_target_edges(
 }
 
 /// Whether `start` can reach any node in `targets` inside `allowed`, ignoring direct edges from
-/// `start` into `targets`.
+/// `start` into `targets`. Conservatively returns `true` if the bounded walk budget is reached.
 fn can_reach_without_direct_edges(
     start: usize,
     targets: &FxHashSet<usize>,
     allowed: &FxHashSet<usize>,
     adj: &[Vec<usize>],
 ) -> bool {
-    let mut seen = vec![false; adj.len()];
+    let mut seen: FxHashSet<usize> = FxHashSet::default();
     let mut stack = vec![start];
-    seen[start] = true;
+    seen.insert(start);
+    let mut visits = 0usize;
     while let Some(node) = stack.pop() {
+        visits += 1;
+        if visits > MAX_CYCLE_VISITS {
+            return true;
+        }
         for &next in &adj[node] {
             if !allowed.contains(&next) {
                 continue;
@@ -397,39 +581,12 @@ fn can_reach_without_direct_edges(
             if targets.contains(&next) {
                 return true;
             }
-            if !seen[next] {
-                seen[next] = true;
+            if seen.insert(next) {
                 stack.push(next);
             }
         }
     }
     false
-}
-
-/// Whether `cfg.import_boundaries` already declares a contract covering `importers` and `forbid`.
-fn already_declared(cfg: &HekiConfig, importers: &[String], forbid: &[String]) -> bool {
-    cfg.import_boundaries.iter().any(|rule| {
-        let covers_importers = match &rule.importers {
-            None => true,
-            Some(list) => importers
-                .iter()
-                .all(|imp| list.iter().any(|p| p == imp || pattern_covers(p, imp))),
-        };
-        let covers_forbid = !rule.allow_imports.is_empty()
-            || forbid.iter().all(|f| {
-                rule.forbid_imports
-                    .iter()
-                    .any(|p| p == f || pattern_covers(p, f))
-            });
-        covers_importers && covers_forbid
-    })
-}
-
-fn pattern_covers(existing: &str, proposed: &str) -> bool {
-    existing.strip_suffix(".*").is_some_and(|prefix| {
-        let bare = proposed.strip_suffix(".*").unwrap_or(proposed);
-        bare == prefix || bare.starts_with(&format!("{prefix}."))
-    })
 }
 
 /// Construct an `ImportExclusion::Pair` table cleanly via `heki_env`'s own deserializer.
@@ -543,8 +700,6 @@ mod tests {
         );
         assert_eq!(second_level_under("app", "app.domain"), Some("app.domain"));
         assert_eq!(second_level_under("app", "app"), None);
-        assert!(pattern_covers("app.*", "app.domain.*"));
-        assert!(!pattern_covers("app.web.*", "app.domain.*"));
     }
 
     #[test]
@@ -562,23 +717,15 @@ mod tests {
     }
 
     #[test]
-    fn already_declared_matches_existing_import_boundaries() {
-        let mut cfg = HekiConfig::default();
-        cfg.import_boundaries.push(ImportBoundaryRule {
-            name: "existing".into(),
-            importers: Some(vec!["app.domain.*".into()]),
-            forbid_imports: vec!["app.web.*".into()],
-            ..ImportBoundaryRule::default()
-        });
-        assert!(already_declared(
-            &cfg,
-            &["app.domain.*".into()],
-            &["app.web.*".into()]
-        ));
-        assert!(!already_declared(
-            &cfg,
-            &["app.utils.*".into()],
-            &["app.web.*".into()]
-        ));
+    fn bounded_ancestors_caps_long_chain() {
+        let n = 100;
+        let sccs: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
+        let mut scc_rev: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (i, callers) in scc_rev.iter_mut().enumerate().take(n).skip(1) {
+            callers.push(i - 1);
+        }
+        let upper = bounded_ancestors(n - 1, &scc_rev, &sccs);
+        assert_eq!(upper.len(), MAX_FORBID_LAYERS);
+        assert!(upper.contains(&(n - 2)));
     }
 }

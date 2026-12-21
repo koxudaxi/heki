@@ -212,7 +212,13 @@ def test_a_pin_in_a_page_the_release_does_not_rewrite_fails(monkeypatch) -> None
     ]
 
 
-def rare_rule(code: str = "EFF120", consequence: str = "bug", reports: int = 4, bugs: int | None = None) -> dict:
+def rare_rule(
+    code: str = "EFF120",
+    consequence: str = "bug",
+    reports: int = 4,
+    bugs: int | None = None,
+    activation: str = "default",
+) -> dict:
     certified = {
         "rule": code,
         "release": "0.3.1",
@@ -224,7 +230,8 @@ def rare_rule(code: str = "EFF120", consequence: str = "bug", reports: int = 4, 
     return {
         "code": code,
         "certainty": "exact",
-        "default_enabled": True,
+        "default_enabled": activation == "default",
+        "activation": activation,
         "consequence": consequence,
         "certification": certified,
     }
@@ -246,11 +253,11 @@ def test_a_rule_with_ten_reports_is_judged_on_its_harm_share_instead() -> None:
 
 
 def test_a_rule_outside_the_default_set_or_not_exact_needs_no_real_bugs() -> None:
-    opt_in = rare_rule()
-    opt_in["default_enabled"] = False
+    opt_in = rare_rule(activation="opt-in")
+    contract = rare_rule(code="IMP201", activation="contract")
     heuristic = rare_rule()
     heuristic["certainty"] = "heuristic"
-    assert build_docs.rare_failures_without_real_bugs([opt_in, heuristic]) == []
+    assert build_docs.rare_failures_without_real_bugs([opt_in, contract, heuristic]) == []
 
 
 def test_the_exemptions_are_minor_bugs_and_rules_certified_before_the_path() -> None:

@@ -29,7 +29,9 @@
 //!   the claims, and the oracle's strips stay as they are.
 
 mod imp_boundaries;
-pub use imp_boundaries::{BREAKS_THE_CONTRACT, JUDGED_IMPORTER, MODULE_LOADED};
+pub use imp_boundaries::{
+    AMBIGUOUS_MODULE_READ, BREAKS_THE_CONTRACT, JUDGED_IMPORTER, MODULE_LOADED,
+};
 
 use heki_diagnostics::{Axis, Certainty, OpenCondition, OpenPremise, OpenRecord, RelatedLocation};
 use heki_soundness::ObligationKind;
@@ -1778,6 +1780,7 @@ pub const CAUSES: &[&OpenCause] = &[
     &TEST_MODULE,
     &MAY_LOAD_DYNAMICALLY,
     &NO_LOCK,
+    &AMBIGUOUS_MODULE_READ,
 ];
 
 /// The cause `id` of the premise named `premise`.

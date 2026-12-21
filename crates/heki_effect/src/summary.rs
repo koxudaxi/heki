@@ -6859,45 +6859,6 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// Record `inst` when its value is a project module it reaches without importing it
-    /// ([`AccessKind::ModuleRead`]): an attribute (`pkg._impl`, `pkg.helpers.impl` holding
-    /// it), a subscript, or a call giving the module (`getattr(pkg, "_impl")`), and an import
-    /// of a name holding another module than the one it names (`from pkg.helpers import
-    /// impl`). `sys.modules["m"]` reaches any module heki can name. A call importing a module
-    /// by name is an import ([`Self::import_by_name`]), and a load of a name or a copy reaches
-    /// nothing: the import or the read binding it does.
-    fn module_read(&mut self, inst: &InstKind, span: Span) {
-        let held = |v: VarId| self.val(v).map(Val::closed);
-        let Some(Val::Ref(module)) = inst.dst().and_then(held) else {
-            return;
-        };
-        let project = self.cx.project;
-        let of_project = || matches!(project.symbol(module), resolver::Symbol::Module);
-        let reached = match inst {
-            InstKind::SubscriptLoad { obj, .. } if matches!(held(*obj), Some(Val::Ref(h)) if h == "sys.modules") => {
-                true
-            }
-            InstKind::Import { .. } => {
-                self.cx
-                    .import_target(span)
-                    .is_some_and(|named| named != module)
-                    && of_project()
-            }
-            InstKind::AttrLoad { .. } | InstKind::SubscriptLoad { .. } => of_project(),
-            // A call that recorded an import site of its own (`Self::import_by_name`) is that
-            // import, which its report already counts.
-            InstKind::Call { .. } | InstKind::MethodCall { .. } => {
-                !self.imports.last().is_some_and(|site| site.span == span) && of_project()
-            }
-            _ => false,
-        };
-        if reached {
-            let timing = AccessKind::ModuleRead(self.timing_at(span));
-            let read = ExternalAccess::new(timing, module.clone(), span);
-            self.external.push(read);
-        }
-    }
-
     /// Record the access `kind` of `name` of the project module `module`'s namespace when a
     /// contract names it ([`AccessKind::NamespaceRead`], [`AccessKind::NamespaceWrite`]).
     fn namespace_access(&mut self, module: &str, name: &str, kind: AccessKind, span: Span) {

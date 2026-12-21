@@ -1690,7 +1690,78 @@ def imp104(rng, strip):
     return ImportProgram(files, "app.report", fails_at=fails_at, source_root=src, builds=builds)
 
 
-IMPORT_BUILDERS = {"IMP102": imp102, "IMP104": imp104}
+IMP201_WAYS = {
+    "Judged importer": ["outside-importers", "excluded-importer"],
+    "Module loaded": ["dynamic-name", "unpacked-level", "ambiguous-module-read"],
+    "Breaks the contract": ["allowed-target", "excluded-pair", "type-checking"],
+}
+
+
+def imp201(rng, strip):
+    """A layered package `app` (`app.core` must not import `app.web`) where `app.core.models`
+    imports `app.web.views`, or with one premise of `IMP201` stripped."""
+    way = rng.choice(IMP201_WAYS[strip]) if strip else None
+    files = {
+        "app/__init__.py": "",
+        "app/core/__init__.py": "",
+        "app/web/__init__.py": "",
+        "app/web/views.py": "VALUE = 1\n",
+    }
+    importers = '["app.core.*"]'
+    forbid = '["app.web.*"]'
+    extra = []
+    if way == "outside-importers":
+        importers = '["app.other.*"]'
+    elif way == "excluded-importer":
+        extra.append('exclude = ["app.core.models"]')
+    elif way == "allowed-target":
+        extra.append('allow-imports = ["app.web.views"]')
+    elif way == "excluded-pair":
+        extra.append('exclude = [{ importer = "app.core.models", imported = "app.web.views" }]')
+    elif way == "ambiguous-module-read":
+        extra.append('module-reads = "report"')
+    elif way == "unpacked-level":
+        forbid = '["views"]'
+        files["views.py"] = "VALUE = 2\n"
+        files["app/core/views.py"] = "VALUE = 3\n"
+
+    if way == "dynamic-name":
+        models = _module(
+            ["import importlib", "import os"],
+            ['MOD = importlib.import_module(os.environ.get("APP_WEB", "json"))'],
+        )
+    elif way == "unpacked-level":
+        models = _module(['MOD = __import__("views", globals(), **{"level": 1})'])
+    elif way == "ambiguous-module-read":
+        models = _module(
+            ["from typing import TYPE_CHECKING", "import app as obj"],
+            block("class Other:", ["web = 42"]),
+            block("if not TYPE_CHECKING:", ["obj = Other()"]),
+            block("def read():", ["return obj.web"]),
+        )
+    elif way == "type-checking":
+        models = _module(
+            ["from typing import TYPE_CHECKING"],
+            block("if TYPE_CHECKING:", ["import app.web.views"]),
+        )
+    else:
+        statement = rng.choice(["import app.web.views", "from app.web import views"])
+        models = _module([statement])
+    files["app/core/models.py"] = models
+    contract = [
+        "",
+        "[[import-boundaries]]",
+        'name = "core layer"',
+        f"importers = {importers}",
+        f"forbid-imports = {forbid}",
+        *extra,
+        "",
+    ]
+    files["heki.toml"] = "\n".join(contract)
+    return ImportProgram(files, "app.core.models", roots=[""], fails_at=None)
+
+
+IMPORT_BUILDERS = {"IMP102": imp102, "IMP104": imp104, "IMP201": imp201}
 
 # The rules whose programs the oracle makes only when `--table-rules` names them: they run
 # each program in fresh interpreters, and `IMP104` builds a wheel with the project's backend.
@@ -1769,6 +1840,7 @@ STRIPS = {
     ],
     "IMP102": list(IMP102_WAYS),
     "IMP104": list(IMP104_WAYS),
+    "IMP201": list(IMP201_WAYS),
 }
 
 
@@ -1814,7 +1886,8 @@ def generate(seed, table):
     if code in IMPORT_BUILDERS:
         program = IMPORT_BUILDERS[code](rng, strip)
         files = dict(program.files)
-        files["heki.toml"] = HEKI_TOML.format(rules=f'"{code}"')
+        extra_toml = files.pop("heki.toml", "")
+        files["heki.toml"] = HEKI_TOML.format(rules=f'"{code}"') + extra_toml
         project = Project(seed, files, [], [f"table:{code}"])
         project.premise = {"rule": code, "stripped": strip, "premises": premises}
         project.imports = program.run()
