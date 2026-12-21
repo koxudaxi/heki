@@ -1,18 +1,23 @@
 {
   "$defs": {
     "BaselineKey": {
+      "additionalProperties": false,
       "description": "Line-number-independent Ratchet baseline key.\nThe key of a group report ([`Diagnostic::group`]) names no file or function (both are\nempty): its `target` lists the modules of the group.",
       "properties": {
         "path": {
+          "description": "Relative to the project root, with forward slashes; empty for a group report.",
           "type": "string"
         },
         "qualname": {
+          "description": "Qualified name of the function or cached property; empty for a group report.",
           "type": "string"
         },
         "rule_code": {
+          "description": "Code of the rule whose report the key counts.",
           "type": "string"
         },
         "target": {
+          "description": "Target the baseline counts the report under: for a contract report, what its code reaches,\nor for a group report, the modules of the group.",
           "type": "string"
         }
       },

@@ -562,3 +562,50 @@ fn a_recorded_contract_adds_only_its_own_findings() {
     );
     assert_eq!(p.check(&[]).0, 0);
 }
+
+/// `--accept-moves` finds an exact group pairing across multi-site and single-site moves even when
+/// key order puts a single-site move ahead of a multi-site move.
+#[test]
+fn accepted_moves_pair_multi_site_and_single_site_regressions_across_groups() {
+    let p = shop("baseline_moves_exact_pairing", "");
+    let entry = |path: &str, function: &str, count: u32, group: &str| {
+        let count_field = if count == 1 {
+            String::new()
+        } else {
+            format!("count = {count}, ")
+        };
+        format!(
+            "  {{ rule_code = \"MUT201\", path = \"{path}\", qualname = \"{function}\", \
+             target = \"shop.models.Order.status\", {count_field}heuristic = {count}, \
+             contracts = [\"order-status\"], group = \"{group}\" }},\n"
+        )
+    };
+    p.write(
+        "base.toml",
+        &format!(
+            "version = 8\ngroups = [\n  {{ name = \"batch\", reason = \"batch migration\" }},\n  \
+             {{ name = \"legacy\", reason = \"cancelled before the store\" }},\n]\nentries = [\n{}{}]\n",
+            entry("shop/a_old.py", "old_two", 2, "batch"),
+            entry("shop/b_old.py", "old_one", 1, "legacy"),
+        ),
+    );
+    std::fs::remove_file(p.dir.join("shop/views.py")).unwrap();
+    p.write(
+        "shop/a_new.py",
+        "from shop.models import Order\n\n\ndef single_move(order: Order) -> None:\n    order.status = \"cancelled\"\n",
+    )
+    .write(
+        "shop/z_new.py",
+        "from shop.models import Order\n\n\ndef pair_move(order: Order, other: Order) -> None:\n    order.status = \"cancelled\"\n    other.status = \"cancelled\"\n",
+    );
+    let (code, _, stderr) = p.check(&["--update-baseline", "--accept-moves"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        grouped(&p),
+        [
+            "shop/a_new.py single_move shop.models.Order.status legacy",
+            "shop/z_new.py pair_move shop.models.Order.status batch",
+        ]
+    );
+    assert_eq!(p.check(&[]).0, 0);
+}

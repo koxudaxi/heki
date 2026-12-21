@@ -2,6 +2,7 @@
 //! and line-number-independent Ratchet baselines.
 
 mod fix;
+mod moves;
 pub mod stored;
 mod style;
 mod suppression;
@@ -17,7 +18,7 @@ use heki_ast::text::{KeyText, Sources, Text};
 use heki_ast::{Place, Span};
 use heki_env::Severity;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use style::paint;
@@ -1288,10 +1289,16 @@ pub fn sarif(
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, schemars::JsonSchema,
 )]
+#[schemars(deny_unknown_fields)]
 pub struct BaselineKey {
+    /// Relative to the project root, with forward slashes; empty for a group report.
     pub path: String,
+    /// Qualified name of the function or cached property; empty for a group report.
     pub qualname: String,
+    /// Code of the rule whose report the key counts.
     pub rule_code: String,
+    /// Target the baseline counts the report under: for a contract report, what its code reaches,
+    /// or for a group report, the modules of the group.
     pub target: String,
 }
 
@@ -3122,10 +3129,9 @@ impl RatchetBaseline {
     /// function renamed, a file moved), one site for one, exact sites first where a report needs
     /// exact ones. The written key keeps one group ([`Self::entries_of`]), so a report key takes
     /// sites only from entries of one group: that of the entry that already supplies it, its own
-    /// or one of its family in `current` ([`Self::suppliers`]), else that of the first entry in
-    /// key order. Entries and reports go in key order. Only the moves of the reports they bring
-    /// within their allowance are returned: another report keeps its regression. Group entries
-    /// never move. Each entry and report is passed once, so the cost grows with their number.
+    /// or one of its family in `current` ([`Self::suppliers`]), else any one group whose spare
+    /// sites cover it. Only the moves of the reports they bring within their allowance are
+    /// returned: another report keeps its regression. Group entries never move.
     pub fn moves(
         &self,
         cmp: &RatchetComparison,
@@ -3133,74 +3139,7 @@ impl RatchetBaseline {
         gives: &dyn Fn(&BaselineKey) -> bool,
         takes: &dyn Fn(&BaselineKey) -> bool,
     ) -> Vec<Move> {
-        type Spare<'a> = BTreeMap<Option<&'a String>, VecDeque<(&'a BaselineKey, Tally)>>;
-        let group = |key: &BaselineKey| self.groups.of.get(key);
-        let mut spare: BTreeMap<(&str, &str), Spare> = BTreeMap::new();
-        for e in (cmp.stale_entries.iter()).filter(|e| !e.key.is_group() && gives(&e.key)) {
-            let count = e.allowed.count.saturating_sub(e.found.count);
-            let exact = (e.allowed.exact().saturating_sub(e.found.exact())).min(count);
-            if count > 0 {
-                let left = Tally {
-                    count,
-                    heuristic: count - exact,
-                };
-                let of_target = spare.entry((&e.key.rule_code, &e.key.target)).or_default();
-                (of_target.entry(group(&e.key)).or_default()).push_back((&e.key, left));
-            }
-        }
-        let supplier = self.suppliers(current);
-        let mut out = Vec::new();
-        for r in (cmp.regressions.iter()).filter(|r| !r.key.is_group() && takes(&r.key)) {
-            let Some(of_target) = spare.get_mut(&(r.key.rule_code.as_str(), r.key.target.as_str()))
-            else {
-                continue;
-            };
-            let supplied = match self.counts.contains_key(&r.key) {
-                true => Some(&r.key),
-                false => supplier.get(&r.key),
-            };
-            let first = || {
-                of_target
-                    .iter()
-                    .filter_map(|(g, e)| Some((e.front()?.0, *g)))
-                    .min()
-            };
-            let Some(entries) = (match supplied {
-                Some(key) => of_target.get_mut(&group(key)),
-                None => first().and_then(|(_, g)| of_target.get_mut(&g)),
-            }) else {
-                continue;
-            };
-            let mut count = r.found.count.saturating_sub(r.allowed.count);
-            let mut exact = r.found.exact().saturating_sub(r.allowed.exact());
-            let mut given = Vec::new();
-            while let Some((entry, left)) = entries.front_mut().filter(|_| count > 0) {
-                let sites = count.min(left.count);
-                // Heuristic allowances go first where the report needs no more exact sites.
-                let exact_sites =
-                    (exact.min(sites).max(sites.saturating_sub(left.heuristic))).min(left.exact());
-                let moved = Tally {
-                    count: sites,
-                    heuristic: sites - exact_sites,
-                };
-                given.push(Move {
-                    entry: BaselineKey::clone(entry),
-                    key: r.key.clone(),
-                    sites: moved,
-                });
-                count -= sites;
-                exact = exact.saturating_sub(exact_sites);
-                left.count -= sites;
-                left.heuristic -= moved.heuristic;
-                if left.count == 0 {
-                    entries.pop_front();
-                }
-            }
-            if count == 0 && exact == 0 {
-                out.extend(given);
-            }
-        }
-        out
+        moves::plan(self, cmp, &self.suppliers(current), gives, takes)
     }
 
     /// What an upgrade to `out` changed of this baseline's entries, the written keys `entries`

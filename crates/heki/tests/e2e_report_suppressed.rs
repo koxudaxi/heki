@@ -76,6 +76,13 @@ fn a_heki_ignore_that_hid_a_report_is_listed_and_the_run_passes() {
         json!({
             "schema_version": 1,
             "suppressed": [{
+                "key": {
+                    "path": "a.py",
+                    "qualname": "f",
+                    "rule_code": "EFF101",
+                    "target": "time.sleep",
+                },
+                "sites": 1,
                 "code": "EFF101",
                 "file": "a.py",
                 "function": "f",
@@ -211,4 +218,105 @@ fn a_baseline_changes_nothing_in_it() {
     assert_eq!(code, 1);
     assert_eq!(with, without);
     assert_eq!(listed(&with).len(), 4);
+}
+
+#[test]
+fn multi_site_suppressed_report_records_its_site_count() {
+    let p = Project::new("rs_multi_site");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.read-owners]]\nname = \"readers\"\n\
+         targets = [\"Model.value\"]\nallowed-readers = [\"app.Store.*\"]\n",
+    )
+    .write(
+        "app.py",
+        "class Model:\n    def __init__(self) -> None:\n        self.value = 0\n\n\n\
+         def _peek(m: Model) -> int:\n    return m.value + m.value\n\n\n\
+         def run(m: Model) -> int:\n    return _peek(m)  # heki: ignore[MUT203]\n",
+    );
+    let (code, doc) = report(&p, &["--select", "MUT203"]);
+    assert_eq!(code, 0);
+    let entries = doc["suppressed"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{doc}");
+    assert_eq!(entries[0]["sites"], 2, "{doc}");
+    assert_eq!(
+        entries[0]["key"],
+        json!({
+            "path": "app.py",
+            "qualname": "run",
+            "rule_code": "MUT203",
+            "target": "app.Model.value",
+        })
+    );
+}
+
+#[test]
+fn group_rule_suppressed_report_uses_empty_key_path_and_display_file() {
+    let p = Project::new("rs_group_rule");
+    // `IMP101` reports at the import in `b.py` that closes the cycle back to `a`.
+    p.write("a.py", "from b import g\n\n\ndef f():\n    return g\n")
+        .write(
+            "b.py",
+            "from a import f  # heki: ignore[IMP101]\n\n\ndef g():\n    return f\n",
+        );
+    let (code, doc) = report(&p, &["--select", "IMP101"]);
+    assert_eq!(code, 0);
+    let entries = doc["suppressed"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{doc}");
+    assert_eq!(
+        entries[0]["key"],
+        json!({
+            "path": "",
+            "qualname": "",
+            "rule_code": "IMP101",
+            "target": "a, b",
+        })
+    );
+    assert_eq!(entries[0]["sites"], 1);
+    assert_eq!(entries[0]["file"], "b.py");
+    assert_eq!(entries[0]["function"], Value::Null);
+    assert_eq!(entries[0]["code"], "IMP101");
+    assert_eq!(entries[0]["target"], "a, b");
+}
+
+#[test]
+fn zero_site_duplicate_reached_entry_is_omitted() {
+    let p = Project::new("rs_zero_site");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"store-items\"\n\
+         targets = [\"pkg.store.Store._items\"]\nallowed-writers = [\"pkg.store.Store.*\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"store-private\"\n\
+         targets = [{ classes = \"pkg.store.Store\", attributes = \"_[!_]*\" }]\n\
+         allowed-writers = [\"pkg.store.Store.*\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/store.py",
+        "class Store:\n    def __init__(self) -> None:\n        self._items: list[str] = []\n        self._count = 0\n",
+    )
+    .write(
+        "pkg/app.py",
+        "from pkg.store import Store\n\n\n\
+         def _reset(store: Store) -> None:\n    store._items = []\n    store._count = 0\n\n\n\
+         def clear(store: Store) -> None:\n    _reset(store)  # heki: ignore[MUT201]\n",
+    );
+    let (code, doc) = report(&p, &[]);
+    assert_eq!(code, 0);
+    let entries = doc["suppressed"].as_array().unwrap();
+    let targets: Vec<(&str, u64)> = entries
+        .iter()
+        .map(|e| {
+            (
+                e["key"]["target"].as_str().unwrap(),
+                e["sites"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        [("pkg.store.Store._count", 1), ("pkg.store.Store._items", 1),],
+        "{doc}"
+    );
 }

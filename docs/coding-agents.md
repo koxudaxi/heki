@@ -545,7 +545,7 @@ against them. Replace `app` with your package.
               TARGET: py312   # your project's target version
             run: |
               git worktree add ../base "origin/$BASE"
-              keys() { jq -r '.suppressed[] | [.file, .function, .code, .target] | @tsv' "$1" | sort; }
+              keys() { jq -r '.suppressed[] | .key as $k | range(.sites) | [$k.path, $k.qualname, $k.rule_code, $k.target] | @tsv' "$1" | sort; }
               uvx heki==0.35.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
               (cd ../base && uvx heki==0.35.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
               new=$(diff <(keys "$RUNNER_TEMP/base.json") <(keys "$RUNNER_TEMP/head.json") | grep '^>' || true)

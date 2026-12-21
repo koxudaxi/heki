@@ -142,7 +142,7 @@ fn every_tool_s_comment_is_reported_and_an_allow_table_of_the_tool_allows_it() {
         message(14),
         (
             "`# heki: ignore[EFF101]` suppresses heki rules inline",
-            "move the exception to the baseline: remove the comment and run `heki check --update-baseline`"
+            "fix what heki reports, or ask a maintainer to allow this comment in `lint.inline-suppressions`"
         )
     );
     assert!(all.iter().all(|d| d["rule_slug"] == "inline-suppressions"
@@ -933,7 +933,7 @@ codes = [\"Import-Untyped\"]
     );
     assert_eq!(
         left[1]["help"],
-        "move the exception to the baseline: remove the comment and run `heki check --update-baseline`"
+        "fix what heki reports, or ask a maintainer to allow this comment in `lint.inline-suppressions`"
     );
     let bandit =
         "[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"bandit\"]\ncodes = [\"b101\"]\n";
@@ -1280,5 +1280,30 @@ fn configuration_errors_name_the_key_and_what_it_takes() {
             stderr.contains("https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions"),
             "{table}: {stderr}"
         );
+    }
+}
+
+#[test]
+fn heki_inline_suppression_help_never_suggests_update_baseline() {
+    let source = "import time\n\n\nasync def handler():\n    time.sleep(1)  # heki: ignore[EFF101]\n    time.sleep(2)  # noqa\n";
+    for lint in [
+        "inline-suppressions = \"report\"\n",
+        "[tool.heki.lint.inline-suppressions]\ndeny = \"all\"\n",
+        "[tool.heki.lint.inline-suppressions]\ndeny = [\"heki\"]\n",
+    ] {
+        let p = project(
+            "inline_no_update_baseline_help",
+            lint,
+            &[("pkg/a.py", source)],
+        );
+        let found = reports(&p);
+        assert!(!found.is_empty(), "{lint}");
+        for d in &found {
+            let help = d["help"].as_str().unwrap();
+            assert!(
+                !help.contains("--update-baseline"),
+                "{lint}: help suggested `--update-baseline`: {help}"
+            );
+        }
     }
 }

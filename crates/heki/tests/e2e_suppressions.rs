@@ -563,7 +563,7 @@ def fill(items: list[int]) -> None:
     );
     assert_eq!(
         reports[1]["help"],
-        "move the exception to the baseline: remove the comment and run `heki check --update-baseline`"
+        "fix what heki reports, or ask a maintainer to allow this comment in `lint.inline-suppressions`"
     );
     assert!(reports.iter().all(|d| d["fix"].is_null()), "{stdout}");
 

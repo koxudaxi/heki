@@ -4,7 +4,7 @@ use crate::check::Touched;
 use crate::failure;
 use anyhow::Result;
 use heki_ast::LineIndex;
-use heki_diagnostics::{BaselineVersion, SuppressionForm, baseline_keys};
+use heki_diagnostics::{BaselineKey, BaselineVersion, SuppressionForm, baseline_keys};
 use heki_rules::project::{Hidden, HiddenBy, ProjectFile, ProjectSources};
 use rustc_hash::FxHashMap;
 use schemars::JsonSchema;
@@ -22,8 +22,8 @@ struct Document {
     #[schemars(extend("const" = 1))]
     schema_version: u32,
     /// The reports the inline suppressions hid, one entry for each Ratchet baseline key a
-    /// report is counted under (a contract report reaching several members has one for each),
-    /// sorted by file, function, code, target, and position.
+    /// report counts sites under (a contract report reaching several members has one for each),
+    /// sorted by baseline key, sites, report position, and directive position.
     suppressed: Vec<Entry>,
 }
 
@@ -36,13 +36,18 @@ pub(crate) fn schema() -> serde_json::Value {
 #[derive(Serialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 struct Entry {
+    /// The Ratchet baseline key the report is counted under.
+    key: BaselineKey,
+    /// The number of violation sites the hidden report counts under `key`.
+    sites: u32,
     /// The code of the rule whose report was hidden.
     code: String,
-    /// Relative to the project root, with forward slashes.
+    /// Relative to the project root, with forward slashes (display position of the hidden report,
+    /// even when `key.path` is empty for a group rule).
     file: String,
     /// The qualified name of the function of the report's Ratchet baseline key: the function the
-    /// report is in, or the cached property of a `MUT101` or `MUT111` report. None at module
-    /// level.
+    /// report is in, or the cached property of a `MUT101` or `MUT111` report. None for a group
+    /// rule or when empty.
     function: Option<String>,
     /// The target of the report's Ratchet baseline key, which the baseline counts it under: for
     /// a contract report, what its code reaches, as the baseline names it.
@@ -103,11 +108,14 @@ fn document(
             let HiddenBy::Comment(s) = &h.by;
             let (line, column) = lines.line_col(s.span.start);
             let entries = (keys.into_iter())
-                .map(|(key, _)| Entry {
-                    code: d.rule_code.clone(),
+                .filter(|&(_, sites)| sites > 0)
+                .map(|(key, sites)| Entry {
+                    code: key.rule_code.clone(),
                     file: file.rel.clone(),
-                    function: Some(key.qualname).filter(|q| !q.is_empty()),
-                    target: key.target,
+                    function: Some(key.qualname.clone()).filter(|q| !q.is_empty()),
+                    target: key.target.clone(),
+                    key,
+                    sites,
                     line: d.line,
                     column: d.column,
                     directive: Directive {
@@ -123,14 +131,26 @@ fn document(
         .flatten()
         .collect();
     suppressed.sort_by(|a, b| {
-        let key = |e: &Entry| {
+        (
+            (&a.key, a.sites),
+            (&a.file, a.line, a.column),
             (
-                (e.file.clone(), e.function.clone(), e.code.clone()),
-                (e.target.clone(), e.line, e.column),
-                (e.directive.line, e.directive.column, e.directive.kind),
-            )
-        };
-        key(a).cmp(&key(b))
+                &a.directive.file,
+                a.directive.line,
+                a.directive.column,
+                a.directive.kind,
+            ),
+        )
+            .cmp(&(
+                (&b.key, b.sites),
+                (&b.file, b.line, b.column),
+                (
+                    &b.directive.file,
+                    b.directive.line,
+                    b.directive.column,
+                    b.directive.kind,
+                ),
+            ))
     });
     Document {
         schema_version: SCHEMA_VERSION,

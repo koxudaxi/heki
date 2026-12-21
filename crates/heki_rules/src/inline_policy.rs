@@ -587,7 +587,7 @@ fn default_help(groups: &[ToolGroup]) -> &'static str {
             "test the code, or ask a maintainer to allow this comment in `lint.inline-suppressions`"
         }
         Some(ToolGroup::Heki) | None => {
-            "move the exception to the baseline: remove the comment and run `heki check --update-baseline`"
+            "fix what heki reports, or ask a maintainer to allow this comment in `lint.inline-suppressions`"
         }
     }
 }

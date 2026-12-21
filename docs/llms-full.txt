@@ -1559,6 +1559,13 @@ to any `--output-format`:
   "schema_version": 1,
   "suppressed": [
     {
+      "key": {
+        "path": "app/handlers.py",
+        "qualname": "fetch",
+        "rule_code": "EFF101",
+        "target": "time.sleep"
+      },
+      "sites": 1,
       "code": "EFF101",
       "file": "app/handlers.py",
       "function": "fetch",
@@ -1571,11 +1578,14 @@ to any `--output-format`:
 }
 ```
 
-- `file`, `function`, `code`, and `target` are the key of the report in a
-  [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines), so a change of line numbers does not change what a CI job
-  compares. Compare the entries as a multiset of those four fields: one removed entry does not
-  offset an added one. A contract report that reaches several members has an entry for each, as
-  the baseline counts it.
+- `key` (`path`, `qualname`, `rule_code`, and `target`) is the shared
+  [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) key of the report, and `sites` is how many violation sites
+  the hidden report counts under that key, so a change of line numbers does not change what a CI job
+  compares. For a group rule such as `IMP101`, `key.path` and `key.qualname` are empty while `file`,
+  `line`, and `column` still give the display position of the hidden report. Compare the entries as
+  a multiset of `key` weighted by `sites`: one removed entry does not offset an added one, and a
+  hidden report whose site count grows shows up as an addition. A contract report that reaches
+  several members has an entry for each member it counts sites under, as the baseline counts it.
 - `directive.kind` is `heki-ignore`, `heki-ignore-bare`, `noqa-code`, or `noqa-bare`. When
   several suppressions on a line hide the same report, the first one in
   the source is named.
@@ -1591,7 +1601,7 @@ adds. Check the base out from its protected ref, so that the change cannot alter
 
 ```yaml
 - run: |
-    keys() { jq -r '.suppressed[] | [.file, .function, .code, .target] | @tsv' "$1" | sort; }
+    keys() { jq -r '.suppressed[] | .key as $k | range(.sites) | [$k.path, $k.qualname, $k.rule_code, $k.target] | @tsv' "$1" | sort; }
     uvx heki check --report-suppressed head.json || test "$?" -eq 1
     git worktree add ../base "origin/$BASE"
     (cd ../base && uvx heki check --report-suppressed "$GITHUB_WORKSPACE/base.json" || test "$?" -eq 1)
@@ -2647,7 +2657,7 @@ against them. Replace `app` with your package.
               TARGET: py312   # your project's target version
             run: |
               git worktree add ../base "origin/$BASE"
-              keys() { jq -r '.suppressed[] | [.file, .function, .code, .target] | @tsv' "$1" | sort; }
+              keys() { jq -r '.suppressed[] | .key as $k | range(.sites) | [$k.path, $k.qualname, $k.rule_code, $k.target] | @tsv' "$1" | sort; }
               uvx heki==0.35.0 check --report-suppressed "$RUNNER_TEMP/head.json" > /dev/null || test "$?" -eq 1
               (cd ../base && uvx heki==0.35.0 check --report-suppressed "$RUNNER_TEMP/base.json" > /dev/null || test "$?" -eq 1)
               new=$(diff <(keys "$RUNNER_TEMP/base.json") <(keys "$RUNNER_TEMP/head.json") | grep '^>' || true)
@@ -10330,8 +10340,8 @@ a.py:4:30: inline-suppression [error] `# noqa` suppresses heki rules inline
   the note after the codes (`# noqa: E501 see OPT121`) suppresses nothing and is not reported.
 - Each directive of a comment is a report of its own: `# heki: ignore[OPT121]  # noqa` is two.
 - The comment still suppresses the reports it names: the setting reports the comment and changes
-  nothing else. Its help says to move the exception to the baseline: remove the comment and run
-  `heki check --update-baseline`.
+  nothing else. Its help says to fix what heki reports, or ask a maintainer to allow this comment
+  in `lint.inline-suppressions`.
 - A baseline records these reports as it records other reports, so a project that adopts the
   setting can record its comments and fail only on new ones. With
   [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), an entry of a comment that is gone is an
@@ -10499,8 +10509,9 @@ since `scopes` names the function and not the module.
 - Its target is the directive in one spelling (`# type: ignore[attr-defined, misc]`,
   `# pylint: disable=unused-import`), so reformatting the comment does not change its baseline
   entry.
-- The help says what to do: fix what the linter reports, fix the type error, or test the code, or
-  ask a maintainer to allow the comment. `message` replaces it. When an allow table holds the
+- The help says what to do: fix what heki or the linter reports, fix the type error, or test the
+  code, or ask a maintainer to allow the comment in `lint.inline-suppressions`. `message` replaces
+  it. When an allow table holds the
   place and the tool but not the comment's codes, the help names what is allowed there, each
   code written as its tool reads it (Ruff's codes in upper case):
   ``here only `import-untyped` is allowed: `# type: ignore[import-untyped]` ``.

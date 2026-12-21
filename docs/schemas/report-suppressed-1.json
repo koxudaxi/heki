@@ -1,5 +1,34 @@
 {
   "$defs": {
+    "BaselineKey": {
+      "additionalProperties": false,
+      "description": "Line-number-independent Ratchet baseline key.\nThe key of a group report ([`Diagnostic::group`]) names no file or function (both are\nempty): its `target` lists the modules of the group.",
+      "properties": {
+        "path": {
+          "description": "Relative to the project root, with forward slashes; empty for a group report.",
+          "type": "string"
+        },
+        "qualname": {
+          "description": "Qualified name of the function or cached property; empty for a group report.",
+          "type": "string"
+        },
+        "rule_code": {
+          "description": "Code of the rule whose report the key counts.",
+          "type": "string"
+        },
+        "target": {
+          "description": "Target the baseline counts the report under: for a contract report, what its code reaches,\nor for a group report, the modules of the group.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "qualname",
+        "rule_code",
+        "target"
+      ],
+      "type": "object"
+    },
     "Directive": {
       "additionalProperties": false,
       "description": "The suppression that hid a report.",
@@ -58,18 +87,28 @@
           "description": "The suppression that hid it."
         },
         "file": {
-          "description": "Relative to the project root, with forward slashes.",
+          "description": "Relative to the project root, with forward slashes (display position of the hidden report,\neven when `key.path` is empty for a group rule).",
           "type": "string"
         },
         "function": {
-          "description": "The qualified name of the function of the report's Ratchet baseline key: the function the\nreport is in, or the cached property of a `MUT101` or `MUT111` report. None at module\nlevel.",
+          "description": "The qualified name of the function of the report's Ratchet baseline key: the function the\nreport is in, or the cached property of a `MUT101` or `MUT111` report. None for a group\nrule or when empty.",
           "type": [
             "string",
             "null"
           ]
         },
+        "key": {
+          "$ref": "#/$defs/BaselineKey",
+          "description": "The Ratchet baseline key the report is counted under."
+        },
         "line": {
           "description": "The line of the hidden report.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sites": {
+          "description": "The number of violation sites the hidden report counts under `key`.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -80,6 +119,8 @@
         }
       },
       "required": [
+        "key",
+        "sites",
         "code",
         "file",
         "function",
@@ -104,7 +145,7 @@
       "type": "integer"
     },
     "suppressed": {
-      "description": "The reports the inline suppressions hid, one entry for each Ratchet baseline key a\nreport is counted under (a contract report reaching several members has one for each),\nsorted by file, function, code, target, and position.",
+      "description": "The reports the inline suppressions hid, one entry for each Ratchet baseline key a\nreport counts sites under (a contract report reaching several members has one for each),\nsorted by baseline key, sites, report position, and directive position.",
       "items": {
         "$ref": "#/$defs/Entry"
       },

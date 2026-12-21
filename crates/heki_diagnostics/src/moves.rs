@@ -1,0 +1,825 @@
+//! Exact move planning for `heki check --update-baseline --accept-moves`.
+
+use crate::{BaselineKey, Move, RatchetBaseline, RatchetComparison, Tally};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashSet};
+
+/// Upper bound on recursive search nodes per `(rule_code, target)` partition before falling back
+/// to the maximal non-destructive pass.
+const MAX_SEARCH_STEPS: usize = 4_096;
+
+/// Remaining site capacity of one baseline group pool. Invariant: `exact <= count`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Cap {
+    count: u32,
+    exact: u32,
+}
+
+impl Cap {
+    fn fits(self, need: Need) -> bool {
+        need.count <= self.count && need.exact <= self.exact
+    }
+
+    fn consume(self, need: Need) -> Self {
+        let count = self.count - need.count;
+        let exact = (self.exact - need.exact).min(count);
+        Self { count, exact }
+    }
+
+    /// Extra exact sites consumed to cover heuristic sites of `need`.
+    fn exact_spill(self, need: Need) -> u32 {
+        let next = self.consume(need);
+        (self.exact - next.exact) - need.exact
+    }
+
+    fn has_heuristic(self) -> bool {
+        self.count > self.exact
+    }
+}
+
+/// Site requirement of one move-eligible regression. Invariant: `0 < count && exact <= count`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Need {
+    count: u32,
+    exact: u32,
+}
+
+struct GroupPool<'a> {
+    group: Option<&'a String>,
+    earliest: &'a BaselineKey,
+    entries: Vec<(&'a BaselineKey, Tally)>,
+    cap: Cap,
+}
+
+struct Reg<'a> {
+    key: &'a BaselineKey,
+    need: Need,
+    /// `Some(group)` when an existing entry or family supplier already fixes this key's group;
+    /// `None` when it may take sites from any one group.
+    fixed: Option<Option<&'a String>>,
+}
+
+/// Plan exact moves for `--update-baseline --accept-moves`, partitioned independently by
+/// `(rule_code, target)`.
+pub(crate) fn plan(
+    baseline: &RatchetBaseline,
+    cmp: &RatchetComparison,
+    supplier: &BTreeMap<BaselineKey, BaselineKey>,
+    gives: &dyn Fn(&BaselineKey) -> bool,
+    takes: &dyn Fn(&BaselineKey) -> bool,
+) -> Vec<Move> {
+    let group_of = |key: &BaselineKey| baseline.groups.of.get(key);
+
+    type SpareByGroup<'a> = BTreeMap<Option<&'a String>, Vec<(&'a BaselineKey, Tally)>>;
+    let mut spare_by_target: BTreeMap<(&str, &str), SpareByGroup<'_>> = BTreeMap::new();
+    for e in (cmp.stale_entries.iter()).filter(|e| !e.key.is_group() && gives(&e.key)) {
+        let count = e.allowed.count.saturating_sub(e.found.count);
+        let exact = (e.allowed.exact().saturating_sub(e.found.exact())).min(count);
+        if count > 0 {
+            let left = Tally {
+                count,
+                heuristic: count - exact,
+            };
+            let of_target = spare_by_target
+                .entry((e.key.rule_code.as_str(), e.key.target.as_str()))
+                .or_default();
+            of_target
+                .entry(group_of(&e.key))
+                .or_default()
+                .push((&e.key, left));
+        }
+    }
+
+    let mut regs_by_target: BTreeMap<(&str, &str), Vec<Reg<'_>>> = BTreeMap::new();
+    for r in (cmp.regressions.iter()).filter(|r| !r.key.is_group() && takes(&r.key)) {
+        let need_count = r.found.count.saturating_sub(r.allowed.count);
+        let need_exact = r.found.exact().saturating_sub(r.allowed.exact());
+        // A move transfers `need_count` sites, at most `need_count` of which can be exact.
+        if need_count == 0 || need_exact > need_count {
+            continue;
+        }
+        let supplied = match baseline.counts.contains_key(&r.key) {
+            true => Some(&r.key),
+            false => supplier.get(&r.key),
+        };
+        let fixed = supplied.map(group_of);
+        regs_by_target
+            .entry((r.key.rule_code.as_str(), r.key.target.as_str()))
+            .or_default()
+            .push(Reg {
+                key: &r.key,
+                need: Need {
+                    count: need_count,
+                    exact: need_exact,
+                },
+                fixed,
+            });
+    }
+
+    let mut merged: BTreeMap<(&BaselineKey, &BaselineKey), Tally> = BTreeMap::new();
+    for (target_key, mut regs) in regs_by_target {
+        let Some(spare_groups) = spare_by_target.remove(&target_key) else {
+            continue;
+        };
+        regs.sort_by_key(|r| r.key);
+
+        let mut groups: Vec<GroupPool<'_>> = spare_groups
+            .into_iter()
+            .filter_map(|(group, mut entries)| {
+                entries.sort_by_key(|(k, _)| *k);
+                let earliest = entries.first()?.0;
+                let count: u32 = entries.iter().map(|(_, t)| t.count).sum();
+                let exact: u32 = entries.iter().map(|(_, t)| t.exact()).sum();
+                Some(GroupPool {
+                    group,
+                    earliest,
+                    entries,
+                    cap: Cap { count, exact },
+                })
+            })
+            .collect();
+        groups.sort_by_key(|g| g.earliest);
+
+        let group_idx: BTreeMap<Option<&String>, usize> = groups
+            .iter()
+            .enumerate()
+            .map(|(i, g)| (g.group, i))
+            .collect();
+
+        let assignment = pass_one(&groups, &group_idx, &regs)
+            .unwrap_or_else(|| pass_two(&groups, &group_idx, &regs));
+
+        let mut per_group: Vec<Vec<&Reg<'_>>> = vec![Vec::new(); groups.len()];
+        for (reg, chosen) in regs.iter().zip(assignment) {
+            if let Some(g) = chosen {
+                per_group[g].push(reg);
+            }
+        }
+        for (pool, assigned_regs) in groups.iter().zip(per_group) {
+            if !assigned_regs.is_empty() {
+                materialize_group(&pool.entries, &assigned_regs, &mut merged);
+            }
+        }
+    }
+
+    merged
+        .into_iter()
+        .map(|((key, entry), sites)| Move {
+            entry: entry.clone(),
+            key: key.clone(),
+            sites,
+        })
+        .collect()
+}
+
+/// Pass 1: find a complete group assignment covering every eligible regression in the partition.
+fn pass_one(
+    groups: &[GroupPool<'_>],
+    group_idx: &BTreeMap<Option<&String>, usize>,
+    regs: &[Reg<'_>],
+) -> Option<Vec<Option<usize>>> {
+    let mut caps: Vec<Cap> = groups.iter().map(|g| g.cap).collect();
+    let mut assignment = vec![None; regs.len()];
+
+    for (i, reg) in regs.iter().enumerate() {
+        let Some(req) = reg.fixed else {
+            continue;
+        };
+        let &g = group_idx.get(&req)?;
+        if !caps[g].fits(reg.need) {
+            return None;
+        }
+        caps[g] = caps[g].consume(reg.need);
+        assignment[i] = Some(g);
+    }
+
+    let mut multi = Vec::new();
+    let mut units = Vec::new();
+    for (i, reg) in regs.iter().enumerate() {
+        if reg.fixed.is_some() {
+            continue;
+        }
+        if reg.need.count > 1 {
+            multi.push(i);
+        } else {
+            units.push(i);
+        }
+    }
+
+    let rem_count: u64 = caps.iter().map(|c| u64::from(c.count)).sum();
+    let rem_exact: u64 = caps.iter().map(|c| u64::from(c.exact)).sum();
+    let free_count: u64 = multi
+        .iter()
+        .chain(&units)
+        .map(|&i| u64::from(regs[i].need.count))
+        .sum();
+    let free_exact: u64 = multi
+        .iter()
+        .chain(&units)
+        .map(|&i| u64::from(regs[i].need.exact))
+        .sum();
+    if free_count > rem_count || free_exact > rem_exact {
+        return None;
+    }
+
+    if multi.is_empty() {
+        return assign_units(&mut caps, &units, regs, &mut assignment).then_some(assignment);
+    }
+
+    if groups.len() == 1 {
+        for &i in &multi {
+            if !caps[0].fits(regs[i].need) {
+                return None;
+            }
+            caps[0] = caps[0].consume(regs[i].need);
+            assignment[i] = Some(0);
+        }
+        return assign_units(&mut caps, &units, regs, &mut assignment).then_some(assignment);
+    }
+
+    multi.sort_by_key(|&i| (Reverse((regs[i].need.count, regs[i].need.exact)), i));
+
+    let mut suffix_exact = vec![0u64; multi.len() + 1];
+    suffix_exact[multi.len()] = units.iter().map(|&i| u64::from(regs[i].need.exact)).sum();
+    for d in (0..multi.len()).rev() {
+        suffix_exact[d] = suffix_exact[d + 1] + u64::from(regs[multi[d]].need.exact);
+    }
+
+    let mut search = Search {
+        regs,
+        multi: &multi,
+        units: &units,
+        suffix_exact,
+        steps: 0,
+        failed: HashSet::new(),
+    };
+    search
+        .run(0, &mut caps, rem_exact, &mut assignment)
+        .then_some(assignment)
+}
+
+struct Search<'a, 'b> {
+    regs: &'b [Reg<'a>],
+    multi: &'b [usize],
+    units: &'b [usize],
+    suffix_exact: Vec<u64>,
+    steps: usize,
+    failed: HashSet<(usize, Vec<Cap>)>,
+}
+
+impl Search<'_, '_> {
+    fn run(
+        &mut self,
+        depth: usize,
+        caps: &mut [Cap],
+        rem_exact: u64,
+        assignment: &mut [Option<usize>],
+    ) -> bool {
+        if rem_exact < self.suffix_exact[depth] {
+            return false;
+        }
+        if depth == self.multi.len() {
+            let mut leaf_caps = caps.to_vec();
+            if assign_units(&mut leaf_caps, self.units, self.regs, assignment) {
+                return true;
+            }
+            for &u in self.units {
+                assignment[u] = None;
+            }
+            return false;
+        }
+        if self.steps >= MAX_SEARCH_STEPS {
+            return false;
+        }
+
+        let mut sorted_caps = caps.to_vec();
+        sorted_caps.sort_unstable();
+        if self.failed.contains(&(depth, sorted_caps.clone())) {
+            return false;
+        }
+        self.steps += 1;
+
+        let idx = self.multi[depth];
+        let need = self.regs[idx].need;
+        let mut candidates: Vec<(u32, usize)> = (caps.iter().enumerate())
+            .filter(|(_, cap)| cap.fits(need))
+            .map(|(g, cap)| (cap.exact_spill(need), g))
+            .collect();
+        candidates.sort_unstable();
+
+        let mut tried_caps: Vec<Cap> = Vec::new();
+        for (_, g) in candidates {
+            let prev = caps[g];
+            if tried_caps.contains(&prev) {
+                continue;
+            }
+            tried_caps.push(prev);
+
+            let next = prev.consume(need);
+            let spent_exact = u64::from(prev.exact - next.exact);
+            if rem_exact - spent_exact < self.suffix_exact[depth + 1] {
+                continue;
+            }
+
+            caps[g] = next;
+            assignment[idx] = Some(g);
+            if self.run(depth + 1, caps, rem_exact - spent_exact, assignment) {
+                return true;
+            }
+            assignment[idx] = None;
+            caps[g] = prev;
+
+            if self.steps >= MAX_SEARCH_STEPS {
+                return false;
+            }
+        }
+
+        self.failed.insert((depth, sorted_caps));
+        false
+    }
+}
+
+/// Assign unit regressions (`need.count == 1`) in O(groups + units): exact units first, then
+/// heuristic units preferring groups with non-exact spare capacity.
+fn assign_units(
+    caps: &mut [Cap],
+    units: &[usize],
+    regs: &[Reg<'_>],
+    assignment: &mut [Option<usize>],
+) -> bool {
+    let mut exact_cursor = 0;
+    for &idx in units {
+        if regs[idx].need.exact == 0 {
+            continue;
+        }
+        while exact_cursor < caps.len() && caps[exact_cursor].exact == 0 {
+            exact_cursor += 1;
+        }
+        if exact_cursor == caps.len() {
+            return false;
+        }
+        caps[exact_cursor] = caps[exact_cursor].consume(regs[idx].need);
+        assignment[idx] = Some(exact_cursor);
+    }
+
+    let mut heur_cursor = 0;
+    let mut any_cursor = 0;
+    for &idx in units {
+        if regs[idx].need.exact > 0 {
+            continue;
+        }
+        while heur_cursor < caps.len() && !caps[heur_cursor].has_heuristic() {
+            heur_cursor += 1;
+        }
+        let chosen = if heur_cursor < caps.len() {
+            heur_cursor
+        } else {
+            while any_cursor < caps.len() && caps[any_cursor].count == 0 {
+                any_cursor += 1;
+            }
+            if any_cursor == caps.len() {
+                return false;
+            }
+            any_cursor
+        };
+        caps[chosen] = caps[chosen].consume(regs[idx].need);
+        assignment[idx] = Some(chosen);
+    }
+    true
+}
+
+/// Pass 2: maximal non-destructive fallback when no complete pairing exists. Capacity is updated
+/// only when a regression fits, placing fixed-group regressions first and preferring non-exact
+/// spare capacity for heuristic needs.
+fn pass_two(
+    groups: &[GroupPool<'_>],
+    group_idx: &BTreeMap<Option<&String>, usize>,
+    regs: &[Reg<'_>],
+) -> Vec<Option<usize>> {
+    let mut caps: Vec<Cap> = groups.iter().map(|g| g.cap).collect();
+    let mut assignment = vec![None; regs.len()];
+
+    for (i, reg) in regs.iter().enumerate() {
+        let Some(req) = reg.fixed else {
+            continue;
+        };
+        if let Some(&g) = group_idx.get(&req)
+            && caps[g].fits(reg.need)
+        {
+            caps[g] = caps[g].consume(reg.need);
+            assignment[i] = Some(g);
+        }
+    }
+
+    for (i, reg) in regs.iter().enumerate() {
+        if reg.fixed.is_some() {
+            continue;
+        }
+        let chosen = (caps.iter().enumerate())
+            .filter(|(_, cap)| cap.fits(reg.need))
+            .min_by_key(|&(g, cap)| (cap.exact_spill(reg.need), g))
+            .map(|(g, _)| g);
+        if let Some(g) = chosen {
+            caps[g] = caps[g].consume(reg.need);
+            assignment[i] = Some(g);
+        }
+    }
+
+    assignment
+}
+
+/// Materialize per-entry moves for one group: exact needs first from entries with exact spare
+/// capacity, then heuristic needs from heuristic spare capacity first and remaining exact sites
+/// second, merging transfers between the same `(entry, key)` pair.
+fn materialize_group<'a>(
+    entries: &[(&'a BaselineKey, Tally)],
+    assigned_regs: &[&Reg<'a>],
+    merged: &mut BTreeMap<(&'a BaselineKey, &'a BaselineKey), Tally>,
+) {
+    let mut left: Vec<(&'a BaselineKey, Tally)> = entries.to_vec();
+
+    let mut exact_cursor = 0;
+    for reg in assigned_regs {
+        let mut need_exact = reg.need.exact;
+        while need_exact > 0 {
+            while left[exact_cursor].1.exact() == 0 {
+                exact_cursor += 1;
+            }
+            let (entry, tally) = &mut left[exact_cursor];
+            let take = need_exact.min(tally.exact());
+            tally.count -= take;
+            need_exact -= take;
+            let slot = merged.entry((reg.key, *entry)).or_default();
+            *slot = *slot
+                + Tally {
+                    count: take,
+                    heuristic: 0,
+                };
+        }
+    }
+
+    let mut heur_cursor = 0;
+    let mut spill_cursor = 0;
+    for reg in assigned_regs {
+        let mut need_heur = reg.need.count - reg.need.exact;
+        while need_heur > 0 {
+            while heur_cursor < left.len() && left[heur_cursor].1.heuristic == 0 {
+                heur_cursor += 1;
+            }
+            if heur_cursor < left.len() {
+                let (entry, tally) = &mut left[heur_cursor];
+                let take = need_heur.min(tally.heuristic);
+                tally.count -= take;
+                tally.heuristic -= take;
+                need_heur -= take;
+                let slot = merged.entry((reg.key, *entry)).or_default();
+                *slot = *slot
+                    + Tally {
+                        count: take,
+                        heuristic: take,
+                    };
+            } else {
+                while left[spill_cursor].1.exact() == 0 {
+                    spill_cursor += 1;
+                }
+                let (entry, tally) = &mut left[spill_cursor];
+                let take = need_heur.min(tally.exact());
+                tally.count -= take;
+                need_heur -= take;
+                let slot = merged.entry((reg.key, *entry)).or_default();
+                *slot = *slot
+                    + Tally {
+                        count: take,
+                        heuristic: 0,
+                    };
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BaselineGroups, BaselineVersion};
+
+    fn k(path: &str, qualname: &str) -> BaselineKey {
+        BaselineKey {
+            path: path.to_owned(),
+            qualname: qualname.to_owned(),
+            rule_code: "EFF101".to_owned(),
+            target: "time.sleep".to_owned(),
+        }
+    }
+
+    fn tally(count: u32, heuristic: u32) -> Tally {
+        Tally { count, heuristic }
+    }
+
+    fn baseline_with(entries: &[(&str, &str, Tally, Option<&str>)]) -> RatchetBaseline {
+        let mut counts = BTreeMap::new();
+        let mut groups = BaselineGroups::default();
+        for &(path, qualname, t, group) in entries {
+            let key = k(path, qualname);
+            counts.insert(key.clone(), t);
+            if let Some(name) = group {
+                groups
+                    .reasons
+                    .entry(name.to_owned())
+                    .or_insert_with(|| format!("reason for {name}"));
+                groups.of.insert(key, name.to_owned());
+            }
+        }
+        RatchetBaseline {
+            counts,
+            version: BaselineVersion::V8,
+            written_by: None,
+            groups,
+            contracts: BTreeMap::new(),
+            families: Default::default(),
+        }
+    }
+
+    fn run_moves(
+        baseline: &RatchetBaseline,
+        current: &[(&str, &str, Tally)],
+    ) -> (RatchetComparison, Vec<Move>) {
+        let current_map: BTreeMap<BaselineKey, Tally> = current
+            .iter()
+            .map(|&(path, qualname, t)| (k(path, qualname), t))
+            .collect();
+        let cmp = baseline.compare(&current_map);
+        let planned = baseline.moves(&cmp, &current_map, &|_| true, &|_| true);
+        (cmp, planned)
+    }
+
+    /// Every regression in `cmp` has a matching move covering its required count and exact sites,
+    /// from entries belonging to a single group, without exceeding any entry's spare capacity.
+    fn assert_all_satisfied(baseline: &RatchetBaseline, cmp: &RatchetComparison, moves: &[Move]) {
+        let mut by_key: BTreeMap<&BaselineKey, (Tally, Option<&String>)> = BTreeMap::new();
+        let mut spent: BTreeMap<&BaselineKey, Tally> = BTreeMap::new();
+        for m in moves {
+            let entry_group = baseline.groups.of.get(&m.entry);
+            let slot = by_key
+                .entry(&m.key)
+                .or_insert((Tally::default(), entry_group));
+            assert_eq!(
+                slot.1, entry_group,
+                "key {} mixed groups {:?} and {:?}",
+                m.key, slot.1, entry_group
+            );
+            slot.0 = slot.0 + m.sites;
+            let s = spent.entry(&m.entry).or_default();
+            *s = *s + m.sites;
+        }
+        for r in &cmp.regressions {
+            let need_count = r.found.count.saturating_sub(r.allowed.count);
+            let need_exact = r.found.exact().saturating_sub(r.allowed.exact());
+            let (got, group) = by_key
+                .get(&r.key)
+                .unwrap_or_else(|| panic!("regression {} was not covered: {moves:?}", r.key));
+            assert_eq!(got.count, need_count, "count mismatch for {}", r.key);
+            assert!(
+                got.exact() >= need_exact,
+                "exact mismatch for {}: got {}, need {need_exact}",
+                r.key,
+                got.exact()
+            );
+            if baseline.counts.contains_key(&r.key) {
+                assert_eq!(*group, baseline.groups.of.get(&r.key));
+            }
+        }
+        for e in &cmp.stale_entries {
+            let spare_count = e.allowed.count.saturating_sub(e.found.count);
+            let spare_exact = (e.allowed.exact().saturating_sub(e.found.exact())).min(spare_count);
+            let used = spent.get(&e.key).copied().unwrap_or_default();
+            assert!(
+                used.count <= spare_count && used.exact() <= spare_exact,
+                "overspent {}: used {used:?}, spare ({spare_count}, {spare_exact})",
+                e.key
+            );
+        }
+    }
+
+    #[test]
+    fn free_regression_before_fixed_regression_does_not_steal_fixed_group() {
+        let base = baseline_with(&[
+            ("a.py", "old_a", tally(1, 1), Some("g1")),
+            ("b.py", "old_b", tally(1, 1), Some("g2")),
+            ("z.py", "fixed", tally(1, 1), Some("g1")),
+        ]);
+        let (cmp, moves) = run_moves(
+            &base,
+            &[
+                ("a.py", "new_free", tally(1, 1)),
+                ("z.py", "fixed", tally(2, 2)),
+            ],
+        );
+        assert_all_satisfied(&base, &cmp, &moves);
+        assert_eq!(
+            moves,
+            vec![
+                Move {
+                    entry: k("b.py", "old_b"),
+                    key: k("a.py", "new_free"),
+                    sites: tally(1, 1),
+                },
+                Move {
+                    entry: k("a.py", "old_a"),
+                    key: k("z.py", "fixed"),
+                    sites: tally(1, 1),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn exact_and_heuristic_regressions_pair_across_groups() {
+        let base = baseline_with(&[
+            ("a.py", "old_exact", tally(1, 0), Some("g1")),
+            ("b.py", "old_heur", tally(1, 1), Some("g2")),
+        ]);
+        let (cmp, moves) = run_moves(
+            &base,
+            &[
+                ("a.py", "new_heur", tally(1, 1)),
+                ("b.py", "new_exact", tally(1, 0)),
+            ],
+        );
+        assert_all_satisfied(&base, &cmp, &moves);
+        assert_eq!(
+            moves,
+            vec![
+                Move {
+                    entry: k("b.py", "old_heur"),
+                    key: k("a.py", "new_heur"),
+                    sites: tally(1, 1),
+                },
+                Move {
+                    entry: k("a.py", "old_exact"),
+                    key: k("b.py", "new_exact"),
+                    sites: tally(1, 0),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn exact_and_heuristic_regressions_pair_within_one_group() {
+        let base = baseline_with(&[
+            ("a.py", "old_exact", tally(1, 0), Some("g1")),
+            ("b.py", "old_heur", tally(1, 1), Some("g1")),
+        ]);
+        let (cmp, moves) = run_moves(
+            &base,
+            &[
+                ("a.py", "new_heur", tally(1, 1)),
+                ("b.py", "new_exact", tally(1, 0)),
+            ],
+        );
+        assert_all_satisfied(&base, &cmp, &moves);
+        assert_eq!(
+            moves,
+            vec![
+                Move {
+                    entry: k("b.py", "old_heur"),
+                    key: k("a.py", "new_heur"),
+                    sites: tally(1, 1),
+                },
+                Move {
+                    entry: k("a.py", "old_exact"),
+                    key: k("b.py", "new_exact"),
+                    sites: tally(1, 0),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn multi_site_and_single_site_regressions_fit_their_groups() {
+        let base = baseline_with(&[
+            ("a.py", "old_two", tally(2, 2), Some("g1")),
+            ("b.py", "old_one", tally(1, 1), Some("g2")),
+        ]);
+        let (cmp, moves) = run_moves(
+            &base,
+            &[
+                ("a.py", "new_one", tally(1, 1)),
+                ("b.py", "new_two", tally(2, 2)),
+            ],
+        );
+        assert_all_satisfied(&base, &cmp, &moves);
+        assert_eq!(
+            moves,
+            vec![
+                Move {
+                    entry: k("b.py", "old_one"),
+                    key: k("a.py", "new_one"),
+                    sites: tally(1, 1),
+                },
+                Move {
+                    entry: k("a.py", "old_two"),
+                    key: k("b.py", "new_two"),
+                    sites: tally(2, 2),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn heuristic_regression_spills_into_exact_spare_sites_when_needed() {
+        let base = baseline_with(&[("a.py", "old_exact", tally(2, 0), Some("g1"))]);
+        let (cmp, moves) = run_moves(
+            &base,
+            &[
+                ("a.py", "new_heur", tally(1, 1)),
+                ("b.py", "new_exact", tally(1, 0)),
+            ],
+        );
+        assert_all_satisfied(&base, &cmp, &moves);
+        assert_eq!(
+            moves,
+            vec![
+                Move {
+                    entry: k("a.py", "old_exact"),
+                    key: k("a.py", "new_heur"),
+                    sites: tally(1, 0),
+                },
+                Move {
+                    entry: k("a.py", "old_exact"),
+                    key: k("b.py", "new_exact"),
+                    sites: tally(1, 0),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn backtracking_finds_partition_where_largest_first_greedy_fails() {
+        // Capacities 5 and 6; demands 4, 3, 2, 2. Putting 4 into the 5-group leaves 1 and strands
+        // a 2-site regression; backtracking puts (3, 2) in 5 and (4, 2) in 6.
+        let base = baseline_with(&[
+            ("a.py", "pool_5", tally(5, 5), Some("g5")),
+            ("b.py", "pool_6", tally(6, 6), Some("g6")),
+        ]);
+        let (cmp, moves) = run_moves(
+            &base,
+            &[
+                ("r1.py", "f4", tally(4, 4)),
+                ("r2.py", "f3", tally(3, 3)),
+                ("r3.py", "f2a", tally(2, 2)),
+                ("r4.py", "f2b", tally(2, 2)),
+            ],
+        );
+        assert_all_satisfied(&base, &cmp, &moves);
+    }
+
+    #[test]
+    fn failed_regression_preserves_spare_capacity_for_smaller_regression() {
+        let base = baseline_with(&[("a.py", "old_one", tally(1, 1), Some("g1"))]);
+        let (_, moves) = run_moves(
+            &base,
+            &[
+                ("a.py", "new_too_big", tally(2, 2)),
+                ("b.py", "new_fits", tally(1, 1)),
+            ],
+        );
+        assert_eq!(
+            moves,
+            vec![Move {
+                entry: k("a.py", "old_one"),
+                key: k("b.py", "new_fits"),
+                sites: tally(1, 1),
+            }]
+        );
+    }
+
+    #[test]
+    fn impossible_exact_upgrade_is_skipped_and_preserves_spare_sites() {
+        let base = baseline_with(&[
+            ("a.py", "old_exact", tally(1, 0), Some("g1")),
+            // Existing entry allows 2 heuristic (0 exact).
+            ("b.py", "upgraded", tally(2, 2), Some("g1")),
+            // Existing entry allows 1 heuristic (0 exact).
+            ("c.py", "same_count_exact", tally(1, 1), Some("g1")),
+        ]);
+        // `upgraded` now has count=3, heuristic=1 (2 exact): need_count=1 < need_exact=2.
+        // `same_count_exact` now has count=1, heuristic=0 (1 exact): need_count=0, need_exact=1.
+        // Neither can be satisfied by moving sites, so `d.py::new_exact` still gets `old_exact`.
+        let (_, moves) = run_moves(
+            &base,
+            &[
+                ("b.py", "upgraded", tally(3, 1)),
+                ("c.py", "same_count_exact", tally(1, 0)),
+                ("d.py", "new_exact", tally(1, 0)),
+            ],
+        );
+        assert_eq!(
+            moves,
+            vec![Move {
+                entry: k("a.py", "old_exact"),
+                key: k("d.py", "new_exact"),
+                sites: tally(1, 0),
+            }]
+        );
+    }
+}
