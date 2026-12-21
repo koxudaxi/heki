@@ -41,6 +41,7 @@ fn bucket_key(attr: &str) -> BucketKey {
         through_protocol: false,
         fresh: false,
         contexts: 0,
+        first_callee: "m._h".to_owned(),
         writer: "m._h".to_owned(),
         writer_host: None,
         indirect_binding: (0, 0),
@@ -81,6 +82,10 @@ fn origin_acc_preserves_single_arc_dedups_many_chunks_and_checks_equality() {
 
     let mut single = OriginAcc::from_arc(Arc::clone(&a));
     single.push(Arc::clone(&a));
+    single.extend(OriginAcc::from_arc(Arc::new(vec![
+        origin("m._h", "m.py", 10),
+        origin("m._h", "m.py", 20),
+    ])));
     let out_single = single.into_arc();
     assert!(Arc::ptr_eq(&out_single, &a));
 
@@ -429,7 +434,7 @@ fn own_site_insert_and_template_chain_selection_cover_merge_paths() {
     let mut s3 = EffectSummary::default();
     insert_own_site(&mut s3, &owner, mk(long, 10, Construction::No));
     insert_own_site(&mut s3, &owner, mk(short, 20, Construction::No));
-    let tmpls = build_own_templates(false, &owner, &s3, &s3);
+    let tmpls = build_own_templates(false, false, &owner, &s3, &s3);
     assert_eq!(tmpls.len(), 1);
     assert_eq!(tmpls[0].via_chain.len(), 1);
 }

@@ -602,27 +602,22 @@ impl<'c> JudgeState<'c> {
                             }
                         }
                         SiteSource::Delegated { site, protocols } => {
-                            if !protocols.is_empty() {
-                                let mut kept = Vec::new();
-                                let mut any_allowed = false;
-                                for origin in site.origins.iter() {
-                                    let allowed = protocols
-                                        .get(&(site.attr.as_str(), site.kind, origin))
+                            let kept: Vec<&OriginSite> = site
+                                .origins
+                                .iter()
+                                .filter(|origin| {
+                                    !protocols
+                                        .get(&(site.attr.as_str(), site.kind, *origin))
                                         .is_some_and(|p| {
                                             rule.allowance.allows_protocol(cx.decls, p, &site.attr)
-                                        });
-                                    if allowed {
-                                        any_allowed = true;
-                                    } else {
-                                        kept.push(origin);
-                                    }
-                                }
-                                if kept.is_empty() {
-                                    continue;
-                                }
-                                if any_allowed {
-                                    filtered_origins = Some(kept);
-                                }
+                                        })
+                                })
+                                .collect();
+                            if kept.is_empty() {
+                                continue;
+                            }
+                            if kept.len() < site.origins.len() {
+                                filtered_origins = Some(kept);
                             }
                         }
                     }

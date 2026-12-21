@@ -463,7 +463,8 @@ impl OwnTemplates {
             return;
         };
         let guards_writes = index.opt_in.guards_writes;
-        let needs_body = crate::delegates_to_callers(&func.qualname)
+        let delegates = crate::delegates_to_callers(&func.qualname);
+        let needs_body = delegates
             || summary
                 .typed_field_write_sites
                 .own
@@ -471,7 +472,7 @@ impl OwnTemplates {
                 .any(|w| matches!(w.key_from, EntryKey::Param(_)));
         let body_facts = summary.body_facts();
         if needs_body && !summary.typed_field_write_sites.own.is_empty() {
-            let built = build_own_templates(guards_writes, func, summary, summary);
+            let built = build_own_templates(guards_writes, !delegates, func, summary, summary);
             self.entries.insert((func.clone(), body_facts), built);
         } else {
             self.entries.remove(&(func.clone(), body_facts));
@@ -479,7 +480,7 @@ impl OwnTemplates {
         if let Some(iterated) = summary.iterated.as_deref()
             && !iterated.typed_field_write_sites.own.is_empty()
         {
-            let built = build_own_templates(guards_writes, func, summary, iterated);
+            let built = build_own_templates(guards_writes, false, func, summary, iterated);
             self.entries.insert((func.clone(), Facts::Result), built);
         } else if body_facts == Facts::Body {
             self.entries.remove(&(func.clone(), Facts::Result));
@@ -513,6 +514,7 @@ struct OwnTemplateKey {
 
 fn build_own_templates(
     guards_writes: bool,
+    param_keyed_only: bool,
     callee: &FuncKey,
     callee_summary: &EffectSummary,
     facts: &EffectSummary,
@@ -544,6 +546,9 @@ fn build_own_templates(
         FxHashMap::default();
     let mut order: Vec<OwnTemplateKey> = Vec::new();
     for w in own {
+        if param_keyed_only && !matches!(w.key_from, EntryKey::Param(_)) {
+            continue;
+        }
         let seed_locks = if guards_writes {
             seed_locks_for_own(
                 w,
@@ -733,6 +738,9 @@ struct BucketKey {
     through_protocol: bool,
     fresh: bool,
     contexts: u64,
+    /// Immediate callee of this function (`via_chain[0].callee`), keeping paths through an
+    /// escaping private helper apart from sibling paths that still delegate to this caller.
+    first_callee: String,
     /// Underlying writer fqn (`via_chain.last().callee`): keeps distinct reporting calls and
     /// delegation boundaries separate while collapsing sibling writes inside one writer.
     writer: String,
@@ -794,6 +802,9 @@ impl OriginAcc {
     }
 
     fn extend(&mut self, other: Self) {
+        if self.same_as(&other) {
+            return;
+        }
         for arc in other.chunks {
             self.push(arc);
         }
@@ -1391,6 +1402,7 @@ pub(super) fn transfer_typed_writes(
             caller_obj,
         );
         let via_chain = extend_chain(lead, &tmpl.via_chain, rewrite);
+        let first_callee = via_chain[0].callee.clone();
         if let EntryKey::Param(p) = tmpl.key_from {
             let (key, key_from) = bc.passed_key(p);
             let bkey = BucketKey {
@@ -1403,6 +1415,7 @@ pub(super) fn transfer_typed_writes(
                 through_protocol: tmpl.through_protocol,
                 fresh: tmpl.fresh,
                 contexts: tmpl.contexts | contexts,
+                first_callee: first_callee.clone(),
                 writer: tmpl.writer.clone(),
                 writer_host: tmpl.writer_host.clone(),
                 indirect_binding: tmpl.indirect_binding,
@@ -1433,6 +1446,7 @@ pub(super) fn transfer_typed_writes(
                 through_protocol: tmpl.through_protocol,
                 fresh: tmpl.fresh,
                 contexts: tmpl.contexts | contexts,
+                first_callee,
                 writer: tmpl.writer.clone(),
                 writer_host: tmpl.writer_host.clone(),
                 indirect_binding: tmpl.indirect_binding,
@@ -1475,6 +1489,7 @@ pub(super) fn transfer_typed_writes(
             caller_obj,
         );
         let via_chain = extend_chain(lead, &w.via_chain, rewrite);
+        let first_callee = via_chain[0].callee.clone();
         let writer_host = w.kind.through_helper().then(|| last_hop.caller.fqn());
         if let EntryKey::Param(p) = w.key_from {
             let (key, key_from) = bc.passed_key(p);
@@ -1488,6 +1503,7 @@ pub(super) fn transfer_typed_writes(
                 through_protocol: w.through_protocol,
                 fresh: w.fresh,
                 contexts: w.contexts | contexts,
+                first_callee: first_callee.clone(),
                 writer: last_hop.callee.clone(),
                 writer_host: writer_host.clone(),
                 indirect_binding: w.indirect_binding,
@@ -1514,6 +1530,7 @@ pub(super) fn transfer_typed_writes(
                 through_protocol: w.through_protocol,
                 fresh: w.fresh,
                 contexts: w.contexts | contexts,
+                first_callee,
                 writer: last_hop.callee.clone(),
                 writer_host,
                 indirect_binding: w.indirect_binding,

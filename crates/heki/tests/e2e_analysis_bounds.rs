@@ -25985,4 +25985,87 @@ def run_lex(b: Bag) -> None:
         .map(|d| d["qualname"].as_str().unwrap())
         .collect();
     assert_eq!(lex_hits, vec!["run_lex"], "{found_lex:#?}");
+
+    // Public function with one param-keyed write and N constant-key writes called N times stays
+    // linear (non-delegating templates drop constant-key sites up front).
+    let param_key_cfg = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"data\"\ntargets = [\"Box.data\"]\n\
+        allowed-writers = [\"Box.ok\"]\n";
+    let param_key_shape = |n: usize| {
+        let mut lines = vec![
+            "class Box:".to_owned(),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.data: dict[str, int] = {}".to_owned(),
+            "    def ok(self) -> None:".to_owned(),
+            "        self.data[\"ok\"] = 1".to_owned(),
+            String::new(),
+            "def fill(b: Box, key: str) -> None:".to_owned(),
+            "    b.data[key] = 0".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("    b.data[\"k{i}\"] = {i}"));
+        }
+        lines.push(String::new());
+        lines.push("def run(b: Box) -> None:".to_owned());
+        for i in 0..n {
+            lines.push(format!("    fill(b, \"p{i}\")"));
+        }
+        let p = Project::new(&format!("bounds_public_param_key_filter_{n}"));
+        p.write("pyproject.toml", param_key_cfg)
+            .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let linear_param = check_linear(100, param_key_shape);
+    assert!(
+        linear_param
+            .iter()
+            .any(|d| d["rule_code"] == "MUT201" && d["qualname"] == "fill"),
+        "{linear_param:#?}"
+    );
+
+    // Escaping private wrapper calling a shared private leaf never silences a sibling delegating
+    // wrapper calling the same leaf.
+    let esc_cfg = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"esc\"\ntargets = [\"Model.x\"]\n\
+        allowed-writers = [\"Model.ok\"]\nunresolved = \"report\"\n";
+    let esc_src = r#"class Model:
+    def __init__(self) -> None:
+        self.x = 0
+
+    def ok(self) -> None:
+        self.x = 1
+
+
+def _write(m: Model) -> None:
+    m.x = 1
+
+
+def _esc(m: Model) -> None:
+    _write(m)
+
+
+def _other(m: Model) -> None:
+    _write(m)
+
+
+def export_esc():
+    return _esc
+
+
+def top(m: Model, flag: bool) -> None:
+    if flag:
+        _esc(m)
+    _other(m)
+"#;
+    let p_esc = Project::new("bounds_escaping_sibling_direct_leaf");
+    p_esc
+        .write("pyproject.toml", esc_cfg)
+        .write("m.py", esc_src);
+    let found_esc = check(&p_esc);
+    let esc_hits: Vec<(&str, u64)> = found_esc
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .map(|d| (d["qualname"].as_str().unwrap(), d["line"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(esc_hits, vec![("_esc", 14), ("top", 28)], "{found_esc:#?}");
 }
