@@ -720,8 +720,11 @@ impl Extractor<'_> {
         else {
             return;
         };
-        // One of several values a call may run: the call may be another of them.
-        if self.alternative_calls.contains(&self.pos) {
+        // One of several values a call may run, or an open callable/receiver that may be rebound
+        // to another object at run time (`loader = importlib; if ...: loader = Other()`).
+        let open_callee = call.value.is_some_and(|v| self.open_import_callee(v))
+            || call.recv_var.is_some_and(|v| self.open_import_callee(v));
+        if self.alternative_calls.contains(&self.pos) || open_callee {
             self.push_import_site(
                 bb,
                 call,
@@ -740,6 +743,41 @@ impl Extractor<'_> {
             None => (Answer::Open, Spelling::Absolute),
         };
         self.push_import_site(bb, call, ImportForm::ByName, (modules, spelling));
+    }
+
+    /// Whether the callable or receiver `var` of a by-name import call may hold another object at
+    /// run time: any `Val::OneOf`, any non-import `Val::Open`, or a module import explicitly
+    /// rebound by code (excluding `globals()` / `exec` and external star imports alone).
+    fn open_import_callee(&self, var: VarId) -> bool {
+        match self.val(var) {
+            Some(Val::OneOf(_)) => true,
+            Some(Val::Open(_)) => {
+                let m = self.cx.module;
+                let root = self.shape.copy_root(var);
+                let bound_import = match self.defs.get(&root).map(|i| &i.kind) {
+                    Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => {
+                        Some(name.as_str())
+                    }
+                    Some(InstKind::Import { .. }) => self.f.var_name(root),
+                    _ => None,
+                };
+                match bound_import {
+                    Some(name) if m.imports.contains_key(name) => {
+                        (m.import_candidates.as_deref()).is_some_and(|s| s.contains(name))
+                            || m.alias_paths.contains_key(name)
+                            || m.deleted_names.contains(name)
+                            || (!self.cx.ir().constants.dynamic
+                                && (m.rebound_imports.as_deref()).is_some_and(|s| s.contains(name)))
+                            || self
+                                .cx
+                                .project
+                                .import_rebound_by_project(m, name, self.cx.asker())
+                    }
+                    _ => true,
+                }
+            }
+            _ => false,
+        }
     }
 
     /// Record the import site of an unresolved call `name` in block `bb` that may be one
@@ -906,22 +944,28 @@ impl Extractor<'_> {
             open = true;
         }
         let project = self.cx.project;
-        // Any ancestor package binding `__getattr__` (locally defined, aliased, or star-imported)
-        // may intercept `pkg.sub` (or an intermediate step of `pkg.sub.deep`) and return an
-        // ordinary object without loading the submodule, so such reads stay heuristic.
+        // Any ancestor package (including the root package) whose `__getattr__` hook may serve
+        // the next segment can intercept attribute reads or re-exported imports without loading
+        // the submodule, so those reads stay heuristic.
         if matches!(
             inst,
-            InstKind::AttrLoad { .. } | InstKind::Call { .. } | InstKind::MethodCall { .. }
-        ) && module
-            .match_indices('.')
-            .map(|(dot, _)| &module[..dot])
-            .any(|anc| {
-                project
-                    .module(anc)
-                    .is_some_and(|m| m.may_bind("__getattr__"))
-            })
-        {
-            open = true;
+            InstKind::Import { .. }
+                | InstKind::AttrLoad { .. }
+                | InstKind::Call { .. }
+                | InstKind::MethodCall { .. }
+        ) {
+            let first = module.split('.').next().unwrap_or(module);
+            let root_intercepts =
+                project.package_hook_may_serve(heki_semantic::RootPackage::FILE, first);
+            let pkg_intercepts = module.match_indices('.').any(|(dot, _)| {
+                let anc = &module[..dot];
+                let rest = &module[dot + 1..];
+                let child = rest.split('.').next().unwrap_or(rest);
+                project.package_hook_may_serve(anc, child)
+            });
+            if root_intercepts || pkg_intercepts {
+                open = true;
+            }
         }
         let of_project = || matches!(project.symbol(module), resolver::Symbol::Module);
         let reached = match inst {

@@ -1114,7 +1114,7 @@ fn mark_group_findings(
             let _ = contracts.violates(c, imported, &contracts.matched(imported.name));
         }
         for (_, site, target) in run.counted(c, m) {
-            let _ = run.verdict(c, m, site, target, true, true);
+            let _ = run.verdict(c, m, site, &target, true, true);
         }
     }
 
@@ -1139,10 +1139,10 @@ fn mark_group_findings(
             continue;
         };
         for (_, site, target) in run.counted(c, r) {
-            if matches!(target, Target::Module(_)) && !contract.forbidden.names() {
+            if matches!(target.as_ref(), Target::Module(_)) && !contract.forbidden.names() {
                 continue;
             }
-            let _ = run.verdict(c, r, site, target, false, true);
+            let _ = run.verdict(c, r, site, &target, false, true);
         }
     }
 }

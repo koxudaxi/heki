@@ -4,7 +4,9 @@
 //! re-exports ([`exported`]), and the project functions and classes those names reach
 //! ([`public_paths`]).
 
-use super::{Asker, LazyListing, ModuleDecls, ProjectDecls, Search, Symbol, aliases_of};
+use super::{
+    Asker, KeyKind, LazyListing, ModuleDecls, ProjectDecls, Search, StarBinding, Symbol, aliases_of,
+};
 use crate::ModuleInput;
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{BinOpKind, BuiltinKind, Change, InstKind, IrFunction, LastBindings, VarId};
@@ -512,6 +514,54 @@ pub(super) fn hook_fixed(project: &ProjectDecls, m: &ModuleDecls, listing: &Lazy
             None => !project.rebound_elsewhere(global, Asker::Production),
         }
     })
+}
+
+impl ProjectDecls {
+    /// Whether `package` may bind `__getattr__` at run time (directly or through a star import
+    /// that resolves to binding `__getattr__` or cannot be closed) and is not proven to reject
+    /// `name`, so `from package import name` or `package.name` may return a hook value instead
+    /// of loading a submodule.
+    pub fn package_hook_may_serve(&self, package: &str, name: &str) -> bool {
+        let Some(m) = self.module(package) else {
+            return false;
+        };
+        if !m.binds("__getattr__")
+            && matches!(self.star_binding(m, "__getattr__"), StarBinding::Unbound)
+        {
+            return false;
+        }
+        self.read(|k| k.note(KeyKind::GrownGlobal, &format!("{package}.__getattr__")));
+        let proven_rejects = !m.binds_again("__getattr__")
+            && m.lazy_listing
+                .as_deref()
+                .and_then(|listing| Some((listing, listing.plain.as_ref()?)))
+                .is_some_and(|(listing, plain)| {
+                    !plain.serves(name)
+                        && matches!(
+                            self.late_star_binding(m, "__getattr__"),
+                            StarBinding::Unbound
+                        )
+                        && self.lazy_listing(m).is_some()
+                        && hook_fixed(self, m, listing)
+                });
+        !proven_rejects
+    }
+
+    /// Whether a project module rebinds the import `name` of `m` (either via an attribute store
+    /// on `m` elsewhere or a late project star import that binds `name`), excluding external
+    /// star imports whose exports are unknown.
+    pub(crate) fn import_rebound_by_project(
+        &self,
+        m: &ModuleDecls,
+        name: &str,
+        asker: Asker,
+    ) -> bool {
+        self.alias_rebound(&m.module_name, name, asker)
+            || matches!(
+                self.late_star_binding(m, name),
+                StarBinding::Bound { .. } | StarBinding::BoundOrUnbound { .. }
+            )
+    }
 }
 
 /// What `from module import name` finds in a project module at run time, whatever the module

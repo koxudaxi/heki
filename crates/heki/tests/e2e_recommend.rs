@@ -156,7 +156,7 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          OPT110 1). heki check --extend-select EFF101,OPT101,OPT110 shows them (Rules to turn on)\n\
          3. Keep a rule the code follows today: 3 function(s) of app.lists reach no blocking call \
          heki sees, called from 1 other module(s). The contract \"app.lists without blocking \
-         calls\" (medium confidence, in the keys at the end) makes heki check fail on an edit \
+         calls\" (high confidence, in the keys at the end) makes heki check fail on an edit \
          that makes one reach a blocking call (Rules the code already follows)\n\
          4. Annotate the parameters behind 1 call(s) heki cannot follow: they have no \
          annotation, or say `Any` or `object`. Naming the class lets heki check what the calls \
@@ -182,7 +182,7 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          one(s)\n\
          \n\
          Rules the code already follows (contract candidates)\n\
-         \x20 effect-boundaries  app.lists  medium\n\
+         \x20 effect-boundaries  app.lists  high\n\
          \x20   3 function(s) in 1 module(s) reach no blocking call heki sees; called from 1 other \
          module(s); 1 reach code heki \
          does not see (app.lists.logged_names)\n\
@@ -1156,7 +1156,7 @@ fn the_takeaways_come_first_one_of_each_kind() {
              EFF101,EFF107,MUT106,MUT107,OPT101,OPT110,EFF110 shows them (Rules to turn on)",
             "Keep a rule the code follows today: 11 function(s) of app.lists and 1 more reach no \
              blocking call heki sees, called from 1 other module(s). The contract \
-             \"scopes of app without blocking calls\" (medium confidence, in the keys at the \
+             \"scopes of app without blocking calls\" (high confidence, in the keys at the \
              end) makes heki check fail on an edit that makes one reach a blocking call (Rules \
              the code already follows)",
             "Annotate the parameters behind 1 call(s) heki cannot follow: they have no \
@@ -1721,14 +1721,27 @@ fn heuristic_reports_are_counted_by_the_premise_they_leave_open_and_why() {
         (&section["not_recorded"], &section["truncated"]),
         (&json!([]), &json!(false))
     );
-    // Nothing of this section enters the block: it holds the rules the rules section enables.
+    // Nothing of this section enters the block: lint holds only the rules the rules section
+    // enables, and any remaining keys come from ready contract candidates.
     let enabled: Vec<&Value> = (report["rules"].as_array().unwrap().iter())
         .filter(|r| r["in_block"] == true)
         .map(|r| &r["code"])
         .collect();
     assert_eq!(
-        report["config"],
-        json!({"lint": {"extend-select": enabled}}),
+        report["config"]["lint"],
+        json!({"extend-select": enabled}),
+        "{report:#}"
+    );
+    let config_keys: Vec<&str> = report["config"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert!(
+        config_keys
+            .iter()
+            .all(|k| *k == "lint" || *k == "effect-boundaries"),
         "{report:#}"
     );
     assert_follows_the_schema(&report);

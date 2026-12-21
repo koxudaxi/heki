@@ -4,7 +4,9 @@
 
 use super::{ImportContracts, Imported, Importer};
 use heki_effect::ProjectDecls;
+use heki_effect::imports::Timing;
 use heki_env::ImportBoundaryRule;
+use heki_ir::walk::Answer;
 
 /// Maximum `(importer, target)` pair evaluations per policy check, keeping layer checks bounded
 /// even when two subpackages each contain many modules.
@@ -89,8 +91,24 @@ impl<'c> ImportPolicy<'c> {
         false
     }
 
+    /// Whether contract `c` covers every timing class that `effective_candidate` counts.
+    fn covers_timings(&self, c: usize, effective_candidate: &Self) -> bool {
+        let existing = &self.contracts.contracts[c];
+        let Some(candidate) = effective_candidate.contracts.contracts.first() else {
+            return true;
+        };
+        [Timing::Body, Timing::Function, Timing::TypeChecking]
+            .into_iter()
+            .all(|t| {
+                let timing = Answer::Known(t);
+                !candidate.counts(timing) || existing.counts(timing)
+            })
+    }
+
     /// Check whether contract `c` covers every `(imp, tgt)` pair forbidden by `effective_candidate`,
-    /// returning `None` if `remaining` pair-check budget is exhausted.
+    /// including all counted timings and without named `allow-imports` / `relative-imports`
+    /// exceptions that leave `from <tgt> import <name>` open, returning `None` if `remaining`
+    /// pair-check budget is exhausted.
     fn contract_covers_pairs(
         &self,
         c: usize,
@@ -99,6 +117,9 @@ impl<'c> ImportPolicy<'c> {
         effective_candidate: &Self,
         remaining: &mut usize,
     ) -> Option<bool> {
+        if !self.covers_timings(c, effective_candidate) {
+            return Some(false);
+        }
         let mut checked = 0usize;
         for &imp in importers {
             let imp_judged = self.contracts.judging(imp).contains(&c);
@@ -111,7 +132,10 @@ impl<'c> ImportPolicy<'c> {
                     continue;
                 }
                 checked += 1;
-                if !imp_judged || !self.contract_forbids(c, imp, tgt) {
+                let extra_named_allowance = self.contracts.allows_any_name(c, tgt)
+                    && !(0..effective_candidate.contracts.contracts.len())
+                        .any(|ec| effective_candidate.contracts.allows_any_name(ec, tgt));
+                if !imp_judged || !self.contract_forbids(c, imp, tgt) || extra_named_allowance {
                     return Some(false);
                 }
             }

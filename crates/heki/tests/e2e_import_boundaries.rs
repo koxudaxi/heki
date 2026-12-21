@@ -3387,3 +3387,132 @@ reach = "import-time"
         "{diags:#?}"
     );
 }
+
+#[test]
+fn imp201_exactness_guards_reexports_rebound_receivers_hooks_and_breach_reasons() {
+    let p = project(
+        "imp201_exactness_guards_v2",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "reexport-guard"
+importers = ["use_reexport"]
+forbid-imports = ["reexp.sub"]
+module-reads = "report"
+
+[[tool.heki.import-boundaries]]
+name = "rebound-loader"
+importers = ["use_loader"]
+forbid-imports = ["reexp.sub"]
+
+[[tool.heki.import-boundaries]]
+name = "late-star-hook"
+importers = ["use_late"]
+forbid-imports = ["late.sub"]
+
+[[tool.heki.import-boundaries]]
+name = "plain-star-reexport"
+importers = ["use_plain"]
+forbid-imports = ["plain.sub"]
+
+[[tool.heki.import-boundaries]]
+name = "reason-mismatch"
+importers = ["use_reason"]
+relative-imports = ["reason"]
+forbid-imports = ["reason.*"]
+"#,
+    );
+    // 1. Re-exported module read through a package `__getattr__` hook stays heuristic.
+    p.write(
+        "reexp/__init__.py",
+        "def __getattr__(name: str) -> int:\n    return {\"sub\": 3}[name]\n",
+    )
+    .write("reexp/sub.py", "X = 1\n")
+    .write("reexp/util.py", "from reexp import sub as exported\n")
+    .write("use_reexport.py", "from reexp.util import exported\n")
+    // 2. Conditionally rebound dynamic import receiver (`if not TYPE_CHECKING: loader = Other()`).
+    .write(
+        "use_loader.py",
+        "import importlib as loader\nfrom typing import TYPE_CHECKING\n\n\n\
+         class Other:\n    def import_module(self, name: str) -> int:\n        return 42\n\n\n\
+         if not TYPE_CHECKING:\n    loader = Other()\n\n\n\
+         def run() -> object:\n    return loader.import_module(\"reexp.sub\")\n",
+    )
+    // 3. Hook rejecting `sub` overridden by a late star import exporting another `__getattr__`.
+    .write(
+        "late/util.py",
+        "__all__ = [\"__getattr__\"]\n\n\ndef __getattr__(name: str) -> int:\n    return {\"sub\": 3}[name]\n",
+    )
+    .write(
+        "late/__init__.py",
+        "def __getattr__(name: str) -> int:\n    raise AttributeError(name)\n\nfrom .util import *\n",
+    )
+    .write("late/sub.py", "Y = 2\n")
+    .write("use_late.py", "from late import sub\n")
+    // 4. Ordinary star-re-exporting package without `__getattr__` keeps exact IMP201.
+    .write("plain/other.py", "__all__ = [\"A\"]\nA = 1\n")
+    .write("plain/__init__.py", "from .other import *\n")
+    .write("plain/sub.py", "Z = 3\n")
+    .write("use_plain.py", "from plain import sub\n")
+    // 5. Differing breach reasons (`Absolute` for `reason` vs `Forbidden` for `reason.sub`).
+    .write(
+        "reason/__init__.py",
+        "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    sub = 1\n",
+    )
+    .write("reason/sub.py", "W = 4\n")
+    .write("use_reason.py", "from reason import sub\n");
+
+    let (_, out, err) = p.heki(&["check", "--output-format", "json"]);
+    assert!(!out.is_empty(), "{err}");
+    let diags: Vec<Value> = serde_json::from_str(&out).unwrap();
+    // Only `use_plain.py` may be an exact IMP201.
+    let exact_paths: Vec<&str> = diags
+        .iter()
+        .filter(|d| d["rule_code"] == "IMP201" && d["certainty"] == "exact")
+        .filter_map(|d| d["path"].as_str())
+        .collect();
+    assert_eq!(exact_paths, vec!["use_plain.py"], "{diags:#?}");
+    // Re-exported hook read and differing breach reasons stay heuristic.
+    for path in ["use_reexport.py", "use_reason.py"] {
+        assert!(
+            diags.iter().any(|d| d["path"] == path
+                && d["rule_code"] == "IMP201"
+                && d["certainty"] == "heuristic"),
+            "expected heuristic IMP201 for {path} in {diags:#?}"
+        );
+    }
+    // Rebound receiver and late-star-overridden hook produce no IMP201 under default unresolved.
+    for path in ["use_loader.py", "use_late.py"] {
+        assert!(
+            diags
+                .iter()
+                .all(|d| !(d["path"] == path && d["rule_code"] == "IMP201")),
+            "expected no IMP201 for {path} in {diags:#?}"
+        );
+    }
+
+    // 6. Root package `__init__.py` with unresolved `__getattr__` hook keeps `from . import sub` open.
+    let root = project(
+        "imp201_root_pkg_hook",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "root-sub"
+importers = ["use"]
+forbid-imports = ["sub"]
+"#,
+    );
+    root.write(
+        "__init__.py",
+        "def __getattr__(name: str) -> int:\n    return {\"sub\": 3}[name]\n",
+    )
+    .write("sub.py", "X = 1\n")
+    .write("use.py", "from . import sub\n");
+    let (_, root_out, root_err) = root.heki(&["check", "--output-format", "json"]);
+    assert!(!root_out.is_empty(), "{root_err}");
+    let root_diags: Vec<Value> = serde_json::from_str(&root_out).unwrap();
+    assert!(
+        root_diags
+            .iter()
+            .all(|d| !(d["rule_code"] == "IMP201" && d["certainty"] == "exact")),
+        "root __getattr__ hook must not produce exact IMP201: {root_diags:#?}"
+    );
+}

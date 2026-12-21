@@ -135,16 +135,19 @@ fn propose_for_package(
     let mut adj_sets: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); subpkgs.len()];
     for (&m, &from_sub) in &mod_to_sub {
         let from_name = graph.name(ModuleRef::Project(m));
-        for (site, target) in graph.sites(m).into_iter().flatten() {
+        for (j, (site, _)) in graph.sites(m).into_iter().flatten().enumerate() {
             if site.timing == Answer::Known(Timing::TypeChecking) {
                 continue;
             }
+            let Some(target) = graph.strict_target(m, j) else {
+                continue;
+            };
             record_target_edges(
                 graph,
                 &mod_to_sub,
                 from_sub,
                 from_name,
-                target,
+                &target,
                 &mut adj_sets,
                 &mut edge_pairs,
             );

@@ -3998,4 +3998,52 @@ fn recommend_audits_unused_default_allowances_effective_excludes_imp202_selectio
         json!("ignore"),
         "{imports11:#?}"
     );
+
+    // 10. Existing `reach = "import-time"` contract (permits imports inside functions) and
+    // named `allow-imports = ["app.web.v.render"]` exception do NOT suppress a full statement-level
+    // layer boundary.
+    let p12 = Project::new("recommend_import_time_and_named_allow_do_not_cover_full_layer");
+    p12.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"import-time-only\"\n\
+         importers = [\"app.core.*\"]\nforbid-imports = [\"app.web.*\"]\nreach = \"import-time\"\n",
+    )
+    .write("app/__init__.py", "")
+    .write("app/core/__init__.py", "")
+    .write("app/core/a.py", "X = 1\n")
+    .write("app/web/__init__.py", "")
+    .write(
+        "app/web/v.py",
+        "from app.core.a import X\n\ndef render() -> int:\n    return X\n",
+    );
+    let r12 = recommend_json(&p12, &["--all"]);
+    assert!(
+        contracts_of(&r12, "import-boundaries")
+            .iter()
+            .any(|c| c["entry"]["forbid-imports"] == json!(["app.web.*"])),
+        "import-time-only contract must not suppress statement-level layer ban: {r12:#}"
+    );
+
+    let p13 = Project::new("recommend_named_allow_does_not_cover_full_layer");
+    p13.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"named-allow\"\n\
+         importers = [\"app.core.*\"]\nforbid-imports = [\"app.web.*\"]\n\
+         allow-imports = [\"app.web.v.render\"]\n",
+    )
+    .write("app/__init__.py", "")
+    .write("app/core/__init__.py", "")
+    .write("app/core/a.py", "X = 1\n")
+    .write("app/web/__init__.py", "")
+    .write(
+        "app/web/v.py",
+        "from app.core.a import X\n\ndef render() -> int:\n    return X\n",
+    );
+    let r13 = recommend_json(&p13, &["--all"]);
+    assert!(
+        contracts_of(&r13, "import-boundaries")
+            .iter()
+            .any(|c| c["entry"]["forbid-imports"] == json!(["app.web.*"])),
+        "named allow-imports exception must not suppress full layer ban: {r13:#}"
+    );
 }
