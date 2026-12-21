@@ -3387,6 +3387,7 @@ fn lsp_initialized_snapshot_keeps_initial_index_consistent_with_queued_opens() {
     lsp.open(&top, top_text);
     lsp.open(&helper, helper_text);
     lsp.settle();
+    assert_eq!(lsp.latest[&top], Vec::<Value>::new());
 
     p.write("pkg/helper.py", helper_text);
     lsp.notify(
@@ -3539,12 +3540,11 @@ fn lsp_watched_delete_of_unindexed_path_does_not_republish_flushed_document() {
         "textDocument/didSave",
         json!({"textDocument": {"uri": top}, "text": top_text}),
     );
-    lsp.diagnostics(&top, |d| d.is_empty());
-
-    // Delete a never-indexed path before `mid`'s debounce timer fires.
+    // Delete a never-indexed path immediately, before `mid`'s debounce timer fires.
     changed_on_disk(&mut lsp, &ghost, 3);
     lsp.settle();
 
+    assert_eq!(lsp.latest[&top], Vec::<Value>::new());
     let mid_pubs = lsp.publications[pubs_before..]
         .iter()
         .filter(|u| *u == &mid)
@@ -3555,5 +3555,149 @@ fn lsp_watched_delete_of_unindexed_path_does_not_republish_flushed_document() {
         "publications: {:?}",
         &lsp.publications[pubs_before..]
     );
+    lsp.stop(true);
+}
+
+/// Closing a buffer that was reverted back to disk text still refreshes dependents queued by an
+/// earlier debounced buffer that differed from disk.
+#[test]
+fn lsp_close_of_reverted_buffer_refreshes_queued_caller() {
+    let helper_disk = "def work(url):\n    return url\n";
+    let helper_blocking = "import requests\n\n\ndef work(url):\n    return requests.get(url)\n";
+    let helper_clean_comment = "def work(url):\n    return url\n# trailing comment\n";
+    let top_text =
+        "from pkg.helper import work\n\n\nasync def handler(url):\n    return work(url)\n";
+
+    let p = Project::new("lsp_close_reverted_buffer_refreshes");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/helper.py", helper_disk)
+        .write("pkg/top.py", top_text);
+    let helper = uri(&p.dir.join("pkg/helper.py"));
+    let top = uri(&p.dir.join("pkg/top.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&helper, helper_blocking);
+    lsp.open(&top, top_text);
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
+
+    // Debounce a clean edit with a trailing comment (queuing `top` in `folder.pending`).
+    lsp.change(&helper, 2, helper_clean_comment);
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
+
+    // Revert the trailing comment to match disk and immediately close `helper`.
+    lsp.change(&helper, 3, helper_disk);
+    lsp.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": helper}}),
+    );
+    lsp.settle();
+
+    assert_eq!(lsp.latest[&top], Vec::<Value>::new());
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    lsp.stop(true);
+}
+
+/// An unrelated `didOpen` does not invalidate a saved document's retained debounce timer or
+/// render related locations against unanalyzed live edits in another buffer.
+#[test]
+fn lsp_retained_timer_keeps_related_locations_consistent_with_indexed_text() {
+    let callee_v1 = "import requests\n\n\ndef work(url):\n    return requests.get(url)\n";
+    let callee_v2 =
+        "# c1\n# c2\nimport requests\n\n\ndef work(url):\n    return requests.get(url)\n";
+    let caller_v1 =
+        "from pkg.callee import work\n\n\nasync def handler(url):\n    return work(url)\n";
+    let caller_v2 =
+        "# edit\nfrom pkg.callee import work\n\n\nasync def handler(url):\n    return work(url)\n";
+
+    let p = Project::new("lsp_retained_timer_related_locations");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/callee.py", callee_v1)
+        .write("pkg/caller.py", caller_v1);
+    let callee = uri(&p.dir.join("pkg/callee.py"));
+    let caller = uri(&p.dir.join("pkg/caller.py"));
+    let extra = uri_in(&p.dir, "pkg/extra.py");
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&callee, callee_v1);
+    lsp.open(&caller, caller_v1);
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&caller]), ["EFF101"]);
+
+    lsp.change(&callee, 2, callee_v2);
+    lsp.change(&caller, 2, caller_v2);
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": caller}, "text": caller_v2}),
+    );
+    lsp.open(&extra, "x = 1\n");
+    lsp.change(&callee, 3, callee_v1);
+    lsp.settle();
+
+    assert_eq!(codes(&lsp.latest[&caller]), ["EFF101"]);
+    let related = lsp.latest[&caller][0]["relatedInformation"]
+        .as_array()
+        .unwrap();
+    let callee_loc = related
+        .iter()
+        .find(|r| r["location"]["uri"] == callee)
+        .expect("related location in callee.py");
+    assert_eq!(
+        callee_loc["location"]["range"]["start"],
+        json!({"line": 6, "character": 11}),
+        "{callee_loc}"
+    );
+    assert_eq!(
+        callee_loc["location"]["range"]["end"],
+        json!({"line": 6, "character": 28}),
+        "{callee_loc}"
+    );
+    lsp.stop(true);
+}
+
+/// Saving an unchanged document retains its buffer identity so code actions stay available
+/// while the save waits in the analysis queue.
+#[test]
+fn lsp_unchanged_queued_save_preserves_code_actions() {
+    let a_text = "def f(xs):\n    x = []\n    for i in xs:\n        x = x + [i]\n    return x\n";
+
+    let p = Project::new("lsp_unchanged_save_code_actions");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/unrelated.py", "z = 0\n")
+        .write("pkg/a.py", a_text);
+    let unrelated = uri(&p.dir.join("pkg/unrelated.py"));
+    let a = uri(&p.dir.join("pkg/a.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&unrelated, "z = 0\n");
+    lsp.open(&a, a_text);
+    let diags = lsp.diagnostics(&a, |d| codes(d) == ["OPT101"]);
+    let opt = diags[0].clone();
+
+    for i in 1..=24 {
+        lsp.notify(
+            "textDocument/didSave",
+            json!({"textDocument": {"uri": unrelated}, "text": format!("z = {i}\n")}),
+        );
+    }
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": a}, "text": a_text}),
+    );
+
+    let actions = lsp.request(
+        "textDocument/codeAction",
+        json!({
+            "textDocument": {"uri": a},
+            "range": opt["range"],
+            "context": {"diagnostics": [opt]}
+        }),
+    );
+    let actions = actions.as_array().expect("code actions remain available");
+    assert_eq!(actions.len(), 2, "{actions:#?}");
+
+    lsp.settle();
     lsp.stop(true);
 }

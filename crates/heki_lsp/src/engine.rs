@@ -2771,15 +2771,17 @@ impl Workspace {
         self.replace_file(path, None, false, texts)
     }
 
-    /// Keep an unreadable or unparseable file as an unknown module (`heki check` parity) and
-    /// return the files it affects.
+    /// Keep a file of the project that heki cannot read or parse as a module it knows nothing
+    /// about, as `heki check` does: a name under it resolves to nothing, not to the catalog.
+    /// Returns the files it affects.
     pub fn unreadable(&mut self, path: &Path, texts: &RunTexts<'_>) -> Vec<PathBuf> {
         let module = unread_module(path, &self.env.root, &self.env.layout);
         self.replace_file(path, Some(module), false, texts)
     }
 
-    /// Replace `path`'s facts with `unread` (or drop them) and return the files affected
-    /// (`in_round` as for [`Self::summarize`]).
+    /// Take the facts of `path` out of the index, leaving the module heki could not read in
+    /// their place (`unread`) or nothing, and return the files that affects. `in_round` as
+    /// for [`Self::summarize`].
     fn replace_file(
         &mut self,
         path: &Path,
@@ -2829,9 +2831,6 @@ impl Workspace {
             self.unjudge_shared();
             Vec::new()
         } else {
-            self.stats.last_summary_changed = update.summary_changed;
-            self.stats.last_decls_changed = !change.is_empty();
-            self.stats.last_structure_changed = !change.is_empty();
             self.rejudge_shared(&[], texts)
         };
         self.stats.indexed_files = self.index.files.len();
@@ -2842,7 +2841,8 @@ impl Workspace {
             (&chains_before, &ChainFacts::new()),
             (&ecosystem_before, &EcosystemView::new()),
         );
-        // Re-analyze summaries that read the removed or unread declarations.
+        // The file's declarations are gone or unread: the summaries reading them are analyzed
+        // again, with the other files affected.
         affected.extend(self.summaries_reading(&change));
         affected.extend(shared_changed);
         affected.extend(self.note_builtins(path, false));
