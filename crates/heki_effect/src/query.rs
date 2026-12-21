@@ -550,8 +550,12 @@ impl ProjectIndex {
         use std::hash::{Hash, Hasher};
         let mut out = FxHashMap::default();
         for (path, file) in &self.files {
+            let class_spans = ClassSpanIndex::new(file.class_owners());
             let mut per_func: FxHashMap<&str, Vec<u64>> = FxHashMap::default();
             for site in &file.call_sites {
+                if site.worker_unstarted {
+                    continue;
+                }
                 let mut h = rustc_hash::FxHasher::default();
                 site.span.hash(&mut h);
                 match &site.target {
@@ -577,7 +581,7 @@ impl ProjectIndex {
                         effects.hash(&mut h);
                     }
                 }
-                let owner = self.owner_at(&site.caller, site.span);
+                let owner = class_spans.owner_at(&site.caller, site.span);
                 per_func
                     .entry(owner.qualname.as_str())
                     .or_default()
@@ -591,7 +595,7 @@ impl ProjectIndex {
                     std::mem::discriminant(&access.kind).hash(&mut h);
                     access.name.hash(&mut h);
                     access.imports_project_module.hash(&mut h);
-                    let owner = self.owner_at(func, access.span);
+                    let owner = class_spans.owner_at(func, access.span);
                     per_func
                         .entry(owner.qualname.as_str())
                         .or_default()
@@ -604,7 +608,7 @@ impl ProjectIndex {
                     3u8.hash(&mut h);
                     blind.span.hash(&mut h);
                     std::mem::discriminant(&blind.blind).hash(&mut h);
-                    let owner = self.owner_at(func, blind.span);
+                    let owner = class_spans.owner_at(func, blind.span);
                     per_func
                         .entry(owner.qualname.as_str())
                         .or_default()
@@ -663,12 +667,36 @@ impl ProjectIndex {
                 record(&key.0, &key.1);
             }
         }
-        let mut out: Vec<FuncKey> = self
-            .functions_reaching_with("boundary source root reach", false, |func| {
-                starts.contains(func)
-            })
-            .into_iter()
-            .collect();
+        let reached = self.functions_reaching_with("boundary source root reach", false, |func| {
+            starts.contains(func)
+        });
+        // Preserve class-body owners of module-level calls that transitively reach changed callees.
+        for func in &reached {
+            if func.qualname != "<module>" {
+                continue;
+            }
+            let Some(path) = self.func_files.get(func) else {
+                continue;
+            };
+            let Some(file) = self.files.get(path) else {
+                continue;
+            };
+            let class_spans = ClassSpanIndex::new(file.class_owners());
+            for site in &file.call_sites {
+                if site.worker_unstarted || site.caller != *func {
+                    continue;
+                }
+                let owner = class_spans.owner_at(&site.caller, site.span);
+                if owner != &site.caller
+                    && self
+                        .handed_on(site, Facts::Body)
+                        .any(|(callee, _)| reached.contains(callee))
+                {
+                    changed_owners.push(owner.clone());
+                }
+            }
+        }
+        let mut out: Vec<FuncKey> = reached.into_iter().collect();
         out.extend(changed_owners);
         out
     }
@@ -1002,5 +1030,147 @@ impl ProjectIndex {
             }
         };
         reached.into_iter().map(chain_to).collect()
+    }
+}
+
+/// Non-overlapping class-statement spans of one file for O(log N) owner lookup.
+struct ClassSpanIndex<'a> {
+    segments: Vec<(u32, u32, &'a FuncKey)>,
+}
+
+impl<'a> ClassSpanIndex<'a> {
+    fn new(owners: &'a [crate::ClassOwner]) -> Self {
+        if owners.is_empty() {
+            return Self {
+                segments: Vec::new(),
+            };
+        }
+        let mut sorted: Vec<_> = owners.iter().collect();
+        sorted.sort_unstable_by_key(|c| (c.span.start, std::cmp::Reverse(c.span.end)));
+        let mut segments = Vec::with_capacity(sorted.len() * 2);
+        let mut open: Vec<(u32, &'a FuncKey)> = Vec::new();
+        let mut cursor = 0u32;
+        for owner in sorted {
+            let closed = open
+                .iter()
+                .rev()
+                .take_while(|&&(end, _)| end <= owner.span.start)
+                .count();
+            for (end, class) in open.drain(open.len() - closed..).rev() {
+                if cursor < end {
+                    segments.push((cursor, end, class));
+                    cursor = end;
+                }
+            }
+            if let Some(&(_, class)) = open.last()
+                && cursor < owner.span.start
+            {
+                segments.push((cursor, owner.span.start, class));
+            }
+            cursor = cursor.max(owner.span.start);
+            open.push((owner.span.end, &owner.class));
+        }
+        for (end, class) in open.into_iter().rev() {
+            if cursor < end {
+                segments.push((cursor, end, class));
+                cursor = end;
+            }
+        }
+        Self { segments }
+    }
+
+    fn owner_at<'f>(&self, func: &'f FuncKey, span: heki_ast::Span) -> &'f FuncKey
+    where
+        'a: 'f,
+    {
+        if func.qualname != "<module>" || self.segments.is_empty() {
+            return func;
+        }
+        let idx = self
+            .segments
+            .partition_point(|&(start, _, _)| start <= span.start);
+        idx.checked_sub(1)
+            .and_then(|i| {
+                let (_, end, class) = self.segments[i];
+                (span.end <= end).then_some(class)
+            })
+            .unwrap_or(func)
+    }
+}
+
+#[cfg(test)]
+mod class_span_index_tests {
+    use super::*;
+    use heki_ast::Span;
+
+    #[test]
+    fn resolves_nested_and_sibling_class_owners() {
+        let key = |q: &str| FuncKey {
+            module: "m".to_owned(),
+            qualname: q.to_owned(),
+        };
+        let module = key("<module>");
+        let owners = [
+            crate::ClassOwner {
+                span: Span { start: 0, end: 100 },
+                class: key("Outer"),
+            },
+            crate::ClassOwner {
+                span: Span { start: 20, end: 60 },
+                class: key("Outer.Inner"),
+            },
+            crate::ClassOwner {
+                span: Span { start: 70, end: 90 },
+                class: key("Outer.Sibling"),
+            },
+        ];
+        let index = ClassSpanIndex::new(&owners);
+        assert_eq!(
+            index
+                .owner_at(&module, Span { start: 10, end: 15 })
+                .qualname,
+            "Outer"
+        );
+        assert_eq!(
+            index
+                .owner_at(&module, Span { start: 30, end: 35 })
+                .qualname,
+            "Outer.Inner"
+        );
+        assert_eq!(
+            index
+                .owner_at(&module, Span { start: 65, end: 68 })
+                .qualname,
+            "Outer"
+        );
+        assert_eq!(
+            index
+                .owner_at(&module, Span { start: 75, end: 80 })
+                .qualname,
+            "Outer.Sibling"
+        );
+        assert_eq!(
+            index
+                .owner_at(&module, Span { start: 95, end: 99 })
+                .qualname,
+            "Outer"
+        );
+        assert_eq!(
+            index
+                .owner_at(
+                    &module,
+                    Span {
+                        start: 105,
+                        end: 110
+                    }
+                )
+                .qualname,
+            "<module>"
+        );
+        let f = key("f");
+        assert_eq!(
+            index.owner_at(&f, Span { start: 30, end: 35 }).qualname,
+            "f"
+        );
     }
 }

@@ -640,8 +640,11 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
             decls_before.as_ref().unwrap_or(&decls).decls(),
             decls.decls(),
         ) || (!reaching_renamed.is_empty()
-            && !cfg.effect_boundaries.is_empty()
-            && crate::contracts::boundary_reaches(cfg, decls.decls(), &reaching_renamed))
+            && ((!cfg.effect_boundaries.is_empty()
+                && crate::contracts::boundary_reaches(cfg, decls.decls(), &reaching_renamed))
+                || !cfg.write_owners.is_empty()
+                || !cfg.read_owners.is_empty()
+                || !cfg.call_owners.is_empty()))
     };
     let additions = block::Additions {
         src,
@@ -936,10 +939,7 @@ fn contract_change_text(
 }
 
 fn file_definitions(f: &ParsedFile) -> impl Iterator<Item = &str> {
-    f.ir.functions
-        .iter()
-        .filter(|g| !g.is_class_body || !g.qualname.contains("<locals>"))
-        .map(|g| g.qualname.as_str())
+    f.ir.functions.iter().map(|g| g.qualname.as_str())
 }
 
 /// What the block adds: the rules section 2 enables, the contracts section 3 keeps, each marked

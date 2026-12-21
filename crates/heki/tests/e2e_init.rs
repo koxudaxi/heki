@@ -3167,3 +3167,71 @@ fn local_methodless_class_does_not_block_source_root_selector() {
         .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
     assert_eq!(src, Some(vec!["backend"]), "{stdout}");
 }
+
+#[test]
+fn transitive_class_body_call_keeps_required_src_on_contracts_high() {
+    let p = Project::new("init_transitive_class_body_src");
+    p.write("backend/models.py", "VALUE = 1\n");
+    p.write(
+        "backend/main.py",
+        "from models import VALUE\n\n\ndef read() -> int:\n    return VALUE\n",
+    );
+    p.write(
+        "helper.py",
+        "import importlib\n\n\ndef fetch() -> object:\n    return importlib.import_module(\"models\")\n",
+    );
+    p.write(
+        "pricing.py",
+        "import os\nfrom helper import fetch\n\nX = os.getenv(\"MODE\", \"\")\n\n\n\
+         class A:\n    model = fetch()\n\n\n\
+         def price_0() -> int:\n    return 0\n\n\ndef price_1() -> int:\n    return 1\n\n\n\
+         def price_2() -> int:\n    return 2\n\n\nasync def serve() -> int:\n    return price_0()\n",
+    );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high", "--no-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(concise(&p).0, 0, "{}", p.read("heki.toml"));
+}
+
+#[test]
+fn local_class_ownership_target_blocks_source_root() {
+    let p = Project::new("init_local_class_ownership_target");
+    p.write(
+        "backend/helper.py",
+        "def make() -> int:\n    class TempConfig:\n        x = 1\n    return TempConfig.x\n",
+    );
+    p.write(
+        "backend/main.py",
+        "from helper import make\n\n\ndef run() -> int:\n    return make()\n",
+    );
+    p.write(
+        "heki.toml",
+        "[[write-owners]]\nname = \"cfg\"\ntargets = [\"backend.helper.make.<locals>.TempConfig.x\"]\nallowed-writers = [\"backend.helper.make\"]\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(rec["config"].get("src").is_none(), "{stdout}");
+}
+
+#[test]
+fn direct_unstarted_worker_does_not_force_src_on_contracts_high() {
+    let p = Project::new("init_direct_unstarted_worker_no_src");
+    p.write("backend/app/__init__.py", "");
+    p.write(
+        "backend/app/store.py",
+        "def count() -> int:\n    return 0\n",
+    );
+    p.write(
+        "pricing.py",
+        "import asyncio\nfrom app.store import count\n\n\n\
+         def price_0():\n    return asyncio.to_thread(count)\n\n\n\
+         def price_1() -> int:\n    return 1\n\n\ndef price_2() -> int:\n    return 2\n\n\n\
+         async def serve():\n    return price_0()\n",
+    );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high", "--no-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(config.contains("[[effect-boundaries]]"), "{config}");
+    assert!(config.contains("# src = [\"backend\"]"), "{config}");
+    assert_eq!(concise(&p).0, 0);
+}

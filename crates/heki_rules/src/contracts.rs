@@ -1222,6 +1222,7 @@ pub(crate) fn boundary_reaches(cfg: &HekiConfig, decls: &ProjectDecls, funcs: &[
     fn compile<'a>(
         entries: impl IntoIterator<Item = &'a FunctionEntry>,
         context: &'static str,
+        decls: &ProjectDecls,
     ) -> BoundaryScopeSet<'a> {
         let mut literals = FxHashSet::default();
         let mut rest = Vec::new();
@@ -1236,7 +1237,11 @@ pub(crate) fn boundary_reaches(cfg: &HekiConfig, decls: &ProjectDecls, funcs: &[
                 }
                 FunctionEntry::Table(table) => {
                     if let Ok(selector) = crate::selector::FunctionSelector::new(table, context) {
-                        rest.push(FunctionMatcherOrSelector::Table(selector.covering_nested()));
+                        let selector = selector.covering_nested();
+                        let refs = selector
+                            .uses_declarations()
+                            .then(|| selector.resolve_refs(decls));
+                        rest.push(FunctionMatcherOrSelector::Table(selector, refs));
                     }
                 }
             }
@@ -1253,15 +1258,18 @@ pub(crate) fn boundary_reaches(cfg: &HekiConfig, decls: &ProjectDecls, funcs: &[
         }
         set.rest.iter().any(|item| match item {
             FunctionMatcherOrSelector::Pattern(matcher) => matcher.encloses(func),
-            FunctionMatcherOrSelector::Table(selector) => selector.selects(decls, func),
+            FunctionMatcherOrSelector::Table(selector, refs) => {
+                selector.is_selected_as(decls, func, &func.module, refs.as_ref())
+            }
         })
     };
     cfg.effect_boundaries.iter().any(|boundary| {
         let included = compile(
             boundary.scopes.iter().filter_map(ScopeEntry::code),
             "scopes",
+            decls,
         );
-        let excluded = compile(boundary.exclude.iter(), "exclude");
+        let excluded = compile(boundary.exclude.iter(), "exclude", decls);
         funcs
             .iter()
             .any(|func| applies(&included, func) && !applies(&excluded, func))
@@ -1270,7 +1278,10 @@ pub(crate) fn boundary_reaches(cfg: &HekiConfig, decls: &ProjectDecls, funcs: &[
 
 enum FunctionMatcherOrSelector {
     Pattern(FunctionMatcher),
-    Table(crate::selector::FunctionSelector),
+    Table(
+        crate::selector::FunctionSelector,
+        Option<crate::selector::ResolvedRefs>,
+    ),
 }
 
 /// A name a contract gives definitions by that names a definition of a renamed file otherwise
@@ -1388,6 +1399,9 @@ fn selector_name_change<'a, S: AsRef<str>>(
 ) -> Option<(&'a str, bool)> {
     definitions.iter().find_map(|q| {
         let q = q.as_ref();
+        if q.contains("<locals>") && decls_now.is_project_class(&format!("{now}.{q}")) {
+            return None;
+        }
         let key_now = FuncKey {
             module: now.to_owned(),
             qualname: q.to_owned(),
