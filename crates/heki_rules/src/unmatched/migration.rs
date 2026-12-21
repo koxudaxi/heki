@@ -650,6 +650,8 @@ scopes = [
             .map(|e| e.entry.as_str())
             .collect();
         assert_eq!(inline_order, vec!["app:a", "app:b", "app:c", "app:d"]);
+        let unplaced = removed_forms(vec![make_inline("app:a")], &dir, None);
+        assert!(unplaced.location.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

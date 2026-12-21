@@ -37,21 +37,19 @@ impl TablePlaces {
         let layout = ConfigLayout::of(main);
         let files = read_files(layout, main, &text, None, root).ok()?;
         let shown: Vec<String> = files.iter().map(|f| shown_path(&f.path, root)).collect();
-        let mut parsed = Vec::with_capacity(files.len());
+        let parsed: Vec<_> = (files.iter().enumerate())
+            .filter_map(|(i, f)| f.doc().map(|doc| (i, f, doc, LineStarts::of(&f.text))))
+            .collect();
         let mut groups = HashMap::new();
-        for (i, file) in files.iter().enumerate() {
-            if let Some(doc) = file.doc() {
-                let starts = LineStarts::of(&file.text);
-                if let Some(env_root) = settings_root(doc.as_table(), file.layout)
-                    && let Some(group_table) = env_root.get(GROUPS).and_then(|g| g.as_table_like())
-                {
-                    for (name, item) in group_table.iter() {
-                        if let Some(def) = group_def(i, item) {
-                            groups.insert(name.to_owned(), def);
-                        }
+        for &(i, file, doc, _) in &parsed {
+            if let Some(env_root) = settings_root(doc.as_table(), file.layout)
+                && let Some(group_table) = env_root.get(GROUPS).and_then(|g| g.as_table_like())
+            {
+                for (name, item) in group_table.iter() {
+                    if let Some(def) = group_def(i, item) {
+                        groups.insert(name.to_owned(), def);
                     }
                 }
-                parsed.push((i, file, doc, starts));
             }
         }
         let graph = GroupGraph::build(&groups, &parsed, &shown, wanted_values);

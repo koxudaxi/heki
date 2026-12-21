@@ -1622,6 +1622,55 @@ missing = \"x\"
             find_setting(&empty_subj, &mirror_sel),
             Some((empty_subj.clone(), (16, 1)))
         );
+        let derived_extra_toml = dir.join("derived_extra_toml.toml");
+        std::fs::write(
+            &derived_extra_toml,
+            "[[ecosystem]]
+symbol = \"x.y\"
+
+[[write-owners]]
+allowed-writers = [\"app\"]
+[[write-owners.targets]]
+attributes = \"*\"
+[write-owners.targets.classes]
+modules = [\"app\"]
+
+[[effect-boundaries]]
+forbid = [\"log\"]
+scopes = [{ modules = [\"app\"], exclude = [{ modules = [\"app.x\"] }] }]
+",
+        )
+        .unwrap();
+        let non_contract_tbl = Setting {
+            table: "ecosystem".to_owned(),
+            entry: Some("missing".to_owned()),
+            key: None,
+            value: None,
+        };
+        assert_eq!(
+            find_setting(&derived_extra_toml, &non_contract_tbl),
+            Some((derived_extra_toml.clone(), (2, 1)))
+        );
+        let subtable_derived = Setting {
+            table: "write-owners".to_owned(),
+            entry: Some("no-such-derived".to_owned()),
+            key: Some("allowed-writers".to_owned()),
+            value: None,
+        };
+        assert_eq!(
+            find_setting(&derived_extra_toml, &subtable_derived),
+            Some((derived_extra_toml.clone(), (5, 1)))
+        );
+        let nested_inline_derived = Setting {
+            table: "effect-boundaries".to_owned(),
+            entry: Some("no-such-boundary".to_owned()),
+            key: Some("forbid".to_owned()),
+            value: None,
+        };
+        assert_eq!(
+            find_setting(&derived_extra_toml, &nested_inline_derived),
+            Some((derived_extra_toml.clone(), (12, 1)))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
