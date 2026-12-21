@@ -1254,35 +1254,36 @@ mod tests {
 
     #[test]
     fn module_star_names_handles_exports_cycles_unread_depth_and_cap() {
-        let mut mods = Vec::new();
-        // Explicit `__all__` export list + cycle back to importer.
-        mods.push(ModuleDecls {
-            module_name: "exp_src".to_owned(),
-            exports: Some(Box::new(["ONLY".to_owned()])),
-            ..ModuleDecls::default()
-        });
-        mods.push(ModuleDecls {
-            module_name: "cyc_a".to_owned(),
-            star_imports: Some(Box::new(["cyc_b".to_owned(), "exp_src".to_owned()])),
-            late_stars: Some(Box::new([("ONLY".to_owned(), 0)].into())),
-            ..ModuleDecls::default()
-        });
-        mods.push(ModuleDecls {
-            module_name: "cyc_b".to_owned(),
-            star_imports: Some(Box::new(["cyc_a".to_owned()])),
-            ..ModuleDecls::default()
-        });
-        // Unread star source marks the index open.
-        mods.push(ModuleDecls {
-            module_name: "unread_src".to_owned(),
-            unread: true,
-            ..ModuleDecls::default()
-        });
-        mods.push(ModuleDecls {
-            module_name: "unread_imp".to_owned(),
-            star_imports: Some(Box::new(["unread_src".to_owned()])),
-            ..ModuleDecls::default()
-        });
+        let mut mods = vec![
+            // Explicit `__all__` export list + cycle back to importer.
+            ModuleDecls {
+                module_name: "exp_src".to_owned(),
+                exports: Some(Box::new(["ONLY".to_owned()])),
+                ..ModuleDecls::default()
+            },
+            ModuleDecls {
+                module_name: "cyc_a".to_owned(),
+                star_imports: Some(Box::new(["cyc_b".to_owned(), "exp_src".to_owned()])),
+                late_stars: Some(Box::new([("ONLY".to_owned(), 0)].into())),
+                ..ModuleDecls::default()
+            },
+            ModuleDecls {
+                module_name: "cyc_b".to_owned(),
+                star_imports: Some(Box::new(["cyc_a".to_owned()])),
+                ..ModuleDecls::default()
+            },
+            // Unread star source marks the index open.
+            ModuleDecls {
+                module_name: "unread_src".to_owned(),
+                unread: true,
+                ..ModuleDecls::default()
+            },
+            ModuleDecls {
+                module_name: "unread_imp".to_owned(),
+                star_imports: Some(Box::new(["unread_src".to_owned()])),
+                ..ModuleDecls::default()
+            },
+        ];
         // Star chain exceeding `MAX_STAR_IMPORT_DEPTH` marks the index open.
         let depth_len = super::super::MAX_STAR_IMPORT_DEPTH + 2;
         for i in 0..depth_len {
