@@ -32,7 +32,7 @@ crates/heki_ir/src/lib.rs 2313
 crates/heki_kb/src/lib.rs 11146
 crates/heki_lsp/src/engine.rs 3652
 crates/heki_rules/src/eff_rules.rs 6987
-crates/heki_rules/src/imp_rules.rs 2399
+crates/heki_rules/src/imp_rules.rs 2402
 crates/heki_rules/src/inspect.rs 2915
 crates/heki_rules/src/lib.rs 3862
 crates/heki_rules/src/mut_rules.rs 9577

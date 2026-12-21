@@ -21183,3 +21183,182 @@ fn repeated_import_sites_stop_building_cut_graphs_once_budget_is_spent() {
     let diags = check_past_budgets(200, &["import_cut_tables"], shape);
     assert!(diags.is_empty(), "{diags:#?}");
 }
+
+/// High fan-in module `s` where a third importer `c` reaches `s` but lies on every breach chain
+/// (`a -> c -> b`) and cannot witness any cut: `complete_others_at` caches `[c]` across distinct
+/// targets `w_i.X` so `import_named_cuts` stays linear and still reports `w*.X` and `unused.Y`.
+#[test]
+fn high_fan_in_named_cuts_cache_blocked_third_importer_across_targets() {
+    let shape = |n: usize| -> Project {
+        let p = Project::new(&format!("bounds_high_fan_in_blocked_third_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-b\"\n\
+             importers = [\"a\", \"b\", \"c\"]\nforbid-imports = [\"b\"]\n\
+             allow-imports = [\"w*.X\", \"b\", \"unused.Y\"]\nreach = \"all\"\n\
+             unused-allowances = \"error\"\n",
+        );
+        let mut a_lines = vec!["import c".to_owned(), "import s".to_owned()];
+        for i in 0..n {
+            a_lines.push(format!("import r{i}"));
+            p.write(&format!("r{i}.py"), "import s\n");
+            p.write(&format!("w{i}.py"), "import a\n\nX = 1\n");
+        }
+        p.write("a.py", &(a_lines.join("\n") + "\n"));
+        p.write("b.py", "import s\n");
+        p.write("c.py", "import b\nimport s\n");
+        p.write("unused.py", "Y = 2\n");
+        let mut s_lines = Vec::with_capacity(n + 1);
+        for i in 0..n {
+            s_lines.push(format!("from w{i} import X as x_{i}"));
+        }
+        s_lines.push("from unused import Y".to_owned());
+        p.write("s.py", &(s_lines.join("\n") + "\n"));
+        p
+    };
+    let p = shape(400);
+    let (code, stdout, stderr) = p.heki(&["check", "--no-cache"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("`allow-imports` entry `w*.X`"),
+        "expected unused allowance error for `w*.X`, got:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("`allow-imports` entry `unused.Y`"),
+        "expected unused allowance error for `unused.Y`, got:\n{stderr}"
+    );
+    let _ = check_linear(400, shape);
+}
+
+/// Many distinct parent-package groups with two importers each reaching `s` where `z.X` precedes
+/// `long.X` and `long` reaches importer `z` through a long prefix chain: `PastCuts` retains
+/// extended witness chains structurally across groups so later groups do not rewalk the prefix.
+#[test]
+fn extended_witness_chains_are_shared_across_importer_groups() {
+    let shape = |n: usize| -> Project {
+        let p = Project::new(&format!("bounds_extended_chains_across_groups_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\n\
+             importers = [\"entry\", \"p*.a\", \"p*.b\", \"z\"]\nforbid-imports = [\"json\"]\n\
+             allow-imports = [\"z.X\", \"long.X\", \"unused.Y\", \"json\"]\nreach = \"all\"\n\
+             unused-allowances = \"error\"\n",
+        );
+        let mut entry = String::new();
+        for i in 0..n {
+            entry.push_str(&format!("import p{i}\n"));
+            p.write(&format!("p{i}/__init__.py"), "");
+            p.write(&format!("p{i}/a.py"), "import s\n");
+            p.write(&format!("p{i}/b.py"), "import s\n");
+        }
+        p.write("entry.py", &entry);
+        p.write("z.py", "import json\n\nX = 1\n");
+        p.write("unused.py", "Y = 2\n");
+        p.write("long.py", "import c0\n\nX = 1\n");
+        for i in 0..n {
+            let next = if i + 1 < n {
+                format!("import c{}\n", i + 1)
+            } else {
+                "import z\n".to_owned()
+            };
+            p.write(&format!("c{i}.py"), &next);
+        }
+        p.write(
+            "s.py",
+            "from z import X as zx\nfrom long import X as lx\nfrom unused import Y\n",
+        );
+        p
+    };
+    let p = shape(300);
+    let (code, stdout, stderr) = p.heki(&["check", "--no-cache"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("`allow-imports` entry `unused.Y`"),
+        "expected unused allowance error for `unused.Y`, got:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("`allow-imports` entry `long.X`"),
+        "`long.X` should be marked used across groups, got:\n{stderr}"
+    );
+    let _ = check_linear(300, shape);
+}
+
+/// Per-file checks during `--watch` / LSP startup (`Workspace::diagnose_all`) skip building
+/// shared reach and post-dominator cut tables for non-importer files, so a project with one
+/// importer and many helpers builds `import_cut_tables` and `import_reach_tables` once instead
+/// of once per file.
+#[test]
+fn import_time_single_file_check_skips_cut_tables_for_non_importer() {
+    use heki_lsp::engine::{Selectors, Source, Workspace};
+    use heki_rules::RunTexts;
+    use heki_rules::project::{Facts, ProjectOptions};
+
+    let p = Project::new("bounds_skip_cut_tables_non_importer");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-bad\"\n\
+         importers = [\"app\"]\nforbid-imports = [\"bad*\"]\nreach = \"import-time\"\n",
+    );
+    let mut app_lines = Vec::new();
+    for i in 0..60 {
+        app_lines.push(format!("import h{i}"));
+        p.write(&format!("h{i}.py"), "import registry\n");
+    }
+    p.write("app.py", &(app_lines.join("\n") + "\n"));
+    let mut reg_lines = Vec::new();
+    for j in 0..12 {
+        reg_lines.push(format!("import bad{j}"));
+        p.write(&format!("bad{j}.py"), "x = 1\n");
+    }
+    p.write("registry.py", &(reg_lines.join("\n") + "\n"));
+
+    let paths = [p.dir.clone()];
+    let opts = ProjectOptions {
+        paths: &paths,
+        ..ProjectOptions::default()
+    };
+    let (mut ws, errors) = Workspace::load(
+        &opts,
+        &Selectors::default(),
+        None,
+        Facts::Check,
+        &RunTexts::new(&Source::read_text),
+    )
+    .unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    heki_ir::walk::record_steps();
+    let _ = heki_ir::walk::recorded_steps();
+    let (by_file, diag_errors) = ws.diagnose_all(&RunTexts::new(&Source::read_text));
+    let records = heki_ir::walk::recorded_steps();
+    assert!(diag_errors.is_empty(), "{diag_errors:?}");
+    let app_diags: Vec<_> = by_file
+        .get(&p.dir.join("app.py"))
+        .into_iter()
+        .flatten()
+        .filter(|d| d.rule_code == "IMP201")
+        .collect();
+    assert_eq!(app_diags.len(), 12, "{app_diags:#?}");
+    assert!(
+        app_diags.iter().all(|d| d
+            .help
+            .as_deref()
+            .is_some_and(|h| h.contains("goes through"))),
+        "{app_diags:#?}"
+    );
+    let cut_builds = records
+        .iter()
+        .filter(|r| r.owner == "import_cut_tables")
+        .count();
+    let reach_builds = records
+        .iter()
+        .filter(|r| r.owner == "import_reach_tables")
+        .count();
+    assert_eq!(
+        cut_builds, 1,
+        "expected `import_cut_tables` once for `app.py`, got {cut_builds}"
+    );
+    assert_eq!(
+        reach_builds, 1,
+        "expected `import_reach_tables` once for `app.py`, got {reach_builds}"
+    );
+}

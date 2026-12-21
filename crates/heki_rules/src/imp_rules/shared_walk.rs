@@ -380,9 +380,9 @@ impl SharedWalk {
         if !budget.take(1 + passed.len()) {
             return false;
         }
-        if matches!(findings, Findings::Skipped) {
+        let Findings::Reported(cut_budget) = findings else {
             return true;
-        }
+        };
         // In the order the walk reaches them.
         reached.sort_by(|a, b| (a.distance, &a.places).cmp(&(b.distance, &b.places)));
         let order: Vec<ModuleRef> = std::iter::once(importer)
@@ -394,7 +394,14 @@ impl SharedWalk {
         let hops_to = |module: ModuleRef| hops.get(&module).map_or(Vec::new(), |h| h.to_vec());
         let listed_by_m =
             |module: ModuleRef| (self.node_of.get(&module)).is_some_and(|k| listed.contains(k));
-        run.report_reached(c, m, &order, (&listed_by_m, &hops_to), findings, Some(self));
+        run.report_reached(
+            c,
+            m,
+            &order,
+            (&listed_by_m, &hops_to),
+            cut_budget,
+            Some(self),
+        );
         true
     }
 

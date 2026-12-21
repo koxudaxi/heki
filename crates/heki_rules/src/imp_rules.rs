@@ -1439,7 +1439,13 @@ pub(crate) fn imp201_imp202(
                 .expect("marking builds unmarked contracts");
             mark_walked_allowances(cx, (&contracts, probe, bare.as_ref()), &graph, c, &ids);
         }
-        reporting.judge_walks(c, last + 1, &|m| ids.binary_search(&m).is_ok(), true);
+        if ids.iter().any(|&m| {
+            contracts
+                .judging(graph.name(ModuleRef::Project(m)))
+                .contains(&c)
+        }) {
+            reporting.judge_walks(c, last + 1, &|m| ids.binary_search(&m).is_ok(), true);
+        }
     }
     if let Some(bare) = &bare {
         mark_exempt_importers(cx, &contracts, bare, &graph, &ids);
@@ -1864,7 +1870,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         if walked.is_open() {
             return false;
         }
-        if !matches!(findings, Findings::Skipped) {
+        if let Findings::Reported(cut_budget) = findings {
             let hops_to = |module: ModuleRef| {
                 let mut hops = Vec::new();
                 let mut at = module;
@@ -1877,7 +1883,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 hops
             };
             let listed_by_m = |module: ModuleRef| into[&module].from == m;
-            self.report_reached(c, m, &reached, (&listed_by_m, &hops_to), findings, None);
+            self.report_reached(c, m, &reached, (&listed_by_m, &hops_to), cut_budget, None);
         }
         true
     }
@@ -1893,7 +1899,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         m: u32,
         reached: &[ModuleRef],
         (listed_by_m, hops_to): (&dyn Fn(ModuleRef) -> bool, &HopsTo<'_>),
-        findings: Findings<'_>,
+        cut_budget: &Budget,
         shared: Option<&SharedWalk>,
     ) {
         let (contracts, graph) = (self.contracts, self.graph);
@@ -1918,9 +1924,6 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             // it is judged at its sites below, and the other steps are not the importer's.
             let Some(breach) = contracts.violates(c, imported, &contracts.matched(imported.name))
             else {
-                continue;
-            };
-            let Findings::Reported(cut_budget) = findings else {
                 continue;
             };
             let hops = hops_to(module);
