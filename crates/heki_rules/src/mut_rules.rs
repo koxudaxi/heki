@@ -15,19 +15,18 @@ use heki_ast::Span;
 use heki_ast::text;
 use heki_ast::text::{Piece, Text};
 use heki_diagnostics::{Certainty, Diagnostic, OpenPremise, OpenRecord, Reached};
-use heki_effect::guarded::StateKey;
 use heki_effect::readonly::{
     self, Derivation, ItemPath, ProtectedReturn, ReturnOrigin, ReturnedItems,
 };
 use heki_effect::{
     AccessKind, ArgOrigin, Asker, AttrKeyPath, BoundCallee, CacheEvent, CacheFlow, CallHop,
-    CallLeaves, CallSite, CallTarget, CallbackBinding, Callee, Construction, ContractClass,
-    ContractSharing, DeclKeys, Delivery, ELEMENTS_PATH, EffectSummary, EntryStep, ExternalAccess,
-    Facts, FlowSteps, FuncKey, Hold, Holds, ITEMS_ATTR, NameEnds, ProjectDecls, ProjectIndex,
-    ResultCache, ReturnStep, SelfAttrWrite, Shared, SiteRole, TypeCtx, TypedFieldReadSite,
-    TypedFieldWriteSite, Unresolved, UnresolvedWriteSite, Val, WriteHook, WriteKind,
-    at_block_starts, attr_writes, container_call_receiver, initializes_own_self, is_initializer,
-    self_attr_writes,
+    CallLeaves, CallSite, CallTarget, CallbackBinding, Callee, ContractClass, ContractSharing,
+    Delivery, ELEMENTS_PATH, EffectSummary, EntryStep, ExternalAccess, Facts, FlowSteps, FuncKey,
+    Hold, Holds, ITEMS_ATTR, NameEnds, ObjectTarget, ProjectDecls, ProjectIndex,
+    PropagatedFieldWrite, ResultCache, ReturnStep, SelfAttrWrite, Shared, SiteRole, TypeCtx,
+    TypedFieldReadSite, TypedFieldWriteSite, Unresolved, UnresolvedWriteSite, Val, WriteHook,
+    WriteKind, at_block_starts, attr_writes, container_call_receiver, initializes_own_self,
+    is_initializer, self_attr_writes,
 };
 use heki_env::modes::{
     self, ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER,
@@ -35,7 +34,7 @@ use heki_env::modes::{
 };
 use heki_env::{AttributeEntry, CallOwnerTarget, ClassEntry, FunctionEntry, HekiConfig};
 use heki_ir::walk::{
-    self, Answer, Budget, Def, FnShape, Join, ReadLog, Sparse, Use, Visit, fixpoint, reach,
+    self, Answer, Budget, Def, FnShape, Join, Sparse, Use, Visit, fixpoint, reach,
 };
 use heki_ir::{
     BlockId, DominatorTree, FnIndex, Inst, InstKind, IrFunction, PhiNode, Terminator, UnaryOpKind,
@@ -1191,9 +1190,7 @@ mod sentinel_copies;
 mod stale_reads;
 mod unset_restores;
 
-use allowed_examples::{
-    AllowedExamples, ExampleTable, contract_help, place_functions, placed_functions,
-};
+use allowed_examples::{AllowedExamples, contract_help, place_functions, placed_functions};
 pub use allowed_examples::{EXAMPLE_RULES, ExampleOwners, example_digest, example_digests};
 use guarded_by::{HeldLocks, LockSpec};
 pub(crate) use guarded_by::{guards_reads, guards_writes};
@@ -1833,9 +1830,8 @@ impl<'a> ClassMembers<'a> {
                 .filter(|(k, _)| index.file_of(k) == Some(path.as_path()))
                 .map(|(_, s)| &**s);
             for s in defined {
-                for w in &s.typed_field_write_sites {
-                    let class = w.class_qualname.as_str();
-                    (out.written.entry(class).or_default()).insert(w.attr.as_str());
+                for (class, attr) in s.typed_field_write_sites.class_attrs() {
+                    (out.written.entry(class.as_str()).or_default()).insert(attr.as_str());
                 }
                 for w in &s.unresolved_write_sites {
                     match &w.what {
@@ -2078,6 +2074,44 @@ impl<'d> MemberNames<'d> {
 /// The write is judged as the ownership attribution charges it ([`attributed`]) in the code of
 /// `function`, whose summary holds `site`: the site charged comes back with the hits, so a report
 /// names what was written.
+/// Borrowed fields of a typed write site (own or propagated) used by target matching and reports.
+#[derive(Clone, Copy)]
+pub(crate) struct WriteSiteView<'a> {
+    pub(crate) class_qualname: &'a str,
+    pub(crate) attr: &'a str,
+    pub(crate) kind: WriteKind,
+    pub(crate) key: Option<&'a str>,
+    pub(crate) passed: bool,
+    pub(crate) obj: ObjectTarget,
+    pub(crate) via_chain: &'a [Arc<CallHop>],
+}
+
+impl<'a> WriteSiteView<'a> {
+    pub(crate) fn of_own(site: &'a TypedFieldWriteSite) -> Self {
+        Self {
+            class_qualname: &site.class_qualname,
+            attr: &site.attr,
+            kind: site.kind,
+            key: site.key.as_deref(),
+            passed: site.passed,
+            obj: ObjectTarget::May(site.obj_params),
+            via_chain: &site.via_chain,
+        }
+    }
+
+    pub(crate) fn of_propagated(site: &'a PropagatedFieldWrite) -> Self {
+        Self {
+            class_qualname: &site.class_qualname,
+            attr: &site.attr,
+            kind: site.kind,
+            key: site.key.as_deref(),
+            passed: site.passed,
+            obj: site.obj,
+            via_chain: &site.via_chain,
+        }
+    }
+}
+
 pub(crate) fn write_hits<'s, 't, 'h>(
     cx: &CheckContext<'h>,
     function: &FuncKey,
@@ -2086,7 +2120,7 @@ pub(crate) fn write_hits<'s, 't, 'h>(
 ) -> (Cow<'s, TypedFieldWriteSite>, Vec<Hit<'t, 'h>>) {
     match attributed(cx.decls, function, site) {
         Some(site) => {
-            let hits = target_hits(cx, function, targets, &site);
+            let hits = target_hits_view(cx, function, targets, &WriteSiteView::of_own(&site));
             (site, hits)
         }
         None => (Cow::Borrowed(site), Vec::new()),
@@ -2094,27 +2128,24 @@ pub(crate) fn write_hits<'s, 't, 'h>(
 }
 
 /// A target a write hits, by index, with the other attribute it hits the target through
-/// ([`target_hits`]): `None` when the write hits it in the attribute it names alone.
+/// ([`target_hits_view`]): `None` when the write hits it in the attribute it names alone.
 pub(crate) type Hit<'t, 'h> = (usize, &'t ContractTarget, Option<(&'h str, &'h str)>);
 
-/// The targets a write the ownership attribution already charged ([`attributed`]) in the code
-/// of `function` hits ([`write_hits`]). A change in place of a container another attribute
-/// holds too ([`SharedHolders::others`]) changes that attribute's object: it hits the targets of
-/// that attribute, and the hit names it. A rebinding changes the attribute it names alone.
-fn target_hits<'t, 'h>(
+/// The targets a write the ownership attribution already charged in `function` hits.
+pub(crate) fn target_hits_view<'t, 'h>(
     cx: &CheckContext<'h>,
     function: &FuncKey,
     targets: &'t [ContractTarget],
-    site: &TypedFieldWriteSite,
+    site: &WriteSiteView<'_>,
 ) -> Vec<Hit<'t, 'h>> {
     let holders = shared_holders(cx);
     let others = if site.kind.rebinds() {
         Vec::new()
     } else {
-        let setting_up = || sets_up_holder(cx, function, site);
-        holders.others(cx.decls, &site.class_qualname, &site.attr, setting_up)
+        let setting_up = || sets_up_holder_view(cx, function, site.class_qualname, site.obj);
+        holders.others(cx.decls, site.class_qualname, site.attr, setting_up)
     };
-    let key = site.key.as_deref();
+    let key = site.key;
     // The holder named is the first by name the target matches, the same in every check.
     let through = |t: &ContractTarget| {
         (others.iter().copied())
@@ -2125,18 +2156,19 @@ fn target_hits<'t, 'h>(
             .min()
             .map(|id| holders.member(id))
     };
+    let matches_site = |t: &ContractTarget| t.matches_entry(site.class_qualname, site.attr, key);
     let hits: Vec<Hit<'t, 'h>> = (targets.iter().enumerate())
         .filter(|(_, t)| t.key.is_some() || !site.passed)
         .filter_map(|(i, t)| {
             let through = through(t);
-            (through.is_some() || t.matches_write(site)).then_some((i, t, through))
+            (through.is_some() || matches_site(t)).then_some((i, t, through))
         })
         .collect();
     // The targets naming the attribute written come first, each group preferring its entry
     // targets: a report takes the first hit, and the writes of two attributes keep their
     // reports apart.
     let (direct, shared): (Vec<_>, Vec<_>) =
-        (hits.into_iter()).partition(|(_, t, _)| t.matches_write(site));
+        (hits.into_iter()).partition(|(_, t, _)| matches_site(t));
     let mut hits = entry_targets_first(direct);
     hits.extend(entry_targets_first(shared));
     hits
@@ -2157,15 +2189,19 @@ fn entry_targets_first<'t, 'h>(hits: Vec<Hit<'t, 'h>>) -> Vec<Hit<'t, 'h>> {
 mod shared_holders;
 pub(crate) use shared_holders::SharedHolders;
 
-/// Whether the write `site` in `function` is part of the initialization of the object holding
-/// the attribute: an initializer of its class or a subclass on its own `self`
-/// ([`initializes_own_self`]). The object fills its container there before it hands it on.
-fn sets_up_holder(cx: &CheckContext<'_>, function: &FuncKey, site: &TypedFieldWriteSite) -> bool {
+/// Whether a write of `class` with target `obj` in `function` is part of the initialization of
+/// the object holding the attribute.
+fn sets_up_holder_view(
+    cx: &CheckContext<'_>,
+    function: &FuncKey,
+    class: &str,
+    obj: ObjectTarget,
+) -> bool {
     cx.index.summary(function).is_some_and(|s| {
-        initializes_own_self(function, s, site.obj_params)
+        initializes_own_self(function, s, u64::from(obj.may_be_own_self()))
             && (s.owner_class_qualname.as_deref()).is_some_and(|owner| {
                 let owner = format!("{}.{owner}", function.module);
-                cx.decls.derives_from(&owner, &site.class_qualname)
+                cx.decls.derives_from(&owner, class)
             })
     })
 }
@@ -2175,38 +2211,45 @@ pub(crate) fn shared_holders<'h>(cx: &CheckContext<'h>) -> &'h SharedHolders {
     (cx.shared_tables().shared_holders).get_or_init(|| SharedHolders::new(cx))
 }
 
-/// The attribute, as `(class, attr)`, a hit of the target `t` names ([`Hit`]): the one the
-/// write `site` names when `t` covers it, else the other attribute holding the object it
-/// changes, `through`.
+/// The attribute, as `(class, attr)`, a hit of target `t` names for a write view.
+pub(crate) fn hit_member_view<'a>(
+    t: &ContractTarget,
+    site: &WriteSiteView<'a>,
+    through: Option<(&'a str, &'a str)>,
+) -> (&'a str, &'a str) {
+    let named = (site.class_qualname, site.attr);
+    through
+        .filter(|_| !t.matches_entry(site.class_qualname, site.attr, site.key))
+        .unwrap_or(named)
+}
+
+/// The attribute, as `(class, attr)`, a hit of the target `t` names ([`Hit`]).
 pub(crate) fn hit_member<'a>(
     t: &ContractTarget,
     site: &'a TypedFieldWriteSite,
     through: Option<(&'a str, &'a str)>,
 ) -> (&'a str, &'a str) {
-    let named = (&*site.class_qualname, &*site.attr);
-    through.filter(|_| !t.matches_write(site)).unwrap_or(named)
+    hit_member_view(t, &WriteSiteView::of_own(site), through)
 }
 
-/// How a report of a write of the target `t` through the attribute `site` writes names the
-/// object it changes when the attribute `holder` holds it too ([`Hit`]): that other
-/// instances of the class hold it (the holder is the attribute itself, or the same attribute
-/// of a base), the other attribute holding it, or the attribute written through.
-fn shared_text(
+/// How a report of a write of target `t` through `site` names the object it changes when
+/// `holder` holds it too.
+pub(crate) fn shared_text_view(
     decls: &ProjectDecls,
     t: &ContractTarget,
     (class, attr): (&str, &str),
-    site: &TypedFieldWriteSite,
+    site: &WriteSiteView<'_>,
 ) -> String {
-    if attr == site.attr && decls.derives_from(&site.class_qualname, class) {
+    if attr == site.attr && decls.derives_from(site.class_qualname, class) {
         return format!(", an object other `{class}` instances hold too,");
     }
-    if t.matches_write(site) {
+    if t.matches_entry(site.class_qualname, site.attr, site.key) {
         return format!(
             ", an object `{}` holds too,",
             member_text(class, attr, None)
         );
     }
-    let through = member_text(&site.class_qualname, &site.attr, None);
+    let through = member_text(site.class_qualname, site.attr, None);
     format!(" through `{through}`, which holds the same object,")
 }
 
@@ -3663,28 +3706,33 @@ impl Allowance {
             .is_some_and(|lock| locks().holds(cx, lock, (key, writer), site))
     }
 
+    pub(crate) fn allows_holding_propagated<'k>(
+        &self,
+        cx: &CheckContext<'k>,
+        locks: impl FnOnce() -> &'k HeldLocks<'k>,
+        (key, writer): (&'k FuncKey, Option<&FuncKey>),
+        site: &PropagatedFieldWrite,
+    ) -> bool {
+        self.guarded_by
+            .as_ref()
+            .is_some_and(|lock| locks().holds_propagated(cx, lock, (key, writer), site))
+    }
+
     pub(crate) fn is_lexical(&self) -> bool {
         self.attribution == Attribution::Lexical
     }
 
-    /// Whether `func`, the function an access is judged in, accesses the object as its own: a
-    /// class's own initialization of `family` ([`initializes_itself`]) when the object may be its
-    /// parameters `obj`, or, with `own-receiver = "allow"`, an access through the receiver of the
-    /// method `func` (`self`, `cls`, `super()`) when the object the member is looked up on may be
-    /// its parameters `looked_up`. For a read or a write both are the accessed object; for a call,
-    /// `obj` is what the callee binds to its first parameter and `looked_up` the receiver, which
-    /// a class method or a static method does not bind. An object that may be the receiver gets
-    /// the benefit of the doubt, as for initialization.
     pub(crate) fn owns(
         &self,
         cx: &CheckContext<'_>,
         func: &FuncKey,
         family: &FxHashSet<String>,
-        (obj, looked_up): (u64, u64),
+        (obj, looked_up): (impl Into<ObjectTarget>, impl Into<ObjectTarget>),
     ) -> bool {
+        let (obj, looked_up) = (obj.into(), looked_up.into());
         initializes_itself(cx, func, family, obj)
             || self.own_receiver
-                && looked_up & 1 != 0
+                && looked_up.may_be_own_self()
                 && cx.decls.function_decl(func).is_some_and(binds_receiver)
     }
 
@@ -4066,6 +4114,15 @@ impl ParamMasks for (u64, u64) {
     }
 }
 
+impl ParamMasks for ObjectTarget {
+    fn map(self, f: impl Fn(u64) -> u64) -> Self {
+        match self {
+            Self::May(mask) => Self::May(f(mask)),
+            Self::All(mask) => Self::map_all(mask, f),
+        }
+    }
+}
+
 /// Whether a function binds a receiver to its first parameter: a method (an instance method's
 /// `self`, a class method's `cls`) that is no static method.
 pub(crate) fn binds_receiver(decl: &heki_effect::FunctionDecl) -> bool {
@@ -4073,17 +4130,16 @@ pub(crate) fn binds_receiver(decl: &heki_effect::FunctionDecl) -> bool {
 }
 
 /// A class's own initialization ([`initializes_own_self`]) of a class of the target's `family`:
-/// `key` is an initializer of such a class, and the accessed object may be its own instance
-/// (`obj_params` bit 0, `self`). Only an object that is provably not `self` (another parameter, a
-/// fresh instance, an attribute) stays reported.
+/// `key` is an initializer of such a class, and the accessed object may be its own instance.
 pub(crate) fn initializes_itself(
     cx: &CheckContext<'_>,
     key: &FuncKey,
     family: &FxHashSet<String>,
-    obj_params: u64,
+    obj: impl Into<ObjectTarget>,
 ) -> bool {
+    let obj = obj.into();
     cx.index.summary(key).is_some_and(|s| {
-        initializes_own_self(key, s, obj_params)
+        initializes_own_self(key, s, u64::from(obj.may_be_own_self()))
             && s.owner_class_qualname
                 .as_deref()
                 .is_some_and(|owner| family.contains(&format!("{}.{owner}", key.module)))
@@ -4091,47 +4147,42 @@ pub(crate) fn initializes_itself(
 }
 
 /// Whether `func` (about to be reported for an access to an object that may be its parameters
-/// `obj`) only runs inside allowed contexts: it has project callers, and every path up the
-/// reverse call graph reaches an allowed or exempt function, or an initializer of the target
-/// family on its own `self`, before a function without callers. Such a function is part of the
-/// owner's operations, like a hook that a store operation runs. The walk goes breadth first over
-/// `(function, facts, object parameters)` states along the call sites that run those facts; a
-/// function returning a generator is no context of the generator's body (it does not run it), so
-/// the walk goes on to where the object it returns is iterated. Paths that only cycle add no
-/// allowed context, so a function reached through cycles alone keeps its report. Initializers
-/// end the walk negatively: constructor calls also bind the initializers of subclasses (CHA), so
-/// their callers are not known exactly. Judged lexically, an allowed function allows its own
-/// code only ([`Allowance::allows_callees`]), while a class's own initialization still covers
-/// the helpers it passes `self` to: only such initializers are contexts, and a path no longer
-/// handing on the object cannot reach one.
+/// `obj`) only runs inside allowed contexts.
 fn runs_inside_allowed(
     cx: &CheckContext<'_>,
     sites: &SitesByCaller<'_>,
     allowance: &Allowance,
     family: &FxHashSet<String>,
     func: &FuncKey,
-    obj: u64,
+    obj: impl Into<ObjectTarget>,
 ) -> bool {
     let first = FirstCallers::All;
-    walk_callers(cx, sites, allowance, family, (func, obj, first), false).is_none()
+    walk_callers(
+        cx,
+        sites,
+        allowance,
+        family,
+        (func, obj.into(), first),
+        false,
+    )
+    .is_none()
 }
 
 /// The answers of [`judged_outside_allowed`] for the accesses of one contract to one family of
-/// target classes, by the accessing function and the parameters its object may be: the
-/// accesses of one function to one object share an answer, and each would walk the same callers.
-pub(crate) type InsideAllowed<'k> = FxHashMap<(&'k FuncKey, u64), Option<Entering>>;
+/// target classes, by the accessing function and target object.
+pub(crate) type InsideAllowed<'k> = FxHashMap<(&'k FuncKey, ObjectTarget), Option<Entering>>;
 
-/// [`outside_allowed`] for an access in `func` to an object that may be its parameters `obj`,
-/// in the function the contract judges it in ([`Allowance::judged_access`]): `None` when that
-/// function only runs inside allowed contexts ([`runs_inside_allowed`]).
+/// [`outside_allowed`] for an access in `func` to `obj`, in the function the contract judges it
+/// in ([`Allowance::judged_access`]): `None` when that function only runs inside allowed contexts.
 fn judged_outside_allowed<'k>(
     cx: &CheckContext<'_>,
     sites: &SitesByCaller<'_>,
     allowance: &Allowance,
     family: &FxHashSet<String>,
-    (func, obj): (&'k FuncKey, u64),
+    (func, obj): (&'k FuncKey, impl Into<ObjectTarget>),
     inside: &mut InsideAllowed<'k>,
 ) -> Option<Entering> {
+    let obj = obj.into();
     (inside.entry((func, obj)).or_insert_with(|| {
         let (judged, obj) = allowance.judged_access(cx.decls, func, obj);
         outside_allowed(
@@ -4148,20 +4199,26 @@ fn judged_outside_allowed<'k>(
 }
 
 /// Whether `func` runs outside allowed contexts ([`runs_inside_allowed`]) along the paths through
-/// its callers `first`: `None` when it does not, else the project functions calling it from
-/// outside them, when the contract names its owners ([`Entering`]).
+/// its callers `first`.
 fn outside_allowed(
     cx: &CheckContext<'_>,
     sites: &SitesByCaller<'_>,
     allowance: &Allowance,
     family: &FxHashSet<String>,
     func: &FuncKey,
-    obj: u64,
+    obj: impl Into<ObjectTarget>,
     first: FirstCallers,
 ) -> Option<Entering> {
     // Judged lexically or by `forbidden-*`, a function's callers do not make its report.
     let names = !allowance.is_lexical() && !allowance.has_forbidden();
-    walk_callers(cx, sites, allowance, family, (func, obj, first), names)
+    walk_callers(
+        cx,
+        sites,
+        allowance,
+        family,
+        (func, obj.into(), first),
+        names,
+    )
 }
 
 /// The callers of a reported function that make it run outside the allowed functions
@@ -4227,7 +4284,7 @@ impl Entering {
 struct Above<'a> {
     func: FuncKey,
     facts: Facts,
-    obj: u64,
+    obj: ObjectTarget,
     calls: Option<(usize, &'a Path, Span)>,
 }
 
@@ -4260,7 +4317,7 @@ fn walk_callers(
     sites: &SitesByCaller<'_>,
     allowance: &Allowance,
     family: &FxHashSet<String>,
-    (func, obj, first): (&FuncKey, u64, FirstCallers),
+    (func, obj, first): (&FuncKey, ObjectTarget, FirstCallers),
     names: bool,
 ) -> Option<Entering> {
     if is_initializer(func) {
@@ -4276,7 +4333,7 @@ fn walk_callers(
         obj,
         calls: None,
     }];
-    let mut visited: FxHashSet<(FuncKey, Facts, u64)> = FxHashSet::default();
+    let mut visited: FxHashSet<(FuncKey, Facts, ObjectTarget)> = FxHashSet::default();
     visited.insert((func.clone(), facts, obj));
     let mut allowed_contexts = false;
     // The allowed functions the paths end in, marked once every path ends in one.
@@ -4306,8 +4363,8 @@ fn walk_callers(
             }
         }
         for c in callers {
-            let caller_obj = c.bc.caller_params_of(obj);
-            if allowance.is_lexical() && caller_obj == 0 {
+            let caller_obj = obj.in_caller(c.bc);
+            if allowance.is_lexical() && caller_obj.mask() == 0 {
                 return Some(Entering::default());
             }
             let above = |facts| Above {
@@ -4376,6 +4433,24 @@ pub(crate) fn helper_changes_field<'s>(
     count_attr: impl Fn(&FuncKey, usize, &str) -> bool,
     delivers: impl Fn(&'s CallSite, &FuncKey) -> Option<Delivery<'s>>,
 ) -> bool {
+    helper_changes_field_view(
+        cx,
+        sites,
+        bc,
+        &WriteSiteView::of_own(w),
+        count_attr,
+        delivers,
+    )
+}
+
+fn helper_changes_field_view<'s>(
+    cx: &CheckContext<'_>,
+    sites: &SitesByCaller<'s>,
+    bc: &BoundCallee,
+    w: &WriteSiteView<'_>,
+    count_attr: impl Fn(&FuncKey, usize, &str) -> bool,
+    delivers: impl Fn(&'s CallSite, &FuncKey) -> Option<Delivery<'s>>,
+) -> bool {
     bc.params.iter().enumerate().any(|(k, o)| {
         let want = if o
             .fields()
@@ -4387,7 +4462,7 @@ pub(crate) fn helper_changes_field<'s>(
                 ParamChange::Itself
             }
         } else if o.instance_classes().any(|c| *c == w.class_qualname) {
-            ParamChange::Attr(&w.attr)
+            ParamChange::Attr(w.attr)
         } else {
             return false;
         };
@@ -4396,19 +4471,19 @@ pub(crate) fn helper_changes_field<'s>(
             sites,
             (&bc.callee, k),
             want,
-            &w.class_qualname,
+            w.class_qualname,
             &count_attr,
             &delivers,
         )
     })
 }
 
-/// Whether the helper call behind the `IndirectHelper` write `w` (its last hop) changes the
+/// Whether the helper call behind an `IndirectHelper` write view (its last hop) changes the
 /// field outside the functions `allowed` names. A call that is no longer found counts.
-fn indirect_write_outside(
+pub(crate) fn indirect_write_outside_view(
     cx: &CheckContext<'_>,
     sites: &SitesByCaller<'_>,
-    w: &TypedFieldWriteSite,
+    w: &WriteSiteView<'_>,
     allowed: impl Fn(&FuncKey) -> bool,
 ) -> bool {
     let hop = w
@@ -4425,7 +4500,7 @@ fn indirect_write_outside(
         .collect();
     helpers.is_empty()
         || helpers.into_iter().any(|bc| {
-            helper_changes_field(
+            helper_changes_field_view(
                 cx,
                 sites,
                 bc,
@@ -5070,16 +5145,17 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
         let canonical: Vec<usize> = (0..self.groups.len())
             .map(|g| *first_of.entry(self.groups[g].keys().collect()).or_insert(g))
             .collect();
+        let mut next_set_id = self.groups.len();
         // Reports standing for the same sites and groups (the call sites of a function, each
-        // running the accesses of the same groups) count their union once.
+        // running the accesses of the same groups) count and canonicalize their union once.
         type Union<'r> = (&'r BTreeSet<SiteId>, BTreeSet<usize>);
-        let mut unions: FxHashMap<Union<'_>, usize> = FxHashMap::default();
+        let mut unions: FxHashMap<Union<'_>, (usize, usize)> = FxHashMap::default();
         // The reports of one place and `K` standing for the same accesses, by the first of them
         // in key order: they are emitted as the report of the target configured first.
         let mut merged: Vec<(usize, Vec<usize>)> = Vec::new();
         // The keys of one place and `K` come one after another.
         let mut place = None;
-        let mut accesses: FxHashMap<Union<'_>, usize> = FxHashMap::default();
+        let mut accesses: FxHashMap<usize, usize> = FxHashMap::default();
         let reports: Vec<_> = self.reports.iter().collect();
         for (i, ((func, span, key, _), r)) in reports.iter().enumerate() {
             if place != Some((func, *span, key)) {
@@ -5088,19 +5164,26 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
             }
             let groups: BTreeSet<usize> = r.groups.iter().map(|g| canonical[g.0]).collect();
             let union = (&r.sites, groups);
-            let distinct = *unions.entry(union.clone()).or_insert_with(|| {
-                let mut groups = union.1.iter();
-                match (groups.next(), groups.next()) {
-                    (None, _) => r.sites.len(),
-                    (Some(&g), None) if r.sites.is_empty() => self.groups[g].len(),
+            let (set_id, distinct) = *unions.entry(union).or_insert_with_key(|(sites, groups)| {
+                let mut iter = groups.iter();
+                match (iter.next(), iter.next()) {
+                    (Some(&g), None) if sites.is_empty() => (g, self.groups[g].len()),
                     _ => {
-                        let grouped = union.1.iter().flat_map(|&g| self.groups[g].keys());
-                        let all: BTreeSet<&SiteId> = r.sites.iter().chain(grouped).collect();
-                        all.len()
+                        let grouped = groups.iter().flat_map(|&g| self.groups[g].keys());
+                        let all: BTreeSet<&SiteId> = sites.iter().chain(grouped).collect();
+                        let len = all.len();
+                        let id = *first_of
+                            .entry(all.into_iter().collect())
+                            .or_insert_with(|| {
+                                let id = next_set_id;
+                                next_set_id += 1;
+                                id
+                            });
+                        (id, len)
                     }
                 }
             });
-            match accesses.entry(union) {
+            match accesses.entry(set_id) {
                 std::collections::hash_map::Entry::Occupied(e) => merged[*e.get()].1.push(i),
                 std::collections::hash_map::Entry::Vacant(e) => {
                     e.insert(merged.len());
@@ -5319,34 +5402,6 @@ pub(crate) enum Attribution {
     Lexical,
 }
 
-/// What the sites of one write share: each class's site of a write through a protocol has them
-/// ([`TypedFieldWriteSite::through_protocol`]).
-type WriteOf<'s> = (&'s str, WriteKind, Span, &'s [Arc<CallHop>], u64);
-
-fn write_of(site: &TypedFieldWriteSite) -> WriteOf<'_> {
-    (
-        &site.attr,
-        site.kind,
-        site.place.span,
-        &site.via_chain,
-        site.obj_params,
-    )
-}
-
-/// The protocol each write through a protocol-typed value among `sites` (one function's) goes
-/// through: the class of the write's site that is a protocol declaring the attribute, whose write
-/// the sites of the implementations' attributes share.
-fn protocols_written_through<'s>(
-    cx: &CheckContext<'_>,
-    sites: &'s BTreeSet<TypedFieldWriteSite>,
-) -> FxHashMap<WriteOf<'s>, &'s str> {
-    sites
-        .iter()
-        .filter(|s| s.through_protocol && cx.decls.protocol_declares(&s.class_qualname, &s.attr))
-        .map(|s| (write_of(s), s.class_qualname.as_str()))
-        .collect()
-}
-
 /// The project classes each `allowed-protocols` pattern of a contract names, with their
 /// subclasses (a class that is no protocol allows nothing, [`Allowance::allows_protocol`]).
 pub(crate) fn named_protocols(
@@ -5380,52 +5435,6 @@ pub(crate) fn attribution(value: Option<&str>) -> Attribution {
     }
 }
 
-#[derive(PartialEq)]
-pub(crate) struct OwnerRule {
-    /// How a report names the contract ([`heki_env::contract_label`]).
-    label: String,
-    targets: Vec<ContractTarget>,
-    /// The targets as names outside the project, by the same index ([`named_part`]).
-    external: FunctionMatchers,
-    allowance: Allowance,
-    note: Option<String>,
-    /// `fresh-objects = "allow"`: writes constructing the object they write are allowed.
-    allow_fresh: bool,
-    /// `unresolved`: whether writes heki cannot tie to a class are reported (`MUT205`).
-    unresolved: UnresolvedMode,
-}
-
-impl OwnerRule {
-    /// The targets `site` writes, each with its index, as the ownership attribution charges the
-    /// write in the code of `function` ([`write_hits`]), and the site charged, which the report
-    /// names. A copy of a callee's item write with the key a call passes is the callee's write
-    /// of the attribute.
-    fn written<'s, 'w, 'h>(
-        &'s self,
-        cx: &CheckContext<'h>,
-        function: &FuncKey,
-        site: &'w TypedFieldWriteSite,
-    ) -> (Cow<'w, TypedFieldWriteSite>, Vec<Hit<'s, 'h>>) {
-        let Some(site) = attributed(cx.decls, function, site) else {
-            return (Cow::Borrowed(site), Vec::new());
-        };
-        let written = target_hits(cx, function, &self.targets, &site);
-        (site, written)
-    }
-}
-
-/// The name a report of the write `site` of the target `t` gives the target ([`matched_name`]):
-/// the configured text, or the member written (the other attribute holding the object it
-/// changes, `through`, [`Hit`]), with the key of an entry target.
-fn written_member(
-    t: &ContractTarget,
-    site: &TypedFieldWriteSite,
-    through: Option<(&str, &str)>,
-) -> String {
-    let (class, attr) = hit_member(t, site, through);
-    matched_name(&t.text, || member_text(class, attr, t.key.as_deref()))
-}
-
 /// How a report names the member `attr` of `class` a write changes, with the key of an entry:
 /// `Class.attr`, `Class.attr["key"]`, `Class[*]` for the items, `Class["key"]` for one of them.
 pub(crate) fn member_text(class: &str, attr: &str, key: Option<&str>) -> String {
@@ -5437,90 +5446,6 @@ pub(crate) fn member_text(class: &str, attr: &str, key: Option<&str>) -> String 
     }
 }
 
-/// The `MUT201` reports of the writes by name `key` makes (of names outside the project and of
-/// module namespace names, [`access_hits`]): judged where they are made, and for a private
-/// helper at the calls of its outermost non-private callers ([`delegated_reports`]), as a read
-/// by name is.
-fn named_writes<'c>(
-    cx: &CheckContext<'c>,
-    (sites, delegations): (&SitesByCaller<'_>, &Delegations),
-    (rules, inside): (&[OwnerRule], &mut [Vec<InsideAllowed<'c>>]),
-    key: &'c FuncKey,
-    reports: &mut MergedReports<'c, usize>,
-    held_locks: &std::cell::OnceCell<HeldLocks<'c>>,
-) {
-    let mut groups = AccessGroups::new();
-    for (_, a) in cx.external_accesses(key).filter(|(_, a)| a.kind.writes()) {
-        for (contract, (rule, inside)) in rules.iter().zip(inside.iter_mut()).enumerate() {
-            for k in access_hits(&rule.targets, &rule.external, a, true) {
-                let (t, inside) = (&rule.targets[k], &mut inside[k]);
-                let named = matched_name(&t.text, || a.shown());
-                let member = a.shown();
-                let owner = cx.index.owner_at(key, a.span);
-                let walk = || {
-                    let family = (&rule.allowance, &t.classes);
-                    delegated_reports(cx, (sites, delegations), family, (owner, 0, 0), inside)
-                };
-                let lock = rule.allowance.guarded_by();
-                let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
-                    // A contract naming a lock allows a write holding it.
-                    if lock.is_some_and(|lock| {
-                        let locks = held_locks.get_or_init(|| HeldLocks::new(cx));
-                        locks.holds_named(cx, lock, (key, a.span), (&r.func, &r.chain))
-                    }) {
-                        return;
-                    }
-                    let quoted = format!("`{named}`");
-                    let name = Named {
-                        target: &t.text,
-                        named: &quoted,
-                        rank: k,
-                        contract,
-                    };
-                    let message = || {
-                        let via = if r.chain.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" via `{}`", key.fqn())
-                        };
-                        let place = match lock {
-                            Some(lock) => {
-                                format!("holding no `{}`, the lock of {}", lock.text, rule.label)
-                            }
-                            None => (rule.allowance).where_text(
-                                "write owners",
-                                "forbidden writers",
-                                &rule.label,
-                            ),
-                        };
-                        let how = a.kind.describe();
-                        format!("`{}` writes {quoted} ({how}){via} {place}", r.func.qualname)
-                    };
-                    let span = r.span(a.span);
-                    let chain = || r.chain.clone();
-                    let hold = lock.map(|l| format!("hold `{}`", l.text));
-                    let note = rule.note.as_deref().or(hold.as_deref());
-                    let n = (contract, name, Accessed::alone(&member));
-                    reports.add(
-                        r.file(cx.index, key),
-                        &r.func,
-                        span,
-                        n,
-                        sites,
-                        note,
-                        message,
-                        chain,
-                        &r.entering,
-                    );
-                };
-                let group = (owner, contract, k, named.clone());
-                let site = ((key.fqn(), a.span), Accessed::alone(&member));
-                groups.report(reports, group, site, walk, add);
-            }
-        }
-    }
-}
-
 /// The part of a target that names a symbol outside the project: the name holding the entries
 /// of an entry or items target (`sys.modules` of `sys.modules["pkg.*"]`), else the target.
 pub(crate) fn named_part(target: &str) -> &str {
@@ -5529,522 +5454,12 @@ pub(crate) fn named_part(target: &str) -> &str {
         .unwrap_or(target)
 }
 
-/// The `write-owners` contracts parsed (`MUT201`, `MUT205`), or the first configuration error.
-pub(crate) type OwnerRules = Result<Arc<[OwnerRule]>, RuleConfigError>;
-
-/// The `write-owners` contracts, parsed once per state of the index and the declarations
-/// ([`crate::ProjectShared`]): their targets name project classes and their subclasses.
-fn owner_rules(cx: &CheckContext<'_>) -> OwnerRules {
-    (cx.shared_tables().owner_rules)
-        .get_or_init(|| parse_owner_rules(cx).map(Into::into))
-        .clone()
-}
-
-/// Whether a `write-owners` contract naming a lock (`guarded-by`) covers a write of the shared
-/// state `state` doing `written`: `EFF117` leaves the write to the contract's `MUT201`, which
-/// needs no thread entry. A target matches as `MUT201` matches the write
-/// ([`ContractTarget::matches_write`]): by the write's own key, so a target of one entry leaves
-/// the writes of other entries and of the whole container to `EFF117`. None does while `MUT201`
-/// does not run or its contracts do not parse (`MUT201` reports that).
-pub(crate) fn guarded_by_contract<'c>(
-    cx: &CheckContext<'c>,
-) -> impl Fn(&StateKey, &heki_effect::guarded::Written) -> bool + 'c {
-    let rules = (guards_writes(cx.config, cx.selection))
-        .then(|| owner_rules(cx).ok())
-        .flatten();
-    let decls = cx.decls;
-    move |state: &StateKey, written: &heki_effect::guarded::Written| {
-        let Some(rules) = rules.as_ref() else {
-            return false;
-        };
-        let guarded = rules.iter().filter(|r| r.allowance.guarded_by().is_some());
-        let mut targets = guarded.flat_map(|r| &r.targets);
-        let key = match &written.item {
-            Some(heki_kb::LiteralValue::Str(k)) => Some(k.as_str()),
-            _ => None,
-        };
-        match state {
-            StateKey::Attr { class, attr } => targets.any(|t| t.matches_entry(class, attr, key)),
-            StateKey::Global(fqn) => {
-                let (holder, name) = fqn.rsplit_once('.').unwrap_or(("", fqn));
-                if decls.is_project_class(holder) {
-                    targets.any(|t| t.matches_entry(holder, name, key))
-                } else {
-                    targets.any(|t| t.names_module_name(&format!("{holder}:{name}")))
-                }
-            }
-            // A piece of the process a module attribute holds is that attribute to a contract
-            // (`sys.stdout`): a name outside the project, which a target names by its full name
-            // as `MUT201` matches its write ([`access_hits`]).
-            StateKey::Process(state) => state.attribute().is_some_and(|fqn| {
-                (rules.iter().filter(|r| r.allowance.guarded_by().is_some()))
-                    .any(|r| !r.external.naming_external(&fqn).is_empty())
-            }),
-        }
-    }
-}
-
-/// Whether the check runs `code`, a rule taking the parsed `write-owners` contracts.
-fn judges_write_owners(cx: &CheckContext<'_>, code: &str) -> bool {
-    cx.selection.is_enabled(code) && !cx.config.write_owners.is_empty()
-}
-
-/// Parse the `write-owners` contracts before the rules run when `MUT201` or `MUT205` will take
-/// them ([`crate::ProjectShared`]): no check then reads what parsing them reads.
-pub(crate) fn prepare_owner_rules(cx: &CheckContext<'_>) {
-    if judges_write_owners(cx, "MUT201") || judges_write_owners(cx, "MUT205") {
-        let _ = owner_rules(cx);
-    }
-}
-
-fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfigError> {
-    debug_assert!(
-        cx.index.propagates_typed_writes(),
-        "`typed_writes` decides for MUT201"
-    );
-    let all_classes = project_classes(cx);
-    let mut rules = Vec::new();
-    let escaping = std::cell::OnceCell::new();
-    for (index, rule) in cx.config.write_owners.iter().enumerate() {
-        let unresolved = UnresolvedMode::named(rule.unresolved.as_deref());
-        let targets = parse_targets(
-            cx,
-            &all_classes,
-            &rule.targets,
-            "write-owners",
-            "write-owners.targets",
-        )?;
-        let external = (expanded_names(&rule.targets, &targets, external_name).into_iter())
-            .map(|name| FunctionMatcher::outside_names(cx.kb, name, "write-owners.targets"))
-            .collect::<Result<_, _>>()?;
-        let keys = AllowanceKeys {
-            allowed: (&rule.allowed_writers, "write-owners.allowed-writers"),
-            forbidden: (&rule.forbidden_writers, "write-owners.forbidden-writers"),
-        };
-        let overrides = Overrides::Project(cx);
-        let allowance = Allowance::new(&keys, overrides)?
-            .with_attribution(attribution(rule.attribution.as_deref()))
-            .with_own_receiver(allows_own_receiver(rule.own_receiver.as_deref()))
-            .with_guarded_by(
-                (rule.guarded_by.as_deref())
-                    .map(|lock| {
-                        LockSpec::new(lock, (&all_classes, cx.decls), ("write-owners", &rule.name))
-                    })
-                    .transpose()?,
-            )
-            .with_protocols(named_protocols(
-                cx,
-                &all_classes,
-                &rule.allowed_protocols,
-                "write-owners.allowed-protocols",
-            )?)
-            .with_escaping(escaping_for(cx, unresolved.is_strict(), &escaping))
-            .with_marks(AllowanceUses::owner(
-                cx.allowance_uses,
-                "write-owners",
-                index,
-            ));
-        rules.push(OwnerRule {
-            label: heki_env::contract_label(&rule.name),
-            targets,
-            external: FunctionMatchers::new(external, "write-owners.targets")?,
-            allowance,
-            note: rule.message.clone(),
-            allow_fresh: allows_fresh(rule.fresh_objects.as_deref()),
-            unresolved,
-        });
-    }
-    Ok(rules)
-}
-
-/// `MUT205`: the writes of a `write-owners` contract with `unresolved = "report"` that heki
-/// cannot tie to a class ([`unresolved::mut205`]).
-pub(crate) fn mut205(
-    cx: &CheckContext<'_>,
-    out: &mut Vec<Diagnostic>,
-) -> Result<(), RuleConfigError> {
-    if !judges_write_owners(cx, "MUT205") {
-        return Ok(());
-    }
-    let rules = owner_rules(cx)?;
-    unresolved::mut205(cx, &rules, out);
-    Ok(())
-}
-
-/// The functions doing what a `MUT201` report can show, from places their contracts allow, kept
-/// for one state of the index with what finding them read of the declarations
-/// ([`crate::ProjectShared`]).
-pub(crate) type KeptWriteExamples = (ExampleTable<usize>, Arc<DeclKeys>);
-
-/// Every function doing what a `MUT201` report of the contracts `rules` can show from a place its
-/// contract allows: the external writes and the own typed field writes of the places.
-fn write_examples<'a>(
-    cx: &CheckContext<'a>,
-    rules: &[OwnerRule],
-    examples: &mut AllowedExamples<'a, usize>,
-) {
-    let allowances = rules.iter().map(|r| &r.allowance).enumerate();
-    for (key, path, s, placed) in placed_functions(cx, allowances, |r| examples.wants(r)) {
-        for (_, a) in cx.external_accesses(key) {
-            for &r in &placed {
-                let rule = &rules[r];
-                for ti in access_hits(&rule.targets, &rule.external, a, true) {
-                    let t = &rule.targets[ti];
-                    let named = format!("`{}`", matched_name(&t.text, || a.shown()));
-                    let name = Named {
-                        target: &t.text,
-                        named: &named,
-                        rank: ti,
-                        contract: r,
-                    };
-                    examples.add((&r, name), key, path);
-                }
-            }
-        }
-        for site in s
-            .typed_field_write_sites
-            .iter()
-            .filter(|w| w.via_chain.is_empty())
-        {
-            for &r in &placed {
-                let rule = &rules[r];
-                if rule.allow_fresh && site.construction == Construction::Yes {
-                    continue;
-                }
-                let (charged, hits) = write_hits(cx, key, &rule.targets, site);
-                for (ti, t, through) in hits {
-                    let named = format!("`{}`", written_member(t, &charged, through));
-                    let name = Named {
-                        target: &t.text,
-                        named: &named,
-                        rank: ti,
-                        contract: r,
-                    };
-                    examples.add((&r, name), key, path);
-                }
-            }
-        }
-    }
-}
-
-/// The function making the write `site` of `key`'s summary: `key`, or the callee of the last
-/// hop of its chain (`None` for a callee that is no project function).
-fn writer_of<'k>(
-    keys_by_fqn: &'k FxHashMap<String, FuncKey>,
-    key: &'k FuncKey,
-    site: &TypedFieldWriteSite,
-) -> Option<&'k FuncKey> {
-    match site.via_chain.last() {
-        None => Some(key),
-        Some(hop) => keys_by_fqn.get(&hop.callee),
-    }
-}
-
-/// The project functions by fqn, as the hops of a chain name them.
-pub(crate) fn function_keys(index: &ProjectIndex) -> FxHashMap<String, FuncKey> {
-    let mut keys = FxHashMap::default();
-    for file in index.files.values() {
-        for k in file.local_functions.keys() {
-            keys.insert(k.fqn(), k.clone());
-        }
-    }
-    keys
-}
-
-/// The function whose code makes the write `site` of `key`'s summary, and where: the call
-/// handing a callee's write up, or the write itself. A class statement the module body runs is
-/// the class's ([`ProjectIndex::owner_at`]).
-pub(crate) fn write_holder<'k>(
-    index: &'k ProjectIndex,
-    key: &'k FuncKey,
-    site: &TypedFieldWriteSite,
-) -> (&'k FuncKey, Span) {
-    let span = site.via_chain.first().map_or(site.place.span, |h| h.span);
-    (index.owner_at(key, span), span)
-}
-
-/// Whether `func` keeps the accesses its code makes (and those its private callees hand it): it
-/// is no private helper handing them to the callers running its body ([`Delegations`]).
-pub(crate) fn keeps_accesses(
-    index: &ProjectIndex,
-    sites: &SitesByCaller<'_>,
-    func: &FuncKey,
-    delegations: &Delegations,
-) -> bool {
-    !delegations.delegates(index, sites, func, Handover::Every)
-}
-
-/// The functions below the one holding the write `site` ([`write_holder`]) on its chain, outermost
-/// first: the private helpers (and generators) handing it up, `keys_by_fqn` naming them
-/// ([`function_keys`]). The contracts allow the write when any function on the chain is an
-/// allowed writer.
-pub(crate) fn below_on_chain<'k>(
-    keys_by_fqn: &'k FxHashMap<String, FuncKey>,
-    site: &'k TypedFieldWriteSite,
-) -> impl Iterator<Item = &'k FuncKey> {
-    (site.via_chain.iter()).filter_map(|h| keys_by_fqn.get(&h.callee))
-}
-
-/// Whether the contracts judging an access by the call graph judge the write `site` in `owner`,
-/// the function holding the code making it ([`write_holder`]), `keeps` telling the functions
-/// keeping their accesses ([`keeps_accesses`]). A write site only reaches callers through
-/// private helpers (and the functions iterating a generator they are handed, which run its
-/// writes without holding them), so `owner` judges it unless it hands it to its own callers, or
-/// a private helper on the way keeps its accesses (only its own recursion calls it) and judges
-/// it itself. A helper handed a typed object that never sees its class hands the change to the
-/// function calling it.
-pub(crate) fn judges_write_in(
-    keys_by_fqn: &FxHashMap<String, FuncKey>,
-    (owner, site): (&FuncKey, &TypedFieldWriteSite),
-    keeps: impl Fn(&FuncKey) -> bool,
-) -> bool {
-    let below: Vec<&FuncKey> = below_on_chain(keys_by_fqn, site).collect();
-    let on_the_way = match below.split_last() {
-        Some((_, before)) if site.kind.through_helper() => before,
-        _ => &below[..],
-    };
-    keeps(owner)
-        && !on_the_way
-            .iter()
-            .any(|k| is_private(&k.qualname) && keeps(k))
-}
-
-pub(crate) fn mut201(
-    cx: &CheckContext<'_>,
-    out: &mut Vec<Diagnostic>,
-) -> Result<(), RuleConfigError> {
-    if !judges_write_owners(cx, "MUT201") {
-        return Ok(());
-    }
-    let rules = owner_rules(cx)?;
-
-    let keys_by_fqn = (cx.shared_tables().function_keys).get_or_init(|| function_keys(cx.index));
-
-    let mut paths: Vec<_> = cx.index.files.keys().collect();
-    paths.sort();
-    let mut reports = MergedReports::default();
-    let mut sites = None;
-    let mut inside: Vec<Vec<InsideAllowed<'_>>> = rules
-        .iter()
-        .map(|r| {
-            (0..r.targets.len())
-                .map(|_| InsideAllowed::default())
-                .collect()
-        })
-        .collect();
-    // The same answers for the changes of containers other objects hold too, where an
-    // initializer of the target classes on its own object is no allowed context.
-    let mut inside_shared = inside.clone();
-    let no_family = FxHashSet::default();
-    let names_protocols = rules.iter().any(|r| r.allowance.names_protocols());
-    let held_locks = std::cell::OnceCell::new();
-    let delegations = Delegations::default();
-    for path in paths {
-        let file = &cx.index.files[path];
-        let mut funcs: Vec<_> = file.functions.iter().collect();
-        funcs.sort_by(|a, b| a.0.cmp(b.0));
-        for (key, s) in funcs {
-            let protocols = if names_protocols {
-                protocols_written_through(cx, &s.typed_field_write_sites)
-            } else {
-                FxHashMap::default()
-            };
-            for site in &s.typed_field_write_sites {
-                let (owner, span) = write_holder(cx.index, key, site);
-                for (r, rule) in rules.iter().enumerate() {
-                    let lexical = rule.allowance.is_lexical();
-                    // A write a callee hands up is that callee's own, except the change of a
-                    // typed object handed to a helper that never sees its class.
-                    let own = site.via_chain.is_empty()
-                        || site.kind.through_helper() && site.via_chain.len() == 1;
-                    if lexical && !own {
-                        continue;
-                    }
-                    let (judged, obj_params) =
-                        rule.allowance
-                            .judged_access(cx.decls, owner, site.obj_params);
-                    // The write as the attribution charges it: what the report names.
-                    let (charged, written) = rule.written(cx, key, site);
-                    for (ti, t, through) in written {
-                        // A change of a container another object holds too is that object's
-                        // write as well: what allows an object its own writes (constructing
-                        // it, its own receiver, its initialization) does not allow it.
-                        let shared = through.is_some();
-                        // Constructing an object is no write of its owners' state.
-                        if !shared && rule.allow_fresh && site.construction == Construction::Yes {
-                            continue;
-                        }
-                        // Asked for a written target only: it marks the protocol's entries.
-                        if site.through_protocol
-                            && protocols.get(&write_of(site)).is_some_and(|p| {
-                                rule.allowance.allows_protocol(cx.decls, p, &site.attr)
-                            })
-                        {
-                            continue;
-                        }
-                        let family = &t.classes;
-                        let mut chain: Vec<FuncKey> = vec![judged.clone().into_owned()];
-                        chain.extend(below_on_chain(keys_by_fqn, site).cloned());
-                        // Allowed writers anywhere on the chain; with
-                        // `forbidden-writers`, a forbidden function must be on it.
-                        if chain.iter().any(|k| rule.allowance.allows(k))
-                            || !chain.iter().any(|k| rule.allowance.in_scope(k))
-                        {
-                            continue;
-                        }
-                        // No initializer name is private, so on a reported chain only the
-                        // outermost function can be the initializer of the written object.
-                        let sites = sites.get_or_insert_with(|| cx.sites_by_caller());
-                        // A function handed on as a value keeps its accesses, as a function
-                        // without callers does (`Allowance::escapes`).
-                        let keeps = |k: &FuncKey| {
-                            rule.allowance.escapes(k)
-                                || keeps_accesses(cx.index, sites, k, &delegations)
-                        };
-                        if !lexical && !judges_write_in(keys_by_fqn, (owner, site), keeps)
-                            || !shared
-                                && rule.allowance.owns(
-                                    cx,
-                                    &judged,
-                                    family,
-                                    (obj_params, obj_params),
-                                )
-                            || rule.allowance.allows_holding(
-                                cx,
-                                || held_locks.get_or_init(|| HeldLocks::new(cx)),
-                                (key, writer_of(keys_by_fqn, key, site)),
-                                site,
-                            )
-                        {
-                            continue;
-                        }
-                        // A helper handed the field that changes it only inside allowed
-                        // writers.
-                        let allowed_callees = std::cell::RefCell::new(Vec::new());
-                        if site.kind.through_helper()
-                            && !indirect_write_outside(cx, sites, site, |callee| {
-                                let allowed = rule.allowance.admits(callee);
-                                if allowed {
-                                    allowed_callees.borrow_mut().push(callee.clone());
-                                }
-                                allowed
-                            })
-                        {
-                            (allowed_callees.into_inner().iter())
-                                .for_each(|k| rule.allowance.mark(k));
-                            continue;
-                        }
-                        // A function that only runs inside the owner's operations (every caller
-                        // path starts in an allowed context) writes inside them. The report of
-                        // one running outside names the callers running it from there.
-                        let (family, inside) = if shared {
-                            (&no_family, &mut inside_shared[r][ti])
-                        } else {
-                            (family, &mut inside[r][ti])
-                        };
-                        let entering = rule.allowance.escapes(owner).then(Entering::default);
-                        let entering = entering.or_else(|| {
-                            judged_outside_allowed(
-                                cx,
-                                sites,
-                                &rule.allowance,
-                                family,
-                                (owner, site.obj_params),
-                                inside,
-                            )
-                        });
-                        let Some(entering) = entering else {
-                            continue;
-                        };
-                        let writer = site
-                            .via_chain
-                            .last()
-                            .map_or_else(|| key.fqn(), |h| h.callee.clone());
-                        let named = written_member(t, &charged, through);
-                        let member = member_text(
-                            &charged.class_qualname,
-                            &charged.attr,
-                            charged.key.as_deref(),
-                        );
-                        let quoted = format!("`{named}`");
-                        let name = Named {
-                            target: &t.text,
-                            named: &quoted,
-                            rank: ti,
-                            contract: r,
-                        };
-                        // A contract naming a lock reports a write of a target holding none.
-                        let lock = rule.allowance.guarded_by();
-                        let hold = lock.map(|l| format!("hold `{}`", l.text));
-                        reports.add(
-                            path,
-                            &judged,
-                            span,
-                            (
-                                r,
-                                name,
-                                Accessed::of_class(&member, &charged.class_qualname),
-                            ),
-                            (writer, site.place.span),
-                            rule.note.as_deref().or(hold.as_deref()),
-                            || {
-                                let via = site
-                                    .via_chain
-                                    .last()
-                                    .map(|h| format!(" via `{}`", h.callee))
-                                    .unwrap_or_default();
-                                let place = if let Some(lock) = lock {
-                                    format!(
-                                        "holding no `{}`, the lock of {}",
-                                        lock.text, rule.label
-                                    )
-                                } else {
-                                    rule.allowance.where_text(
-                                        "write owners",
-                                        "forbidden writers",
-                                        &rule.label,
-                                    )
-                                };
-                                let shares = (through
-                                    .map(|h| shared_text(cx.decls, t, h, &charged)))
-                                .unwrap_or_default();
-                                format!(
-                                    "`{}` writes `{named}` ({}){via}{shares} {place}",
-                                    judged.qualname,
-                                    site.kind.describe(),
-                                )
-                            },
-                            || heki_effect::owned_chain(&site.via_chain),
-                            &entering,
-                        );
-                    }
-                }
-            }
-            if cx.external_accesses(key).any(|(_, a)| a.kind.writes()) {
-                let sites = &*sites.get_or_insert_with(|| cx.sites_by_caller());
-                named_writes(
-                    cx,
-                    (sites, &delegations),
-                    (&rules, &mut inside),
-                    key,
-                    &mut reports,
-                    &held_locks,
-                );
-            }
-        }
-    }
-    reports.emit(cx, ("MUT201", "allowed writers"), out, |examples| {
-        let (found, reads) = (cx.shared_tables().write_examples).get_or_init(|| {
-            ReadLog::isolated(cx.decls, || {
-                AllowedExamples::every(|every| write_examples(cx, &rules, every))
-            })
-        });
-        ReadLog::replay(cx.decls, std::sync::Arc::clone(reads));
-        examples.take_from(found);
-    });
-
-    Ok(())
-}
+mod write_owners;
+pub(crate) use write_owners::{
+    KeptWriteExamples, OwnerRule, OwnerRules, below_on_chain_hops, function_keys,
+    guarded_by_contract, judges_write_in_chain, keeps_accesses, mut201, mut205,
+    prepare_owner_rules, write_holder_chain,
+};
 
 // ==================================================================================== MUT205
 
@@ -9573,5 +8988,13 @@ mod matcher_index_tests {
                 check("pkg.store", &format!("Parser.{content}.{inner}"));
             }
         }
+    }
+
+    #[test]
+    fn object_target_all_maps_through_param_masks() {
+        assert_eq!(
+            ObjectTarget::All(0b11).map(|b| if b == 0b1 { 0b1 } else { 0b10 }),
+            ObjectTarget::All(0b11)
+        );
     }
 }

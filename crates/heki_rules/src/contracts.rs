@@ -949,6 +949,7 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
             .iter()
             .any(|code| selection.is_enabled(code)),
         guarded: selection.is_enabled("EFF117"),
+        guards_writes: false,
         checkpoints: selection.is_enabled("EFF118"),
         // `EFF124` reads the output among the effects around raises.
         output: selection.is_enabled("EFF124"),

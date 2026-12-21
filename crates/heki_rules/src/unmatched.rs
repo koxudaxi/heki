@@ -972,7 +972,7 @@ impl<'a> ProjectNames<'a> {
             for part in parts {
                 functions_within.entry(part).or_default().push(at);
             }
-            let writes = (s.typed_field_write_sites.iter()).map(|w| (&w.class_qualname, &w.attr));
+            let writes = s.typed_field_write_sites.class_attrs();
             let reads =
                 (s.typed_field_read_sites.iter()).map(|r| (r.kind, &r.class_qualname, &r.attr));
             for (class, attr) in writes {
