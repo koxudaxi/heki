@@ -2292,7 +2292,7 @@ fn lsp_deferred_recheck_preserves_pending_summary_update() {
     let a_initial = "import requests\n\n\ndef fetch():\n    return requests.get('https://x')\n";
     let a_v2 = "import requests\n\n\ndef fetch():\n    return requests.get('https://y')\n";
     let a_v3 = format!("# moved\n{a_initial}");
-    let h_disk = "def extra():\n    return 1\n";
+    let h_disk = "def other():\n    return 1\n";
     let h_open = "import requests\n\n\ndef extra():\n    return requests.get('https://z')\n";
     let caller_text = concat!(
         "from pkg.a import fetch\n",
@@ -2350,6 +2350,65 @@ fn lsp_deferred_recheck_preserves_pending_summary_update() {
     let (code, stdout, stderr) = p.check(&[]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert_eq!(stdout.matches("EFF101").count(), 2, "{stdout}");
+    lsp.stop(true);
+}
+
+/// A deferred check-only refresh on a saved caller whose summary was queued by an intervening
+/// open promotes the caller to full reanalysis so obsolete diagnostics clear without another save.
+#[test]
+fn lsp_deferred_recheck_refreshes_saved_caller_even_when_queued() {
+    let c_blocking = "import time\n\n\ndef wait():\n    time.sleep(1)\n";
+    let c_clean = "import time\n\n\ndef wait():\n    return time.time()\n";
+    let c_commented = format!("# note\n{c_clean}");
+    let h_disk = "def other():\n    return 1\n";
+    let h_open = "def extra():\n    return 1\n";
+    let caller_text = concat!(
+        "from pkg.c import wait\n",
+        "from pkg.h import extra\n\n\n",
+        "async def handler():\n",
+        "    wait()\n",
+        "    extra()\n",
+    );
+
+    let p = Project::new("lsp_debounce_promote_saved_caller");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/unrelated.py", "u = 0\n")
+        .write("pkg/c.py", c_blocking)
+        .write("pkg/h.py", h_disk)
+        .write("pkg/caller.py", caller_text);
+    let unrelated = uri(&p.dir.join("pkg/unrelated.py"));
+    let c = uri(&p.dir.join("pkg/c.py"));
+    let h = uri(&p.dir.join("pkg/h.py"));
+    let caller = uri(&p.dir.join("pkg/caller.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&unrelated, "u = 0\n");
+    lsp.open(&c, c_blocking);
+    lsp.open(&caller, caller_text);
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&caller]), ["EFF101"]);
+
+    for i in 1..=24 {
+        lsp.notify(
+            "textDocument/didSave",
+            json!({"textDocument": {"uri": unrelated}, "text": format!("u = {i}\n")}),
+        );
+    }
+    lsp.change(&c, 2, c_clean);
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": caller}, "text": caller_text}),
+    );
+    lsp.change(&c, 3, &c_commented);
+    lsp.open(&h, h_open);
+
+    lsp.settle();
+    assert_eq!(lsp.latest[&caller], Vec::<Value>::new());
+
+    p.write("pkg/c.py", &c_commented);
+    p.write("pkg/h.py", h_open);
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
     lsp.stop(true);
 }
 
@@ -2536,6 +2595,49 @@ fn lsp_unchanged_open_does_not_republish_flushed_debouncing_document() {
         json!({"textDocument": {"uri": a}, "text": a_updated}),
     );
     lsp.open(&d, d_text);
+    lsp.settle();
+    let a_pubs = lsp.publications[pubs_before..]
+        .iter()
+        .filter(|u| *u == &a)
+        .count();
+    assert_eq!(
+        a_pubs,
+        1,
+        "publications: {:?}",
+        &lsp.publications[pubs_before..]
+    );
+    lsp.stop(true);
+}
+
+/// Saving an already-invalid unchanged file does not reuse stale `last_*` flags from the previous
+/// edit to invalidate another document's retained debounce timer.
+#[test]
+fn lsp_invalid_unchanged_save_does_not_republish_flushed_document() {
+    let a_initial = "def f():\n    return 1\n";
+    let a_updated = "def g():\n    return 1\n";
+    let d_invalid = "def broken(:\n";
+
+    let p = Project::new("lsp_debounce_invalid_save");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/a.py", a_initial)
+        .write("pkg/d.py", d_invalid);
+    let a = uri(&p.dir.join("pkg/a.py"));
+    let d = uri(&p.dir.join("pkg/d.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&a, a_initial);
+    lsp.settle();
+
+    let pubs_before = lsp.publications.len();
+    lsp.change(&a, 2, a_updated);
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": a}, "text": a_updated}),
+    );
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": d}, "text": d_invalid}),
+    );
     lsp.settle();
     let a_pubs = lsp.publications[pubs_before..]
         .iter()

@@ -2359,6 +2359,10 @@ impl Workspace {
             self.stats.last_summary_changed = update.summary_changed;
             self.stats.last_decls_changed = update.decls_changed;
             self.stats.last_structure_changed = update.structure_changed;
+        } else {
+            self.stats.last_summary_changed = false;
+            self.stats.last_decls_changed = false;
+            self.stats.last_structure_changed = false;
         }
         outcome
     }
@@ -2550,9 +2554,9 @@ impl Workspace {
         self.refresh_edited_preserving(queued, rechecked, &BTreeSet::new(), source_of, texts)
     }
 
-    /// Like [`Self::refresh_edited`], except check-only refreshes skip any file in
-    /// `pending_elsewhere` so a pending summary update elsewhere is left queued and stale rather
-    /// than cleared by a check-only pass.
+    /// Like [`Self::refresh_edited`], except check-only refreshes that overlap
+    /// `pending_elsewhere` are promoted to full reanalyses so pending summary updates are
+    /// applied and caller diagnostics are refreshed rather than dropped or left obsolete.
     pub fn refresh_edited_preserving(
         &mut self,
         queued: impl IntoIterator<Item = PathBuf>,
@@ -2594,7 +2598,12 @@ impl Workspace {
                 rechecked.extend(self.note_import_reports(false));
                 self.judge_shared(&[], texts);
                 for path in std::mem::take(&mut rechecked) {
-                    if out.contains_key(&path) || pending_elsewhere.contains(&path) {
+                    if out.contains_key(&path) {
+                        continue;
+                    }
+                    if pending_elsewhere.contains(&path) {
+                        reached.insert(path.clone());
+                        queue.insert(path);
                         continue;
                     }
                     match source_of(&path) {
