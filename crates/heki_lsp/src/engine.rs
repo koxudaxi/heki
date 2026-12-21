@@ -3721,7 +3721,7 @@ mod tests {
         let file = pkg.join("mod.py");
         std::fs::write(pkg.join("__init__.py"), "").unwrap();
         std::fs::write(&file, "x = 1\n").unwrap();
-        let canonical = std::fs::canonicalize(&file).unwrap();
+        let canonical = heki_rules::project::canonical(&file).unwrap();
 
         let texts = RunTexts::new(&Source::read_text);
         let opts = ProjectOptions {

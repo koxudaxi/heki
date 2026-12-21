@@ -702,16 +702,26 @@ impl State {
     ) -> Vec<FolderTargets> {
         let mut out = Vec::new();
         for target in targets {
-            if let Some(consumers) = self.folders[target.folder].deferred_rechecks.remove(caller) {
-                let rechecked: BTreeSet<PathBuf> = target
-                    .pending
-                    .into_iter()
-                    .chain(target.rechecked)
-                    .filter(|p| consumers.contains(p) && !self.debouncing.contains(p))
-                    .collect();
+            let i = target.folder;
+            if let Some(consumers) = self.folders[i].deferred_rechecks.remove(caller) {
+                let mut rechecked = BTreeSet::new();
+                for p in target.pending.into_iter().chain(target.rechecked) {
+                    if !consumers.contains(&p) {
+                        continue;
+                    }
+                    if self.debouncing.contains(&p) {
+                        self.folders[i]
+                            .deferred_rechecks
+                            .entry(p)
+                            .or_default()
+                            .extend(consumers.iter().cloned());
+                        continue;
+                    }
+                    rechecked.insert(p);
+                }
                 if !rechecked.is_empty() {
                     out.push(FolderTargets {
-                        folder: target.folder,
+                        folder: i,
                         pending: BTreeSet::new(),
                         rechecked,
                     });
@@ -720,6 +730,39 @@ impl State {
         }
         self.clear_deferred_rechecks(caller);
         out
+    }
+
+    /// Run a debounced edit timer for `path` at `generation`, skipping duplicate work when
+    /// `index_rev` has not moved since a flush and replaying any deferred consumer rechecks
+    /// invalidated by this edit.
+    fn debounce_tick(&mut self, path: &Path, generation: u64) -> Vec<Publish> {
+        let Some(text) = (self.generation.get(path) == Some(&generation))
+            .then(|| self.docs.get(path).map(|d| d.text.clone()))
+            .flatten()
+        else {
+            return Vec::new();
+        };
+        if self.flushed_rev.remove(path) == Some(self.index_rev) {
+            return Vec::new();
+        }
+        self.debouncing.remove(path);
+        let deferred = self.flush_after_debounce.remove(path);
+        let has_rechecks = self
+            .folders
+            .iter()
+            .any(|f| f.deferred_rechecks.contains_key(path));
+        let (p, targets) = self.reanalyze_with_targets(path, &text, &[], deferred || has_rechecks);
+        let mut pubs: Vec<Publish> = p.into_iter().collect();
+        if deferred {
+            self.clear_deferred_rechecks(path);
+            pubs.extend(self.flush_targets(targets));
+        } else if has_rechecks {
+            let rechecks = self.take_deferred_rechecks(path, targets);
+            if !rechecks.is_empty() {
+                pubs.extend(self.flush_targets(rechecks));
+            }
+        }
+        pubs
     }
 
     /// Cancel any pending debounced analysis of `path`.
@@ -1590,34 +1633,7 @@ impl LanguageServer for Backend {
         tokio::spawn(async move {
             tokio::time::sleep(DEBOUNCE).await;
             let ((pubs, errors), gate) = Self::publishing(&work, &state, move |st| {
-                let Some(text) = (st.generation.get(&path) == Some(&generation))
-                    .then(|| st.docs.get(&path).map(|d| d.text.clone()))
-                    .flatten()
-                else {
-                    return (Vec::new(), Vec::new());
-                };
-                if st.flushed_rev.remove(&path) == Some(st.index_rev) {
-                    return (Vec::new(), Vec::new());
-                }
-                st.debouncing.remove(&path);
-                let deferred = st.flush_after_debounce.remove(&path);
-                let has_rechecks = st
-                    .folders
-                    .iter()
-                    .any(|f| f.deferred_rechecks.contains_key(&path));
-                let (p, targets) =
-                    st.reanalyze_with_targets(&path, &text, &[], deferred || has_rechecks);
-                let mut pubs: Vec<Publish> = p.into_iter().collect();
-                if deferred {
-                    st.clear_deferred_rechecks(&path);
-                    pubs.extend(st.flush_targets(targets));
-                } else if has_rechecks {
-                    let rechecks = st.take_deferred_rechecks(&path, targets);
-                    if !rechecks.is_empty() {
-                        pubs.extend(st.flush_targets(rechecks));
-                    }
-                }
-                (pubs, Vec::new())
+                (st.debounce_tick(&path, generation), Vec::new())
             })
             .await;
             Self::send(&work, &client, gate, pubs, errors).await;
@@ -1957,11 +1973,11 @@ mod tests {
             std::fs::write(pkg.join(n), s).unwrap();
         }
         let paths = [
-            std::fs::canonicalize(pkg.join("c.py")).unwrap(),
-            std::fs::canonicalize(pkg.join("h.py")).unwrap(),
-            std::fs::canonicalize(pkg.join("caller.py")).unwrap(),
-            std::fs::canonicalize(pkg.join("consumer.py")).unwrap(),
-            std::fs::canonicalize(pkg.join("sibling.py")).unwrap(),
+            file_path(&pkg.join("c.py")),
+            file_path(&pkg.join("h.py")),
+            file_path(&pkg.join("caller.py")),
+            file_path(&pkg.join("consumer.py")),
+            file_path(&pkg.join("sibling.py")),
         ];
         let mut st = State::default();
         st.folders.push(Folder::new(dir.clone(), None));
@@ -2003,20 +2019,17 @@ mod tests {
         );
         assert!(st.folders[0].deferred_rechecks.contains_key(&caller));
 
-        // Caller's debounce replays only `consumer` (not `sibling`), restoring EFF101 from `h.py`.
-        st.debouncing.remove(&caller);
-        let (_, caller_targets) = st.reanalyze_with_targets(&caller, &caller_commented, &[], true);
-        let rechecks = st.take_deferred_rechecks(&caller, caller_targets);
-        assert_eq!(rechecks.len(), 1);
-        assert_eq!(rechecks[0].rechecked, BTreeSet::from([consumer.clone()]));
-        let pubs = st.flush_targets(rechecks);
+        // Caller's debounce tick replays only `consumer` (not `sibling`), restoring EFF101 from `h.py`.
+        st.docs.get_mut(&caller).unwrap().text = caller_commented;
+        st.generation.insert(caller.clone(), 1);
+        let pubs = st.debounce_tick(&caller, 1);
         let restored = pubs.iter().find(|p| p.path == consumer).unwrap();
         assert_eq!(restored.diagnostics.len(), 1, "{:?}", restored.diagnostics);
         assert!(format!("{:?}", restored.diagnostics[0]).contains("h.py"));
         assert!(!pubs.iter().any(|p| p.path == sibling));
 
-        // A consumer that starts debouncing before replay is left for its own timer, and a direct
-        // save handling the caller clears any pending replay entry.
+        // A consumer that starts debouncing before replay carries the replay obligation onto its
+        // own timer, and a direct save handling the caller clears any pending replay entry.
         st.folders[0]
             .deferred_rechecks
             .insert(caller.clone(), BTreeSet::from([consumer.clone()]));
@@ -2026,18 +2039,22 @@ mod tests {
             vec![FolderTargets {
                 folder: 0,
                 pending: BTreeSet::new(),
-                rechecked: BTreeSet::from([consumer.clone()]),
+                rechecked: BTreeSet::from([consumer.clone(), sibling.clone()]),
             }],
         );
         assert!(empty.is_empty());
+        assert!(st.folders[0].deferred_rechecks.contains_key(&consumer));
         st.debouncing.remove(&consumer);
         st.debouncing.insert(caller.clone());
-        st.generation.insert(caller.clone(), 1);
+        st.generation.insert(caller.clone(), 2);
         st.folders[0]
             .deferred_rechecks
             .insert(caller.clone(), BTreeSet::from([consumer.clone()]));
-        let _ = st.flush_debouncing(&[(caller.clone(), 1)], |p| p == caller, &[]);
+        let _ = st.flush_debouncing(&[(caller.clone(), 2)], |p| p == caller, &[]);
         assert!(!st.folders[0].deferred_rechecks.contains_key(&caller));
+        st.folders[0]
+            .deferred_rechecks
+            .insert(caller.clone(), BTreeSet::from([consumer.clone()]));
         let _ = st.load(0);
         assert!(st.folders[0].deferred_rechecks.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
