@@ -412,10 +412,28 @@ pub(super) fn field_path(entries: &[super::Written<'_>], index: usize) -> Option
     Some(parts.join("."))
 }
 
+/// Where an ambiguous contract entry is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmbiguousAt {
+    Direct,
+    Selector,
+    Pair,
+}
+
+pub(super) fn ambiguous_at(w: &super::Written<'_>) -> AmbiguousAt {
+    if matches!(w.table, Some(super::TableOf::Pair(_))) {
+        AmbiguousAt::Pair
+    } else if w.parent.is_some() {
+        AmbiguousAt::Selector
+    } else {
+        AmbiguousAt::Direct
+    }
+}
+
 /// The configuration setting locating an ambiguous entry: inside an import pair's `imported`
-/// field when `in_pair` is true, or directly under `context` otherwise.
-pub(crate) fn ambiguous_setting(context: &str, entry: &str, in_pair: bool) -> Setting {
-    if in_pair {
+/// field when `nesting` is [`AmbiguousAt::Pair`], or under `context` otherwise.
+pub(crate) fn ambiguous_setting(context: &str, entry: &str, nesting: AmbiguousAt) -> Setting {
+    if nesting == AmbiguousAt::Pair {
         return Setting {
             table: context.to_owned(),
             entry: None,

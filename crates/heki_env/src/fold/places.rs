@@ -259,18 +259,29 @@ fn compress_aliases(nodes: &HashMap<String, GroupNode>) -> HashMap<String, Strin
             None
         })
         .collect();
-    let mut out = HashMap::with_capacity(raw.len());
+    let mut out: HashMap<String, String> = HashMap::with_capacity(raw.len());
     for &start in raw.keys() {
-        let mut cur = start;
-        let mut seen = HashSet::new();
-        while let Some(&next) = raw.get(cur) {
-            if !seen.insert(cur) {
-                break;
-            }
-            cur = next;
+        if out.contains_key(start) {
+            continue;
         }
-        if cur != start {
-            out.insert(start.to_owned(), cur.to_owned());
+        let mut path = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cur = start;
+        let dest = loop {
+            if let Some(known) = out.get(cur) {
+                break known.clone();
+            }
+            let Some(&next) = raw.get(cur) else {
+                break cur.to_owned();
+            };
+            if !seen.insert(cur) {
+                break cur.to_owned();
+            }
+            path.push(cur);
+            cur = next;
+        };
+        for node in path {
+            out.insert(node.to_owned(), dest.clone());
         }
     }
     out
@@ -357,6 +368,7 @@ struct TableCollector<'a, 'b> {
     ctx: &'a ExpandCtx<'b>,
     origin: Origin<'a>,
     out: &'a mut FieldPlaces,
+    visited: HashSet<(&'b str, String, Option<&'b str>)>,
 }
 
 impl<'b> TableCollector<'_, 'b> {
@@ -372,8 +384,7 @@ impl<'b> TableCollector<'_, 'b> {
 
     fn expand_root(&mut self, root: &str, field: &str) {
         let mut active = HashSet::new();
-        let mut visited = HashSet::new();
-        self.expand_group(root, field, None, &mut active, &mut visited);
+        self.expand_group(root, field, None, &mut active);
     }
 
     fn expand_group(
@@ -382,7 +393,6 @@ impl<'b> TableCollector<'_, 'b> {
         prefix: &str,
         outer_reason: Option<&'b str>,
         active: &mut HashSet<&'b str>,
-        visited: &mut HashSet<(&'b str, String, Option<&'b str>)>,
     ) {
         let resolved = self.ctx.graph.resolve_alias(name);
         if !self.ctx.graph.live.contains(resolved) {
@@ -394,11 +404,11 @@ impl<'b> TableCollector<'_, 'b> {
         let key = key.as_str();
         let reason = node.reason.as_deref().or(outer_reason);
         // Guard active recursion by group name alone so prefix-growing cycles stop immediately,
-        // and memoize visited `(node, prefix, reason)` triples so diamond cycles stay linear.
+        // and share visited `(node, prefix, reason)` triples across references in one table.
         if !active.insert(key) {
             return;
         }
-        if visited.insert((key, prefix.to_owned(), reason)) {
+        if self.visited.insert((key, prefix.to_owned(), reason)) {
             for leaf in &node.direct {
                 let place = NestedPlace {
                     path: leaf.path.clone(),
@@ -413,7 +423,7 @@ impl<'b> TableCollector<'_, 'b> {
             }
             for (child, sub_prefix) in &node.edges {
                 let next_prefix = join_field(prefix, sub_prefix);
-                self.expand_group(child, &next_prefix, reason, active, visited);
+                self.expand_group(child, &next_prefix, reason, active);
             }
         }
         active.remove(key);
@@ -545,6 +555,7 @@ fn record_table(
         ctx,
         origin,
         out: &mut values,
+        visited: HashSet::new(),
     };
     collector.collect_table(table, "");
     out.insert((path.to_path_buf(), at.0, at.1), values);
@@ -640,21 +651,31 @@ exclude = [\"@a\", \"@outer\", \"@tbl\"]
         }
         text.push_str("leaf = [\"pkg.other:Item\"]\n");
         text.push_str("alias0 = [\"@leaf\"]\n");
-        for i in 1..200 {
+        for i in 1..4000 {
             text.push_str(&format!("alias{i} = [\"@alias{}\"]\n", i - 1));
         }
         text.push_str("c0 = [\"pkg.x:S0\"]\n");
         for i in 1..200 {
             text.push_str(&format!("c{i} = [\"@c{}\", \"pkg.x:S{i}\"]\n", i - 1));
         }
+        text.push_str("s0 = { reason = \"s0\", entries = [\"pkg.x:Shared\"] }\n");
+        for i in 1..800 {
+            text.push_str(&format!(
+                "s{i} = {{ reason = \"s{i}\", entries = [\"@s{}\"] }}\n",
+                i - 1
+            ));
+        }
         let mut excl = vec![
             "\"@cyc\"".to_owned(),
             "\"@d80\"".to_owned(),
             "\"@c199\"".to_owned(),
         ];
+        for i in 0..800 {
+            excl.push(format!("\"@s{i}\""));
+        }
         for i in 0..200 {
             text.push_str(&format!(
-                "r{i} = {{ reason = \"r{i}\", entries = [\"@alias199\"] }}\n"
+                "r{i} = {{ reason = \"r{i}\", entries = [\"@alias3999\"] }}\n"
             ));
             excl.push(format!("\"@r{i}\""));
         }
@@ -667,7 +688,8 @@ exclude = [\"@a\", \"@outer\", \"@tbl\"]
         let target_line = u32::try_from(table_line + 3).unwrap();
         let mut wanted = HashMap::new();
         wanted.insert(cfg.clone(), vec![(target_line, 12)]);
-        let owned: Vec<String> = (0..200).map(|i| format!("pkg.x:S{i}")).collect();
+        let mut owned: Vec<String> = (0..200).map(|i| format!("pkg.x:S{i}")).collect();
+        owned.push("pkg.x:Shared".to_owned());
         let wanted_values: HashSet<&str> = owned.iter().map(String::as_str).collect();
         let places = TablePlaces::open(&cfg, &dir, &wanted, &wanted_values).unwrap();
         assert!(
@@ -684,6 +706,12 @@ exclude = [\"@a\", \"@outer\", \"@tbl\"]
         assert_eq!(
             places
                 .resolve(&cfg, target_line, 12, "exclude", "pkg.x:S199")
+                .len(),
+            1
+        );
+        assert_eq!(
+            places
+                .resolve(&cfg, target_line, 12, "exclude", "pkg.x:Shared")
                 .len(),
             1
         );

@@ -752,14 +752,30 @@ fn table_derived_name(
     if !HekiConfig::CONTRACT_KEYS.contains(&table) {
         return None;
     }
-    let (first, len) = crate::subject_keys(table)
+    if table == "walk-mirrors" {
+        let home = item
+            .get("home")
+            .or_else(|| file_defaults.and_then(|d| d.get("home")))
+            .or_else(|| main_defaults.and_then(|d| d.get("home")));
+        let name = home
+            .and_then(|h| {
+                h.as_str()
+                    .or_else(|| h.get("function").and_then(toml_edit::Item::as_str))
+            })
+            .unwrap_or("walk-mirrors");
+        return Some(name.to_owned());
+    }
+    let Some((first, len)) = crate::subject_keys(table)
         .iter()
         .filter_map(|key| {
             item.get(key)
                 .or_else(|| file_defaults.and_then(|d| d.get(key)))
                 .or_else(|| main_defaults.and_then(|d| d.get(key)))
         })
-        .find_map(subject_head_and_len)?;
+        .find_map(subject_head_and_len)
+    else {
+        return Some(table.to_owned());
+    };
     let mut entries = Vec::with_capacity(len);
     entries.push(first);
     entries.resize_with(len, String::new);
@@ -1224,6 +1240,49 @@ scopes = [\"pkg.parse\"]
             .direct_only(true)
             .locate(Some(&derived_extra));
         assert_eq!(ambig.location.and_then(|l| l.position), Some((18, 11)));
+        let empty_subj = dir.join("empty_subj.toml");
+        std::fs::write(
+            &empty_subj,
+            "[[effect-boundaries]]
+name = \"\"
+scopes = [\"app.f\"]
+allow-writes = [\"pkg.a\"]
+forbid-writes = [\"pkg.b\"]
+
+[[effect-boundaries]]
+scopes = []
+allow-writes = [\"pkg.c\"]
+
+[[walk-mirrors]]
+home = \"app.walk_a\"
+mirrors = [\"app.m1\"]
+
+[[walk-mirrors]]
+home = { function = \"app.walk_b\" }
+missing = \"x\"
+",
+        )
+        .unwrap();
+        let empty_sel = Setting {
+            table: "effect-boundaries".to_owned(),
+            entry: Some("effect-boundaries".to_owned()),
+            key: Some("allow-writes".to_owned()),
+            value: None,
+        };
+        assert_eq!(
+            find_setting(&empty_subj, &empty_sel),
+            Some((empty_subj.clone(), (9, 1)))
+        );
+        let mirror_sel = Setting {
+            table: "walk-mirrors".to_owned(),
+            entry: Some("app.walk_b".to_owned()),
+            key: Some("missing".to_owned()),
+            value: None,
+        };
+        assert_eq!(
+            find_setting(&empty_subj, &mirror_sel),
+            Some((empty_subj.clone(), (17, 1)))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

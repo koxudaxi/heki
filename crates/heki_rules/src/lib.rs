@@ -1503,7 +1503,7 @@ pub enum RuleConfigError {
         context: &'static str,
         package: String,
         name: String,
-        in_pair: bool,
+        nesting: unmatched::AmbiguousAt,
     },
     /// A `module:qualname` pattern with more than one colon or an empty part.
     #[error(
@@ -1636,12 +1636,12 @@ impl Explain for RuleConfigError {
                 problem.help("write a dotted name: `\"pkg.db.Session.commit\"`, `\"pkg.api.LIMIT\"`"),
                 Setting::of_context(context, Some(pattern)),
             ),
-            Self::AmbiguousName { entry, context, package, name, in_pair } => (
+            Self::AmbiguousName { entry, context, package, name, nesting } => (
                 problem
                     .help(format!("read one way, `{entry}` goes through the module `{package}.{name}`"))
                     .help(format!("read the other way, it goes through the object `{package}` binds `{name}` to"))
-                    .help("name the definition by the module that defines it, or rename the module or the name").direct_only(!in_pair),
-                unmatched::ambiguous_setting(context, entry, *in_pair),
+                    .help("name the definition by the module that defines it, or rename the module or the name").direct_only(*nesting == unmatched::AmbiguousAt::Direct),
+                unmatched::ambiguous_setting(context, entry, *nesting),
             ),
             Self::GlobSet { context, .. } => (
                 problem.help("write fewer patterns: a pattern with `*` covers many names"),

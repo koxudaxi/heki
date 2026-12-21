@@ -517,6 +517,13 @@ error: heki.toml:6:11: effect-boundaries.scopes entry `shop.core` names both the
   = docs: https://heki.koxudaxi.dev/configuration/#effect-boundaries
 "
     );
+    let both = format!(
+        "{}\n[[effect-boundaries]]\nscopes = [\"shop.core\"]\nforbid = [\"log\"]\n",
+        boundary("{ modules = [\"shop.core\"] }")
+    );
+    let (code, stderr, _) = check_config(&p, &both, "concise");
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.starts_with("error: heki.toml:10:11: "), "{stderr}");
 }
 
 #[test]
@@ -529,7 +536,8 @@ fn an_exclude_entry_read_two_ways_is_a_configuration_error() {
     let (code, stderr, _) = check_config(&p, &boundary(scopes), "concise");
     assert_eq!(code, 2, "{stderr}");
     assert!(
-        stderr.contains("effect-boundaries.scopes entry `shop.core` names both the module `shop.core` and the name `core` the package `shop` binds"),
+        stderr.starts_with("error: heki.toml:6:46: ")
+            && stderr.contains("effect-boundaries.scopes entry `shop.core` names both the module `shop.core` and the name `core` the package `shop` binds"),
         "{stderr}"
     );
 }

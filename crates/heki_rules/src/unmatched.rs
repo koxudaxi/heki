@@ -21,11 +21,11 @@
 
 mod migration;
 pub(crate) use migration::ambiguous_setting;
+pub use migration::{AmbiguousAt, OldForm, OldFormKind, removed_forms};
 use migration::{
     FormSource, NewForm, class_body_note, exception_entry_form, field_path, lambda_form,
     passed_to_table, with_class_bodies,
 };
-pub use migration::{OldForm, OldFormKind, removed_forms};
 
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, Overrides,
@@ -1343,7 +1343,7 @@ pub(crate) fn ambiguous_entry(
                     context: key.context,
                     package: package.to_owned(),
                     name: name.to_owned(),
-                    in_pair: matches!(w.table, Some(TableOf::Pair(_))),
+                    nesting: migration::ambiguous_at(&w),
                 });
             }
         }
