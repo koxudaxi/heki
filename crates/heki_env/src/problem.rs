@@ -312,9 +312,11 @@ pub struct Problem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ValuePath {
     DirectOnly,
-    Field {
+    Selector {
         field: String,
-        origin: Option<(PathBuf, u32, u32)>,
+        path: PathBuf,
+        line: u32,
+        column: u32,
     },
 }
 
@@ -386,21 +388,14 @@ impl Problem {
         self
     }
 
-    /// Restrict [`Problem::locate`] to values written under dotted `field` inside nested tables.
-    pub fn field_path(mut self, field: &str) -> Self {
-        self.value_path = Some(ValuePath::Field {
-            field: field.to_owned(),
-            origin: None,
-        });
-        self
-    }
-
     /// Resolve [`Problem::locate`] inside the selector table at `(path, line, column)` along
     /// dotted `field`, expanding groups in TOML order before falling back to any other lookup.
     pub fn selector_origin(mut self, path: &Path, line: u32, column: u32, field: &str) -> Self {
-        self.value_path = Some(ValuePath::Field {
+        self.value_path = Some(ValuePath::Selector {
             field: field.to_owned(),
-            origin: Some((path.to_path_buf(), line, column)),
+            path: path.to_path_buf(),
+            line,
+            column,
         });
         self
     }
@@ -410,9 +405,11 @@ impl Problem {
     /// it from.
     pub fn locate(self, config_file: Option<&Path>) -> Self {
         let wanted = self.setting.as_ref().filter(|_| self.location.is_none());
-        if let Some(ValuePath::Field {
+        if let Some(ValuePath::Selector {
             ref field,
-            origin: Some((ref path, line, column)),
+            ref path,
+            line,
+            column,
         }) = self.value_path
             && let Some(main) = config_file
             && let Some(value) = wanted.and_then(|s| s.value.as_deref())
@@ -539,20 +536,19 @@ fn settings_in_files(
     let collect = |locate: Locator| {
         docs.iter()
             .flat_map(|(path, text, layout, doc)| {
-                let Some(doc) = doc.as_ref() else {
-                    return Vec::new();
-                };
-                (locate(
-                    doc.as_table(),
-                    *layout,
-                    main_root,
-                    setting,
-                    entry,
-                    value_path,
-                )
-                .into_iter())
-                .map(|at| (path.clone(), line_column(text, at.start)))
-                .collect::<Vec<_>>()
+                doc.as_ref().map_or_else(Vec::new, |doc| {
+                    (locate(
+                        doc.as_table(),
+                        *layout,
+                        main_root,
+                        setting,
+                        entry,
+                        value_path,
+                    )
+                    .into_iter())
+                    .map(|at| (path.clone(), line_column(text, at.start)))
+                    .collect::<Vec<_>>()
+                })
             })
             .collect::<Vec<_>>()
     };
@@ -764,23 +760,24 @@ fn locate_in(
     }
     let nested_filter = match value_path {
         Some(ValuePath::DirectOnly) => NestedFilter::DirectOnly,
-        Some(ValuePath::Field { field, .. }) => NestedFilter::Field(field),
-        None if table == crate::inline_suppressions::ALLOW_TABLE
-            && setting.key.as_deref() == Some("scopes") =>
+        Some(ValuePath::Selector { .. }) | None
+            if table == crate::inline_suppressions::ALLOW_TABLE
+                && setting.key.as_deref() == Some("scopes") =>
         {
             NestedFilter::ExcludeOnly
         }
-        None if (table == "import-boundaries"
-            || table == format!("import-boundaries{}", crate::defaults::SUFFIX))
-            && setting.key.as_deref() == Some("exclude")
-            && matches!(
-                setting.value.as_deref(),
-                Some("<stdlib>" | "<project>" | "<third-party>" | "<private>")
-            ) =>
+        Some(ValuePath::Selector { .. }) | None
+            if (table == "import-boundaries"
+                || table == format!("import-boundaries{}", crate::defaults::SUFFIX))
+                && setting.key.as_deref() == Some("exclude")
+                && matches!(
+                    setting.value.as_deref(),
+                    Some("<stdlib>" | "<project>" | "<third-party>" | "<private>")
+                ) =>
         {
             NestedFilter::SkipImported
         }
-        None => NestedFilter::All,
+        Some(ValuePath::Selector { .. }) | None => NestedFilter::All,
     };
     let defaults_key = format!("{table}{}", crate::defaults::SUFFIX);
     let file_defaults = root
@@ -867,15 +864,9 @@ fn edit_table_to_toml(table: &dyn toml_edit::TableLike) -> Option<toml::Table> {
     for (k, item) in table.iter() {
         let val = if let Some(v) = item.as_value() {
             edit_value_to_toml(v)?
-        } else if let Some(t) = item.as_table() {
-            toml::Value::Table(edit_table_to_toml(t)?)
         } else {
-            let tables = item.as_array_of_tables()?;
-            let items = tables
-                .iter()
-                .map(|t| edit_table_to_toml(t).map(toml::Value::Table))
-                .collect::<Option<Vec<_>>>()?;
-            toml::Value::Array(items)
+            let t = item.as_table()?;
+            toml::Value::Table(edit_table_to_toml(t)?)
         };
         out.insert(k.to_owned(), val);
     }
@@ -887,20 +878,16 @@ fn edit_value_to_toml(value: &toml_edit::Value) -> Option<toml::Value> {
         Some(toml::Value::String(s.to_owned()))
     } else if let Some(b) = value.as_bool() {
         Some(toml::Value::Boolean(b))
-    } else if let Some(i) = value.as_integer() {
-        Some(toml::Value::Integer(i))
-    } else if let Some(f) = value.as_float() {
-        Some(toml::Value::Float(f))
     } else if let Some(arr) = value.as_array() {
         let items = arr
             .iter()
             .map(edit_value_to_toml)
             .collect::<Option<Vec<_>>>()?;
         Some(toml::Value::Array(items))
-    } else if let Some(t) = value.as_inline_table() {
-        Some(toml::Value::Table(edit_table_to_toml(t)?))
     } else {
-        None
+        Some(toml::Value::Table(edit_table_to_toml(
+            value.as_inline_table()?,
+        )?))
     }
 }
 
@@ -943,30 +930,16 @@ pub(crate) fn tables_at(item: &toml_edit::Item) -> Vec<(&dyn toml_edit::TableLik
 }
 
 #[derive(Clone, Copy)]
-enum NestedFilter<'a> {
+enum NestedFilter {
     All,
     DirectOnly,
     ExcludeOnly,
     SkipImported,
-    Field(&'a str),
 }
 
 /// The span of `value` in `item`, preferring a direct string element of an array over a value
 /// inside an inline table element of the same array.
-fn value_span(
-    item: &toml_edit::Item,
-    value: &str,
-    filter: NestedFilter<'_>,
-) -> Option<Range<usize>> {
-    if let NestedFilter::Field(path) = filter {
-        let mut parts = path.split('.').filter(|p| !p.is_empty());
-        return follow_field_span(
-            item,
-            value,
-            parts.next(),
-            parts.collect::<Vec<_>>().as_slice(),
-        );
-    }
+fn value_span(item: &toml_edit::Item, value: &str, filter: NestedFilter) -> Option<Range<usize>> {
     if let Some(item) = item.as_value() {
         let direct = direct_value_span(item, value);
         return if matches!(filter, NestedFilter::DirectOnly) {
@@ -986,63 +959,15 @@ fn value_span(
     table_value_span(item.as_table()?, value, filter)
 }
 
-fn follow_field_span(
-    item: &toml_edit::Item,
-    value: &str,
-    head: Option<&str>,
-    rest: &[&str],
-) -> Option<Range<usize>> {
-    let Some(key) = head else {
-        return value_span(item, value, NestedFilter::DirectOnly);
-    };
-    let next_head = rest.first().copied();
-    let next_rest = rest.get(1..).unwrap_or(&[]);
-    let in_table =
-        |t: &dyn toml_edit::TableLike| follow_field_span(t.get(key)?, value, next_head, next_rest);
-    if let Some(tables) = item.as_array_of_tables() {
-        return tables.iter().find_map(|t| in_table(t));
-    }
-    if let Some(t) = item.as_table() {
-        return in_table(t);
-    }
-    follow_field_value(item.as_value()?, value, key, next_head, next_rest)
-}
-
-fn follow_field_value(
-    item: &toml_edit::Value,
-    value: &str,
-    key: &str,
-    next_head: Option<&str>,
-    next_rest: &[&str],
-) -> Option<Range<usize>> {
-    if let Some(array) = item.as_array() {
-        return array
-            .iter()
-            .find_map(|v| follow_field_value(v, value, key, next_head, next_rest));
-    }
-    let table = item.as_inline_table()?;
-    let target = table.get(key)?;
-    match next_head {
-        None => direct_value_span(target, value),
-        Some(next) => follow_field_value(
-            target,
-            value,
-            next,
-            next_rest.first().copied(),
-            next_rest.get(1..).unwrap_or(&[]),
-        ),
-    }
-}
-
 fn table_value_span(
     table: &dyn toml_edit::TableLike,
     value: &str,
-    filter: NestedFilter<'_>,
+    filter: NestedFilter,
 ) -> Option<Range<usize>> {
     table
         .iter()
         .filter(|(k, _)| match filter {
-            NestedFilter::All | NestedFilter::DirectOnly | NestedFilter::Field(_) => true,
+            NestedFilter::All | NestedFilter::DirectOnly => true,
             NestedFilter::ExcludeOnly => *k == crate::selector::EXCLUDE,
             NestedFilter::SkipImported => *k != "imported",
         })
@@ -1062,7 +987,7 @@ fn direct_value_span(item: &toml_edit::Value, value: &str) -> Option<Range<usize
 fn nested_value_span(
     item: &toml_edit::Value,
     value: &str,
-    filter: NestedFilter<'_>,
+    filter: NestedFilter,
 ) -> Option<Range<usize>> {
     if let Some(array) = item.as_array() {
         return array
@@ -1322,6 +1247,16 @@ scopes = [\"app.f\", { modules = [\"app\"] }]
 allow-writes = [\"pkg.a\"]
 
 [[effect-boundaries]]
+scopes = [{ modules = [\"app\"], deep = true, nested = { ok = true } }]
+allow-writes = [\"pkg.d\"]
+
+[[effect-boundaries]]
+allow-writes = [\"pkg.t\"]
+
+[[effect-boundaries.scopes]]
+modules = [\"app.t\"]
+
+[[effect-boundaries]]
 scopes = [\"app.f\", \"app.g\", { modules = [\"app\"] }]
 allow-writes = [\"pkg.b\"]
 
@@ -1348,6 +1283,26 @@ scopes = [\"pkg.parse\"]
             find_setting(&derived_extra, &derived_sel),
             Some((derived_extra.clone(), (3, 1)))
         );
+        let inline_sel = Setting {
+            table: "effect-boundaries".to_owned(),
+            entry: Some("{ deep = true, nested = { ok = true }, modules = [\"app\"] }".to_owned()),
+            key: Some("allow-writes".to_owned()),
+            value: None,
+        };
+        assert_eq!(
+            find_setting(&derived_extra, &inline_sel),
+            Some((derived_extra.clone(), (7, 1)))
+        );
+        let table_sel = Setting {
+            table: "effect-boundaries".to_owned(),
+            entry: Some("{ modules = [\"app.t\"] }".to_owned()),
+            key: Some("allow-writes".to_owned()),
+            value: None,
+        };
+        assert_eq!(
+            find_setting(&derived_extra, &table_sel),
+            Some((derived_extra.clone(), (10, 1)))
+        );
         let empty_name = Setting {
             table: "effect-boundaries".to_owned(),
             entry: Some("app.h".to_owned()),
@@ -1356,7 +1311,7 @@ scopes = [\"pkg.parse\"]
         };
         assert_eq!(
             find_setting(&derived_extra, &empty_name),
-            Some((derived_extra.clone(), (12, 14)))
+            Some((derived_extra.clone(), (22, 14)))
         );
         let ambig = Problem::new("ambig")
             .setting(Setting::of_context(
@@ -1365,7 +1320,24 @@ scopes = [\"pkg.parse\"]
             ))
             .direct_only(true)
             .locate(Some(&derived_extra));
-        assert_eq!(ambig.location.and_then(|l| l.position), Some((18, 11)));
+        assert_eq!(ambig.location.and_then(|l| l.position), Some((28, 11)));
+        let fallback_unnamed = Setting {
+            table: "effect-boundaries".to_owned(),
+            entry: Some("no-such-name".to_owned()),
+            key: Some("allow-writes".to_owned()),
+            value: None,
+        };
+        assert_eq!(
+            find_setting(&derived_extra, &fallback_unnamed),
+            Some((derived_extra.clone(), (3, 1)))
+        );
+        let non_contract = Setting {
+            table: "ecosystem".to_owned(),
+            entry: Some("missing".to_owned()),
+            key: None,
+            value: None,
+        };
+        assert_eq!(find_setting(&derived_extra, &non_contract), None);
         let empty_subj = dir.join("empty_subj.toml");
         std::fs::write(
             &empty_subj,

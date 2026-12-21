@@ -500,10 +500,56 @@ pub(crate) fn apply_ambiguous_nesting(
             field,
             origin: Some(origin),
         } => problem.selector_origin(&origin.0, origin.1, origin.2, field),
-        AmbiguousAt::Selector {
-            field,
-            origin: None,
-        } => problem.field_path(field),
-        AmbiguousAt::Pair => problem,
+        _ => problem,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removed_forms_handles_missing_source_and_unindexed_table_places() {
+        let root = Path::new("/tmp/heki_migration_test");
+        let make = |place: Option<EntryPlace>, source: Option<FormSource>| OldForm {
+            kind: OldFormKind::ModulePart,
+            entry: RemovedEntry {
+                key: "write-owners.targets".to_owned(),
+                entry: "pkg:Store".to_owned(),
+                instead: vec!["pkg.Store".to_owned()],
+                differs: None,
+                place,
+            },
+            source,
+        };
+        let without_source = make(
+            Some(EntryPlace {
+                file: "heki.toml".to_owned(),
+                line: 4,
+                group: None,
+                reason: None,
+            }),
+            None,
+        );
+        let unindexed = make(
+            Some(EntryPlace {
+                file: "heki.toml".to_owned(),
+                line: 8,
+                group: None,
+                reason: None,
+            }),
+            Some(FormSource {
+                path: root.join("heki.toml"),
+                line: 8,
+                column: 1,
+                field: Some("exclude".to_owned()),
+            }),
+        );
+        let prob = removed_forms(vec![without_source, unindexed], root, None);
+        assert_eq!(
+            prob.location.as_ref().and_then(|l| l.position),
+            Some((4, 1))
+        );
+        assert_eq!(prob.entries.len(), 2);
     }
 }

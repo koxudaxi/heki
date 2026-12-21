@@ -39,20 +39,19 @@ impl TablePlaces {
         let mut parsed = Vec::with_capacity(files.len());
         let mut groups = HashMap::new();
         for (i, file) in files.iter().enumerate() {
-            let Some(doc) = file.doc() else {
-                continue;
-            };
-            let starts = LineStarts::of(&file.text);
-            if let Some(env_root) = settings_root(doc.as_table(), file.layout)
-                && let Some(group_table) = env_root.get(GROUPS).and_then(|g| g.as_table_like())
-            {
-                for (name, item) in group_table.iter() {
-                    if let Some(def) = group_def(i, item) {
-                        groups.insert(name.to_owned(), def);
+            if let Some(doc) = file.doc() {
+                let starts = LineStarts::of(&file.text);
+                if let Some(env_root) = settings_root(doc.as_table(), file.layout)
+                    && let Some(group_table) = env_root.get(GROUPS).and_then(|g| g.as_table_like())
+                {
+                    for (name, item) in group_table.iter() {
+                        if let Some(def) = group_def(i, item) {
+                            groups.insert(name.to_owned(), def);
+                        }
                     }
                 }
+                parsed.push((i, file, doc, starts));
             }
-            parsed.push((i, file, doc, starts));
         }
         let graph = GroupGraph::build(&groups, &parsed, &shown, wanted_values);
         let ctx = ExpandCtx {
@@ -61,9 +60,17 @@ impl TablePlaces {
             graph: &graph,
             wanted_values,
         };
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let canon_wanted: HashMap<PathBuf, Vec<(u32, u32)>> = wanted
+            .iter()
+            .map(|(p, pos)| (canon(p), pos.clone()))
+            .collect();
         let mut tables = TableIndex::new();
         for (_, file, doc, starts) in &parsed {
-            let Some(positions) = wanted.get(&file.path) else {
+            let Some(positions) = wanted
+                .get(&file.path)
+                .or_else(|| canon_wanted.get(&canon(&file.path)))
+            else {
                 continue;
             };
             let wanted_set: HashSet<(u32, u32)> = positions.iter().copied().collect();
@@ -92,6 +99,21 @@ impl TablePlaces {
     ) -> &[NestedPlace] {
         self.tables
             .get(&(path.to_path_buf(), line, column))
+            .or_else(|| {
+                let canon = std::fs::canonicalize(path).ok()?;
+                self.tables.get(&(canon, line, column))
+            })
+            .or_else(|| {
+                let target = std::fs::canonicalize(path).ok()?;
+                self.tables
+                    .iter()
+                    .find(|((p, l, c), _)| {
+                        *l == line
+                            && *c == column
+                            && std::fs::canonicalize(p).ok() == Some(target.clone())
+                    })
+                    .map(|(_, m)| m)
+            })
             .and_then(|m| m.get(&(field.to_owned(), value.to_owned())))
             .map_or(&[], |(list, _)| list.as_slice())
     }
@@ -402,10 +424,13 @@ impl<'b> TableCollector<'_, 'b> {
         active: &mut HashSet<&'b str>,
     ) {
         let resolved = self.ctx.graph.resolve_alias(name);
-        if !self.ctx.graph.live.contains(resolved) {
-            return;
-        }
-        let Some((key, node)) = self.ctx.graph.nodes.get_key_value(resolved) else {
+        let Some((key, node)) = self
+            .ctx
+            .graph
+            .nodes
+            .get_key_value(resolved)
+            .filter(|(k, _)| self.ctx.graph.live.contains(*k))
+        else {
             return;
         };
         let key = key.as_str();
@@ -545,9 +570,8 @@ fn record_table(
     ctx: &ExpandCtx<'_>,
     out: &mut TableIndex,
 ) {
-    let Some(at) = span.map(|s| starts.line_column(text, s.start)) else {
-        return;
-    };
+    let Some(span) = span else { return };
+    let at = starts.line_column(text, span.start);
     if !wanted.contains(&at) {
         return;
     }
@@ -602,6 +626,10 @@ unused = [\"pkg.x:Store\"]
 [[groups.tbl.entries]]
 classes = \"pkg.x:Store\"
 attributes = \"*\"
+sub.flag = \"x\"
+
+[[groups.tbl.entries.exclude]]
+classes = \"pkg.y:Other\"
 
 [[write-owners]]
 name = \"w\"
@@ -615,10 +643,10 @@ exclude = [\"@a\", \"@outer\", \"@tbl\"]
         )
         .unwrap();
         let mut wanted = HashMap::new();
-        wanted.insert(cfg.clone(), vec![(15, 1)]);
+        wanted.insert(cfg.clone(), vec![(19, 1)]);
         let wanted_values: HashSet<&str> = ["pkg.x:Store"].into_iter().collect();
         let places = TablePlaces::open(&cfg, &dir, &wanted, &wanted_values).unwrap();
-        let excl = places.resolve(&cfg, 15, 1, "exclude", "pkg.x:Store");
+        let excl = places.resolve(&cfg, 19, 1, "exclude", "pkg.x:Store");
         assert_eq!(excl.len(), 2);
         assert_eq!(
             (
@@ -636,7 +664,7 @@ exclude = [\"@a\", \"@outer\", \"@tbl\"]
             ),
             (3, Some("b"), Some("from-outer"))
         );
-        let tbl = places.resolve(&cfg, 15, 1, "exclude.classes", "pkg.x:Store");
+        let tbl = places.resolve(&cfg, 19, 1, "exclude.classes", "pkg.x:Store");
         assert_eq!(tbl.len(), 1);
         assert_eq!(
             (tbl[0].place.line, tbl[0].place.group.as_deref()),
@@ -644,9 +672,26 @@ exclude = [\"@a\", \"@outer\", \"@tbl\"]
         );
         assert!(
             places
-                .resolve(&cfg, 15, 1, "classes", "pkg.x:Store")
+                .resolve(&cfg, 19, 1, "classes", "pkg.x:Store")
                 .is_empty()
         );
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.toml");
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&cfg, &link).unwrap();
+            let linked = places.resolve(&link, 19, 1, "exclude", "pkg.x:Store");
+            assert_eq!(linked.len(), 2);
+            let mut link_wanted = HashMap::new();
+            link_wanted.insert(link.clone(), vec![(19, 1)]);
+            let via_canon = TablePlaces::open(&cfg, &dir, &link_wanted, &wanted_values).unwrap();
+            assert_eq!(
+                via_canon
+                    .resolve(&link, 19, 1, "exclude", "pkg.x:Store")
+                    .len(),
+                2
+            );
+        }
         let order_cfg = dir.join("order.toml");
         std::fs::write(
             &order_cfg,
@@ -679,6 +724,7 @@ scopes = [{ modules = [\"shop.*\"], exclude = [\"@skip\"] }]
         let cfg = dir.join("heki.toml");
         let mut text = String::from("[groups]\n");
         text.push_str("cyc = [{ exclude = [\"@cyc\"] }]\n");
+        text.push_str("live_cyc = [\"pkg.x:S0\", { exclude = [\"@live_cyc\"] }]\n");
         text.push_str("d0 = [\"@d0\"]\n");
         for i in 1..=80 {
             text.push_str(&format!("d{i} = [\"@d{}\", \"@d{}\"]\n", i - 1, i - 1));
@@ -701,6 +747,7 @@ scopes = [{ modules = [\"shop.*\"], exclude = [\"@skip\"] }]
         }
         let mut excl = vec![
             "\"@cyc\"".to_owned(),
+            "\"@live_cyc\"".to_owned(),
             "\"@d80\"".to_owned(),
             "\"@c199\"".to_owned(),
         ];
@@ -735,7 +782,7 @@ scopes = [{ modules = [\"shop.*\"], exclude = [\"@skip\"] }]
             places
                 .resolve(&cfg, target_line, 12, "exclude", "pkg.x:S0")
                 .len(),
-            1
+            2
         );
         assert_eq!(
             places
