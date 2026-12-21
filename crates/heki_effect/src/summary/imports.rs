@@ -11,7 +11,7 @@ use crate::imports::{
 };
 use crate::{patches, resolver};
 use heki_ast::Span;
-use heki_ir::walk::{Answer, Use, Visit, reach};
+use heki_ir::walk::{Answer, Budget, Def, Use, Visit, reach};
 use heki_ir::{
     BinOpKind, BlockId, CompareOpKind, DictEntry, InstKind, LastBindings, Terminator, VarId,
 };
@@ -749,6 +749,9 @@ impl Extractor<'_> {
     /// run time: any `Val::OneOf`, any non-import `Val::Open`, or a module import explicitly
     /// rebound by code (excluding `globals()` / `exec` and external star imports alone).
     fn open_import_callee(&self, var: VarId) -> bool {
+        if self.derived_from_hook(var) {
+            return true;
+        }
         match self.val(var) {
             Some(Val::OneOf(_)) => true,
             Some(Val::Open(_)) => {
@@ -956,7 +959,8 @@ impl Extractor<'_> {
         );
         // Any ancestor package (including the root package) whose `__getattr__` hook may serve
         // the next segment can intercept attribute reads, re-exported imports, or container
-        // reads (except direct `sys.modules[...]` lookups) without loading the submodule.
+        // reads (except direct `sys.modules[...]` lookups), and any value derived from a hooked
+        // receiver (`pkg.sub.secret` where `pkg.sub` re-exports `unrelated.secret`) stays open.
         if !is_sys_modules
             && matches!(
                 inst,
@@ -966,19 +970,10 @@ impl Extractor<'_> {
                     | InstKind::Call { .. }
                     | InstKind::MethodCall { .. }
             )
+            && (self.hook_intercepts_path(module)
+                || inst.dst().is_some_and(|dst| self.derived_from_hook(dst)))
         {
-            let first = module.split('.').next().unwrap_or(module);
-            let root_intercepts =
-                project.package_hook_may_serve(heki_semantic::RootPackage::FILE, first);
-            let pkg_intercepts = module.match_indices('.').any(|(dot, _)| {
-                let anc = &module[..dot];
-                let rest = &module[dot + 1..];
-                let child = rest.split('.').next().unwrap_or(rest);
-                project.package_hook_may_serve(anc, child)
-            });
-            if root_intercepts || pkg_intercepts {
-                open = true;
-            }
+            open = true;
         }
         let of_project = || matches!(project.symbol(module), resolver::Symbol::Module);
         let reached = match inst {
@@ -1002,6 +997,114 @@ impl Extractor<'_> {
             let mut read = ExternalAccess::new(timing, module.clone(), span);
             read.open = open;
             self.external.push(read);
+        }
+    }
+
+    /// Whether any ancestor package (including the root package) along `path` has a `__getattr__`
+    /// hook that may serve the next segment.
+    fn hook_intercepts_path(&self, path: &str) -> bool {
+        let project = self.cx.project;
+        let first = path.split('.').next().unwrap_or(path);
+        if project.package_hook_may_serve(heki_semantic::RootPackage::FILE, first) {
+            return true;
+        }
+        path.match_indices('.').any(|(dot, _)| {
+            let anc = &path[..dot];
+            let rest = &path[dot + 1..];
+            let child = rest.split('.').next().unwrap_or(rest);
+            project.package_hook_may_serve(anc, child)
+        })
+    }
+
+    /// Whether `start` flows from an attribute access, `getattr`, or `from`-import that may be
+    /// intercepted by a package `__getattr__` hook, carrying hook uncertainty into derived values
+    /// (`pkg.sub.secret`, `mods[0]`, `pkg.sub.import_module(...)`).
+    fn derived_from_hook(&self, start: VarId) -> bool {
+        let project = self.cx.project;
+        let m = self.cx.module;
+        let budget =
+            Budget::of_function("heki_effect::summary::imports::derived_from_hook", self.f);
+        let ans = reach(
+            &budget,
+            [start],
+            |v, out| match self.shape.def(v) {
+                Def::Inst(b, idx) => match &self.f.block(b).insts[idx as usize].kind {
+                    InstKind::Copy { src, .. } => out.push(*src),
+                    InstKind::AttrLoad { obj, .. } => out.push(*obj),
+                    InstKind::SubscriptLoad { obj, .. } => {
+                        if !matches!(self.val(*obj).map(Val::closed), Some(Val::Ref(h)) if h == SYS_MODULES)
+                        {
+                            out.push(*obj);
+                        }
+                    }
+                    InstKind::AllocBuiltin { elems, .. } => out.extend(elems.iter().copied()),
+                    InstKind::DictLiteral { entries, .. } => {
+                        for entry in entries {
+                            match entry {
+                                DictEntry::KeyValue { value, .. }
+                                | DictEntry::Unpack { dict: value } => {
+                                    out.push(*value);
+                                }
+                            }
+                        }
+                    }
+                    InstKind::Call {
+                        callee_var, args, ..
+                    } if self.callee_symbol(*callee_var) == Some("builtins.getattr") => {
+                        if let Some(&obj) = args.first() {
+                            out.push(obj);
+                        }
+                    }
+                    _ => {}
+                },
+                Def::Phi(b, idx) => {
+                    for &(_, arg) in &self.f.block(b).phis[idx as usize].incoming {
+                        out.push(arg);
+                    }
+                }
+                Def::None | Def::Param => {}
+            },
+            |v| {
+                let Some(inst) = self.defs.get(&v) else {
+                    return Visit::Expand;
+                };
+                let hooked = match &inst.kind {
+                    InstKind::AttrLoad { obj, attr, .. } => {
+                        matches!(self.val(*obj).map(Val::closed), Some(Val::Ref(pkg)) if project.package_hook_may_serve(pkg, attr))
+                    }
+                    InstKind::Call {
+                        callee_var, args, ..
+                    } if self.callee_symbol(*callee_var) == Some("builtins.getattr") => {
+                        args.first()
+                            .and_then(|o| self.val(*o).map(Val::closed))
+                            .zip(args.get(1).and_then(|a| self.shape.str_const(*a)))
+                            .is_some_and(|(obj, attr)| {
+                                matches!(obj, Val::Ref(pkg) if project.package_hook_may_serve(pkg, attr))
+                            })
+                    }
+                    InstKind::Import {
+                        module: Some(_), ..
+                    } => {
+                        matches!(self.val(v).map(Val::closed), Some(Val::Ref(target)) if self.hook_intercepts_path(target))
+                    }
+                    InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => {
+                        m.imports
+                            .get(name)
+                            .is_some_and(|raw| self.hook_intercepts_path(raw))
+                            || matches!(self.val(v).map(Val::closed), Some(Val::Ref(target)) if m.imports.contains_key(name) && self.hook_intercepts_path(target))
+                    }
+                    _ => false,
+                };
+                if hooked {
+                    Visit::Stop(true)
+                } else {
+                    Visit::Expand
+                }
+            },
+        );
+        match ans {
+            Answer::Known(Some(true)) | Answer::Open => true,
+            Answer::Known(Some(false) | None) => false,
         }
     }
 

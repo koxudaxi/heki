@@ -4127,4 +4127,81 @@ fn recommend_audits_unused_default_allowances_effective_excludes_imp202_selectio
             .all(|c| c["entry"]["forbid"] != json!(["blocking-net"])),
         "EFF201 per-file-ignores and excluded nested helpers must suppress blocking-net wall: {r15:#}"
     );
+
+    // 13. Inherited function-table `exclude` and `allow-calls = ["*"]` neutralize concentrated
+    // effect boundaries; unequal named `allow-imports` sets do not suppress stricter layer walls.
+    let p16 = Project::new("recommend_inherited_table_exclude_and_allow_calls_neutralize_wall");
+    p16.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.effect-boundaries-defaults]\n\
+         exclude = [{ modules = [\"app.model\"] }]\n",
+    )
+    .write("app/__init__.py", "")
+    .write(
+        "app/model.py",
+        "def a(): return 1\ndef b(): return 2\ndef c(): return 3\n",
+    )
+    .write("app/net/__init__.py", "")
+    .write(
+        "app/net/client.py",
+        "import requests\n\ndef fetch(): return requests.get(\"https://a\")\n",
+    )
+    .write("app/tests/__init__.py", "")
+    .write("app/tests/test_item.py", "def test_a(): pass\n");
+    let r16 = recommend_json(&p16, &["--all"]);
+    assert!(
+        contracts_of(&r16, "effect-boundaries")
+            .iter()
+            .all(|c| c["entry"]["forbid"] != json!(["blocking-net"])),
+        "inherited table exclude must remove excluded functions from evidence: {r16:#}"
+    );
+
+    let p17 = Project::new("recommend_inherited_allow_calls_wildcard_neutralizes_wall");
+    p17.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.effect-boundaries-defaults]\n\
+         allow-calls = [\"*\"]\n",
+    )
+    .write("app/__init__.py", "")
+    .write(
+        "app/model.py",
+        "def a(): return 1\ndef b(): return 2\ndef c(): return 3\n",
+    )
+    .write("app/net/__init__.py", "")
+    .write(
+        "app/net/client.py",
+        "import requests\n\ndef fetch(): return requests.get(\"https://a\")\n",
+    );
+    let r17 = recommend_json(&p17, &["--all"]);
+    assert!(
+        contracts_of(&r17, "effect-boundaries")
+            .iter()
+            .all(|c| c["entry"]["forbid"] != json!(["blocking-net"])),
+        "inherited allow-calls = ['*'] must reject neutralized wall: {r17:#}"
+    );
+
+    let p18 = Project::new("recommend_unequal_named_allow_sets_do_not_suppress_stricter_layer");
+    p18.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.import-boundaries-defaults]\n\
+         allow-imports = [\"app.web.v.bar\"]\n\n\
+         [[tool.heki.import-boundaries]]\nname = \"wider-existing\"\n\
+         importers = [\"app.core.*\"]\nforbid-imports = [\"app.web.*\"]\n\
+         allow-imports = [\"app.web.v.foo\", \"app.web.v.bar\"]\n",
+    )
+    .write("app/__init__.py", "")
+    .write("app/core/__init__.py", "")
+    .write("app/core/a.py", "X = 1\n")
+    .write("app/web/__init__.py", "")
+    .write(
+        "app/web/v.py",
+        "from app.core.a import X\n\ndef foo() -> int:\n    return X\n\ndef bar() -> int:\n    return X\n",
+    );
+    let r18 = recommend_json(&p18, &["--all"]);
+    assert!(
+        contracts_of(&r18, "import-boundaries")
+            .iter()
+            .any(|c| c["entry"]["forbid-imports"] == json!(["app.web.*"])),
+        "wider existing named allow-imports must not suppress stricter layer boundary: {r18:#}"
+    );
 }

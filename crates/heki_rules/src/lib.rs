@@ -2603,17 +2603,6 @@ pub fn unjudged_importers(
 
 /// What the contracts of `env`'s configuration already declare (`heki recommend`), over
 /// `index` with its declarations `decls`.
-pub(crate) fn declared_contracts(
-    env: &project::ProjectEnv,
-    index: &ProjectIndex,
-    decls: &ProjectDecls,
-    selection: &RuleSelection,
-) -> Result<contracts::Declared, RuleConfigError> {
-    let (config, kb, soundness) = (&env.cfg, &env.kb, &env.soundness_kb);
-    let cx = CheckContext::of_declarations(config, kb, soundness, index, decls, selection);
-    contracts::Declared::of(&cx)
-}
-
 impl<'a> CheckContext<'a> {
     /// What the checks of this state of the index share ([`ProjectShared`]).
     pub(crate) fn shared_tables(&self) -> &'a ProjectShared {
@@ -2638,7 +2627,7 @@ impl<'a> CheckContext<'a> {
 
     /// A context over the project's declarations and summaries, with no unit to check: what the
     /// rules' matchers compile from the configuration.
-    fn of_declarations(
+    pub(crate) fn of_declarations(
         config: &'a HekiConfig,
         kb: &'a EffectiveEcosystemKb,
         soundness: &'a EffectiveSoundnessKb,

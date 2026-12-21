@@ -8,8 +8,10 @@ use super::contracts::{
 use super::scopes::{
     self, body_reaches_no_blocking_call, body_reads_no_environment, is_module_body,
 };
+use crate::CheckContext;
 use crate::census::ModuleUse;
 use crate::contracts::{Declared, Wall};
+use crate::mut_rules::{FunctionMatcher, Overrides};
 use crate::names_module_literally;
 use crate::selection::RuleSelection;
 use heki_effect::{FuncKey, ProjectIndex};
@@ -37,6 +39,7 @@ pub(super) const CONCENTRATED_WALLS: [(Wall, ExecEffectKind); 3] = [
 /// (`modules`, without the modules holding test code, `test_modules`), the calls between them,
 /// and the boundaries the configuration declares.
 pub(super) struct Walls<'a> {
+    pub(super) cx: &'a CheckContext<'a>,
     pub(super) index: &'a ProjectIndex,
     pub(super) cfg: &'a HekiConfig,
     pub(super) modules: &'a [&'a ModuleUse<'a>],
@@ -385,12 +388,15 @@ impl<'a> Walls<'a> {
             ..EffectBoundaryRule::default()
         };
         // Evaluate the effective boundary after inheriting `effect-boundaries-defaults` and
-        // applying both generated and inherited `exclude` entries plus `per-file-ignores`, so
-        // excluded or ignored functions are never counted as guarded evidence.
+        // applying both generated and inherited `exclude` entries (including selector tables),
+        // inherited `allow-calls`, and `per-file-ignores`, so excluded, allowed, or ignored
+        // functions are never counted as guarded evidence.
         let effective = with_defaults(&rule, self.cfg.effect_boundaries_defaults.as_ref());
-        let effective_scopes =
-            crate::eff_rules::BoundaryScopes::of(&effective, crate::mut_rules::Overrides::Off)
-                .ok()?;
+        let overrides = Overrides::Project(self.cx);
+        if self.allow_calls_neutralizes(&effective, wall, effect, members, overrides) {
+            return None;
+        }
+        let effective_scopes = crate::eff_rules::BoundaryScopes::of(&effective, overrides).ok()?;
         let eff201_ignored_mods: FxHashSet<&str> = guarded_modules
             .iter()
             .filter(|m| {
@@ -462,6 +468,62 @@ impl<'a> Walls<'a> {
             },
             guarded_fns,
         ))
+    }
+
+    /// Whether inherited `allow-calls` neutralizes `wall` on `members`: either a catch-all
+    /// matcher allows arbitrary external calls, or every observed external callee of `effect` in
+    /// `members` (or representative stdlib/ecosystem callees of `wall`) is allowed.
+    fn allow_calls_neutralizes(
+        &self,
+        effective: &EffectBoundaryRule,
+        wall: Wall,
+        effect: ExecEffectKind,
+        members: &[&'a ModuleUse<'a>],
+        overrides: Overrides<'_, '_>,
+    ) -> bool {
+        if effective.allow_calls.is_empty() {
+            return false;
+        }
+        let Ok(matchers) = effective
+            .allow_calls
+            .iter()
+            .map(|e| FunctionMatcher::entry(e, "effect-boundaries.allow-calls", overrides, true))
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            return true;
+        };
+        let allowed = |sym: &str| {
+            matchers
+                .iter()
+                .any(|m| m.encloses_def(self.cx.decls, sym, sym) || m.encloses_outside(sym))
+        };
+        if allowed("__heki_probe_pkg__.__heki_probe_fn__") {
+            return true;
+        }
+        let mut observed: Vec<&str> = Vec::new();
+        for m in members {
+            for f in effect_functions(m, effect) {
+                if let Some(callee) = self
+                    .index
+                    .summary(f)
+                    .and_then(|s| s.exec_chains.get(&effect))
+                    .and_then(|chain| chain.last())
+                    .map(|hop| hop.callee.as_str())
+                {
+                    observed.push(callee);
+                }
+            }
+        }
+        if !observed.is_empty() && observed.iter().all(|sym| allowed(sym)) {
+            return true;
+        }
+        let probes: &[&str] = match wall {
+            Wall::BlockingDb => &["sqlite3.connect", "psycopg2.connect"],
+            Wall::BlockingNet => &["requests.get", "httpx.get"],
+            Wall::BlockingFs => &["builtins.open", "pathlib.Path.read_text"],
+            _ => &[],
+        };
+        !probes.is_empty() && probes.iter().all(|sym| allowed(sym))
     }
 
     /// The scopes of `wall`'s candidates: each module whose functions are `clear` of its

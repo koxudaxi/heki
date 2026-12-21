@@ -1000,13 +1000,11 @@ pub fn allowed_pattern(
 /// candidate either. An ownership candidate is judged by the accesses of its class's family (the
 /// class and its project subclasses), which its target covers.
 pub(super) fn generate(
-    index: &ProjectIndex,
-    kb: &EffectiveEcosystemKb,
-    cfg: &HekiConfig,
+    cx: &crate::CheckContext<'_>,
     declared: &Declared,
-    current: &RuleSelection,
     (tests, apart, root): (&FxHashSet<&Path>, &FxHashSet<&Path>, &Path),
 ) -> Generated {
+    let (index, kb, cfg, current) = (cx.index, cx.kb, cx.config, cx.selection);
     let ignored: Vec<ContractKind> = ContractKind::ALL
         .into_iter()
         .filter(|k| current.is_ignored(k.rule()))
@@ -1094,6 +1092,7 @@ pub(super) fn generate(
             .collect();
         let on_event_loop = index.blind_spot_reach().on_event_loop;
         let walls = Walls {
+            cx,
             index,
             cfg,
             modules: &modules,

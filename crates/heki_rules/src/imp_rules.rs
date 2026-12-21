@@ -1871,6 +1871,11 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 .and_then(|s| Some((s[hop.site].0, graph.strict_target(m, hop.site)?))),
             _ => None,
         };
+        let chain_hook_before = |hops: &[(Hop, ModuleRef)]| {
+            hops.iter()
+                .any(|(hop, _)| !hop.parent && graph.hook_before(hop.from, hop.site))
+                .then_some(&crate::premises::AMBIGUOUS_PACKAGE_OR_SUBMODULE)
+        };
         let importer = self.importer(m);
         for &module in &reached[1..] {
             // A group naming an import judges only the importer's own: the first step.
@@ -1890,7 +1895,10 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 Some(found) => found,
                 None => self.cut(c, m, imported.name, &hops, cut_budget),
             };
-            let verdict = Verdict::Breaks(vec![(imported.name.to_owned(), breach)], None);
+            let verdict = Verdict::Breaks(
+                vec![(imported.name.to_owned(), breach)],
+                chain_hook_before(&hops),
+            );
             self.emit(c, m, (first_s, &first_t), &chain[1..], verdict, cut);
         }
         // The sites whose module a walk cannot take: judged where the chain to them ends. The
@@ -1900,6 +1908,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 continue;
             };
             let own = r == m;
+            let reached_before_hook = !own && chain_hook_before(&hops_to(module)).is_some();
             for (j, site, target) in self.counted(c, r) {
                 // A module a step imports is judged where the walk reaches it, unless the
                 // contract forbids names: only the site says which name it takes.
@@ -1910,7 +1919,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     continue;
                 }
                 let mut verdict = self.verdict(c, r, site, &target, own, true);
-                if self.graph.hook_before(r, j)
+                if (reached_before_hook || self.graph.hook_before(r, j))
                     && let Verdict::Breaks(_, open @ None) = &mut verdict
                 {
                     *open = Some(&crate::premises::AMBIGUOUS_PACKAGE_OR_SUBMODULE);
@@ -2021,18 +2030,10 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 }
                 continue;
             }
-            if let Target::PackageOrSubmodule { package, submodule } = target.as_ref() {
-                let sub = Imported {
-                    name: submodule,
-                    project: matches!(package, ModuleRef::Project(_)),
-                    taken: None,
-                    importer: None,
-                };
-                let pairs = contracts.ignoring(c, from_name, |p| p.matches(sub));
-                pairs.iter().for_each(|&p| contract.marks.excluded.set(p));
-                if !pairs.is_empty() {
-                    continue;
-                }
+            if let Target::PackageOrSubmodule { package, submodule } = target.as_ref()
+                && contracts.cuts_submodule(c, from_name, *package, submodule)
+            {
+                continue;
             }
             for w in graph.parents(t).into_iter().chain([t]) {
                 if enters(w) {

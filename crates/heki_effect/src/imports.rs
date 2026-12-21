@@ -1315,7 +1315,7 @@ impl<'i> ImportGraph<'i> {
         let hook_open = targets
             .hook_open
             .iter()
-            .map(|&(m, j, kind)| ((m, j), kind))
+            .map(|(m, j, kind)| ((*m, *j), kind.clone()))
             .collect();
         Self::assemble(files, targets.externals.clone(), hook_open, |_, m, _| {
             targets.sites[m].clone()
@@ -1330,7 +1330,7 @@ impl<'i> ImportGraph<'i> {
         let mut hook_open: Vec<(u32, usize, HookOpen)> = self
             .hook_open
             .iter()
-            .map(|(&(m, j), &kind)| (m, j, kind))
+            .map(|(&(m, j), kind)| (m, j, kind.clone()))
             .collect();
         hook_open.sort_unstable();
         ImportTargets {
@@ -1438,7 +1438,10 @@ impl<'i> ImportGraph<'i> {
                     let open = if decls.plain_hook_serves(init, name) {
                         Some(HookOpen::BeforeHook)
                     } else if decls.package_hook_may_serve(init, name) {
-                        Some(HookOpen::Ambiguous)
+                        Some(HookOpen::Ambiguous {
+                            package: None,
+                            submodule: name.clone(),
+                        })
                     } else {
                         None
                     };
@@ -1487,13 +1490,22 @@ impl<'i> ImportGraph<'i> {
                     FromImport::Submodule
                         if held && self.hook_gives(&package_name, name, decls) =>
                     {
-                        (package, Some(HookOpen::Ambiguous))
+                        (
+                            package,
+                            Some(HookOpen::Ambiguous {
+                                package: Some(p),
+                                submodule: full,
+                            }),
+                        )
                     }
                     FromImport::Submodule if held => {
                         let open = if decls.plain_hook_serves(&package_name, name) {
                             Some(HookOpen::BeforeHook)
                         } else if decls.package_hook_may_serve(&package_name, name) {
-                            Some(HookOpen::Ambiguous)
+                            Some(HookOpen::Ambiguous {
+                                package: Some(p),
+                                submodule: full.clone(),
+                            })
                         } else {
                             None
                         };

@@ -3612,3 +3612,103 @@ forbid-imports = ["bhook"]
         );
     }
 }
+
+#[test]
+fn imp201_exactness_guards_before_hook_reach_same_name_child_hook_reexport_and_external_star() {
+    let p = project(
+        "imp201_exactness_guards_v4",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "before-hook-reach"
+importers = ["use_bh"]
+forbid-imports = ["bh.sub", "bh_dep"]
+reach = "import-time"
+
+[[tool.heki.import-boundaries]]
+name = "same-name-child"
+importers = ["use_same"]
+forbid-imports = ["same.sub.*"]
+
+[[tool.heki.import-boundaries]]
+name = "reexport-via-hook"
+importers = ["use_reexp_val", "use_reexp_call"]
+forbid-imports = ["unrelated.secret", "unrelated.target"]
+module-reads = "report"
+
+[[tool.heki.import-boundaries]]
+name = "ext-star-shadow"
+importers = ["use_ext_star"]
+forbid-imports = ["unrelated.target"]
+"#,
+    );
+    // 1. Before-hook `reach = "import-time"` must stay heuristic for `bh.sub` and `bh_dep`.
+    p.write("bh_early.py", "X = 1\n")
+        .write("bh_dep.py", "Y = 2\n")
+        .write(
+            "bh/__init__.py",
+            "import bh_early\n\n\ndef __getattr__(name: str) -> int:\n    if name == \"sub\":\n        return 42\n    raise AttributeError(name)\n",
+        )
+        .write("bh/sub.py", "import bh_dep\n")
+        .write("use_bh.py", "from bh import sub\n")
+        // 2. Same-named child `same/sub/sub.py` beside `same/__init__.py` hook returning 42.
+        .write(
+            "same/__init__.py",
+            "def __getattr__(name: str) -> int:\n    return {\"sub\": 42}[name]\n",
+        )
+        .write("same/sub/__init__.py", "")
+        .write("same/sub/sub.py", "Z = 3\n")
+        .write("use_same.py", "from same import sub\n")
+        // 3. Hook-intercepted receiver re-exporting unrelated module and `import_module`.
+        .write("unrelated/__init__.py", "")
+        .write("unrelated/secret.py", "S = 1\n")
+        .write("unrelated/target.py", "T = 2\n")
+        .write(
+            "hreexp/__init__.py",
+            "class Dummy:\n    secret = 42\n    def import_module(self, name: str) -> int:\n        return 42\n\n\ndef __getattr__(name: str) -> Dummy:\n    return Dummy()\n",
+        )
+        .write(
+            "hreexp/sub.py",
+            "from importlib import import_module\nfrom unrelated import secret\n",
+        )
+        .write(
+            "use_reexp_val.py",
+            "import hreexp\n\nVAL = hreexp.sub.secret\n",
+        )
+        .write(
+            "use_reexp_call.py",
+            "import hreexp\n\n\ndef run() -> object:\n    return hreexp.sub.import_module(\"unrelated.target\")\n",
+        )
+        // 4. External star import (`from json import *`) shadowing `dumps`.
+        .write(
+            "use_ext_star.py",
+            "from importlib import import_module as dumps\nfrom json import *\n\n\ndef run() -> object:\n    return dumps(\"unrelated.target\")\n",
+        );
+
+    let (_, out, err) = p.heki(&["check", "--output-format", "json"]);
+    assert!(!out.is_empty(), "{err}");
+    let diags: Vec<Value> = serde_json::from_str(&out).unwrap();
+    assert!(
+        diags
+            .iter()
+            .all(|d| !(d["rule_code"] == "IMP201" && d["certainty"] == "exact")),
+        "none of these 4 cases may emit exact IMP201: {diags:#?}"
+    );
+    // Same-name child, hooked re-exported loader call, and external star shadow emit no IMP201.
+    for path in ["use_same.py", "use_reexp_call.py", "use_ext_star.py"] {
+        assert!(
+            diags
+                .iter()
+                .all(|d| !(d["path"] == path && d["rule_code"] == "IMP201")),
+            "expected no IMP201 for {path}: {diags:#?}"
+        );
+    }
+    // Before-hook reach and hooked value re-export stay heuristic IMP201.
+    for path in ["use_bh.py", "use_reexp_val.py"] {
+        assert!(
+            diags.iter().any(|d| d["path"] == path
+                && d["rule_code"] == "IMP201"
+                && d["certainty"] == "heuristic"),
+            "expected heuristic IMP201 for {path}: {diags:#?}"
+        );
+    }
+}

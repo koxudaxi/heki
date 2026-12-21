@@ -547,20 +547,34 @@ impl ProjectDecls {
         !proven_rejects
     }
 
-    /// Whether a project module rebinds the import `name` of `m` (either via an attribute store
-    /// on `m` elsewhere or a late project star import that binds `name`), excluding external
-    /// star imports whose exports are unknown.
+    /// Whether another module or a late star import may rebind the import `name` of `m`.
+    /// External star imports keep `name` open unless the stdlib module is known never to export
+    /// `"importlib"` (`importlib`, `os.path`).
     pub(crate) fn import_rebound_by_project(
         &self,
         m: &ModuleDecls,
         name: &str,
         asker: Asker,
     ) -> bool {
-        self.alias_rebound(&m.module_name, name, asker)
-            || matches!(
-                self.late_star_binding(m, name),
-                StarBinding::Bound { .. } | StarBinding::BoundOrUnbound { .. }
-            )
+        if self.alias_rebound(&m.module_name, name, asker) {
+            return true;
+        }
+        match self.late_star_binding(m, name) {
+            StarBinding::Unbound => false,
+            StarBinding::Bound { .. } | StarBinding::BoundOrUnbound { .. } => true,
+            StarBinding::Open => {
+                let stars = m.star_imports.as_deref().unwrap_or_default();
+                let from = m
+                    .late_stars
+                    .as_deref()
+                    .and_then(|late| late.get(name).copied())
+                    .unwrap_or(0) as usize;
+                let late = stars.get(from..).unwrap_or_default();
+                late.iter().any(|src| {
+                    !(name == "importlib" && matches!(src.as_str(), "importlib" | "os.path"))
+                })
+            }
+        }
     }
 }
 

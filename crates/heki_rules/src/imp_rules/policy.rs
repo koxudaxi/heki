@@ -4,7 +4,7 @@
 
 use super::{ImportContracts, ImportPattern, Imported, Importer};
 use heki_effect::ProjectDecls;
-use heki_effect::imports::Timing;
+use heki_effect::imports::{ModuleRef, Timing};
 use heki_env::ImportBoundaryRule;
 use heki_ir::walk::Answer;
 
@@ -91,9 +91,14 @@ impl<'c> ImportPolicy<'c> {
         false
     }
 
-    /// Whether contract `c` has any named `allow-imports`, `relative-imports`, or `exclude`
-    /// entry for `importer` matching `from <imported> import <name>` when `imported` is forbidden.
-    fn allows_any_name(&self, c: usize, importer: &str, imported: &str) -> bool {
+    /// Named patterns in contract `c` (from `allow-imports`, `relative-imports`, or `exclude`
+    /// pairs for `importer`) that can match `from <imported> import <name>`.
+    fn named_exceptions_for<'a>(
+        &'a self,
+        c: usize,
+        importer: &str,
+        imported: &str,
+    ) -> Vec<&'a ImportPattern> {
         let contract = &self.contracts.contracts[c];
         let prefix = format!("{imported}.");
         let names_under = |p: &ImportPattern| match p {
@@ -101,10 +106,68 @@ impl<'c> ImportPolicy<'c> {
             ImportPattern::Module(part) if part.glob().is_some() => p.may_match_under(&prefix),
             _ => false,
         };
-        (contract.allowed.patterns.iter())
+        let mut out: Vec<&'a ImportPattern> = (contract.allowed.patterns.iter())
             .chain(contract.relative.patterns.iter())
-            .any(names_under)
-            || !self.contracts.ignoring(c, importer, names_under).is_empty()
+            .filter(|p| names_under(p))
+            .collect();
+        let (index, pairs) = &self.contracts.ignored;
+        let mut ids = Vec::new();
+        index.find(importer, &mut ids);
+        for i in ids {
+            let pair = &pairs[i];
+            if pair.contract == c && names_under(&pair.imported) {
+                out.push(&pair.imported);
+            }
+        }
+        out
+    }
+
+    /// Whether `self` (contract `c`) has any named exception for `(importer, imported)` that
+    /// `effective_candidate` does not also allow/exclude.
+    fn has_extra_named_exception(
+        &self,
+        c: usize,
+        importer: &str,
+        imported: &str,
+        effective_candidate: &Self,
+    ) -> bool {
+        let existing = self.named_exceptions_for(c, importer, imported);
+        if existing.is_empty() {
+            return false;
+        }
+        let cand_exceptions: Vec<&ImportPattern> =
+            (0..effective_candidate.contracts.contracts.len())
+                .flat_map(|ec| effective_candidate.named_exceptions_for(ec, importer, imported))
+                .collect();
+        existing.into_iter().any(|p| match p {
+            ImportPattern::Name { name, .. } if name.glob().is_none() => {
+                let taken = Imported {
+                    name: imported,
+                    project: true,
+                    taken: Some(name.text()),
+                    importer: Some(Importer {
+                        name: importer,
+                        test: false,
+                    }),
+                };
+                !(0..effective_candidate.contracts.contracts.len()).any(|ec| {
+                    effective_candidate
+                        .contracts
+                        .names_taken(ec, importer, taken)
+                })
+            }
+            ImportPattern::Name { module, name } => !cand_exceptions.iter().any(|cp| {
+                matches!(
+                    cp,
+                    ImportPattern::Name { module: cm, name: cn }
+                        if cm.text() == module.text() && cn.text() == name.text()
+                )
+            }),
+            ImportPattern::Module(part) => !cand_exceptions.iter().any(
+                |cp| matches!(cp, ImportPattern::Module(cpart) if cpart.text() == part.text()),
+            ),
+            _ => true,
+        })
     }
 
     /// Whether contract `c` covers every timing class that `effective_candidate` counts.
@@ -148,15 +211,38 @@ impl<'c> ImportPolicy<'c> {
                     continue;
                 }
                 checked += 1;
-                let extra_named_allowance = self.allows_any_name(c, imp, tgt)
-                    && !(0..effective_candidate.contracts.contracts.len())
-                        .any(|ec| effective_candidate.allows_any_name(ec, imp, tgt));
+                let extra_named_allowance =
+                    self.has_extra_named_exception(c, imp, tgt, effective_candidate);
                 if !imp_judged || !self.contract_forbids(c, imp, tgt) || extra_named_allowance {
                     return Some(false);
                 }
             }
         }
         Some(checked > 0)
+    }
+}
+
+impl ImportContracts<'_> {
+    /// Whether an `exclude` pair in contract `c` cuts an ambiguous `PackageOrSubmodule` hop on
+    /// its submodule resolution, marking matched exclusion entries as used.
+    pub(super) fn cuts_submodule(
+        &self,
+        c: usize,
+        from_name: &str,
+        package: ModuleRef,
+        submodule: &str,
+    ) -> bool {
+        let sub = Imported {
+            name: submodule,
+            project: matches!(package, ModuleRef::Project(_)),
+            taken: None,
+            importer: None,
+        };
+        let pairs = self.ignoring(c, from_name, |p| p.matches(sub));
+        pairs
+            .iter()
+            .for_each(|&p| self.contracts[c].marks.excluded.set(p));
+        !pairs.is_empty()
     }
 }
 

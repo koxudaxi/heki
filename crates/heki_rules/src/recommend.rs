@@ -878,7 +878,15 @@ fn candidates(
 ) -> Result<contracts::Generated, RecommendError> {
     let env = &discovery.project.env;
     let index = &discovery.index;
-    let declared = crate::declared_contracts(env, index, &discovery.decls, current)?;
+    let cx = crate::CheckContext::of_declarations(
+        &env.cfg,
+        &env.kb,
+        &env.soundness_kb,
+        index,
+        &discovery.decls,
+        current,
+    );
+    let declared = crate::contracts::Declared::of(&cx)?;
     // Test code as `relax-async-in-tests` finds it: the test files.
     let tests: FxHashSet<&Path> = (discovery.project.files.iter())
         .filter(|f| heki_effect::code_kind::is_test_module(&f.rel, &env.cfg.test_files))
@@ -892,11 +900,8 @@ fn candidates(
         .map(|f| f.path.as_path())
         .collect();
     Ok(contracts::generate(
-        index,
-        &env.kb,
-        &env.cfg,
+        &cx,
         &declared,
-        current,
         (&tests, &apart, &env.root),
     ))
 }
