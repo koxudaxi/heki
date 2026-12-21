@@ -36,6 +36,12 @@ pub(crate) const MAX_NAMED: usize = 256;
 /// Why what heki finds is one candidate only, the stronger reason last: of two reasons it counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Opening {
+    /// A declaration or a class statement reads the last names of the class, this many, as
+    /// attributes (`pkg.model.Backend`: 2), where `from pkg.model import Backend` reads none. It
+    /// opens no value: [`Self::Candidate`] where a package may hold another object for the
+    /// submodule read on the way, else nothing (`resolver::ProjectDecls::opened_read`), as
+    /// `resolver::ProjectDecls::declared_ty` says for every type declared.
+    Attributes(u8),
     /// Only a name this project's own statements may bind to another object stands before the
     /// class: an annotation names the class through it, or a lookup passes a base a class statement
     /// read through it (`resolver::ProjectDecls::passes_rebound_base`); or the value was read out of
@@ -727,13 +733,17 @@ impl Ty {
         match self {
             // An open value is opened once: its own value is wrapped again.
             _ if self.members().is_empty() => {
-                let why = self.opening().map_or(why, |was| was.max(why));
+                let why = self.marked().map_or(why, |was| was.max(why));
                 Ty::Open(Box::new((self.through_open().clone(), why)))
             }
             _ => self
                 .map_members(|o| {
                     Some(Obj {
-                        args: o.args.map_elems(|t| Some(t.open_value(why))),
+                        args: match why {
+                            // How the head is read says nothing of its arguments.
+                            Opening::Attributes(_) => o.args.clone(),
+                            _ => o.args.map_elems(|t| Some(t.open_value(why))),
+                        },
                         open: o.open.max(Some(why)),
                         ..o.clone()
                     })
@@ -828,9 +838,14 @@ impl Ty {
 
     /// Why the value is open ([`Self::is_open`]).
     pub(crate) fn opening(&self) -> Option<Opening> {
+        (self.marked()).filter(|why| !matches!(why, Opening::Attributes(_)))
+    }
+
+    /// [`Self::opening`], also of a declared type that opens nothing ([`Opening::Attributes`]).
+    pub(crate) fn marked(&self) -> Option<Opening> {
         match self {
             Ty::Open(t) => Some(t.1),
-            Ty::Coroutine(t) | Ty::Partial(t, ..) => t.opening(),
+            Ty::Coroutine(t) | Ty::Partial(t, ..) => t.marked(),
             _ => self.members().iter().filter_map(|o| o.open).max(),
         }
     }
@@ -841,6 +856,15 @@ impl Ty {
         match self {
             Ty::Open(t) => &t.0,
             _ => self,
+        }
+    }
+
+    /// The type without a mark that opens nothing ([`Opening::Attributes`]) around it: what a
+    /// reader matching a class object takes.
+    pub(crate) fn unmarked(&self) -> &Ty {
+        match self.is_open() {
+            true => self,
+            false => self.through_open(),
         }
     }
 
@@ -1049,7 +1073,7 @@ impl Ty {
             }
             // A value either may be, open when one is (the items of `[self.kind(), Writer]`).
             (Ty::Open(_), _) | (_, Ty::Open(_)) => (self.through_open().join(other.through_open()))
-                .map(|t| t.opened_as(self.opening().max(other.opening()))),
+                .map(|t| t.opened_as(self.marked().max(other.marked()))),
             // Either coroutine may be awaited: the result is either declared result.
             (Ty::Coroutine(a), Ty::Coroutine(b)) => a.join(b).map(|t| Ty::Coroutine(Box::new(t))),
             // Catalog awaitables carry their awaited result: join by it (EFF107 only misses).

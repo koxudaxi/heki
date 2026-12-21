@@ -759,7 +759,7 @@ pub(super) fn named_path(
 ) -> Option<String> {
     match super::module_read(shape, imports, var) {
         Some(super::ModuleRead::Name(text)) => return decls.resolve_dotted(&text, false),
-        Some(super::ModuleRead::Imported(fqn)) => return Some(fqn),
+        Some(super::ModuleRead::Imported(fqn, _)) => return Some(fqn),
         None => {}
     }
     match &shape.inst(shape.copy_root(var))?.kind {

@@ -2145,7 +2145,8 @@ def main():
 }
 
 /// A submodule swapped on its package, read by its dotted name and by a from-import: a base and
-/// an annotation read off it are one candidate.
+/// an annotation read off it are one candidate, of a parameter, a local, a result, an attribute, a
+/// global, an item, a class object or a type alias.
 const SUBMODULE_BASES: &str = r#"import pkg.models
 from pkg import models
 
@@ -2174,15 +2175,116 @@ async def annotated(client: pkg.models.Backend, url):
 async def annotated_local(value, url):
     client: models.Backend = value
     client.get(url)  # EFF101 [heuristic]
+
+
+def make(value) -> pkg.models.Backend:
+    return value
+
+
+async def annotated_result(value, url):
+    make(value).get(url)  # EFF101 [heuristic]
+
+
+class Holder:
+    client: pkg.models.Backend
+
+    def __init__(self, client, kept, taken: pkg.models.Backend, kind: type[models.Backend]):
+        self.client = client
+        self.kept: models.Backend = kept
+        self.taken = taken
+        self.made = make(kept)
+        self.own = pkg.models.Backend()
+        self.built = kind()
+
+    async def annotated_attribute(self, url):
+        self.client.get(url)  # EFF101 [heuristic]
+
+    async def annotated_in_the_constructor(self, url):
+        self.kept.get(url)  # EFF101 [heuristic]
+
+    async def stored_parameter(self, url):
+        self.taken.get(url)  # EFF101 [heuristic]
+
+    async def stored_result(self, url):
+        self.made.get(url)  # EFF101 [heuristic]
+
+    async def stored_instance(self, url):
+        self.own.get(url)  # EFF101 [heuristic]
+
+    async def stored_instance_of_a_class_handed_in(self, url):
+        self.built.get(url)  # EFF101 [heuristic]
+
+
+def pick(value):
+    return value
+
+
+shared: pkg.models.Backend = pick(None)
+chosen: type[pkg.models.Backend] = pick(None)
+first: pkg.models.Backend = pkg.models.Backend()
+second = pkg.models.Backend()
+
+
+async def annotated_global(url):
+    shared.get(url)  # EFF101 [heuristic]
+
+
+async def annotated_class_global(url):
+    chosen().get(url)  # EFF101 [heuristic]
+
+
+async def made_globals(url):
+    first.get(url)  # EFF101 [heuristic]
+    second.get(url)  # EFF101 [heuristic]
+
+
+async def annotated_item(clients: list[pkg.models.Backend], url):
+    for client in clients:
+        client.get(url)  # EFF101 [heuristic]
+
+
+async def annotated_class(kind: type[models.Backend], url):
+    kind().get(url)  # EFF101 [heuristic]
+
+
+Remote = pkg.models.Backend
+
+
+async def annotated_alias(client: Remote, url):
+    client.get(url)  # EFF101 [heuristic]
+
+
+class Aliased(Remote):
+    pass
+
+
+async def through_an_alias(url):
+    Aliased().get(url)  # EFF101 [heuristic]
+
+
+async def made_through_an_alias(url):
+    Remote().get(url)  # EFF101 [heuristic]
 "#;
 
-/// A module importing the class from the submodule itself reads the class.
+/// A module importing the class from the submodule itself reads the class, also beside reads of
+/// the swapped submodule.
 #[test]
 fn a_base_read_off_a_swapped_submodule_is_one_candidate() {
-    let direct = r#"from pkg.models import Backend
+    let direct = r#"import collections.abc
+
+import pkg.models
+from pkg.models import Backend, Group
+
+Named = Backend
+Nested = Group.Inner
+Dotting = pkg.models.Backend
 
 
 class Direct(Backend):
+    pass
+
+
+class Dotted(pkg.models.Backend):
     pass
 
 
@@ -2190,14 +2292,86 @@ async def through_the_submodule(url):
     Direct().get(url)  # EFF101
 
 
+async def through_the_package(url):
+    Dotted().get(url)  # EFF101 [heuristic]
+
+
+async def through_an_import_in_the_function(url):
+    from pkg.models import Backend as Here
+
+    class Local(Here):
+        pass
+
+    Local().get(url)  # EFF101
+
+
 async def annotated(client: Backend, url):
     client.get(url)  # EFF101
+
+
+async def annotated_off_the_package(client: pkg.models.Backend, url):
+    client.get(url)  # EFF101 [heuristic]
+
+
+def make(value) -> Backend:
+    return value
+
+
+async def annotated_result(value, url):
+    make(value).get(url)  # EFF101
+
+
+class Holder:
+    client: Backend
+
+    def __init__(self, client, taken: Backend):
+        self.client = client
+        self.taken = taken
+        self.own = Backend()
+
+    async def annotated_attribute(self, url):
+        self.client.get(url)  # EFF101
+
+    async def stored_parameter(self, url):
+        self.taken.get(url)  # EFF101
+
+    async def stored_instance(self, url):
+        self.own.get(url)  # EFF101
+
+
+shared: Backend = make(None)
+first = Backend()
+
+
+async def annotated_global(url):
+    shared.get(url)  # EFF101
+
+
+async def made_global(url):
+    first.get(url)  # EFF101
+
+
+async def made_through_an_alias(url):
+    Named().get(url)  # EFF101
+    Nested().get(url)  # EFF101
+    Dotting().get(url)  # EFF101 [heuristic]
+
+
+async def annotated_item(clients: collections.abc.Iterable[Backend], url):
+    for client in clients:
+        client.get(url)  # EFF101
+
+
+async def annotated_alias(client: Named, url):
+    client.get(url)  # EFF101
 "#;
-    let files = |reader: &str, swap: &str, name: &str| {
+    let nested = "\n\nclass Group:\n    class Inner:\n        def get(self, url):\n            time.sleep(1)\n";
+    let models = [IMPORTED_MODELS, nested].concat();
+    let files = |reader: &str, direct: &str, swap: &str, name: &str| {
         check_marks(
             name,
             &[
-                ("pkg/models.py", IMPORTED_MODELS),
+                ("pkg/models.py", &models),
                 ("pkg/remote.py", IMPORTED_REMOTE),
                 ("pkg/swap.py", swap),
                 ("pkg/reader.py", reader),
@@ -2206,9 +2380,15 @@ async def annotated(client: Backend, url):
         );
     };
     let swap = "import pkg.models\nfrom pkg import remote\n\npkg.models = remote\n";
-    files(SUBMODULE_BASES, swap, "submodule_bases_swapped");
-    let exact = SUBMODULE_BASES.replace("# EFF101 [heuristic]", "# EFF101");
-    files(&exact, "import pkg.models\n", "submodule_bases_kept");
+    files(SUBMODULE_BASES, direct, swap, "submodule_bases_swapped");
+    let exact = |text: &str| text.replace("# EFF101 [heuristic]", "# EFF101");
+    let (reader, direct) = (exact(SUBMODULE_BASES), exact(direct));
+    files(
+        &reader,
+        &direct,
+        "import pkg.models\n",
+        "submodule_bases_kept",
+    );
 }
 
 const CACHED: &str = r#"from functools import lru_cache

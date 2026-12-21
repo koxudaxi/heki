@@ -5634,10 +5634,18 @@ const SM_READ: &str =
     "import pkg.sm_models\n\n\nasync def fetch(url):\n    pkg.sm_models.Backend().get(url)\n";
 const SM_SWAP: &str =
     "import pkg.sm_models\nimport pkg.sm_remote\n\npkg.sm_models = pkg.sm_remote\n";
+const SM_MAKE: &str = "import pkg.sm_models\nfrom pkg.sm_models import Backend\n\n\ndef make(value) -> pkg.sm_models.Backend:\n    return value\n\n\ndef named(value) -> Backend:\n    return value\n\n\nclass Holder:\n    client: pkg.sm_models.Backend\n\n    def __init__(self, client):\n        self.client = client\n";
+const SM_RESULT: &str =
+    "from pkg.sm_make import make\n\n\nasync def fetch(value, url):\n    make(value).get(url)\n";
+const SM_NAMED: &str =
+    "from pkg.sm_make import named\n\n\nasync def fetch(value, url):\n    named(value).get(url)\n";
+const SM_ATTRIBUTE: &str = "from pkg.sm_make import Holder\n\n\nasync def fetch(value, url):\n    Holder(value).client.get(url)\n";
 
 /// A submodule read through its package, whose attribute another module stores another module
 /// into (`ProjectDecls::submodule_rebound`): the call turns heuristic once the storing module is
-/// saved, exact again once it is deleted.
+/// saved, exact again once it is deleted. So do the calls on a result and an attribute a third
+/// module annotates with the class read that way (`ProjectDecls::opened_read`), and not one it
+/// annotates with the class imported by name.
 fn steps_submodule_swapped() -> Vec<Step> {
     vec![
         Step::new(
@@ -5646,20 +5654,42 @@ fn steps_submodule_swapped() -> Vec<Step> {
                 Action::Create("pkg/sm_models.py", IN_MODELS.to_owned()),
                 Action::Create("pkg/sm_remote.py", IN_REMOTE.to_owned()),
                 Action::Create("pkg/sm_read.py", SM_READ.to_owned()),
+                Action::Create("pkg/sm_make.py", SM_MAKE.to_owned()),
+                Action::Create("pkg/sm_result.py", SM_RESULT.to_owned()),
+                Action::Create("pkg/sm_named.py", SM_NAMED.to_owned()),
+                Action::Create("pkg/sm_attribute.py", SM_ATTRIBUTE.to_owned()),
             ],
         )
-        .present(&[("pkg/sm_read.py", "EFF101")]),
+        .present(&[
+            ("pkg/sm_read.py", "EFF101"),
+            ("pkg/sm_result.py", "EFF101"),
+            ("pkg/sm_named.py", "EFF101"),
+            ("pkg/sm_attribute.py", "EFF101"),
+        ]),
         Step::new(
             "another module stores another module into the package's attribute",
             vec![Action::Create("pkg/sm_swap.py", SM_SWAP.to_owned())],
         )
-        .present(&[("pkg/sm_read.py", "EFF101 [heuristic]")])
-        .absent(&[("pkg/sm_read.py", "EFF101")]),
+        .present(&[
+            ("pkg/sm_read.py", "EFF101 [heuristic]"),
+            ("pkg/sm_result.py", "EFF101 [heuristic]"),
+            ("pkg/sm_named.py", "EFF101"),
+            ("pkg/sm_attribute.py", "EFF101 [heuristic]"),
+        ])
+        .absent(&[
+            ("pkg/sm_read.py", "EFF101"),
+            ("pkg/sm_result.py", "EFF101"),
+            ("pkg/sm_attribute.py", "EFF101"),
+        ]),
         Step::new(
             "the storing module is deleted",
             vec![Action::Delete("pkg/sm_swap.py")],
         )
-        .present(&[("pkg/sm_read.py", "EFF101")]),
+        .present(&[
+            ("pkg/sm_read.py", "EFF101"),
+            ("pkg/sm_result.py", "EFF101"),
+            ("pkg/sm_attribute.py", "EFF101"),
+        ]),
     ]
 }
 

@@ -195,8 +195,10 @@ Each step of the chain is established, not assumed:
   annotated class, that the code reads through an import name that may hold another object by then:
   one its module binds again on some path (`if FAST: backend = import_module("pkg.fast")` before
   `class Client(backend.Backend)`), or one a helper stores through its parameter. The same holds for
-  a base class, and for an annotated parameter or local, read off a submodule another module
-  replaces on its package. A method the class binds itself is found before such a base.
+  a base class, and for a value of any annotation (a parameter, a local, a result, an attribute, an
+  item), read off a submodule another module replaces on its package (`pkg.model.Backend` after
+  `pkg.model = remote`); `from pkg.model import Backend` reads the submodule itself. A method the
+  class binds itself is found before such a base.
   A receiver read from an attribute of an instance (`self.client.send()`) holds what the
   project's stores into the instances bind only where nothing else can reach the read (a store a
   subclass makes in its own `__init__` alone does not reach an object the function constructs by
