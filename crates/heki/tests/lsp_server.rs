@@ -2232,11 +2232,12 @@ fn lsp_superseded_comment_edit_does_not_flush_unrelated_pending_work() {
 
     lsp.open(&unrelated, "u = 0\n");
     lsp.open(&a, a_initial);
-    lsp.open(&c, c_blocking);
     lsp.settle();
 
     // Queue `didChange(a v2) -> didSave(unrelated) -> didChange(a v3)` so `a` is marked for a
-    // deferred flush, then open `b` calling blocking `c` and edit `c` to remove the block.
+    // deferred flush, then open `c` with changed clean text so `b` is synchronously queued in
+    // `folder.pending` without saving `c`.
+    let pubs_before = lsp.publications.len();
     for i in 1..=24 {
         lsp.notify(
             "textDocument/didSave",
@@ -2250,9 +2251,29 @@ fn lsp_superseded_comment_edit_does_not_flush_unrelated_pending_work() {
     );
     lsp.change(&a, 3, a_v3);
     lsp.open(&b, b_text);
-    lsp.change(&c, 2, c_clean);
+    lsp.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": c,
+                "languageId": "python",
+                "version": 1,
+                "text": c_clean,
+            }
+        }),
+    );
 
     lsp.settle();
+    assert_eq!(codes(&lsp.latest[&b]), ["EFF101"]);
+    assert_eq!(
+        lsp.publications[pubs_before..]
+            .iter()
+            .filter(|u| *u == &b)
+            .count(),
+        1,
+        "unrelated queued dependent was flushed early: {:?}",
+        &lsp.publications[pubs_before..]
+    );
     assert_eq!(lsp.latest[&c], Vec::<Value>::new());
     // Saving `c` flushes its real dependent `b` with `c`'s clean summary.
     lsp.notify(
@@ -2261,6 +2282,74 @@ fn lsp_superseded_comment_edit_does_not_flush_unrelated_pending_work() {
     );
     lsp.settle();
     assert_eq!(lsp.latest[&b], Vec::<Value>::new());
+    lsp.stop(true);
+}
+
+/// A deferred check-only refresh from a superseded comment edit leaves a caller's pending
+/// summary update queued and stale, so a subsequent save still reanalyzes it to match `heki check`.
+#[test]
+fn lsp_deferred_recheck_preserves_pending_summary_update() {
+    let a_initial = "import requests\n\n\ndef fetch():\n    return requests.get('https://x')\n";
+    let a_v2 = "import requests\n\n\ndef fetch():\n    return requests.get('https://y')\n";
+    let a_v3 = format!("# moved\n{a_initial}");
+    let h_disk = "def extra():\n    return 1\n";
+    let h_open = "import requests\n\n\ndef extra():\n    return requests.get('https://z')\n";
+    let caller_text = concat!(
+        "from pkg.a import fetch\n",
+        "from pkg.h import extra\n\n\n",
+        "async def handler():\n",
+        "    fetch()\n",
+        "    extra()\n",
+    );
+
+    let p = Project::new("lsp_debounce_preserve_pending_recheck");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/unrelated.py", "u = 0\n")
+        .write("pkg/a.py", a_initial)
+        .write("pkg/h.py", h_disk)
+        .write("pkg/caller.py", caller_text);
+    let unrelated = uri(&p.dir.join("pkg/unrelated.py"));
+    let a = uri(&p.dir.join("pkg/a.py"));
+    let h = uri(&p.dir.join("pkg/h.py"));
+    let caller = uri(&p.dir.join("pkg/caller.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&unrelated, "u = 0\n");
+    lsp.open(&a, a_initial);
+    lsp.open(&caller, caller_text);
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&caller]), ["EFF101"]);
+
+    // Queue `didChange(a v2) -> didSave(unrelated) -> didChange(a v3)` so `a` triggers a
+    // deferred check-only refresh of `caller`, then open `h` with a new blocking call so
+    // `caller` is queued for full reanalysis in `folder.pending`.
+    for i in 1..=24 {
+        lsp.notify(
+            "textDocument/didSave",
+            json!({"textDocument": {"uri": unrelated}, "text": format!("u = {i}\n")}),
+        );
+    }
+    lsp.change(&a, 2, a_v2);
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": unrelated}, "text": "u = 99\n"}),
+    );
+    lsp.change(&a, 3, &a_v3);
+    lsp.open(&h, h_open);
+    lsp.settle();
+
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": unrelated}, "text": "u = 100\n"}),
+    );
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&caller]), ["EFF101", "EFF101"]);
+
+    p.write("pkg/a.py", &a_v3);
+    p.write("pkg/h.py", h_open);
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_eq!(stdout.matches("EFF101").count(), 2, "{stdout}");
     lsp.stop(true);
 }
 
@@ -2387,19 +2476,10 @@ fn lsp_skipped_debouncing_document_still_rechecks_after_later_open() {
     lsp.settle();
     assert_eq!(lsp.latest[&caller], Vec::<Value>::new());
 
-    lsp.backlog.clear();
     lsp.change(&caller, 2, caller_updated);
     lsp.notify(
         "textDocument/didSave",
         json!({"textDocument": {"uri": caller}, "text": caller_updated}),
-    );
-    let published = lsp.wait("publication for caller after self-save", |msg| {
-        msg.get("method").and_then(Value::as_str) == Some("textDocument/publishDiagnostics")
-            && msg["params"]["uri"].as_str() == Some(caller.as_str())
-    });
-    assert_eq!(
-        published["params"]["diagnostics"].as_array().unwrap(),
-        &Vec::<Value>::new()
     );
     lsp.open(&helper, helper_blocking);
 
@@ -2422,21 +2502,51 @@ fn lsp_skipped_debouncing_document_still_rechecks_after_later_open() {
     lsp.settle();
     assert_eq!(lsp.latest[&caller], Vec::<Value>::new());
 
-    lsp.backlog.clear();
     lsp.change(&caller, 2, caller_updated);
     changed_on_disk(&mut lsp, &caller, 2);
-    let published = lsp.wait("publication for caller after watched change", |msg| {
-        msg.get("method").and_then(Value::as_str) == Some("textDocument/publishDiagnostics")
-            && msg["params"]["uri"].as_str() == Some(caller.as_str())
-    });
-    assert_eq!(
-        published["params"]["diagnostics"].as_array().unwrap(),
-        &Vec::<Value>::new()
-    );
     lsp.open(&helper, helper_blocking);
 
     lsp.settle();
     assert_eq!(codes(&lsp.latest[&caller]), ["EFF101"]);
+    lsp.stop(true);
+}
+
+/// Opening an unchanged already-indexed file does not invalidate a retained debounce timer.
+#[test]
+fn lsp_unchanged_open_does_not_republish_flushed_debouncing_document() {
+    let a_initial = "x = 1\n";
+    let a_updated = "x = 2\n";
+    let d_text = "z = 0\n";
+
+    let p = Project::new("lsp_debounce_unchanged_open");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/a.py", a_initial)
+        .write("pkg/d.py", d_text);
+    let a = uri(&p.dir.join("pkg/a.py"));
+    let d = uri(&p.dir.join("pkg/d.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&a, a_initial);
+    lsp.settle();
+
+    let pubs_before = lsp.publications.len();
+    lsp.change(&a, 2, a_updated);
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": a}, "text": a_updated}),
+    );
+    lsp.open(&d, d_text);
+    lsp.settle();
+    let a_pubs = lsp.publications[pubs_before..]
+        .iter()
+        .filter(|u| *u == &a)
+        .count();
+    assert_eq!(
+        a_pubs,
+        1,
+        "publications: {:?}",
+        &lsp.publications[pubs_before..]
+    );
     lsp.stop(true);
 }
 

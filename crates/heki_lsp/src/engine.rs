@@ -2547,6 +2547,20 @@ impl Workspace {
         source_of: &dyn Fn(&Path) -> Source,
         texts: &RunTexts<'_>,
     ) -> BTreeMap<PathBuf, Option<EditOutcome>> {
+        self.refresh_edited_preserving(queued, rechecked, &BTreeSet::new(), source_of, texts)
+    }
+
+    /// Like [`Self::refresh_edited`], except check-only refreshes skip any file in
+    /// `pending_elsewhere` so a pending summary update elsewhere is left queued and stale rather
+    /// than cleared by a check-only pass.
+    pub fn refresh_edited_preserving(
+        &mut self,
+        queued: impl IntoIterator<Item = PathBuf>,
+        rechecked: impl IntoIterator<Item = PathBuf>,
+        pending_elsewhere: &BTreeSet<PathBuf>,
+        source_of: &dyn Fn(&Path) -> Source,
+        texts: &RunTexts<'_>,
+    ) -> BTreeMap<PathBuf, Option<EditOutcome>> {
         let mut queue: BTreeSet<PathBuf> = queued.into_iter().collect();
         let mut out: BTreeMap<PathBuf, Option<EditOutcome>> = BTreeMap::new();
         // The files to check again against the final state whose summaries stay.
@@ -2580,7 +2594,7 @@ impl Workspace {
                 rechecked.extend(self.note_import_reports(false));
                 self.judge_shared(&[], texts);
                 for path in std::mem::take(&mut rechecked) {
-                    if out.contains_key(&path) {
+                    if out.contains_key(&path) || pending_elsewhere.contains(&path) {
                         continue;
                     }
                     match source_of(&path) {

@@ -540,16 +540,17 @@ impl State {
     /// [`Self::reanalyze`] in the folders other than `loaded`, which were just loaded with the
     /// text and showed it.
     fn reanalyze_except(&mut self, path: &Path, text: &str, loaded: &[usize]) -> Option<Publish> {
-        self.reanalyze_with_targets(path, text, loaded).0
+        self.reanalyze_with_targets(path, text, loaded, false).0
     }
 
-    /// Analyze `path` in the folders other than `loaded` and return its publication plus the
-    /// dependents and rechecked files each affected folder queued.
+    /// Analyze `path` in the folders other than `loaded` and return its publication plus, when
+    /// `collect_targets` is set, the dependents and rechecked files each affected folder queued.
     fn reanalyze_with_targets(
         &mut self,
         path: &Path,
         text: &str,
         loaded: &[usize],
+        collect_targets: bool,
     ) -> (Option<Publish>, Vec<FolderTargets>) {
         let read = run_reader(&self.docs, &self.deleted);
         let texts = RunTexts::new(&read);
@@ -567,8 +568,16 @@ impl State {
             // Analyzed against the current index: no queued re-analysis of it is left to do.
             folder.pending.remove(path);
             folder.rechecked.remove(path);
-            if !outcome.affected.is_empty() || !outcome.rechecked.is_empty() {
+            let stats = ws.stats();
+            let has_targets = !outcome.affected.is_empty() || !outcome.rechecked.is_empty();
+            if has_targets
+                || stats.last_summary_changed
+                || stats.last_decls_changed
+                || stats.last_structure_changed
+            {
                 self.index_rev += 1;
+            }
+            if collect_targets && has_targets {
                 targets.push(FolderTargets {
                     folder: i,
                     pending: outcome.affected.iter().cloned().collect(),
@@ -626,9 +635,10 @@ impl State {
             }
             let ws = (folder.workspace.as_mut())
                 .expect("files are queued only by an analysis of the loaded folder");
-            let results = ws.refresh_edited(
+            let results = ws.refresh_edited_preserving(
                 target.pending,
                 target.rechecked,
+                &folder.pending,
                 &|p| source_of(docs, deleted, p),
                 &texts,
             );
@@ -1492,7 +1502,6 @@ impl LanguageServer for Backend {
         let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
             let text = st.docs.get(&path).map(|d| d.text.clone());
             let p = text.and_then(|text| st.reanalyze(&path, &text));
-            st.index_rev += 1;
             (p.into_iter().collect(), Vec::new())
         })
         .await;
@@ -1537,9 +1546,10 @@ impl LanguageServer for Backend {
                     return (Vec::new(), Vec::new());
                 }
                 st.debouncing.remove(&path);
-                let (p, targets) = st.reanalyze_with_targets(&path, &text, &[]);
+                let deferred = st.flush_after_debounce.remove(&path);
+                let (p, targets) = st.reanalyze_with_targets(&path, &text, &[], deferred);
                 let mut pubs: Vec<Publish> = p.into_iter().collect();
-                if st.flush_after_debounce.remove(&path) {
+                if deferred {
                     pubs.extend(st.flush_targets(targets));
                 }
                 (pubs, Vec::new())
