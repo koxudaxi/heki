@@ -932,6 +932,7 @@ impl ProjectIndex {
                 self.local_summary(key).is_some_and(|local| {
                     local
                         .typed_field_write_sites
+                        .own
                         .iter()
                         .any(|w| w.obj_params == 0 && !w.fresh)
                 })

@@ -211,6 +211,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
         for (key, path, s, placed) in placed_functions(cx, allowances, |_| true) {
             for w in s
                 .typed_field_write_sites
+                .own
                 .iter()
                 .filter(|w| w.via_chain.is_empty())
             {

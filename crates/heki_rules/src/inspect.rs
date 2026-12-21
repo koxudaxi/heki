@@ -16,9 +16,8 @@ use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::{
     AttrKeyPath, Blind, BlindCall, CallHop, CallSite, CallerSite, CallsByCaller, CellChange,
-    EffectSummary, EntryKey, FixtureCaller, FixtureCallers, FuncKey, GuardTest, Need, ParamChange,
-    ProjectDecls, ProjectIndex, RequestedBy, SharedState, SiteRole, Slot, TypedFieldWriteSite,
-    func_qualname, is_stub,
+    EffectSummary, FixtureCaller, FixtureCallers, FuncKey, GuardTest, Need, ParamChange,
+    ProjectDecls, ProjectIndex, RequestedBy, SharedState, SiteRole, Slot, func_qualname, is_stub,
 };
 use heki_ir::IrFunction;
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb, ExecEffectKind};
@@ -2160,11 +2159,6 @@ fn timeout_info(
     }
 }
 
-/// The write statement a typed write site stands for: its span in the function that writes.
-fn write_of(t: &TypedFieldWriteSite) -> (Span, Option<&str>) {
-    (t.place.span, t.via_chain.last().map(|h| h.callee.as_str()))
-}
-
 fn changes(
     b: &Builder<'_, '_>,
     key: &FuncKey,
@@ -2239,40 +2233,20 @@ fn changes(
         .iter()
         .map(|a| self_attr(b, key, local, a))
         .collect();
-    let entry = |site: &TypedFieldWriteSite| match (&site.key, site.key_from) {
-        (Some(k), _) => Some(format!("{k:?}")),
-        (None, EntryKey::Param(p)) => Some(param_name(p, params)),
-        (None, EntryKey::Unknown) => Some("?".to_owned()),
-        (None, EntryKey::Written) => None,
-    };
     let class_attrs = index.propagates_typed_writes().then(|| {
-        // The facts of one attribute differ in the objects written too, which are not shown.
         let mut writes: Vec<ClassAttrWrite> = s
             .typed_field_writes
             .iter()
             .map(|w| {
-                let sites: Vec<&TypedFieldWriteSite> = (s.typed_field_write_sites.iter())
-                    .filter(|t| {
-                        t.class_qualname == w.class_qualname && t.attr == w.attr && t.kind == w.kind
-                    })
-                    .collect();
-                let keys: BTreeSet<String> = sites.iter().filter_map(|t| entry(t)).collect();
-                // A callee's write keyed by its parameter is also kept as a write of the
-                // container, next to the copy with the key the call passes, which names its
-                // entry: only another write changes the container as a whole.
-                let passed: FxHashSet<(Span, Option<&str>)> = (sites.iter())
-                    .filter(|t| t.passed)
-                    .map(|t| write_of(t))
-                    .collect();
-                let whole =
-                    (sites.iter()).any(|t| entry(t).is_none() && !passed.contains(&write_of(t)));
+                let (entries_only, keys) =
+                    facts::write_entry_keys(&s.typed_field_write_sites, w, params);
                 ClassAttrWrite {
                     class: w.class_qualname.clone(),
                     attr: w.attr.clone(),
                     kind: w.kind.as_str(),
                     fresh: w.fresh,
-                    entries_only: !keys.is_empty() && !whole,
-                    keys: keys.into_iter().collect(),
+                    entries_only,
+                    keys,
                 }
             })
             .collect();

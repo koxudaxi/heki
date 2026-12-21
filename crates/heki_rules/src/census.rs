@@ -18,20 +18,21 @@
 
 use crate::eff_rules::reads_environment;
 use crate::mut_rules::{
-    Delegations, below_on_chain, binds_receiver, function_keys, judges_write_in, keeps_accesses,
-    write_holder,
+    Delegations, below_on_chain_hops, binds_receiver, function_keys, judges_write_in_chain,
+    keeps_accesses, write_holder_chain,
 };
 use crate::{SitesByCaller, sites_by_caller};
 use heki_ast::Span;
 use heki_effect::{
-    BLOCKING_EFFECTS, EffectSummary, FuncKey, ProjectDecls, ProjectIndex, TypedFieldWriteSite,
-    initializes_own_self,
+    BLOCKING_EFFECTS, CallHop, EffectSummary, FuncKey, ObjectTarget, ProjectDecls, ProjectIndex,
+    WriteKind, initializes_own_self,
 };
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 /// One function's accesses of one attribute: where the first is, and how many there are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -328,21 +329,23 @@ impl<'i> Judging<'i> {
         }
     }
 
-    /// The function judging the write `site` of the summary of `function`, with the span of the
-    /// code making it there; `None` when another function judges it.
+    /// The function judging a write of `function`'s summary, with the span of the code making it.
     fn judge(
         &self,
         function: &'i FuncKey,
-        site: &TypedFieldWriteSite,
+        via_chain: &[Arc<CallHop>],
+        place_span: Span,
+        kind: WriteKind,
     ) -> Option<(&'i FuncKey, Span)> {
-        let (owner, span) = write_holder(self.index, function, site);
+        let (owner, span) = write_holder_chain(self.index, function, via_chain, place_span);
         let keeps = |k: &FuncKey| keeps_accesses(self.index, &self.sites, k, &self.delegations);
-        judges_write_in(&self.keys_by_fqn, (owner, site), keeps).then_some((owner, span))
+        judges_write_in_chain(&self.keys_by_fqn, owner, via_chain, kind, keeps)
+            .then_some((owner, span))
     }
 
-    /// The chain of the write `site` below the function holding it ([`below_on_chain`]).
-    fn chain(&self, site: &TypedFieldWriteSite) -> Chain<'i> {
-        (below_on_chain(&self.keys_by_fqn, site))
+    /// The chain of a write below the function holding it ([`below_on_chain_hops`]).
+    fn chain(&self, via_chain: &[Arc<CallHop>]) -> Chain<'i> {
+        (below_on_chain_hops(&self.keys_by_fqn, via_chain))
             .filter_map(|k| {
                 let path = self.index.file_of(k)?;
                 let (key, _) = self
@@ -372,81 +375,127 @@ fn gather<'i>(
     let index = judging.index;
     // As the owner contracts judge `own-receiver`: an object that may be the receiver gets the
     // benefit of the doubt.
-    let through_receiver = |obj_params: u64| binds_receiver && obj_params & 1 != 0;
-    let access = |function: &'i FuncKey, span, obj_params| Accesses {
+    let through_receiver = |obj: ObjectTarget| binds_receiver && obj.may_be_own_self();
+    let access = |function: &'i FuncKey, span, count, obj| Accesses {
         function,
         path,
         first: span,
-        sites: 1,
-        own_receiver: through_receiver(obj_params),
+        sites: count,
+        own_receiver: through_receiver(obj),
     };
-    let add = |into: &mut Accesses<'i>, span: Span, obj_params| {
+    let add = |into: &mut Accesses<'i>, span: Span, count: usize, obj| {
         into.first = into.first.min(span);
-        into.sites += 1;
-        into.own_receiver &= through_receiver(obj_params);
+        into.sites += count;
+        into.own_receiver &= through_receiver(obj);
     };
+    let mut seen_origins: FxHashSet<(&'i str, &'i str, &'i FuncKey, &'i heki_effect::OriginSite)> =
+        FxHashSet::default();
+    let mut record_write =
+        |class: &'i str,
+         attr: &'i str,
+         kind: WriteKind,
+         obj: ObjectTarget,
+         fresh: bool,
+         via_chain: &[Arc<CallHop>],
+         place_span: Span,
+         origins: Option<&'i [heki_effect::OriginSite]>| {
+            let gathered = attributes.entry((class, attr)).or_default();
+            let initializes = initializes_own_instance(function, local, class, obj);
+            if binds_receiver && !initializes {
+                let (own, is_fresh) = gathered
+                    .receiver_writes
+                    .entry(function)
+                    .or_insert((true, true));
+                *own &= through_receiver(obj);
+                *is_fresh &= fresh;
+            }
+            let Some((owner, span)) = judging.judge(function, via_chain, place_span, kind) else {
+                return;
+            };
+            let count = match origins {
+                None => 1,
+                Some(os) => os
+                    .iter()
+                    .filter(|o| seen_origins.insert((class, attr, owner, *o)))
+                    .count(),
+            };
+            if initializes {
+                match gathered.initializers.get_mut(function) {
+                    Some(a) => add(a, span, count, obj),
+                    None => {
+                        let first = access(function, span, count, obj);
+                        gathered.initializers.insert(function, first);
+                    }
+                }
+                return;
+            }
+            let rebinds = kind.rebinds();
+            let in_place = !rebinds;
+            let chain = judging.chain(via_chain);
+            match gathered.writers.get_mut(owner) {
+                Some(w) => {
+                    add(&mut w.accesses, span, count, obj);
+                    w.rebinds |= rebinds;
+                    w.in_place |= in_place;
+                    w.fresh &= fresh;
+                    if !w.chains.contains(&chain) {
+                        w.chains.push(chain);
+                    }
+                }
+                None => {
+                    gathered.writers.insert(
+                        owner,
+                        Writes {
+                            accesses: access(owner, span, count, obj),
+                            rebinds,
+                            in_place,
+                            fresh,
+                            chains: vec![chain],
+                        },
+                    );
+                }
+            }
+        };
     // The writes its code makes, and those its private callees hand it.
     let summary = index.summary(function);
-    for site in summary.iter().flat_map(|s| &s.typed_field_write_sites) {
+    for site in summary.iter().flat_map(|s| &s.typed_field_write_sites.own) {
         let class = site.class_qualname.as_str();
         if site.via_chain.is_empty() {
             classes.entry(class).or_default().insert(module);
         }
-        // A copy of a callee's write keyed by its parameter stands for the entry targets the
-        // call may hit: a target naming the attribute matches the callee's own write. A change
-        // made by a helper that never sees the class is left to the contract trial.
         if site.passed || site.kind.through_helper() {
             continue;
         }
-        let gathered = attributes.entry((class, site.attr.as_str())).or_default();
-        let initializes = initializes_own_instance(function, local, class, site.obj_params);
-        if binds_receiver && !initializes {
-            let (own, fresh) = gathered
-                .receiver_writes
-                .entry(function)
-                .or_insert((true, true));
-            *own &= through_receiver(site.obj_params);
-            *fresh &= site.fresh;
-        }
-        let Some((owner, span)) = judging.judge(function, site) else {
-            continue;
-        };
-        if initializes {
-            match gathered.initializers.get_mut(function) {
-                Some(a) => add(a, span, site.obj_params),
-                None => {
-                    let first = access(function, span, site.obj_params);
-                    gathered.initializers.insert(function, first);
-                }
-            }
-            continue;
-        }
-        let rebinds = site.kind.rebinds();
-        let in_place = !rebinds;
-        let chain = judging.chain(site);
-        match gathered.writers.get_mut(owner) {
-            Some(w) => {
-                add(&mut w.accesses, span, site.obj_params);
-                w.rebinds |= rebinds;
-                w.in_place |= in_place;
-                w.fresh &= site.fresh;
-                if !w.chains.contains(&chain) {
-                    w.chains.push(chain);
-                }
-            }
-            None => {
-                gathered.writers.insert(
-                    owner,
-                    Writes {
-                        accesses: access(owner, span, site.obj_params),
-                        rebinds,
-                        in_place,
-                        fresh: site.fresh,
-                        chains: vec![chain],
-                    },
-                );
-            }
-        }
+        record_write(
+            class,
+            site.attr.as_str(),
+            site.kind,
+            ObjectTarget::May(site.obj_params),
+            site.fresh,
+            &site.via_chain,
+            site.place.span,
+            None,
+        );
+    }
+    for site in summary
+        .iter()
+        .flat_map(|s| &s.typed_field_write_sites.delegated)
+        .filter(|s| !s.passed && !s.kind.through_helper())
+    {
+        let place_span = site
+            .origins
+            .first()
+            .map_or(Span { start: 0, end: 0 }, |o| o.place.span);
+        record_write(
+            site.class_qualname.as_str(),
+            site.attr.as_str(),
+            site.kind,
+            site.obj,
+            site.fresh,
+            &site.via_chain,
+            place_span,
+            Some(site.origins.as_slice()),
+        );
     }
     for site in local
         .typed_field_read_sites
@@ -457,28 +506,28 @@ fn gather<'i>(
         classes.entry(class).or_default().insert(module);
         let gathered = attributes.entry((class, site.attr.as_str())).or_default();
         let owner = index.owner_at(function, site.span);
+        let obj = ObjectTarget::May(site.obj_params);
         match gathered.readers.get_mut(owner) {
-            Some(a) => add(a, site.span, site.obj_params),
+            Some(a) => add(a, site.span, 1, obj),
             None => {
                 gathered
                     .readers
-                    .insert(owner, access(owner, site.span, site.obj_params));
+                    .insert(owner, access(owner, site.span, 1, obj));
             }
         }
     }
 }
 
-/// Whether a write by `function` (its own summary `local`) of an object that may be its
-/// parameters `obj_params`, an instance of `class`, initializes its own instance: an initializer
-/// of `class` writing its `self` ([`initializes_own_self`]), which the ownership contracts allow
-/// anyway.
+/// Whether a write by `function` (its own summary `local`) of an object `obj`, an instance of
+/// `class`, initializes its own instance: an initializer of `class` writing its `self`
+/// ([`initializes_own_self`]), which the ownership contracts allow anyway.
 fn initializes_own_instance(
     function: &FuncKey,
     local: &EffectSummary,
     class: &str,
-    obj_params: u64,
+    obj: ObjectTarget,
 ) -> bool {
-    initializes_own_self(function, local, obj_params)
+    initializes_own_self(function, local, u64::from(obj.may_be_own_self()))
         && local.owner_class_qualname.as_deref().is_some_and(|owner| {
             class
                 .strip_prefix(function.module.as_str())

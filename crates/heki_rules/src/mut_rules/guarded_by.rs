@@ -7,7 +7,10 @@ use crate::mut_rules::{ContractClasses, namespace_form};
 use crate::{CheckContext, DottedPattern, RuleConfigError};
 use heki_ast::Span;
 use heki_effect::guarded::{self, Conditions, LockKey, StateKey};
-use heki_effect::{CallHop, CallSite, FuncKey, ProjectDecls, SiteRole, TypedFieldWriteSite};
+use heki_effect::{
+    CallHop, CallSite, FuncKey, ProjectDecls, PropagatedFieldWrite, PropagatedLock, SiteRole,
+    TypedFieldWriteSite,
+};
 use heki_env::HekiConfig;
 use heki_ir::walk::Budget;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -193,6 +196,117 @@ impl<'k> HeldLocks<'k> {
         }
         let wanted = self.keys(cx, lock, class.as_deref(), at_write || owner_self);
         self.held_along(wanted.collect(), site.via_chain.iter().map(|h| &**h), key)
+    }
+
+    /// Whether the propagated write `site` of `key`'s summary holds `lock`: every merged path
+    /// held a lock matching `lock` (`site.held_locks`) and the representative `via_chain` holds
+    /// it, or `key` is a private non-escaping function whose every caller holds `lock`.
+    pub(crate) fn holds_propagated(
+        &self,
+        cx: &CheckContext<'k>,
+        lock: &LockSpec,
+        (key, writer): (&'k FuncKey, Option<&FuncKey>),
+        site: &PropagatedFieldWrite,
+    ) -> bool {
+        if !self.propagated_locks_hold(cx, lock, (key, writer), site) {
+            return false;
+        }
+        let class = writer.and_then(guarded::defining_class);
+        let named = |l: &LockKey| self.conditions.lock_of(cx.decls, class.as_deref(), l);
+        let facts = writer.and_then(|w| cx.index.summary(w)?.guarded.as_deref());
+        let writer_span = writer.and_then(|w| {
+            let fqn = w.fqn();
+            (site.origins.iter())
+                .find(|o| o.writer == fqn)
+                .map(|o| o.place.span)
+        });
+        let locked = writer_span
+            .and_then(|span| facts.and_then(|g| g.locked_writes.iter().find(|w| w.span == span)));
+        let (through_self, held): (bool, Vec<LockKey>) = match locked {
+            Some(w) => (
+                matches!(w.state, StateKey::Attr { .. }),
+                w.locks.iter().map(named).collect(),
+            ),
+            None => {
+                let at_write = writer_span.into_iter().flat_map(|span| {
+                    (facts.into_iter())
+                        .flat_map(|g| &g.locked_field_writes)
+                        .filter(move |w| w.span == span)
+                        .flat_map(|w| w.locks.iter().map(named))
+                });
+                let at_call = writer.into_iter().flat_map(|w| {
+                    writer_span
+                        .into_iter()
+                        .flat_map(|span| self.at(w, span))
+                        .flat_map(|c| c.locks.iter().cloned())
+                });
+                (false, at_write.chain(at_call).collect())
+            }
+        };
+        if (self.keys(cx, lock, class.as_deref(), through_self)).any(|w| held.contains(&w)) {
+            return true;
+        }
+        let owner_self = site.obj.may_be_own_self();
+        let wanted = self.keys(cx, lock, class.as_deref(), through_self || owner_self);
+        self.held_along(wanted.collect(), site.via_chain.iter().map(|h| &**h), key)
+    }
+
+    fn propagated_locks_hold(
+        &self,
+        cx: &CheckContext<'k>,
+        lock: &LockSpec,
+        (key, writer): (&FuncKey, Option<&FuncKey>),
+        site: &PropagatedFieldWrite,
+    ) -> bool {
+        for held in site.held_locks.iter() {
+            match held {
+                PropagatedLock::SelfAttr {
+                    defining_class,
+                    attr,
+                } => {
+                    let actual = self.conditions.lock_of(
+                        cx.decls,
+                        Some(defining_class),
+                        &LockKey::SelfAttr(attr.clone()),
+                    );
+                    if self
+                        .keys(cx, lock, Some(defining_class), true)
+                        .any(|w| w == actual)
+                    {
+                        return true;
+                    }
+                }
+                PropagatedLock::Global(fqn) => {
+                    let actual =
+                        self.conditions
+                            .lock_of(cx.decls, None, &LockKey::Global(fqn.clone()));
+                    let writer_class = writer.and_then(guarded::defining_class);
+                    let caller_class = guarded::defining_class(key);
+                    if self
+                        .keys(cx, lock, writer_class.as_deref(), writer_class.is_some())
+                        .chain(self.keys(
+                            cx,
+                            lock,
+                            caller_class.as_deref(),
+                            site.obj.may_be_own_self(),
+                        ))
+                        .any(|w| w == actual)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        is_private(&key.qualname)
+            && !self.escaping.contains(key)
+            && self
+                .keys(
+                    cx,
+                    lock,
+                    guarded::defining_class(key).as_deref(),
+                    site.obj.may_be_own_self(),
+                )
+                .any(|w| self.every_call_holds(&w).contains(key))
     }
 
     /// Whether the write of a name of a module's namespace `key` makes at `span` holds `lock`,

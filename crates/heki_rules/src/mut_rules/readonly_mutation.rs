@@ -175,6 +175,7 @@ impl Rule<'_, '_> {
         // Filling an instance the function constructs itself is its construction.
         let own = s
             .typed_field_write_sites
+            .own
             .iter()
             .filter(|w| w.via_chain.is_empty() && !w.fresh);
         for w in own {

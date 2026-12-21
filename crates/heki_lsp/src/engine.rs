@@ -8,8 +8,8 @@ use heki_diagnostics::{Diagnostic, RatchetBaseline};
 use heki_effect::positions::Relocation;
 use heki_effect::resolver::DerivedPasses;
 use heki_effect::{
-    CallSite, DeclKeys, DeclPasses, EntryKey, FileSummary, FuncKey, ProjectIndex, SiteRole,
-    UnreadModule, summarize_project_with_reads,
+    CallSite, DeclKeys, DeclPasses, FileSummary, FuncKey, ProjectIndex, SiteRole, UnreadModule,
+    summarize_project_with_reads,
 };
 pub use heki_rules::Selectors;
 use heki_rules::project::{
@@ -1694,9 +1694,8 @@ impl Workspace {
     /// function above them: an effect boundary reaches a change through the helpers its scope
     /// calls.
     fn changing_in_place(&self, attrs: &std::collections::BTreeSet<String>) -> Vec<PathBuf> {
-        let changes = |s: &heki_effect::EffectSummary| {
-            (s.typed_field_write_sites.iter()).any(|w| !w.kind.rebinds() && attrs.contains(&w.attr))
-        };
+        let changes =
+            |s: &heki_effect::EffectSummary| s.typed_field_write_sites.any_in_place_attr(attrs);
         let mut writers: Vec<&FuncKey> = Vec::new();
         let mut out: FxHashSet<PathBuf> = FxHashSet::default();
         for f in self.index.files.values() {
@@ -2211,9 +2210,7 @@ impl Workspace {
                     || index.summary(callee).is_some_and(|s| {
                         (s.unresolved_access_sites.iter()).any(|a| a.obj_params != 0)
                             || (s.unresolved_write_sites.iter()).any(|w| w.obj_params != 0)
-                            || (s.typed_field_write_sites.iter()).any(|w| {
-                                w.obj_params != 0 && matches!(w.key_from, EntryKey::Param(_))
-                            })
+                            || s.typed_field_write_sites.has_param_keyed_object_write()
                     })
             };
             let hands_receiver = |site: &&CallSite| {
