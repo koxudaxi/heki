@@ -11,7 +11,7 @@ use super::any_slots::{self, AnySlot, short};
 use super::{ISSUES_URL, MAX_EXAMPLES, MAX_LISTED, RecommendError, analyze, printed};
 use crate::DottedPattern;
 use crate::blind_spots::{BlindSite, BlindSpots, CallCounts};
-use crate::contracts::{ConfiguredName, configured_names};
+use crate::contracts::{ConfiguredName, configured_names, first_name_change};
 use crate::project::{ParsedFile, Project, display_path, module_of, parse_source, rel_posix};
 use heki_ast::LineIndex;
 use heki_diagnostics::{Certainty, RatchetBaseline, Stylesheet};
@@ -714,7 +714,7 @@ impl SourceRoots {
 /// The files a module layout names otherwise than the layout now, each with its module name now
 /// and then, and the qualnames of what it defines ([`TreeFile::definitions`]).
 #[derive(Debug, Default)]
-pub(super) struct Renamed(Vec<RenamedFile<String>>);
+pub(super) struct Renamed(pub(super) Vec<RenamedFile<String>>);
 
 impl Renamed {
     /// Whether a name the contracts of `cfg` give definitions by would name a definition of one
@@ -722,10 +722,22 @@ impl Renamed {
     /// they need it.
     /// The names are the full names `heki recommend` writes, read as Python imports them: a
     /// name written under the source roots does not name the module without them.
-    pub(super) fn changes_names_of(&self, cfg: &HekiConfig) -> bool {
-        name_change(
+    pub(super) fn changes_names_of(
+        &self,
+        cfg: &HekiConfig,
+        decls_now: &heki_effect::ProjectDecls,
+        decls_then: &heki_effect::ProjectDecls,
+    ) -> bool {
+        let rows: Vec<_> = self
+            .0
+            .iter()
+            .map(|f| (f.now.as_str(), f.then.as_str(), f.definitions.as_slice()))
+            .collect();
+        first_name_change(
             &configured_names(cfg),
-            &self.0,
+            &rows,
+            (decls_now, Some(decls_then)),
+            true,
             DottedPattern::names_as_imported,
         )
         .is_some()
@@ -735,9 +747,9 @@ impl Renamed {
 /// A file a module layout names otherwise: its module name now and then, and the qualnames of
 /// what it defines.
 #[derive(Debug)]
-struct RenamedFile<S> {
+pub(super) struct RenamedFile<S> {
     now: S,
-    then: S,
+    pub(super) then: S,
     definitions: Vec<S>,
 }
 
@@ -757,52 +769,6 @@ fn renamed_files<'n>(
             definitions: f.definitions(),
         })
         .collect()
-}
-
-/// A name a contract gives definitions by that names a definition of a renamed file otherwise
-/// under its new name.
-struct NameChange<'a> {
-    name: &'a ConfiguredName<'a>,
-    now: &'a str,
-    then: &'a str,
-    definition: &'a str,
-    /// It names the definition now, and would not then: else it would name one it does not name
-    /// now.
-    named_now: bool,
-}
-
-/// The first name of `configured` whose rule would name a definition of a file of `renamed`
-/// otherwise once the file is named as it is then: `read` judges, by the rules' matchers
-/// ([`DottedPattern`]), its name now and its name then, the whole name and the name before what
-/// holds its last part.
-fn name_change<'a, S: AsRef<str>>(
-    configured: &'a [ConfiguredName<'a>],
-    renamed: &'a [RenamedFile<S>],
-    read: fn(&DottedPattern, &str, &str) -> (bool, bool),
-) -> Option<NameChange<'a>> {
-    let named = |p: &DottedPattern, module: &str, q: &str| read(p, &format!("{module}.{q}"), q);
-    for c in configured {
-        for p in &c.patterns {
-            for file in renamed {
-                let (now, then) = (file.now.as_ref(), file.then.as_ref());
-                let Some((q, was)) = (file.definitions.iter())
-                    .map(|q| (q.as_ref(), named(p, now, q.as_ref())))
-                    .find(|(q, was)| *was != named(p, then, q))
-                else {
-                    continue;
-                };
-                let will = named(p, then, q);
-                return Some(NameChange {
-                    name: c,
-                    now,
-                    then,
-                    definition: q,
-                    named_now: if was.0 == will.0 { was.1 } else { was.0 },
-                });
-            }
-        }
-    }
-    None
 }
 
 /// A Python file below the project root, as the source-root trial reads it.
@@ -833,25 +799,20 @@ impl TreeFile<'_> {
     /// The qualnames of its functions (its body, `<module>`, included) and classes.
     fn definitions(&self) -> Vec<&str> {
         match &self.read {
-            Read::Analyzed(f) => definitions(f).collect(),
+            Read::Analyzed(f) => super::file_definitions(f).collect(),
             Read::LeftOut(facts) => facts.names.iter().map(String::as_str).collect(),
             Read::Unread => Vec::new(),
         }
     }
 }
 
-fn definitions(f: &ParsedFile) -> impl Iterator<Item = &str> {
-    (f.ir.functions.iter().map(|g| g.qualname.as_str()))
-        .chain(f.semantic.classes.iter().map(|c| c.qualname.as_str()))
-}
-
 /// What the advice uses of a file the paths given leave out: its imports, and the qualnames of
 /// its definitions.
 #[derive(Debug)]
 pub struct LeftOutFacts {
-    path: PathBuf,
-    /// Relative to the project root, POSIX.
-    rel: String,
+    pub(super) path: PathBuf,
+    pub(super) rel: String,
+    pub(super) source: String,
     imports: Vec<ModuleImport>,
     names: Vec<String>,
 }
@@ -860,31 +821,30 @@ pub struct LeftOutFacts {
 #[derive(Debug)]
 pub struct LeftOutFile {
     path: PathBuf,
-    read: Option<LeftOutFacts>,
+    pub(super) read: Option<LeftOutFacts>,
 }
 
 impl LeftOutFile {
     pub(super) fn read<T, C>(project: &Project<T, C>, path: PathBuf) -> Self {
         let env = &project.env;
-        let read = heki_ast::read_source(&path)
-            .ok()
-            .and_then(|source| {
-                parse_source(
-                    &path,
-                    &env.root,
-                    source,
-                    &env.layout,
-                    env.runtime,
-                    &env.cfg.test_files,
-                )
-                .ok()
-            })
-            .map(|f| LeftOutFacts {
-                names: definitions(&f).map(str::to_owned).collect(),
+        let read = heki_ast::read_source(&path).ok().and_then(|source| {
+            let f = parse_source(
+                &path,
+                &env.root,
+                source.clone(),
+                &env.layout,
+                env.runtime,
+                &env.cfg.test_files,
+            )
+            .ok()?;
+            Some(LeftOutFacts {
+                names: super::file_definitions(&f).map(str::to_owned).collect(),
                 imports: f.analysis.semantic.imports,
                 path: f.path,
                 rel: f.rel,
-            });
+                source,
+            })
+        });
         Self { path, read }
     }
 }
@@ -1058,6 +1018,7 @@ struct Unresolved {
 /// another root than the importing file's stays out, and the others are tried again.
 pub(super) fn source_roots(
     project: &Project,
+    decls: &heki_effect::ProjectDecls,
     left_out: Option<&[LeftOutFile]>,
     baseline: Option<&RatchetBaseline>,
     shown: &dyn Fn(&Path) -> String,
@@ -1148,6 +1109,8 @@ pub(super) fn source_roots(
     ranked.truncate(MAX_LISTED);
     let trial = SourceRootTrial {
         project,
+        decls,
+        left_out: left_out.unwrap_or_default(),
         tree: &tree,
         current: &current,
         ranked: &ranked,
@@ -1221,6 +1184,8 @@ pub(super) fn source_roots(
 /// and the names the configuration and the baseline use.
 struct SourceRootTrial<'t> {
     project: &'t Project,
+    decls: &'t heki_effect::ProjectDecls,
+    left_out: &'t [LeftOutFile],
     tree: &'t [TreeFile<'t>],
     current: &'t Names,
     ranked: &'t [(String, Vec<Unresolved>)],
@@ -1276,7 +1241,7 @@ impl SourceRootTrial<'_> {
             };
             let next = Names::under(self.tree, &layout);
             let prev = block.names.as_ref().unwrap_or(self.current);
-            let reason = self.refusal(prev, &next, dir, imports, &kept);
+            let reason = self.refusal(prev, &next, &layout, dir, imports, &kept);
             if reason.is_none() {
                 accepted.push(dir);
                 block.src = Some(with);
@@ -1296,6 +1261,7 @@ impl SourceRootTrial<'_> {
         &self,
         prev: &Names,
         next: &Names,
+        layout: &ModuleLayout,
         dir: &str,
         imports: &[Unresolved],
         kept: &[(usize, usize)],
@@ -1347,37 +1313,22 @@ impl SourceRootTrial<'_> {
             })
         });
         moved
-            .or_else(|| self.contract_change(prev, next))
+            .or_else(|| self.contract_change(prev, next, layout))
             .or_else(|| self.baseline_change(next))
     }
 
-    /// The first name a contract of the configuration gives definitions by whose rule would name
-    /// a definition otherwise once its file is named as `next` names it: the rules' matchers
-    /// ([`DottedPattern`]) judge its name now and its name then, for each file `prev` names
-    /// otherwise, the whole name before what holds its last part.
-    fn contract_change(&self, prev: &Names, next: &Names) -> Option<String> {
-        if self.configured.is_empty() {
-            return None;
-        }
-        let renamed = renamed_files(self.tree, self.current, prev, next);
-        let change = name_change(self.configured, &renamed, |p, fqn, q| {
-            (p.matches_def(fqn, q), p.names_within(fqn, q))
-        })?;
-        let (c, q) = (change.name, change.definition);
-        let describe = |module: &str| match q {
-            "<module>" => format!("module `{module}`"),
-            _ => format!("`{module}.{q}`"),
-        };
-        let (from, to) = (describe(change.now), describe(change.then));
-        let whose = format!(
-            "`{}` ({}) of the {} contract `{}`",
-            c.text, c.key, c.kind, c.contract
-        );
-        Some(if change.named_now {
-            format!("{whose} names {from}, and would not name it as {to}")
-        } else {
-            format!("{whose} would name {from} as {to}, which it does not name now")
-        })
+    fn contract_change(&self, prev: &Names, next: &Names, layout: &ModuleLayout) -> Option<String> {
+        let uses_decls =
+            !self.configured.is_empty() && crate::contracts::uses_declarations(self.configured);
+        let picked =
+            (0..self.tree.len()).filter(|&i| uses_decls || prev.files[i].0 != next.files[i].0);
+        let defs: Vec<_> = picked.clone().map(|i| self.tree[i].definitions()).collect();
+        let rows: Vec<_> = picked
+            .zip(&defs)
+            .map(|(i, d)| (&*self.current.files[i].0, &*next.files[i].0, &d[..]))
+            .collect();
+        let ctx = uses_decls.then_some((self.project, self.left_out, layout));
+        super::contract_change_text(self.configured, &rows, self.decls, ctx)
     }
 
     /// The first dotted name in an entry of the baseline that names a module `next` names

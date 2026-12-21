@@ -1178,14 +1178,274 @@ pub(crate) struct ConfiguredName<'c> {
     /// The name without its item key or argument list, then the part of that before its last
     /// dot: the class or module holding a member ([`FunctionMatcher`], `parse_targets`).
     pub patterns: Vec<DottedPattern>,
+    /// Precompiled whole selector table, evaluated with declaration facts instead of flattening.
+    pub selector: Option<crate::selector::FunctionSelector>,
+}
+
+struct BoundaryScopeSet<'a> {
+    literals: FxHashSet<&'a str>,
+    rest: Vec<FunctionMatcherOrSelector>,
+}
+
+pub(crate) fn literal_key_hit(
+    module: &str,
+    qualname: &str,
+    nested: bool,
+    has: impl Fn(&str) -> bool,
+) -> bool {
+    if nested && has(module) {
+        return true;
+    }
+    let mut full = String::with_capacity(module.len() + 1 + qualname.len());
+    full.push_str(module);
+    full.push('.');
+    let base = full.len();
+    let check_name = |q: &str, full: &mut String| {
+        if has(q) || q.match_indices('.').any(|(i, _)| has(&q[i + 1..])) {
+            return true;
+        }
+        full.truncate(base);
+        full.push_str(q);
+        has(full.as_str())
+    };
+    qualname_spellings(qualname).any(|q| {
+        if nested {
+            crate::with_prefixes(&q).any(|qp| check_name(qp, &mut full))
+        } else {
+            check_name(&q, &mut full)
+        }
+    })
+}
+
+/// Whether any `effect-boundaries` contract in `cfg` selects a function in `funcs`.
+pub(crate) fn boundary_reaches(cfg: &HekiConfig, decls: &ProjectDecls, funcs: &[FuncKey]) -> bool {
+    fn compile<'a>(
+        entries: impl IntoIterator<Item = &'a FunctionEntry>,
+        context: &'static str,
+        decls: &ProjectDecls,
+    ) -> BoundaryScopeSet<'a> {
+        let mut literals = FxHashSet::default();
+        let mut rest = Vec::new();
+        for entry in entries {
+            match entry {
+                FunctionEntry::Pattern(pat) => {
+                    if crate::names_module_literally(pat) {
+                        literals.insert(pat.as_str());
+                    } else if let Ok(matcher) = FunctionMatcher::place(pat, context) {
+                        rest.push(FunctionMatcherOrSelector::Pattern(matcher));
+                    }
+                }
+                FunctionEntry::Table(table) => {
+                    if let Ok(selector) = crate::selector::FunctionSelector::new(table, context) {
+                        let selector = selector.covering_nested();
+                        let refs = selector
+                            .uses_declarations()
+                            .then(|| selector.resolve_refs(decls));
+                        rest.push(FunctionMatcherOrSelector::Table(selector, refs));
+                    }
+                }
+            }
+        }
+        BoundaryScopeSet { literals, rest }
+    }
+    let applies = |set: &BoundaryScopeSet<'_>, func: &FuncKey| {
+        if !set.literals.is_empty()
+            && literal_key_hit(&func.module, &func.qualname, true, |s| {
+                set.literals.contains(s)
+            })
+        {
+            return true;
+        }
+        set.rest.iter().any(|item| match item {
+            FunctionMatcherOrSelector::Pattern(matcher) => matcher.encloses(func),
+            FunctionMatcherOrSelector::Table(selector, refs) => {
+                selector.is_selected_as(decls, func, &func.module, refs.as_ref())
+            }
+        })
+    };
+    cfg.effect_boundaries.iter().any(|boundary| {
+        let included = compile(
+            boundary.scopes.iter().filter_map(ScopeEntry::code),
+            "scopes",
+            decls,
+        );
+        let excluded = compile(boundary.exclude.iter(), "exclude", decls);
+        funcs
+            .iter()
+            .any(|func| applies(&included, func) && !applies(&excluded, func))
+    })
+}
+
+enum FunctionMatcherOrSelector {
+    Pattern(FunctionMatcher),
+    Table(
+        crate::selector::FunctionSelector,
+        Option<crate::selector::ResolvedRefs>,
+    ),
+}
+
+/// A name a contract gives definitions by that names a definition of a renamed file otherwise
+/// under its new name.
+pub(crate) struct NameChange<'a> {
+    pub name: &'a ConfiguredName<'a>,
+    pub now: &'a str,
+    pub then: &'a str,
+    pub definition: &'a str,
+    /// It names the definition now, and would not then: else it would name one it does not name
+    /// now.
+    pub named_now: bool,
+}
+
+impl NameChange<'_> {
+    pub(crate) fn describe(&self) -> String {
+        let describe = |module: &str| match self.definition {
+            "<module>" => format!("module `{module}`"),
+            q => format!("`{module}.{q}`"),
+        };
+        let (from, to) = (describe(self.now), describe(self.then));
+        let c = self.name;
+        let whose = format!(
+            "`{}` ({}) of the {} contract `{}`",
+            c.text, c.key, c.kind, c.contract
+        );
+        if self.named_now {
+            format!("{whose} names {from}, and would not name it as {to}")
+        } else {
+            format!("{whose} would name {from} as {to}, which it does not name now")
+        }
+    }
+}
+
+pub(crate) fn uses_declarations(configured: &[ConfiguredName<'_>]) -> bool {
+    configured.iter().any(|c| {
+        c.selector
+            .as_ref()
+            .is_some_and(crate::selector::FunctionSelector::uses_declarations)
+    })
+}
+
+/// First configured name whose selection changes between `decls_now` and `decls_then` (or by
+/// renaming `now` to `then` when no separate declarations are provided).
+pub(crate) fn first_name_change<'a, S: AsRef<str>>(
+    configured: &'a [ConfiguredName<'a>],
+    rows: &'a [(&str, &str, &[S])],
+    (decls_now, decls_then): (&ProjectDecls, Option<&ProjectDecls>),
+    track_exclusions: bool,
+    read: fn(&DottedPattern, &str, &str) -> (bool, bool),
+) -> Option<NameChange<'a>> {
+    for c in configured {
+        if let Some(selector) = &c.selector {
+            let uses_decls = selector.uses_declarations();
+            let refs_now = uses_decls.then(|| selector.resolve_refs(decls_now));
+            let decls_after = decls_then.unwrap_or(decls_now);
+            let refs_then = uses_decls.then(|| selector.resolve_refs(decls_after));
+            for (now, then, definitions) in rows {
+                if now == then && !uses_decls {
+                    continue;
+                }
+                let Some((definition, named_now)) = selector_name_change(
+                    selector,
+                    (now, then),
+                    definitions,
+                    (decls_now, decls_after),
+                    (refs_now.as_ref(), refs_then.as_ref()),
+                    track_exclusions,
+                ) else {
+                    continue;
+                };
+                return Some(NameChange {
+                    name: c,
+                    now,
+                    then,
+                    definition,
+                    named_now,
+                });
+            }
+            continue;
+        }
+        for p in &c.patterns {
+            for (now, then, definitions) in rows {
+                if now == then {
+                    continue;
+                }
+                let Some((definition, named_now)) =
+                    pattern_name_change(p, (now, then), definitions, read)
+                else {
+                    continue;
+                };
+                return Some(NameChange {
+                    name: c,
+                    now,
+                    then,
+                    definition,
+                    named_now,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn selector_name_change<'a, S: AsRef<str>>(
+    selector: &crate::selector::FunctionSelector,
+    (now, then): (&str, &str),
+    definitions: &'a [S],
+    (decls_now, decls_then): (&ProjectDecls, &ProjectDecls),
+    (refs_now, refs_then): (
+        Option<&crate::selector::ResolvedRefs>,
+        Option<&crate::selector::ResolvedRefs>,
+    ),
+    track_exclusions: bool,
+) -> Option<(&'a str, bool)> {
+    definitions.iter().find_map(|q| {
+        let q = q.as_ref();
+        if q.contains("<locals>") && decls_now.is_project_class(&format!("{now}.{q}")) {
+            return None;
+        }
+        let key_now = FuncKey {
+            module: now.to_owned(),
+            qualname: q.to_owned(),
+        };
+        let key_then = if now == then {
+            &key_now
+        } else {
+            &FuncKey {
+                module: then.to_owned(),
+                qualname: q.to_owned(),
+            }
+        };
+        let (changed, named_now) = if track_exclusions {
+            let was = selector.selection_state_as(decls_now, &key_now, now, refs_now);
+            let will = selector.selection_state_as(decls_then, key_then, then, refs_then);
+            (was != will, was.0)
+        } else {
+            let was = selector.is_selected_as(decls_now, &key_now, now, refs_now);
+            let will = selector.is_selected_as(decls_then, key_then, then, refs_then);
+            (was != will, was)
+        };
+        changed.then_some((q, named_now))
+    })
+}
+
+fn pattern_name_change<'a, S: AsRef<str>>(
+    pattern: &DottedPattern,
+    (now, then): (&str, &str),
+    definitions: &'a [S],
+    read: fn(&DottedPattern, &str, &str) -> (bool, bool),
+) -> Option<(&'a str, bool)> {
+    let named = |module: &str, q: &str| read(pattern, &format!("{module}.{q}"), q);
+    definitions.iter().find_map(|q| {
+        let q = q.as_ref();
+        let (was, will) = (named(now, q), named(then, q));
+        (was != will).then_some((q, if was.0 == will.0 { was.1 } else { was.0 }))
+    })
 }
 
 /// Every name the contracts of `config` give project functions, classes, attributes, or modules
 /// by (effects and messages are no names).
 pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
-    /// An entry as written, with the pattern it reads as: a table of module names reads as
-    /// its module glob and its name ([`AttributeEntry::pattern`]).
-    type Named<'c> = (&'c str, &'c str);
+    /// An entry as written, the pattern it reads as, or a whole selector table evaluated together.
+    type Named<'c> = (&'c str, &'c str, Option<&'c heki_env::FunctionTable>);
     fn add<'c>(
         out: &mut Vec<ConfiguredName<'c>>,
         kind: &'static str,
@@ -1194,7 +1454,30 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     ) {
         for (key, entries) in lists {
             let key = *key;
-            for &(text, pattern) in entries {
+            for &(text, pattern, table) in entries {
+                if let Some(table) = table {
+                    if let (Ok(selector), Ok(placeholder)) = (
+                        crate::selector::FunctionSelector::new(table, key),
+                        DottedPattern::new("*", key),
+                    ) {
+                        let nested = key == "scopes"
+                            || !matches!(key, "invalidators" | "producers" | "ends-at");
+                        let selector = if nested {
+                            selector.covering_nested()
+                        } else {
+                            selector
+                        };
+                        out.push(ConfiguredName {
+                            kind,
+                            contract,
+                            key,
+                            text,
+                            patterns: vec![placeholder],
+                            selector: Some(selector),
+                        });
+                    }
+                    continue;
+                }
                 let base = split_item(pattern).map_or(pattern, |(base, _)| base);
                 let base = base.strip_suffix(ITEMS_ATTR).unwrap_or(base);
                 let holder = split_last_dot(base).map(|(holder, _)| holder);
@@ -1208,41 +1491,54 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
                     key,
                     text,
                     patterns,
+                    selector: None,
                 });
             }
         }
     }
     fn texts(entries: &[String]) -> Vec<Named<'_>> {
-        entries.iter().map(|t| (t.as_str(), t.as_str())).collect()
+        entries
+            .iter()
+            .map(|t| (t.as_str(), t.as_str(), None))
+            .collect()
+    }
+    fn collect_function<'c>(entry: &'c FunctionEntry, out: &mut Vec<Named<'c>>) {
+        match entry {
+            FunctionEntry::Pattern(text) => out.push((text.as_str(), text.as_str(), None)),
+            FunctionEntry::Table(table) => out.push((entry.text(), "", Some(table))),
+        }
     }
     fn scopes(entries: &[ScopeEntry]) -> Vec<Named<'_>> {
-        (entries.iter())
-            .filter_map(|e| e.code()?.pattern())
-            .map(|p| (p, p))
-            .collect()
+        let mut out = Vec::new();
+        for entry in entries {
+            if let Some(code) = entry.code() {
+                collect_function(code, &mut out);
+            }
+        }
+        out
     }
     fn targets(entries: &[AttributeEntry]) -> Vec<Named<'_>> {
         (entries.iter())
-            .filter_map(|e| Some((e.text(), e.pattern()?)))
+            .filter_map(|e| Some((e.text(), e.pattern()?, None)))
             .collect()
     }
     fn functions(entries: &[FunctionEntry]) -> Vec<Named<'_>> {
-        (entries.iter())
-            .filter_map(FunctionEntry::pattern)
-            .map(|p| (p, p))
-            .collect()
+        let mut out = Vec::new();
+        for entry in entries {
+            collect_function(entry, &mut out);
+        }
+        out
     }
     fn call_targets(entries: &[CallOwnerTarget]) -> Vec<Named<'_>> {
         (entries.iter())
-            .filter_map(CallOwnerTarget::pattern)
-            .map(|p| (p, p))
+            .filter_map(|e| Some((e.text(), e.pattern()?, None)))
             .collect()
     }
     // A selector table gives no single name.
     fn patterns(entries: &[ClassEntry]) -> Vec<Named<'_>> {
         (entries.iter())
             .filter(|e| matches!(e, ClassEntry::Pattern(_)))
-            .map(|e| (e.text(), e.text()))
+            .map(|e| (e.text(), e.text(), None))
             .collect()
     }
     let mut out = Vec::new();
@@ -1304,7 +1600,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     }
     for r in &config.walk_mirrors {
         let walks: Vec<Named<'_>> = (r.home.iter().chain(&r.mirrors))
-            .map(|e| (e.function(), e.function()))
+            .map(|e| (e.function(), e.function(), None))
             .collect();
         let lists = [("home", walks), ("ends-at", functions(&r.ends_at))];
         add(&mut out, "walk-mirrors", &r.name, &lists);
@@ -1641,5 +1937,51 @@ mod tests {
         }
         assert!(index(&[]).is_empty());
         assert!(!index(&["pkg.cfg:DEBUG"]).is_empty());
+    }
+
+    #[test]
+    fn boundary_reaches_indexes_literal_scopes_and_exclusions() {
+        let mut cfg = HekiConfig::default();
+        let mut scopes: Vec<ScopeEntry> = (0..1_000)
+            .map(|i| ScopeEntry::from(format!("mod_{i}").as_str()))
+            .collect();
+        scopes.push(ScopeEntry::from("pkg.mod"));
+        scopes.push(ScopeEntry::from("TargetCls"));
+        scopes.push(ScopeEntry::from("other.sub.Holder"));
+        scopes.push(ScopeEntry::from("glob.*"));
+        let exclude = vec![FunctionEntry::Pattern("mod_42".to_owned())];
+        cfg.effect_boundaries.push(heki_env::EffectBoundaryRule {
+            scopes,
+            exclude,
+            ..heki_env::EffectBoundaryRule::default()
+        });
+        let decls = ProjectDecls::default();
+        let key = |module: &str, qualname: &str| FuncKey {
+            module: module.to_owned(),
+            qualname: qualname.to_owned(),
+        };
+        assert!(boundary_reaches(&cfg, &decls, &[key("pkg.mod", "f")]));
+        assert!(!boundary_reaches(&cfg, &decls, &[key("pkg.mod.sub", "f")]));
+        assert!(boundary_reaches(
+            &cfg,
+            &decls,
+            &[key("any.file", "TargetCls.run")]
+        ));
+        assert!(boundary_reaches(
+            &cfg,
+            &decls,
+            &[key("any.file", "Outer.TargetCls.run")]
+        ));
+        assert!(boundary_reaches(
+            &cfg,
+            &decls,
+            &[key("other.sub", "Holder.run")]
+        ));
+        assert!(boundary_reaches(&cfg, &decls, &[key("glob.item", "f")]));
+        assert!(!boundary_reaches(&cfg, &decls, &[key("mod_42", "f")]));
+        let many: Vec<FuncKey> = (0..1_000)
+            .map(|i| key(&format!("miss_{i}"), "work"))
+            .collect();
+        assert!(!boundary_reaches(&cfg, &decls, &many));
     }
 }

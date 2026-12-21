@@ -77,7 +77,8 @@ heki-baseline.toml records 1 report(s), which heki check no longer shows:
 handler.py:4:5: EFF101 [error] `handler` runs the waiting call `time.sleep` on the event loop
 `heki check --no-baseline` shows them.
 
-heki.toml enables the 1 contract(s) the code keeps with high confidence (1 write-owners), and heki check fails on a change that breaks one. Look over them before you commit heki.toml.
+`--contracts high` enables no contract: heki recommend found no `effect-boundaries` contract the code keeps with high confidence.
+heki recommend found 1 fine-grained ownership candidate(s): run `heki recommend` to inspect them.
 heki recommend found 1 exact type suggestion group(s): `heki recommend --focus types --diff | git apply` adds the annotations (heki init changes no Python file).
 Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.
 
@@ -96,15 +97,24 @@ functions, or a person adds the test module to the contract's allowed list.
 when that takes more than a second), and writes:
 
 - `heki.toml`, or a `[tool.heki]` table at the end of `pyproject.toml`, with `target-version`
-  from `requires-python`.
-- With `--contracts high` (experimental), every contract `heki recommend` marks ready, enabled
-  with its `message`. These are the contracts the code keeps with high
-  confidence. When one of them names a module by the name the source roots `heki recommend`
-  proposes give it, `src` is enabled with them. Otherwise `src` stays commented out with the
-  other keys. The baseline holds what `heki check` reports with the configuration written.
-- The other keys `heki recommend` proposes (experimental), commented out, with the first three
-  contracts of each kind: `heki check` reports what it reported before until you remove the `#`
-  of a key. `--no-recommend` leaves them out, and skips `heki recommend`, the slower analysis.
+  from `requires-python` and `[lint]` setting `inline-suppressions = "report"` (which reports
+  `# heki: ignore[...]`, bare `# noqa`, and `# noqa` lists naming heki rules, with a commented
+  example for replacing it with `{ deny = "all" }` to also audit other-tool-only lists such as
+  `# noqa: E501` and `# type: ignore`).
+- With `--contracts high` (experimental), up to three coarse `effect-boundaries` contracts
+  `heki recommend` marks ready, enabled with their `message`. These are the coarse boundary
+  contracts the code keeps with high confidence. Fine-grained ownership candidates
+  (`write-owners`, `read-owners`, `call-owners`) are left out of `heki.toml` by default; the
+  summary points to `heki recommend` to inspect them, and `--contracts all` opts into enabling
+  every ready contract across all four kinds. When an enabled contract names a module by the name
+  the source roots `heki recommend` proposes give it, `src` is enabled with them. Otherwise `src`
+  stays commented out with the other keys. The baseline holds what `heki check` reports with the
+  configuration written, including any pre-existing `# heki: ignore[...]` comments.
+- The other coarse keys `heki recommend` proposes (experimental), commented out, with up to three
+  `effect-boundaries` candidates: those commented keys change nothing until you remove their `#`.
+  (The `[lint]` `inline-suppressions = "report"` audit above is active immediately.)
+  `--no-recommend` leaves the recommended keys out, and skips `heki recommend`, the slower
+  analysis.
 - `heki-baseline.toml` and the `baseline` key, when `heki check` reports something now, so that
   only new reports fail. The summary lists the reports it records once, those that fail a run
   first, up to ten and a count of the rest. `heki check --no-baseline` shows them all. A file
@@ -119,17 +129,18 @@ when that takes more than a second), and writes:
   that a second run does not add it again. A `CLAUDE.md` with an `@AGENTS.md` line reads the
   section there.
 
-Without `--contracts`, the last question asks whether to enable those contracts, and Enter keeps
-them commented out:
+Without `--contracts`, the last question asks whether to enable those high-confidence coarse
+`effect-boundaries` contracts, and Enter keeps them commented out:
 
 ```text
-Enable the 1 contract(s) the code keeps with high confidence (1 write-owners), so that heki check fails on a change that breaks one? [y/N]
+Enable the 1 contract(s) the code keeps with high confidence (1 effect-boundaries), so that heki check fails on a change that breaks one? [y/N]
 ```
 
 It is asked only when `heki recommend` found such a contract. When one of them needs the `src`
-it proposes, the question names it, as `src` is enabled with them. `--contracts high` answers it with yes, and
-`--contracts commented` with no. After a no, the summary names `heki init --force --contracts high`,
-which writes them enabled. When there is none, `--contracts high` enables nothing, and the summary
+it proposes, the question names it, as `src` is enabled with them. `--contracts high` answers it with yes,
+`--contracts all` enables every ready contract across all four kinds, and
+`--contracts commented` answers it with no. After a no, the summary names `heki init --force --contracts high`,
+which writes the coarse contracts enabled. When there is none, `--contracts high` enables nothing, and the summary
 says so.
 
 `heki init` runs and imports no project code and changes no Python file: when `heki recommend` finds
@@ -199,9 +210,9 @@ Code heki cannot see into (no report either way)
 
 `total` only reads `prices`, so its annotation can say so. heki's catalog doesn't say what
 `stripe.Charge.create` does, so heki reports nothing through it. If the call waits on the
-network, `EFF101` would report it in `async def checkout`. Only `app.store` writes `Order.items`,
-so the report ends with the keys that make that a contract, the one `heki init --contracts high`
-enables.
+network, `EFF101` would report it in `async def checkout`. Only `app.store` writes `Order.items`, so the report ends with the keys that make that a contract,
+which `heki init --contracts all` enables (the default coarse preset leaves fine-grained ownership
+contracts in `heki recommend`).
 
 See [Configuration Advice](recommend.md) for the whole report. To adopt heki in a repository,
 start from the [starter recipes](adoption.md#starter-recipes).

@@ -712,21 +712,24 @@ struct InitArgs {
     /// (the default when the project has that table).
     #[arg(long, value_name = "FILE", value_parser = [init::CONFIG_FILE, init::PYPROJECT])]
     config: Option<String>,
-    /// Run `heki recommend` and add the keys it proposes to the configuration, commented out
-    /// (the default): `heki check` reports what it did before until you remove the `#` of a
-    /// key.
+    /// Run `heki recommend` and add the coarse keys it proposes to the configuration, commented
+    /// out (the default): those commented keys change nothing until you remove their `#`. The
+    /// `[lint]` table enabling `inline-suppressions = "report"` is still written either way.
     #[arg(long, overrides_with = "no_recommend")]
     recommend: bool,
     /// Do not run `heki recommend`, which takes longer than `heki check` on a large project.
     #[arg(long, overrides_with = "recommend")]
     no_recommend: bool,
-    /// Experimental: `high` writes the contracts `heki recommend` finds the code keeps with high
-    /// confidence enabled, with their `message`, so that `heki check` fails on a change that
-    /// breaks one, and the other keys commented out. When one of them names a
-    /// module by the name the source roots `heki recommend` proposes give it, `src` is enabled
-    /// with them, and the baseline is of what `heki check` reports with the configuration
-    /// written. `commented` (the default answer) comments them out too. Without it, `heki init`
-    /// asks when there are such contracts.
+    /// Experimental: `high` writes up to 3 coarse `effect-boundaries` contracts `heki recommend`
+    /// finds the code keeps with high confidence enabled, with their `message`, so that `heki
+    /// check` fails on a change that breaks one, and leaves fine-grained ownership contracts out
+    /// (inspect them with `heki recommend`). `all` enables every ready contract across all four
+    /// contract kinds (`write-owners`, `read-owners`, `call-owners`, `effect-boundaries`) and
+    /// comments out the other keys. When an enabled contract names a module by the name the source
+    /// roots `heki recommend` proposes give it, `src` is enabled with them, and the baseline is of
+    /// what `heki check` reports with the configuration written. `commented` (the default answer)
+    /// comments out up to 3 coarse `effect-boundaries` candidates. Without it, `heki init` asks
+    /// when there are high-confidence coarse contracts.
     #[arg(
         long,
         value_enum,
@@ -1078,6 +1081,7 @@ enum SkillAgent {
 enum InitContracts {
     Commented,
     High,
+    All,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]

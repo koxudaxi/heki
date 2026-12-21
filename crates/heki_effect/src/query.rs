@@ -242,13 +242,17 @@ impl ProjectIndex {
         let mut out = FxHashSet::default();
         for file in self.files.values() {
             for func in file.functions.keys() {
-                let start = (func, self.own_facts(func));
-                let reaches = closure.ask(&budget, start, holds, |(func, facts), next| {
-                    for site in calls.of(func) {
-                        next.extend(self.handed_on(site, facts));
-                    }
-                });
-                if reaches == Answer::Known(Rc::new(true)) {
+                if closure.ask(
+                    &budget,
+                    (func, self.own_facts(func)),
+                    holds,
+                    |(f, facts), next| {
+                        for site in calls.of(f) {
+                            next.extend(self.handed_on(site, facts));
+                        }
+                    },
+                ) == Answer::Known(Rc::new(true))
+                {
                     out.insert(func.clone());
                 }
             }
@@ -529,6 +533,178 @@ impl ProjectIndex {
         let unresolved = (self.func_files.keys())
             .filter(|func| self.summary(func).is_some_and(|s| s.unknown_calls));
         self.reaching_any(unresolved)
+    }
+
+    /// Compact fingerprint of each function's resolved call sites, external accesses, blind calls,
+    /// and `unknown_calls` flag, keyed by `(file, qualname)` so entries stay stable when `src`
+    /// renames modules.
+    pub fn resolved_callee_fingerprints(&self) -> FxHashMap<(std::path::PathBuf, String), u64> {
+        use std::hash::{Hash, Hasher};
+        let mut out = FxHashMap::default();
+        for (path, file) in &self.files {
+            let class_spans = ClassSpanIndex::new(file.class_owners());
+            let mut per_func: FxHashMap<&str, Vec<u64>> = FxHashMap::default();
+            for site in &file.call_sites {
+                if site.worker_unstarted {
+                    continue;
+                }
+                let mut h = rustc_hash::FxHasher::default();
+                site.span.hash(&mut h);
+                match &site.target {
+                    crate::CallTarget::Project(callees) => {
+                        0u8.hash(&mut h);
+                        let mut targets: Vec<(&std::path::Path, &str)> = callees
+                            .iter()
+                            .filter_map(|c| {
+                                self.func_files
+                                    .get(&c.callee)
+                                    .map(|p| (p.as_path(), c.callee.qualname.as_str()))
+                            })
+                            .collect();
+                        targets.sort_unstable();
+                        targets.dedup();
+                        targets.hash(&mut h);
+                    }
+                    crate::CallTarget::Layer2 {
+                        symbol, effects, ..
+                    } => {
+                        1u8.hash(&mut h);
+                        symbol.hash(&mut h);
+                        effects.hash(&mut h);
+                    }
+                }
+                let owner = class_spans.owner_at(&site.caller, site.span);
+                per_func
+                    .entry(owner.qualname.as_str())
+                    .or_default()
+                    .push(h.finish());
+            }
+            for (func, accesses) in &file.external_accesses {
+                for access in accesses {
+                    let mut h = rustc_hash::FxHasher::default();
+                    2u8.hash(&mut h);
+                    access.span.hash(&mut h);
+                    std::mem::discriminant(&access.kind).hash(&mut h);
+                    access.name.hash(&mut h);
+                    access.imports_project_module.hash(&mut h);
+                    let owner = class_spans.owner_at(func, access.span);
+                    per_func
+                        .entry(owner.qualname.as_str())
+                        .or_default()
+                        .push(h.finish());
+                }
+            }
+            for (func, blinds) in file.blind_calls() {
+                for blind in blinds {
+                    let mut h = rustc_hash::FxHasher::default();
+                    3u8.hash(&mut h);
+                    blind.span.hash(&mut h);
+                    std::mem::discriminant(&blind.blind).hash(&mut h);
+                    let owner = class_spans.owner_at(func, blind.span);
+                    per_func
+                        .entry(owner.qualname.as_str())
+                        .or_default()
+                        .push(h.finish());
+                }
+            }
+            for (func, summary) in &file.functions {
+                if summary.unknown_calls {
+                    per_func
+                        .entry(func.qualname.as_str())
+                        .or_default()
+                        .push(0x9e37_79b9_7f4a_7c15);
+                }
+            }
+            for (qualname, mut items) in per_func {
+                items.sort_unstable();
+                let mut h = rustc_hash::FxHasher::default();
+                items.hash(&mut h);
+                out.insert((path.clone(), qualname.to_owned()), h.finish());
+            }
+        }
+        out
+    }
+
+    /// Functions (and class-body owners) whose delivered execution reaches a site whose resolved
+    /// calls, external accesses, or blind calls changed compared to `before`, matching `EFF201`.
+    pub fn callers_with_changed_callees(
+        &self,
+        before: &FxHashMap<(std::path::PathBuf, String), u64>,
+    ) -> Vec<FuncKey> {
+        self.callers_with_changed_callees_inner(before)
+    }
+
+    fn callers_with_changed_callees_inner<'i>(
+        &'i self,
+        before: &FxHashMap<(std::path::PathBuf, String), u64>,
+    ) -> Vec<FuncKey> {
+        let after = self.resolved_callee_fingerprints();
+        let mut starts = FxHashSet::default();
+        let mut changed_owners = Vec::new();
+        let mut record = |path: &std::path::PathBuf, qualname: &String| {
+            let file = &self.files[path];
+            let key = FuncKey {
+                module: file.module_name.clone(),
+                qualname: qualname.clone(),
+            };
+            if let Some((stored, _)) = file.local_functions.get_key_value(&key) {
+                starts.insert(stored);
+            } else {
+                changed_owners.push(key);
+            }
+        };
+        for (key, next) in &after {
+            if before.get(key).copied().unwrap_or(0) != *next {
+                record(&key.0, &key.1);
+            }
+        }
+        for key in before.keys().filter(|k| !after.contains_key(*k)) {
+            record(&key.0, &key.1);
+        }
+        let mut calls = self.calls_by_caller();
+        let closure: Closure<(&FuncKey, Facts), bool> = Closure::new();
+        let budget = Budget::unmetered("boundary source root reach");
+        let holds = |(func, facts): (&FuncKey, Facts)| {
+            facts == self.own_facts(func) && starts.contains(func)
+        };
+        let mut step = |(func, facts): (&'i FuncKey, Facts),
+                        next: &mut Vec<(&'i FuncKey, Facts)>| {
+            for site in calls.of(func) {
+                if !site.worker_unstarted {
+                    next.extend(self.handed_on(site, facts));
+                }
+            }
+        };
+        let mut out: Vec<FuncKey> = Vec::new();
+        for file in self.files.values() {
+            for func in file.functions.keys() {
+                if closure.ask(&budget, (func, self.own_facts(func)), holds, &mut step)
+                    == Answer::Known(Rc::new(true))
+                {
+                    if func.qualname == "<module>" {
+                        let class_spans = ClassSpanIndex::new(file.class_owners());
+                        for site in file
+                            .call_sites
+                            .iter()
+                            .filter(|s| !s.worker_unstarted && s.caller == *func)
+                        {
+                            let owner = class_spans.owner_at(&site.caller, site.span);
+                            if owner != &site.caller
+                                && self.handed_on(site, Facts::Body).any(|state| {
+                                    closure.ask(&budget, state, holds, &mut step)
+                                        == Answer::Known(Rc::new(true))
+                                })
+                            {
+                                changed_owners.push(owner.clone());
+                            }
+                        }
+                    }
+                    out.push(func.clone());
+                }
+            }
+        }
+        out.extend(changed_owners);
+        out
     }
 
     /// The functions whose calls reach one of `starts`, transitively, `starts` among them.
@@ -860,5 +1036,147 @@ impl ProjectIndex {
             }
         };
         reached.into_iter().map(chain_to).collect()
+    }
+}
+
+/// Non-overlapping class-statement spans of one file for O(log N) owner lookup.
+struct ClassSpanIndex<'a> {
+    segments: Vec<(u32, u32, &'a FuncKey)>,
+}
+
+impl<'a> ClassSpanIndex<'a> {
+    fn new(owners: &'a [crate::ClassOwner]) -> Self {
+        if owners.is_empty() {
+            return Self {
+                segments: Vec::new(),
+            };
+        }
+        let mut sorted: Vec<_> = owners.iter().collect();
+        sorted.sort_unstable_by_key(|c| (c.span.start, std::cmp::Reverse(c.span.end)));
+        let mut segments = Vec::with_capacity(sorted.len() * 2);
+        let mut open: Vec<(u32, &'a FuncKey)> = Vec::new();
+        let mut cursor = 0u32;
+        for owner in sorted {
+            let closed = open
+                .iter()
+                .rev()
+                .take_while(|&&(end, _)| end <= owner.span.start)
+                .count();
+            for (end, class) in open.drain(open.len() - closed..).rev() {
+                if cursor < end {
+                    segments.push((cursor, end, class));
+                    cursor = end;
+                }
+            }
+            if let Some(&(_, class)) = open.last()
+                && cursor < owner.span.start
+            {
+                segments.push((cursor, owner.span.start, class));
+            }
+            cursor = cursor.max(owner.span.start);
+            open.push((owner.span.end, &owner.class));
+        }
+        for (end, class) in open.into_iter().rev() {
+            if cursor < end {
+                segments.push((cursor, end, class));
+                cursor = end;
+            }
+        }
+        Self { segments }
+    }
+
+    fn owner_at<'f>(&self, func: &'f FuncKey, span: heki_ast::Span) -> &'f FuncKey
+    where
+        'a: 'f,
+    {
+        if func.qualname != "<module>" || self.segments.is_empty() {
+            return func;
+        }
+        let idx = self
+            .segments
+            .partition_point(|&(start, _, _)| start <= span.start);
+        idx.checked_sub(1)
+            .and_then(|i| {
+                let (_, end, class) = self.segments[i];
+                (span.end <= end).then_some(class)
+            })
+            .unwrap_or(func)
+    }
+}
+
+#[cfg(test)]
+mod class_span_index_tests {
+    use super::*;
+    use heki_ast::Span;
+
+    #[test]
+    fn resolves_nested_and_sibling_class_owners() {
+        let key = |q: &str| FuncKey {
+            module: "m".to_owned(),
+            qualname: q.to_owned(),
+        };
+        let module = key("<module>");
+        let owners = [
+            crate::ClassOwner {
+                span: Span { start: 0, end: 100 },
+                class: key("Outer"),
+            },
+            crate::ClassOwner {
+                span: Span { start: 20, end: 60 },
+                class: key("Outer.Inner"),
+            },
+            crate::ClassOwner {
+                span: Span { start: 70, end: 90 },
+                class: key("Outer.Sibling"),
+            },
+        ];
+        let index = ClassSpanIndex::new(&owners);
+        assert_eq!(
+            index
+                .owner_at(&module, Span { start: 10, end: 15 })
+                .qualname,
+            "Outer"
+        );
+        assert_eq!(
+            index
+                .owner_at(&module, Span { start: 30, end: 35 })
+                .qualname,
+            "Outer.Inner"
+        );
+        assert_eq!(
+            index
+                .owner_at(&module, Span { start: 65, end: 68 })
+                .qualname,
+            "Outer"
+        );
+        assert_eq!(
+            index
+                .owner_at(&module, Span { start: 75, end: 80 })
+                .qualname,
+            "Outer.Sibling"
+        );
+        assert_eq!(
+            index
+                .owner_at(&module, Span { start: 95, end: 99 })
+                .qualname,
+            "Outer"
+        );
+        assert_eq!(
+            index
+                .owner_at(
+                    &module,
+                    Span {
+                        start: 105,
+                        end: 110
+                    }
+                )
+                .qualname,
+            "<module>"
+        );
+        let f = key("f");
+        assert_eq!(
+            index.owner_at(&f, Span { start: 30, end: 35 }).qualname,
+            "f"
+        );
     }
 }
