@@ -10,6 +10,7 @@
 
 pub mod convert;
 pub mod engine;
+mod pending;
 pub mod server;
 mod watch;
 
