@@ -14,8 +14,8 @@ use std::process::Stdio;
 const BLOCKING: &str = "import time\n\nasync def handler():\n    time.sleep(1)\n";
 const DOCS: &str = "https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init";
 const HEADER: &str = "# heki settings: https://heki.koxudaxi.dev/configuration/\n";
-const LINT_SECTION: &str = "\n[lint]\ninline-suppressions = \"report\"\n# To also audit other tools' suppressions (e.g. # noqa: E501, # type: ignore), replace with:\n# inline-suppressions = { deny = \"all\" }\n";
-const PYPROJECT_LINT_SECTION: &str = "\n[tool.heki.lint]\ninline-suppressions = \"report\"\n# To also audit other tools' suppressions (e.g. # noqa: E501, # type: ignore), replace with:\n# inline-suppressions = { deny = \"all\" }\n";
+const LINT_SECTION: &str = "\n[lint]\n# To also audit other tools' suppressions (e.g. # noqa: E501, # type: ignore), replace with:\n# inline-suppressions = { deny = \"all\" }\ninline-suppressions = \"report\"\n";
+const PYPROJECT_LINT_SECTION: &str = "\n[tool.heki.lint]\n# To also audit other tools' suppressions (e.g. # noqa: E501, # type: ignore), replace with:\n# inline-suppressions = { deny = \"all\" }\ninline-suppressions = \"report\"\n";
 const NEXT: &str = "\nNext: `heki check`, and `heki recommend` for what else fits the project.\n";
 /// The help line of a question left open without a terminal, unless `--skill` or `--agents-md`
 /// is given: the command a coding agent's shell sets heki up with.
@@ -574,6 +574,30 @@ fn the_pyproject_table_is_added_or_written_in_place_of_the_old_one() {
         format!(
             "# The project.\n[project]\nname = \"t\"\nrequires-python = \">=3.13\"\n\n[tool.ruff]\nline-length = 100  # kept\n\n{HEADER}[tool.heki]\ntarget-version = \"py313\"  # the oldest Python that `requires-python` allows\n{PYPROJECT_LINT_SECTION}"
         )
+    );
+    // Forced replacement removes the previous `[tool.heki.lint]` comment block instead of
+    // leaving duplicate copies attached to `[tool.ruff]`.
+    let (code, _, stderr) = p.heki(&[
+        "init",
+        "--yes",
+        "--force",
+        "--no-recommend",
+        "--config",
+        "pyproject.toml",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let replaced = p.read("pyproject.toml");
+    assert_eq!(
+        replaced.matches("To also audit other tools").count(),
+        1,
+        "{replaced}"
+    );
+    assert_eq!(
+        replaced
+            .matches("inline-suppressions = { deny = \"all\" }")
+            .count(),
+        1,
+        "{replaced}"
     );
     assert!(!p.dir.join("heki.toml").exists());
     // `heki.toml` is read first: the table stays, and is no longer read.
@@ -2207,7 +2231,7 @@ fn preexisting_heki_ignore_is_recorded_in_baseline_and_new_one_fails() {
     // Following the comment to replace the active line with `{ deny = "all" }` parses cleanly and
     // audits other tools' suppressions too.
     let replaced = config.replace(
-        "inline-suppressions = \"report\"\n# To also audit other tools' suppressions (e.g. # noqa: E501, # type: ignore), replace with:\n# inline-suppressions = { deny = \"all\" }\n",
+        "# To also audit other tools' suppressions (e.g. # noqa: E501, # type: ignore), replace with:\n# inline-suppressions = { deny = \"all\" }\ninline-suppressions = \"report\"\n",
         "inline-suppressions = { deny = \"all\" }\n",
     );
     assert_ne!(replaced, config);
@@ -2310,4 +2334,79 @@ fn coarse_preset_keeps_only_effect_boundaries_up_to_three_and_omits_ownership_ta
         !stderr.contains("fine-grained ownership candidate(s)"),
         "{stderr}"
     );
+}
+
+#[test]
+fn table_scoped_effect_boundary_keeps_required_src() {
+    let p = Project::new("init_table_scope_src");
+    let source = repo_root().join("tests/sample_service");
+    for (rel, bytes) in files(&source) {
+        if rel.starts_with("app/") {
+            p.write(
+                &format!("backend/{rel}"),
+                &String::from_utf8(bytes).unwrap(),
+            );
+        } else {
+            p.write(&rel, &String::from_utf8(bytes).unwrap());
+        }
+    }
+    p.write(
+        "backend/pricing.py",
+        "import os\n\n_ = os.environ.get(\"X\")\n\n\ndef price_0() -> int:\n    return 0\n\n\n\
+         def price_1() -> int:\n    return 1\n\n\ndef price_2() -> int:\n    return 2\n",
+    );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(config.contains("\nsrc = [\"backend\"]\n"), "{config}");
+    assert!(
+        config.contains("scopes = [{ modules = [\"pricing\"], exclude = [\"pricing.<module>\"] }]"),
+        "{config}"
+    );
+    assert_eq!(concise(&p), (0, String::new()));
+}
+
+#[test]
+fn omitted_ownership_candidates_match_heki_recommend_with_written_baseline() {
+    let p = Project::new("init_baseline_consistent_recommend");
+    let source = repo_root().join("tests/sample_service");
+    for (rel, bytes) in files(&source) {
+        if rel.starts_with("app/") {
+            p.write(
+                &format!("backend/{rel}"),
+                &String::from_utf8(bytes).unwrap(),
+            );
+        } else {
+            p.write(&rel, &String::from_utf8(bytes).unwrap());
+        }
+    }
+    p.write(
+        "backend/other/users.py",
+        "from functools import cache\n\n\n@cache\ndef base_headers() -> dict[str, str]:\n    return {}\n\n\n\
+         def use() -> None:\n    h = base_headers()\n    h[\"x\"] = \"1\"\n",
+    );
+    let (code, _, stderr) = p.heki(&["init", "--yes"]);
+    assert_eq!(code, 0, "{stderr}");
+    let (_, rec_out, _) = p.heki(&["recommend", "--all", "--output-format", "json"]);
+    let rec: serde_json::Value = serde_json::from_str(&rec_out).unwrap();
+    let rec_ownership: usize = rec["contracts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["kind"] != "effect-boundaries")
+        .map(|c| c["candidates"].as_u64().unwrap() as usize)
+        .sum();
+    if rec_ownership == 0 {
+        assert!(
+            !stderr.contains("fine-grained ownership candidate(s)"),
+            "{stderr}\n{rec_out}"
+        );
+    } else {
+        assert!(
+            stderr.contains(&format!(
+                "heki recommend found {rec_ownership} fine-grained ownership candidate(s)"
+            )),
+            "{stderr}\n{rec_out}"
+        );
+    }
 }

@@ -721,7 +721,7 @@ Options:
           [possible values: heki.toml, pyproject.toml]
 
       --recommend
-          Run `heki recommend` and add the keys it proposes to the configuration, commented out (the default): `heki check` reports what it did before until you remove the `#` of a key
+          Run `heki recommend` and add the coarse keys it proposes to the configuration, commented out (the default): those commented keys change nothing until you remove their `#`. The `[lint]` table enabling `inline-suppressions = "report"` is still written either way
 
       --no-recommend
           Do not run `heki recommend`, which takes longer than `heki check` on a large project

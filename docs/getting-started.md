@@ -111,8 +111,9 @@ when that takes more than a second), and writes:
   stays commented out with the other keys. The baseline holds what `heki check` reports with the
   configuration written, including any pre-existing `# heki: ignore[...]` comments.
 - The other coarse keys `heki recommend` proposes (experimental), commented out, with up to three
-  `effect-boundaries` candidates: `heki check` reports what it reported before until you remove
-  the `#` of a key. `--no-recommend` leaves them out, and skips `heki recommend`, the slower
+  `effect-boundaries` candidates: those commented keys change nothing until you remove their `#`.
+  (The `[lint]` `inline-suppressions = "report"` audit above is active immediately.)
+  `--no-recommend` leaves the recommended keys out, and skips `heki recommend`, the slower
   analysis.
 - `heki-baseline.toml` and the `baseline` key, when `heki check` reports something now, so that
   only new reports fail. The summary lists the reports it records once, those that fail a run
@@ -209,9 +210,9 @@ Code heki cannot see into (no report either way)
 
 `total` only reads `prices`, so its annotation can say so. heki's catalog doesn't say what
 `stripe.Charge.create` does, so heki reports nothing through it. If the call waits on the
-network, `EFF101` would report it in `async def checkout`. Only `app.store` writes `Order.items`,
-so the report ends with the keys that make that a contract, the one `heki init --contracts high`
-enables.
+network, `EFF101` would report it in `async def checkout`. Only `app.store` writes `Order.items`, so the report ends with the keys that make that a contract,
+which `heki init --contracts all` enables (the default coarse preset leaves fine-grained ownership
+contracts in `heki recommend`).
 
 See [Configuration Advice](recommend.md) for the whole report. To adopt heki in a repository,
 start from the [starter recipes](adoption.md#starter-recipes).

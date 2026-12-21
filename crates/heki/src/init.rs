@@ -46,11 +46,12 @@ const BASELINE_FILE: &str = "heki-baseline.toml";
 /// Maximum number of coarse contract tables `heki init` emits by default (`--contracts
 /// commented` and `--contracts high`).
 const MAX_COARSE_BOUNDARIES: usize = 3;
-/// What goes in the `[lint]` table `heki init` writes to audit inline suppressions.
+/// What goes in the `[lint]` table `heki init` writes to audit inline suppressions. The comment
+/// precedes the key so `toml_edit` removes it cleanly with `[tool.heki.lint]` on `--force`.
 const INLINE_SUPPRESSIONS: &str = "\
-inline-suppressions = \"report\"
 # To also audit other tools' suppressions (e.g. # noqa: E501, # type: ignore), replace with:
 # inline-suppressions = { deny = \"all\" }
+inline-suppressions = \"report\"
 ";
 /// How many of the reports a new baseline records the summary lists, those that fail a run
 /// first: as many as a reader takes in at once. `heki check --no-baseline` shows them all.
@@ -247,7 +248,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         (analysis.as_ref()).map_or(errors.as_slice(), |a| a.project.errors.as_slice());
     problems.extend(failure::of_files(unread(written_errors)));
     let advice = (analysis.filter(|_| run_recommend))
-        .map(|analysis| advise(&root, analysis))
+        .map(|analysis| advise(&root, analysis, baseline.as_ref().map(|b| &b.data)))
         .transpose()?;
     let scope = match args.contracts {
         Some(InitContracts::All) => ContractScope::All,
@@ -870,10 +871,11 @@ impl Config<'_> {
         if !proposed_src.is_empty() {
             let _ = write!(out, "\n{PROPOSED}{}", commented(proposed_src));
         }
-        let _ = write!(out, "\n{lint_header}\n{INLINE_SUPPRESSIONS}");
+        let _ = write!(out, "\n{lint_header}\n");
         if !proposed_lint.is_empty() {
             let _ = write!(out, "{}", commented(&proposed_lint));
         }
+        let _ = write!(out, "{INLINE_SUPPRESSIONS}");
         if !others.is_empty() {
             let header = if proposed_src.is_empty() {
                 PROPOSED
@@ -1119,6 +1121,7 @@ struct NewBaseline {
     path: PathBuf,
     /// Whether a file is there now, which `--force` replaces.
     replaces: bool,
+    data: RatchetBaseline,
     text: String,
     entries: usize,
     reports: usize,
@@ -1144,11 +1147,14 @@ fn new_baseline(root: &Path, analysis: &Analysis) -> NewBaseline {
             ..d.clone()
         })
         .collect();
+    let text = baseline.to_toml_string();
+    let entries = baseline.counts.len();
     NewBaseline {
         replaces: path.exists(),
         path,
-        text: baseline.to_toml_string(),
-        entries: baseline.counts.len(),
+        data: baseline,
+        text,
+        entries,
         reports: diags.len(),
         listed,
     }
@@ -1287,7 +1293,7 @@ fn with_section(text: &str, force: bool, shown: &Path) -> Result<Option<String>>
 
 /// `heki recommend` on the analyzed project, as it runs with the configuration `heki init`
 /// writes.
-fn advise(root: &Path, analysis: Analysis) -> Result<Advice> {
+fn advise(root: &Path, analysis: Analysis, baseline: Option<&RatchetBaseline>) -> Result<Advice> {
     let paths = [root.to_path_buf()];
     let errors = shown_errors(&analysis.project.errors);
     let surroundings = Surroundings::read(&analysis.project, &shown_text)?;
@@ -1300,7 +1306,7 @@ fn advise(root: &Path, analysis: Analysis) -> Result<Advice> {
         root: shown_dir(root),
         current: analysis.selection,
         snapshot: None,
-        baseline: None,
+        baseline: baseline.cloned(),
         paths: &paths,
         analyzed_paths: &paths,
         check_options: Vec::new(),

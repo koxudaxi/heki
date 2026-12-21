@@ -712,9 +712,9 @@ struct InitArgs {
     /// (the default when the project has that table).
     #[arg(long, value_name = "FILE", value_parser = [init::CONFIG_FILE, init::PYPROJECT])]
     config: Option<String>,
-    /// Run `heki recommend` and add the keys it proposes to the configuration, commented out
-    /// (the default): `heki check` reports what it did before until you remove the `#` of a
-    /// key.
+    /// Run `heki recommend` and add the coarse keys it proposes to the configuration, commented
+    /// out (the default): those commented keys change nothing until you remove their `#`. The
+    /// `[lint]` table enabling `inline-suppressions = "report"` is still written either way.
     #[arg(long, overrides_with = "no_recommend")]
     recommend: bool,
     /// Do not run `heki recommend`, which takes longer than `heki check` on a large project.

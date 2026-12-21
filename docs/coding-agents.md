@@ -475,7 +475,9 @@ against them. Replace `app` with your package.
 
     Look over `heki.toml` before you commit it. Each enabled table is a decision once you keep it.
 
-2. Add the walls the team wants beyond those to `heki.toml`. Their reports fail the run.
+2. Add the walls the team wants beyond those to `heki.toml`, and replace the
+   `inline-suppressions = "report"` line that `heki init` wrote under `[lint]` with
+   `[lint.inline-suppressions]` (keeping both is a duplicate TOML key). Their reports fail the run.
    heki reads the first of `heki.toml`, `.heki.toml`, and `pyproject.toml` it finds and does not
    merge them: a project that already has `[tool.heki]` in `pyproject.toml` must move every
    setting into `heki.toml` (without the `tool.heki` prefix), or they stop applying:

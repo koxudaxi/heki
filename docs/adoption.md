@@ -146,7 +146,8 @@ assigns to `get_settings().debug` or appends to `get_settings().hosts` as `MUT20
 The walls the code already keeps come from `heki init --contracts high` (up to three coarse
 `effect-boundaries` contracts; `--contracts all` opts into all four kinds). Declare the rest of the
 architecture as contracts, whose reports fail the run, and give the file an owner, so that a wall
-moves only in a reviewed change:
+moves only in a reviewed change. Replace the `inline-suppressions = "report"` line that `heki init`
+wrote under `[lint]` with `[lint.inline-suppressions]` (keeping both is a duplicate TOML key):
 
 ```toml
 # heki.toml

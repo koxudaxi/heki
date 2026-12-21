@@ -1215,11 +1215,33 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     fn texts(entries: &[String]) -> Vec<Named<'_>> {
         entries.iter().map(|t| (t.as_str(), t.as_str())).collect()
     }
+    fn collect_function<'c>(entry: &'c FunctionEntry, out: &mut Vec<Named<'c>>) {
+        match entry {
+            FunctionEntry::Pattern(text) => out.push((text.as_str(), text.as_str())),
+            FunctionEntry::Table(table) => {
+                let text = entry.text();
+                for name in table
+                    .modules
+                    .iter()
+                    .chain(&table.subclasses_of)
+                    .chain(&table.decorated_with)
+                {
+                    out.push((text, name.as_str()));
+                }
+                for excluded in &table.exclude {
+                    collect_function(excluded, out);
+                }
+            }
+        }
+    }
     fn scopes(entries: &[ScopeEntry]) -> Vec<Named<'_>> {
-        (entries.iter())
-            .filter_map(|e| e.code()?.pattern())
-            .map(|p| (p, p))
-            .collect()
+        let mut out = Vec::new();
+        for entry in entries {
+            if let Some(code) = entry.code() {
+                collect_function(code, &mut out);
+            }
+        }
+        out
     }
     fn targets(entries: &[AttributeEntry]) -> Vec<Named<'_>> {
         (entries.iter())
@@ -1227,10 +1249,11 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             .collect()
     }
     fn functions(entries: &[FunctionEntry]) -> Vec<Named<'_>> {
-        (entries.iter())
-            .filter_map(FunctionEntry::pattern)
-            .map(|p| (p, p))
-            .collect()
+        let mut out = Vec::new();
+        for entry in entries {
+            collect_function(entry, &mut out);
+        }
+        out
     }
     fn call_targets(entries: &[CallOwnerTarget]) -> Vec<Named<'_>> {
         (entries.iter())
