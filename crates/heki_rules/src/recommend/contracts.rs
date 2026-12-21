@@ -413,22 +413,24 @@ impl Entry {
         }
     }
 
-    fn is_ambiguous(&self, decls: &ProjectDecls) -> bool {
+    fn is_ambiguous(&self, cfg: &HekiConfig, decls: &ProjectDecls) -> bool {
+        let mut only = HekiConfig::default();
         match self {
-            Self::Write(e) => {
-                scopes::any_text(decls, e.targets.iter().map(AttributeEntry::text))
-                    || scopes::any_function_entry(decls, &e.allowed_writers)
-            }
-            Self::Read(e) => {
-                scopes::any_text(decls, e.targets.iter().map(AttributeEntry::text))
-                    || scopes::any_function_entry(decls, &e.allowed_readers)
-            }
-            Self::Call(e) => {
-                scopes::any_text(decls, e.targets.iter().map(CallOwnerTarget::text))
-                    || scopes::any_function_entry(decls, &e.allowed_callers)
-            }
-            Self::Boundary(e) => scopes::any_scope_entry(decls, &e.scopes),
+            Self::Write(_) => only
+                .write_owners_defaults
+                .clone_from(&cfg.write_owners_defaults),
+            Self::Read(_) => only
+                .read_owners_defaults
+                .clone_from(&cfg.read_owners_defaults),
+            Self::Call(_) => only
+                .call_owners_defaults
+                .clone_from(&cfg.call_owners_defaults),
+            Self::Boundary(_) => only
+                .effect_boundaries_defaults
+                .clone_from(&cfg.effect_boundaries_defaults),
         }
+        self.declare_in(&mut only);
+        crate::unmatched::ambiguous_entry(&only, decls, None).is_err()
     }
 
     fn set_name(&mut self, name: String) {
@@ -1059,7 +1061,7 @@ pub(super) fn generate(
     };
     let mut taken_of: FxHashMap<ContractKind, FxHashSet<String>> = FxHashMap::default();
     for ((kind, wall), mut candidates) in by_kind {
-        candidates.retain(|c| !c.entry.is_ambiguous(&decls));
+        candidates.retain(|c| !c.entry.is_ambiguous(cfg, &decls));
         candidates.sort_by(|a, b| (a.rank, &a.shown).cmp(&(b.rank, &b.shown)));
         let cap = match kind {
             ContractKind::WriteOwners => MAX_CANDIDATES.saturating_sub(cfg.write_owners.len()),

@@ -3248,6 +3248,64 @@ fn a_package_class_shadowing_a_submodule_omits_ambiguous_candidates() {
     );
 }
 
+#[test]
+fn a_candidate_inheriting_an_ambiguous_default_is_left_out() {
+    let p = Project::new("recommend_ambiguous_default");
+    p.write(
+        "heki.toml",
+        "[effect-boundaries-defaults]\nexclude = [\"pkg.util\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/util.py", "def helper():\n    return 1\n")
+    .write(
+        "pkg/pure.py",
+        "async def a():\n    return 1\n\n\ndef b():\n    return 2\n\n\ndef c():\n    return 3\n",
+    )
+    .write(
+        "pkg/caller.py",
+        "import time\n\n\nasync def run():\n    time.sleep(1)\n",
+    );
+    let report = recommend_json(&p, &[]);
+    assert_eq!(
+        contracts_of(&report, "effect-boundaries").len(),
+        1,
+        "{report:#}"
+    );
+    p.write("pkg/__init__.py", "util = None\n");
+    let report = recommend_json(&p, &[]);
+    assert!(
+        contracts_of(&report, "effect-boundaries").is_empty(),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_setattr_subscript_target_with_an_ambiguous_prefix_is_left_out() {
+    let p = Project::new("recommend_ambiguous_setattr_subscript");
+    p.write(
+        "pkg/__init__.py",
+        "class C:\n    def fill(self):\n        setattr(self, \"data.x['key']\", 10)\n",
+    )
+    .write("pkg/C/data/__init__.py", "")
+    .write("pkg/C/data/x.py", "")
+    .write(
+        "pkg/a.py",
+        "from pkg import C\n\n\ndef read_a(c: C):\n    return getattr(c, \"data.x['key']\")\n",
+    )
+    .write(
+        "pkg/b.py",
+        "from pkg import C\n\n\ndef read_b(c: C):\n    return getattr(c, \"data.x['key']\")\n",
+    );
+    let report = recommend_json(&p, &[]);
+    assert_eq!(contracts_of(&report, "write-owners").len(), 1, "{report:#}");
+    p.write("pkg/C/data/__init__.py", "x = None\n");
+    let report = recommend_json(&p, &[]);
+    assert!(
+        contracts_of(&report, "write-owners").is_empty(),
+        "{report:#}"
+    );
+}
+
 /// `existing` with `block` added as a user would: the block's tables after the file's own.
 fn applied(existing: &str, block: &str) -> String {
     format!("{existing}\n{block}")
