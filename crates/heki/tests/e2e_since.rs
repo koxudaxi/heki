@@ -1,0 +1,397 @@
+//! End-to-end tests for `heki check --since <ref>`, `[tool.ruff]` exclude inheritance, and
+//! 1-line `invalid-syntax` burst summaries through the real binary.
+
+mod common;
+
+use std::path::PathBuf;
+use std::process::Command;
+
+struct Repo {
+    dir: PathBuf,
+}
+
+impl Repo {
+    fn new(name: &str) -> Self {
+        let dir = common::fresh_dir(&format!("since_{name}"));
+        std::fs::write(dir.join("pyproject.toml"), "[project]\nname = \"t\"\n").unwrap();
+        Self { dir }
+    }
+
+    fn init_git(&self) -> &Self {
+        self.git(&["init", "-b", "main"]);
+        self
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&self.dir)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn commit_all(&self, msg: &str) -> &Self {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-m", msg]);
+        self
+    }
+
+    fn write(&self, rel: &str, text: &str) -> &Self {
+        let p = self.dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+        self
+    }
+
+    fn check(&self, args: &[&str]) -> (i32, String, String) {
+        let mut cmd = common::heki_command();
+        cmd.arg("check").args(args).current_dir(&self.dir);
+        for var in ["FORCE_COLOR", "CLICOLOR_FORCE", "NO_COLOR", "CLICOLOR"] {
+            cmd.env_remove(var);
+        }
+        let out = cmd.output().expect("run heki");
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+}
+
+#[test]
+fn since_reports_added_lines_and_ignores_untouched_legacy_violations() {
+    let r = Repo::new("added_vs_legacy");
+    r.init_git()
+        .write(
+            "app/legacy.py",
+            "import time\n\nasync def old_handler():\n    time.sleep(1)\n",
+        )
+        .write(
+            "app/service.py",
+            "import time\n\nasync def existing_bug():\n    time.sleep(1)\n\nasync def clean():\n    return 1\n",
+        )
+        .commit_all("initial");
+
+    // Clean diff: no Python changes at all.
+    let (code, stdout, stderr) = r.check(&["--since", "HEAD"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("No changed Python files since HEAD."),
+        "{stderr}"
+    );
+
+    // Clean diff in JSON prints an empty array.
+    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(stdout.trim(), "[]");
+
+    // Add a new blocking function in `app/service.py`; `legacy.py` and `existing_bug` stay silent.
+    r.write(
+        "app/service.py",
+        "import time\n\nasync def existing_bug():\n    time.sleep(1)\n\nasync def clean():\n    return 1\n\nasync def new_handler():\n    time.sleep(2)\n",
+    );
+    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("app/service.py:10:5: EFF101"), "{stdout}");
+    assert!(!stdout.contains("app/legacy.py"), "{stdout}");
+    assert!(!stdout.contains("app/service.py:4:"), "{stdout}");
+    assert!(
+        stderr.contains("in changes since HEAD (1 changed file(s)"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn since_preserves_cross_file_soundness_for_changed_callees() {
+    let r = Repo::new("cross_file");
+    r.init_git()
+        .write("pkg/__init__.py", "")
+        .write(
+            "pkg/util.py",
+            "import time\n\ndef helper():\n    return 1\n",
+        )
+        .write(
+            "pkg/api.py",
+            "from pkg.util import helper\n\nasync def endpoint():\n    return helper()\n",
+        )
+        .commit_all("initial");
+
+    // Only `pkg/util.py` changes; `pkg/api.py` is untouched, yet its call chain reaches the new sleep.
+    r.write(
+        "pkg/util.py",
+        "import time\n\ndef helper():\n    time.sleep(1)\n    return 1\n",
+    );
+    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("pkg/api.py:4:12: EFF101"), "{stdout}");
+}
+
+#[test]
+fn since_blocks_new_inline_suppressions_on_diff_lines_while_legacy_stay_clean() {
+    let r = Repo::new("inline_suppressions");
+    r.init_git()
+        .write(
+            "app/legacy.py",
+            "x = 1  # type: ignore\ny = 2  # noqa: F401\n",
+        )
+        .write(
+            "app/work.py",
+            "def f(a):\n    old = a  # type: ignore\n    return old\n",
+        )
+        .commit_all("initial");
+
+    // Adding a harmless line in `f` must not flag the legacy `# type: ignore` on line 2.
+    r.write(
+        "app/work.py",
+        "def f(a):\n    old = a  # type: ignore\n    extra = 1\n    return old + extra\n",
+    );
+    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+
+    // Adding `# type: ignore`, `# noqa: F401`, and `# heki: ignore[EFF101]` on diff lines fails.
+    r.write(
+        "app/work.py",
+        "import time\n\ndef f(a):\n    old = a  # type: ignore\n    added_type = a  # type: ignore\n    added_noqa = 1  # noqa: F401\n    return old\n\nasync def g():\n    time.sleep(1)  # heki: ignore[EFF101]\n",
+    );
+    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("app/work.py:5:21: inline-suppression"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("app/work.py:6:21: inline-suppression"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("app/work.py:10:20: inline-suppression"),
+        "{stdout}"
+    );
+    // Legacy suppressions in both `legacy.py` and untouched line 4 of `work.py` are not reported.
+    assert!(!stdout.contains("app/legacy.py"), "{stdout}");
+    assert!(!stdout.contains("app/work.py:4:"), "{stdout}");
+
+    // Explicit `lint.inline-suppressions = "allow"` opts out of blocking suppressions.
+    r.write("heki.toml", "[lint]\ninline-suppressions = \"allow\"\n");
+    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+}
+
+#[test]
+fn since_checks_untracked_files_and_supports_fix_and_diff_and_baseline() {
+    let r = Repo::new("untracked_and_fix");
+    r.init_git()
+        .write(
+            "app/legacy.py",
+            "x = 1  # type: ignore\n\ndef slow_old(items):\n    out = []\n    for i in items:\n        out = out + [i]\n    return out\n",
+        )
+        .commit_all("initial");
+
+    // Record a baseline for legacy without inline-suppressions enabled.
+    let (code, _, stderr) = r.check(&["--baseline", "heki-baseline.toml", "--update-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    r.write("heki.toml", "baseline = \"heki-baseline.toml\"\n")
+        .commit_all("add baseline");
+
+    // Untracked file with both a fixable OPT101 and a new `# type: ignore`.
+    r.write(
+        "app/new_file.py",
+        "def slow_new(items):\n    out = []\n    for i in items:\n        out = out + [i]\n    return out\n\nz = 1  # type: ignore\n",
+    );
+    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("app/new_file.py:7:8: inline-suppression"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("app/legacy.py"), "{stdout}");
+    assert!(!stderr.contains("baseline entry"), "{stderr}");
+
+    // `--diff` under `--since` only rewrites the new file, never `app/legacy.py`.
+    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--diff"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("app/new_file.py"), "{stdout}");
+    assert!(!stdout.contains("app/legacy.py"), "{stdout}");
+
+    // `--fix` under `--since` rewrites only `app/new_file.py`.
+    let (code, _, stderr) = r.check(&["--since", "HEAD", "--fix"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        std::fs::read_to_string(r.dir.join("app/new_file.py"))
+            .unwrap()
+            .contains("out.append(i)")
+    );
+    assert!(
+        std::fs::read_to_string(r.dir.join("app/legacy.py"))
+            .unwrap()
+            .contains("out = out + [i]")
+    );
+}
+
+#[test]
+fn since_reports_clean_exit_2_errors_for_invalid_git_state_and_args() {
+    // Outside a git repository.
+    let non_git = Repo::new("no_git");
+    non_git.write("app.py", "x = 1\n");
+    let (code, _, stderr) = non_git.check(&["--since", "HEAD"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("git repository"), "{stderr}");
+
+    // Unknown git ref.
+    let r = Repo::new("bad_ref");
+    r.init_git().write("app.py", "x = 1\n").commit_all("init");
+    let (code, _, stderr) = r.check(&["--since", "refs/heads/does-not-exist"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("unknown git ref"), "{stderr}");
+
+    // Flag-like git ref is rejected cleanly.
+    let (code, _, stderr) = r.check(&["--since=--cached"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("invalid git ref"), "{stderr}");
+
+    // Passing a single file path with `--since` exits with code 2.
+    let (code, _, stderr) = r.check(&["app.py", "--since", "HEAD"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("`--since` checks directories"), "{stderr}");
+}
+
+#[test]
+fn inherits_tool_ruff_excludes_from_pyproject_unless_heki_overrides_exclude() {
+    let r = Repo::new("ruff_excludes");
+    r.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.ruff]\nexclude = [\"tests/functional/\"]\nextend-exclude = [\"generated\"]\n",
+    )
+    .write("app/ok.py", "def f():\n    return 1\n")
+    .write("tests/functional/broken.py", "def bad(:\n")
+    .write("generated/broken.py", "x = = 1\n");
+
+    let (code, stdout, stderr) = r.check(&[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+
+    // Explicit `[tool.heki] exclude` overrides `[tool.ruff]` excludes.
+    r.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.ruff]\nexclude = [\"tests/functional/\"]\n\n[tool.heki]\nexclude = [\"generated\"]\n",
+    );
+    let (code, stdout, stderr) = r.check(&["--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("tests/functional/broken.py:1:9: invalid-syntax"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("generated/broken.py"), "{stdout}");
+}
+
+#[test]
+fn collapses_large_invalid_syntax_bursts_in_text_while_preserving_show_and_json() {
+    let r = Repo::new("syntax_collapse");
+    r.write(
+        "app/api.py",
+        "import time\n\nasync def endpoint():\n    time.sleep(1)\n",
+    );
+    for i in 1..=7 {
+        r.write(&format!("fixtures/bad_{i}.py"), "def broken(:\n");
+    }
+
+    // Default text output collapses the 7 syntax errors into 1 stderr line while showing EFF101.
+    let (code, stdout, stderr) = r.check(&["--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("app/api.py:4:5: EFF101"), "{stdout}");
+    assert!(!stdout.contains("invalid-syntax"), "{stdout}");
+    assert!(
+        stderr.contains("Skipped 7 file(s) with syntax errors (`fixtures/bad_1.py`, `fixtures/bad_2.py`, `fixtures/bad_3.py`, ...); pass `--show-parse-errors`"),
+        "{stderr}"
+    );
+
+    // `--show-parse-errors` expands every individual `invalid-syntax` diagnostic.
+    let (code, stdout, stderr) = r.check(&["--output-format", "concise", "--show-parse-errors"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_eq!(stdout.matches("invalid-syntax").count(), 7, "{stdout}");
+    assert!(
+        !stderr.contains("Skipped 7 file(s) with syntax errors"),
+        "{stderr}"
+    );
+
+    // JSON and SARIF preserve every individual `invalid-syntax` entry.
+    let (code, stdout, stderr) = r.check(&["--output-format", "json"]);
+    assert_eq!(code, 1, "{stderr}");
+    let items: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let syntax_count = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["rule_code"] == "invalid-syntax")
+        .count();
+    assert_eq!(syntax_count, 7, "{stdout}");
+}
+
+#[test]
+fn since_handles_touched_function_headers_syntax_errors_cache_and_tree_refs() {
+    let r = Repo::new("edge_cases");
+    r.init_git()
+        .write(
+            "app/service.py",
+            "import time\n\ndef handler():\n    time.sleep(1)\n",
+        )
+        .write("fixtures/bad1.py", "def (:\n")
+        .write("fixtures/bad2.py", "def (:\n")
+        .write("fixtures/bad3.py", "def (:\n")
+        .write("fixtures/bad4.py", "def (:\n")
+        .commit_all("initial");
+
+    // Changing only `def handler():` -> `async def handler():` leaves `time.sleep(1)` untouched,
+    // yet `handler` is a touched function so EFF101 is reported; the 4 unchanged syntax errors are
+    // summarized in a note and do not fail the run.
+    r.write(
+        "app/service.py",
+        "import time\n\nasync def handler():\n    time.sleep(1)\n",
+    );
+    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("app/service.py:4:5: EFF101"), "{stdout}");
+    assert!(!stdout.contains("invalid-syntax"), "{stdout}");
+    assert!(
+        stderr.contains("4 unchanged file(s) could not be analyzed:") && stderr.contains("..."),
+        "{stderr}"
+    );
+
+    // Second identical `--since` run hits the cache cleanly.
+    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("app/service.py:4:5: EFF101"), "{stdout}");
+
+    // Editing a changed file into broken syntax reports `invalid-syntax` for that file (warm hit).
+    r.write("app/service.py", "async def broken(:\n");
+    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("app/service.py:1:18: invalid-syntax"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("fixtures/bad1.py"), "{stdout}");
+
+    // Empty tree SHA (`git hash-object -t tree /dev/null`) resolves via the tree-ref path.
+    r.write("app/service.py", "def ok():\n    return 1\n");
+    let empty_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+    let (code, stdout, stderr) = r.check(&["--since", empty_tree, "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("fixtures/bad1.py"), "{stdout}");
+}

@@ -96,6 +96,10 @@ pub(crate) const CHECK: LongHelp = LongHelp {
             "analyze the project, report only what touches the two files (pre-commit, a pull request)",
         ),
         (
+            "heki check --since origin/main",
+            "check only code added or modified since `origin/main` and block new inline suppressions on diff lines",
+        ),
+        (
             "heki check --diff",
             "show the fixes heki proves safe; `--fix` applies them",
         ),

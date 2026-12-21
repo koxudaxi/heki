@@ -19,10 +19,12 @@ mod init;
 mod inspect;
 mod library_env;
 mod open_premises;
+mod output;
 mod progress;
 mod prompt;
 mod recommend;
 mod schemas;
+mod since;
 mod skill;
 mod stack;
 mod suppressed;
@@ -280,6 +282,23 @@ struct CheckArgs {
         conflicts_with_all = ["watch", "update_baseline"]
     )]
     touched: Vec<PathBuf>,
+    /// Check only code added or modified since git REF (for example `origin/main` or `HEAD~1`),
+    /// plus untracked Python files. The analysis still covers PATHS for cross-file soundness,
+    /// while reported findings are filtered to added/modified lines, touched functions, and
+    /// call-chain hops introduced by the diff. Inline suppression comments (`# heki: ignore`,
+    /// `# noqa`, `# type: ignore`, ...) introduced on added/modified lines are denied by default
+    /// unless the configuration explicitly sets `lint.inline-suppressions = "allow"`.
+    #[arg(
+        long,
+        value_name = "REF",
+        conflicts_with_all = ["touched", "watch", "update_baseline"]
+    )]
+    since: Option<String>,
+    /// Show every individual `invalid-syntax` diagnostic in text output even when more than five
+    /// files fail to parse or decode (by default, larger bursts are collapsed into a 1-line
+    /// summary).
+    #[arg(long)]
+    show_parse_errors: bool,
     #[command(flatten)]
     analysis: AnalysisArgs,
     /// Exit with code 1 on reports of this severity or higher: `error` (the default), or
@@ -391,6 +410,8 @@ impl CheckArgs {
             unsafe_fixes: false,
             diff: false,
             touched: Vec::new(),
+            since: None,
+            show_parse_errors: false,
             analysis: args.analysis,
             fail_on: None,
             unmatched_paths: None,

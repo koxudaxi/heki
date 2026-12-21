@@ -7,14 +7,17 @@
 use crate::cache::{BaselineInput, Cache, Captured, Command, Findings, Key};
 use crate::color::{print_part, stderr_styles, stdout_styles};
 use crate::failure;
+pub(crate) use crate::output::rule_pages;
+use crate::output::{self, not_failing_hint, not_shown_note, summary};
 use crate::progress::{Spinner, counted};
+use crate::since::{ResolvedSince, SinceDiff};
 use crate::{AnalysisArgs, CheckArgs, OutputFormat, SnapshotArgs};
 use anyhow::{Result, bail};
 use heki_ast::LineIndex;
 use heki_diagnostics::{
-    BaselineKey, BaselineUpgrade, BaselineVersion, Cell, Certainty, CountUnit, Diagnostic,
-    EntryContract, Groups, KeyCounts, NoticeKind, RatchetBaseline, RatchetComparison, Regression,
-    Release, RunNotice, StaleEntry, Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts,
+    BaselineKey, BaselineUpgrade, BaselineVersion, Cell, CountUnit, Diagnostic, EntryContract,
+    Groups, KeyCounts, NoticeKind, RatchetBaseline, RatchetComparison, Regression, Release,
+    RunNotice, StaleEntry, Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts,
     baseline_counts, fix_python_source, github_escape, path_bytes, path_text, render, unified_diff,
 };
 use heki_effect::ProjectIndex;
@@ -159,6 +162,17 @@ pub(crate) fn read(
     format: OutputFormat,
     overrides: Option<&FxHashMap<PathBuf, String>>,
 ) -> Result<(ProjectSources, RuleSelection, Option<SummarySnapshot>)> {
+    read_with_policy(paths, analysis, selectors, format, overrides, false)
+}
+
+fn read_with_policy(
+    paths: &[PathBuf],
+    analysis: &AnalysisArgs,
+    selectors: &Selectors,
+    format: OutputFormat,
+    overrides: Option<&FxHashMap<PathBuf, String>>,
+    deny_inline_suppressions: bool,
+) -> Result<(ProjectSources, RuleSelection, Option<SummarySnapshot>)> {
     let mut project = Project::read(&ProjectOptions {
         paths,
         config: analysis.config.as_deref(),
@@ -168,6 +182,9 @@ pub(crate) fn read(
         python: analysis.environment.choices(),
         ..ProjectOptions::default()
     })?;
+    if deny_inline_suppressions {
+        crate::since::apply_inline_policy(&mut project.env.cfg.lint);
+    }
     warn_missing_source_roots(&project.env.cfg, &project.env.root, format);
     crate::library_env::warn(&project.env, format);
     let selection = selection(selectors, &project)?;
@@ -228,6 +245,8 @@ struct Analyzed {
     snapshot: bool,
     /// The files of `--touched`, when it is given.
     touched: Option<Touched>,
+    /// The git diff of `--since`, when it is given.
+    since: Option<ResolvedSince>,
     /// Whether the run analyzed every Python file of the project ([`analyzes_whole_project`]).
     whole_project: bool,
 }
@@ -260,12 +279,13 @@ fn read_pass(
     overrides: Option<&FxHashMap<PathBuf, String>>,
 ) -> Result<Read> {
     let reading = heki_ir::walk::phase("read");
-    let (sources, selection, snapshot) = read(
+    let (sources, selection, snapshot) = read_with_policy(
         &paths.analyzed,
         &args.analysis,
         &selectors(&args.analysis),
         args.output_format,
         overrides,
+        args.since.is_some(),
     )?;
     drop(reading);
     Ok(Read {
@@ -284,6 +304,7 @@ fn analyze(
     paths: &CommandPaths,
     read: Read,
     baseline: &RunBaseline,
+    since_diff: Option<&SinceDiff>,
 ) -> Result<Analyzed> {
     let Read {
         mut sources,
@@ -330,6 +351,7 @@ fn analyze(
         crate::cache::restore::trace(|| "hit".to_owned());
         let found = pack.restore(&mut sources);
         let touched = Touched::of_run(args, paths, &sources)?;
+        let since = since_diff.map(|s| s.resolve(&sources));
         return Ok(Analyzed {
             project: sources.without_catalogs(),
             analysis: None,
@@ -338,6 +360,7 @@ fn analyze(
             selection,
             snapshot: snapshot_used,
             touched,
+            since,
             whole_project,
         });
     }
@@ -369,6 +392,7 @@ fn analyze(
             match warm {
                 Ok(found) => {
                     let touched = Touched::of_run(args, paths, &sources)?;
+                    let since = since_diff.map(|s| s.resolve(&sources));
                     return Ok(Analyzed {
                         project: sources.without_catalogs(),
                         analysis: None,
@@ -377,6 +401,7 @@ fn analyze(
                         selection,
                         snapshot: snapshot_used,
                         touched,
+                        since,
                         whole_project,
                     });
                 }
@@ -393,6 +418,7 @@ fn analyze(
     let project = sources.parse()?;
     drop(parsing);
     let touched = Touched::of_run(args, paths, &project)?;
+    let since = since_diff.map(|s| s.resolve(&project));
     // A run that writes its cache builds the index as the language server's engine loads one,
     // and keeps what it holds for a later run to take.
     let writes = cache.is_some() && !args.diff;
@@ -447,6 +473,7 @@ fn analyze(
         selection,
         snapshot: snapshot_used,
         touched,
+        since,
         whole_project,
     })
 }
@@ -1046,6 +1073,7 @@ fn fix_in_memory(
     paths: &CommandPaths,
     first: Analyzed,
     baseline: &RunBaseline,
+    since_diff: Option<&SinceDiff>,
 ) -> Result<FixRun> {
     let mut overrides: FxHashMap<PathBuf, String> = FxHashMap::default();
     let mut originals: BTreeMap<PathBuf, String> = BTreeMap::new();
@@ -1059,12 +1087,16 @@ fn fix_in_memory(
         let mut shown = a.found.diags.clone();
         let key_path = a.project.baseline_key();
         baseline.keep_shown(&mut shown, &key_path, a.touched.as_ref())?;
+        if let Some(since) = &a.since {
+            since.keep(&mut shown);
+        }
         // The next pass replaces `a`, which the keys borrow.
         drop(key_path);
         let by_path;
-        (by_path, not_touched) = fixes_to_apply(&shown, a.touched.as_ref(), &|d| {
-            applicable(d, args, &a.selection)
-        });
+        (by_path, not_touched) =
+            fixes_to_apply(&shown, a.touched.as_ref(), a.since.as_ref(), &|d| {
+                applicable(d, args, &a.selection)
+            });
         let mut pass = 0;
         for file in &a.project.files {
             let Some(groups) = by_path.get(file.path.as_path()) else {
@@ -1085,7 +1117,7 @@ fn fix_in_memory(
             break a;
         }
         let read = read_pass(args, paths, Some(&overrides))?;
-        a = analyze(args, paths, read, baseline)?;
+        a = analyze(args, paths, read, baseline, since_diff)?;
     };
     let files = originals
         .into_iter()
@@ -1120,13 +1152,16 @@ fn fix_in_memory(
 fn fixes_to_apply<'d>(
     diags: &'d [Diagnostic],
     touched: Option<&Touched>,
+    since: Option<&ResolvedSince>,
     applicable: &dyn Fn(&Diagnostic) -> bool,
 ) -> (BTreeMap<&'d Path, Vec<&'d [TextEdit]>>, usize) {
     let mut by_path: BTreeMap<&Path, Vec<&[TextEdit]>> = BTreeMap::new();
     let mut not_touched = 0;
     for d in diags.iter().filter(|d| applicable(d)) {
         let Some(edits) = &d.fix else { continue };
-        if Touched::rewrites(touched, d) {
+        let allowed =
+            Touched::rewrites(touched, d) && since.is_none_or(|s| s.contains_file(&d.path));
+        if allowed {
             by_path.entry(d.path.as_path()).or_default().push(edits);
         } else {
             not_touched += 1;
@@ -1229,13 +1264,23 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
     if args.watch {
         return crate::watch::run(args, &styles);
     }
+    let since_diff = args
+        .since
+        .as_deref()
+        .map(|git_ref| crate::since::collect(git_ref, &paths.analyzed))
+        .transpose()?;
+    if let Some(diff) = &since_diff
+        && diff.is_empty()
+    {
+        return crate::since::finish_empty(&diff.git_ref, args, &styles);
+    }
     let read = read_pass(args, &paths, None)?;
     // A baseline that cannot be read stops the run before a fix is planned or a file written.
     // It is read once, before the cache key takes its digest.
     let baseline = RunBaseline::load(args, &read.sources.env)?;
-    let first = analyze(args, &paths, read, &baseline)?;
+    let first = analyze(args, &paths, read, &baseline, since_diff.as_ref())?;
     if args.diff {
-        let run = fix_in_memory(args, &paths, first, &baseline)?;
+        let run = fix_in_memory(args, &paths, first, &baseline, since_diff.as_ref())?;
         if let Some(touched) = &run.last.touched {
             touched.warn(args.output_format);
         }
@@ -1253,11 +1298,14 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
         } else {
             ExitCode::from(1)
         };
-        let shown = Touched::errors(
-            run.last.touched.as_ref(),
-            &run.last.project.errors,
-            args.output_format,
-        );
+        let shown = match &run.last.since {
+            Some(since) => since.filter_errors(&run.last.project.errors, args.output_format),
+            None => Touched::errors(
+                run.last.touched.as_ref(),
+                &run.last.project.errors,
+                args.output_format,
+            ),
+        };
         // A file that does not parse has no fix: its report is shown, as `heki check` shows it,
         // and fails no preview, as in Ruff, where the exit code of `--diff` says whether fixes
         // are pending.
@@ -1269,7 +1317,7 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
     let mut conflicts = Vec::new();
     let mut analyzed = first;
     if args.fix {
-        let run = fix_in_memory(args, &paths, analyzed, &baseline)?;
+        let run = fix_in_memory(args, &paths, analyzed, &baseline, since_diff.as_ref())?;
         let (fixes, written);
         (fixes, written, conflicts) = write_fixed(&run.files)?;
         eprintln!("Fixed {fixes} issue(s) in {written} file(s).");
@@ -1279,7 +1327,13 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
         analyzed = if run.fixes == 0 {
             run.last
         } else {
-            analyze(args, &paths, read_pass(args, &paths, None)?, &baseline)?
+            analyze(
+                args,
+                &paths,
+                read_pass(args, &paths, None)?,
+                &baseline,
+                since_diff.as_ref(),
+            )?
         };
     }
     analyzed.project.errors.extend(conflicts);
@@ -1325,6 +1379,14 @@ pub(crate) fn command_paths(args: &CheckArgs) -> Result<CommandPaths> {
             "`--watch` watches directories, and `{file}` is a file"
         ))
         .help("watch the project with `heki check --watch`, or run `heki server` in the editor")
+        .docs(Docs::CliCheck)
+        .into());
+    }
+    if args.since.is_some() {
+        return Err(Problem::new(format!(
+            "`--since` checks directories against a git ref, and `{file}` is a file"
+        ))
+        .help("run `heki check --since <ref>` from the project root, or pass directories such as `heki check src --since <ref>`")
         .docs(Docs::CliCheck)
         .into());
     }
@@ -2073,8 +2135,13 @@ fn report(
     let mut regressions = 0;
     let mut notices = Notices::new(fmt);
     let compared = baseline.keep_shown(&mut diags, &key_path, touched)?;
+    if let Some(since) = &analyzed.since {
+        since.keep(&mut diags);
+    }
     let held = compared.as_ref().map_or(0, |(_, held)| *held);
-    if let (Some(bp), Some(baseline), Some((cmp, _))) = (baseline_path, recorded, compared) {
+    if let (Some(bp), Some(baseline), Some((cmp, _))) = (baseline_path, recorded, compared)
+        && analyzed.since.is_none()
+    {
         let unit = baseline.version.unit();
         if !args.update_baseline {
             let judged = BaselineRun {
@@ -2226,8 +2293,11 @@ fn report(
     if !analyzed.whole_project {
         note_imports_left_out(project, &analyzed.found.imports, fmt)?;
     }
-    let errors: Vec<&FileError> =
-        failures(Touched::errors(touched, &project.errors, fmt)).collect();
+    let file_errors = match &analyzed.since {
+        Some(since) => since.filter_errors(&project.errors, fmt),
+        None => Touched::errors(touched, &project.errors, fmt),
+    };
+    let errors: Vec<&FileError> = failures(file_errors).collect();
     // Suppressions and the baseline saw every report; only output folds them, among the ones
     // it shows.
     fold_root_causes(&mut diags);
@@ -2262,12 +2332,21 @@ fn report(
         OutputFormat::Full | OutputFormat::Concise
     );
     let format = format_of(args.output_format);
-    print!("{}", render(&diags, &notices, format, styles, &source_line));
-    let passed = diags.is_empty() && errors.is_empty() && !failed && touched.is_none();
+    let (rendered, collapsed_syntax) =
+        output::collapse_syntax_errors(&diags, text, args.show_parse_errors);
+    print!(
+        "{}",
+        render(&rendered, &notices, format, styles, &source_line)
+    );
+    let passed = diags.is_empty()
+        && errors.is_empty()
+        && !failed
+        && touched.is_none()
+        && analyzed.since.is_none();
     let notes = stderr_styles(args.color);
     if text {
         // The full format ends every report with a blank line, the concise one does not.
-        if !diags.is_empty() && matches!(args.output_format, OutputFormat::Concise) {
+        if !rendered.is_empty() && matches!(args.output_format, OutputFormat::Concise) {
             eprintln!();
         }
         summary(
@@ -2280,9 +2359,16 @@ fn report(
             ),
             baseline_path.as_deref().map(|bp| (bp, held)),
             touched.map(Touched::file_count),
+            analyzed
+                .since
+                .as_ref()
+                .map(|s| (s.git_ref.as_str(), s.file_count())),
             &checked_note(analyzed),
             &notes,
         );
+        if let Some(collapsed) = &collapsed_syntax {
+            eprintln!("{}", notes.dim(output::collapsed_syntax_note(collapsed)));
+        }
     }
     // Every format: a JSON array has no place for it.
     not_shown_note(not_shown, fmt);
@@ -2311,7 +2397,7 @@ fn report(
         }
     }
     if matches!(args.output_format, OutputFormat::Full) {
-        rule_pages(&diags, &notes);
+        rule_pages(&rendered, &notes);
     }
     let code = if failed || any_failing(&diags, fail_on) {
         ExitCode::from(1)
@@ -2668,149 +2754,6 @@ pub(crate) fn not_written(what: &str, path: &Path, failed: usize) -> Problem {
     .docs(docs)
 }
 
-/// The last line of a text run, with the number of file errors it reports and whether an error
-/// it printed above fails it (a contract entry that matches nothing, a baseline entry that
-/// matches no report, a refused baseline update); `touched` is the number of analyzed files
-/// `--touched` names. Only a run of everything that passes says that all checks passed: a run
-/// over touched files says what it looked at, every regression with a baseline, and the reports
-/// that touch the files without one.
-/// `files`: the files analyzed, and those that do not parse or decode, which a run over the
-/// whole of them checked too (each has its report). `baseline`: its path and the reports its
-/// entries hold back, which a run that passes names, so that it does not read as clean.
-/// `checked`: what the run checked ([`checked_note`]), which a run that shows nothing starts
-/// with, so that its first line says what heki looked for, not that the code is right.
-#[allow(clippy::too_many_arguments)]
-fn summary(
-    diags: &[Diagnostic],
-    errors: usize,
-    failed: bool,
-    (files, unparsed): (usize, usize),
-    baseline: Option<(&Path, usize)>,
-    touched: Option<usize>,
-    checked_rules: &str,
-    styles: &Stylesheet,
-) {
-    let what = if baseline.is_some() {
-        "Ratchet regression(s)"
-    } else {
-        "diagnostic(s)"
-    };
-    let found = diags.len();
-    let count = |severity| diags.iter().filter(|d| d.severity == severity).count();
-    let (error_count, warning_count) = (count(Severity::Error), count(Severity::Warning));
-    let heuristic = (diags.iter())
-        .filter(|d| d.certainty == Certainty::Heuristic)
-        .count();
-    let heuristic = match heuristic {
-        0 => String::new(),
-        n => format!(" ({n} heuristic)"),
-    };
-    let checked = files + unparsed;
-    let scope = match touched.filter(|_| baseline.is_none()) {
-        None => format!("in {checked} file(s)"),
-        Some(touched) => format!("for {touched} touched file(s) ({files} file(s) analyzed)"),
-    };
-    let line = match (found, errors, failed, touched) {
-        (0, 0, false, None) => match baseline {
-            Some((path, held)) if held > 0 => format!(
-                "{checked_rules}: no reports besides the {held} recorded in {}.",
-                shown_path(path).display()
-            ),
-            _ => format!("{checked_rules}: no reports."),
-        },
-        // Only warnings: the line says what was checked, as a run with no report does.
-        (_, 0, false, None) if baseline.is_none() && error_count == 0 => {
-            format!("{checked_rules}: no errors, {warning_count} warning(s){heuristic}.")
-        }
-        (0, 0, false, Some(_)) if baseline.is_some() => format!("No Ratchet regressions {scope}."),
-        (0, 0, false, Some(touched)) => format!(
-            "No reports in or through {touched} touched file(s) ({files} file(s) analyzed)."
-        ),
-        (0, 0, true, _) => format!("Found 0 {what} {scope}; the errors above fail the run."),
-        (0, errors, failed, _) => {
-            let notices = if failed {
-                ", and the errors above fail the run"
-            } else {
-                ""
-            };
-            format!("Found 0 {what} {scope}; {errors} file(s) could not be analyzed{notices}.")
-        }
-        (found, errors, _, _) => {
-            let unanalyzed = match errors {
-                0 => String::new(),
-                n => format!("; {n} file(s) could not be analyzed"),
-            };
-            let line = match baseline {
-                Some(_) => format!(
-                    "{} {}{heuristic}{unanalyzed}.",
-                    styles.heading(format!("Found {found} {what} {scope}:")),
-                    styles.severity_counts(error_count, warning_count, ", "),
-                ),
-                None => format!(
-                    "{} {} {scope}{heuristic}{unanalyzed}.",
-                    styles.heading("Found"),
-                    styles.severity_counts(error_count, warning_count, " and "),
-                ),
-            };
-            eprintln!("{line}");
-            return;
-        }
-    };
-    eprintln!("{}", styles.heading(line));
-}
-
-/// The note of a run over touched files without a baseline that leaves out `not_shown` reports
-/// failing it at its `fail-on`, in every format.
-fn not_shown_note(not_shown: usize, fmt: OutputFormat) {
-    if not_shown > 0 {
-        log!(
-            fmt,
-            "note: {not_shown} report(s) that would fail the run are not shown, as they do not touch the touched files; run `heki check` without `--touched` to see them"
-        );
-    }
-}
-
-/// After the summary of the full text format: where each reported rule is explained, one aligned
-/// row per rule: its code, its name, the `heki rule` command, and its page.
-pub(crate) fn rule_pages(diags: &[Diagnostic], styles: &Stylesheet) {
-    let rules: BTreeMap<&str, &str> = diags
-        .iter()
-        .map(|d| (d.rule_code.as_str(), d.rule_slug.as_str()))
-        .collect();
-    let rows: Vec<Vec<(Cell, String)>> = (rules.into_iter())
-        .map(|(code, slug)| {
-            // A report of no rule (`invalid-syntax`, the reports on suppression comments) has no
-            // `heki rule` page: its name, if it has one besides its code, and the page only.
-            let name = if code == slug { "" } else { slug };
-            let command = match heki_rules::find_rule(code) {
-                Some(_) => format!("heki rule {code}"),
-                None => String::new(),
-            };
-            vec![
-                (Cell::RuleCode, code.to_owned()),
-                (Cell::Plain, name.to_owned()),
-                (Cell::Dim, command),
-                (Cell::Dim, heki_env::problem::rule_page(slug)),
-            ]
-        })
-        .collect();
-    print_part(styles.rows(&rows));
-}
-
-/// After the summary of a text format: the reports it shows that do not fail the run at `fail_on`
-/// ([`heki_rules::not_failing_note`]); `baseline` when the reports shown are Ratchet regressions.
-fn not_failing_hint(diags: &[Diagnostic], fail_on: Severity, baseline: bool) -> Option<String> {
-    let passing = diags.iter().filter(|d| !d.fails_run(fail_on)).count();
-    (fail_on == Severity::Error && passing > 0).then(|| {
-        let which = if baseline {
-            "regression(s)"
-        } else {
-            "report(s) shown now"
-        };
-        heki_rules::not_failing_note(passing, which)
-    })
-}
-
 /// What a run that shows nothing checked ([`heki_rules::checked_line`]): the analyzed files and
 /// their functions, and the rules that ran without a contract. A rule comparing with the summary
 /// snapshot runs only when the run has one.
@@ -3108,16 +3051,17 @@ mod tests {
         let all = |_: &Diagnostic| true;
         let mut shown = diags.clone();
         touched.keep(&mut shown, false);
-        let (by_path, not_touched) = fixes_to_apply(&shown, Some(&touched), &all);
+        let (by_path, not_touched) = fixes_to_apply(&shown, Some(&touched), None, &all);
         assert_eq!(
             by_path.keys().copied().collect::<Vec<_>>(),
             [Path::new("a.py")]
         );
         assert_eq!(not_touched, 1);
-        let (by_path, not_touched) = fixes_to_apply(&diags, None, &all);
+        let (by_path, not_touched) = fixes_to_apply(&diags, None, None, &all);
         assert_eq!(by_path.len(), 3);
         assert_eq!(not_touched, 0);
-        let (by_path, _) = fixes_to_apply(&diags, None, &|d: &Diagnostic| d.related.is_empty());
+        let (by_path, _) =
+            fixes_to_apply(&diags, None, None, &|d: &Diagnostic| d.related.is_empty());
         assert_eq!(by_path.len(), 2);
         assert_eq!(
             not_touched_note(1),

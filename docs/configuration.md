@@ -212,7 +212,7 @@ the same file is `services.api.app` and the import is not resolved. Put a `pypro
 | --- | ------- | ------- |
 | `target-version` | the oldest version `project.requires-python` admits, else `py312` | Python version of the code: `py311` … `py315` (or `3.11` … `3.15`). `--target-version` overrides it. See [below](#the-default-target-version) for the inference and [Scope](scope.md#the-target-python-version) for what the version changes. |
 | `required-version` | none | A [PEP 440](https://peps.python.org/pep-0440/) version specifier made of operators and plain releases (`">=0.2.6"`; no pre-, post-, or dev-release suffix) the running heki must satisfy; an older or newer one stops with an error. See [Requiring a heki version](#requiring-a-heki-version). |
-| `exclude` | the Ruff defaults (`.git`, `.venv`, `build`, `dist`, `node_modules`, …) | Replaces the excluded paths: globs, matched against the project-relative path and each of its components, and covering everything below a matched directory. |
+| `exclude` | the Ruff defaults (`.git`, `.venv`, `build`, `dist`, `node_modules`, …), plus `[tool.ruff]` `exclude` and `extend-exclude` from `pyproject.toml` when present | Replaces the excluded paths: globs, matched against the project-relative path and each of its components, and covering everything below a matched directory. Setting `exclude` stops `[tool.ruff]` exclude inheritance. |
 | `extend-exclude` | `[]` | Adds excluded paths. |
 | `src` | the detected source roots | Source roots, relative to the project root: the module names of the files below each are relative to it (`src = ["lib"]` names `lib/pkg/net.py` `pkg.net`). An entry that names no path under the project root gets a warning that points at it; the run goes on. See [Module names follow the source roots](#module-names-follow-the-source-roots). |
 | `include` | `[]` | Further TOML files of contract tables, their defaults tables, `lambda-parameters` tables, and groups, relative to this file. See [Several configuration files](contracts/governance.md#several-configuration-files). |
@@ -266,9 +266,19 @@ the installed release changed, and the changelog on GitHub lists every release.
 - Without paths, `heki check` checks every `.py` and `.pyi` file under the current directory.
 - Discovery skips hidden files and directories, the paths `exclude` and `extend-exclude` match,
   and the entries of `.gitignore` (inside a Git repository), `.ignore`, and `.hekiignore` files.
+  When `exclude` is not explicitly set in `[tool.heki]` or `heki.toml`, heki also inherits
+  `[tool.ruff]` `exclude` and `extend-exclude` from the project's `pyproject.toml`, so test
+  fixtures and generated directories already excluded for Ruff are skipped without duplicating
+  them.
   A pattern of `exclude` matches the path or any of its components (`app.py` also leaves out
   `pkg/app.py`); a leading `./` anchors it to the project root (`./app.py` leaves out the root file only), and a
   leading `/` is an absolute path (`/app.py` leaves out nothing), as in Ruff.
+- Files that cannot be parsed or decoded are reported as `invalid-syntax`. In text output (`full`
+  and `concise`), when more than five files fail to parse or decode, heki collapses them into a
+  single summary line on stderr so real findings stay visible; pass `--show-parse-errors` to list
+  every parse error individually, or exclude intentionally broken fixture directories with
+  `extend-exclude`. Machine formats (`json`, `sarif`, `github`) always include every
+  `invalid-syntax` report.
 - Ignore files apply from the top of the Git working tree that holds the project root down, as
   Git reads them: `.gitignore`, `.git/info/exclude`, and the global excludes file
   (`core.excludesFile`) only inside a working tree, and a nested working tree with its own.
