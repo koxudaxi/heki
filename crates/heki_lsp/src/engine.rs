@@ -2359,10 +2359,6 @@ impl Workspace {
             self.stats.last_summary_changed = update.summary_changed;
             self.stats.last_decls_changed = update.decls_changed;
             self.stats.last_structure_changed = update.structure_changed;
-        } else {
-            self.stats.last_summary_changed = false;
-            self.stats.last_decls_changed = false;
-            self.stats.last_structure_changed = false;
         }
         outcome
     }
@@ -2430,9 +2426,15 @@ impl Workspace {
         let parsed = match self.parse(path, text) {
             Ok(parsed) => parsed,
             Err(e) => {
+                let unread = unread_module(path, &self.env.root, &self.env.layout);
+                let (affected, update) =
+                    self.replace_file_reporting(path, Some(unread), false, texts);
+                self.stats.last_summary_changed = update.summary_changed;
+                self.stats.last_decls_changed = update.decls_changed;
+                self.stats.last_structure_changed = update.structure_changed;
                 let outcome = EditOutcome {
                     diagnostics: self.file_report(&e),
-                    affected: self.unreadable(path, texts),
+                    affected,
                     ..EditOutcome::default()
                 };
                 return (outcome, None);
@@ -2551,17 +2553,25 @@ impl Workspace {
         source_of: &dyn Fn(&Path) -> Source,
         texts: &RunTexts<'_>,
     ) -> BTreeMap<PathBuf, Option<EditOutcome>> {
-        self.refresh_edited_preserving(queued, rechecked, &BTreeSet::new(), source_of, texts)
+        self.refresh_edited_preserving(
+            queued,
+            rechecked,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            source_of,
+            texts,
+        )
     }
 
     /// Like [`Self::refresh_edited`], except check-only refreshes that overlap
-    /// `pending_elsewhere` are promoted to full reanalyses so pending summary updates are
-    /// applied and caller diagnostics are refreshed rather than dropped or left obsolete.
+    /// `pending_elsewhere` are promoted to full reanalyses unless the file is still in
+    /// `debouncing`, leaving newer unsaved edits for their own debounce timers.
     pub fn refresh_edited_preserving(
         &mut self,
         queued: impl IntoIterator<Item = PathBuf>,
         rechecked: impl IntoIterator<Item = PathBuf>,
         pending_elsewhere: &BTreeSet<PathBuf>,
+        debouncing: &BTreeSet<PathBuf>,
         source_of: &dyn Fn(&Path) -> Source,
         texts: &RunTexts<'_>,
     ) -> BTreeMap<PathBuf, Option<EditOutcome>> {
@@ -2602,6 +2612,10 @@ impl Workspace {
                         continue;
                     }
                     if pending_elsewhere.contains(&path) {
+                        if debouncing.contains(&path) {
+                            // Leave newer unsaved edits pending for their own debounce timer.
+                            continue;
+                        }
                         reached.insert(path.clone());
                         queue.insert(path);
                         continue;
@@ -2812,6 +2826,22 @@ impl Workspace {
         in_round: bool,
         texts: &RunTexts<'_>,
     ) -> Vec<PathBuf> {
+        self.replace_file_reporting(path, unread, in_round, texts).0
+    }
+
+    fn replace_file_reporting(
+        &mut self,
+        path: &Path,
+        unread: Option<UnreadModule>,
+        in_round: bool,
+        texts: &RunTexts<'_>,
+    ) -> (Vec<PathBuf>, Reanalyzed) {
+        let unchanged = Reanalyzed {
+            summary_changed: false,
+            decls_changed: false,
+            structure_changed: false,
+            decls_kept: true,
+        };
         self.shown.remove(path);
         self.chain_reports.remove(path);
         self.example_reports.remove(path);
@@ -2836,7 +2866,7 @@ impl Workspace {
             }
             None => match self.files.remove(path) {
                 Some(meta) => meta.module_name,
-                None => return Vec::new(),
+                None => return (Vec::new(), unchanged),
             },
         };
         let callers_before = self.caller_view(path);
@@ -2880,7 +2910,13 @@ impl Workspace {
         v.sort();
         self.stale.remove(path);
         self.stale.extend(v.iter().cloned());
-        v
+        let reanalyzed = Reanalyzed {
+            summary_changed: update.summary_changed,
+            decls_changed: !change.is_empty(),
+            structure_changed: !change.is_empty(),
+            decls_kept: change.is_empty(),
+        };
+        (v, reanalyzed)
     }
 
     /// Diagnostics of every indexed file, read from the disk, and the errors of those that can

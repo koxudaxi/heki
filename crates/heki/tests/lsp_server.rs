@@ -2358,7 +2358,7 @@ fn lsp_deferred_recheck_preserves_pending_summary_update() {
 #[test]
 fn lsp_deferred_recheck_refreshes_saved_caller_even_when_queued() {
     let c_blocking = "import time\n\n\ndef wait():\n    time.sleep(1)\n";
-    let c_clean = "import time\n\n\ndef wait():\n    return time.time()\n";
+    let c_clean = "import time\n\n\ndef wait():\n    time.time()\n";
     let c_commented = format!("# note\n{c_clean}");
     let h_disk = "def other():\n    return 1\n";
     let h_open = "def extra():\n    return 1\n";
@@ -2404,6 +2404,87 @@ fn lsp_deferred_recheck_refreshes_saved_caller_even_when_queued() {
 
     lsp.settle();
     assert_eq!(lsp.latest[&caller], Vec::<Value>::new());
+
+    p.write("pkg/c.py", &c_commented);
+    p.write("pkg/h.py", h_open);
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    lsp.stop(true);
+}
+
+/// When a pending caller overlapping a deferred check-only refresh also has a newer debouncing
+/// edit, the deferred refresh leaves it for its own debounce timer instead of promoting and
+/// propagating the unsaved edit early.
+#[test]
+fn lsp_deferred_recheck_leaves_debouncing_pending_caller_for_its_timer() {
+    let c_blocking = "import time\n\n\ndef wait():\n    time.sleep(1)\n";
+    let c_clean = "import time\n\n\ndef wait():\n    time.time()\n";
+    let c_commented = format!("# note\n{c_clean}");
+    let h_disk = "def other():\n    return 1\n";
+    let h_open = "def extra():\n    return 1\n";
+    let caller_initial = concat!(
+        "from pkg.c import wait\n",
+        "from pkg.h import extra\n\n\n",
+        "def helper():\n",
+        "    return extra()\n\n\n",
+        "async def handler():\n",
+        "    wait()\n",
+    );
+    let caller_unsaved_block = concat!(
+        "import time\n",
+        "from pkg.c import wait\n",
+        "from pkg.h import extra\n\n\n",
+        "def helper():\n",
+        "    time.sleep(1)\n",
+        "    return extra()\n\n\n",
+        "async def handler():\n",
+        "    wait()\n",
+    );
+    let consumer_text =
+        "from pkg.caller import helper\n\n\nasync def run():\n    return helper()\n";
+
+    let p = Project::new("lsp_debounce_keep_debouncing_caller");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/unrelated.py", "u = 0\n")
+        .write("pkg/c.py", c_blocking)
+        .write("pkg/h.py", h_disk)
+        .write("pkg/caller.py", caller_initial)
+        .write("pkg/consumer.py", consumer_text);
+    let unrelated = uri(&p.dir.join("pkg/unrelated.py"));
+    let c = uri(&p.dir.join("pkg/c.py"));
+    let h = uri(&p.dir.join("pkg/h.py"));
+    let caller = uri(&p.dir.join("pkg/caller.py"));
+    let consumer = uri(&p.dir.join("pkg/consumer.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&unrelated, "u = 0\n");
+    lsp.open(&c, c_blocking);
+    lsp.open(&caller, caller_initial);
+    lsp.open(&consumer, consumer_text);
+    lsp.settle();
+    assert_eq!(lsp.latest[&consumer], Vec::<Value>::new());
+
+    for i in 1..=24 {
+        lsp.notify(
+            "textDocument/didSave",
+            json!({"textDocument": {"uri": unrelated}, "text": format!("u = {i}\n")}),
+        );
+    }
+    lsp.change(&c, 2, c_clean);
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": unrelated}, "text": "u = 99\n"}),
+    );
+    lsp.change(&c, 3, &c_commented);
+    lsp.open(&h, h_open);
+    lsp.change(&caller, 2, caller_unsaved_block);
+    lsp.settle();
+    assert_eq!(lsp.latest[&consumer], Vec::<Value>::new());
+
+    // Reverting the unsaved edit leaves the consumer clean at idle without another save.
+    lsp.change(&caller, 3, caller_initial);
+    lsp.settle();
+    assert_eq!(lsp.latest[&consumer], Vec::<Value>::new());
 
     p.write("pkg/c.py", &c_commented);
     p.write("pkg/h.py", h_open);
@@ -2649,6 +2730,15 @@ fn lsp_invalid_unchanged_save_does_not_republish_flushed_document() {
         "publications: {:?}",
         &lsp.publications[pubs_before..]
     );
+
+    // Turning a previously valid module invalid reports the actual index change in `heki/stats`.
+    let a_invalid = "def g(:\n";
+    lsp.change(&a, 3, a_invalid);
+    lsp.settle();
+    let stats = lsp.request("heki/stats", Value::Null);
+    assert_eq!(stats["last_summary_changed"], true, "{stats}");
+    assert_eq!(stats["last_decls_changed"], true, "{stats}");
+    assert_eq!(stats["last_structure_changed"], true, "{stats}");
     lsp.stop(true);
 }
 

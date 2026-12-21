@@ -639,6 +639,7 @@ impl State {
                 target.pending,
                 target.rechecked,
                 &folder.pending,
+                &self.debouncing,
                 &|p| source_of(docs, deleted, p),
                 &texts,
             );
