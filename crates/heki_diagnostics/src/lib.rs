@@ -614,9 +614,7 @@ impl Diagnostic {
     }
 
     pub fn fill_heuristic_reason(&mut self) {
-        if self.certainty == Certainty::Heuristic && self.heuristic_reason.is_none() {
-            self.heuristic_reason = heuristic_reason::summary(&self.open_records);
-        }
+        heuristic_reason::fill(self);
     }
 
     /// Renders what the report shows of its places from `sources`: its line and column, those of

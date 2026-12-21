@@ -26667,7 +26667,7 @@ select = [\"EFF103\", \"EFF201\"]
 
 [[tool.heki.effect-boundaries]]
 name = \"pure-domain\"
-scopes = [\"pkg.domain.*\"]
+scopes = [\"pkg.domain.persist\"]
 forbid = [\"blocking\"]
 ";
     const DB_SQLITE: &str = "\

@@ -102,6 +102,7 @@ pub(super) fn event_loop_sdks() -> Vec<(Vec<String>, EcosystemEntry)> {
         param: Some("local_files_only".into()),
         equals: Some(ArgLiteral::Bool(true)),
         effects: Some(vec![BlockingFs]),
+        emits: Some(Emits::Always),
         ..ArgCase::default()
     }];
     let run_as_future = vec![ArgCase {
@@ -189,7 +190,12 @@ pub(super) fn event_loop_sdks() -> Vec<(Vec<String>, EcosystemEntry)> {
             conditional(&[BlockingNet]),
         ),
         (
-            s(&["litellm.completion", "litellm.embedding"]),
+            s(&[
+                "litellm.completion",
+                "litellm.embedding",
+                "litellm.Router.completion",
+                "litellm.Router.embedding",
+            ]),
             with_cases(mock_response, entry(&[BlockingNet])),
         ),
         (
@@ -199,8 +205,6 @@ pub(super) fn event_loop_sdks() -> Vec<(Vec<String>, EcosystemEntry)> {
                 "litellm.transcription",
                 "litellm.text_completion",
                 "litellm.rerank",
-                "litellm.Router.completion",
-                "litellm.Router.embedding",
                 "huggingface_hub.HfApi.model_info",
                 "huggingface_hub.HfApi.dataset_info",
                 "huggingface_hub.HfApi.space_info",

@@ -80,7 +80,7 @@ impl<'a> QueryHelpState<'a> {
         at: (BlockId, usize),
     ) -> String {
         if repeats.0.is_none() {
-            let word = is_sql_target(chain)
+            let word = (chain.len() == 1 && is_sql_target(chain))
                 .then(|| self.direct_sql_word(at))
                 .flatten();
             if word.is_some_and(|w| WRITE_KEYWORDS.iter().any(|k| w.eq_ignore_ascii_case(k))) {

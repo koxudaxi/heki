@@ -5,6 +5,18 @@ use crate::{Certainty, Diagnostic, OpenRecord, Stylesheet};
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
+/// Populate `heuristic_reason` from `open_records` for `d` and any nested diagnostics held in
+/// `takes_report_of` so cached full-text output matches cold output even if suppression restores a
+/// nested heuristic report.
+pub(crate) fn fill(d: &mut Diagnostic) {
+    if d.certainty == Certainty::Heuristic && d.heuristic_reason.is_none() {
+        d.heuristic_reason = summary(&d.open_records);
+    }
+    for inner in &mut d.takes_report_of {
+        fill(inner);
+    }
+}
+
 /// Write the `= why heuristic:` line for a heuristic report with open records, if any.
 pub(crate) fn write_line(out: &mut String, d: &Diagnostic, styles: &Stylesheet) {
     if d.certainty != Certainty::Heuristic {
@@ -146,9 +158,16 @@ mod tests {
         assert!(out.contains("= why heuristic: Every return (not made on every return)"));
 
         out.clear();
-        d.fill_heuristic_reason();
-        d.open_records.clear();
-        write_line(&mut out, &d, &styles);
+        let mut outer = d.clone();
+        outer.certainty = Certainty::Exact;
+        outer.open_records.clear();
+        outer.heuristic_reason = None;
+        outer.takes_report_of = vec![d.clone()];
+        outer.fill_heuristic_reason();
+        assert_eq!(outer.heuristic_reason, None);
+        let nested = &mut outer.takes_report_of[0];
+        nested.open_records.clear();
+        write_line(&mut out, nested, &styles);
         assert!(out.contains("= why heuristic: Every return (not made on every return)"));
     }
 }

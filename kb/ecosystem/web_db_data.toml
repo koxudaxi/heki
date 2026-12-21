@@ -11592,11 +11592,19 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "litellm.Router.completion"
 effects = ["blocking_net"]
+cases = [
+    { param = "mock_response", nonempty = true, effects = [] },
+    { param = "mock_response", passed = true, emits = "unless-configured-otherwise" },
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "litellm.Router.embedding"
 effects = ["blocking_net"]
+cases = [
+    { param = "mock_response", nonempty = true, effects = [] },
+    { param = "mock_response", passed = true, emits = "unless-configured-otherwise" },
+]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -11651,7 +11659,7 @@ symbol = "huggingface_hub.hf_hub_download"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 cases = [
-    { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
 ]
 opaque_to_layer3 = true
 
@@ -11660,7 +11668,7 @@ symbol = "huggingface_hub.file_download.hf_hub_download"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 cases = [
-    { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
 ]
 opaque_to_layer3 = true
 
@@ -11669,7 +11677,7 @@ symbol = "huggingface_hub.snapshot_download"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 cases = [
-    { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
 ]
 opaque_to_layer3 = true
 
@@ -11678,7 +11686,7 @@ symbol = "huggingface_hub._snapshot_download.snapshot_download"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 cases = [
-    { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
 ]
 opaque_to_layer3 = true
 
@@ -11687,7 +11695,7 @@ symbol = "huggingface_hub.HfApi.hf_hub_download"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 cases = [
-    { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
 ]
 opaque_to_layer3 = true
 
@@ -11696,7 +11704,7 @@ symbol = "huggingface_hub.HfApi.snapshot_download"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 cases = [
-    { param = "local_files_only", equals = true, effects = ["blocking_fs"] },
+    { param = "local_files_only", equals = true, effects = ["blocking_fs"], emits = "always" },
 ]
 opaque_to_layer3 = true
 

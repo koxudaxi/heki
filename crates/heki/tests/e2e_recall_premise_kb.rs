@@ -119,6 +119,15 @@ def loop_carried_read(conn: sqlite3.Connection, ids: list[int]) -> None:
         if uid:
             key = uid
         conn.execute("SELECT name FROM users WHERE id = ?", (key,))
+
+
+def lookup_action(action: str, conn: sqlite3.Connection, uid: int):
+    return conn.execute("SELECT name FROM users WHERE action = ? AND id = ?", (action, uid)).fetchone()
+
+
+def read_via_helper_with_delete_arg(conn: sqlite3.Connection, ids: list[int]) -> None:
+    for uid in ids:
+        lookup_action("DELETE", conn, uid)
 "#,
     );
     let diags = json_reports(&p, &["--select", "EFF103"]);
@@ -160,6 +169,11 @@ def loop_carried_read(conn: sqlite3.Connection, ids: list[int]) -> None:
         help_of("loop_carried_read").contains("fetch only the keys"),
         "{}",
         help_of("loop_carried_read")
+    );
+    assert!(
+        help_of("read_via_helper_with_delete_arg").contains("fetch only the keys"),
+        "{}",
+        help_of("read_via_helper_with_delete_arg")
     );
 }
 
@@ -654,8 +668,11 @@ async def safe_async(
     api: HfApi,
     async_client: AsyncInferenceClient,
     sched: BlockingScheduler,
+    router: litellm.Router,
 ):
     litellm.completion(model="gpt-4o", messages=[], mock_response="Hi")
+    router.completion(model="gpt-4o", messages=[], mock_response="Hi")
+    router.embedding(model="text-embedding-3-small", input=[], mock_response="Hi")
     await litellm.acompletion(model="gpt-4o", messages=[])
     await llm.ainvoke("hi")
     await chain.ainvoke("hi")
